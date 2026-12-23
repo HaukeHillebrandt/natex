@@ -182,9 +182,14 @@ for did. The LoRD3 scan inside each configuration is itself exhaustive (every po
 k-neighborhood, every hyperplane through its center). Coverage is always recorded in the
 family's `searched` block: `role_space` (the treatments, forcing columns and panels
 enumerated), `excluded` (columns left out, each with its reason: time-like forcing
-columns, declared outcome columns, mechanical time-step treatments), and the usual
+columns, row numbers, declared outcome columns, mechanical time-step treatments), and the usual
 `n_scanned / n_skipped_budget / n_failed / n_invalid` counts. `--max-configs` bounds the
 scan attempts and lists the remainder as `skipped_budget`.
+
+A row number is a column that goes up by exactly 1 per row, in file order. In a file sorted
+by treatment it switches at one point, even for a coin flip, so the rdd family uses it
+neither as a running variable nor as a covariate. A real rank looks the same: name it with
+`natex discover --forcing`, or let the search plan name it.
 
 A search-plan candidate's outcome is a guess, not a declaration: it stays in the forcing
 space and is estimated as an outcome wherever it is not a role. Only prep-plan-declared

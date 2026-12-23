@@ -358,6 +358,26 @@ def test_rdd_never_scans_calendar_time(monkeypatch, tmp_path, extra):
         assert "year" in rdd.reason and "calendar time" in rdd.reason
 
 
+@pytest.mark.parametrize("cutoff", [False, True])
+def test_a_row_number_is_no_running_variable(monkeypatch, tmp_path, cutoff):
+    """Controls first, treated second, participants numbered 1 to n: the number
+    'jumps' from untreated to treated at one point, also for a coin flip."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 9])
+    age = rng.uniform(20, 70, 300).round(2)
+    treated = rng.random(300) < (np.where(age >= 45, 0.95, 0.05) if cutoff else 0.5)
+    df = pd.DataFrame({"arm": treated.astype(int), "age": age, "y": rng.normal(size=300)})
+    df = df.sort_values("arm", kind="stable").reset_index(drop=True)
+    df.insert(0, "participant", np.arange(1, 301))
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"k": 50, "q": 19}).families["rdd"]
+    assert (rdd.status == "credible") == cutoff, rdd.reason
+    searched = rdd.diagnostics["searched"]
+    assert "participant" not in searched["role_space"]["forcing"]
+    reasons = {e["column"]: e["reason"] for e in searched["excluded"]}
+    assert "counts the rows" in reasons["participant"]
+
+
 # ------------------------------------ repeated values x rows that come in groups
 
 

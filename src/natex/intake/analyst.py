@@ -187,6 +187,8 @@ class IntakeReport:
             and not (roles.get(col) in ("ignore", "time", "unit") and col not in used)
         ]
         if c.design == "rdd":
+            df2 = without_row_numbers(df2, self.profile, self.search_plan)
+            covariates = [col for col in covariates if col in df2.columns]
             spec = DatasetSpec(
                 treatment=c.treatment, outcome=c.outcome,
                 forcing=list(c.forcing), covariates=covariates,
@@ -234,6 +236,22 @@ def _candidate_columns(c: DesignCandidate) -> list[str]:
     cols = [c.treatment, *c.forcing]
     cols += [x for x in (c.outcome, c.unit, c.time) if x is not None]
     return cols
+
+
+def without_row_numbers(
+    df: pd.DataFrame, profile: IntakeProfile, search_plan: SearchPlan
+) -> pd.DataFrame:
+    """``df`` without the columns that only count its rows, for the rdd scan.
+
+    In a file sorted by treatment such a number predicts the treatment
+    perfectly: as a running variable it is a false cutoff, and as a covariate
+    it hides the real one. A column that a planned design names stays.
+    """
+    named = {col for c in search_plan.ranked() for col in _candidate_columns(c)}
+    return df.drop(columns=[
+        c.name for c in profile.columns
+        if c.is_row_number and c.name in df.columns and c.name not in named
+    ])
 
 
 def study(

@@ -269,7 +269,8 @@ def enumerate_role_configs(
 
     Also excluded, with the reason recorded in the returned role-space dict:
     time-like forcing columns (calendar time is a before/after contrast, not
-    a scannable running variable) and treatments that are a global
+    a scannable running variable), columns that count the rows of the file,
+    and treatments that are a global
     deterministic step in a time column (:func:`mechanical_step_column`: the
     scan would re-find the design's own adoption boundary, issue #52). The
     bound configuration from :func:`enumerate_configs` is always scanned
@@ -299,6 +300,15 @@ def enumerate_role_configs(
             })
             continue
         treatments.append(t)
+
+    excluded += [{
+        "column": c.name, "role": "forcing",
+        "reason": (
+            "counts the rows of the file: in a file sorted by treatment it switches at one "
+            "point, whatever decided the treatment. If it is a real rank, name it as the "
+            "running variable (natex discover --forcing)"
+        ),
+    } for c in profile.columns if c.is_row_number]
 
     forcing: list[str] = []
     for z in dict.fromkeys(profile.forcing_candidates):

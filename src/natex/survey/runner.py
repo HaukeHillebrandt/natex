@@ -62,7 +62,12 @@ from natex.discover import (
     best_dataset,
     discover,
 )
-from natex.intake.analyst import IntakeReport, outcome_candidates, study
+from natex.intake.analyst import (
+    IntakeReport,
+    outcome_candidates,
+    study,
+    without_row_numbers,
+)
 from natex.intake.profiler import mechanical_step_column
 from natex.iv.donors import (
     sc_placebo_test,
@@ -231,6 +236,7 @@ def _rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
         return intake.prepare(df, candidate=idx)
     df2, _ = intake.prep_plan.apply(df)
     profile = intake.profile
+    df2 = without_row_numbers(df2, profile, intake.search_plan)
     if not profile.treatment_candidates:
         raise ValueError("no treatment candidate available for a constructed rdd spec")
     treatment = profile.treatment_candidates[0]

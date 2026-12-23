@@ -51,6 +51,8 @@ class ColumnProfile:
     # Numeric, fully observed, and non-decreasing in row order: such a column
     # can express a row boundary as a declarative ``>=`` filter (issue #6).
     is_monotone: bool = False
+    # Counts the rows of the file (1, 2, 3, ... in file order) and is not time.
+    is_row_number: bool = False
 
 
 @dataclass
@@ -138,6 +140,7 @@ def profile(df: pd.DataFrame, time_column: str | None = None) -> IntakeProfile:
         # prefix holds exactly ``first_valid`` of the column's missing cells.
         first_valid = int(np.argmax(notna)) if notna.any() else None
         prefix_frac = first_valid / n_missing if first_valid is not None and n_missing else None
+        time_like = str(name) == time_column or _is_time_like(s, str(name))
         cols.append(
             ColumnProfile(
                 name=str(name),
@@ -146,11 +149,15 @@ def profile(df: pd.DataFrame, time_column: str | None = None) -> IntakeProfile:
                 missing_frac=float(s.isna().mean()),
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and vals <= {0, 1, 0.0, 1.0}),
-                is_time_like=str(name) == time_column or _is_time_like(s, str(name)),
+                is_time_like=time_like,
                 first_valid_index=first_valid,
                 prefix_missing_frac=prefix_frac,
                 is_monotone=bool(
                     numeric and len(s) and n_missing == 0 and s.is_monotonic_increasing
+                ),
+                is_row_number=bool(
+                    numeric and uniq > 2 and n_missing == 0 and not time_like
+                    and (s.diff().iloc[1:] == 1).all()
                 ),
             )
         )
@@ -167,7 +174,8 @@ def profile(df: pd.DataFrame, time_column: str | None = None) -> IntakeProfile:
         for t in time_cols:
             if u != t and df.groupby([u, t]).ngroups >= 0.95 * n:
                 panel.append((u, t))
-    forcing = [c.name for c in cols if c.is_numeric and not c.is_binary and c.n_unique >= 20]
+    forcing = [c.name for c in cols
+               if c.is_numeric and not c.is_binary and not c.is_row_number and c.n_unique >= 20]
     treatment = [c.name for c in cols if c.is_binary]
     return IntakeProfile(
         n_rows=n, columns=cols, panel_candidates=panel,

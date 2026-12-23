@@ -142,3 +142,17 @@ def test_declared_time_column_is_calendar_time_whatever_the_name():
     after = profile(df, time_column="tick")
     assert [c.name for c in after.columns if c.is_time_like] == ["tick"]
     assert after.panel_candidates == [("firm", "tick")]
+
+
+def test_only_a_column_that_counts_the_rows_is_a_row_number():
+    n = np.arange(1, 41)
+    gap = pd.array(n, dtype="Int64")
+    gap[7] = pd.NA
+    df = pd.DataFrame({
+        "id": n, "float_id": n + 0.0, "small_id": n.astype("uint8"),  # row numbers
+        "gap": gap, "shuffled": np.random.default_rng(0).permutation(n), "twos": 2 * n,
+        "down": n[::-1], "day": n, "name": n.astype(str), "arm": (n > 20).astype(int),
+    })
+    prof = profile(df)
+    assert {c.name for c in prof.columns if c.is_row_number} == {"id", "float_id", "small_id"}
+    assert prof.forcing_candidates == ["gap", "shuffled", "twos", "down", "day"]
