@@ -149,6 +149,8 @@ together.
   there is no J at all. A selected instrument with one value per unit (`--unit`, or the unit
   of a recognized panel) in a file with several rows per unit is `inconclusive` too: every
   row counts as a separate case, so 20 states over 30 years look like 600 (see `iv_sc.md`).
+  The treatment is the first guess that is not a declared instrument; if none is left, the
+  verdict is `needs_input`. Treatment and outcome are guesses: check both in the report.
 - **sc** — in-space +1-rank RMSPE-ratio placebo p ≤ SC_ALPHA = 0.10. The coarser gate is a
   granularity rationale, not a lower bar: the +1-rank p has granularity 1/(n_used+1), so
   with few usable placebo donors 0.05 is often unattainable by construction. Fewer than 5
@@ -158,6 +160,8 @@ together.
   third of the policies without any effect (panels of 22 units; nearly always with 60 units).
   Each treated unit is therefore ranked on its own (`sc_rank_sum_p`, see `iv_sc.md`). That p
   is not coarse, so its gate is ALPHA. `p_value_of_the_average` keeps the old number.
+  The policy column is the first yes/no column that some, but not all, units switch on after
+  the first date; the report names it as `treatment`.
 - **bunching** — min Holm-adjusted binned-Poisson p at the declared thresholds ≤ ALPHA. The
   test uses only values within `--bunching-window COL=WIDTH` of the threshold (Python:
   `bunching_window=`, one number or a column → number mapping). The density model is

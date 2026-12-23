@@ -232,7 +232,8 @@ def test_did_chart_uses_the_panel_of_the_reported_scan(
     assert did.diagnostics["best_candidate"]["treatment"] == "law"
     assert did.diagnostics["left_out_columns"] == ["era"]
     assert did.diagnostics["subset_values"] == {"region": [region]}
-    ((times, gaps, t0), kwargs), = drawn
+    # the synthetic control draws the same kind of chart, without group sizes
+    ((times, gaps, t0), kwargs), = [chart for chart in drawn if "n" in chart[1]]
     assert t0 == did.key_numbers["t0"]
     assert kwargs["ylabel"] == ylabel
     post = np.asarray(times) >= t0
@@ -331,6 +332,72 @@ def test_which_verdict_wins(monkeypatch, tmp_path, family, corrected, changes, s
     res = getattr(runner_mod, f"_run_{family}")(
         None, intake, None, None, None, np.random.default_rng(0), tmp_path, {})
     assert (res.status, said in res.reason) == (status, True), res.reason
+
+
+# ------------------------------------ a declared instrument is not the treatment
+
+
+def _iv_only(monkeypatch, df, instruments, tmp_path):
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    monkeypatch.setattr(runner_mod, "_run_rdd", lambda *a, **k: runner_mod.FamilyResult(
+        family="rdd", status="skipped", reason="not needed here"))
+    return survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                  instruments=instruments).families["iv"]
+
+
+@pytest.mark.parametrize("instruments", [["won_lottery"], ["won_lottery", "near_school"]])
+def test_a_declared_instrument_is_never_the_treatment(monkeypatch, tmp_path, instruments):
+    """The lottery is the first yes/no column of the file. The survey took it as
+    the treatment: with one instrument none was left, with two it said "null"."""
+    rng = np.random.default_rng(3)
+    ability, won, near = rng.normal(size=800), rng.integers(0, 2, 800), rng.integers(0, 2, 800)
+    wish = 1.6 * won + 1.4 * near + 0.7 * ability + rng.normal(size=800)
+    enrolled = (wish > 1.5).astype(int)
+    income = 2.0 * enrolled + 0.8 * ability + rng.normal(size=800)
+    df = pd.DataFrame({"won_lottery": won, "near_school": near, "enrolled": enrolled,
+                       "income": income})
+    iv = _iv_only(monkeypatch, df if len(instruments) == 2 else df.drop(columns="near_school"),
+                  instruments, tmp_path)
+    assert iv.diagnostics["treatment"] == "enrolled", iv.reason
+    assert iv.status == "credible", iv.reason
+    assert iv.key_numbers["tau"] == pytest.approx(2.0, abs=0.5)
+
+
+def test_iv_asks_for_the_treatment_if_every_yes_no_column_is_an_instrument(monkeypatch, tmp_path):
+    """Hours of training are the treatment, not a yes/no column. The survey took
+    one group dummy as the treatment and called an effect of the wrong sign credible."""
+    rng = np.random.default_rng(4)
+    group = rng.integers(0, 3, 900)
+    hours = 0.8 * (group == 1) + 1.2 * (group == 2) + rng.normal(size=900)
+    df = pd.DataFrame({"g1": (group == 1) * 1, "g2": (group == 2) * 1, "hours": hours,
+                       "wage": hours + rng.normal(size=900)})
+    iv = _iv_only(monkeypatch, df, ["g1", "g2"], tmp_path)
+    assert iv.status == "needs_input", iv.reason
+    assert "g1, g2" in iv.reason and "natex instruments" in iv.reason
+
+
+@pytest.mark.parametrize("other", ["urban", "election", "crisis"])
+def test_synthetic_control_uses_the_column_that_starts_in_some_units(
+    monkeypatch, tmp_path, other,
+):
+    """Another yes/no column stands before the policy. No unit adopts it later than
+    the others, so it cannot be the policy: the family failed ("no donor units")."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    for family in ("rdd", "did"):
+        monkeypatch.setattr(runner_mod, f"_run_{family}", lambda *a, _f=family, **k: (
+            runner_mod.FamilyResult(family=_f, status="skipped", reason="not needed here")))
+    rng = np.random.default_rng(6)
+    unit, year = np.repeat(np.arange(20), 18), np.tile(np.arange(18), 20)
+    first = {"urban": unit % 2, "election": (year % 4 == 0) * 1,
+             "crisis": rng.binomial(1, 0.3, 360)}[other]
+    policy = ((unit == 4) & (year >= 10)).astype(int)
+    df = pd.DataFrame({"state": [f"s{u:02d}" for u in unit], "year": 2000 + year, other: first,
+                       "policy": policy, "y": rng.normal(size=360) + unit % 5 + 6.0 * policy})
+    sc = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                unit="state", time="year").families["sc"]
+    assert sc.diagnostics["treatment"] == "policy", sc.reason
+    assert (sc.diagnostics["treated_unit"], sc.diagnostics["t0"]) == ("s04", 2010.0)
+    assert sc.status == "credible", sc.reason
 
 
 # ------------------------------------ a smooth hump is not a cutoff

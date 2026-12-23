@@ -1150,14 +1150,23 @@ def _run_iv(
     artifacts: dict,
 ) -> FamilyResult:
     numeric = _numeric_columns(intake)
-    treatment = next(
-        (g.column for g in intake.understanding.treatments if g.column in df.columns),
-        None,
-    )
+    guesses = [g.column for g in intake.understanding.treatments if g.column in df.columns]
+    guesses += intake.profile.treatment_candidates
+    if not guesses:
+        raise ValueError("no treatment candidate available for the iv family")
+    # The first guess is often the first yes/no column, and that can be a declared
+    # instrument (a lottery): it is never the treatment.
+    treatment = next((c for c in guesses if c not in declared.instruments), None)
     if treatment is None:
-        if not intake.profile.treatment_candidates:
-            raise ValueError("no treatment candidate available for the iv family")
-        treatment = intake.profile.treatment_candidates[0]
+        names = ", ".join(declared.instruments)
+        return FamilyResult(
+            family="iv", status="needs_input",
+            reason=(
+                f"every possible treatment column is a declared instrument ({names}); name the "
+                "treatment with `natex instruments --treatment`"
+            ),
+            diagnostics={"caveats": [FAMILIES["iv"].caveat]},
+        )
 
     dropped: dict[str, str] = {}
     pool: list[str] = []
@@ -1166,8 +1175,6 @@ def _run_iv(
             dropped[col] = "not in the dataset"
         elif col not in numeric:
             dropped[col] = "not numeric"
-        elif col == treatment:
-            dropped[col] = "is the treatment column"
         else:
             pool.append(col)
     if not pool:
@@ -1320,7 +1327,15 @@ def _run_sc(
     treated = declared.treated_unit
     t0 = declared.t0
     if treated is None or t0 is None:
-        tcol = next((c for c in profile.treatment_candidates if c in df.columns), None)
+        def starts_in_some_units(col: str) -> bool:
+            start = df[df[col] == 1].groupby(unit)[time].min()
+            return 0 < len(start) < df[unit].nunique() and start.min() > df[time].min()
+
+        # Not simply the first yes/no column: one that every unit has, or some unit
+        # from the first date on, leaves no donors or no time before the start.
+        yes_no = [c for c in profile.treatment_candidates if c in df.columns]
+        tcol = next(filter(starts_in_some_units, yes_no), yes_no[0] if yes_no else None)
+        diagnostics["treatment"] = tcol
         if tcol is None:
             return FamilyResult(
                 family="sc", status="needs_input",
