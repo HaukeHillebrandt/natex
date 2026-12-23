@@ -67,7 +67,7 @@ def test_rdd_shape_end_to_end(tmp_path):
     assert list(res.families) == list(FAMILY_ORDER)
 
     rdd = res.families["rdd"]
-    assert rdd.status in {"credible", "null"}, rdd.reason
+    assert rdd.status == "inconclusive", rdd.reason  # 9 replicas cannot give a p of 0.05
     assert np.isfinite(rdd.key_numbers["p_value"])
     # key_numbers is FLAT name->number: no nested dicts/lists (report contract)
     assert all(not isinstance(v, (dict, list)) for v in rdd.key_numbers.values())

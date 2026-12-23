@@ -402,6 +402,12 @@ def _scan_gate(rep: DiscoverReport) -> tuple[str, str, dict, list[str]]:
     ]
     if block.get("unresolved"):
         status, reason = "inconclusive", f"corrected scan p not resolved: {block['unresolved']}"
+    elif p > ALPHA and 1.0 / (block.get("q", 99) + 1) > ALPHA:
+        # Even the smallest possible p is above ALPHA: nothing could have passed.
+        status, reason = "inconclusive", (
+            f"with {block['q']} null replicas the p-value cannot go below "
+            f"{1.0 / (block['q'] + 1):.2g}; use --q 19 or more"
+        )
     elif p > ALPHA:
         status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
     elif m == 1:

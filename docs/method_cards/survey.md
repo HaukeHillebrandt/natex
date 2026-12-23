@@ -99,8 +99,9 @@ can never get down to ALPHA. So the best configuration alone is calibrated again
 m (q + 1) − 1 fresh replicas (`p_rerun`, `q_rerun`), unless its own p is already above
 ALPHA. That is about as many replicas as the scan itself used, at most 9,999 (`q_rerun_max`
 in the Python `budget`). Above 500 configurations even 9,999 cannot reach ALPHA, and the
-verdict is `inconclusive`. The correction covers the configurations of one family, not the
-seven families together.
+verdict is `inconclusive`. The same holds for fewer than 19 replicas (`--q`): no p can then
+reach ALPHA. The correction covers the configurations of one family, not the seven families
+together.
 
 - **rdd** — scan p ≤ ALPHA, placebo battery passed, density p > ALPHA. A failed placebo
   battery demotes with the audit-3 phrasing "descriptive only — placebo battery failed".

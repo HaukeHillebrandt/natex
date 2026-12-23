@@ -348,6 +348,18 @@ def test_strong_jump_is_still_credible(tmp_path):
     assert "b" in fam.diagnostics["best_candidate"]["forcing"]
 
 
+def test_too_few_replicas_are_no_negative_result(tmp_path):
+    """With 9 replicas the smallest possible p is 0.1: a cutoff that everybody
+    can see was "null", which means "tested, nothing there"."""
+    df = _noise(5, n=200)
+    df["promo"] = (df["b"] > 6).astype(int)
+    fam = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"q": 9, "k": 30}).families["rdd"]
+    assert fam.key_numbers["p_value"] == pytest.approx(0.1)
+    assert fam.status == "inconclusive"
+    assert "9 null replicas" in fam.reason and "--q" in fam.reason
+
+
 # ---------------------------------------------------------------------------
 # 3. what a reader sees: paper, brief, command line, old bundles
 # ---------------------------------------------------------------------------
