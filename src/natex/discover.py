@@ -583,11 +583,11 @@ def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
     }
 
 
-def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
-             hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
-    """LoRD3 scan + randomization/placebo/density + local 2SLS effects."""
-    k, q, degree = int(budget["k"]), int(budget["q"]), int(budget["degree"])
-    ds = ds.break_ties(rng)  # once: every step below reads the same values
+def _rdd_search(ds: Dataset, budget: dict, rng: np.random.Generator) -> tuple:
+    """``(scan, coarse_block, calibrate)``: the LoRD3 scan of ``ds`` and
+    ``calibrate(q)``, its randomization test with q replicas that are searched
+    the way ``ds`` was (coarse-to-fine or in full)."""
+    k, degree = int(budget["k"]), int(budget["degree"])
     coarse_block, geometry, search = None, None, None
     if budget["coarse"]:
         # Geometry depends only on Z_std (identical across null replicas):
@@ -609,17 +609,26 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
         )
     else:
         res = lord3_scan(ds, k=k, degree=degree, rng=rng)
-    ties = tie_report(ds, res)
-    if not res.discoveries:
-        cause = f": {ties['inconclusive']}" if ties and ties["inconclusive"] else ""
-        raise ValueError(f"no scoreable neighborhood{cause}")
 
     def calibrate(n_replicas: int):
         return randomization_test(ds, res, Q=n_replicas, rng=rng,
                                   scan_kwargs={"k": k, "degree": degree},
                                   geometry=geometry, search=search)
 
-    rand = calibrate(q)
+    return res, coarse_block, calibrate
+
+
+def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
+             hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
+    """LoRD3 scan + randomization/placebo/density + local 2SLS effects."""
+    ds = ds.break_ties(rng)  # once: every step below reads the same values
+    res, coarse_block, calibrate = _rdd_search(ds, budget, rng)
+    ties = tie_report(ds, res)
+    if not res.discoveries:
+        cause = f": {ties['inconclusive']}" if ties and ties["inconclusive"] else ""
+        raise ValueError(f"no scoreable neighborhood{cause}")
+
+    rand = calibrate(int(budget["q"]))
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
     dens = density_test(ds, top)

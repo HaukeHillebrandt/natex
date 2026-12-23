@@ -177,6 +177,23 @@ def test_dee_reports_the_corrected_p_of_its_stand_in(monkeypatch, tmp_path):
     assert dee.diagnostics["p_corrected"] <= 0.05
 
 
+def test_a_coarse_survey_checks_the_stand_in_with_the_coarse_search_too(monkeypatch, tmp_path):
+    """--coarse is for large files. The stand-in was calibrated with full scans:
+    499 of them take half an hour at 20,000 rows."""
+    _gp_extra(monkeypatch)
+    _stop_before_fitting(monkeypatch)
+    seen = []
+    for module in (discover_mod, runner_mod):
+        real = getattr(module, "randomization_test", None)
+        if real is not None:
+            monkeypatch.setattr(module, "randomization_test", lambda *a, _real=real, **k: (
+                seen.append((k["Q"], k.get("search") is not None)) or _real(*a, **k)))
+    survey(_rule(True, seed=0, n=300), rng=np.random.default_rng(0), out_dir=tmp_path,
+           budget={**BUDGET, "coarse": True, "n_coarse": 100})
+    assert [q for q, _ in seen] == [19, 19, 19, 59, 59]  # 3 configurations, winner, stand-in
+    assert all(coarse for _, coarse in seen)
+
+
 # ------------------------------------ did: default panel x charts
 
 

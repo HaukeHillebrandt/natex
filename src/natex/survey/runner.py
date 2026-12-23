@@ -58,6 +58,7 @@ from natex.discover import (
     DiscoverReport,
     _correct_for_search,
     _effective_budget,
+    _rdd_search,
     best_dataset,
     discover,
 )
@@ -84,7 +85,6 @@ from natex.validate.density import DensityReport, binned_poisson_jump
 # convention as placebo_tests/did.effects/validate.panel (plan task 6: no
 # new math, plain step-down on the vector of per-cutoff/threshold p-values).
 from natex.validate.placebo import _holm
-from natex.validate.randomization import randomization_test
 
 ALPHA = 0.05  # verdict gate for scan/kink/bunching p-values
 # sc placebo gate: the in-space +1-rank test has granularity 1/(n_used+1), so
@@ -1613,7 +1613,8 @@ def _run_dee(
             reason=(
                 f"the validated discovery ({design['treatment']} on "
                 f"{', '.join(design['forcing'])}) has no outcome column and no other "
-                "configuration of that treatment passed the same checks — nothing to debias"
+                "configuration of that treatment with an outcome passed the same checks — "
+                "nothing to debias"
             ),
             diagnostics={"caveats": caveats, **design},
         )
@@ -1632,11 +1633,8 @@ def _run_dee(
     if stand_in:
         # The rdd verdict corrected the winner's p for the number of scanned
         # configurations, with fresh replicas. The stand-in is another one of
-        # them, so it has to pass the same test.
-        def calibrate(n_replicas: int):
-            return randomization_test(ds, scan, Q=n_replicas, rng=fam_rng,
-                                      scan_kwargs={"k": int(eff["k"]), "degree": 1})
-
+        # them, so it has to pass the same test, with the same kind of search.
+        calibrate = _rdd_search(ds, eff, fam_rng)[-1]
         block = _correct_for_search(rep.configs, rep.best_index, calibrate, eff)
         scan_status, scan_reason, scan_numbers, _ = _scan_gate(
             dataclasses.replace(rep, multiplicity=block)
