@@ -112,7 +112,7 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 {% endif %}
 {% if effects_rows %}
 
-\subsection{Effects}
+\subsection{Effects{% if best.outcome %} on {{ best.outcome | texesc }}{% endif %}}
 
 \begin{center}
 \begin{tabular}{lllll}

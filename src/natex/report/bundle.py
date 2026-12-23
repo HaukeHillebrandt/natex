@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from natex.data.spec import Dataset
-from natex.discover import DiscoverReport
+from natex.discover import DiscoverReport, best_dataset
 from natex.intake.analyst import IntakeReport
 from natex.jsonutil import jsonable
 
@@ -61,9 +61,12 @@ def ivw_pooled(tau, se) -> PooledEffect:
 
 
 def _data_block(dataset: Dataset | None, report: DiscoverReport) -> dict | None:
-    """The ``data`` block: from the bound spec when given, else the best (or
-    first) config's candidate with ``n_rows`` null — never fabricated."""
+    """The ``data`` block of the BEST configuration, whose effects are reported:
+    rows and covariates come from ``dataset`` (the one the run started from)
+    when given, else ``n_rows`` is null — never fabricated. With no scanned
+    config it describes ``dataset`` itself, or the first candidate."""
     if dataset is not None:
+        dataset = best_dataset(dataset, report)
         spec = dataset.spec
         return {
             "n_rows": len(dataset.df),

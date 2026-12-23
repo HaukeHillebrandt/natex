@@ -88,7 +88,7 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 {% endif %}
 {% if effects_rows %}
 
-### Effects
+### Effects{% if best.outcome %} on {{ best.outcome }}{% endif +%}
 
 | estimator | tau | SE | 95% CI | flags |
 |---|---|---|---|---|

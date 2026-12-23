@@ -20,6 +20,8 @@ from natex.report.paper import (
     _data_context,
     _effects_rows,
     _fmt,
+    _fmt_loc,
+    _reported_data,
     _validation_block,
 )
 
@@ -84,8 +86,8 @@ def _center_str(cand: dict, summ: dict) -> str:
     center = summ.get("center_z") or []
     if names and len(names) == len(center):
         pairs = zip(names, center, strict=True)
-        return ", ".join(f"{n} = {_fmt(v)}" for n, v in pairs)
-    return ", ".join(_fmt(v) for v in center) or _EM
+        return ", ".join(f"{n} = {_fmt_loc(v)}" for n, v in pairs)
+    return ", ".join(_fmt_loc(v) for v in center) or _EM
 
 
 def _top_influence(summ: dict) -> str:
@@ -108,14 +110,14 @@ def _subset_str(summ: dict) -> str:
     if not isinstance(sv, dict) or not sv:
         return "all units"
     return "; ".join(
-        f"{dim} in {{{', '.join(_fmt(v) for v in (vals or []))}}}"
+        f"{dim} in {{{', '.join(_fmt_loc(v) for v in (vals or []))}}}"
         for dim, vals in sv.items()
     )
 
 
 def _context_lines(results: dict) -> list[str]:
     lines: list[str] = []
-    data = _data_context(results.get("data"))
+    data = _data_context(_reported_data(results))
     if data is None:
         lines.append("- (no data description was recorded in this bundle)")
     else:
@@ -157,7 +159,8 @@ def _design_lines(cfg: dict) -> list[str]:
     else:
         lines += [
             f"- Treated subset: {_subset_str(summ)}",
-            f"- Onset T0 = {_fmt(summ.get('t0'))}; window = {_fmt(summ.get('window'))}",
+            f"- Onset T0 = {_fmt_loc(summ.get('t0'))}; "
+            f"window = {_fmt_loc(summ.get('window'))}",
         ]
     lines.append(
         f"- Monte Carlo p = {_fmt(cfg.get('p_value'))} "
@@ -174,7 +177,9 @@ def _effects_lines(results: dict, scanned: list[dict]) -> list[str]:
                              (cfg.get("summary") or {}).get("effects"))
         if not rows:
             continue
-        lines.append(f"For {_candidate_label(cand)}:")
+        # The label names no outcome (the scan never reads it), the effect needs one.
+        on = f", effect on {cand['outcome']}" if cand.get("outcome") else ""
+        lines.append(f"For {_candidate_label(cand)}{on}:")
         for row in rows:
             flags = "" if row["flags"] == _EM else f" — {row['flags']}"
             lines.append(
@@ -234,7 +239,7 @@ def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
             ]
         else:
             time = cand.get("time") or "time"
-            t0 = _fmt(summ.get("t0"))
+            t0 = _fmt_loc(summ.get("t0"))
             subset = _subset_str(summ)
             questions += [
                 f"What other policies changed at {time} = {t0} that could "

@@ -11,10 +11,12 @@ rdd is the one family whose artifacts carry no drawable discovery arrays:
 its renderer performs ONE presentational re-scan of the best config's
 dataset (``lord3_scan(ds, k, degree, rng=fam_rng)``); the randomization
 test is NOT re-run, so the extra cost is ~1/(q+1) of the family's
-statistical run. did likewise rebuilds the panel and re-runs
-``suddds_scan`` at the same effective budget to recover the discovery for
-the pretrend figure. Neither re-run feeds any statistic — summaries and
-verdicts were frozen by the runner before figures start.
+statistical run. When the re-scan does not peak at the reported LLR (e.g.
+after a coarse-to-fine search) its charts are left out with a reason. did
+rebuilds the panel and draws the REPORTED subset and T0 (no re-scan: the
+search has random restarts and can land elsewhere). Nothing here feeds any
+statistic — summaries and verdicts were frozen by the runner before
+figures start.
 
 Figures are presentation: a rendering failure must never change a family's
 statistical verdict, so :func:`render_family_figures` isolates the
@@ -35,6 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
+from natex.discover import best_dataset
 from natex.report import figures as report_figures
 
 __all__ = ["NO_MPL_REASON", "missing_matplotlib_reason", "render_family_figures"]
@@ -72,20 +75,21 @@ def render_family_figures(
     Returns ``(figures, no_figure_reason)``: ``figures`` maps figure name to
     an ``out_dir``-relative posix PNG path under ``figures/``;
     ``no_figure_reason`` is None exactly when rendering completed with at
-    least one figure. On an isolated failure, figures saved before the
-    failing call stay in the map and the reason records the error.
+    least one figure and none was left out (a renderer returns the reason
+    for a chart it left out). On an isolated failure, figures saved before
+    the failing call stay in the map and the reason records the error.
     """
     if name not in _RENDERERS:
         raise ValueError(f"unknown family {name!r}; known: {sorted(_RENDERERS)}")
     fig_dir = Path(out_dir) / "figures"
     figs: dict[str, str] = {}
     try:
-        _RENDERERS[name](artifacts, fig_dir, figs)
+        left_out = _RENDERERS[name](artifacts, fig_dir, figs)
     except _FIGURE_EXCEPTIONS as exc:  # presentation-only isolation (module docstring)
         return figs, f"figure rendering failed: {exc}"
-    if not figs:
+    if not figs and left_out is None:
         return figs, f"no figure: nothing to draw for the {name} family"
-    return figs, None
+    return figs, left_out
 
 
 def _record(figs: dict[str, str], key: str, paths) -> None:
@@ -115,15 +119,23 @@ def _unique_stem(name: object, used: set[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _render_rdd(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Presentational re-scan -> scatter + density; forest from the summary."""
+def _render_rdd(art: dict, fig_dir: Path, figs: dict[str, str]) -> str | None:
+    """Presentational re-scan of the BEST config -> scatter + density; forest
+    from the summary. Returns the reason when the re-scan's charts are left out."""
     from natex.rdd.lord3 import lord3_scan
     from natex.validate.placebo import signed_distance
 
-    ties = art["summary"].get("ties") or {}
-    ds = art["ds"].break_ties(ties.get("noise_seed", art["rng"]))  # the reported scan's values
+    ds = best_dataset(art["ds"], art["report"])
     res = lord3_scan(ds, k=art["k"], degree=art["degree"], rng=art["rng"])
-    if res.discoveries:
+    left_out = None
+    drawn = res.discoveries[0].llr if res.discoveries else float("nan")
+    reported = report_figures._num(art["summary"].get("llr"))
+    if not np.isclose(drawn, reported, rtol=1e-6):
+        left_out = (
+            f"no figure: the redrawn scan peaks at LLR {report_figures._fmt(drawn)}, not at the "
+            f"reported {report_figures._fmt(reported)} — scatter and density chart left out"
+        )
+    else:
         idx = [d.center_index for d in res.discoveries]
         llr = np.array([d.llr for d in res.discoveries], dtype=float)
         top = res.top(_TOP_M)
@@ -164,27 +176,27 @@ def _render_rdd(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
             pooled=("IVW pooled (indicative)", pooled.tau, pooled.ci[0], pooled.ci[1]),
             out_dir=fig_dir, stem="rdd_effect_forest",
         ))
+    return left_out
 
 
 def _render_did(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Panel rebuild + re-scan -> pretrend; forest from the summary (no pooled
-    row: dd/synthetic/gess share the treated cells — did_figures rationale)."""
+    """BEST config's panel + the reported subset and T0 -> pretrend; forest
+    from the summary (no pooled row: dd/synthetic/gess share the treated
+    cells — did_figures rationale)."""
+    from natex.did.controls import _profile_from_discovery
     from natex.did.effects import period_gaps
     from natex.did.panel import build_panel
-    from natex.did.suddds import resolve_default_model, suddds_scan
+    from natex.did.suddds import DiDDiscovery
 
-    ds, b = art["ds"], art["budget"]
-    windows = b["windows"]
-    if windows is not None:
-        windows = tuple(float(w) for w in windows)
-    bins, degree = int(b["bins"]), int(b["degree"])
-    model = resolve_default_model(b["model"], b["method"])
-    panel = build_panel(ds, bins=bins)
-    res = suddds_scan(ds, windows=windows, restarts=int(b["restarts"]), model=model,
-                      method=b["method"], bins=bins, degree=degree, rng=art["rng"],
-                      panel=panel)
-    if res.discoveries and panel.y is not None:
-        g = period_gaps(panel, res.discoveries[0], "dd")
+    s, b = art["summary"], art["budget"]
+    panel = build_panel(best_dataset(art["ds"], art["report"]), bins=int(b["bins"]))
+    if panel.y is not None:
+        top = DiDDiscovery(
+            subset_values=s["subset_values"], mask=np.ones(panel.n, dtype=bool), t0=s["t0"],
+            window=s["window"], llr=s["llr"], model=b["model"], method=b["method"],
+        )
+        top.mask = panel.subset_mask(_profile_from_discovery(panel, top))
+        g = period_gaps(panel, top, "dd")
         _record(figs, "pretrend", report_figures.pretrend_plot(
             g.times, g.gap, g.t0, n=g.n, out_dir=fig_dir, stem="did_pretrend",
         ))

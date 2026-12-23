@@ -20,6 +20,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from natex.jsonutil import jsonable
+from natex.report.paper import _candidate_label, _fmt_loc
+
 if TYPE_CHECKING:
     from natex.data.spec import Dataset
     from natex.did.panel import CategoricalPanel
@@ -255,7 +258,7 @@ def bunching_hist(
             ax.hist(v[v >= threshold], bins=edges, color=OKABE_ITO[1], alpha=0.85,
                     label="at/above threshold")
             ax.axvline(threshold, color="black", linestyle="--", linewidth=1.2)
-            title = f"Bunching at declared threshold = {_fmt(threshold)}"
+            title = f"Bunching at declared threshold = {_fmt_loc(threshold)}"
             if p_value is not None:
                 title += f" — p = {_fmt(p_value)}"
             ax.set_title(title, fontsize=10)
@@ -314,7 +317,7 @@ def pretrend_plot(
             ax.scatter(times, gaps, s=sizes, color=_BASE, zorder=3)
             ax.set_xlabel("period")
             ax.set_ylabel(ylabel if ylabel is not None else "treated − control gap (raw y)")
-            ax.set_title(f"Per-period gaps around T0 = {_fmt(t0)}", fontsize=10)
+            ax.set_title(f"Per-period gaps around T0 = {_fmt_loc(t0)}", fontsize=10)
             return _save(fig, out_dir, stem)
         finally:
             plt.close(fig)
@@ -466,7 +469,7 @@ def kink_fit_plot(
             ax.set_xlim(cutoff - pad, cutoff + pad)
             ax.set_xlabel("running")
             ax.set_ylabel("outcome")
-            ax.set_title(f"Local-linear kink fit at cutoff = {_fmt(cutoff)}", fontsize=10)
+            ax.set_title(f"Local-linear kink fit at cutoff = {_fmt_loc(cutoff)}", fontsize=10)
             stem = Path(out_stem)
             return _save(fig, stem.parent, stem.name)
         finally:
@@ -485,14 +488,14 @@ def _num(x) -> float:
     return float("nan")
 
 
-def _best_summary(bundle: ResultsBundle) -> dict:
-    """Best config's summary block from the bundle results ({} when absent)."""
+def _best_block(bundle: ResultsBundle, key: str) -> dict:
+    """Best config's ``candidate`` or ``summary`` block ({} when absent)."""
     configs = bundle.results.get("configs") or []
     idx = bundle.results.get("best_index")
     if idx is None or not (0 <= int(idx) < len(configs)):
         return {}
-    summary = configs[int(idx)].get("summary")
-    return summary if isinstance(summary, dict) else {}
+    block = configs[int(idx)].get(key)
+    return block if isinstance(block, dict) else {}
 
 
 def rdd_figures(
@@ -506,7 +509,9 @@ def rdd_figures(
 
     Needs the live dataset/scan (raw coordinates and memberships are not in
     results.json); the density p-value and the effect rows come from the
-    bundle's best config so figures always match the reported numbers. The
+    bundle's best config so figures always match the reported numbers —
+    ``dataset`` must therefore be that config's dataset
+    (:func:`natex.discover.best_dataset`), else ValueError. The
     pooled forest row is :func:`natex.report.bundle.ivw_pooled`, labeled
     indicative — the 2SLS and Wald inputs share the same neighborhood.
     """
@@ -515,11 +520,26 @@ def rdd_figures(
 
     if not result.discoveries:
         raise ValueError("rdd_figures needs at least one discovery")
+    cand, spec = _best_block(bundle, "candidate"), dataset.spec
+    ties = _best_block(bundle, "summary").get("ties") or {}
+    if (
+        cand.get("design", "rdd") != "rdd"
+        or cand.get("treatment") not in (None, spec.treatment)
+        or sorted(cand.get("forcing") or spec.forcing) != sorted(spec.forcing)
+        or ties.get("noise_seed") != dataset.noise_seed  # tied values: another scan
+    ):
+        raise ValueError(
+            f"this bundle reports {_candidate_label(cand)}"
+            + (" with tied values spread by noise" if ties else "")
+            + f", but the dataset is {spec.treatment} ~ {', '.join(spec.forcing)}"
+            + (" without that noise" if ties and dataset.noise_seed is None else "")
+            + ": pass natex.discover.best_dataset(dataset, report) and a scan of it"
+        )
     out = bundle.figures_dir
     idx = np.array([d.center_index for d in result.discoveries], dtype=int)
     llr = np.array([d.llr for d in result.discoveries], dtype=float)
     top = result.top(top_m)
-    summary = _best_summary(bundle)
+    summary = _best_block(bundle, "summary")
     figs: dict[str, FigurePaths] = {}
     figs["discovery_scatter"] = discovery_scatter(
         dataset.Z_recorded[idx],
@@ -574,16 +594,27 @@ def did_figures(
 
     Forest rows come from the bundle's best config (ci = tau ± 1.96 se; NaN
     se -> point without whiskers). NO pooled row: dd/synthetic/gess share the
-    treated cells, so pooling them would fabricate precision.
+    treated cells, so pooling them would fabricate precision. ``discovery``
+    must be the reported one (same subset and T0), else ValueError.
     """
     from natex.did.effects import period_gaps
 
+    cand, summary = _best_block(bundle, "candidate"), _best_block(bundle, "summary")
+    found = jsonable({"t0": discovery.t0, "subset_values": discovery.subset_values})
+    if cand.get("design", "did") != "did" or any(
+        summary.get(k) not in (None, v) for k, v in found.items()
+    ):
+        raise ValueError(
+            f"this bundle reports {_candidate_label(cand)}, T0 = {_fmt_loc(summary.get('t0'))}, "
+            f"subset {summary.get('subset_values')}, but the discovery is {found}: pass the "
+            "reported one, on the panel of natex.discover.best_dataset(dataset, report)"
+        )
     out = bundle.figures_dir
     g = period_gaps(panel, discovery, control)
     figs: dict[str, FigurePaths] = {
         "pretrend": pretrend_plot(g.times, g.gap, g.t0, n=g.n, out_dir=out)
     }
-    effects = _best_summary(bundle).get("effects") or {}
+    effects = summary.get("effects") or {}
     labels: list[str] = []
     tau: list[float] = []
     lo: list[float] = []

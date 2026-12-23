@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pandas as pd
 
 from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_did import make_did_synthetic
-from natex.discover import DiscoverReport, discover
+from natex.discover import ConfigRecord, DiscoverReport, discover
+from natex.intake.plans import DesignCandidate
 from natex.report.bundle import ResultsBundle
 
 SMALL = {"k": 25, "q": 9}  # every scan here: n <= 400, q = 9, seeded
@@ -99,5 +101,49 @@ def make_did_bundle(
     ds, _ = make_did_synthetic(n=400, d=2, V=3, zeta=8.0, rng=np.random.default_rng(seed))
     report = discover(ds, rng=np.random.default_rng(seed), budget=SMALL)
     bundle = ResultsBundle.from_discover(report, tmp_path, dataset=ds, seed=seed)
+    bundle.save()
+    return bundle, report, ds
+
+
+def make_mismatch_report(*, seed: int = 0) -> tuple[DiscoverReport, Dataset]:
+    """A run STARTED on lottery -> age whose best configuration is
+    grant ~ income -> savings (hand-built records: no scan needed)."""
+    rng = np.random.default_rng(seed)
+    n = 80
+    income = rng.uniform(20000, 60000, n)
+    grant = (income < 41313).astype(int)
+    df = pd.DataFrame({
+        "lottery": rng.integers(0, 2, n), "age": rng.uniform(18, 70, n),
+        "income": income, "grant": grant,
+        "savings": 4.0 * grant + rng.normal(size=n),
+    })
+    ds = Dataset(df, DatasetSpec(treatment="lottery", outcome="age", forcing=["income"],
+                                 covariates=["income", "grant"]))
+
+    def record(treatment, outcome, tau, p, llr):
+        effect = {"tau": tau, "se": 0.25, "ci": [tau - 0.5, tau + 0.5],
+                  "first_stage_t": 9.0, "weak_instrument": False}
+        return ConfigRecord(
+            candidate=DesignCandidate(design="rdd", treatment=treatment, outcome=outcome,
+                                      forcing=["income"], rationale="test"),
+            source="exhaustive", status="scanned", llr=llr, p_value=p, n_discoveries=3,
+            n_rows_input=n, n_rows_used=n, row_loss={},
+            summary={"design": "rdd", "center_z": [41313.25], "normal": [1.0], "llr": llr,
+                     "forcing_influence": {"income": 1.0}, "density_p": 0.4,
+                     "placebo_passed": True, "placebo_holm": {"lottery": 0.6},
+                     "effects": {"2sls": effect}},
+        )
+
+    configs = [record("lottery", "age", 1.5, 0.4, 5.0),
+               record("grant", "savings", 3.75, 0.01, 30.0)]
+    searched = {"n_total": 2, "n_scanned": 2, "n_skipped_budget": 0, "n_failed": 0,
+                "n_invalid": 0, "budget": {}}
+    return DiscoverReport(configs=configs, searched=searched, best_index=1,
+                          guidance_log_path=None), ds
+
+
+def make_mismatch_bundle(tmp_path) -> tuple[ResultsBundle, DiscoverReport, Dataset]:
+    report, ds = make_mismatch_report()
+    bundle = ResultsBundle.from_discover(report, tmp_path, dataset=ds, seed=0)
     bundle.save()
     return bundle, report, ds

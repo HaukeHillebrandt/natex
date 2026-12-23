@@ -417,10 +417,11 @@ def test_survey_figure_shows_the_reported_scan(monkeypatch, tmp_path):
     monkeypatch.setattr(figures_mod.report_figures, "density_hist", lambda *a, **kw: None)
     monkeypatch.setattr(figures_mod, "_record", lambda *a: None)
     ds = _ds(_whole())
-    rec = discover(ds, rng=np.random.default_rng(0), budget=BUDGET).configs[0]
-    art = {"ds": ds, "k": BUDGET["k"], "degree": 1, "rng": np.random.default_rng(99),
-           "summary": rec.summary}
-    figures_mod._render_rdd(art, tmp_path, {})
+    rep = discover(ds, rng=np.random.default_rng(0), budget=BUDGET)
+    rec = rep.configs[0]
+    art = {"ds": ds, "report": rep, "k": BUDGET["k"], "degree": 1,
+           "rng": np.random.default_rng(99), "summary": rec.summary}
+    assert figures_mod._render_rdd(art, tmp_path, {}) is None  # no chart left out
     assert drawn["llr"][0] == pytest.approx(rec.llr, rel=1e-12)
     assert drawn["top"][0].tolist() == rec.summary["center_z"]
     assert (drawn["z"] == np.round(drawn["z"])).all()

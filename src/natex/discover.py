@@ -422,6 +422,32 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
     return Dataset(data.df_input, new_spec)
 
 
+def _known_outcomes(data: Dataset, records: list[ConfigRecord]) -> set[str]:
+    """Every candidate's outcome plus the bound spec's (issue #7)."""
+    known = {r.candidate.outcome for r in records if r.candidate.outcome is not None}
+    if data.spec.outcome is not None:
+        known.add(data.spec.outcome)
+    return known
+
+
+def best_dataset(data: Dataset, report: DiscoverReport) -> Dataset:
+    """The dataset behind ``report.best()``, given the one the run STARTED from.
+
+    The run scans many configurations, so ``data`` usually binds another
+    treatment, outcome or forcing than the reported one: figures, papers and
+    follow-up estimates of the reported configuration need this dataset. With
+    repeated running values it carries the noise of the reported scan
+    (``Dataset.break_ties``), so a new scan of it finds the reported jump.
+    Returns ``data`` when it won without noise, or when nothing was scanned.
+    """
+    best = report.best()
+    if best is None:
+        return data
+    ds = _dataset_for(data, best.candidate, _known_outcomes(data, report.configs))
+    ties = best.summary.get("ties")
+    return ds if ties is None else ds.break_ties(ties["noise_seed"])
+
+
 def _effects_for(ds: Dataset, top) -> dict:
     """``{method: {tau, se, ci, first_stage_t, weak_instrument}}`` at ``top``."""
     effects: dict = {}
@@ -769,9 +795,7 @@ def discover(
     # Issue #7: every candidate's outcome (plus the bound spec's) is reserved
     # from every scan's covariates — an outcome named by ONE candidate must
     # never feed another candidate's background model or listwise deletion.
-    known_outcomes = {r.candidate.outcome for r in records if r.candidate.outcome is not None}
-    if data.spec.outcome is not None:
-        known_outcomes.add(data.spec.outcome)
+    known_outcomes = _known_outcomes(data, records)
 
     # -- sequential execution within budget ------------------------------------
     max_configs = eff_budget["max_configs"]

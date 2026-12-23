@@ -7,7 +7,12 @@ import pytest
 
 import natex
 from natex.report.bundle import ResultsBundle, ivw_pooled
-from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
+from report_helpers import (
+    make_did_bundle,
+    make_mismatch_bundle,
+    make_rdd_bundle,
+    make_scan_payload_bundle,
+)
 
 # ---------------------------------------------------------------------------
 # session-scoped seeded runs shared across assertions (discover is the slow bit)
@@ -353,3 +358,18 @@ def test_no_outcome_bundle(tmp_path):
 
 def test_top_level_export():
     assert natex.ResultsBundle is ResultsBundle
+
+
+# ---------------------------------------------------------------------------
+# the data block describes the configuration whose effects are reported
+# ---------------------------------------------------------------------------
+
+
+def test_data_block_describes_the_winning_configuration(tmp_path):
+    bundle, _, ds = make_mismatch_bundle(tmp_path)
+    d = bundle.results["data"]
+    assert (d["treatment"], d["outcome"], d["forcing"]) == ("grant", "savings", ["income"])
+    assert d["n_rows"] == d["n_rows_input"] == len(ds.df_input)
+    assert d["row_loss"] == {}
+    # the covariates the winner was scanned with: neither outcome is among them
+    assert sorted(d["covariates"]) == ["income", "lottery"]

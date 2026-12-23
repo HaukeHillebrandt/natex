@@ -16,8 +16,13 @@ import numpy as np
 import pytest
 
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import BANNER, _fmt, _paper_context, render_paper
-from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
+from natex.report.paper import BANNER, _fmt, _fmt_loc, _paper_context, render_paper
+from report_helpers import (
+    make_did_bundle,
+    make_mismatch_bundle,
+    make_rdd_bundle,
+    make_scan_payload_bundle,
+)
 
 CONTEXT_KEYS = {
     "banner", "title", "version", "seed", "created", "data", "intake",
@@ -48,6 +53,21 @@ def test_fmt_helper():
     assert _fmt(0.123456) == "0.123"
     assert _fmt(7) == "7"
     assert _fmt(True) == "yes" and _fmt(False) == "no"
+
+
+@pytest.mark.parametrize("value, text", [
+    (2012.0, "2012"), (2004, "2004"), (41313.0, "41313"), (20240115.0, "20240115"),
+    (2024.400273, "2024.400273"), (2026.2916666666667, "2026.291667"),
+    (41250.5, "41250.5"), (0.5, "0.5"), (-0.0, "0"), (1.7e18, "1700000000000000000"),
+    # labels stay labels: an industry or postal code is not a number
+    ("5112", "5112"), ("02139", "02139"), ("east", "east"),
+    (None, "—"), (float("nan"), "—"), (float("inf"), "—"), ("", "—"), ("nan", "—"),
+    (True, "yes"),
+])
+def test_fmt_loc_keeps_years_cutoffs_and_codes_readable(value, text):
+    """Locations (T0, cutoffs, time ranges, subset values) are never rounded
+    to three significant digits: 2012 used to be printed as 2.01e+03."""
+    assert _fmt_loc(value) == text
 
 
 # ---------------------------------------------------------------------------
@@ -441,3 +461,85 @@ def test_render_latex_real_compile(tmp_path):
     assert res.compiled is True, res.message
     assert res.pdf is not None and res.pdf.exists()
     assert res.message == "compiled"
+
+
+# ---------------------------------------------------------------------------
+# title, data table and effects all describe the WINNING configuration
+# ---------------------------------------------------------------------------
+
+
+def test_title_data_table_and_effects_name_the_winning_configuration(tmp_path):
+    """The run started from lottery -> age, the effect is that of grant on
+    savings: naming the start printed the effect under the wrong treatment."""
+    pytest.importorskip("jinja2")
+    bundle, _, ds = make_mismatch_bundle(tmp_path)
+    ctx = _paper_context(bundle, "md")
+    assert ctx["title"].endswith(": grant -> savings")
+    assert ctx["data"]["treatment"] == "grant"
+    assert ctx["data"]["outcome"] == "savings"
+    assert ctx["data"]["n_rows"] == str(len(ds.df_input))
+    assert ctx["data"]["n_covariates"] == "2"
+    text = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    assert "### Effects on savings" in text
+    assert "| 2sls | 3.75 |" in text
+    assert "lottery -> age" not in text
+
+
+def test_bundle_saved_with_the_starting_dataset_is_rendered_for_the_winner(tmp_path):
+    """Bundles already on disk carry the starting dataset in ``data``."""
+    bundle, _, ds = make_mismatch_bundle(tmp_path)
+    bundle.results["data"].update(
+        treatment="lottery", outcome="age", n_rows=75, covariates=["income", "grant"],
+    )
+    ctx = _paper_context(bundle, "md")
+    assert ctx["title"].endswith(": grant -> savings")
+    assert ctx["data"]["treatment"] == "grant" and ctx["data"]["outcome"] == "savings"
+    assert ctx["data"]["n_rows"] == str(len(ds.df_input))  # the winner's own row count
+    assert ctx["data"]["n_covariates"] == "—"  # not recorded: missing, never invented
+
+
+def test_winning_start_configuration_keeps_its_full_data_table(rdd):
+    """Nothing changes for the common case: the configuration the run started
+    from won, so its row and covariate counts stand."""
+    bundle, _, ds = rdd
+    ctx = _paper_context(bundle, "md")
+    assert ctx["title"].endswith(": T -> y")
+    assert ctx["data"]["n_rows"] == str(len(ds.df))
+    assert ctx["data"]["n_covariates"] == str(len(ds.spec.covariates))
+
+
+def test_effects_heading_without_a_recorded_outcome(tmp_path):
+    """A single-scan payload from before the outcome was recorded still renders."""
+    pytest.importorskip("jinja2")
+    bundle, _ = make_scan_payload_bundle(tmp_path)
+    bundle.results["configs"][0]["candidate"]["outcome"] = None
+    text = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    assert "### Effects\n" in text
+
+
+def test_latex_effects_heading_names_the_outcome_escaped(tmp_path, monkeypatch):
+    pytest.importorskip("jinja2")
+    import natex.report.paper as paper_mod
+
+    monkeypatch.setattr(paper_mod.shutil, "which", lambda _cmd: None)
+    bundle, _, _ = make_mismatch_bundle(tmp_path)
+    bundle.results["configs"][1]["candidate"]["outcome"] = "savings_eur"
+    tex = render_paper(bundle, "latex").tex.read_text(encoding="utf-8")
+    assert "\\subsection{Effects on savings\\_eur}" in tex
+
+
+def test_paper_prints_the_policy_year_and_cutoff_in_full(tmp_path):
+    pytest.importorskip("jinja2")
+    bundle, _ = make_scan_payload_bundle(tmp_path, design="did")
+    top = bundle.results["configs"][0]["summary"]
+    top.update(t0=2012.0, window=10.0, subset_values={"naics": ["5112", "0213"], "year0": [2009.0]})
+    text = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    assert "Intervention time T0 = 2012; scan window = 10." in text
+    assert "naics in {5112, 0213}; year0 in {2009}" in text
+    top["t0"] = 2026.2916666666667
+    text = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    assert "Intervention time T0 = 2026.291667;" in text
+    assert "e+0" not in text
+
+    rdd_bundle, _, _ = make_mismatch_bundle(tmp_path / "rdd")
+    assert _paper_context(rdd_bundle, "md")["best"]["center"] == "income = 41313.25"

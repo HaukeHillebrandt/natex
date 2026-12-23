@@ -322,12 +322,14 @@ uv add 'natex-discovery[paperbanana]'
 Python API:
 
 ```python
+from natex.discover import best_dataset
 from natex.report import ResultsBundle, render_paper, research_brief
 from natex.report.figures import rdd_figures  # or did_figures
 
 bundle = ResultsBundle.from_discover(report, "out/", dataset=ds, intake=intake, seed=0)
 bundle.save()                                # out/results.json + figures/ + paper/
-figs = rdd_figures(bundle, ds, res)          # PNG and PDF per figure
+best = best_dataset(ds, report)              # data of the configuration the draft reports
+figs = rdd_figures(bundle, best, lord3_scan(best, k=50))  # PNG and PDF per figure
 draft = render_paper(bundle, format="md")    # out/paper/paper.md
 brief = research_brief(bundle, "out/")       # out/research-brief.md
 ```

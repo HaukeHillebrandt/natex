@@ -54,7 +54,7 @@ from natex.dee.debias import QueryLatticeTooLarge, dee_debias, query_lattice
 # _effective_budget is discover's own budget resolution (defaults <- plan
 # hints <- explicit dict); dee reuses it so its scan k matches the rdd
 # family's effective budget exactly.
-from natex.discover import DiscoverReport, _effective_budget, discover
+from natex.discover import DiscoverReport, _effective_budget, best_dataset, discover
 from natex.intake.analyst import IntakeReport, outcome_candidates, study
 from natex.intake.profiler import mechanical_step_column
 from natex.iv.donors import sc_placebo_test, select_donors, unit_time_matrix
@@ -393,11 +393,12 @@ def _run_rdd(
             "boundary (issue #52) — a deterministic step in time is not scan evidence of "
             "a natural experiment"
         )
-    # Figure payload (task 7): the glue re-scans ds at the same effective
-    # k/degree — presentational only, the randomization test is NOT re-run.
+    # Figure payload (task 7): the glue re-scans the BEST config's dataset
+    # (best_dataset(ds, report)) at the same effective k/degree —
+    # presentational only, the randomization test is NOT re-run.
     eff_budget = _effective_budget(intake.search_plan, budget)
     artifacts.update(
-        ds=ds, k=int(eff_budget["k"]), degree=int(eff_budget["degree"]),
+        ds=ds, report=rep, k=int(eff_budget["k"]), degree=int(eff_budget["degree"]),
         rng=fam_rng, summary=s,
     )
     p, density_p = best.p_value, s.get("density_p")
@@ -491,11 +492,10 @@ def _run_did(
     if best is None:
         return _scanless_result("did", rep, diagnostics)
     s = best.summary
-    # Figure payload (task 7): the glue rebuilds the panel and re-runs the
-    # scan at the same effective budget to recover the pretrend discovery.
+    # Figure payload (task 7): the glue rebuilds the BEST config's panel and
+    # draws the reported subset and T0 on it.
     artifacts.update(
-        ds=ds, budget=_effective_budget(intake.search_plan, budget),
-        rng=fam_rng, summary=s,
+        ds=ds, report=rep, budget=_effective_budget(intake.search_plan, budget), summary=s,
     )
     p = best.p_value
     if not _finite(p):
@@ -1400,6 +1400,39 @@ def _run_bunching(
 _DEE_GRID = 8
 
 
+def _validated_design(start: Dataset, rep: DiscoverReport) -> tuple[Dataset, str | None]:
+    """The dataset dee debiases, plus a caveat when it is not the headline one.
+
+    That is the reported rdd configuration. When the guessed outcome is one of
+    its running variables it has no outcome left to debias; then the
+    configuration of the SAME treatment that names an outcome and cleared the
+    same checks (scan p no larger than the winner's, placebo battery not
+    failed, density test not rejecting) stands in, highest LLR first. With no
+    such configuration the reported one is returned, outcome and all missing.
+    """
+    best = rep.best()
+    if best.candidate.outcome is None:
+        passed = [
+            i for i, r in enumerate(rep.configs)
+            if r.status == "scanned"
+            and r.candidate.treatment == best.candidate.treatment
+            and r.candidate.outcome is not None
+            and r.p_value <= best.p_value
+            and r.summary.get("placebo_passed") is not False
+            and _finite(r.summary.get("density_p")) and r.summary["density_p"] > ALPHA
+        ]
+        if passed:
+            i = max(passed, key=lambda j: rep.configs[j].llr)
+            c = rep.configs[i].candidate
+            return best_dataset(start, dataclasses.replace(rep, best_index=i)), (
+                f"the reported rdd configuration ({best.candidate.treatment} on "
+                f"{', '.join(best.candidate.forcing)}) leaves no outcome to debias; this family "
+                f"uses {c.treatment} on {', '.join(c.forcing)} with outcome {c.outcome}, which "
+                "passed the same checks"
+            )
+    return best_dataset(start, rep), None
+
+
 def _run_dee(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -1409,13 +1442,30 @@ def _run_dee(
     fam_rng: np.random.Generator,
     fam_dir: Path,
     artifacts: dict,
+    rdd: dict,
 ) -> FamilyResult:
-    # The survey() loop already gated on a CREDIBLE rdd family result; this
-    # runner rebuilds the same rdd Dataset and debiases over its discoveries.
-    ds = _rdd_dataset(df, intake)
+    # The survey() loop already gated on a CREDIBLE rdd family result; ``rdd``
+    # is that family's figure payload (starting dataset + discover report), and
+    # dee debiases the VALIDATED treatment, not the first planned one.
+    ds, stand_in = _validated_design(rdd["ds"], rdd["report"])
+    caveats = [FAMILIES["dee"].caveat, *([stand_in] if stand_in else [])]
+    design = {
+        "treatment": ds.spec.treatment, "outcome": ds.spec.outcome,
+        "forcing": list(ds.spec.forcing),
+    }
+    if ds.y is None:
+        return FamilyResult(
+            family="dee", status="inconclusive",
+            reason=(
+                f"the validated discovery ({design['treatment']} on "
+                f"{', '.join(design['forcing'])}) has no outcome column and no other "
+                "configuration of that treatment passed the same checks — nothing to debias"
+            ),
+            diagnostics={"caveats": caveats, **design},
+        )
     # query lattice: _DEE_GRID points per forcing dim over observed ranges
     try:
-        query = query_lattice(ds.Z, _DEE_GRID)
+        query = query_lattice(ds.Z_recorded, _DEE_GRID)
     except QueryLatticeTooLarge as exc:
         # Too many running variables for a joint grid: nothing was estimated.
         reason = f"{exc}; run `natex debias` with fewer --forcing columns or a lower --grid"
@@ -1424,10 +1474,9 @@ def _run_dee(
             no_figure_reason=f"no figure: family did not run ({reason})",
         )
     eff = _effective_budget(intake.search_plan, budget)
-    noisy = ds.break_ties(fam_rng)  # once: the scan and the debiasing read the same values
-    scan = lord3_scan(noisy, k=int(eff["k"]), degree=1, rng=fam_rng)
+    scan = lord3_scan(ds, k=int(eff["k"]), degree=1, rng=fam_rng)
     res = dee_debias(
-        noisy, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng,
+        ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng,
         full_cov=False,  # only means and weights are reported
     )
     n_experiments = len(res.vknn.experiments)
@@ -1445,7 +1494,8 @@ def _run_dee(
         "mean_cate_direct": _nanmean(res.cate_direct),
     }
     diagnostics = {
-        "caveats": [FAMILIES["dee"].caveat],
+        "caveats": caveats,
+        **design,
         "weights_strategy": res.weights.strategy,
         "scan_k": int(eff["k"]),
         "n_query": int(query.shape[0]),
@@ -1575,8 +1625,9 @@ def survey(
         fam_dir = out_dir / "families" / name
         runner_fn = globals()[f"_run_{name}"]  # module attribute: monkeypatchable
         try:
+            extra = {"rdd": family_artifacts["rdd"]} if name == "dee" else {}
             result = runner_fn(df, intake, declared, plan, budget, fam_rngs[name],
-                               fam_dir, family_artifacts.setdefault(name, {}))
+                               fam_dir, family_artifacts.setdefault(name, {}), **extra)
         except Exception as exc:  # noqa: BLE001 — DOCUMENTED isolation boundary (plan task 5):
             # a family failure must never abort the survey; BaseException
             # (KeyboardInterrupt/SystemExit) still propagates.

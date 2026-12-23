@@ -9,7 +9,9 @@ importing this module works on a core-only install; calling
 The context builder :func:`_paper_context` is a pure dict function (fully
 testable without jinja2). Every number passes through :func:`_fmt`: finite
 values become fixed-significant-digit strings, missing values become an em
-dash — the strings "nan" and "None" never reach a rendered page.
+dash — the strings "nan" and "None" never reach a rendered page. Locations
+(T0, cutoffs, time ranges, subset values) go through :func:`_fmt_loc`, which
+does not round them to three digits.
 """
 
 from __future__ import annotations
@@ -246,6 +248,17 @@ def _fmt(x, nd: int = 3) -> str:
     return f"{v:.{nd}g}"
 
 
+def _fmt_loc(x) -> str:
+    """Render-safe LOCATION or label (T0, cutoff, window, subset value): whole
+    numbers in full, other numbers to 10 significant digits, strings unchanged
+    ("5112" is a code, not a number); missing/non-finite to an em dash."""
+    if isinstance(x, str):
+        return _EM if x.strip().lower() in ("", "nan") else x
+    if isinstance(x, float) and x.is_integer():
+        return str(int(x))
+    return _fmt(x, nd=10)
+
+
 def _cards_dir(explicit: str | Path | None) -> Path | None:
     """Method-card directory: explicit arg, else the repo checkout relative to
     this file (src layout, works for editable installs), else cwd, else None
@@ -275,6 +288,36 @@ def _candidate_label(cand: dict) -> str:
     label = f"did: {treatment} over {cand.get('time') or _EM}"
     unit = cand.get("unit")
     return label if unit is None else f"{label} by {unit}"
+
+
+def _best_config(results: dict) -> dict | None:
+    """The best configuration's record, or None when nothing was scanned."""
+    configs = [c for c in (results.get("configs") or []) if isinstance(c, dict)]
+    idx = results.get("best_index")
+    return configs[int(idx)] if idx is not None and 0 <= int(idx) < len(configs) else None
+
+
+def _reported_data(results: dict) -> dict | None:
+    """The ``data`` block, always describing the best configuration.
+
+    Bundles saved before natex recorded the winner there hold the dataset the
+    run STARTED from; roles and row count then come from the winner's own
+    record, and its covariates (not recorded) stay missing.
+    """
+    data, best = results.get("data"), _best_config(results)
+    if not isinstance(data, dict) or best is None:
+        return data
+    cand, n_rows = best.get("candidate") or {}, best.get("n_rows_used")
+
+    def identity(d: dict) -> tuple:
+        rdd = cand.get("design") == "rdd"
+        own = sorted(d.get("forcing") or []) if rdd else (d.get("time"), d.get("unit"))
+        return d.get("treatment"), d.get("outcome"), own
+
+    if identity(data) == identity(cand):
+        return data if n_rows is None else {**data, "n_rows": n_rows}
+    roles = {k: cand.get(k) for k in ("treatment", "outcome", "forcing", "time", "unit")}
+    return {**data, **roles, "n_rows": n_rows, "covariates": None}
 
 
 def _passfail(x) -> str:
@@ -399,6 +442,7 @@ def _best_block(cfg: dict) -> dict:
     best = {
         "design": design,
         "label": _candidate_label(cand),
+        "outcome": cand.get("outcome"),
         "llr": _fmt(cfg.get("llr")),
         "p_value": _fmt(cfg.get("p_value")),
     }
@@ -407,9 +451,9 @@ def _best_block(cfg: dict) -> dict:
         center = summ.get("center_z") or []
         if names and len(names) == len(center):
             pairs = zip(names, center, strict=True)
-            best["center"] = ", ".join(f"{n} = {_fmt(v)}" for n, v in pairs)
+            best["center"] = ", ".join(f"{n} = {_fmt_loc(v)}" for n, v in pairs)
         else:
-            best["center"] = ", ".join(_fmt(v) for v in center) or _EM
+            best["center"] = ", ".join(_fmt_loc(v) for v in center) or _EM
         infl = summ.get("forcing_influence") or {}
         best["forcing_influence"] = (
             ", ".join(f"{k} = {_fmt(v)}" for k, v in infl.items()) or _EM
@@ -419,13 +463,13 @@ def _best_block(cfg: dict) -> dict:
         sv = summ.get("subset_values") or {}
         best["subset"] = (
             "; ".join(
-                f"{dim} in {{{', '.join(str(v) for v in vals)}}}"
+                f"{dim} in {{{', '.join(_fmt_loc(v) for v in vals)}}}"
                 for dim, vals in sv.items()
             )
             or "all units"
         )
-        best["t0"] = _fmt(summ.get("t0"))
-        best["window"] = _fmt(summ.get("window"))
+        best["t0"] = _fmt_loc(summ.get("t0"))
+        best["window"] = _fmt_loc(summ.get("window"))
     return best
 
 
@@ -491,10 +535,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         for cfg in configs
     ]
 
-    best_index = r.get("best_index")
-    best_cfg = None
-    if best_index is not None and 0 <= int(best_index) < len(configs):
-        best_cfg = configs[int(best_index)]
+    best_cfg = _best_config(r)
     best = _best_block(best_cfg) if best_cfg else None
     validation = _validation_block(best_cfg) if best_cfg else None
     effects = (best_cfg.get("summary") or {}).get("effects") if best_cfg else None
@@ -525,7 +566,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         relpath = rel if Path(rel).is_absolute() else f"../{rel}"
         figures.append({"name": entry.get("name") or _EM, "relpath": relpath})
 
-    data = _data_context(r.get("data"))
+    data = _data_context(_reported_data(r))
     version = r.get("natex_version") or _EM
     title = "Automated natural-experiment discovery report"
     if data is not None and data["treatment"] != _EM:

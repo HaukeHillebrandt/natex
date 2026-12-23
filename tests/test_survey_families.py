@@ -544,20 +544,23 @@ def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     assert dee.reason == "no validated rdd discovery to debias"
 
 
-def _force_dee(monkeypatch):
-    """dee applicable without the gp extra and gated open by a credible rdd."""
+def _open_the_dee_gates(monkeypatch):
+    """dee applicable without the gp extra, and the real rdd family result
+    marked credible: which design dee receives is under test, not the verdict."""
     from natex.survey import runner as runner_mod
 
-    real = importlib.util.find_spec
+    real, real_rdd = importlib.util.find_spec, runner_mod._run_rdd
     monkeypatch.setattr(
         importlib.util, "find_spec",
         lambda name, *a: object() if name in ("torch", "gpytorch") else real(name, *a),
     )
-    monkeypatch.setattr(
-        runner_mod, "_run_rdd",
-        lambda *a, **k: FamilyResult(family="rdd", status="credible",
-                                     reason="forced credible (test)"),
-    )
+
+    def credible_rdd(*args, **kwargs):
+        res = real_rdd(*args, **kwargs)
+        res.status = "credible"
+        return res
+
+    monkeypatch.setattr(runner_mod, "_run_rdd", credible_rdd)
     return runner_mod
 
 
@@ -567,7 +570,7 @@ def test_dee_oversized_query_grid_skipped_rest_kept(monkeypatch, tmp_path):
     survey.json are untouched."""
     import json
 
-    runner_mod = _force_dee(monkeypatch)
+    runner_mod = _open_the_dee_gates(monkeypatch)
     monkeypatch.setattr(
         runner_mod, "lord3_scan", lambda *a, **k: pytest.fail("dee scan started")
     )
@@ -579,7 +582,9 @@ def test_dee_oversized_query_grid_skipped_rest_kept(monkeypatch, tmp_path):
     df["T"] = (df["v0"] > 0).astype(int)
     df["y"] = df["T"] + rng.normal(size=250)
     out = tmp_path / "out"
-    res = survey(df, rng=np.random.default_rng(0), out_dir=out, budget=_BUDGET)
+    # max_configs=1: the reported design is T on all eight columns (v0 is the outcome guess)
+    res = survey(df, rng=np.random.default_rng(0), out_dir=out,
+                 budget={**_BUDGET, "max_configs": 1})
     dee = res.families["dee"]
     assert dee.status == "skipped", (dee.status, dee.reason, dee.error)
     assert "8^" in dee.reason and "limit" in dee.reason
@@ -594,7 +599,7 @@ def test_dee_oversized_query_grid_skipped_rest_kept(monkeypatch, tmp_path):
 def test_dee_never_asks_for_full_covariances(monkeypatch, tmp_path):
     """The survey reports only means and weights, so the ensemble step must
     not build a (grid points) x (grid points) matrix."""
-    runner_mod = _force_dee(monkeypatch)
+    runner_mod = _open_the_dee_gates(monkeypatch)
     seen = {}
 
     def spy(ds, query, scan, **kwargs):
@@ -631,6 +636,123 @@ def test_dee_runs_after_credible_rdd(tmp_path):
     assert dee.status in {"credible", "inconclusive"}, dee.reason
     assert "w_debias" in dee.key_numbers
     assert dee.key_numbers["n_experiments"] >= 0
+
+
+def _coin_first_df(outcome_is_running=False, seed=0, n=300):
+    """'coin' is a coin flip and the first binary column; the valid design is
+    admitted = (points >= 55). With ``outcome_is_running`` the first numeric
+    column, which natex guesses to be the outcome, is the running variable."""
+    rng = np.random.default_rng(seed)
+    points = rng.uniform(0.0, 100.0, n)
+    admitted = ((points >= 55.0) ^ (rng.random(n) < 0.02)).astype(int)
+    salary = rng.normal(30.0, 3.0, n) + 2.0 * admitted
+    first, second = ("points", "salary") if outcome_is_running else ("salary", "points")
+    cols = {"points": points, "salary": salary}
+    return pd.DataFrame({first: cols[first], second: cols[second],
+                         "coin": rng.integers(0, 2, n), "admitted": admitted})
+
+
+def test_dee_debiases_the_validated_treatment(monkeypatch, tmp_path):
+    """dee only starts because the rdd family validated a discovery: it must
+    debias THAT one, not the configuration the run was started from."""
+    from natex.survey import runner as runner_mod
+
+    _open_the_dee_gates(monkeypatch)
+    seen = []
+    real = runner_mod.dee_debias
+
+    def spy(ds, *args, **kwargs):
+        seen.append(ds.spec)
+        return real(ds, *args, **kwargs)
+
+    monkeypatch.setattr(runner_mod, "dee_debias", spy)
+    out = tmp_path / "out"
+    # max_configs=2: only coin ~ points and admitted ~ points, both with an outcome
+    res = survey(_coin_first_df(), rng=np.random.default_rng(0), out_dir=out,
+                 budget={**_BUDGET, "max_configs": 2})
+    best = res.families["rdd"].diagnostics["best_candidate"]
+    assert (best["treatment"], best["forcing"]) == ("admitted", ["points"])
+    assert [(s.treatment, s.outcome, s.forcing) for s in seen] == [
+        ("admitted", "salary", ["points"])
+    ]
+    dee = res.families["dee"]
+    assert dee.status in {"credible", "inconclusive"}, dee.reason
+    assert {k: dee.diagnostics[k] for k in ("treatment", "outcome", "forcing")} == {
+        "treatment": "admitted", "outcome": "salary", "forcing": ["points"],
+    }
+    assert "- treatment: admitted" in (out / "report.md").read_text(encoding="utf-8")
+
+
+def test_dee_uses_a_validated_configuration_of_the_same_treatment_with_an_outcome(
+    monkeypatch, tmp_path
+):
+    """The full scan's winner is admitted ~ salary, points: it uses the guessed
+    outcome as a running variable. admitted ~ points passed the same checks,
+    so dee debiases that one and says so."""
+    _open_the_dee_gates(monkeypatch)
+    res = survey(_coin_first_df(), rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+                 budget=_BUDGET)
+    best, dee = res.families["rdd"].diagnostics["best_candidate"], res.families["dee"]
+    assert (best["treatment"], best["outcome"]) == ("admitted", None)
+    assert dee.diagnostics["treatment"] == "admitted"
+    assert dee.diagnostics["outcome"] == "salary"
+    assert dee.diagnostics["forcing"] == ["points"]
+    assert any("leaves no outcome to debias" in c for c in dee.diagnostics["caveats"])
+
+
+def test_dee_never_stands_in_a_configuration_that_failed_a_check():
+    """Same treatment and an outcome are not enough: a larger scan p, a failed
+    placebo battery or a rejecting (or missing) density test all disqualify."""
+    from natex.data.spec import Dataset, DatasetSpec
+    from natex.discover import ConfigRecord, DiscoverReport
+    from natex.intake.plans import DesignCandidate
+    from natex.survey.runner import _validated_design
+
+    df = _coin_first_df(n=60)
+    start = Dataset(df, DatasetSpec(treatment="coin", outcome="salary", forcing=["points"],
+                                    covariates=["points"]))
+
+    def record(treatment, forcing, outcome, p=0.01, placebo=True, density=0.5):
+        return ConfigRecord(
+            candidate=DesignCandidate(design="rdd", treatment=treatment, forcing=forcing,
+                                      outcome=outcome),
+            source="exhaustive", status="scanned", llr=9.0, p_value=p,
+            summary={"placebo_passed": placebo, "density_p": density},
+        )
+
+    winner = record("admitted", ["salary", "points"], None)
+
+    def chosen(*others):
+        rep = DiscoverReport(configs=[winner, *others], searched={}, best_index=0,
+                             guidance_log_path=None)
+        ds, caveat = _validated_design(start, rep)
+        assert ds.spec.treatment == "admitted"  # never the coin
+        return ds.spec.outcome, caveat is not None
+
+    good = record("admitted", ["points"], "salary")
+    assert chosen(good) == ("salary", True)
+    assert chosen(record("admitted", ["points"], "salary", placebo=None)) == ("salary", True)
+    for bad in (
+        record("coin", ["points"], "salary"),
+        record("admitted", ["points"], "salary", p=0.02),
+        record("admitted", ["points"], "salary", placebo=False),
+        record("admitted", ["points"], "salary", density=0.01),
+        record("admitted", ["points"], "salary", density=float("nan")),
+    ):
+        assert chosen(bad) == (None, False)
+
+
+def test_dee_is_inconclusive_when_the_validated_design_has_no_outcome(monkeypatch, tmp_path):
+    """The guessed outcome turned out to be the running variable: there is no
+    outcome left to debias, and dee must not fall back to another treatment."""
+    _open_the_dee_gates(monkeypatch)
+    res = survey(_coin_first_df(outcome_is_running=True), rng=np.random.default_rng(0),
+                 out_dir=tmp_path / "out", budget=_BUDGET)
+    best, dee = res.families["rdd"].diagnostics["best_candidate"], res.families["dee"]
+    assert (best["treatment"], best["outcome"]) == ("admitted", None)
+    assert dee.status == "inconclusive"
+    assert "no outcome" in dee.reason
+    assert dee.diagnostics["treatment"] == "admitted"
 
 
 # ---------------------------------------------------------------- guidance

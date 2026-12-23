@@ -235,3 +235,98 @@ def test_colliding_figure_stems_keep_each_payload(monkeypatch, tmp_path, family,
     repeated, reason = survey_figures.render_family_figures(family, artifacts, tmp_path)
     assert reason is None
     assert repeated == figures
+
+
+# ---------------------------------------------------------------------------
+# charts show the configuration whose verdict stands beside them
+# ---------------------------------------------------------------------------
+
+
+def _coin_first_df(seed=0, n=300):
+    """'coin' (a coin flip) is the first binary column, so the run starts from
+    it; the real design is admitted = (points >= 55)."""
+    rng = np.random.default_rng(seed)
+    points = rng.uniform(0.0, 100.0, n)
+    admitted = ((points >= 55.0) ^ (rng.random(n) < 0.02)).astype(int)
+    return pd.DataFrame({
+        "salary": rng.normal(30.0, 3.0, n) + 2.0 * admitted, "points": points,
+        "coin": rng.integers(0, 2, n), "admitted": admitted,
+    })
+
+
+def _spy(monkeypatch, name):
+    from natex.report import figures as report_figures
+
+    calls, real = [], getattr(report_figures, name)
+
+    def wrapper(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(report_figures, name, wrapper)
+    return calls
+
+
+def test_rdd_charts_are_drawn_from_the_reported_configuration(monkeypatch, tmp_path):
+    pytest.importorskip("matplotlib")
+    scatter, density = _spy(monkeypatch, "discovery_scatter"), _spy(monkeypatch, "density_hist")
+    rdd = survey(_coin_first_df(), rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+                 budget=_BUDGET).families["rdd"]
+    best = rdd.diagnostics["best_candidate"]
+    assert best["treatment"] == "admitted"
+    assert rdd.no_figure_reason is None
+    (_, llr), kwargs = scatter[0]
+    assert kwargs["names"] == best["forcing"]
+    # the colour scale of the chart ends at the LLR in the table beside it
+    assert np.max(llr) == pytest.approx(rdd.key_numbers["llr"], rel=1e-9)
+    assert density[0][1]["p_value"] == rdd.key_numbers["density_p"]
+
+
+def test_rdd_charts_are_left_out_when_the_redrawn_scan_differs(monkeypatch, tmp_path):
+    """No chart rather than a chart of something else; the effects forest is
+    built from the reported numbers and stays."""
+    pytest.importorskip("matplotlib")
+    from natex.survey import runner as runner_mod
+
+    real = runner_mod.render_family_figures
+
+    def other_llr(name, artifacts, out_dir):
+        if name == "rdd":
+            artifacts["summary"] = {**artifacts["summary"], "llr": 1e6}
+        return real(name, artifacts, out_dir)
+
+    monkeypatch.setattr(runner_mod, "render_family_figures", other_llr)
+    rdd = survey(_coin_first_df(), rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+                 budget={**_BUDGET, "max_configs": 2}).families["rdd"]
+    assert set(rdd.figures) == {"effect_forest"}
+    assert rdd.no_figure_reason.startswith("no figure:")
+
+
+def test_did_chart_is_drawn_from_the_reported_configuration(monkeypatch, tmp_path):
+    """Panel with a random binary column 'audit' ahead of the policy 'law'
+    (region east, from 2014): the gap chart shows the reported subset and T0."""
+    pytest.importorskip("matplotlib")
+    rng = np.random.default_rng(0)
+    rows = []
+    for u in range(20):
+        east = u < 12
+        level = rng.normal(20.0, 3.0)
+        for year in range(2006, 2022):
+            on = east and year >= 2014
+            rows.append((f"c{u:02d}", "east" if east else "west", year,
+                         level + 4.0 * on + rng.normal(), int(rng.random() < 0.5), int(on)))
+    df = pd.DataFrame(rows, columns=["county", "region", "year", "wage", "audit", "law"])
+    pretrend = _spy(monkeypatch, "pretrend_plot")
+    out = tmp_path / "out"
+    did = survey(df, rng=np.random.default_rng(0), out_dir=out,
+                 budget={"q": 9, "restarts": 2}).families["did"]
+    assert did.diagnostics["best_candidate"]["treatment"] == "law"
+    assert did.no_figure_reason is None
+    (times, gaps, t0), kwargs = next(c for c in pretrend if c[1]["stem"] == "did_pretrend")
+    assert t0 == did.key_numbers["t0"] == 2014.0
+    # the post-T0 gaps average to the reported difference-in-differences effect
+    post = np.asarray(times) >= t0
+    assert np.average(gaps[post], weights=kwargs["n"][post]) == pytest.approx(
+        did.key_numbers["tau_dd"], rel=1e-9
+    )
+    assert "| t0 | 2014 |" in (out / "report.md").read_text(encoding="utf-8")

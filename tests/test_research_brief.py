@@ -13,7 +13,12 @@ import pytest
 from natex.report.bundle import ResultsBundle
 from natex.report.paper import _fmt
 from natex.report.research_brief import research_brief
-from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
+from report_helpers import (
+    make_did_bundle,
+    make_mismatch_bundle,
+    make_rdd_bundle,
+    make_scan_payload_bundle,
+)
 
 HEADINGS = (
     "## Discovery context",
@@ -156,3 +161,30 @@ def test_package_export():
     import natex.report
 
     assert natex.report.research_brief is research_brief
+
+
+# ---------------------------------------------------------------------------
+# effects carry their outcome; years, cutoffs and codes are printed in full
+# ---------------------------------------------------------------------------
+
+
+def test_brief_context_and_effects_name_the_winning_treatment_and_each_outcome(tmp_path):
+    """Two blocks with the same heading used to carry two different effects
+    without saying which outcome each one was about."""
+    bundle, _, _ = make_mismatch_bundle(tmp_path)
+    text = research_brief(bundle, tmp_path).read_text(encoding="utf-8")
+    assert "- Treatment: grant; outcome: savings" in text
+    assert "For rdd: grant ~ income, effect on savings:" in text
+    assert "For rdd: lottery ~ income, effect on age:" in text
+    assert "income = 41313.25" in text
+
+
+def test_brief_prints_years_and_codes_in_full(tmp_path):
+    bundle, _ = make_scan_payload_bundle(tmp_path, design="did")
+    bundle.results["configs"][0]["summary"].update(
+        t0=2012.0, window=10.0, subset_values={"naics": ["5112", "0213"]},
+    )
+    text = research_brief(bundle, tmp_path).read_text(encoding="utf-8")
+    assert "Onset T0 = 2012; window = 10" in text
+    assert "What other policies changed at t = 2012 that could affect naics in {5112, 0213}?" in text
+    assert "e+0" not in text

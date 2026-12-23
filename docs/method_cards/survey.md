@@ -187,7 +187,10 @@ dee carries three gates on top of the shared row/column requirements:
   exists only for scale and is not exercised by the survey.
 - **runtime gate** — dee runs only after a `credible` rdd family result: it debiases a
   VALIDATED discovery, and without one it is `skipped` with the reason "no validated rdd
-  discovery to debias".
+  discovery to debias". It debiases the validated treatment, named in the dee section with
+  its outcome and running variables. When the reported configuration uses the guessed outcome
+  as a running variable, a configuration of the same treatment that passed the same checks
+  stands in (a caveat says so); without one the verdict is `inconclusive`.
 - **grid-size gate** — with seven or more running variables the query lattice would pass its
   cap; dee is then `skipped` with the size as the reason, and every other family keeps its
   result. `natex debias` with fewer `--forcing` columns or a lower `--grid` still works.
