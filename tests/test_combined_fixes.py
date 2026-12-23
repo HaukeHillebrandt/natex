@@ -314,6 +314,31 @@ def test_which_verdict_wins(monkeypatch, tmp_path, family, corrected, changes, s
     assert (res.status, said in res.reason) == (status, True), res.reason
 
 
+# ------------------------------------ whole numbers x calendar time
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_rdd_never_scans_calendar_time(monkeypatch, tmp_path, extra):
+    """The noise in repeated values made the years of a policy panel scannable:
+    the start date of the policy came out as a "credible" running-variable cutoff."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12])
+    unit, year = np.repeat(np.arange(30), 22), np.tile(np.arange(2000, 2022), 30)
+    policy = ((unit % 2 == 0) & (year >= 2010)).astype(int)
+    df = pd.DataFrame({"unit": [f"u{u:02d}" for u in unit], "year": year, "policy": policy})
+    if extra:
+        df["sales"] = rng.normal(size=len(df)) + 2.0 * policy
+    res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                 unit="unit", time="year")
+    rdd = res.families["rdd"]
+    path = tmp_path / "families" / "rdd" / "discover_report.json"
+    scanned = [c["candidate"]["forcing"] for c in json.loads(path.read_text())["configs"]]
+    assert scanned == ([["sales"]] if extra else [])
+    assert rdd.status == ("null" if extra else "inconclusive"), rdd.reason
+    if not extra:
+        assert "year" in rdd.reason and "calendar time" in rdd.reason
+
+
 # ------------------------------------ one generator
 
 

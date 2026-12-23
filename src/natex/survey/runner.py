@@ -219,7 +219,8 @@ def _outcome_role_columns(intake: IntakeReport) -> set[str]:
 def _rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
     """First ranked rdd candidate via ``intake.prepare``; else a constructed spec
     mirroring ``Dataset.from_csv`` defaults (covariates = all minus outcome-role
-    columns; forcing = profiled forcing candidates minus {treatment, outcome})."""
+    columns; forcing = profiled forcing candidates minus {treatment, outcome} and
+    minus time-like columns)."""
     idx = _first_candidate_index(intake, "rdd")
     if idx is not None:
         return intake.prepare(df, candidate=idx)
@@ -235,7 +236,10 @@ def _rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
     )
     reserved = {treatment, outcome} | _outcome_role_columns(intake)
     covariates = [c for c in df2.columns if c not in reserved]
-    forcing = [c for c in profile.forcing_candidates if c in covariates]
+    # discover() scans the bound forcing whatever it is, so the rule of
+    # enumerate_role_configs has to hold here too: never calendar time.
+    forcing = [c for c in profile.forcing_candidates
+               if c in covariates and c not in _time_like_columns(intake)]
     spec = DatasetSpec(
         treatment=treatment, outcome=outcome, forcing=forcing, covariates=covariates
     )
@@ -315,6 +319,7 @@ def _scanless_result(family: str, rep: DiscoverReport, diagnostics: dict) -> Fam
     reason = (
         f"no {family} configuration could be scanned "
         f"({searched['n_invalid']} invalid of {searched['n_total']} enumerated)"
+        + "".join(f"; {e['column']}: {e['reason']}" for e in searched.get("excluded", ()))
     )
     return FamilyResult(
         family=family, status="inconclusive", reason=reason, diagnostics=diagnostics,
