@@ -730,6 +730,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         "searched_windows": list(res.windows),
         "restarts": res.restarts,
         "degree": degree,
+        "searched_dims": list(panel.dim_names),  # the columns that groups were formed from
         "left_out_dims": left_out,
     }
     # Advisory hooks after validation, before effects (spec 6c) — see _run_rdd.

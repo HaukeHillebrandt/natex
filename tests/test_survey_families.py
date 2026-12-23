@@ -104,7 +104,8 @@ def test_panel_shape_end_to_end(tmp_path):
     assert list(res.families) == list(FAMILY_ORDER)  # all seven present
 
     did = res.families["did"]
-    assert did.status in {"credible", "null"}, did.reason
+    # no column groups the states: the scan runs, but has nothing to compare
+    assert did.status == "inconclusive", did.reason
     assert np.isfinite(did.key_numbers["p_value"])
 
     sc = res.families["sc"]

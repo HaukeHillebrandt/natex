@@ -397,6 +397,30 @@ def test_shared_treatment_tells_groups_from_rows():
     assert discover_mod.shared_treatment(half[::12].astype(float), size[::12], 50) is None
 
 
+# ------------------------------------ policy search without groups
+
+
+@pytest.mark.parametrize("region", [False, True])
+def test_did_needs_a_column_that_groups_the_units(monkeypatch, tmp_path, region):
+    """One state of 30 starts a policy, the file has no other column: the search
+    sees only the whole panel, before and after. That is no "null". With regions
+    of which half adopts, the search may also return the whole panel, but then a
+    column that groups the states was there."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 3])
+    unit, year = np.repeat(np.arange(30), 14), np.tile(np.arange(2000, 2014), 30)
+    policy = ((unit % 2 == 0 if region else unit == 3) & (year >= 2007)).astype(int)
+    df = pd.DataFrame({"state": [f"s{u:02d}" for u in unit], "year": year, "policy": policy,
+                       "y": rng.normal(size=unit.size) + 2.0 * policy})
+    if region:
+        df["region"] = np.where(unit < 14, "north", "south")
+    did = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                 unit="state", time="year").families["did"]
+    assert did.diagnostics["subset_values"] == {}  # the whole panel
+    assert did.status == "inconclusive", did.reason
+    assert ("no column describes groups" in did.reason) == (not region), did.reason
+
+
 # ------------------------------------ one generator
 
 

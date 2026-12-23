@@ -187,7 +187,8 @@ def test_declared_time_binds_the_did_family_over_candidate_guesses(tmp_path):
     did = res.families["did"]
     assert "time column must be numeric" not in (did.error or "")
     assert "time column must be numeric" not in did.reason
-    assert did.status in ("credible", "null"), (did.status, did.reason, did.error)
+    # the file has no column that groups the units: the scan runs, nothing to compare
+    assert did.status == "inconclusive", (did.status, did.reason, did.error)
     assert did.diagnostics.get("searched") is not None
 
 

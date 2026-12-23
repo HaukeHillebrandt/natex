@@ -583,6 +583,12 @@ def _run_did(
     p = best.p_value
     if s.get("scan_note"):
         status, reason = "inconclusive", s["scan_note"]
+    elif s.get("searched_dims") == []:
+        # No column to form groups from: whatever its p, the search compared all
+        # units before with all units after.
+        status, reason = "inconclusive", (
+            "no column describes groups of units, so there is no comparison group"
+        )
     elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
     elif scan_status != "credible":

@@ -114,10 +114,11 @@ seven families together.
   `inconclusive` with the reason. A clean policy that starts on one date gets no further than
   that: no unit's treatment changes before the start, so there is no early change to test for.
   A search that returned the side that did not adopt is `inconclusive` too: its checks say
-  nothing about the side that did. Groups are searched without a time trend when a yes/no
-  policy starts on one date (`--did-degree` overrides this), and for every yes/no policy the
-  columns with one value per date are left out. A before/after dummy that switches for
-  everybody is `invalid`: no comparison group.
+  nothing about the side that did. So is every file without a column that groups the units:
+  the search then only sees the whole panel, before and after. Groups are searched without a
+  time trend when a yes/no policy starts on one date (`--did-degree` overrides this), and for
+  every yes/no policy the columns with one value per date are left out. A before/after dummy
+  that switches for everybody is `invalid`: no comparison group.
 - **kink** — min Holm-adjusted kink p across the tested cutoffs ≤ ALPHA, where the
   per-cutoff p is the nominal HC1 p for a cross-sectional running variable and the
   **placebo-calibrated p** for a calendar-time (time-like) running variable: the same
