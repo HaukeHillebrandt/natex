@@ -99,6 +99,12 @@ SC_ALPHA = 0.10
 # card, "Time as the running variable"): with N shifted cutoffs the smallest
 # attainable p is 1/(N+1), so fewer than 19 positions cannot clear ALPHA.
 MIN_PLACEBO_CUTOFFS = 19
+# iv: rows that share the value of an instrument (the years of a state, the people of a
+# household) are not separate cases. If they were copies of each other, the variances would be
+# sum(n^2) / sum(n) times larger, n = rows per state. Up to this factor the verdict stands: a
+# person entered twice changes nothing, and with a third of the units in two identical rows
+# the 95% interval still held the truth in 92% of simulated files.
+MAX_ROWS_PER_CASE = 1.5
 # At most this many shifted cutoffs per declared cutoff. Deliberately not raised with
 # the number of declared dates: placebo windows overlap, so a finer grid adds little
 # information (3 dates on 59 positions: noise is called credible in 12-14% of series).
@@ -1240,23 +1246,42 @@ def _run_iv(
     artifacts: dict,
 ) -> FamilyResult:
     numeric = _numeric_columns(intake)
-    guesses = [g.column for g in intake.understanding.treatments if g.column in df.columns]
-    guesses += intake.profile.treatment_candidates
+    named = [g.column for g in intake.understanding.treatments if g.column in df.columns]
+    yes_no = intake.profile.treatment_candidates
+    guesses = [*named, *yes_no]
     if not guesses:
         raise ValueError("no treatment candidate available for the iv family")
     # The first guess is often the first yes/no column, and that can be a declared
-    # instrument (a lottery): it is never the treatment.
-    treatment = next((c for c in guesses if c not in declared.instruments), None)
-    if treatment is None:
-        names = ", ".join(declared.instruments)
+    # instrument (a lottery): it is never the treatment. Nor is a column with one value.
+    left = list(dict.fromkeys(
+        c for c in guesses if c not in declared.instruments and df[c].nunique() > 1
+    ))
+    unclear = None
+    if not left:
+        unclear = (
+            "every possible treatment column is a declared instrument "
+            f"({', '.join(declared.instruments)})"
+        )
+    elif guesses[0] in declared.instruments and named in ([], yes_no):
+        # Without an analyst the guesses are the yes/no columns in file order. Behind an
+        # instrument, the next one can just as well be a covariate (female) or a RESULT of the
+        # treatment (passed the exam), above all if the treatment is a number (hours).
+        numbers = outcome_candidates(
+            intake.profile, intake.understanding, df,
+            (declared.unit, declared.time, *declared.instruments),
+        )
+        if len(left) > 1 or len(numbers) > 1:
+            unclear = (
+                f"the first yes/no column ({guesses[0]}) is a declared instrument, and more than "
+                "one other column can be the treatment"
+            )
+    if unclear:
         return FamilyResult(
             family="iv", status="needs_input",
-            reason=(
-                f"every possible treatment column is a declared instrument ({names}); name the "
-                "treatment with `natex instruments --treatment`"
-            ),
+            reason=f"{unclear}; name the treatment with `natex instruments --treatment`",
             diagnostics={"caveats": [FAMILIES["iv"].caveat]},
         )
+    treatment = left[0]
 
     dropped: dict[str, str] = {}
     pool: list[str] = []
@@ -1312,11 +1337,17 @@ def _run_iv(
         # Figure payload (task 7): forest of the 2SLS row (+ finite AR interval).
         artifacts["estimate"] = est
 
-    unit = declared.unit or next((u for u, _ in intake.profile.panel_candidates), None)
-    per_unit = []  # selected instruments that never change within a unit of several rows
-    if unit in df.columns and df[unit].duplicated().any():
-        per_unit = [c for c in search.selected if (df.groupby(unit)[c].nunique() <= 1).all()]
-        diagnostics["one_value_per_unit"] = per_unit
+    # Selected instruments with one value per state, or one per year: far fewer cases than rows.
+    panel = next(iter(intake.profile.panel_candidates), (None, None))
+    shared: list[tuple[str, list[str]]] = []
+    for by in (declared.unit or panel[0], declared.time or panel[1]):
+        if by not in df.columns:
+            continue
+        rows = df[by].value_counts()
+        if float((rows**2).sum() / rows.sum()) > MAX_ROWS_PER_CASE:
+            same = [c for c in search.selected if (df.groupby(by)[c].nunique() <= 1).all()]
+            shared += [(by, same)] if same else []
+    diagnostics["one_value_per"] = dict(shared)
 
     if not search.selected:
         status, reason = "null", "no instrument selected from the declared pool"
@@ -1354,13 +1385,14 @@ def _run_iv(
             "no finite range of effects fits the instruments (the set assumes "
             "equal noise in all rows)"
         )
-    elif per_unit:
+    elif shared:
         # F and the intervals count every row; no clustered version exists yet.
+        by, same = min(shared, key=lambda item: df[item[0]].nunique())
         status = "inconclusive"
         reason = (
-            f"{', '.join(per_unit)} has one value per {unit}, so {len(df)} rows are only "
-            f"{df[unit].nunique()} separate cases and the first-stage F and the interval "
-            f"look too good; use one row per {unit}"
+            f"{', '.join(same)} has one value per {by}, so {len(df)} rows are only "
+            f"{df[by].nunique()} separate cases and the first-stage F and the interval "
+            f"look too good; use one row per {by} (below 80 rows with `natex instruments`)"
         )
     else:
         f_used = key_numbers["first_stage_F"]
@@ -1373,8 +1405,10 @@ def _run_iv(
             f"{len(search.selected)} instrument(s) selected with "
             f"first-stage F={f_used:.1f}{tail}"
         )
+    # Both columns are guesses: the verdict has to say what it is about.
+    about = f"effect of {treatment} on {outcome}" if outcome else f"treatment {treatment}"
     return FamilyResult(
-        family="iv", status=status, reason=reason,
+        family="iv", status=status, reason=f"{about}: {reason}",
         key_numbers=key_numbers, diagnostics=diagnostics,
         no_figure_reason=(
             "no figure: selection-only run (no outcome column)"

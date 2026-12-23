@@ -361,6 +361,7 @@ def test_a_declared_instrument_is_never_the_treatment(monkeypatch, tmp_path, ins
                   instruments, tmp_path)
     assert iv.diagnostics["treatment"] == "enrolled", iv.reason
     assert iv.status == "credible", iv.reason
+    assert "effect of enrolled on income" in iv.reason
     assert iv.key_numbers["tau"] == pytest.approx(2.0, abs=0.5)
 
 
@@ -375,6 +376,29 @@ def test_iv_asks_for_the_treatment_if_every_yes_no_column_is_an_instrument(monke
     iv = _iv_only(monkeypatch, df, ["g1", "g2"], tmp_path)
     assert iv.status == "needs_input", iv.reason
     assert "g1, g2" in iv.reason and "natex instruments" in iv.reason
+
+
+@pytest.mark.parametrize("columns", [
+    ["won", "hours", "passed", "wage"],  # treatment = hours; passing the exam is a result of it
+    ["won", "hours", "female", "wage"],
+    ["won", "near", "female", "enrolled", "wage"],
+])
+def test_iv_asks_if_the_file_does_not_say_which_column_is_the_treatment(
+    monkeypatch, tmp_path, columns,
+):
+    """The next yes/no column after the lottery was taken as the treatment, whatever it was:
+    "credible" for an effect of passing the exam on the hours of training before it."""
+    rng = np.random.default_rng(5)
+    won, near, ability = rng.integers(0, 2, 900), rng.integers(0, 2, 900), rng.normal(size=900)
+    hours = 20 + 8 * won + 6 * near + 4 * ability + rng.normal(0, 4, 900)
+    df = pd.DataFrame({
+        "won": won, "near": near, "hours": hours, "enrolled": (hours > 27) * 1,
+        "passed": (0.15 * hours + 0.5 * ability + rng.normal(size=900) > 4) * 1,
+        "female": rng.integers(0, 2, 900), "wage": 0.2 * hours + ability + rng.normal(size=900),
+    })[columns]
+    iv = _iv_only(monkeypatch, df, [c for c in ("won", "near") if c in columns], tmp_path)
+    assert iv.status == "needs_input", iv.reason
+    assert "natex instruments --treatment" in iv.reason
 
 
 @pytest.mark.parametrize("other", ["urban", "election", "crisis"])

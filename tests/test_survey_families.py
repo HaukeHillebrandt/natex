@@ -476,6 +476,40 @@ def test_iv_does_not_count_the_years_of_a_state_as_separate_cases(monkeypatch, t
     assert {v.status for v in verdicts(1.0, per_state=False, seeds=3)} == {"credible"}
 
 
+@pytest.mark.parametrize("twice", [1, 120])
+def test_iv_a_few_people_with_two_rows_do_not_void_a_lottery(monkeypatch, tmp_path, twice):
+    """One person entered twice among 800 rows, or the households of a household lottery:
+    "800 rows are only 799 separate cases" turned a sound design into "inconclusive"."""
+    _only("iv", monkeypatch)
+    rng = np.random.default_rng(1)
+    who = np.r_[np.arange(800 - twice), np.arange(twice)]
+    won, ability = rng.integers(0, 2, 800)[who], rng.normal(size=800)[who]
+    enrolled = (1.6 * won + 0.7 * ability + rng.normal(size=800) > 0.8).astype(int)
+    df = pd.DataFrame({"person": [f"p{i:03d}" for i in who], "enrolled": enrolled, "won": won,
+                       "income": 2.0 * enrolled + 0.8 * ability + rng.normal(size=800)})
+    iv = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, instruments=["won"],
+                unit="person").families["iv"]
+    assert iv.status == "credible", iv.reason
+    assert iv.key_numbers["tau"] == pytest.approx(2.0, abs=0.5)
+
+
+@pytest.mark.parametrize("declare", [True, False])
+def test_iv_does_not_count_the_states_of_a_year_as_separate_cases(monkeypatch, tmp_path, declare):
+    """An oil price has one value per year for all states: the same fault as one per state."""
+    _only("iv", monkeypatch)
+    verdicts = []
+    for seed in range(12):
+        df = _states_and_years(seed, 0.0, per_state=True)  # the same file, roles exchanged
+        df = df.assign(state=[f"s{y - 2000:02d}" for y in df["year"]],
+                       year=[2000 + int(s[1:]) for s in df["state"]])
+        roles = {"unit": "state", "time": "year"} if declare else {}
+        verdicts.append(survey(df, rng=np.random.default_rng(seed), out_dir=tmp_path,
+                               instruments=["z"], **roles).families["iv"])
+    assert "credible" not in {v.status for v in verdicts}
+    told = [v for v in verdicts if v.status == "inconclusive"]
+    assert told and all("one row per year" in v.reason for v in told)
+
+
 # ---------------------------------------------------------------- sc
 
 

@@ -188,9 +188,12 @@ degree. `outcome=None` runs selection only — discovery never reads the outcome
 AR set count every row. When an instrument has one value per state and the file has one row
 per state and year, both halves hold the same states, and columns of random numbers can pass
 the strength check on both. There is no clustered version yet: use one row per state.
-`natex survey` checks this for the unit it knows (`--unit`, or a recognized panel) and says
-`inconclusive`. `natex instruments` does not check it. An instrument that changes only once
-or twice per unit has the same problem and is not caught.
+The same holds for one value per year, such as an oil price. `natex survey` checks this for
+the unit and the time it knows (`--unit`, `--time`, or a recognized panel) and says
+`inconclusive`, unless almost every unit has one row only: with sum(n²)/sum(n) ≤ 1.5 (n = rows
+per unit) the 95% interval still held the truth in 92% of files or more. `natex instruments`
+does not check it. An instrument that changes only once or twice per unit has the same
+problem and is not caught.
 
 ## SC donor selection protocol (ADH 2010)
 

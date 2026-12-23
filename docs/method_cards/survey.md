@@ -152,11 +152,14 @@ together.
   over-identification (Hansen J) p is ≤ ALPHA or the Anderson–Rubin set is not a finite
   interval. By construction J calls about 5% of valid multi-instrument designs
   `inconclusive`; J cannot see a fault that all instruments share, and with one instrument
-  there is no J at all. A selected instrument with one value per unit (`--unit`, or the unit
-  of a recognized panel) in a file with several rows per unit is `inconclusive` too: every
-  row counts as a separate case, so 20 states over 30 years look like 600 (see `iv_sc.md`).
+  there is no J at all. A selected instrument with one value per unit or per date (`--unit`
+  and `--time`, or a recognized panel) in a file with several rows for each is
+  `inconclusive` too: every row counts as a separate case, so 20 states over 30 years look
+  like 600 (see `iv_sc.md`). A few units with two rows do not matter (`MAX_ROWS_PER_CASE`).
   The treatment is the first guess that is not a declared instrument; if none is left, the
-  verdict is `needs_input`. Treatment and outcome are guesses: check both in the report.
+  verdict is `needs_input`. It is so too when the first yes/no column is an instrument and
+  more than one other column can be the treatment (a yes/no column, or a number beside the
+  outcome). Treatment and outcome are guesses; the reason names both.
 - **sc** — in-space +1-rank RMSPE-ratio placebo p ≤ SC_ALPHA = 0.10. The coarser gate is a
   granularity rationale, not a lower bar: the +1-rank p has granularity 1/(n_used+1), so
   with few usable placebo donors 0.05 is often unattainable by construction. Fewer than 5
