@@ -173,6 +173,8 @@ def _scan_payload_config(payload: dict) -> dict | None:
         }
         if payload.get("coarse") is not None:
             summary["coarse"] = payload["coarse"]
+        if payload.get("ties") is not None:
+            summary["ties"] = payload["ties"]
     else:
         return None
     return {

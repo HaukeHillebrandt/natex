@@ -120,15 +120,16 @@ def _render_rdd(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
     from natex.rdd.lord3 import lord3_scan
     from natex.validate.placebo import signed_distance
 
-    ds = art["ds"]
+    ties = art["summary"].get("ties") or {}
+    ds = art["ds"].break_ties(ties.get("noise_seed", art["rng"]))  # the reported scan's values
     res = lord3_scan(ds, k=art["k"], degree=art["degree"], rng=art["rng"])
     if res.discoveries:
         idx = [d.center_index for d in res.discoveries]
         llr = np.array([d.llr for d in res.discoveries], dtype=float)
         top = res.top(_TOP_M)
         _record(figs, "discovery_scatter", report_figures.discovery_scatter(
-            ds.Z[idx], llr,
-            top_centers=ds.Z[[d.center_index for d in top]],
+            ds.Z_recorded[idx], llr,
+            top_centers=ds.Z_recorded[[d.center_index for d in top]],
             top_normals=np.array([d.normal for d in top], dtype=float),
             names=list(ds.spec.forcing),
             out_dir=fig_dir, stem="rdd_discovery_scatter",

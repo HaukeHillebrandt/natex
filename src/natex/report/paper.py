@@ -348,12 +348,16 @@ def _effects_rows(design: str, effects) -> list[dict]:
     if not isinstance(effects, dict):
         return rows
     if design == "rdd":
+        if "error" in effects:  # the effect step failed after a finished scan
+            effects = {"2sls": {"reason": effects["error"]}}
         for name in ("2sls", "wald"):
             block = effects.get(name)
             if not isinstance(block, dict):
                 continue
             ci = block.get("ci") or [None, None]
-            if block.get("weak_instrument"):
+            if block.get("reason"):  # no estimate: say why instead of blaming the instrument
+                flags = str(block["reason"])
+            elif block.get("weak_instrument"):
                 flags = f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})"
             else:
                 flags = _EM
@@ -432,6 +436,9 @@ def _validation_block(cfg: dict) -> dict:
     design = cand.get("design") or _EM
     v = {"design": design, "p_value": _fmt(cfg.get("p_value"))}
     if design == "rdd":
+        no_verdict = (summ.get("ties") or {}).get("inconclusive")
+        if no_verdict:  # paper and brief print it beside the p-value it qualifies
+            v["p_value"] += f", inconclusive: {no_verdict}"
         v["placebo"] = _passfail(summ.get("placebo_passed"))
         holm = summ.get("placebo_holm")
         if isinstance(holm, dict):

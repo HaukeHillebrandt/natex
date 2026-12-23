@@ -83,7 +83,16 @@ Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
 
 1. **Hyperplane tie convention** (item 23): the neighborhood center lies on every
    candidate hyperplane; membership is explicit — signed distance ≥ 0 ⇒ group 1.
-2. **Failure paths**: a neighborhood that cannot be scored is skipped and reported;
-   missing statistics serialize to JSON null, never 0.0 (house rule).
-3. **One rng**: a single `numpy.random.Generator` flows through every stochastic call
+2. **Repeated running values** (age in years, exam marks): rows with the same value
+   cannot be cut apart. `natex discover`, `natex debias` and `natex survey` therefore call
+   `Dataset.break_ties` once: every value that occurs more than once moves by seeded
+   noise, at most half-way to the next recorded value. Every step reads the same noisy
+   values; outputs show the recorded ones. A column with fewer than 20 different values
+   takes no noise. `ties.n_uncut` counts the neighborhoods that still could not be cut;
+   above 10% the scan is `inconclusive`. A direct call of `lord3_scan` adds no noise:
+   give it `ds.break_ties(rng)`.
+3. **Failure paths**: a neighborhood that cannot be scored is skipped and reported;
+   missing statistics serialize to JSON null, never 0.0 (house rule). With only one
+   recorded running value on a side, 2SLS is null with a `reason`; the Wald estimate stays.
+4. **One rng**: a single `numpy.random.Generator` flows through every stochastic call
    (scan, null replicas, estimation), so runs replay bitwise given the seed.

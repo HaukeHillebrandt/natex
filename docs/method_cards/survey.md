@@ -92,6 +92,8 @@ Design-specific `credible` gates (ALPHA = 0.05 unless stated):
 
 - **rdd** — scan p ≤ ALPHA, placebo battery passed, density p > ALPHA. A failed placebo
   battery demotes with the audit-3 phrasing "descriptive only — placebo battery failed".
+  A scan in which tied running values kept more than 10% of the neighborhoods from being
+  cut is `inconclusive` whatever its p (see `lord3.md`).
   A treatment that is a global deterministic step in a time column is a mechanical
   rediscovery of the design's own adoption boundary (issue #52) and is `inconclusive`
   whatever its scan p.

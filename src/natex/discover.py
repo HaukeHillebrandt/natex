@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.spec import Dataset, DatasetSpec
+from natex.data.spec import MIN_RUNNING_VALUES, Dataset, DatasetSpec
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
@@ -33,7 +33,7 @@ from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
-from natex.rdd.lord3 import lord3_scan
+from natex.rdd.lord3 import LoRD3Result, lord3_scan
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
 from natex.validate.density import density_test
@@ -57,6 +57,10 @@ _BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse"
                     "fallback_inference": None}
 
 _DESIGNS = ("auto", "rdd", "did")
+
+# Tied running values: with a larger share of centers that could not be cut, a
+# scan is inconclusive (it can miss a jump, or place it elsewhere).
+MAX_UNCUT_SHARE = 0.10
 
 # Per-config failures that are isolated (status="failed", sweep continues);
 # never a bare except — programming errors still propagate.
@@ -426,6 +430,7 @@ def _effects_for(ds: Dataset, top) -> dict:
             "tau": est.tau, "se": est.se, "ci": list(est.ci),
             "first_stage_t": est.first_stage_t,
             "weak_instrument": est.weak_instrument,
+            **({"reason": est.reason} if est.reason else {}),
         }
     return effects
 
@@ -447,10 +452,39 @@ def _effects_by_outcome(ds: Dataset, top, outcome_candidates) -> dict:
     return by_outcome
 
 
+def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
+    """What tied running values did to a scan of ``ds``; None without ties.
+
+    ``ds`` is the copy from ``Dataset.break_ties``. ``inconclusive`` says in
+    words why the scan proves neither a jump nor its absence, or is None: too
+    many centers could not be cut, or ties are left because every forcing
+    column has too few different values to take noise.
+    """
+    if not ds.n_tied:
+        return None
+    n_centers = ds.n if res.centers is None else len(res.centers)
+    why = []
+    if res.n_uncut > MAX_UNCUT_SHARE * n_centers:
+        why.append(f"{res.n_uncut} of {n_centers} neighborhoods could not be cut (tied values)")
+    n_values = {c: ds.df[c].nunique() for c in ds.spec.forcing}
+    if max(n_values.values()) < MIN_RUNNING_VALUES:  # no column took noise: the ties are left
+        why += [f"{c} has only {m} different value{'s' * (m != 1)}" for c, m in n_values.items()]
+        why.append(f"natex needs {MIN_RUNNING_VALUES} to tell a jump from a slope")
+    moved = (ds.Z != ds.Z_recorded).any(axis=0)
+    return {
+        "n_tied_rows": ds.n_tied,
+        "noise_in": [c for c, m in zip(ds.spec.forcing, moved, strict=True) if m],
+        "noise_seed": ds.noise_seed,
+        "n_centers": n_centers, "n_uncut": res.n_uncut,
+        "inconclusive": "; ".join(why) or None,
+    }
+
+
 def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
              hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
     """LoRD3 scan + randomization/placebo/density + local 2SLS effects."""
     k, q, degree = int(budget["k"]), int(budget["q"]), int(budget["degree"])
+    ds = ds.break_ties(rng)  # once: every step below reads the same values
     coarse_block, geometry, search = None, None, None
     if budget["coarse"]:
         # Geometry depends only on Z_std (identical across null replicas):
@@ -472,8 +506,10 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
         )
     else:
         res = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    ties = tie_report(ds, res)
     if not res.discoveries:
-        raise ValueError("no scoreable neighborhood")
+        cause = f": {ties['inconclusive']}" if ties and ties["inconclusive"] else ""
+        raise ValueError(f"no scoreable neighborhood{cause}")
     rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
                               geometry=geometry, search=search)
     top = res.discoveries[0]
@@ -481,7 +517,7 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
     dens = density_test(ds, top)
     summary = {
         "design": "rdd",
-        "center_z": ds.Z[top.center_index].tolist(),
+        "center_z": ds.Z_recorded[top.center_index].tolist(),
         "normal": top.normal.tolist(),
         "forcing_influence": dict(
             zip(ds.spec.forcing, np.abs(top.normal).tolist(), strict=True)
@@ -498,6 +534,8 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
         "density_se": dens.se,
         "coarse": coarse_block,
     }
+    if ties is not None:
+        summary["ties"] = ties
     # Advisory hooks after validation, before effects (spec 6c); the audit
     # fires even when outcome is None — it is about the design, and a veto is
     # a flag only: effects below are computed regardless.
@@ -510,7 +548,7 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
     # AFTER the hooks so their payloads stay byte-stable across the feature.
     summary["top_discoveries"] = [
         {
-            "center_z": ds.Z[d.center_index].tolist(),
+            "center_z": ds.Z_recorded[d.center_index].tolist(),
             "llr": d.llr,
             "normal": d.normal.tolist(),
             "forcing_influence": dict(
@@ -519,7 +557,13 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
         }
         for d in res.top(int(budget["report_top_m"]))
     ]
-    summary["effects"] = _effects_for(ds, top) if ds.y is not None else {}
+    summary["effects"] = {}
+    if ds.y is not None:
+        try:
+            summary["effects"] = _effects_for(ds, top)
+        except _CONFIG_EXCEPTIONS as exc:
+            # Never lose a finished scan to its effect step.
+            summary["effects"] = {"error": str(exc)}
     summary["effects_by_outcome"] = _effects_by_outcome(ds, top, outcome_candidates)
     return float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary
 

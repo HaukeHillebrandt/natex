@@ -522,9 +522,9 @@ def rdd_figures(
     summary = _best_summary(bundle)
     figs: dict[str, FigurePaths] = {}
     figs["discovery_scatter"] = discovery_scatter(
-        dataset.Z[idx],
+        dataset.Z_recorded[idx],
         llr,
-        top_centers=dataset.Z[[d.center_index for d in top]],
+        top_centers=dataset.Z_recorded[[d.center_index for d in top]],
         top_normals=np.array([d.normal for d in top], dtype=float),
         names=list(dataset.spec.forcing),
         out_dir=out,

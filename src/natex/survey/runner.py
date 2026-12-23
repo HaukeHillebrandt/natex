@@ -407,6 +407,10 @@ def _run_rdd(
             f"mechanical rediscovery — treatment {best.candidate.treatment!r} is a "
             f"deterministic step in the time column {mechanical!r}, not a natural experiment"
         )
+    elif (s.get("ties") or {}).get("inconclusive"):
+        # Tied running values hid cuts from the scan: it proves neither a jump
+        # nor its absence, whatever its p.
+        status, reason = "inconclusive", s["ties"]["inconclusive"]
     elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
     elif p > ALPHA:
@@ -447,12 +451,18 @@ def _run_rdd(
         "n_configs_scanned": rep.searched["n_scanned"],
     }
     diagnostics["placebo_holm_by_covariate"] = holm
-    eff = (s.get("effects") or {}).get("2sls")
+    if s.get("ties"):
+        diagnostics["ties"] = s["ties"]
+    effects = s.get("effects") or {}
+    eff = effects.get("2sls")
     if eff:
         key_numbers.update(
             tau_2sls=eff["tau"], se_2sls=eff["se"],
             ci_low_2sls=eff["ci"][0], ci_high_2sls=eff["ci"][1],
         )
+    why_no_effect = effects.get("error") or (eff or {}).get("reason")
+    if why_no_effect:
+        diagnostics["effect_2sls"] = why_no_effect
     diagnostics["best_candidate"] = best.candidate.model_dump()
     return FamilyResult(
         family="rdd", status=status, reason=reason,
@@ -1414,9 +1424,10 @@ def _run_dee(
             no_figure_reason=f"no figure: family did not run ({reason})",
         )
     eff = _effective_budget(intake.search_plan, budget)
-    scan = lord3_scan(ds, k=int(eff["k"]), degree=1, rng=fam_rng)
+    noisy = ds.break_ties(fam_rng)  # once: the scan and the debiasing read the same values
+    scan = lord3_scan(noisy, k=int(eff["k"]), degree=1, rng=fam_rng)
     res = dee_debias(
-        ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng,
+        noisy, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng,
         full_cov=False,  # only means and weights are reported
     )
     n_experiments = len(res.vknn.experiments)

@@ -179,6 +179,8 @@ writes `out/results.json`. Report to the user:
   and the local likelihood ratio (LLR); the best configuration is ranked by scan
   p-value before LLR (LLRs are not comparable across forcing dimensions);
 - the scan p-value;
+- `ties`, if present (running values that repeat, such as age in years): with
+  `ties.inconclusive` set, the scan shows neither a jump nor its absence — say so;
 - the validation battery: randomization test, placebo battery (intercept-continuity
   tests with Holm correction, not side-means), density test;
 - effects, both `2sls` and `wald`: `tau`, `se`, `ci`, `first_stage_t`,

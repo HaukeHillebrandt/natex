@@ -39,6 +39,7 @@ class EffectEstimate:
     n_used: int = 0  # members with finite y actually used
     ar_ci: tuple[float, float] | None = None  # weak-IV-robust AR/Fieller interval (2SLS only)
     ar_kind: str | None = None  # "interval" | "empty" | "disjoint" | "unbounded"
+    reason: str | None = None  # why the estimate is NaN, when it could not be computed
 
 
 def _oriented_side(Tm: np.ndarray, group1: np.ndarray) -> np.ndarray:
@@ -87,7 +88,7 @@ def _package(tau, se, method, fs_jump, fs_t, n_used, ar_ci=None, ar_kind=None):
     )
 
 
-def _nan_estimate(method, fs_jump, fs_t, n_used):
+def _nan_estimate(method, fs_jump, fs_t, n_used, reason=None):
     """Underdetermined estimate: NaN effect (never 0.0), instrument flagged weak."""
     nan = float("nan")
     return EffectEstimate(
@@ -99,6 +100,7 @@ def _nan_estimate(method, fs_jump, fs_t, n_used):
         first_stage_t=fs_t,
         weak_instrument=True,
         n_used=n_used,
+        reason=reason,
     )
 
 
@@ -150,6 +152,20 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     if not g.any() or g.all():
         return _nan_estimate("2sls", *_fallback_first_stage(T_all, s_all, g1_all, "2sls"), n_used)
     gf = g.astype(float)
+    # A side with one distinct running value has a level but no slope: the four
+    # columns below lose a rank, and neither the effect nor the first stage is
+    # identified. Judged on the recorded values, because the noise of
+    # Dataset.break_ties makes values different but adds no slope.
+    r = dataset.standardize(dataset.Z_recorded[[d.center_index, *m[keep]]]) @ d.normal
+    r = (r[1:] - r[0]) / max(float(np.ptp(r)), np.finfo(float).tiny)
+    if np.linalg.matrix_rank(np.c_[np.ones(n_used), r, r * gf, gf]) < 4:
+        nan = float("nan")
+        return _nan_estimate(
+            "2sls", nan, nan, n_used,
+            reason="one side of the cut has only one value of the running variable, so its "
+                   "slope cannot be estimated; use a larger k, or the Wald estimate, "
+                   "which ignores the slope",
+        )
     controls = np.c_[np.ones(n_used), s, s * gf]
     Zmat = np.c_[controls, gf]
     Xmat = np.c_[controls, Tm]
@@ -162,8 +178,9 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     fs_jump, fs_t = _first_stage(Tm, controls, gf)
     # Weak-IV-robust AR/Fieller set (audit section 3 adopted): k = 1 with the
     # frozen oriented side indicator as the instrument and [1, s, s*g] as the
-    # partialled controls, on the same finite-y rows. n_used >= 8 guarantees
-    # dof = n - 3 - 1 >= 4, so the set is always defined here.
+    # partialled controls, on the same finite-y rows. n_used >= 8 gives
+    # dof = n - 3 - 1 >= 4, and two running values per side leave variation in
+    # the instrument after partialling, so the set is defined here.
     ar = ar_confidence_set(ym, Tm, gf[:, None], controls=np.c_[s, s * gf])
     return _package(
         beta[-1],

@@ -435,6 +435,8 @@ found errors. [docs/math_audit_final.md](docs/math_audit_final.md) governs every
   floor; the legacy code indexed reverse neighbours with an absolute floor.
 - **Sharp splits** are scored by boundary likelihood suprema instead of dropped.
 - **Hyperplane ties**: signed distance at or above zero is group 1, the centre included.
+- **Repeated running values** (age in years, exam marks) are spread out once by seeded
+  noise, at most half-way to the next value; outputs show the recorded values.
 - **Density falsification** runs on the signed distance along the frozen discovered normal
   and is documented as a falsification test only.
 

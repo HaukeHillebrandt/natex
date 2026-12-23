@@ -22,6 +22,7 @@ from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
 from natex.did.suddds import resolve_default_model, suddds_scan
 from natex.discover import discover as run_discover
+from natex.discover import tie_report
 from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
 from natex.intake.analyst import study as run_study
@@ -56,6 +57,19 @@ def main() -> None:
 
 
 _clean = jsonable  # extracted to natex.jsonutil; alias kept for the commands below
+
+
+def _echo_ties(n_rows: int, ties: dict | None) -> None:
+    """Say what tied running values did to the scan; silent without ties."""
+    if ties is None:
+        return
+    noise = ", ".join(ties["noise_in"]) or "no column"
+    typer.echo(
+        f"tied values: {ties['n_tied_rows']} of {n_rows} rows (seeded noise in: {noise}); "
+        f"{ties['n_uncut']} of {ties['n_centers']} neighborhoods could not be cut"
+    )
+    if ties["inconclusive"]:
+        typer.echo(f"inconclusive: {ties['inconclusive']}")
 
 
 @app.command()
@@ -447,6 +461,7 @@ def _discover_plan(
         f"best: {_candidate_line(best.candidate)}  "
         f"llr={best.llr:.2f}  p={best.p_value:.3f}"
     )
+    _echo_ties(best.n_rows_used, best.summary.get("ties"))
     typer.echo(f"report: {path}")
     typer.echo(f"results: {bundle_path}")
 
@@ -578,6 +593,7 @@ def discover(
         covariates=covariates.split(",") if covariates else "auto",
     )
     rng = np.random.default_rng(seed)
+    ds = ds.break_ties(rng)  # once: every step below reads the same values
     coarse_block, geometry, search = None, None, None
     if coarse:
         geometry = build_geometry(ds.Z_std, k)
@@ -597,28 +613,23 @@ def discover(
         )
     else:
         res = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    ties = tie_report(ds, res)
     if not res.discoveries:
         # Issue #28: the audit-item-21 fast path skips every treatment-
         # homogeneous neighborhood, so a well-separated dataset can yield an
         # empty scan — exit cleanly (mirrors the did branch) instead of
         # tracebacking inside randomization_test.
-        typer.echo(
-            "no scoreable neighborhood: every size-k neighborhood is "
+        cause = (ties or {}).get("inconclusive") or (
+            "every size-k neighborhood is "
             "treatment-homogeneous; try a larger --k or check the forcing columns"
         )
+        typer.echo(f"no scoreable neighborhood: {cause}")
         raise typer.Exit(code=1)
     rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
                               geometry=geometry, search=search)
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
     dens = density_test(ds, top)
-    effects = {}
-    if ds.y is not None:
-        for est in (local_2sls(ds, top), wald_estimate(ds, top)):
-            effects[est.method] = {
-                "tau": est.tau, "se": est.se, "ci": list(est.ci),
-                "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
-            }
     payload = _clean(
         {
             # Issue #29: record the run's roles (the RESOLVED spec forcing, so
@@ -633,7 +644,7 @@ def discover(
                      "observed_max_llr": rand.observed_max_llr},
             "discoveries": [
                 {
-                    "center_z": ds.Z[d.center_index].tolist(),
+                    "center_z": ds.Z_recorded[d.center_index].tolist(),
                     "llr": d.llr,
                     "normal": d.normal.tolist(),
                     "forcing_influence": dict(
@@ -649,10 +660,12 @@ def discover(
                 "placebo_note": placebo.note,
                 "density_p": dens.p_value, "density_se": dens.se,
             },
-            "effects": effects,
+            "effects": {},  # filled in below
+            **({"ties": ties} if ties is not None else {}),
             **({"coarse": coarse_block} if coarse_block is not None else {}),
         }
     )
+    # Written before the effect step, so that an error there cannot lose the scan.
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(payload, indent=1))
     typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
@@ -661,16 +674,32 @@ def discover(
             f"coarse-to-fine: scanned {coarse_block['frac_centers_scanned']:.1%} of centers "
             f"(n_coarse={n_coarse}, top_m={coarse_block['top_m']})"
         )
-    typer.echo(f"top center (raw z): {ds.Z[top.center_index]}")
+    _echo_ties(ds.n, ties)
+    typer.echo(f"top center (raw z): {ds.Z_recorded[top.center_index]}")
     placebo_txt = (
         "— (no non-forcing covariate was testable; battery vacuous)"
         if placebo.passed is None
         else str(placebo.passed)
     )
     typer.echo(f"placebo passed: {placebo_txt}   density p: {dens.p_value:.3f}")
-    if effects:
-        e = effects["2sls"]
-        typer.echo(f"2SLS tau={e['tau']:.3f} CI=({e['ci'][0]:.3f},{e['ci'][1]:.3f}) weak_iv={e['weak_instrument']}")
+    if ds.y is not None:
+        effects = {}
+        for est in (local_2sls(ds, top), wald_estimate(ds, top)):
+            effects[est.method] = {
+                "tau": est.tau, "se": est.se, "ci": list(est.ci),
+                "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
+                **({"reason": est.reason} if est.reason else {}),
+            }
+        payload["effects"] = _clean(effects)
+        (out / "results.json").write_text(json.dumps(payload, indent=1))
+        e, name = effects["2sls"], "2SLS"
+        if "reason" in e:
+            typer.echo(f"2SLS: not available ({e['reason']})")
+            e, name = effects["wald"], "Wald"
+        typer.echo(
+            f"{name} tau={e['tau']:.3f} CI=({e['ci'][0]:.3f},{e['ci'][1]:.3f}) "
+            f"weak_iv={e['weak_instrument']}"
+        )
     typer.echo(f"results: {out / 'results.json'}")
 
 
@@ -991,16 +1020,18 @@ def debias(
         )
         raise typer.Exit(code=2) from None
     rng = np.random.default_rng(seed)
-    res_scan = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    noisy = ds.break_ties(rng)  # once: every step below reads the same values
+    res_scan = lord3_scan(noisy, k=k, degree=degree, rng=rng)
+    ties = tie_report(noisy, res_scan)
     if q_null > 0:
         rand = randomization_test(
-            ds, res_scan, Q=q_null, rng=rng, scan_kwargs={"k": k, "degree": degree}
+            noisy, res_scan, Q=q_null, rng=rng, scan_kwargs={"k": k, "degree": degree}
         )
         m_prime_used = select_m_prime(res_scan, rand.null_max_llrs)
     else:
         m_prime_used = int(m_prime)
     res = dee_debias(
-        ds, query, res_scan, m_prime=m_prime_used, k_prime=k_prime,
+        noisy, query, res_scan, m_prime=m_prime_used, k_prime=k_prime,
         t_side=t_side, weighting=weighting, rng=rng,
         full_cov=False,  # the payload holds only means and sds
     )
@@ -1034,6 +1065,7 @@ def debias(
                     "obs_cate": obs,
                     "bias_obs": bias,
                     "noise_var": nv,
+                    **({"reason": eff.reason} if eff.reason else {}),
                 }
                 for e, eff, used, obs, bias, nv in zip(
                     res.vknn.experiments, res.effects, res.used.tolist(),
@@ -1052,11 +1084,13 @@ def debias(
                 ),
             },
             "diagnostics": res.diagnostics,
+            **({"ties": ties} if ties is not None else {}),
         }
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "dee_result.json").write_text(json.dumps(payload, indent=1))
     diag = res.diagnostics
+    _echo_ties(ds.n, ties)
     typer.echo(
         f"experiments: {diag['n_experiments']} repaired, "
         f"{diag['n_experiments_used']} used (m_prime={m_prime_used})"
