@@ -113,6 +113,11 @@ def test_time_words_inside_other_words_do_not_make_a_column_calendar_time():
         "timestamp", "week", "period", "days_since_o1", "Days since launch",
         "release_date", "releaseDate", "Publication date", "caldate", "time_index", "time_idx",
         "event_time",
+        # calendar words written as one word
+        "yearmon", "yearqtr", "yearquarter", "yearweek", "yearmonth", "monthyear", "monthnum",
+        "startdate", "enddate", "eventdate", "datenum", "fiscalyear", "decimalyear",
+        "calendaryear", "dayofyear", "weekofyear", "timeperiod", "timeindex", "timestep",
+        "survey_yearmon",
     )
     df = pd.DataFrame({name: values for name in (*not_time, *time)})
     flagged = {c.name for c in profile(df).columns if c.is_time_like}

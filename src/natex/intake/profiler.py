@@ -16,7 +16,12 @@ import pandas as pd
 # "monthly_income" never match.
 _TIME_WORDS = frozenset(
     "date dates datetime timestamp caldate year years yearmonth month months quarter quarters "
-    "day days week weeks period periods wave waves".split()
+    "day days week weeks period periods wave waves "
+    # several of them written as one word
+    "yearmon yearqtr yearquarter yearweek monthyear yearnum monthnum weeknum datenum "
+    "yearid monthid weekid dateid startdate enddate eventdate fiscalyear calendaryear "
+    "decimalyear dayofyear dayofmonth weekofyear timeperiod timepoint timeindex timeidx "
+    "timeid timestep".split()
 )
 # "t" and "time" count only as the full name ("t_stat" is a statistic, "Training
 # time (hours)" a duration), or in one of these names of a clock. Whatever this
