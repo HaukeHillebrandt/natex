@@ -10,13 +10,16 @@ failures are recorded, never dropped, and never fabricate numbers
 (``llr``/``p_value`` stay ``None``; NaN serializes to null, never 0).
 
 Statistics are reused verbatim from the scan/validate/estimate modules —
-this module adds NO new inference code (audit 1 lineage). Discovery never
+this module adds NO new inference code (audit 1 lineage) except one
+multiplication: the best configuration's p times the number scanned
+(:func:`_correct_for_search`). Discovery never
 reads the outcome; effects are estimated only when the candidate names one.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,7 +63,10 @@ _BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse"
                     "did_degree": None,
                     # issue #55: None (default refusal) | "permutation" — opt-in
                     # effect-leg inference when the placebo pool is unusable.
-                    "fallback_inference": None}
+                    "fallback_inference": None,
+                    # Most null replicas for calibrating the best configuration
+                    # again (_correct_for_search); enough for 500 configurations.
+                    "q_rerun_max": 9999}
 
 _DESIGNS = ("auto", "rdd", "did")
 
@@ -178,14 +184,21 @@ class DiscoverReport:
 
     configs: list[ConfigRecord]
     searched: dict  # spec 6b coverage: counts, effective budget, candidate split
-    best_index: int | None  # argmax llr over scanned configs; None if none scanned
+    best_index: int | None  # see best(); None if none scanned
     guidance_log_path: str | None
+    # best()'s p corrected for the number of configurations it was picked
+    # from, see _correct_for_search; None if none scanned
+    multiplicity: dict | None = None
 
     def best(self) -> ConfigRecord | None:
         """The scanned config with the smallest fitted-null p, ties broken by
         LLR. Raw LLRs are not comparable across configurations with different
         forcing dimensions (a random decoy in one dimension can out-score a
-        real jump in three), so the calibrated p ranks first."""
+        real jump in three), so p ranks first.
+
+        Its ``p_value`` is valid for that configuration alone. As the smallest
+        of all scanned ones it is NOT calibrated for the search: judge the
+        design on ``multiplicity["p_corrected"]``."""
         return None if self.best_index is None else self.configs[self.best_index]
 
     def to_json(self) -> str:
@@ -194,6 +207,7 @@ class DiscoverReport:
             "searched": self.searched,
             "best_index": self.best_index,
             "guidance_log_path": self.guidance_log_path,
+            "multiplicity": self.multiplicity,
         }
         return json.dumps(jsonable(payload), indent=1)
 
@@ -553,8 +567,13 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
     if not res.discoveries:
         cause = f": {ties['inconclusive']}" if ties and ties["inconclusive"] else ""
         raise ValueError(f"no scoreable neighborhood{cause}")
-    rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
-                              geometry=geometry, search=search)
+
+    def calibrate(n_replicas: int):
+        return randomization_test(ds, res, Q=n_replicas, rng=rng,
+                                  scan_kwargs={"k": k, "degree": degree},
+                                  geometry=geometry, search=search)
+
+    rand = calibrate(q)
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
     dens = density_test(ds, top)
@@ -608,7 +627,8 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
             # Never lose a finished scan to its effect step.
             summary["effects"] = {"error": str(exc)}
     summary["effects_by_outcome"] = _effects_by_outcome(ds, top, outcome_candidates)
-    return float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary
+    return (float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary,
+            calibrate)
 
 
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
@@ -632,8 +652,12 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
                       bins=bins, degree=degree, rng=rng, panel=panel)
     if not res.discoveries:
         raise ValueError("no qualifying discovery")
-    rand = panel_randomization_test(ds, res, Q=q, rng=rng,
-                                    scan_kwargs={"bins": bins, "degree": degree})
+
+    def calibrate(n_replicas: int):
+        return panel_randomization_test(ds, res, Q=n_replicas, rng=rng,
+                                        scan_kwargs={"bins": bins, "degree": degree})
+
+    rand = calibrate(q)
     top = res.discoveries[0]
     comp = composition_test(panel, top)
     # anticipation_test refits its own nuisance on the pre-period sub-panel
@@ -705,7 +729,69 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         if review is not None:
             effects["gess"]["vetoed_by_guidance"] = bool(review.get("veto", False))
     summary["effects"] = effects
-    return float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary
+    return (float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary,
+            calibrate)
+
+
+def _rank_key(rec: ConfigRecord) -> tuple[float, float]:
+    """Smallest p first, ties by the larger LLR; missing values last."""
+    p, v = rec.p_value, rec.llr
+    p = p if p is not None and np.isfinite(p) else float("inf")
+    v = v if v is not None and np.isfinite(v) else float("-inf")
+    return (p, -v)
+
+
+_LEVEL = 0.05  # what the corrected p is compared with; a test ties it to the survey's ALPHA
+
+
+def _times(p: float, m: int) -> float:
+    """Bonferroni. Rounded, so that 12 * (1/240) is 0.05 and not a hair above.
+    The order inside min keeps a missing p missing (NaN)."""
+    return min(round(m * p, 12), 1.0)
+
+
+def _correct_for_search(records: list[ConfigRecord], best_index: int | None,
+                        calibrate: Callable | None, budget: dict) -> dict | None:
+    """The best configuration's p, corrected for being the best of m.
+
+    Every scanned p is valid for its own configuration. The smallest of m of
+    them is below 0.05 far more often than 5% of the time when there is
+    nothing to find, so it is multiplied by m. With q replicas the product
+    cannot go below m / (q + 1), which is too coarse or even above 0.05. So
+    the best configuration ALONE is calibrated again with m (q + 1) - 1 fresh
+    replicas, about as many as the whole scan used, unless its p is above 0.05
+    anyway. The product then moves in steps of 1 / (q + 1), like the p of a
+    single configuration. Over pure noise it ends at or below 0.05 in at most
+    m * (0.05 / m) = 5% of the searches, however the best one was picked.
+
+    ``q_rerun_max`` caps the rerun. ``p_corrected`` stays None, with the
+    reason in ``unresolved``, when the cap is below the 20 m - 1 replicas that
+    can reach 0.05 at all, or when the rerun fails: that is no evidence for or
+    against the design.
+    """
+    if best_index is None:
+        return None
+    m = sum(r.status == "scanned" for r in records)
+    p, q = records[best_index].p_value, int(budget["q"])
+    needed, limit = round(m / _LEVEL) - 1, int(budget["q_rerun_max"])
+    n_replicas = min(m * (q + 1) - 1, limit)
+    block = {"n_configs": m, "p_value": p, "q": q, "p_rerun": None, "q_rerun": None,
+             "p_corrected": None, "unresolved": None}
+    if p > _LEVEL or q >= max(needed, n_replicas):  # settled by the first pass
+        block["p_corrected"] = _times(p, m)
+    elif n_replicas < needed:
+        block["unresolved"] = (
+            f"{m} configurations need {needed} null replicas, the limit is {limit} "
+            "(budget key q_rerun_max)"
+        )
+    else:
+        try:
+            p = float(calibrate(n_replicas).p_value)
+        except _CONFIG_EXCEPTIONS as exc:
+            block["unresolved"] = f"the rerun of the best of {m} configurations failed: {exc}"
+        else:
+            block.update(p_rerun=p, q_rerun=n_replicas, p_corrected=_times(p, m))
+    return block
 
 
 def discover(
@@ -747,6 +833,12 @@ def discover(
     ``top_discoveries`` table — the ``budget["report_top_m"]`` (default 20)
     LLR-ranked discoveries with their locations (issue #36: localization work
     needs more than the single best ``center_z``).
+
+    Each configuration's p is valid for that configuration alone. The best
+    one's, corrected for the number scanned, is in ``report.multiplicity``
+    (:func:`_correct_for_search`): it may take a rerun of that one
+    configuration with more replicas, after all scans and from the same
+    ``rng``, so no other number changes.
 
     With ``guidance``, three ADVISORY hooks fire per scanned config, in this
     order (the contract MockBackend response lists rely on):
@@ -827,7 +919,8 @@ def discover(
     # -- sequential execution within budget ------------------------------------
     max_configs = eff_budget["max_configs"]
     n_attempted = 0
-    for rec in records:
+    best_index = best_calibrate = None
+    for i, rec in enumerate(records):
         if rec.status == "invalid":
             continue
         if max_configs is not None and n_attempted >= int(max_configs):
@@ -844,7 +937,7 @@ def discover(
             rec.n_rows_used = ds.n_rows_used
             rec.row_loss = ds.top_row_loss()
             runner = _run_rdd if rec.candidate.design == "rdd" else _run_did
-            llr, p_value, n_disc, summary = runner(
+            llr, p_value, n_disc, summary, calibrate = runner(
                 ds, eff_budget, rng, hooks, outcome_candidates or ()
             )
         except _CONFIG_EXCEPTIONS as exc:
@@ -856,6 +949,10 @@ def discover(
         rec.p_value = p_value
         rec.n_discoveries = n_disc
         rec.summary = summary
+        if best_index is None or _rank_key(rec) < _rank_key(records[best_index]):
+            best_index, best_calibrate = i, calibrate
+        del calibrate  # holds a whole scan: only the best one's stays in memory
+    multiplicity = _correct_for_search(records, best_index, best_calibrate, eff_budget)
 
     searched = {
         "n_total": len(records),
@@ -875,22 +972,12 @@ def discover(
         "excluded": list(role_space["excluded"]) if role_space is not None else [],
     }
 
-    scanned_idx = [i for i, r in enumerate(records) if r.status == "scanned"]
-    best_index = None
-    if scanned_idx:
-        def _rank_key(i: int) -> tuple[float, float]:
-            p, v = records[i].p_value, records[i].llr
-            p = p if p is not None and np.isfinite(p) else float("inf")
-            v = v if v is not None and np.isfinite(v) else float("-inf")
-            return (p, -v)
-
-        best_index = min(scanned_idx, key=_rank_key)
-
     report = DiscoverReport(
         configs=records,
         searched=searched,
         best_index=best_index,
         guidance_log_path=guidance_log_path,
+        multiplicity=multiplicity,
     )
     if out is not None:
         report.save(out)

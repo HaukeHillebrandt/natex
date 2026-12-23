@@ -76,6 +76,8 @@ anywhere:
   design whose running variable is calendar time, its **placebo-calibrated p** (not
   the nominal HC1/CR1 p) is at or below 0.05 over at least 19 shifted placebo cutoffs.
   A 7-placebo grid has a floor of 0.125; "0 of 7 placebos reject" is not localization.
+- The best of several scanned configurations is judged on its **corrected p**
+  (`multiplicity.p_corrected`, corrected for the number scanned), at or below 0.05.
 - Rejections at placebo cutoffs are a size diagnostic (the nominal test is oversized
   on that series), never a "power certificate" for a null at the event date.
 - `inconclusive` verdicts (refused placebo test, mechanical rediscovery, too few

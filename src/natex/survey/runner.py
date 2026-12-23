@@ -54,7 +54,13 @@ from natex.dee.debias import QueryLatticeTooLarge, dee_debias, query_lattice
 # _effective_budget is discover's own budget resolution (defaults <- plan
 # hints <- explicit dict); dee reuses it so its scan k matches the rdd
 # family's effective budget exactly.
-from natex.discover import DiscoverReport, _effective_budget, best_dataset, discover
+from natex.discover import (
+    DiscoverReport,
+    _correct_for_search,
+    _effective_budget,
+    best_dataset,
+    discover,
+)
 from natex.intake.analyst import IntakeReport, outcome_candidates, study
 from natex.intake.profiler import mechanical_step_column
 from natex.iv.donors import sc_placebo_test, select_donors, unit_time_matrix
@@ -73,6 +79,7 @@ from natex.validate.density import DensityReport, binned_poisson_jump
 # convention as placebo_tests/did.effects/validate.panel (plan task 6: no
 # new math, plain step-down on the vector of per-cutoff/threshold p-values).
 from natex.validate.placebo import _holm
+from natex.validate.randomization import randomization_test
 
 ALPHA = 0.05  # verdict gate for scan/kink/bunching p-values
 # sc placebo gate: the in-space +1-rank test has granularity 1/(n_used+1), so
@@ -356,6 +363,44 @@ def _best_effects_by_outcome(rep: DiscoverReport) -> dict:
     return table
 
 
+def _scan_gate(rep: DiscoverReport) -> tuple[str, str, dict, list[str]]:
+    """The scan part of the rdd and did verdicts: the p of the best of m
+    scanned configurations, times m, against ALPHA.
+
+    Returns (status, reason, key numbers, caveats). "credible" means only that
+    this part is passed. A report without the correction block (an older or
+    hand-built one) is multiplied here, without a rerun.
+    """
+    p, m = rep.best().p_value, rep.searched["n_scanned"]
+    if not _finite(p):
+        return "inconclusive", "", {"p_corrected": None}, []  # the callers name the reason
+    block = getattr(rep, "multiplicity", None) or {"p_corrected": min(m * p, 1.0)}
+    corrected, rerun = block["p_corrected"], block.get("p_rerun")
+    numbers = {"p_corrected": corrected}
+    if rerun is not None:
+        numbers.update(p_rerun=rerun, q_rerun=block["q_rerun"])
+    caveats = [] if m == 1 else [
+        f"this is the best of {m} scanned configurations, and the smallest of {m} p-values is "
+        f"often below {ALPHA} in pure noise: the verdict compares {m} times its p-value "
+        f"with {ALPHA}"
+    ]
+    if block.get("unresolved"):
+        status, reason = "inconclusive", f"corrected scan p not resolved: {block['unresolved']}"
+    elif p > ALPHA:
+        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
+    elif m == 1:
+        status, reason = "credible", f"scan p={p:.3f} at or below {ALPHA}"
+    else:
+        status = "credible" if corrected <= ALPHA else "null"
+        side = "at or below" if corrected <= ALPHA else "above"
+        source = "" if rerun is None else f", {block['q_rerun']} fresh replicas"
+        reason = (
+            f"corrected scan p={corrected:.3g} {side} {ALPHA} (best of {m} configurations: "
+            f"{m} × {p if rerun is None else rerun:.2g}{source})"
+        )
+    return status, reason, numbers, caveats
+
+
 def _run_rdd(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -380,6 +425,8 @@ def _run_rdd(
     best = rep.best()
     if best is None:
         return _scanless_result("rdd", rep, diagnostics)
+    scan_status, scan_reason, scan_numbers, scan_caveats = _scan_gate(rep)
+    diagnostics["caveats"] += scan_caveats
     s = best.summary
     diagnostics["effects_by_outcome"] = _best_effects_by_outcome(rep)
     mechanical = _mechanical_step_column(df, best.candidate.treatment, declared, intake)
@@ -414,8 +461,8 @@ def _run_rdd(
         status, reason = "inconclusive", s["ties"]["inconclusive"]
     elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
+    elif scan_status != "credible":
+        status, reason = scan_status, scan_reason
     elif s.get("placebo_passed") is False:
         # audit 3 phrasing: a failed placebo battery demotes the discovery.
         # Issue #34: None means the battery was VACUOUS (nothing testable) —
@@ -434,10 +481,7 @@ def _run_rdd(
             if s.get("placebo_passed") is None
             else "placebo battery passed"
         )
-        reason = (
-            f"scan p={p:.3f} at or below {ALPHA}, {placebo_txt}, "
-            f"density p={density_p:.2f}"
-        )
+        reason = f"{scan_reason}, {placebo_txt}, density p={density_p:.2f}"
     # placebo_holm in the scan summary is a per-covariate dict; key_numbers is
     # FLAT, so report the battery's decisive number — the min Holm-adjusted p
     # over usable entries (plain min over the reported vector, no new math) —
@@ -447,6 +491,7 @@ def _run_rdd(
     key_numbers = {
         "llr": best.llr,
         "p_value": p,
+        **scan_numbers,
         "density_p": density_p,
         "placebo_holm": min(usable) if usable else None,
         "n_configs_scanned": rep.searched["n_scanned"],
@@ -519,6 +564,8 @@ def _run_did(
     best = rep.best()
     if best is None:
         return _scanless_result("did", rep, diagnostics)
+    scan_status, scan_reason, scan_numbers, scan_caveats = _scan_gate(rep)
+    diagnostics["caveats"] += scan_caveats
     s = best.summary
     # Figure payload (task 7): the glue rebuilds the BEST config's panel and
     # draws the reported subset and T0 on it.
@@ -530,15 +577,16 @@ def _run_did(
         status, reason = "inconclusive", s["scan_note"]
     elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
+    elif scan_status != "credible":
+        status, reason = scan_status, scan_reason
     else:
         status, reason = _did_checks(s)
         if status == "credible":
-            reason = f"scan p={p:.3f} at or below {ALPHA}, {reason}"
+            reason = f"{scan_reason}, {reason}"
     key_numbers = {
         "llr": best.llr,
         "p_value": p,
+        **scan_numbers,
         "t0": s.get("t0"),
         "window": s.get("window"),
         "n_configs_scanned": rep.searched["n_scanned"],
@@ -1428,15 +1476,17 @@ def _run_bunching(
 _DEE_GRID = 8
 
 
-def _validated_design(start: Dataset, rep: DiscoverReport) -> tuple[Dataset, str | None]:
-    """The dataset dee debiases, plus a caveat when it is not the headline one.
+def _validated_design(rep: DiscoverReport) -> tuple[DiscoverReport, str | None]:
+    """The report headed by the configuration dee debiases, plus a caveat when
+    that is not the winner.
 
-    That is the reported rdd configuration. When the guessed outcome is one of
+    It is the reported rdd configuration. When the guessed outcome is one of
     its running variables it has no outcome left to debias; then the
     configuration of the SAME treatment that names an outcome and cleared the
-    same checks (scan p no larger than the winner's, placebo battery not
-    failed, density test not rejecting) stands in, highest LLR first. With no
-    such configuration the reported one is returned, outcome and all missing.
+    same checks (scan p no larger than the winner's, no cuts hidden by tied
+    values, placebo battery not failed, density test not rejecting) stands in,
+    highest LLR first. Its corrected p is the caller's to compute. With no such
+    configuration the reported one stays, outcome and all missing.
     """
     best = rep.best()
     if best.candidate.outcome is None:
@@ -1446,19 +1496,20 @@ def _validated_design(start: Dataset, rep: DiscoverReport) -> tuple[Dataset, str
             and r.candidate.treatment == best.candidate.treatment
             and r.candidate.outcome is not None
             and r.p_value <= best.p_value
+            and not (r.summary.get("ties") or {}).get("inconclusive")
             and r.summary.get("placebo_passed") is not False
             and _finite(r.summary.get("density_p")) and r.summary["density_p"] > ALPHA
         ]
         if passed:
             i = max(passed, key=lambda j: rep.configs[j].llr)
             c = rep.configs[i].candidate
-            return best_dataset(start, dataclasses.replace(rep, best_index=i)), (
+            return dataclasses.replace(rep, best_index=i), (
                 f"the reported rdd configuration ({best.candidate.treatment} on "
                 f"{', '.join(best.candidate.forcing)}) leaves no outcome to debias; this family "
                 f"uses {c.treatment} on {', '.join(c.forcing)} with outcome {c.outcome}, which "
                 "passed the same checks"
             )
-    return best_dataset(start, rep), None
+    return rep, None
 
 
 def _run_dee(
@@ -1475,7 +1526,8 @@ def _run_dee(
     # The survey() loop already gated on a CREDIBLE rdd family result; ``rdd``
     # is that family's figure payload (starting dataset + discover report), and
     # dee debiases the VALIDATED treatment, not the first planned one.
-    ds, stand_in = _validated_design(rdd["ds"], rdd["report"])
+    rep, stand_in = _validated_design(rdd["report"])
+    ds = best_dataset(rdd["ds"], rep)
     caveats = [FAMILIES["dee"].caveat, *([stand_in] if stand_in else [])]
     design = {
         "treatment": ds.spec.treatment, "outcome": ds.spec.outcome,
@@ -1503,6 +1555,29 @@ def _run_dee(
         )
     eff = _effective_budget(intake.search_plan, budget)
     scan = lord3_scan(ds, k=int(eff["k"]), degree=1, rng=fam_rng)
+    if stand_in:
+        # The rdd verdict corrected the winner's p for the number of scanned
+        # configurations, with fresh replicas. The stand-in is another one of
+        # them, so it has to pass the same test.
+        def calibrate(n_replicas: int):
+            return randomization_test(ds, scan, Q=n_replicas, rng=fam_rng,
+                                      scan_kwargs={"k": int(eff["k"]), "degree": 1})
+
+        block = _correct_for_search(rep.configs, rep.best_index, calibrate, eff)
+        scan_status, scan_reason, scan_numbers, _ = _scan_gate(
+            dataclasses.replace(rep, multiplicity=block)
+        )
+        design.update(scan_numbers)
+        if scan_status != "credible":
+            return FamilyResult(
+                family="dee", status="inconclusive",
+                reason=(
+                    "the validated discovery has no outcome column, and "
+                    f"{design['treatment']} on {', '.join(design['forcing'])} cannot stand in "
+                    f"for it — {scan_reason}"
+                ),
+                diagnostics={"caveats": caveats, **design},
+            )
     res = dee_debias(
         ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng,
         full_cov=False,  # only means and weights are reported

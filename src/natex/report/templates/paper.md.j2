@@ -71,12 +71,16 @@ No configuration was scanned, so no method card applies to this run.
 | {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} |
 {% endfor %}
 
-All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
+Each p-value is a +1-rank Monte Carlo estimate against fitted-null replicas. It is
+valid for its own configuration, not for the best of several.
 {% if best %}
 
 ### Best configuration — {{ best.label }}
 
 * Max LLR = {{ best.llr }}; MC p-value = {{ best.p_value }}.
+{% if best.search_note %}
+* {{ best.search_note }}
+{% endif %}
 {% if best.design == "rdd" %}
 * Cutoff center (raw forcing coordinates): {{ best.center }}.
 * Forcing-variable influence (|normal| components): {{ best.forcing_influence }}.
@@ -124,7 +128,11 @@ estimated (discovery and validation ran outcome-blind).
 {% if validation.design == "rdd" %}
 The scan max-LLR was calibrated by randomization against fitted-null replicas
 (+1-rank Monte Carlo p = {{ validation.p_value }}; a parametric bootstrap, never an
-exact test — audit item 1). Local intercept-continuity placebo tests over the
+exact test — audit item 1).
+{% if best.search_note %}
+{{ best.search_note }}
+{% endif %}
+Local intercept-continuity placebo tests over the
 remaining covariates: {{ validation.placebo }}, Holm-corrected p = {{ validation.placebo_holm }}.
 The density falsification test on the signed distance along the frozen discovered
 normal gives p = {{ validation.density_p }}; it is valid only for the frozen discovered
@@ -133,7 +141,11 @@ a falsification check, not a confirmation.
 {% else %}
 The scan max-LLR was calibrated by randomization against fitted-null replicas of kind
 "{{ validation.null_kind }}" (+1-rank Monte Carlo p = {{ validation.p_value }}; a
-parametric bootstrap, never an exact test — audit item 1). Composition check
+parametric bootstrap, never an exact test — audit item 1).
+{% if best.search_note %}
+{{ best.search_note }}
+{% endif %}
+Composition check
 (pre/post unit-mix independence inside the window): {{ validation.composition }}.
 Anticipation placebo jumps before T0 (Holm across shifts): {{ validation.anticipation }}.
 These checks replace McCrary-in-time, which is information-free when record times are

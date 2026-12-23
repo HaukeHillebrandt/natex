@@ -54,10 +54,11 @@ _CORRECTIONS_NOTE = (
     "formulas wherever the two-model math audit found errors — "
     "`docs/math_audit_final.md` is the authoritative document (it wins every "
     "conflict) and the README section \"Corrections vs the papers\" lists the "
-    "headline repairs. In particular, every p-value reported here is a "
-    "+1-rank Monte Carlo estimate calibrated against a fitted null (a "
-    "parametric bootstrap), never an exact randomization p-value (audit "
-    "item 1)."
+    "headline repairs. In particular, every scan p-value reported here is a "
+    "+1-rank Monte Carlo estimate against a fitted null (a parametric "
+    "bootstrap), never an exact randomization p-value (audit item 1). It is "
+    "valid for one configuration: the p-value of the best of several is also "
+    "multiplied by the number of configurations scanned."
 )
 
 
@@ -475,6 +476,38 @@ def _effects_rows(design: str, effects) -> list[dict]:
     return rows
 
 
+def _best_note(results: dict) -> str:
+    """What the best configuration's p is worth after the search: its own p,
+    the number of configurations it was picked from, the corrected p. Empty
+    when only one was scanned. A bundle saved before natex corrected for the
+    search gets the plain product, without a rerun."""
+    block = results.get("multiplicity")
+    if not isinstance(block, dict):
+        configs = [c for c in (results.get("configs") or []) if isinstance(c, dict)]
+        best = results.get("best_index")
+        if best is None or not 0 <= int(best) < len(configs):
+            return ""
+        m = sum(c.get("status") == "scanned" for c in configs)
+        p = configs[int(best)].get("p_value")
+        block = {"n_configs": m, "p_value": p,
+                 "p_corrected": None if p is None else min(m * p, 1.0)}
+    m, rerun = block["n_configs"], block.get("p_rerun")
+    if m <= 1:
+        return ""
+    if block.get("unresolved"):
+        return (
+            f"Corrected p-value not resolved: {block['unresolved']}. The uncorrected "
+            f"p-value is the smallest of {m} and is no evidence by itself."
+        )
+    own = _fmt(block["p_value"]) if rerun is None else (
+        f"{_fmt(rerun)}, from {block['q_rerun']} fresh null replicas"
+    )
+    return (
+        f"Corrected p-value = {_fmt(block['p_corrected'])}. This is the best of {m} "
+        f"scanned configurations, so its own p-value ({own}) is multiplied by {m}."
+    )
+
+
 def _best_block(cfg: dict) -> dict:
     """Best-config detail: rdd cutoff center/influence/density, did subset/T0."""
     cand = cfg.get("candidate") or {}
@@ -583,6 +616,8 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
     validation = _validation_block(best_cfg) if best_cfg else None
     effects = (best_cfg.get("summary") or {}).get("effects") if best_cfg else None
     effects_rows = _effects_rows(best["design"], effects) if best else []
+    if best:
+        best["search_note"] = _best_note(r)
 
     searched = r.get("searched")
     coverage = None

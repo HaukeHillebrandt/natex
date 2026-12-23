@@ -121,6 +121,9 @@ with deterministic heuristics: no files to serve.
   the rdd family, lead with the "Effects by outcome" table: it says which outcome
   jumps at the best boundary that could estimate it, which is the question the
   exhaustive scan exists to answer.
+- For rdd and did, quote `p_corrected` (corrected for the number of configurations
+  scanned), not `p_value`: the smallest of many p-values is often below 0.05 in pure
+  noise.
 - `inconclusive` means the design could NOT be validly tested (too few placebos, a
   did check that could not be computed, a mechanical rediscovery of a constructed time
   step, a bunching threshold without a window, a calendar-time kink with fewer than 19

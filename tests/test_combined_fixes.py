@@ -77,12 +77,18 @@ def test_figures_refuse_the_recorded_values_when_the_report_used_noise(tmp_path)
 # ------------------------------------ whole numbers x debiasing
 
 
-def _open_dee(monkeypatch):
-    real, real_rdd = importlib.util.find_spec, runner_mod._run_rdd
+def _gp_extra(monkeypatch):
+    real = importlib.util.find_spec
     monkeypatch.setattr(
         importlib.util, "find_spec",
         lambda name, *a: object() if name in ("torch", "gpytorch") else real(name, *a),
     )
+
+
+def _open_dee(monkeypatch):
+    """dee applicable without the gp extra and the real rdd result marked credible."""
+    _gp_extra(monkeypatch)
+    real_rdd = runner_mod._run_rdd
 
     def credible_rdd(*args, **kwargs):
         res = real_rdd(*args, **kwargs)
@@ -92,10 +98,8 @@ def _open_dee(monkeypatch):
     monkeypatch.setattr(runner_mod, "_run_rdd", credible_rdd)
 
 
-def test_dee_debiases_the_scan_the_report_shows(monkeypatch, tmp_path):
-    """Noise is drawn once: the debiasing step scans the values of the reported
-    scan, not values with new noise, and asks about recorded marks."""
-    _open_dee(monkeypatch)
+def _stop_before_fitting(monkeypatch):
+    """Record what the debiasing step was given, without the slow fit."""
     seen = {}
 
     def spy(ds, query, scan, **kwargs):
@@ -103,6 +107,14 @@ def test_dee_debiases_the_scan_the_report_shows(monkeypatch, tmp_path):
         raise ValueError("stopped by the test before fitting")
 
     monkeypatch.setattr(runner_mod, "dee_debias", spy)
+    return seen
+
+
+def test_dee_debiases_the_scan_the_report_shows(monkeypatch, tmp_path):
+    """Noise is drawn once: the debiasing step scans the values of the reported
+    scan, not values with new noise, and asks about recorded marks."""
+    _open_dee(monkeypatch)
+    seen = _stop_before_fitting(monkeypatch)
     survey(_marks(), rng=np.random.default_rng(0), out_dir=tmp_path,
            budget={**BUDGET, "max_configs": 2})
     rep = json.loads((tmp_path / "families/rdd/discover_report.json").read_text())
@@ -112,6 +124,54 @@ def test_dee_debiases_the_scan_the_report_shows(monkeypatch, tmp_path):
     assert seen["llr"] == pytest.approx(best["llr"], rel=1e-9)
     np.testing.assert_array_equal(seen["ds"].Z_recorded[:, 0], _marks()["mark"])
     assert (seen["query"].min(), seen["query"].max()) == (0.0, 29.0)
+
+
+# ------------------------------------ corrected p x debiasing
+
+
+def _rule(points_only, seed, n):
+    """'admitted' starts at a line in the plane of salary and points, or at a
+    value of points alone. salary comes first: natex guesses it is the outcome."""
+    rng = np.random.default_rng([11, seed])
+    salary, points = rng.normal(size=n), rng.normal(size=n)
+    on = points > 0 if points_only else 0.6 * salary + points > 0
+    return pd.DataFrame({"salary": salary, "points": points,
+                         "admitted": (on ^ (rng.random(n) < 0.05)).astype(int)})
+
+
+def test_dee_never_stands_in_a_configuration_that_fails_the_corrected_test(monkeypatch, tmp_path):
+    """The reported design is a line through salary and points, so salary cannot
+    be its outcome. admitted ~ points has the same p in the first pass (1/20, the
+    smallest there is), but it was one of three: with fresh replicas its
+    corrected p is far above 0.05. It must not be debiased as 'validated'."""
+    _gp_extra(monkeypatch)
+    seen = _stop_before_fitting(monkeypatch)
+    res = survey(_rule(False, seed=6, n=220), rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget=BUDGET)
+    rdd, dee = res.families["rdd"], res.families["dee"]
+    assert rdd.status == "credible", rdd.reason
+    assert rdd.diagnostics["best_candidate"]["forcing"] == ["salary", "points"]
+    assert dee.status == "inconclusive", (dee.status, dee.reason, dee.error)
+    assert "admitted on points cannot stand in" in dee.reason
+    assert dee.diagnostics["p_corrected"] > 0.05
+    assert not seen  # nothing was fitted
+
+
+def test_dee_reports_the_corrected_p_of_its_stand_in(monkeypatch, tmp_path):
+    """A clean cutoff in points: the stand-in passes with as many fresh replicas
+    as the winner, and the dee section shows its own p."""
+    _gp_extra(monkeypatch)
+    res = survey(_rule(True, seed=0, n=300), rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget=BUDGET)
+    rdd, dee = res.families["rdd"], res.families["dee"]
+    assert rdd.status == "credible", rdd.reason
+    assert rdd.diagnostics["best_candidate"]["forcing"] == ["salary", "points"]
+    assert dee.status in {"credible", "inconclusive"}, (dee.reason, dee.error)
+    assert dee.key_numbers["n_experiments"] > 0  # it ran
+    assert (dee.diagnostics["forcing"], dee.diagnostics["outcome"]) == (["points"], "salary")
+    assert dee.diagnostics["q_rerun"] == rdd.key_numbers["q_rerun"] == 3 * 20 - 1
+    assert dee.diagnostics["p_corrected"] == pytest.approx(3 * dee.diagnostics["p_rerun"])
+    assert dee.diagnostics["p_corrected"] <= 0.05
 
 
 # ------------------------------------ did: default panel x charts

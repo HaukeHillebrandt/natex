@@ -119,7 +119,9 @@ floor (audit item 24).
 
 * **`panel_randomization_test`** — a **parametric bootstrap against the fitted null, NOT an
   exact randomization test** (audit item 1): +1-rank p-values, every replica refits its own
-  background and reruns the full scan. Null kinds: `ar1_unit` (unit random effects + per-unit
+  background and reruns the full scan. The p covers one treatment on one panel. For the best
+  of m scanned configurations, compare m × p with 0.05 ([survey card](survey.md)).
+  Null kinds: `ar1_unit` (unit random effects + per-unit
   stationary AR(1) — dependence-preserving, audit item 18), `iid` (documented
   dependence-breaking comparison), `bernoulli` (direct `Bernoulli(p_hat)`, audit item 2).
   **Unbalanced-panel limit:** the `ar1_unit` fit pools lag-1 products over consecutive

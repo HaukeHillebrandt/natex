@@ -90,6 +90,17 @@ candidate.
 
 Design-specific `credible` gates (ALPHA = 0.05 unless stated):
 
+In the rdd and did gates, "scan p" is the corrected p of the best configuration
+(`p_corrected`). Each of the m scanned configurations (`n_configs_scanned`) has its own p.
+The smallest of them (`p_value`) is often below ALPHA in pure noise, so it is multiplied by
+m (Bonferroni). The q = 99 null replicas are too few for that: with m above 5 the product
+can never get down to ALPHA. So the best configuration alone is calibrated again with
+m (q + 1) − 1 fresh replicas (`p_rerun`, `q_rerun`), unless its own p is already above
+ALPHA. That is about as many replicas as the scan itself used, at most 9,999 (`q_rerun_max`
+in the Python `budget`). Above 500 configurations even 9,999 cannot reach ALPHA, and the
+verdict is `inconclusive`. The correction covers the configurations of one family, not the
+seven families together.
+
 - **rdd** — scan p ≤ ALPHA, placebo battery passed, density p > ALPHA. A failed placebo
   battery demotes with the audit-3 phrasing "descriptive only — placebo battery failed".
   A scan in which tied running values kept more than 10% of the neighborhoods from being
@@ -169,7 +180,8 @@ estimated against every candidate outcome (`summary.effects_by_outcome`; the sca
 reads any of them), and the family's `effects_by_outcome` diagnostic — rendered as its
 own table in the report — gives, per outcome, the highest-LLR boundary that could
 estimate it. The family's headline configuration is ranked by fitted-null scan p before
-raw LLR: LLRs are not comparable across forcing dimensions.
+raw LLR: LLRs are not comparable across forcing dimensions. The verdict then uses its
+corrected p (see the gates above); the `scan p` in the effects table is not corrected.
 
 ## Defaults that carry NO optimality claim
 
@@ -198,7 +210,8 @@ dee carries three gates on top of the shared row/column requirements:
   discovery to debias". It debiases the validated treatment, named in the dee section with
   its outcome and running variables. When the reported configuration uses the guessed outcome
   as a running variable, a configuration of the same treatment that passed the same checks
-  stands in (a caveat says so); without one the verdict is `inconclusive`.
+  stands in (a caveat says so). The checks include its own corrected p, from as many fresh
+  replicas as the winner had. Without such a configuration the verdict is `inconclusive`.
 - **grid-size gate** — with seven or more running variables the query lattice would pass its
   cap; dee is then `skipped` with the size as the reason, and every other family keeps its
   result. `natex debias` with fewer `--forcing` columns or a lower `--grid` still works.

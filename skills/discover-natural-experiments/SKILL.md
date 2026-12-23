@@ -191,6 +191,9 @@ Inference notes — state these ONCE, in a closing paragraph, not after every nu
 
 - p-values come from a **fitted-null Monte Carlo** (parametric bootstrap) with the
   **+1-rank** correction — they are **not exact** and must not be described as exact.
+- In plan mode the best configuration's own p-value is the smallest of many, and often
+  below 0.05 in pure noise. Quote `multiplicity.p_corrected`, which is corrected for the
+  number of configurations scanned. If it is null, quote `multiplicity.unresolved`.
 - Prefer the **honest split** — separate discovery and estimation halves — before
   making any headline effect claim; estimates from the discovery half are
   post-selection and optimistic.

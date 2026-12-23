@@ -91,7 +91,7 @@ figcaption { color: #555; font-size: .9em; }
 </table>
 {% endif %}
 {% if fam.effect_rows %}
-<p><strong>Effects by outcome</strong> (at the best boundary that could estimate each):</p>
+<p><strong>Effects by outcome</strong> (at the best boundary that could estimate each; scan p is for that boundary alone, not corrected for the search):</p>
 <table class="numbers">
 <tr>{% for c in fam.effect_columns %}<th>{{ c }}</th>{% endfor %}</tr>
 {% for row in fam.effect_rows %}

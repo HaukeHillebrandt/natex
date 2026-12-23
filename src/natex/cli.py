@@ -38,7 +38,7 @@ from natex.kink import difference_in_kinks, regression_kink
 from natex.llm import AgentBackend, AnthropicBackend, GeminiBackend, GuidanceBackend
 from natex.rdd.lord3 import lord3_scan
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import render_paper
+from natex.report.paper import _best_note, render_paper
 from natex.report.research_brief import research_brief
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
@@ -470,9 +470,10 @@ def _discover_plan(
     if best is None:
         typer.echo(f"no configuration scanned successfully; report: {path}")
         raise typer.Exit(code=1)
+    note = _best_note({"multiplicity": rep.multiplicity})
     typer.echo(
         f"best: {_candidate_line(best.candidate)}  "
-        f"llr={best.llr:.2f}  p={best.p_value:.3f}"
+        f"llr={best.llr:.2f}  p={best.p_value:.3f}" + (f"\n{note}" if note else "")
     )
     _echo_ties(best.n_rows_used, best.summary.get("ties"))
     typer.echo(f"report: {path}")

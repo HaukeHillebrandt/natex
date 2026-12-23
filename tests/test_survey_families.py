@@ -609,7 +609,8 @@ def test_dee_never_asks_for_full_covariances(monkeypatch, tmp_path):
     monkeypatch.setattr(runner_mod, "dee_debias", spy)
     ds, _ = make_synthetic(n=300, px=2, pz=2, zeta=6.0, kind="binary",
                            rng=np.random.default_rng(0))
-    survey(ds.df, rng=np.random.default_rng(0), out_dir=tmp_path / "out", budget=_BUDGET)
+    survey(ds.df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+           budget={**_BUDGET, "max_configs": 1})  # the first design has an outcome
     assert seen["full_cov"] is False
 
 
@@ -701,10 +702,11 @@ def test_dee_uses_a_validated_configuration_of_the_same_treatment_with_an_outcom
 
 
 def test_dee_never_stands_in_a_configuration_that_failed_a_check():
-    """Same treatment and an outcome are not enough: a larger scan p, a failed
-    placebo battery or a rejecting (or missing) density test all disqualify."""
+    """Same treatment and an outcome are not enough: a larger scan p, cuts hidden
+    by tied values, a failed placebo battery or a rejecting (or missing) density
+    test all disqualify. (Its corrected p: tests/test_combined_fixes.py.)"""
     from natex.data.spec import Dataset, DatasetSpec
-    from natex.discover import ConfigRecord, DiscoverReport
+    from natex.discover import ConfigRecord, DiscoverReport, best_dataset
     from natex.intake.plans import DesignCandidate
     from natex.survey.runner import _validated_design
 
@@ -712,12 +714,13 @@ def test_dee_never_stands_in_a_configuration_that_failed_a_check():
     start = Dataset(df, DatasetSpec(treatment="coin", outcome="salary", forcing=["points"],
                                     covariates=["points"]))
 
-    def record(treatment, forcing, outcome, p=0.01, placebo=True, density=0.5):
+    def record(treatment, forcing, outcome, p=0.01, placebo=True, density=0.5, ties=None):
         return ConfigRecord(
             candidate=DesignCandidate(design="rdd", treatment=treatment, forcing=forcing,
                                       outcome=outcome),
             source="exhaustive", status="scanned", llr=9.0, p_value=p,
-            summary={"placebo_passed": placebo, "density_p": density},
+            summary={"placebo_passed": placebo, "density_p": density,
+                     **({"ties": {"noise_seed": 1, "inconclusive": ties}} if ties else {})},
         )
 
     winner = record("admitted", ["salary", "points"], None)
@@ -725,7 +728,8 @@ def test_dee_never_stands_in_a_configuration_that_failed_a_check():
     def chosen(*others):
         rep = DiscoverReport(configs=[winner, *others], searched={}, best_index=0,
                              guidance_log_path=None)
-        ds, caveat = _validated_design(start, rep)
+        headed, caveat = _validated_design(rep)
+        ds = best_dataset(start, headed)
         assert ds.spec.treatment == "admitted"  # never the coin
         return ds.spec.outcome, caveat is not None
 
@@ -735,6 +739,7 @@ def test_dee_never_stands_in_a_configuration_that_failed_a_check():
     for bad in (
         record("coin", ["points"], "salary"),
         record("admitted", ["points"], "salary", p=0.02),
+        record("admitted", ["points"], "salary", ties="60 of 60 neighborhoods could not be cut"),
         record("admitted", ["points"], "salary", placebo=False),
         record("admitted", ["points"], "salary", density=0.01),
         record("admitted", ["points"], "salary", density=float("nan")),

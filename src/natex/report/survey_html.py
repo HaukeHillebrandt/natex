@@ -270,7 +270,8 @@ def render_survey_md(result: dict, out_dir: str | Path) -> Path:
                 lines.append(f"| {_cell(k)} | {_cell(v)} |")
         if fam["effect_rows"]:
             lines += [
-                "", "Effects by outcome (at the best boundary that could estimate each):", "",
+                "", "Effects by outcome (at the best boundary that could estimate each; "
+                "scan p is for that boundary alone, not corrected for the search):", "",
                 "| " + " | ".join(fam["effect_columns"]) + " |",
                 "|" + "---|" * len(fam["effect_columns"]),
             ]

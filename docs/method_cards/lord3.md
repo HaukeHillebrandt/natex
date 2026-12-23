@@ -37,7 +37,8 @@ Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
   a parametric bootstrap against the fitted null — each replica redraws `T*` from the
   fitted model and reruns the full scan. natex states this honestly and offers an
   honest discovery/estimation split (`natex.validate.honest`) as the primary
-  post-selection guarantee.
+  post-selection guarantee. The p covers one treatment/forcing configuration. For the
+  best of m scanned configurations, compare m × p with 0.05 ([survey card](survey.md)).
 * **Bernoulli nulls are drawn as Bernoulli(p̂) directly** (item 2): the released
   generator thresholds a Gaussian at a uniform draw, whose success probability is not
   p̂ (≈ .176 instead of .1 at p̂ = .1, σ̂ = .3).

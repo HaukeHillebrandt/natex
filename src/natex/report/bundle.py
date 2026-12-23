@@ -242,6 +242,7 @@ class ResultsBundle:
             "searched": report.searched,  # coverage verbatim (spec 6b)
             "configs": [rec.to_dict() for rec in report.configs],
             "best_index": report.best_index,
+            "multiplicity": report.multiplicity,
             "guidance_log_path": guidance_log_path,
             "data": _data_block(dataset, report),
             "intake": _intake_block(intake),
@@ -308,6 +309,7 @@ class ResultsBundle:
                 "searched": rep.get("searched"),
                 "configs": rep.get("configs", []),
                 "best_index": rep.get("best_index"),
+                "multiplicity": rep.get("multiplicity"),
                 "guidance_log_path": rep.get("guidance_log_path"),
                 "data": None,
                 "intake": None,

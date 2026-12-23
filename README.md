@@ -114,7 +114,9 @@ open out/survey/report.html    # report.md is always written alongside
 The report opens with the banner "AI-generated — verify before citing", then a verdict
 table (credible / null / inconclusive / skipped / needs_input / failed, one row per family
 with a one-sentence reason), then a section per family with key numbers, the per-outcome
-effects table for rdd, figures and caveats. `null` means the design was tested and nothing
+effects table for rdd, figures and caveats. The rdd and did verdicts correct the best
+configuration's scan p-value for the number of configurations scanned.
+`null` means the design was tested and nothing
 credible surfaced. `inconclusive` means it could not be validly tested and is never a
 negative finding. Families whose inputs you did not declare (kink cutoffs, instruments,
 bunching thresholds) are reported as `needs_input`; a bunching threshold without
@@ -162,7 +164,9 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 designs. `natex discover --plan` scans the ranked candidates first and then the full role
 space from the profile, within budget. The report records every configuration as
 `scanned`, `skipped_budget`, `failed` or `invalid`, the enumerated roles in `role_space`,
-and the excluded columns with reasons. Plan mode also writes the results bundle that
+and the excluded columns with reasons. `multiplicity` corrects the best configuration's
+p-value for the number of configurations scanned: the smallest of many p-values is often
+below 0.05 in pure noise. Plan mode also writes the results bundle that
 `natex paper` and `natex brief` read.
 
 `--backend null` is deterministic and offline. `--backend agent` writes each question as

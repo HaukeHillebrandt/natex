@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from natex.report.paper import (
     _EM,
+    _best_note,
     _candidate_label,
     _data_context,
     _effects_rows,
@@ -289,6 +290,14 @@ def _brief_text(results: dict) -> str:
     lines += ["## Discovery context", "", *_context_lines(results), ""]
 
     lines += ["## Discovered designs", ""]
+    note = _best_note(results)
+    if note:
+        best = results["configs"][int(results["best_index"])]
+        lines += [
+            f"Best configuration: {_candidate_label(best.get('candidate') or {})}. {note} "
+            "Every Monte Carlo p below is for one configuration alone.",
+            "",
+        ]
     if scanned:
         for cfg in scanned:
             lines += [*_design_lines(cfg), ""]
