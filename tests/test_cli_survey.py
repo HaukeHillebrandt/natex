@@ -227,7 +227,8 @@ def test_cli_survey_bunching_window(tmp_path):
     result = runner.invoke(app, args)
     assert result.exit_code == 0, result.output
     line = next(ln for ln in result.output.splitlines() if ln.startswith("bunching"))
-    assert "inconclusive" in line and "--bunching-window x0=WIDTH" in line
+    assert line.split()[:2] == ["bunching", "inconclusive"]  # a space after the longest verdict
+    assert "--bunching-window x0=WIDTH" in line
 
 
 def test_cli_survey_bad_bunching_window(tmp_path):

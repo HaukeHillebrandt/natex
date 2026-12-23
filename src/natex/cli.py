@@ -355,7 +355,7 @@ def survey(
         bunching_window={col: values[0] for col, values in windows.items()} or None, seed=seed,
     )
     for name, fam in res.families.items():
-        typer.echo(f"{name:<9}{fam.status:<12}{fam.reason[:70]}")
+        typer.echo(f"{name:<9}{fam.status:<12} {fam.reason[:69]}")
     for note in res.coverage.get("notes", []):
         typer.echo(f"note: {note}")
     typer.echo(f"report: {out / (res.report_html or res.report_md)}")
