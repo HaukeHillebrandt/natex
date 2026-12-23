@@ -107,6 +107,8 @@ def _nan_estimate(method, fs_jump, fs_t, n_used, reason=None):
 def _wald_first_stage(Tm: np.ndarray, g: np.ndarray):
     n1, n0 = int(g.sum()), int((~g).sum())
     dt = Tm[g].mean() - Tm[~g].mean()
+    if min(n1, n0) < 2:  # a single row has no variance
+        return float(dt), float("nan"), float("nan")
     vt = Tm[g].var(ddof=1) / n1 + Tm[~g].var(ddof=1) / n0
     fs_se = float(np.sqrt(vt))
     if fs_se > 0:
@@ -116,7 +118,7 @@ def _wald_first_stage(Tm: np.ndarray, g: np.ndarray):
         # a nonzero jump over a zero se is an infinitely strong first stage.
         fs_t = float(np.copysign(np.inf, dt))
     else:
-        fs_t = float("nan")  # constant T (or single-point side: NaN variance)
+        fs_t = float("nan")  # constant T
     return float(dt), float(fs_t), float(vt)
 
 
@@ -215,6 +217,8 @@ def wald_estimate(dataset: Dataset, d: Discovery) -> EffectEstimate:
     n1, n0 = int(g.sum()), int((~g).sum())
     dy = ym[g].mean() - ym[~g].mean()
     tau = dy / dt
+    if min(n1, n0) < 2:  # no variance, so no standard error (NaN, never 0.0)
+        return _package(tau, float("nan"), "wald", dt, fs_t, n_used)
     vy = ym[g].var(ddof=1) / n1 + ym[~g].var(ddof=1) / n0
     # Full delta method for the ratio dy/dt (issue #32): y and T share the
     # same observations, so Cov(dy, dt) = Cov(y,T|side1)/n1 + Cov(y,T|side0)/n0
@@ -222,8 +226,7 @@ def wald_estimate(dataset: Dataset, d: Discovery) -> EffectEstimate:
     # the SE wrong in both directions — anti-conservative whenever
     # dy*Cov(dy, dt) < 0 — and reported SE 0.268 for the exactly proportional
     # y = 2T case whose ratio has zero sampling variance. The existing clamp
-    # keeps that case's roundoff (~-1e-17) from producing NaN; a single-member
-    # side still yields NaN via var/cov with ddof=1 (NaN-never-0.0).
+    # keeps that case's roundoff (~-1e-17) from producing NaN.
     cyt = np.cov(ym[g], Tm[g], ddof=1)[0, 1] / n1 + np.cov(ym[~g], Tm[~g], ddof=1)[0, 1] / n0
     se = float(np.sqrt(max(vy / dt**2 + (dy**2 / dt**4) * vt - 2.0 * (dy / dt**3) * cyt, 0.0)))
     return _package(tau, se, "wald", dt, fs_t, n_used)

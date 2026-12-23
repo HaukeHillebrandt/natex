@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -143,3 +145,15 @@ def test_issue_4_constant_treatment_keeps_nan_t_and_weak_flag():
     assert a.weak_instrument is True
     assert b.weak_instrument is True
     assert np.isnan(b.tau)  # wald dt == 0 path: NaN, never 0.0
+
+
+def test_wald_with_one_row_on_a_side_has_no_se_and_prints_no_numpy_warning():
+    """`natex survey` with few treated rows used to fill the terminal with them."""
+    g = np.r_[np.zeros(39, bool), True]
+    T = np.r_[1.0, np.zeros(38), 1.0]
+    ds, d = _wald_fixture(np.arange(40.0), T, g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        est = wald_estimate(ds, d)
+    assert est.tau == pytest.approx((39.0 - 19.0) / (1.0 - 1.0 / 39.0))
+    assert np.isnan([est.se, est.first_stage_t, *est.ci]).all() and est.weak_instrument
