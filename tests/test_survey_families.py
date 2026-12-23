@@ -544,6 +544,70 @@ def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     assert dee.reason == "no validated rdd discovery to debias"
 
 
+def _force_dee(monkeypatch):
+    """dee applicable without the gp extra and gated open by a credible rdd."""
+    from natex.survey import runner as runner_mod
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util, "find_spec",
+        lambda name, *a: object() if name in ("torch", "gpytorch") else real(name, *a),
+    )
+    monkeypatch.setattr(
+        runner_mod, "_run_rdd",
+        lambda *a, **k: FamilyResult(family="rdd", status="credible",
+                                     reason="forced credible (test)"),
+    )
+    return runner_mod
+
+
+def test_dee_oversized_query_grid_skipped_rest_kept(monkeypatch, tmp_path):
+    """Eight running variables: 8^8 = 16.8 million grid points. dee is skipped
+    with the size as the reason, before its scan; the other families and
+    survey.json are untouched."""
+    import json
+
+    runner_mod = _force_dee(monkeypatch)
+    monkeypatch.setattr(
+        runner_mod, "lord3_scan", lambda *a, **k: pytest.fail("dee scan started")
+    )
+    monkeypatch.setattr(
+        runner_mod, "dee_debias", lambda *a, **k: pytest.fail("dee_debias started")
+    )
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({f"v{i}": rng.normal(size=250) for i in range(8)})
+    df["T"] = (df["v0"] > 0).astype(int)
+    df["y"] = df["T"] + rng.normal(size=250)
+    out = tmp_path / "out"
+    res = survey(df, rng=np.random.default_rng(0), out_dir=out, budget=_BUDGET)
+    dee = res.families["dee"]
+    assert dee.status == "skipped", (dee.status, dee.reason, dee.error)
+    assert "8^" in dee.reason and "limit" in dee.reason
+    assert res.coverage["not_run"]["dee"] == dee.reason
+    assert "dee" not in res.coverage["ran"]
+    assert res.families["rdd"].status == "credible"
+    saved = json.loads((out / "survey.json").read_text(encoding="utf-8"))
+    assert saved["families"]["dee"]["reason"] == dee.reason
+    assert dee.reason in (out / "report.md").read_text(encoding="utf-8")
+
+
+def test_dee_never_asks_for_full_covariances(monkeypatch, tmp_path):
+    """The survey reports only means and weights, so the ensemble step must
+    not build a (grid points) x (grid points) matrix."""
+    runner_mod = _force_dee(monkeypatch)
+    seen = {}
+
+    def spy(ds, query, scan, **kwargs):
+        seen.update(kwargs, shape=query.shape)
+        raise ValueError("stopped by the test before fitting")
+
+    monkeypatch.setattr(runner_mod, "dee_debias", spy)
+    ds, _ = make_synthetic(n=300, px=2, pz=2, zeta=6.0, kind="binary",
+                           rng=np.random.default_rng(0))
+    survey(ds.df, rng=np.random.default_rng(0), out_dir=tmp_path / "out", budget=_BUDGET)
+    assert seen["full_cov"] is False
+
+
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None
                     or importlib.util.find_spec("gpytorch") is None,
                     reason="gp extra not installed")

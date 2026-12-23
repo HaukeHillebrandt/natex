@@ -168,14 +168,15 @@ raw LLR: LLRs are not comparable across forcing dimensions.
   convenience; the dedicated `natex kink` command requires an explicit bandwidth for a
   reason.
 - **dee query lattice** — 8 points per forcing dimension (the `natex debias` default is
-  15): breadth over surface resolution for a survey pass.
+  15): breadth over surface resolution for a survey pass. The lattice has 8^d points for d
+  running variables and is capped at 1,000,000 points (d ≤ 6); see the grid-size gate below.
 - **ALPHA = 0.05 and SC_ALPHA = 0.10** — conventional reporting gates for the verdict
   table, not tuned decision thresholds; the underlying p-values are always reported
   alongside.
 
 ## dee gates
 
-dee carries two gates on top of the shared row/column requirements:
+dee carries three gates on top of the shared row/column requirements:
 
 - **gp-extra applicability gate** — dee is `inapplicable` unless torch + gpytorch are
   installed (`pip install "natex-discovery[gp]"`). This is an environment predicate (still
@@ -185,6 +186,9 @@ dee carries two gates on top of the shared row/column requirements:
 - **runtime gate** — dee runs only after a `credible` rdd family result: it debiases a
   VALIDATED discovery, and without one it is `skipped` with the reason "no validated rdd
   discovery to debias".
+- **grid-size gate** — with seven or more running variables the query lattice would pass its
+  cap; dee is then `skipped` with the size as the reason, and every other family keeps its
+  result. `natex debias` with fewer `--forcing` columns or a lower `--grid` still works.
 
 ## Report anatomy
 

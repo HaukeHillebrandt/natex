@@ -16,7 +16,7 @@ import typer
 
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset
-from natex.dee.debias import dee_debias
+from natex.dee.debias import QueryLatticeTooLarge, dee_debias, query_lattice
 from natex.dee.vknn import select_m_prime
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
@@ -970,6 +970,8 @@ def debias(
     table, raw/debiased/direct/mixture predictions (mean + sd) on a
     ``grid``-per-dimension query lattice spanning the observed forcing ranges,
     and the pipeline diagnostics. NaN values are serialized as null, never 0.
+    The lattice has ``grid`` to the power of the number of forcing columns
+    points; more than 1,000,000 points stops the command before the scan.
     """
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
@@ -978,6 +980,16 @@ def debias(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
     )
+    # query lattice: `grid` points per forcing dim spanning the observed range.
+    # Built first, so a lattice that is too large stops before the scan is paid for.
+    try:
+        query = query_lattice(ds.Z, grid)
+    except QueryLatticeTooLarge as exc:
+        typer.echo(
+            f"{exc}. Name fewer columns with --forcing (default: every numeric column) "
+            "or lower --grid."
+        )
+        raise typer.Exit(code=2) from None
     rng = np.random.default_rng(seed)
     res_scan = lord3_scan(ds, k=k, degree=degree, rng=rng)
     if q_null > 0:
@@ -987,25 +999,21 @@ def debias(
         m_prime_used = select_m_prime(res_scan, rand.null_max_llrs)
     else:
         m_prime_used = int(m_prime)
-    # query lattice: `grid` points per forcing dim spanning the observed range
-    axes = [np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), grid)
-            for j in range(ds.Z.shape[1])]
-    mesh = np.meshgrid(*axes, indexing="ij")
-    query = np.column_stack([m.ravel() for m in mesh])
     res = dee_debias(
         ds, query, res_scan, m_prime=m_prime_used, k_prime=k_prime,
         t_side=t_side, weighting=weighting, rng=rng,
+        full_cov=False,  # the payload holds only means and sds
     )
 
-    def _mean_sd(mean: np.ndarray, cov: np.ndarray | None) -> dict:
-        sd = np.sqrt(np.maximum(np.diag(cov), 0.0)) if cov is not None else np.full(
+    def _mean_sd(mean: np.ndarray, var: np.ndarray | None) -> dict:
+        sd = np.sqrt(np.maximum(var, 0.0)) if var is not None else np.full(
             mean.shape[0], np.nan
         )
         return {"mean": mean, "sd": sd}
 
-    # model A cov = bias posterior cov; model B cov = direct posterior cov
-    cov_a = res.mixture.post_a.cov if res.mixture is not None else None
-    cov_b = res.mixture.post_b.cov if res.mixture is not None else None
+    # model A variance = bias posterior; model B variance = direct posterior
+    var_a = res.mixture.post_a.var if res.mixture is not None else None
+    var_b = res.mixture.post_b.var if res.mixture is not None else None
     payload = _clean(
         {
             "params": {"k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
@@ -1035,12 +1043,12 @@ def debias(
             "grid": {
                 "query": res.query,
                 "cate_raw": res.cate_raw,
-                "cate_debiased": _mean_sd(res.cate_debiased, cov_a),
-                "cate_direct": _mean_sd(res.cate_direct, cov_b),
+                "cate_debiased": _mean_sd(res.cate_debiased, var_a),
+                "cate_direct": _mean_sd(res.cate_direct, var_b),
                 "mixture": _mean_sd(
                     res.mixture.mean if res.mixture is not None
                     else np.full(res.cate_raw.shape[0], np.nan),
-                    res.mixture.cov if res.mixture is not None else None,
+                    res.mixture.var if res.mixture is not None else None,
                 ),
             },
             "diagnostics": res.diagnostics,

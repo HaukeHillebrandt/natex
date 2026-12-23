@@ -106,14 +106,30 @@ def sample_gp_prior(
 
 @dataclass
 class GPPosterior:
-    """Latent-function posterior at the query points (noise NOT added)."""
+    """Latent-function posterior at the query points (noise NOT added).
+
+    ``cov`` is None when only the pointwise variances were computed
+    (``posterior(Xq, full_cov=False)``); ``var`` is always present.
+    """
 
     mean: np.ndarray  # (m,)
-    cov: np.ndarray  # (m, m)
+    cov: np.ndarray | None  # (m, m)
+    var: np.ndarray | None = None  # (m,); filled from the diagonal of cov when omitted
+
+    def __post_init__(self) -> None:
+        if self.var is None:
+            if self.cov is None:
+                raise ValueError("GPPosterior needs cov or var")
+            self.var = np.diag(self.cov).copy()
 
     def sample(self, rng: np.random.Generator | None = None, size: int = 1) -> np.ndarray:
         """(size, m) posterior draws; all-NaN draws for a degenerate posterior."""
         rng = _require_rng(rng)
+        if self.cov is None:
+            raise ValueError(
+                "joint draws need the covariance between query points; "
+                "compute the posterior with full_cov=True"
+            )
         m = self.mean.shape[0]
         if not (np.all(np.isfinite(self.mean)) and np.all(np.isfinite(self.cov))):
             rng.standard_normal((int(size), m))  # keep the rng stream advancing uniformly
@@ -327,15 +343,29 @@ class HeteroskedasticGP:
             -0.5 * (r @ self._alpha) - 0.5 * logdet - 0.5 * self.y.shape[0] * _LOG_2PI
         )
 
-    def posterior(self, Xq: np.ndarray) -> GPPosterior:
-        """Latent posterior at ``Xq``; NaN mean/cov (never 0.0) when degenerate."""
+    def posterior(self, Xq: np.ndarray, *, full_cov: bool = True) -> GPPosterior:
+        """Latent posterior at ``Xq``; NaN mean/cov (never 0.0) when degenerate.
+
+        ``full_cov=True`` (default) builds the (m, m) covariance, so memory
+        grows with the square of the number of query points.
+        ``full_cov=False`` computes only its diagonal: ``cov`` is None and
+        memory is O(n m).
+        """
         Xq = _as_2d(Xq)
         m = Xq.shape[0]
         if self._chol is None or self._alpha is None:
-            return GPPosterior(mean=np.full(m, np.nan), cov=np.full((m, m), np.nan))
+            return GPPosterior(
+                mean=np.full(m, np.nan),
+                cov=np.full((m, m), np.nan) if full_cov else None,
+                var=np.full(m, np.nan),
+            )
         Ks = rbf_kernel(self.X, Xq, self.lengthscale, self.outputscale)  # (n, m)
         mean = self.mean_const + Ks.T @ self._alpha
         v = cho_solve((self._chol, True), Ks)  # K~^-1 K*
+        if not full_cov:
+            # the RBF prior variance k(x, x) is outputscale at every point
+            var = float(self.outputscale) - np.einsum("ij,ij->j", Ks, v)
+            return GPPosterior(mean=mean, cov=None, var=var)
         cov = rbf_kernel(Xq, Xq, self.lengthscale, self.outputscale) - Ks.T @ v
         cov = 0.5 * (cov + cov.T)  # symmetrize against roundoff
         return GPPosterior(mean=mean, cov=cov)

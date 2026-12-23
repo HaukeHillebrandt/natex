@@ -30,6 +30,7 @@ The survey layer adds NO new inference code: rdd and did REUSE
 ``binned_poisson_jump`` and ``lord3_scan``/``dee_debias`` respectively.
 dee carries one runtime gate ON TOP of applicability: it only runs after a
 CREDIBLE rdd family result (there must be a validated discovery to debias).
+Its runner also skips itself when the joint query grid would be too large.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ import pandas as pd
 from scipy import stats
 
 from natex.data.spec import Dataset, DatasetSpec
-from natex.dee.debias import dee_debias
+from natex.dee.debias import QueryLatticeTooLarge, dee_debias, query_lattice
 
 # _effective_budget is discover's own budget resolution (defaults <- plan
 # hints <- explicit dict); dee reuses it so its scan k matches the rdd
@@ -1402,17 +1403,21 @@ def _run_dee(
     # The survey() loop already gated on a CREDIBLE rdd family result; this
     # runner rebuilds the same rdd Dataset and debiases over its discoveries.
     ds = _rdd_dataset(df, intake)
+    # query lattice: _DEE_GRID points per forcing dim over observed ranges
+    try:
+        query = query_lattice(ds.Z, _DEE_GRID)
+    except QueryLatticeTooLarge as exc:
+        # Too many running variables for a joint grid: nothing was estimated.
+        reason = f"{exc}; run `natex debias` with fewer --forcing columns or a lower --grid"
+        return FamilyResult(
+            family="dee", status="skipped", reason=reason,
+            no_figure_reason=f"no figure: family did not run ({reason})",
+        )
     eff = _effective_budget(intake.search_plan, budget)
     scan = lord3_scan(ds, k=int(eff["k"]), degree=1, rng=fam_rng)
-    # query lattice: _DEE_GRID points per forcing dim over observed ranges
-    axes = [
-        np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), _DEE_GRID)
-        for j in range(ds.Z.shape[1])
-    ]
-    mesh = np.meshgrid(*axes, indexing="ij")
-    query = np.column_stack([m.ravel() for m in mesh])
     res = dee_debias(
-        ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng
+        ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng,
+        full_cov=False,  # only means and weights are reported
     )
     n_experiments = len(res.vknn.experiments)
     n_used = int(np.asarray(res.used, dtype=bool).sum())
@@ -1575,6 +1580,10 @@ def survey(
         result.key_numbers = jsonable(result.key_numbers)
         result.diagnostics = jsonable(result.diagnostics)
         families[name] = result
+        if result.status == "skipped":
+            # a runner's own size gate (dee's query grid): nothing was estimated
+            not_run[name] = result.reason
+            continue
         ran.append(name)
 
     # ------------------------------------------------------------------
