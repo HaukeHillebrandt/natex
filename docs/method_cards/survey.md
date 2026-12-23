@@ -70,13 +70,14 @@ statistics are bitwise identical with and without guidance.
 **Which columns count as calendar time.** A column is time-like when it holds dates, when its
 values are whole numbers between 1800 and 2100, or when its name contains a date or
 calendar-unit word as a whole word (`release_date`, `days_since_o1`, `quarter_idx`; names split
-at punctuation, spaces and capitals). Common compounds in one word (`yearmon`, `startdate`,
-`fiscalyear`) are on the list too. `t` and `time` count only as the full name or in the
-name of a clock (`time_index`, `event_time`). `monthly_income`, `candidate_votes`, `sentiment`
-and `Training time (hours)` are not time. Names that the rule misses (`hour`, `tick`) are
-declared with `--time COL`; a declared column is time-like everywhere: never a forcing column
-or an outcome, gated on the placebo-calibrated p in the kink family, and a panel time
-candidate.
+at punctuation, spaces and capitals). A compound in one word counts when all its parts are
+calendar words or their usual companions (`yearmon`, `startdate`, `monthindex`). `t` and
+`time` count only as the full name or in the name of a clock (`time_index`, `event_time`,
+`time_to_treatment`, `time_since_launch`). `monthly_income`, `candidate_votes`, `sentiment`,
+`time_to_work` and `Training time (hours)` are not time. Names that the rule misses (`hour`,
+`tick`) are declared with `--time COL`; a declared column is time-like everywhere: never a
+forcing column or an outcome, gated on the placebo-calibrated p in the kink family, and a
+panel time candidate.
 
 ## Status semantics
 

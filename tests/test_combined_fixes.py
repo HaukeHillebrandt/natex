@@ -472,6 +472,22 @@ def test_rdd_never_scans_calendar_time(monkeypatch, tmp_path, extra):
         assert "year" in rdd.reason and "calendar time" in rdd.reason
 
 
+def test_rdd_never_scans_event_time(monkeypatch, tmp_path):
+    """Each state starts the policy in its own year, so the policy switches at
+    time_to_treat = 0 by construction. --time is taken by the year."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 24])
+    state, year = np.repeat(np.arange(14), 24), np.tile(np.arange(1985, 2009), 14)
+    since = year - rng.integers(1991, 2004, 14)[state]
+    df = pd.DataFrame({"state": [f"s{s:02d}" for s in state], "year": year,
+                       "time_to_treat": since, "policy": (since >= 0).astype(int),
+                       "deaths": rng.normal(50, 5, 14)[state] + rng.normal(size=len(state))})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget={"k": 40, "q": 19},
+                 unit="state", time="year").families["rdd"]
+    assert rdd.status == "inconclusive", rdd.reason
+    assert "global deterministic step in the time column 'time_to_treat'" in rdd.reason
+
+
 @pytest.mark.parametrize("cutoff", [False, True])
 def test_a_row_number_is_no_running_variable(monkeypatch, tmp_path, cutoff):
     """Controls first, treated second, participants numbered 1 to n: the number

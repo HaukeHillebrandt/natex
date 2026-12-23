@@ -17,19 +17,34 @@ import pandas as pd
 _TIME_WORDS = frozenset(
     "date dates datetime timestamp caldate year years yearmonth month months quarter quarters "
     "day days week weeks period periods wave waves "
-    # several of them written as one word
-    "yearmon yearqtr yearquarter yearweek monthyear yearnum monthnum weeknum datenum "
-    "yearid monthid weekid dateid startdate enddate eventdate fiscalyear calendaryear "
-    "decimalyear dayofyear dayofmonth weekofyear timeperiod timepoint timeindex timeidx "
-    "timeid timestep".split()
+    # clocks and week numbers written as one word
+    "timeperiod timepoint timeindex timeidx timeid timestep timevar starttime endtime "
+    "eventtime reltime elapsedtime timetotreat timetotreatment unixtime epochtime "
+    "weeknum weekid weekindex weekidx dayindex dayidx".split()
 )
+# Any other compound in one word ("yearmon", "datadate", "monthindex", "startyear"): one of
+# the four calendar words, and all that is left of the word is on this list too. So
+# "candidate", "mandate", "update" and "monthly" stay out: "candi", "man", "up", "ly" are not.
+_PARTS = (
+    "dates? years? months? quarters? day week mon qtr yr mo m q w of start end begin first last "
+    "event birth pub release launch filing report trade sale open close visit data fiscal "
+    "calendar school model tax election survey index idx id number num no count frac fraction "
+    "decimal dec value val code stamp"
+).replace(" ", "|")
+_TIME_COMPOUND = re.compile(rf"(?:{_PARTS})*(?:date|year|month|quarter)(?:{_PARTS}|s)*")
 # "t" and "time" count only as the full name ("t_stat" is a statistic, "Training
 # time (hours)" a duration), or in one of these names of a clock. Whatever this
 # misses ("hour", "tick") is declared through ``time_column``.
 _TIME_NAMES = frozenset({
-    "t", "time", "time index", "time idx", "time id", "time step", "time stamp",
-    "event time", "relative time", "calendar time",
+    "t", "time", "time index", "time idx", "time id", "time step", "time stamp", "time trend",
+    "event time", "relative time", "rel time", "elapsed time", "time elapsed", "calendar time",
 })
+# Event time ("time_to_treatment", "time_since_launch"): a panel has it beside its
+# year, so ``time_column`` is taken. "time_to_work" and "time_to_event" are durations.
+_EVENT_TIME = re.compile(
+    r"(rel |relative )?time (since|(to|until|from|before|after) "
+    r"(treat|policy|adopt|reform|launch|intervention))|time2 treat"
+)
 _NAME_WORD = re.compile(r"(?:[A-Z]+(?![a-z])|[A-Z]?[a-z]+)[0-9]*|[0-9]+")
 
 
@@ -74,7 +89,10 @@ class IntakeProfile:
 
 def _is_time_name(name: str) -> bool:
     words = [w.lower() for w in _NAME_WORD.findall(name)]
-    return " ".join(words) in _TIME_NAMES or not _TIME_WORDS.isdisjoint(words)
+    spaced = " ".join(words)
+    return spaced in _TIME_NAMES or bool(_EVENT_TIME.match(spaced)) or any(
+        w in _TIME_WORDS or _TIME_COMPOUND.fullmatch(w) for w in words
+    )
 
 
 def _is_time_like(s: pd.Series, name: str) -> bool:

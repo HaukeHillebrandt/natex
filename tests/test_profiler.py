@@ -106,18 +106,29 @@ def test_time_words_inside_other_words_do_not_make_a_column_calendar_time():
         "headquarters", "runtime_s", "monthly_active_users", "monthly_income",
         "quarterly_revenue", "lifetime_value", "overtime_hours", "time_to_work",
         "predicted_time_no_ai", "Training time (hours)", "Time per case (seconds)",
-        "Time Horizon (80%)", "t_stat", "week4_weight",
+        "Time Horizon (80%)", "t_stat", "week4_weight", "time_spent", "response_time",
+        "time_from_home", "time_to_event", "reaction_time_before_treatment",
+        "candidates", "mandated", "update", "outdated", "liquidated", "postdated_checks",
+        "yearly_sales", "yearling_weight", "quarterback_rating", "headquartered", "timely",
+        "parttime", "fulltime", "monthlies", "demodate", "GPA_year1", "weekday", "firsttime_buyer",
     )
     time = (
         "t", "T", "time", "Time", "days", "wave", "year", "YEAR", "quarter_idx", "month",
         "timestamp", "week", "period", "days_since_o1", "Days since launch",
         "release_date", "releaseDate", "Publication date", "caldate", "time_index", "time_idx",
-        "event_time",
+        "event_time", "rel_time", "time_elapsed", "elapsed_time", "time_trend",
+        # time before and after the treatment of a unit
+        "time_to_treat", "time_to_treatment", "timeToTreat", "time2treat", "rel_time_to_treat",
+        "time_since_treatment", "Time since launch", "time_until_policy", "timetotreat",
+        "eventtime", "reltime",
         # calendar words written as one word
         "yearmon", "yearqtr", "yearquarter", "yearweek", "yearmonth", "monthyear", "monthnum",
         "startdate", "enddate", "eventdate", "datenum", "fiscalyear", "decimalyear",
         "calendaryear", "dayofyear", "weekofyear", "timeperiod", "timeindex", "timestep",
         "survey_yearmon",
+        "datadate", "birthdate", "pubdate", "releasedate", "tradedate", "mdate", "qdate",
+        "monthindex", "monthidx", "quarterindex", "yearmo", "monthcount", "startyear", "endyear",
+        "birthyear", "yearfrac", "numdate", "datecode", "yearmonthnum", "starttime", "unixtime",
     )
     df = pd.DataFrame({name: values for name in (*not_time, *time)})
     flagged = {c.name for c in profile(df).columns if c.is_time_like}
