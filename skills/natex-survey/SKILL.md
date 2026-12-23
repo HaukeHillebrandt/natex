@@ -169,6 +169,8 @@ uv run natex survey data.csv --seed 0 --out out/survey \
   values within WIDTH of the threshold. Pick a width inside which the density is close
   to a straight line, and report whether half and twice the width agree. Quote the
   direction from the reason: excess mass above and missing mass above are opposite findings.
+- `--did-degree N` sets the time trend that did removes from the treatment before it searches
+  (0 = none). The default is 0 for a yes/no policy with one start date, else 1.
 
 Budget knobs mirror discover: `--k`, `--q`, `--coarse`, `--n-coarse`,
 `--max-configs` — anything cut by the budget is listed as `skipped_budget`,

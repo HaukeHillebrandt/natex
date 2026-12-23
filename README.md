@@ -217,6 +217,7 @@ from natex.validate.randomization import randomization_test
 
 ds = Dataset.from_csv("data.csv", treatment="T", outcome="y", forcing=["score", "age"])
 rng = np.random.default_rng(0)
+ds = ds.break_ties(rng)                             # repeated values (age, marks) hide cutoffs
 
 res = lord3_scan(ds, k=50, rng=rng)                 # discovery: uses only (x, z, T)
 rep = randomization_test(ds, res, Q=99, rng=rng,    # fitted-null Monte Carlo, +1-rank p

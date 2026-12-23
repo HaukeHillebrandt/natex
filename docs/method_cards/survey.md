@@ -4,7 +4,7 @@
 `natex.survey.figures`; report renderers in `natex.report.survey_html`.
 **CLI:** `natex survey CSV [--context ...] [--backend ...] [--seed N] [--cutoff COL=VALUE ...]
 [--instrument COL ...] [--threshold COL=VALUE ...] [--bunching-window COL=WIDTH ...]
-[--time COL --unit COL] [--out DIR]`.
+[--time COL --unit COL] [--did-degree N] [--out DIR]`.
 **Skill:** [skills/natex-survey](../../skills/natex-survey/SKILL.md).
 **Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the audit wins every
 conflict. **Plan of record:** [docs/plans/phase-survey.md](../plans/phase-survey.md).
