@@ -1134,6 +1134,8 @@ def instruments(
                 "j_stat": est.j_stat, "j_p": est.j_p, "j_df": est.j_df,
                 "first_stage_F": est.first_stage_F, "partial_r2": est.partial_r2,
                 "weak_instrument": est.weak_instrument, "n_used": est.n_used,
+                "redundant_controls": est.extras.get("redundant_controls", 0),
+                "reason": est.extras.get("reason"),  # why tau is null; else null
             },
             # None when honest; the post-selection warning string when --no-honest.
             "caveat": res.extras.get("caveat"),
@@ -1156,9 +1158,13 @@ def instruments(
         ar = (f"AR CI=({est.ar_ci[0]:.3f},{est.ar_ci[1]:.3f})" if est.ar_ci is not None
               else f"AR set: {est.ar_kind}")
         j_txt = "n/a (just-identified)" if est.j_p is None else f"{est.j_p:.3f}"
+        reason = est.extras.get("reason")
         typer.echo(
-            f"2SLS tau={est.tau:.3f} CI=({est.ci[0]:.3f},{est.ci[1]:.3f})  {ar}  J p={j_txt}"
+            f"2SLS tau={est.tau:.3f} CI=({est.ci[0]:.3f},{est.ci[1]:.3f})  "
+            + (f"{ar}  J p={j_txt}" if reason is None else f"no estimate: {reason}")
         )
+        if redundant := est.extras.get("redundant_controls"):
+            typer.echo(f"{redundant} redundant control column(s) ignored")
     typer.echo(f"results: {out / 'instruments.json'}")
 
 

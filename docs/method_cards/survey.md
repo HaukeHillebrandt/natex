@@ -72,7 +72,7 @@ statistics are bitwise identical with and without guidance.
 |---|---|
 | `credible` | the family ran and its design-specific gate passed (see below) |
 | `null` | the family ran, the design was testable, and no credible design surfaced — a real, reported outcome |
-| `inconclusive` | the family ran but the design could not be validly tested: a refused placebo test (too few placebos), a configuration that could not be scanned, a mechanical rediscovery of a constructed time step, a degenerate kink/density fit or DEE ensemble, or a calendar-time kink with fewer than 19 placebo positions (floor above alpha). Never a negative finding |
+| `inconclusive` | the family ran but the design could not be validly tested: a refused placebo test (too few placebos), a configuration that could not be scanned, a mechanical rediscovery of a constructed time step, a degenerate kink/density fit or DEE ensemble, a calendar-time kink with fewer than 19 placebo positions (floor above alpha), or declared instruments that contradict each other. Never a negative finding |
 | `skipped` | the family did not run: heuristics said inapplicable, the analyst said skip, or a runtime gate held it back (dee without a credible rdd) |
 | `needs_input` | requirements unmet that only the user can supply — declare them and re-run |
 | `failed` | the family raised; the verbatim error is recorded and other families are unaffected |
@@ -95,7 +95,12 @@ Design-specific `credible` gates (ALPHA = 0.05 unless stated):
   N, the floor (`min_attainable_p`) and the placebo rejection rate (empirical size of
   the nominal test at non-event dates) are reported beside the verdict.
 - **iv** — instruments selected AND a strong first stage on BOTH halves of the honest
-  split; a weak half demotes to `null` (audit 10).
+  split; a weak half demotes to `null` (audit 10). On the estimation half the instruments
+  must also agree: the verdict is `inconclusive`, with the reason in words, when the
+  over-identification (Hansen J) p is ≤ ALPHA or the Anderson–Rubin set is not a finite
+  interval. By construction J calls about 5% of valid multi-instrument designs
+  `inconclusive`; J cannot see a fault that all instruments share, and with one instrument
+  there is no J at all.
 - **sc** — in-space +1-rank RMSPE-ratio placebo p ≤ SC_ALPHA = 0.10. The coarser gate is a
   granularity rationale, not a lower bar: the +1-rank p has granularity 1/(n_used+1), so
   with few usable placebo donors 0.05 is often unattainable by construction. Fewer than 5

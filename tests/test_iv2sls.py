@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from scipy import optimize
 
 from natex.estimate.iv2sls import iv_2sls
 
@@ -197,3 +198,137 @@ def test_first_stage_f_pure_noise_instrument():
     est = iv_2sls(y, T, z[:, None])
     assert est.first_stage_F < 5.0
     assert est.weak_instrument is True
+
+
+# ------------------------------------------- units of measurement, redundant controls
+
+
+def _two_instrument_dgp(seed=0, n=1000, tau=2.0):
+    """Two valid instruments and one confounding control w (true effect ``tau``)."""
+    rng = np.random.default_rng(seed)
+    Z = rng.normal(size=(n, 2))
+    w = rng.normal(size=n)
+    u = rng.normal(size=n)
+    T = 0.5 * Z.sum(axis=1) + 0.7 * w + u + 0.5 * rng.normal(size=n)
+    y = tau * T + 1.5 * w + 0.8 * u + rng.normal(size=n)
+    return y, T, Z, w
+
+
+def _assert_same_estimate(est, base, rescale=1.0):
+    """``est`` equals ``base`` once its effect is multiplied by ``rescale``."""
+    assert est.tau * rescale == pytest.approx(base.tau, rel=1e-6)
+    assert est.se * rescale == pytest.approx(base.se, rel=1e-6)
+    assert np.array(est.ci) * rescale == pytest.approx(np.array(base.ci), rel=1e-6)
+    assert est.first_stage_F == pytest.approx(base.first_stage_F, rel=1e-6)
+    assert est.partial_r2 == pytest.approx(base.partial_r2, rel=1e-6)
+    assert est.weak_instrument is base.weak_instrument
+    assert est.j_stat == pytest.approx(base.j_stat, rel=1e-6)
+    assert est.j_p == pytest.approx(base.j_p, rel=1e-6)
+    assert est.j_df == base.j_df
+    assert est.ar_kind == base.ar_kind == "interval"
+    assert np.array(est.ar_ci) * rescale == pytest.approx(np.array(base.ar_ci), rel=1e-6)
+
+
+@pytest.mark.parametrize("unit", [1e-10, 1e8, 1e13])
+@pytest.mark.parametrize("column", ["control", "treatment", "instrument", "outcome"])
+def test_estimate_does_not_depend_on_the_unit_of_any_column(column, unit):
+    # Overnight review natex-iv-1: pinv of the raw squared table dropped the
+    # treatment as soon as a control was measured in persons or dollars, and
+    # the "effect" came back as 0.000 (0.000, 0.000) with weak=False.
+    y, T, Z, w = _two_instrument_dgp()
+    base = iv_2sls(y, T, Z, controls=w)
+    assert abs(base.tau - 2.0) < 0.2
+    if column == "control":
+        _assert_same_estimate(iv_2sls(y, T, Z, controls=w * unit), base)
+    elif column == "treatment":
+        _assert_same_estimate(iv_2sls(y, T * unit, Z, controls=w), base, rescale=unit)
+    elif column == "instrument":
+        _assert_same_estimate(iv_2sls(y, T, Z * [unit, 1.0], controls=w), base)
+    else:
+        _assert_same_estimate(iv_2sls(y * unit, T, Z, controls=w), base, rescale=1.0 / unit)
+
+
+def test_estimate_does_not_depend_on_the_zero_point_of_a_control():
+    # Calendar years, or persons far away from zero.
+    y, T, Z, w = _two_instrument_dgp()
+    base = iv_2sls(y, T, Z, controls=w)
+    _assert_same_estimate(iv_2sls(y, T, Z, controls=(w + 300.0) * 1e8), base)
+
+
+@pytest.mark.parametrize("case", ["all_dummies", "same_control_twice", "same_control_two_units"])
+def test_redundant_controls_leave_the_estimate_unchanged(case):
+    # Overnight review natex-iv-11: any overlap among the controls returned NaN
+    # although the effect is identified.
+    y, T, Z, w = _two_instrument_dgp()
+    if case == "all_dummies":
+        dummies = np.eye(4)[np.random.default_rng(3).integers(0, 4, size=y.size)]
+        y = y + dummies @ np.array([0.0, 1.0, 2.0, 3.0])
+        lean, redundant = np.c_[w, dummies[:, :3]], np.c_[w, dummies]
+    elif case == "same_control_twice":
+        lean, redundant = w[:, None], np.c_[w, w]
+    else:
+        lean, redundant = w[:, None], np.c_[w, 1e6 * w]
+    base = iv_2sls(y, T, Z, controls=lean)
+    est = iv_2sls(y, T, Z, controls=redundant)
+    _assert_same_estimate(est, base)
+    assert "redundant_controls" not in base.extras
+    assert est.extras["redundant_controls"] == 1
+
+
+def test_treatment_among_the_controls_is_nan_with_reason():
+    y, T, Z, w = _two_instrument_dgp()
+    est = iv_2sls(y, T, Z, controls=np.c_[w, 1e6 * T])
+    assert np.isnan(est.tau) and np.isnan(est.se)
+    assert est.weak_instrument is True
+    assert est.extras["rank_deficient"] is True
+    assert est.extras["reason"] == (
+        "nothing of the predicted treatment is left after taking out the controls"
+    )
+
+
+# --------------------------------------------------------------- Hansen J
+
+
+def _group_dummies(seed, sigma, n=2000):
+    """Three groups (60/20/20 %), two dummies as VALID instruments, group noise ``sigma``."""
+    rng = np.random.default_rng(seed)
+    g = rng.choice(3, size=n, p=[0.6, 0.2, 0.2])
+    u = rng.normal(size=n)
+    T = np.array([0.0, 0.6, 1.0])[g] + u + 0.5 * rng.normal(size=n)
+    y = T + np.asarray(sigma)[g] * (0.6 * u + rng.normal(size=n))
+    return y, T, np.eye(3)[g][:, 1:]
+
+
+def test_hansen_j_is_the_minimum_of_its_own_criterion():
+    # chi2(k - 1) describes the weighted criterion at ITS minimiser, not at the
+    # 2SLS estimate. Check the closed form against a numerical minimum.
+    y, T, Z = _group_dummies(10_000, (1.0, 1.0, 5.0))
+    est = iv_2sls(y, T, Z)
+    yc, tc, zc = y - y.mean(), T - T.mean(), Z - Z.mean(axis=0)
+    weight = np.linalg.inv(zc.T @ (zc * ((yc - est.tau * tc) ** 2)[:, None]))
+
+    def criterion(b):
+        m = zc.T @ (yc - b * tc)
+        return float(m @ weight @ m)
+
+    best = optimize.minimize_scalar(criterion, bracket=(est.tau - 1.0, est.tau + 1.0))
+    assert est.j_stat == pytest.approx(best.fun, rel=1e-6)
+    assert criterion(est.tau) > 1.01 * best.fun
+
+
+def test_hansen_j_false_alarm_rate_with_unequal_group_noise():
+    # 400 draws, all instruments valid, one group five times as noisy: a 5%
+    # test should fire about 20 times. At the 2SLS estimate it fired 151 times.
+    fired = sum(
+        iv_2sls(*_group_dummies(10_000 + s, (1.0, 1.0, 5.0))).j_p <= 0.05 for s in range(400)
+    )
+    assert 8 <= fired <= 34
+
+
+def test_hansen_j_is_nan_not_zero_when_it_cannot_be_computed():
+    # No residual noise at all: the weight matrix is zero. "J = 0, p = 1" would
+    # be a fabricated pass.
+    y, T, Z, _ = _two_instrument_dgp()
+    est = iv_2sls(np.zeros_like(y), T, Z)
+    assert est.j_df == 1
+    assert np.isnan(est.j_stat) and np.isnan(est.j_p)

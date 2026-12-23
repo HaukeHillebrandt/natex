@@ -80,7 +80,8 @@ controls are **always computed**, and `weak = F < 10 or F = NaN`. The 10 is docu
 homoskedastic, k-dependent, and calibrated to 2SLS bias/size targets) and not the
 Montiel Olea–Pflueger effective F (out of scope, below). The honest pipeline re-checks F on
 the estimation half — discovery-half selection never implies estimation-half relevance. Weak
-does not gate estimation; it gates *trust*, and the AR set is the weak-robust answer.
+does not gate estimation; it gates *trust*, and the AR set is the weak-robust answer (as
+long as the noise is about equal across rows, see [the open limit](#open-limit-the-ar-set-assumes-equal-noise)).
 
 ## 2SLS (audit item 4)
 
@@ -89,7 +90,16 @@ does not gate estimation; it gates *trust*, and the AR set is the weak-robust an
 2SLS with intercept + controls in both stages, `n/(n − p)` small-sample scaling, rank checks
 (an unidentified projected design returns NaN, flagged `rank_deficient`), and row-wise
 finite filtering counted in `extras["n_dropped"]`. Every degenerate path returns **NaN,
-never 0.0**.
+never 0.0**, with the reason in `extras["reason"]` (and in `instruments.json`).
+
+**Units and redundant controls do not matter.** The controls are centred, divided by their
+standard deviations and reduced to an orthonormal basis of `[1, controls]`; y, T and the
+instruments are then partialled on that basis (Frisch–Waugh–Lovell), so population in persons
+and in millions give the same effect, SE, F, J and AR set. `p` and `q` count *independent*
+columns: all dummies of a category, or one control given twice, change nothing and are counted
+in `extras["redundant_controls"]`. NaN is returned only when nothing of the predicted
+treatment is left after the controls. (Up to v0.3.0 a control in the tens of millions gave
+`tau = 0.000, se = 0.000` without a warning.)
 
 ## Hansen J — scope statement (audit item 3 lineage)
 
@@ -97,7 +107,15 @@ never 0.0**.
 regressor) tests **only the overidentifying restrictions, given at least one valid
 instrument**: it can detect mutually inconsistent instruments, and it can never certify
 exclusion itself — a full set of instruments sharing the same violation passes J. natex never
-claims more. When the model is just-identified (k = 1), `j_stat`/`j_p` are `None` — never a
+claims more. With `m = Z~'y~`, `g = Z~'T~` and `S = Σ_i z~_i z~_i' e_i²` from the 2SLS residuals,
+
+```
+J = (m − b g)' S⁻¹ (m − b g),   b = (g'S⁻¹m) / (g'S⁻¹g)
+```
+
+`b` is the efficient second-step estimate, the minimiser of this same expression; the
+χ²(k − 1) table is right there and not at the 2SLS estimate when groups are unequally noisy.
+When the model is just-identified (k = 1), `j_stat`/`j_p` are `None` — never a
 fabricated 1.0 — and `j_df = 0`.
 
 ## Anderson–Rubin / Fieller confidence sets (audit §3 adopted)
@@ -141,6 +159,18 @@ the benchmark DGP the AR-vs-Wald gap shows on the **honest estimation half** (F 
 at explicit lam = 60 on μ² = 8, `honest_ar_kind` is unbounded/disjoint in 17/20 seeds while
 every Wald CI (full and half) stays finite. `iv_2sls` reports `ar_ci` (interval kind) and
 `ar_kind` always; `local_2sls` carries the same fields at discovered RD cutoffs.
+
+### Open limit: the AR set assumes equal noise
+
+The closed form above is exact when every row has the same amount of noise. Everything else in
+this module (HC1 errors, first-stage F, Hansen J) allows unequal noise; this set does not.
+When a small group is the noisy one, the "95%" set is too narrow: with an instrument that is
+"yes" for 20% of rows and three times the noise in that group it held the true effect in about
+75% of simulated samples (ordinary HC1 interval: about 95%). When the large group is the noisy one,
+the set is too wide. With several group dummies the set can also come out `empty` although all
+instruments are valid. With an even split, or with equal noise, it is fine. The same holds for
+`ar_ci` at discovered RD cutoffs. If the two intervals disagree clearly and the first stage is
+strong, suspect unequal noise first. A noise-robust version is not implemented yet.
 
 ## Honest discovery/estimation split (audit item 1 lineage)
 

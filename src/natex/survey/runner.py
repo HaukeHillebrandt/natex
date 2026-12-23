@@ -941,6 +941,24 @@ def _run_iv(
                 f"first-stage F unavailable on the {half} half — "
                 "instrument relevance not established (audit 10)"
             )
+    elif est is not None and est.j_p is not None and not est.j_p > ALPHA:
+        # A strong first stage does not make the instruments agree. J <= ALPHA
+        # points to an invalid instrument, not to which one.
+        status = "inconclusive"
+        reason = (
+            "the instruments contradict each other (over-identification test "
+            f"p={est.j_p:.2g}): at least one looks invalid and the data cannot say which"
+            if _finite(est.j_p) else
+            "the over-identification test could not be computed — agreement of the "
+            "instruments not established"
+        )
+    elif est is not None and est.ar_kind != "interval":
+        status = "inconclusive"
+        reason = (
+            f"the Anderson-Rubin set is {est.ar_kind or 'unavailable'} — "
+            "no finite range of effects fits the instruments (the set assumes "
+            "equal noise in all rows)"
+        )
     else:
         f_used = key_numbers["first_stage_F"]
         tail = (

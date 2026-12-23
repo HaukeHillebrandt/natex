@@ -293,8 +293,10 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "a survey run natex screens the declared candidate instruments with a Lasso-based "
             "first-stage search on a discovery half of the rows and estimates two-stage least "
             "squares on the held-out estimation half. A credible verdict means instruments were "
-            "selected, the first stage stays strong on the estimation half, and the resulting "
-            "estimate is stable."
+            "selected, the first stage stays strong on the estimation half, the instruments do "
+            "not contradict each other (over-identification test, when more than one is "
+            "selected) and the Anderson-Rubin confidence set is a finite interval. A fault that "
+            "all instruments share cannot be seen in the data."
         ),
         caveat=(
             "Instrument exclusion is untestable from data — the honest discovery/estimation "

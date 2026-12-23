@@ -36,6 +36,7 @@ Stochastic calibration (>= 5 seeds each during implementation; one pinned):
 from __future__ import annotations
 
 import importlib.util
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -43,9 +44,10 @@ import pytest
 
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_iv import make_iv_synthetic
+from natex.estimate.iv2sls import IVEstimate
 from natex.llm import MockBackend
-from natex.survey import survey
-from natex.survey.registry import FAMILY_ORDER
+from natex.survey import runner, survey
+from natex.survey.registry import FAMILY_ORDER, DeclaredInputs
 from natex.survey.runner import ALPHA, FamilyResult
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5 convention)
@@ -161,6 +163,82 @@ def test_iv_declared_instruments(tmp_path):
     iv0 = res0.families["iv"]
     assert iv0.status == "null"
     assert "no instrument selected" in iv0.reason
+
+
+def _two_offers_df(direct, seed=5, n=1200):
+    """Two offers move the treatment (true effect 1); offer2 also enters the
+    outcome directly with size ``direct`` (0 = both instruments valid)."""
+    rng = np.random.default_rng(seed)
+    z1, z2, u = rng.normal(size=n), rng.normal(size=n), rng.normal(size=n)
+    treatment = (0.7 * z1 + 0.7 * z2 + u > 0).astype(int)
+    y = treatment + 0.8 * u + direct * z2 + rng.normal(size=n)
+    return pd.DataFrame({"offer1": z1, "offer2": z2, "treatment": treatment, "outcome": y})
+
+
+def _iv_family(df, tmp_path, seed=0):
+    """The iv family alone (the full survey of 1,200 rows also scans rdd: 9 s)."""
+    intake = SimpleNamespace(
+        profile=SimpleNamespace(
+            treatment_candidates=["treatment"], panel_candidates=[],
+            columns=[
+                SimpleNamespace(name=c, dtype=str(df[c].dtype), is_numeric=True,
+                                is_time_like=False, is_monotone=False)
+                for c in df.columns
+            ],
+        ),
+        understanding=SimpleNamespace(
+            treatments=[], did_structures=[], outcomes=[SimpleNamespace(column="outcome")]
+        ),
+    )
+    return runner._run_iv(
+        df, intake, DeclaredInputs(instruments=["offer1", "offer2"]), None, None,
+        np.random.default_rng(seed), tmp_path, {},
+    )
+
+
+def test_iv_contradicting_instruments_are_not_credible(tmp_path):
+    # Overnight review natex-iv-5 / natex-survey-12: the over-identification
+    # test (p ~ 1e-16) and an empty Anderson-Rubin set were printed next to a
+    # "credible" verdict.
+    good = _iv_family(_two_offers_df(0.0), tmp_path)
+    assert good.status == "credible", good.reason
+    assert abs(good.key_numbers["tau"] - 1.0) < 0.6
+    bad = _iv_family(_two_offers_df(0.8), tmp_path)
+    assert bad.status == "inconclusive", bad.reason
+    assert "the instruments contradict each other" in bad.reason
+    assert bad.key_numbers["n_selected"] == 2
+    assert bad.key_numbers["j_p"] < 1e-6  # the numbers stay in the table
+
+
+@pytest.mark.parametrize(
+    ("j_p", "ar_kind", "status", "words"),
+    [
+        (0.40, "interval", "credible", "first-stage F=50.0"),
+        (None, "interval", "credible", "first-stage F=50.0"),  # one instrument: no J
+        (0.05, "interval", "inconclusive", "over-identification test p=0.05"),
+        (0.40, "empty", "inconclusive", "Anderson-Rubin set is empty"),
+        (0.40, "disjoint", "inconclusive", "no finite range of effects"),
+        (None, "unbounded", "inconclusive", "no finite range of effects"),
+        (0.40, None, "inconclusive", "Anderson-Rubin set is unavailable"),
+        (float("nan"), "interval", "inconclusive", "could not be computed"),
+    ],
+)
+def test_iv_verdict_reads_the_estimate_diagnostics(
+    tmp_path, monkeypatch, j_p, ar_kind, status, words
+):
+    estimate = IVEstimate(
+        tau=1.0, se=0.1, ci=(0.8, 1.2), method="2sls", first_stage_F=50.0, partial_r2=0.4,
+        weak_instrument=False, j_stat=None, j_p=j_p, j_df=0 if j_p is None else 1, n_used=50,
+        ar_ci=(0.8, 1.2) if ar_kind == "interval" else None, ar_kind=ar_kind,
+    )
+    search = SimpleNamespace(
+        selected=["offer1", "offer2"], weak=False, first_stage_F=60.0, partial_r2=0.4
+    )
+    found = SimpleNamespace(search=search, estimate=estimate, n_discovery=50, n_estimation=50)
+    monkeypatch.setattr(runner, "discover_instruments", lambda *a, **k: found)
+    iv = _iv_family(_two_offers_df(0.0, n=100), tmp_path)
+    assert iv.status == status, iv.reason
+    assert words in iv.reason
 
 
 # ---------------------------------------------------------------- bunching

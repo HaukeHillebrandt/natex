@@ -118,7 +118,7 @@ with deterministic heuristics: no files to serve.
   exhaustive scan exists to answer.
 - `inconclusive` means the design could NOT be validly tested (too few placebos, a
   mechanical rediscovery of a constructed time step, a calendar-time kink with fewer
-  than 19 placebo positions). Report it as "not testable here" with the reason;
+  than 19 placebo positions, instruments that contradict each other). Report it as "not testable here" with the reason;
   never as a null result and never as evidence for either side.
 - Skipped families are reasoned decisions listed in the verdict table (heuristic or
   analyst reason, with any override, recorded) — present the reason, keep the row.

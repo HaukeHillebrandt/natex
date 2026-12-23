@@ -201,3 +201,27 @@ def test_invalid_arguments_raise():
         select_instruments(d, pool, gamma=1.5)
     with pytest.raises(ValueError):
         select_instruments(d, pool, pool_names=["a", "b"])
+
+
+@pytest.mark.parametrize("unit", [1e-10, 1e8, 1e13])
+@pytest.mark.parametrize("column", ["control", "treatment", "instrument"])
+def test_first_stage_strength_does_not_depend_on_units(column, unit):
+    # Overnight review natex-iv-1: one instrument measured in large numbers
+    # gave F = 0.02 and weak=True instead of F = 139.
+    rng = np.random.default_rng(4)
+    n = 600
+    w = rng.normal(size=n)
+    pool = rng.normal(size=(n, 4)) + 0.5 * w[:, None]
+    T = 0.6 * pool[:, 0] + 0.6 * pool[:, 1] + w + rng.normal(size=n)
+    base = select_instruments(T, pool, controls=w)
+    assert {"z1", "z2"} <= set(base.selected) and base.weak is False
+    if column == "control":
+        res = select_instruments(T, pool, controls=unit * w)
+    elif column == "treatment":
+        res = select_instruments(unit * T, pool, controls=w)
+    else:
+        res = select_instruments(T, pool * [unit, 1.0, 1.0, 1.0], controls=w)
+    assert res.selected == base.selected
+    assert res.first_stage_F == pytest.approx(base.first_stage_F, rel=1e-6)
+    assert res.partial_r2 == pytest.approx(base.partial_r2, rel=1e-6)
+    assert res.weak is False

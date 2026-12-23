@@ -265,3 +265,24 @@ def test_ar_confidence_set_input_validation():
         ar_confidence_set(y, T, np.empty((20, 0)))
     with pytest.raises(ValueError, match="underdetermined"):
         ar_confidence_set(y[:2], T[:2], z[:2, None])
+
+
+def test_ar_set_does_not_depend_on_control_units_or_redundant_controls():
+    # Overnight review natex-iv-1/-11. A control around 1e13 (GDP in dollars)
+    # pushed the intercept below the rank tolerance and moved the set; a
+    # control given twice cost a degree of freedom that was never used.
+    rng = np.random.default_rng(15)
+    n = 200
+    w = rng.normal(size=n)
+    z = 0.5 * w + rng.normal(size=n)
+    v = rng.normal(size=n)
+    T = 3.0 + 0.8 * z + w + v
+    y = 1.0 + T - w + 0.6 * v + rng.normal(size=n)
+    base = ar_confidence_set(y, T, z, controls=w)
+    assert base.kind == "interval"
+    assert base.f_crit == pytest.approx(float(stats.f.ppf(0.95, 1, n - 3)), abs=1e-12)
+    for controls in (1e8 * w, 1e13 * w, 1e13 * (w + 5.0), np.c_[w, w], np.c_[w, 1e6 * w]):
+        ar = ar_confidence_set(y, T, z, controls=controls)
+        assert ar.kind == "interval"
+        assert ar.f_crit == pytest.approx(base.f_crit, abs=1e-12)
+        assert ar.interval == pytest.approx(base.interval, rel=1e-7)
