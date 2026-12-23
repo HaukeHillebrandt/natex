@@ -217,6 +217,42 @@ not optional:
   related series that should NOT bend if the candidate bend is specific to the claimed
   mechanism, read on the same placebo-calibrated footing as the headline.
 
+The rank is fair only if the declared date and the placebo dates are tested under the same
+conditions, and it is useful only if it can reach the 5% level. Two cases need care:
+
+- **A date near the start or end of the data.** With few dates on one side the headline `z`
+  is much noisier than at placebo dates with a full window, so plain noise wins the ranking
+  too often: in 240 simulated independent months without a bend, 13% of the series passed
+  with 24 months from the date on, 22% with 8 and 40% with 4, instead of 5%. Once the data
+  start or end inside the bandwidth of the declared date, the survey therefore asks for
+  three ranks and takes the largest p: by `|z|` among full windows as before, and by `|z|`
+  and by the size of the slope change among equally short windows. A short window holds as
+  many distinct running values before and after its placebo cutoff as the declared date has
+  inside its bandwidth (`windows=` in `placebo_kinks`). Each rank stops a different false
+  alarm. With a few points `z` can be large by a lucky standard error, the slope change can
+  be large because the noise grew, and on a smooth curve the last dates always win among
+  short windows. The three rates fall to 3%, 2% and 1%, and to about 7% at most for the
+  other kinds of noise we tried. The price is power: a real bend near the edge is more often
+  `inconclusive`. That is the verdict when a rank among the short windows passes but not all
+  three do, and when fewer than 19 equally short windows exist. Full windows are not exact
+  either when the dates are irregular: pure noise at the GPQA release dates reaches p = 0.02
+  in 7% of simulated series at the 540-day bandwidth, not in 2%.
+- **Several declared dates.** Holm multiplies the smallest p by the number of tested dates,
+  so one, two or three dates need at least 19, 39 or 59 placebo dates each. The survey uses
+  at most 49, which is enough for two dates. With more dates it answers `inconclusive`,
+  never `null`. A finer grid is not the way out, because overlapping placebo windows add
+  little information: with three dates and 59 positions each, 12 to 14% of simulated series
+  without a bend passed.
+
+**Open limit: smooth growth reads as a kink.** The rank asks whether the declared date stands
+out from the other dates, not whether the series bends there at all. The fit is linear, so a
+series that grows by a percentage each year has a slope change everywhere, and a date in its
+steep late part can win every ranking. We simulated series that grow by 22 to 100% a year
+with constant noise and no bend. For the worst late date the survey said `credible` in 60 to
+92% of the runs. The code does not catch this. Take logs of a series that grows by a
+percentage (a series that doubles every year then gave 3 to 8%), refit with `degree=2`, and
+do not call a bend dated when many placebo dates reject as well (`placebo_rejection_rate`).
+
 With a dummy unit denominator (`--policy-kink 1.0`), tau is a descriptive slope change in
 outcome units per day, not a marginal causal response to a measured policy variable; label
 it as such. A worked example of all of the above is the Epoch case study:

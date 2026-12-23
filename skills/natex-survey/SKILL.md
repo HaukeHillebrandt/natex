@@ -130,7 +130,11 @@ with deterministic heuristics: no files to serve.
 - A calendar-time kink verdict rests on the placebo-calibrated p (`placebo_calibrated_p`,
   `n_placebos`, `min_attainable_p` in the family's numbers); quote that p, not the
   nominal HC1 p, and never describe placebo rejections elsewhere in the series as
-  evidence that the test "has power".
+  evidence that the test "has power". If `placebo_p_by_z` and `placebo_p_by_size` are
+  there, the data start or end close to the date: say so. `placebo_calibrated_p` is then
+  the largest of three p-values.
+- Declare at most two calendar dates, chosen before you look at the outcome. With three
+  or more no bend can pass and the kink verdict is `inconclusive`.
 
 ## 4. Declared-input flags for non-LLM runs
 

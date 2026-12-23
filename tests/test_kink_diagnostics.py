@@ -337,6 +337,34 @@ def test_placebo_kinks_passes_hac_lags_through_to_the_estimator():
         assert hac_row.se != pytest.approx(plain_row.se, rel=1e-6)
 
 
+def test_placebo_kinks_windows_equal_dropping_the_rows_outside():
+    """A window per cutoff gives each placebo the same reach as a headline near the
+    edge of the data; it must equal the fit on the rows inside, for every argument
+    that travels with the rows."""
+    rng = np.random.default_rng(4)
+    t = np.arange(60.0)
+    y = 0.1 * t + rng.standard_normal(60)
+    weights = rng.uniform(0.5, 2.0, 60)
+    windows = [(5.0, 25.0), (20.0, 46.0)]
+
+    grid = placebo_kinks(
+        y, t, cutoffs=[20.0, 40.0], bandwidth=15.0, windows=windows, weights=weights
+    )
+
+    for row, cutoff, (low, high) in zip(grid.placebos, (20.0, 40.0), windows, strict=True):
+        keep = (t >= low) & (t <= high)
+        direct = regression_kink(
+            y[keep], t[keep], policy_kink=1.0, cutoff=cutoff, bandwidth=15.0, weights=weights[keep]
+        )
+        assert row.estimate == direct.tau and row.se == direct.se
+        assert row.n_used == direct.n_used
+    plain = placebo_kinks(y, t, cutoffs=[20.0, 40.0], bandwidth=15.0, weights=weights)
+    assert plain.placebos[1].n_used > grid.placebos[1].n_used
+
+    with pytest.raises(ValueError, match="windows"):
+        placebo_kinks(y, t, cutoffs=[20.0, 40.0], bandwidth=15.0, windows=windows[:1])
+
+
 def test_diagnostics_battery_supports_group_difference_in_kinks():
     """First-class group DiK (issue #53) supported across the diagnostic battery."""
     rng = np.random.default_rng(42)

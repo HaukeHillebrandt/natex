@@ -289,6 +289,7 @@ def placebo_kinks(
     cutoffs,
     *,
     bandwidth: float,
+    windows=None,
     post=None,
     group=None,
     degree: int = 1,
@@ -309,18 +310,38 @@ def placebo_kinks(
     contrasts with ``p_value < alpha``; supply cutoffs away from the true kink so
     that the share estimates false-rejection size. Unevaluable cutoffs are reported
     as ``NaN`` with a reason and excluded from the share.
+
+    ``windows`` optionally gives one ``(low, high)`` pair per cutoff: at that cutoff
+    only rows with ``low <= running <= high`` are used. A headline cutoff near the
+    start or end of the data needs it. Its window is cut short, so its statistic is
+    far noisier than at cutoffs with a full window, and a rank among those calls
+    noise extreme several times too often. Cut every placebo window to as many
+    running values before and after its cutoff as the headline cutoff has. Use this
+    beside the full grid, not instead of it: on a smooth curve the last cutoffs
+    always win among short windows.
     """
     if post is not None and group is not None:
         raise ValueError("supply at most one of post (time DiK) or group (group DiK)")
     cutoff_grid = [float(c) for c in np.atleast_1d(np.asarray(cutoffs, dtype=float))]
     if not cutoff_grid:
         raise ValueError("cutoffs must be non-empty")
+    if windows is not None:
+        windows = np.asarray(windows, dtype=float)
+        if windows.shape != (len(cutoff_grid), 2):
+            raise ValueError("windows must give one (low, high) pair per cutoff")
+        running_all = np.asarray(running, dtype=float)
     placebos: list[PlaceboKink] = []
     n_evaluated = 0
     n_significant = 0
-    for placebo_cutoff in cutoff_grid:
+    for i, placebo_cutoff in enumerate(cutoff_grid):
+        y_used = y
+        if windows is not None:
+            # The estimator drops rows without an outcome, so blanking y outside the
+            # window also drops their covariates, clusters and weights.
+            inside = (running_all >= windows[i, 0]) & (running_all <= windows[i, 1])
+            y_used = np.where(inside, np.asarray(y, dtype=float), np.nan)
         estimate = _reduced_form(
-            y,
+            y_used,
             running,
             post=post,
             group=group,
@@ -629,7 +650,9 @@ def placebo_calibrated_p(
     where HC1/CR1 - and, to a smaller degree, ``hac_lags`` - over-reject:
     supply cutoffs away from the true kink, and pass the same ``hac_lags`` to
     ``placebo_kinks`` as to the headline estimate so both sides use one
-    covariance recipe. Unevaluable placebos are excluded from the denominator;
+    covariance recipe. A headline near the start or end of the data is not
+    exchangeable with full-window placebos: rank it also on a grid with equally
+    short ``windows``. Unevaluable placebos are excluded from the denominator;
     an unevaluable headline contrast returns ``NaN``, never ``0.0``.
     """
     if statistic not in ("z", "estimate"):

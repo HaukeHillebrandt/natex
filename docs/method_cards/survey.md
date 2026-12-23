@@ -85,13 +85,21 @@ Design-specific `credible` gates (ALPHA = 0.05 unless stated):
   rediscovery of the design's own adoption boundary (issue #52) and is `inconclusive`
   whatever its scan p.
 - **did** — scan p ≤ ALPHA plus the composition and anticipation checks passed.
-- **kink** — min Holm-adjusted kink p across the declared cutoffs ≤ ALPHA, where the
+- **kink** — min Holm-adjusted kink p across the tested cutoffs ≤ ALPHA, where the
   per-cutoff p is the nominal HC1 p for a cross-sectional running variable and the
   **placebo-calibrated p** for a calendar-time (time-like) running variable: the same
   estimator at up to 49 shifted placebo cutoffs (distinct running values in the central
   80% of the support, a quarter-bandwidth away from the declared cutoff), add-one rank of
   the headline |z| among them. With N placebo positions the floor is 1/(N+1), so fewer
-  than 19 positions cannot reach ALPHA and the cutoff is `inconclusive`. The nominal p,
+  than 19 positions cannot reach ALPHA and the cutoff is `inconclusive`. Two tested dates
+  need 39 positions each and three need 59, which is more than the survey uses, so with
+  three or more tested calendar dates the verdict is `inconclusive`: declare at most two.
+  When the data start or end inside the bandwidth, the date must also stand out among
+  equally short placebo windows, by |z| and by the size of the slope change
+  (`placebo_p_by_z` and `placebo_p_by_size` beside `placebo_p_full_windows`). The largest p
+  counts. If a rank among the short windows passes but not all three do, the verdict is
+  `inconclusive`. Declared cutoffs that could not be tested are named with the reason and
+  not counted. The nominal p,
   N, the floor (`min_attainable_p`) and the placebo rejection rate (empirical size of
   the nominal test at non-event dates) are reported beside the verdict.
 - **iv** — instruments selected AND a strong first stage on BOTH halves of the honest

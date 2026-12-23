@@ -262,6 +262,8 @@ print(rkd.tau, dik.tau, placebo_calibrated_p(rkd, grid), grid.min_attainable_p)
 
 When the running variable is calendar time, the placebo-calibrated p is the inference of
 record and needs at least 19 placebo positions; the survey applies this rule automatically.
+For a date near the start or end of the data, also rank it among equally short placebo
+windows (`windows=` in `placebo_kinks`, see the method card). The survey does both.
 A worked application is the [Epoch kinks case study](docs/case_studies/epoch-kinks.md).
 
 ### DEE, IV and synthetic control

@@ -34,6 +34,16 @@ def test_kink_method_card_states_paper_and_identification_boundaries():
     assert "smoothing bias" in low
 
 
+def test_kink_method_card_states_the_limits_of_the_placebo_rank():
+    text = (ROOT / "docs" / "method_cards" / "kink.md").read_text(encoding="utf-8")
+    low = " ".join(text.lower().split())
+    assert "equally short" in low and "`windows=`" in low  # a date near the edge of the data
+    assert "19, 39 or 59" in low  # placebo dates needed for one, two or three declared dates
+    assert "open limit: smooth growth reads as a kink" in low and "take logs" in low
+    survey = (ROOT / "docs" / "method_cards" / "survey.md").read_text(encoding="utf-8")
+    assert "`placebo_p_by_z`" in survey and "`placebo_p_by_size`" in survey
+
+
 def test_readme_teaches_kink_cli_and_python_api():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     for marker in (

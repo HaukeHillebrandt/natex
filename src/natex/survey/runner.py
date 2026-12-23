@@ -80,7 +80,10 @@ SC_ALPHA = 0.10
 # card, "Time as the running variable"): with N shifted cutoffs the smallest
 # attainable p is 1/(N+1), so fewer than 19 positions cannot clear ALPHA.
 MIN_PLACEBO_CUTOFFS = 19
-_PLACEBO_GRID_TARGET = 49  # at most this many shifted cutoffs per declared cutoff
+# At most this many shifted cutoffs per declared cutoff. Deliberately not raised with
+# the number of declared dates: placebo windows overlap, so a finer grid adds little
+# information (3 dates on 59 positions: noise is called credible in 12-14% of series).
+_PLACEBO_GRID_TARGET = 49
 
 
 @dataclass
@@ -91,7 +94,8 @@ class FamilyResult:
     # inconclusive: ran but could not be validly tested — refused inference
     #   (too few placebos), a degenerate or vacuous configuration (mechanical
     #   rediscovery of a constructed step, no scannable config, a placebo
-    #   floor above alpha). Never a negative finding.
+    #   floor above alpha), or placebo rankings that contradict each other
+    #   (kink at the edge of the data). Never a negative finding.
     # skipped | needs_input: did not run.  failed: raised.
     status: str  # credible|null|inconclusive|skipped|needs_input|failed
     reason: str  # one sentence, always set
@@ -564,6 +568,38 @@ def _placebo_cutoff_grid(
     return [float(v) for v in inside]
 
 
+def _matched_placebo_windows(
+    r: np.ndarray, cutoff: float, bandwidth: float,
+    n_target: int = _PLACEBO_GRID_TARGET, exclusion_frac: float = 0.25,
+) -> list[tuple[float, float, float]] | None:
+    """Placebo ``(cutoff, low, high)`` for a declared cutoff with the start or end of the
+    data inside its bandwidth, or None when the data reach further on both sides.
+
+    With a few dates on one side the headline z is far noisier than at placebo dates
+    with a full window, and a rank among those calls noise a kink 3-6 times too often.
+    Every placebo window is therefore cut to the declared cutoff's own number of
+    distinct running values before and after it; only positions that can host such a
+    window are used, a quarter-bandwidth away and thinned as in the plain grid."""
+    values = np.unique(r[np.isfinite(r)])
+    if values.size == 0:
+        return None
+    if min(cutoff - values[0], values[-1] - cutoff) >= bandwidth:
+        return None
+    distance = values - cutoff
+    before = int(np.sum((distance < 0.0) & (distance > -bandwidth)))
+    after = int(np.sum((distance >= 0.0) & (distance < bandwidth)))
+    if before == 0 or after == 0:
+        return []
+    hosts = np.arange(before, values.size - after + 1)
+    hosts = hosts[np.abs(distance[hosts]) > exclusion_frac * bandwidth]
+    if hosts.size > n_target:
+        hosts = hosts[np.unique(np.linspace(0, hosts.size - 1, n_target).round().astype(int))]
+    return [
+        (float(values[i]), float(values[i - before]), float(values[i + after - 1]))
+        for i in hosts
+    ]
+
+
 def _numeric_columns(intake: IntakeReport) -> set[str]:
     return {c.name for c in intake.profile.columns if c.is_numeric}
 
@@ -711,35 +747,74 @@ def _run_kink(
                 "ci": list(est.ci), "bandwidth": bw, "n_used": est.n_used,
                 "p_value": nominal_p, "nominal_p": nominal_p, "inference": "nominal_hc1",
             }
+            if est.extras.get("reason"):
+                per_cutoff[key]["fit_reason"] = est.extras["reason"]
             if col in time_like:
                 # Calendar time: the gate is the placebo-calibrated p over
                 # shifted cutoffs (kink method card); HC1 is nominal only.
                 grid_cutoffs = _placebo_cutoff_grid(r, c, bw)
-                calibrated = float("nan")
+                dates = np.unique(r[np.isfinite(r) & np.isfinite(y)])
+                matched = _matched_placebo_windows(dates, c, bw)
+                calibrated = by_z = by_size = float("nan")
                 n_placebos, floor, size = 0, float("nan"), float("nan")
                 if grid_cutoffs:
                     try:
                         grid = placebo_kinks(y, r, grid_cutoffs, bandwidth=bw)
+                        short = placebo_kinks(
+                            y, r, [w[0] for w in matched], bandwidth=bw,
+                            windows=[w[1:] for w in matched],
+                        ) if matched else None
                     except (ValueError, np.linalg.LinAlgError) as exc:
                         per_cutoff[key]["placebo_error"] = str(exc)
                     else:
                         n_placebos = grid.n_evaluated
                         floor, size = grid.min_attainable_p, grid.empirical_size
+                        if matched is not None:
+                            n_placebos = min(n_placebos, short.n_evaluated if matched else 0)
+                            floor = 1.0 / (n_placebos + 1) if n_placebos else float("nan")
                         if n_placebos >= MIN_PLACEBO_CUTOFFS:
                             calibrated = placebo_calibrated_p(est, grid)
+                            if matched is not None:
+                                by_z = placebo_calibrated_p(est, short)
+                                by_size = placebo_calibrated_p(est, short, statistic="estimate")
+                full_p = calibrated
+                if matched is not None:
+                    # Each hurdle stops a different false alarm: z from a few dates can be
+                    # large by a lucky standard error, a slope change can be large because
+                    # the noise grew, and on a smooth curve the last dates always win among
+                    # short windows. The largest p counts.
+                    calibrated = float(np.max([full_p, by_z, by_size]))
                 per_cutoff[key].update({
                     "inference": "placebo_calibrated",
                     "p_value": calibrated,
                     "placebo_calibrated_p": calibrated,
+                    "placebo_windows": "full" if matched is None else "matched",
                     "n_placebos": n_placebos,
                     "min_attainable_p": floor,
                     "placebo_rejection_rate": size,  # empirical size at nominal ALPHA
                 })
+                if matched is not None:
+                    per_cutoff[key].update(
+                        placebo_p_full_windows=full_p, placebo_p_by_z=by_z,
+                        placebo_p_by_size=by_size,
+                    )
+                notes = []
+                if matched is not None and "fit_reason" not in per_cutoff[key]:
+                    notes.append(
+                        f"the data start or end inside the bandwidth of {col}={c:g} "
+                        f"({np.sum(dates < c)} dates before it, {np.sum(dates >= c)} from it on): "
+                        "besides the usual ranking by z it is ranked by z and by the size of the "
+                        "slope change among placebo dates with equally short windows, and the "
+                        "largest p counts"
+                    )
+                    caveats.append(notes[0])
                 if n_placebos < MIN_PLACEBO_CUTOFFS:
-                    per_cutoff[key]["inference_note"] = (
+                    notes.append(
                         f"only {n_placebos} usable placebo cutoff positions: the calibrated "
                         f"floor 1/(n+1) sits above {ALPHA}, so this cutoff is not gateable"
                     )
+                if notes:
+                    per_cutoff[key]["inference_note"] = "; ".join(notes)
                 p_values[key] = calibrated
             else:
                 p_values[key] = nominal_p
@@ -795,37 +870,98 @@ def _run_kink(
 
     p_holm, min_holm = _min_holm(p_values)
     diagnostics["p_holm"] = p_holm
-    m = len(p_values)
+    tested = [k for k, p in p_values.items() if np.isfinite(p)]
+    m = len(tested)  # Holm's multiplier: a cutoff without a p-value was not tested
     calibrated_keys = [k for k, d in per_cutoff.items() if d["inference"] == "placebo_calibrated"]
     label = "placebo-calibrated kink p" if calibrated_keys else "kink p"
+    # Holm multiplies the smallest p by m, so a floor of 1/(N+1) clears ALPHA only from
+    # 19, 39, 59, ... placebo dates on for 1, 2, 3, ... tested cutoffs.
+    needed = max(m, 1) * (MIN_PLACEBO_CUTOFFS + 1) - 1
     floored = {
         k: per_cutoff[k]["n_placebos"]
         for k in calibrated_keys
-        if per_cutoff[k]["n_placebos"] < MIN_PLACEBO_CUTOFFS
+        if per_cutoff[k]["n_placebos"] < needed and "fit_reason" not in per_cutoff[k]
     }
+    matched_keys = [k for k in calibrated_keys if per_cutoff[k]["placebo_windows"] == "matched"]
+    detail = ", ".join(
+        f"{k}: {n} with equally short windows" if k in matched_keys else f"{k}: {n}"
+        for k, n in floored.items()
+    )
+    could_pass = [k for k in tested if k not in floored]
+    no_verdict = dict(skipped)  # declared cutoffs that must not read as a tested null
+    for k, d in per_cutoff.items():
+        if k in floored:
+            need = f"{needed} needed with {m} dates" if k in tested else (
+                f"{MIN_PLACEBO_CUTOFFS} needed"
+            )
+            no_verdict[k] = f"{floored[k]} placebo dates, {need}"
+        elif k not in tested:
+            no_verdict[k] = d.get("fit_reason", "no finite p-value")
+
+    def not_testable(leave_out=()) -> str:
+        names = [f"{k} ({why})" for k, why in no_verdict.items() if k not in leave_out]
+        return "; not testable: " + ", ".join(names) if names else ""
+
+    # Dates that stand out but cannot be called: only on their own, because Holm lifts the
+    # floor of their p above ALPHA, or among equally short windows by one ranking or both
+    # without passing all three. (Full windows alone prove nothing near the edge.)
+    short_p = {
+        k: min(per_cutoff[k]["placebo_p_by_z"], per_cutoff[k]["placebo_p_by_size"])
+        for k in matched_keys if k in could_pass
+    }
+    short_holm, _ = _min_holm({**p_values, **short_p})
+    unsettled = {}
+    for k in tested:
+        if k in floored and p_values[k] <= ALPHA:
+            unsettled[k] = f"only on its own (p={p_values[k]:.2g}; {no_verdict[k]})"
+        elif k in short_p and short_p[k] < p_values[k] and short_holm[k] <= ALPHA:
+            d = per_cutoff[k]
+            unsettled[k] = (
+                "in some of three rankings only (among equally short windows "
+                f"p={d['placebo_p_by_z']:.2g} by z and {d['placebo_p_by_size']:.2g} by the size "
+                f"of the slope change, among full windows {d['placebo_p_full_windows']:.2g} by z"
+                + (f"; times {m} for {m} dates)" if m > 1 else ")")
+            )
+
     if not np.isfinite(min_holm):
         status = "inconclusive"
         if floored:
-            detail = ", ".join(f"{k}: {n}" for k, n in floored.items())
             reason = (
                 "calendar-time kink not gateable: too few placebo cutoff positions for a "
                 f"placebo-calibrated p at or below {ALPHA} ({detail}; {MIN_PLACEBO_CUTOFFS} "
-                "needed) — the nominal HC1 p is not trusted on a calendar-time running variable"
+                "needed)"
             )
         else:
             reason = "kink fits degenerate — no finite kink p-value at any declared cutoff"
+        reason += not_testable(leave_out=floored)
     elif min_holm <= ALPHA:
         status = "credible"
         reason = (
             f"min Holm-adjusted {label}={min_holm:.3g} at or below {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
+            f"across {m} tested cutoff(s)"
+        ) + not_testable(leave_out=tested)
+    elif not could_pass:
+        status = "inconclusive"
+        enough_for = (max(floored.values()) + 1) // (MIN_PLACEBO_CUTOFFS + 1)
+        reason = (
+            f"no bend could pass with {m} tested dates: Holm multiplies the smallest p by {m}, "
+            f"so a date needs at least {needed} placebo dates ({detail}) — declare at most "
+            f"{enough_for} date(s)"
+        ) + (
+            ", or use a longer or finer series" if needed <= _PLACEBO_GRID_TARGET
+            else f" (the survey uses at most {_PLACEBO_GRID_TARGET} placebo dates)"
+        ) + not_testable(leave_out=tested)
+    elif unsettled:
+        status = "inconclusive"
+        reason = "a declared date stands out but cannot be called: " + "; ".join(
+            f"{k} {why}" for k, why in unsettled.items()
+        ) + not_testable(leave_out=unsettled)
     else:
         status = "null"
         reason = (
-            f"min Holm-adjusted {label}={min_holm:.2f} above {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
+            f"min Holm-adjusted {label}={min_holm:.3g} above {ALPHA} "
+            f"across {len(could_pass)} tested cutoff(s)"
+        ) + not_testable()
         if group_columns:
             reason += " (pooled across groups; a group-DiK contrast is not expressible here)"
     first = per_cutoff[next(iter(per_cutoff))]
@@ -841,6 +977,11 @@ def _run_kink(
             placebo_calibrated_p=first["placebo_calibrated_p"],
             n_placebos=first["n_placebos"],
         )
+        if first["placebo_windows"] == "matched":
+            key_numbers.update({
+                name: first[name]
+                for name in ("placebo_p_full_windows", "placebo_p_by_z", "placebo_p_by_size")
+            })
     return FamilyResult(
         family="kink", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,
