@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from natex.data.spec import Dataset
 from natex.estimate.simplex import fit_simplex_weights, weighted_counterfactual
@@ -431,3 +432,36 @@ def sc_placebo_test(
         n_skipped=n_skipped,
         extras=extras,
     )
+
+
+def sc_rank_sum_p(
+    treated_rows: np.ndarray,
+    Y_donors: np.ndarray,
+    donor_units: np.ndarray,
+    times: np.ndarray,
+    t0: float,
+    placebo_ratios: np.ndarray,
+) -> tuple[float, np.ndarray]:
+    """``(p, ratios)`` for SEVERAL treated units: do their RMSPE ratios rank above the donors'?
+
+    The average of m units is far quieter than one unit. Ranked among single
+    donors, its ratio came first in about a third of all policies without any
+    effect. So each treated unit is fitted on its own, with the donors and
+    without the other treated units, and the m ratios are compared with the
+    donors' ``placebo_ratios`` (of :func:`sc_placebo_test`) by a one-sided
+    rank-sum test: exact for small groups without ties. For one treated unit it
+    is the +1-rank p-value of :func:`sc_placebo_test`. ``p = NaN`` without a
+    usable treated ratio or with fewer than ``_MIN_USABLE_PLACEBOS`` donors.
+    """
+    label = "(treated)"
+    units = np.append(np.asarray(donor_units, dtype=object), label)
+    ratios = []
+    for row in np.atleast_2d(treated_rows):
+        fit = select_donors(np.vstack([Y_donors, row]), units, times, label, t0)
+        ratios.append(_rmspe_ratio(fit.pre_rmspe, fit.post_rmspe))
+    ratios = np.asarray(ratios, dtype=float)
+    usable = ratios[~np.isnan(ratios)]
+    if usable.size == 0 or len(placebo_ratios) < _MIN_USABLE_PLACEBOS:
+        return float("nan"), ratios
+    test = stats.mannwhitneyu(usable, placebo_ratios, alternative="greater")
+    return float(test.pvalue), ratios

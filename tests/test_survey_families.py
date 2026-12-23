@@ -453,6 +453,46 @@ def test_sc_aggregates_two_ever_treated_units(tmp_path):
     assert any("aggregat" in c for c in sc.diagnostics["caveats"])
 
 
+def _policy_in_six_of_22(seed, effect):
+    rng = np.random.default_rng([2026, 12, 22, seed])
+    unit, year = np.repeat(np.arange(22), 18), np.tile(np.arange(2000, 2018), 22)
+    policy = ((unit < 6) & (year >= 2010)).astype(int)
+    y = rng.normal(0, 2, 22)[unit] + rng.normal(size=unit.size) + effect * policy
+    return pd.DataFrame({"unit": [f"u{u:02d}" for u in unit], "year": year, "policy": policy,
+                         "y": y})
+
+
+def test_sc_ranks_each_of_several_treated_units(monkeypatch, tmp_path):
+    """The average of six units is far quieter than one unit. Ranked among
+    single donors it came first in a third of all policies without any effect."""
+    monkeypatch.setattr(runner, "missing_matplotlib_reason", lambda: "no figures")
+    for name in ("rdd", "did", "kink", "iv", "bunching", "dee"):
+        off = FamilyResult(family=name, status="skipped", reason="switched off")
+        monkeypatch.setattr(runner, f"_run_{name}", lambda *a, _off=off, **k: _off)
+
+    def credible(effect):
+        found = 0
+        for seed in range(40):
+            sc = survey(_policy_in_six_of_22(seed, effect), rng=np.random.default_rng(seed),
+                        out_dir=tmp_path, unit="unit", time="year").families["sc"]
+            assert "6 treated units" in sc.reason
+            found += sc.status == "credible"
+        return found
+
+    assert credible(0.0) <= 5  # the gate allows 5%, so 2 of 40; it was 18
+    assert credible(2.0) >= 28
+
+
+def test_sc_names_a_treated_unit_without_an_outcome_after_the_start(tmp_path):
+    """The donors were fine; the reason used to blame them."""
+    df = _panel_df(seed=0, treated=("u03",))
+    df.loc[df["T"] == 1, "y"] = np.nan
+    sc = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+                budget=_BUDGET).families["sc"]
+    assert sc.status == "inconclusive" and sc.key_numbers["n_placebos"] >= 5
+    assert "too few usable placebos" not in sc.reason and "treated unit" in sc.reason
+
+
 # ---------------------------------------------------------------- dee
 
 

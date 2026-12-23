@@ -147,6 +147,11 @@ seven families together.
   granularity rationale, not a lower bar: the +1-rank p has granularity 1/(n_used+1), so
   with few usable placebo donors 0.05 is often unattainable by construction. Fewer than 5
   usable placebos is a refusal (p = NaN) and the verdict is `inconclusive`.
+  When the policy column marks several units, the effect is that of their average, but the p
+  is not: an average is quieter than one unit. Ranked among single donors it passed in a
+  third of the policies without any effect (panels of 22 units; nearly always with 60 units).
+  Each treated unit is therefore ranked on its own (`sc_rank_sum_p`, see `iv_sc.md`). That p
+  is not coarse, so its gate is ALPHA. `p_value_of_the_average` keeps the old number.
 - **bunching** — min Holm-adjusted binned-Poisson p at the declared thresholds ≤ ALPHA. The
   test uses only values within `--bunching-window COL=WIDTH` of the threshold (Python:
   `bunching_window=`, one number or a column → number mapping). The density model is

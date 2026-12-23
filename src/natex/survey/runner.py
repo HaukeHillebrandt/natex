@@ -63,7 +63,12 @@ from natex.discover import (
 )
 from natex.intake.analyst import IntakeReport, outcome_candidates, study
 from natex.intake.profiler import mechanical_step_column
-from natex.iv.donors import sc_placebo_test, select_donors, unit_time_matrix
+from natex.iv.donors import (
+    sc_placebo_test,
+    sc_rank_sum_p,
+    select_donors,
+    unit_time_matrix,
+)
 from natex.iv.pipeline import discover_instruments
 from natex.jsonutil import jsonable
 from natex.kink import placebo_calibrated_p, placebo_kinks, regression_kink, sensitivity_grid
@@ -1260,6 +1265,7 @@ def _run_sc(
         )
     Y, units, times = unit_time_matrix(df, unit, time, outcome)
 
+    treated_rows = None  # one row per unit when several treated units are pooled
     treated = declared.treated_unit
     t0 = declared.t0
     if treated is None or t0 is None:
@@ -1291,7 +1297,7 @@ def _run_sc(
                 # one treated series (mean by time) instead of refusing.
                 treated_units = [str(u) for u in ever]
                 mask = np.isin(units, ever)
-                block = Y[mask]
+                block = treated_rows = Y[mask]
                 finite = np.isfinite(block)
                 counts = finite.sum(axis=0)
                 sums = np.where(finite, block, 0.0).sum(axis=0)
@@ -1306,7 +1312,9 @@ def _run_sc(
                 diagnostics["treated_adoption_times"] = adoption
                 caveat = (
                     f"multi-treated aggregate: {treated_units} pooled as the per-time "
-                    "mean outcome; unit-level effect heterogeneity is not identified"
+                    "mean outcome; unit-level effect heterogeneity is not identified; the "
+                    "p-value ranks each treated unit on its own among the donors, because an "
+                    "average is quieter than a single unit"
                 )
                 if len(set(adoption)) > 1:
                     caveat += (
@@ -1342,17 +1350,30 @@ def _run_sc(
         "n_placebos": len(rep.ratios),
     }
     p = rep.p_value  # audit 5: the +1-rank RMSPE-ratio p, verbatim
-    if not _finite(p):
+    test, gate = "in-space placebo RMSPE-ratio", SC_ALPHA
+    if treated_rows is not None:
+        p, own = sc_rank_sum_p(treated_rows, Y[:-1], units[:-1], times, t0, rep.ratios)
+        key_numbers["p_value"] = p
+        diagnostics["treated_unit_ratios"] = own.tolist()
+        diagnostics["p_value_of_the_average"] = rep.p_value
+        # This p is not coarse, so the usual gate applies.
+        test, gate = f"{test} rank-sum test of {len(own)} treated units", ALPHA
+    if np.isnan(rep.ratio_treated):
+        status, reason = "inconclusive", (
+            "the treated unit has no usable outcome before or after the start — not tested"
+        )
+    elif not _finite(p):
         status, reason = (
             "inconclusive",
             "too few usable placebos (<5) for the RMSPE-ratio placebo test — not tested",
         )
-    elif p <= SC_ALPHA:
+    elif p <= gate:
         status = "credible"
-        reason = f"in-space placebo RMSPE-ratio p={p:.3f} at or below {SC_ALPHA}"
+        shown = f"{p:.3f}" if p >= 0.001 else f"{p:.1g}"
+        reason = f"{test} p={shown} at or below {gate}"
     else:
         status = "null"
-        reason = f"in-space placebo RMSPE-ratio p={p:.2f} above {SC_ALPHA}"
+        reason = f"{test} p={p:.2f} above {gate}"
     return FamilyResult(
         family="sc", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,

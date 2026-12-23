@@ -226,6 +226,12 @@ cells are NaN — never 0):
    opt-in and every dropped unit is listed in `extras["poor_fit_units"]`). Fewer than 5
    usable placebos — or an undefined treated ratio — gives `p = NaN`, never a fake 1.0.
    The whole donor path is deterministic: no rng anywhere.
+6. **Several treated units (`sc_rank_sum_p`, used by `natex survey`):** each treated unit is
+   fitted on its own from the donors, without the other treated units. A one-sided rank-sum
+   (Mann–Whitney) test compares their RMSPE ratios with the donors' placebo ratios. For one
+   treated unit it gives exactly the +1-rank p above. The units share their donors, so the
+   ratios are not fully independent: at 0.05, 3% to 12% of policies without any effect
+   passed in 17 simulated panel shapes (most with more treated units than donors).
 
 ## Hyperparameters and defaults
 
