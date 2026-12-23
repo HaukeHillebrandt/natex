@@ -194,10 +194,15 @@ columns, row numbers, declared outcome columns, mechanical time-step treatments)
 `n_scanned / n_skipped_budget / n_failed / n_invalid` counts. `--max-configs` bounds the
 scan attempts and lists the remainder as `skipped_budget`.
 
-A row number is a column that goes up by exactly 1 per row, in file order. In a file sorted
-by treatment it switches at one point, even for a coin flip, so the rdd family uses it
-neither as a running variable nor as a covariate. A real rank looks the same: name it with
-`natex discover --forcing`, or let the search plan name it.
+A row number is a column that goes up by exactly 1 per row, in file order, from 0 or more. In
+a file sorted by treatment it switches at one point, even for a coin flip, so the rdd family
+uses it neither as a running variable nor as a covariate. A file with one row per rank, mark
+or age looks the same. So when a treatment follows the order of the rows (it switches once, or
+its correlation with the place in the file is above 0.5), rdd is `inconclusive` instead of
+`null`, and its reason names the column in any case: test it with `natex discover --forcing`,
+or let the search plan name it. A column without a name (`Unnamed: 0`, the index that pandas
+saves) is not mentioned. A column with values below 0, such as the distance to a cutoff, is
+never a row number.
 
 A search-plan candidate's outcome is a guess, not a declaration: it stays in the forcing
 space and is estimated as an outcome wherever it is not a role. Only prep-plan-declared

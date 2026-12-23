@@ -97,7 +97,10 @@ def _has_treatment(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -
 
 
 def _has_numeric_forcing(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    return bool(p.forcing_candidates) or bool(s is not None and s.forcing)
+    # A row number is a numeric column: kink can test a cutoff declared on it, and rdd
+    # says that it left it out.
+    return (bool(p.forcing_candidates) or any(c.is_row_number for c in p.columns)
+            or bool(s is not None and s.forcing))
 
 
 def _has_panel(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:

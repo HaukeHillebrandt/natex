@@ -442,6 +442,64 @@ def _only_jointly_significant(rep: DiscoverReport) -> list[str]:
     return forcing
 
 
+def _follows_row_order(t: np.ndarray) -> bool:
+    """Whether a treatment depends on the place of its row in the file, as in a file sorted
+    by it, or by a rank that decides it.
+
+    One of two signs is enough. A yes/no treatment switches once, with at most a fifth of
+    the rarer value on the wrong side: this catches a rule for the best 5%. Or its
+    correlation with the place in the file is above 0.5: this catches a rule with exceptions
+    (85% against 8%). Where whole states or firms are treated, a file sorted by them often
+    reaches 0.2 by chance.
+    """
+    place = np.flatnonzero(np.isfinite(t))
+    t = t[place]
+    if np.unique(t).size < 2:
+        return False
+    if abs(np.corrcoef(place, t)[0, 1]) > 0.5:
+        return True
+    if not np.isin(t, (0.0, 1.0)).all():
+        return False
+    ones = np.r_[0.0, np.cumsum(t)]  # before each possible split
+    zeros_after = (t.size - ones[-1]) - (np.arange(t.size + 1) - ones)
+    wrong = min((ones + zeros_after).min(), (t.size - ones - zeros_after).min())
+    return bool(wrong <= 0.2 * min(ones[-1], t.size - ones[-1]))
+
+
+def _row_number_doubt(ds: Dataset, rep: DiscoverReport) -> tuple[bool, str]:
+    """``(doubt, sentence)`` about the columns that count the rows and were not scanned;
+    ``(False, "")`` without any.
+
+    A file sorted by treatment and then numbered looks the same as a cutoff in a file with
+    one row per rank, mark or age: the treatment follows the number. The data cannot tell
+    which of the two it is, so that is no negative result. A column without a name is the
+    index that pandas saved, not a rank.
+    """
+    scanned = {z for r in rep.configs for z in r.candidate.forcing or ()}
+    left_out = [e["column"] for e in rep.searched.get("excluded", ())
+                if e.get("row_number") and e["column"] not in scanned
+                and not e["column"].startswith("Unnamed: ")]
+    if not left_out:
+        return False, ""
+    rows = ds.df_input  # prepared: yes/no in words can be 1/0 here; in the order of the file
+    for t in rows.columns.intersection(rep.searched.get("role_space", {}).get("treatments", ())):
+        # (a plan can name a column of words: it was never scanned)
+        if pd.api.types.is_numeric_dtype(rows[t]) and _follows_row_order(
+            rows[t].to_numpy(dtype=float, na_value=np.nan)
+        ):
+            return True, (
+                f"{left_out[0]} was left out because it counts the rows of the file, but {t} "
+                f"depends on the order of the rows: if {left_out[0]} is a real rank, mark or "
+                f"age, test it with natex discover --treatment {shlex.quote(t)} "
+                f"--forcing {shlex.quote(left_out[0])}"
+            )
+    names, one = " and ".join(left_out), len(left_out) == 1
+    return False, (
+        f"{names} {'was' if one else 'were'} not tested because {'it goes' if one else 'they go'} "
+        "up by 1 per row (a real running variable: name it with natex discover --forcing)"
+    )
+
+
 def _run_rdd(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -527,11 +585,30 @@ def _run_rdd(
         )
         reason = f"{scan_reason}, {placebo_txt}, density p={density_p:.2f}"
         if joint := _only_jointly_significant(rep):
+            alone = any(  # false when --max-configs skipped them
+                r.status == "scanned" and r.candidate.treatment == best.candidate.treatment
+                and len(r.candidate.forcing) == 1 and r.candidate.forcing[0] in joint
+                for r in rep.configs
+            )
             reason += (
-                f"; but only the joint scan over {', '.join(joint)} is significant, no scan over "
+                f"; but only the joint scan over {', '.join(joint)} "
+                f"{'is significant, no' if alone else 'was run, not a'} scan over "
                 "one of them alone: a smooth hump in the treatment rate looks the same, so plot "
                 "the treatment against each of them"
             )
+    not_scanned = [e["column"] for e in rep.searched.get("excluded", ())
+                   if e.get("time_like") and e["column"] != declared.time]
+    if status == "null" and not_scanned:
+        # A "null" must not read as a verdict on a reform by birth year.
+        reason += (
+            f"; not scanned, as calendar time: {', '.join(not_scanned)} (if one is a birth year "
+            "or a duration, name it: natex discover --forcing)"
+        )
+    doubt, sentence = _row_number_doubt(ds, rep)
+    if doubt and status == "null":  # the likeliest running variable was not tested
+        status, reason = "inconclusive", f"{sentence}; the other columns: {reason}"
+    elif doubt or (sentence and status == "null"):
+        reason += f"; {sentence}"
     # placebo_holm in the scan summary is a per-covariate dict; key_numbers is
     # FLAT, so report the battery's decisive number — the min Holm-adjusted p
     # over usable entries (plain min over the reported vector, no new math) —

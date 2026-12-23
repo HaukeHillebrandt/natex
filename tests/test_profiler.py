@@ -163,7 +163,8 @@ def test_only_a_column_that_counts_the_rows_is_a_row_number():
         "id": n, "float_id": n + 0.0, "small_id": n.astype("uint8"),  # row numbers
         "gap": gap, "shuffled": np.random.default_rng(0).permutation(n), "twos": 2 * n,
         "down": n[::-1], "day": n, "name": n.astype(str), "arm": (n > 20).astype(int),
+        "from_cutoff": n - 20,
     })
     prof = profile(df)
     assert {c.name for c in prof.columns if c.is_row_number} == {"id", "float_id", "small_id"}
-    assert prof.forcing_candidates == ["gap", "shuffled", "twos", "down", "day"]
+    assert prof.forcing_candidates == ["gap", "shuffled", "twos", "down", "day", "from_cutoff"]

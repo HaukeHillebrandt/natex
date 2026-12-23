@@ -66,7 +66,8 @@ class ColumnProfile:
     # Numeric, fully observed, and non-decreasing in row order: such a column
     # can express a row boundary as a declarative ``>=`` filter (issue #6).
     is_monotone: bool = False
-    # Counts the rows of the file (1, 2, 3, ... in file order) and is not time.
+    # Counts the rows of the file (1, 2, 3, ... in file order, never from below 0) and is
+    # not time. A file with one row per rank, mark or age has such a column too.
     is_row_number: bool = False
 
 
@@ -175,7 +176,7 @@ def profile(df: pd.DataFrame, time_column: str | None = None) -> IntakeProfile:
                 ),
                 is_row_number=bool(
                     numeric and uniq > 2 and n_missing == 0 and not time_like
-                    and (s.diff().iloc[1:] == 1).all()
+                    and s.iloc[0] >= 0 and (s.diff().iloc[1:] == 1).all()
                 ),
             )
         )

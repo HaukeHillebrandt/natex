@@ -308,6 +308,7 @@ def enumerate_role_configs(
             "point, whatever decided the treatment. If it is a real rank, name it as the "
             "running variable (natex discover --forcing)"
         ),
+        "row_number": True,
     } for c in profile.columns if c.is_row_number]
 
     forcing: list[str] = []
@@ -319,8 +320,10 @@ def enumerate_role_configs(
                 "column": z, "role": "forcing",
                 "reason": (
                     "time-like column: calendar time is a before/after contrast, "
-                    "not a scannable running variable"
+                    "not a scannable running variable. If it is a birth year or a "
+                    "duration, name it: natex discover --forcing"
                 ),
+                "time_like": True,
             })
             continue
         if z in known_outcomes:

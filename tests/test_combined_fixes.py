@@ -12,6 +12,7 @@ import pytest
 from natex.data.spec import Dataset, DatasetSpec
 from natex.discover import best_dataset, discover
 from natex.intake.plans import DesignCandidate, SearchPlan
+from natex.llm import NullBackend
 from natex.rdd.lord3 import lord3_scan
 from natex.report.bundle import ResultsBundle
 from natex.survey import runner as runner_mod
@@ -431,6 +432,8 @@ def test_a_joint_scan_without_support_from_one_column_carries_a_warning(
         None, intake, None, None, None, np.random.default_rng(0), tmp_path, {})
     assert res.status == "credible"
     assert ("joint scan over age, size" in res.reason and "smooth hump" in res.reason) == warned
+    # without a scan over age or over size there is nothing to say about its p
+    assert ("no scan over one of them alone" in res.reason) == (warned and bool(alone))
 
 
 def test_a_smooth_hump_in_age_is_never_credible_without_a_warning(monkeypatch, tmp_path):
@@ -472,6 +475,25 @@ def test_rdd_never_scans_calendar_time(monkeypatch, tmp_path, extra):
         assert "year" in rdd.reason and "calendar time" in rdd.reason
 
 
+@pytest.mark.parametrize("extra, declared", [([], None), (["height"], None), ([], "birth_year")])
+def test_a_null_names_the_columns_that_were_not_scanned(monkeypatch, tmp_path, extra, declared):
+    """A school reform by birth year. The survey leaves the year out and scans the
+    guessed outcome (and any other number) instead: its "null" must not read as a
+    verdict on the reform. A time column that the user declared needs no remark."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 31])
+    born = rng.integers(1935, 1985, 200)
+    stayed = (rng.random(200) < np.where(born >= 1958, 0.9, 0.2)).astype(int)
+    df = pd.DataFrame({"stayed_in_school": stayed, "birth_year": born,
+                       "earnings": rng.normal(20, 4, 200), "height": rng.normal(175, 8, 200)})
+    df = df[["stayed_in_school", "birth_year", "earnings", *extra]]
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                 time=declared).families["rdd"]
+    assert rdd.status == "null", rdd.reason
+    assert ("not scanned, as calendar time: birth_year" in rdd.reason) == (declared is None)
+    assert ("natex discover --forcing" in rdd.reason) == (declared is None)
+
+
 def test_rdd_never_scans_event_time(monkeypatch, tmp_path):
     """Each state starts the policy in its own year, so the policy switches at
     time_to_treat = 0 by construction. --time is taken by the year."""
@@ -506,6 +528,133 @@ def test_a_row_number_is_no_running_variable(monkeypatch, tmp_path, cutoff):
     assert "participant" not in searched["role_space"]["forcing"]
     reasons = {e["column"]: e["reason"] for e in searched["excluded"]}
     assert "counts the rows" in reasons["participant"]
+    assert "arm depends on the order of the rows" in rdd.reason
+
+
+@pytest.mark.parametrize("outcome, refuse", [
+    ("income", 0), ("income", 3), ("income", 12), ("employed", 0),
+])
+def test_a_file_with_one_row_per_value_is_no_negative_result(
+    monkeypatch, tmp_path, outcome, refuse,
+):
+    """One row per income percentile, the poorest 40 are eligible. The percentile goes up
+    by 1 per row, like a row number, so it is left out. The survey said "null: scan p=0.35":
+    tested, nothing there. Without another numeric column it asked for a running variable."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 4])
+    percentile = np.arange(1, 101)
+    eligible = (percentile <= 40).astype(int)
+    eligible[rng.choice(40, refuse, replace=False)] = 0
+    y = rng.normal(size=100) + eligible
+    df = pd.DataFrame({"percentile": percentile, "eligible": eligible,
+                       outcome: y if outcome == "income" else (y > 0.5).astype(int)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"k": 30, "q": 19}).families["rdd"]
+    assert rdd.status == "inconclusive", rdd.reason
+    if outcome == "employed":  # no other numeric column, so nothing was scanned
+        assert "percentile" in rdd.reason and "natex discover --forcing" in rdd.reason
+        return
+    # the cause first: the terminal cuts the reason
+    assert rdd.reason.startswith("percentile was left out"), rdd.reason
+    assert "natex discover --treatment eligible --forcing percentile" in rdd.reason
+
+
+def test_a_switch_in_file_order_may_have_a_few_exceptions():
+    on = np.repeat([0.0, 1.0], [70, 30])
+    few, many = on.copy(), on.copy()
+    few[[3, 80, 85]], many[::3] = 1 - few[[3, 80, 85]], 1 - many[::3]
+    coin = np.random.default_rng(0).integers(0, 2, 100).astype(float)
+    best_5 = (np.arange(100) < 5) * 1.0  # correlation 0.38
+    fuzzy = np.random.default_rng(1).random(200) < np.repeat([0.85, 0.08], [80, 120])
+    found = [runner_mod._follows_row_order(np.asarray(t, dtype=float)) for t in (
+        on, 1 - on, few, np.r_[np.nan, on], on * 2, best_5, fuzzy,
+        many, coin, np.zeros(9), np.ones(9), np.full(9, np.nan))]
+    assert found == [True] * 7 + [False] * 5
+
+
+def test_a_row_number_beside_a_coin_flip_keeps_the_negative_result(monkeypatch, tmp_path):
+    """The usual file: numbered, not sorted by arm. No cutoff in age is a real "null"."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 6])
+    df = pd.DataFrame({"id": np.arange(1, 151), "arm": rng.integers(0, 2, 150),
+                       "age": rng.uniform(20, 70, 150).round(2)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"k": 30, "q": 19}).families["rdd"]
+    assert rdd.status == "null", rdd.reason
+    assert "id was not tested" in rdd.reason
+
+
+@pytest.mark.parametrize("name", ["rank in class", "Unnamed: 0"])
+def test_the_command_for_a_left_out_rank_can_be_pasted(monkeypatch, tmp_path, name):
+    """Without quotes the shell splits a name with spaces. "Unnamed: 0" is the index that
+    pandas saved with a file sorted by arm: no rank, so "null" for age stays."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 8])
+    df = pd.DataFrame({name: np.arange(120), "arm": np.repeat([0, 1], 60),
+                       "age": rng.uniform(20, 70, 120).round(2)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"k": 30, "q": 19}).families["rdd"]
+    if name == "Unnamed: 0":
+        assert rdd.status == "null" and name not in rdd.reason, rdd.reason
+    else:
+        assert rdd.status == "inconclusive", rdd.reason
+        assert "--treatment arm --forcing 'rank in class'" in rdd.reason
+
+
+def test_firms_in_file_order_keep_the_negative_result(monkeypatch, tmp_path):
+    """Persons sorted by firm, and whole firms are trained: by chance training follows the
+    file order a little (correlation 0.44). No cutoff in age is a real "null"."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 27])
+    trained = np.isin(np.repeat(np.arange(20), 10), [0, 1, 2, 4, 5, 8, 11, 13, 16])
+    df = pd.DataFrame({"id": np.arange(200), "trained": trained.astype(int),
+                       "age": rng.uniform(20, 65, 200).round(1)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"k": 40, "q": 19}).families["rdd"]
+    assert rdd.status == "null", rdd.reason
+    assert "id was not tested" in rdd.reason
+
+
+@pytest.mark.parametrize("encodings", [{"grant": "ordinal"}, {}])
+def test_a_left_out_rank_beside_a_treatment_in_words(monkeypatch, tmp_path, encodings):
+    """The analyst's plan turns no/yes into 0/1. The note reads the prepared column, not
+    the words of the file. Without that step the words cannot be scanned, and the note
+    must not stop the run."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+
+    class Analyst(NullBackend):
+        def complete(self, request):
+            answer = super().complete(request)
+            if request.task == "prepare":
+                answer.content = {"encodings": encodings}
+            elif request.task == "search_plan":
+                answer.content = {"candidates": [{
+                    "design": "rdd", "treatment": "grant", "outcome": "income",
+                    "forcing": ["age"], "rationale": "", "priority": 1.0}]}
+            return answer
+
+    rng = np.random.default_rng([2026, 12, 28])
+    granted = rng.random(150) < np.repeat([0.9, 0.1], 75)
+    df = pd.DataFrame({"rank": np.arange(1, 151), "grant": np.where(granted, "yes", "no"),
+                       "female": rng.integers(0, 2, 150), "age": rng.uniform(20, 60, 150),
+                       "income": rng.normal(size=150)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, guidance=Analyst(),
+                 budget={"k": 40, "q": 19}).families["rdd"]
+    assert rdd.status == ("inconclusive" if encodings else "null"), rdd.error or rdd.reason
+    assert ("--treatment grant --forcing rank" in rdd.reason) == bool(encodings)
+
+
+def test_a_distance_to_the_cutoff_is_no_row_number(monkeypatch, tmp_path):
+    """One row per month of age around 23, where insurance ends (as in the published data on
+    emergency visits): the months run from -60 to 60, and a row number never starts below 0."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    from_23 = np.arange(-60, 61)
+    df = pd.DataFrame({"from_23": from_23, "uninsured": (from_23 > 0).astype(int),
+                       "visits": np.random.default_rng(1).normal(size=121) - (from_23 > 0)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"k": 30, "q": 19}).families["rdd"]
+    assert rdd.status == "credible", rdd.reason
+    assert rdd.diagnostics["best_candidate"]["forcing"] == ["from_23"]
 
 
 # ------------------------------------ repeated values x rows that come in groups
