@@ -3,6 +3,7 @@ these tests cover what only the combination can break."""
 
 import importlib
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -264,3 +265,72 @@ def test_one_whole_number_threshold_does_not_block_the_others(tmp_path):
     assert b.status == "null", b.reason
     assert "not every threshold was tested" in b.reason and "employees=30" in b.reason
     assert "degenerate" not in b.reason
+
+
+# ------------------------------------ order of the verdicts
+
+
+_TIES = {"ties": {"inconclusive": "400 of 600 neighborhoods could not be cut"}}
+_NO_DENSITY = {"density_p": float("nan")}
+_NO_ANTICIPATION = {"anticipation_passed": False, "anticipation_note": "nothing moves before T0"}
+_OPEN = {"p_corrected": None, "unresolved": "limit reached"}
+
+
+@pytest.mark.parametrize("family, corrected, changes, status, said", [
+    # a scan that could not look says nothing, whatever its p
+    ("rdd", 1.0, _TIES, "inconclusive", "could not be cut"),
+    ("did", 1.0, {"scan_note": "no group could be compared"}, "inconclusive", "no group could"),
+    # then the corrected p: too large is null, also when a check failed or could not run
+    ("rdd", 0.24, _NO_DENSITY, "null", "corrected scan p=0.24"),
+    ("rdd", 0.24, {"placebo_passed": False}, "null", "corrected scan p=0.24"),
+    ("did", 0.24, _NO_ANTICIPATION, "null", "corrected scan p=0.24"),
+    ("did", 0.24, {"subset_role": "did not adopt"}, "null", "corrected scan p=0.24"),
+    ("rdd", None, _NO_DENSITY, "inconclusive", "limit reached"),
+    ("did", None, _NO_ANTICIPATION, "inconclusive", "limit reached"),
+    # small enough: the checks decide
+    ("rdd", 0.02, _NO_DENSITY, "inconclusive", "density diagnostic unavailable"),
+    ("rdd", 0.02, {"placebo_passed": False}, "null", "placebo battery failed"),
+    ("did", 0.02, _NO_ANTICIPATION, "inconclusive", "nothing moves before T0"),
+    ("did", 0.02, {"composition_passed": False, **_NO_ANTICIPATION}, "null", "composition check"),
+    ("rdd", 0.02, {}, "credible", "corrected scan p=0.02"),
+    ("did", 0.02, {}, "credible", "corrected scan p=0.02"),
+])
+def test_which_verdict_wins(monkeypatch, tmp_path, family, corrected, changes, status, said):
+    summary = {"placebo_passed": True, "density_p": 0.5, "subset_role": "treated",
+               "composition_passed": True, "anticipation_passed": True, "effects": {}, **changes}
+    best = SimpleNamespace(summary=summary, p_value=0.01, llr=5.0,
+                           candidate=SimpleNamespace(model_dump=lambda: {}, treatment="t"))
+    block = {"p_corrected": corrected, "p_rerun": None, "unresolved": None}
+    rep = SimpleNamespace(searched={"n_scanned": 12}, best=lambda: best, configs=[],
+                          multiplicity=block if corrected else {**block, **_OPEN})
+    monkeypatch.setattr(runner_mod, "discover", lambda *a, **k: rep)
+    monkeypatch.setattr(runner_mod, f"_{family}_dataset", lambda *a: None)
+    monkeypatch.setattr(runner_mod, "_outcome_candidates", lambda *a: [])
+    monkeypatch.setattr(runner_mod, "_mechanical_step_column", lambda *a: None)
+    intake = SimpleNamespace(search_plan=None, profile=None,
+                             prep_plan=SimpleNamespace(column_roles={}))
+    res = getattr(runner_mod, f"_run_{family}")(
+        None, intake, None, None, None, np.random.default_rng(0), tmp_path, {})
+    assert (res.status, said in res.reason) == (status, True), res.reason
+
+
+# ------------------------------------ one generator
+
+
+def test_same_seed_same_survey(monkeypatch, tmp_path):
+    """Noise for ties and fresh replicas both come from the seed of the run: a
+    second run gives the same numbers."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    df = _marks(300).drop(columns="wage")
+
+    def run(out, seed):
+        survey(df, rng=np.random.default_rng(seed), out_dir=out, budget=BUDGET, seed=seed)
+        return json.loads((out / "survey.json").read_text())["families"]
+
+    first = run(tmp_path / "a", 3)
+    assert first["rdd"]["key_numbers"]["q_rerun"] > BUDGET["q"]
+    assert first["rdd"]["diagnostics"]["ties"]["n_tied_rows"] == len(df)
+    assert first == run(tmp_path / "b", 3)
+    other = run(tmp_path / "c", 4)
+    seeds = [r["rdd"]["diagnostics"]["ties"]["noise_seed"] for r in (first, other)]
+    assert seeds[0] != seeds[1]
