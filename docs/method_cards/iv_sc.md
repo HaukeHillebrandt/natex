@@ -184,6 +184,14 @@ sample and sets an explicit caveat string in `extras` (and the CLI payload): the
 that picked the instruments enters the p-values, which are optimistic to an uncontrolled
 degree. `outcome=None` runs selection only — discovery never reads the outcome.
 
+**Rows must be separate cases.** The split, the first-stage F, the standard error, J and the
+AR set count every row. When an instrument has one value per state and the file has one row
+per state and year, both halves hold the same states, and columns of random numbers can pass
+the strength check on both. There is no clustered version yet: use one row per state.
+`natex survey` checks this for the unit it knows (`--unit`, or a recognized panel) and says
+`inconclusive`. `natex instruments` does not check it. An instrument that changes only once
+or twice per unit has the same problem and is not caught.
+
 ## SC donor selection protocol (ADH 2010)
 
 On a unit×time outcome matrix (`unit_time_matrix`: duplicate cells mean-aggregate, empty

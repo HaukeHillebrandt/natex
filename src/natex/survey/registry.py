@@ -306,7 +306,8 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
         caveat=(
             "Instrument exclusion is untestable from data — the honest discovery/estimation "
             "split is the guarantee; a weak first stage on either half invalidates the Wald "
-            "interval."
+            "interval. Every row counts as a separate case: when several rows belong to one "
+            "state, village or person, name that column with --unit."
         ),
         requirements=(_req_min_rows(80), _REQ_ANY_TREATMENT, _REQ_DECLARED_INSTRUMENTS),
     ),

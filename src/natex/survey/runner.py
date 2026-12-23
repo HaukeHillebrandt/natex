@@ -1178,6 +1178,12 @@ def _run_iv(
         # Figure payload (task 7): forest of the 2SLS row (+ finite AR interval).
         artifacts["estimate"] = est
 
+    unit = declared.unit or next((u for u, _ in intake.profile.panel_candidates), None)
+    per_unit = []  # selected instruments that never change within a unit of several rows
+    if unit in df.columns and df[unit].duplicated().any():
+        per_unit = [c for c in search.selected if (df.groupby(unit)[c].nunique() <= 1).all()]
+        diagnostics["one_value_per_unit"] = per_unit
+
     if not search.selected:
         status, reason = "null", "no instrument selected from the declared pool"
     elif search.weak or (est is not None and est.weak_instrument):
@@ -1213,6 +1219,14 @@ def _run_iv(
             f"the Anderson-Rubin set is {est.ar_kind or 'unavailable'} — "
             "no finite range of effects fits the instruments (the set assumes "
             "equal noise in all rows)"
+        )
+    elif per_unit:
+        # F and the intervals count every row; no clustered version exists yet.
+        status = "inconclusive"
+        reason = (
+            f"{', '.join(per_unit)} has one value per {unit}, so {len(df)} rows are only "
+            f"{df[unit].nunique()} separate cases and the first-stage F and the interval "
+            f"look too good; use one row per {unit}"
         )
     else:
         f_used = key_numbers["first_stage_F"]

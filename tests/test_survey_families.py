@@ -437,6 +437,45 @@ def test_running_variable_with_a_time_word_inside_its_name_is_scanned(tmp_path, 
     assert res.dataset["time_column"] is None
 
 
+def _only(family, monkeypatch):
+    """Switch the other families and the charts off, for loops over many files."""
+    monkeypatch.setattr(runner, "missing_matplotlib_reason", lambda: "no figures")
+    for name in FAMILY_ORDER:
+        if name != family:
+            off = FamilyResult(family=name, status="skipped", reason="switched off")
+            monkeypatch.setattr(runner, f"_run_{name}", lambda *a, _off=off, **k: _off)
+
+
+def _states_and_years(seed, relevance, per_state):
+    """20 states x 30 years; the instrument has one value per state or per row."""
+    rng = np.random.default_rng([2026, 12, 6, seed])
+    state, year = np.repeat(np.arange(20), 30), np.tile(np.arange(30), 20)
+    z = rng.normal(size=20)[state] if per_state else rng.normal(size=600)
+    habit, u = rng.normal(size=20)[state], rng.normal(size=600)
+    treat = (relevance * z + habit + u + rng.normal(size=600) > 0).astype(int)
+    return pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": 2000 + year,
+                         "treat": treat, "z": z, "y": treat + habit + u + rng.normal(size=600)})
+
+
+@pytest.mark.parametrize("declare", [True, False])
+def test_iv_does_not_count_the_years_of_a_state_as_separate_cases(monkeypatch, tmp_path, declare):
+    """Random numbers, one per state, looked like a strong instrument: 20 states
+    were counted as 600 rows."""
+    _only("iv", monkeypatch)
+    roles = {"unit": "state", "time": "year"} if declare else {}
+
+    def verdicts(relevance, per_state, seeds=12):
+        return [survey(_states_and_years(s, relevance, per_state), rng=np.random.default_rng(s),
+                       out_dir=tmp_path, instruments=["z"], **roles).families["iv"]
+                for s in range(seeds)]
+
+    random = verdicts(0.0, per_state=True)
+    assert "credible" not in {v.status for v in random}
+    told = [v for v in random if v.status == "inconclusive"]
+    assert told and all("one row per state" in v.reason for v in told)
+    assert {v.status for v in verdicts(1.0, per_state=False, seeds=3)} == {"credible"}
+
+
 # ---------------------------------------------------------------- sc
 
 
@@ -465,10 +504,7 @@ def _policy_in_six_of_22(seed, effect):
 def test_sc_ranks_each_of_several_treated_units(monkeypatch, tmp_path):
     """The average of six units is far quieter than one unit. Ranked among
     single donors it came first in a third of all policies without any effect."""
-    monkeypatch.setattr(runner, "missing_matplotlib_reason", lambda: "no figures")
-    for name in ("rdd", "did", "kink", "iv", "bunching", "dee"):
-        off = FamilyResult(family=name, status="skipped", reason="switched off")
-        monkeypatch.setattr(runner, f"_run_{name}", lambda *a, _off=off, **k: _off)
+    _only("sc", monkeypatch)
 
     def credible(effect):
         found = 0

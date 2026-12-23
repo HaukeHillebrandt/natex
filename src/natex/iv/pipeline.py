@@ -7,7 +7,10 @@ half. Because the two halves are disjoint, the selection event is a function
 of the discovery half alone and is therefore independent of the estimation
 noise — so the J/AR/Wald p-values computed on the estimation half retain
 their nominal distributions with NO post-selection correction. This sample
-splitting is the pipeline's post-selection guarantee.
+splitting is the pipeline's post-selection guarantee. It holds only when the
+rows are separate cases. With one instrument value per state and many years,
+both halves hold the same states, F and the p-values count years as states,
+and random numbers can pass both halves: use one row per state.
 
 ``honest=False`` selects and estimates on the FULL sample and sets
 ``extras["caveat"]``: post-selection inference is then NOT corrected — the
