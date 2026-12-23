@@ -32,6 +32,7 @@ from natex.did.effects import did_effect, tau_randomization_test, treatment_shif
 from natex.did.suddds import (
     default_panel,
     nothing_to_compare,
+    one_date_switch,
     resolve_default_model,
     suddds_scan,
 )
@@ -761,6 +762,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         "restarts": res.restarts,
         "degree": degree,
         "searched_dims": list(panel.dim_names),  # the columns that groups were formed from
+        "one_date_switch": one_date_switch(panel),  # (units that switch, all units) or None
         "left_out_dims": left_out,
     }
     # Advisory hooks after validation, before effects (spec 6c) — see _run_rdd.

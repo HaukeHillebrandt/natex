@@ -94,6 +94,21 @@ def policy_dates(panel: CategoricalPanel) -> tuple[np.ndarray, np.ndarray] | Non
     return before, after
 
 
+def one_date_switch(panel: CategoricalPanel) -> tuple[int, int] | None:
+    """``(units that switch, all units)`` of a yes/no policy (:func:`policy_dates`) that
+    starts on ONE date, or ends on one, else None. Units that switch in both directions
+    (jobs found and lost between two waves of a survey) are no policy."""
+    dates = policy_dates(panel)
+    if dates is None or dates[0].max() >= dates[1].min():
+        return None
+    order = np.lexsort((panel.t, panel.unit))
+    unit, theta = panel.unit[order], panel.theta[order]
+    steps = np.diff(theta)[unit[1:] == unit[:-1]]
+    if steps.min() < 0 < steps.max():
+        return None
+    return int(dates[0].size), int(np.unique(panel.unit).size)
+
+
 def default_panel(
     dataset: Dataset, bins: int = 4, degree: int | None = None, model: str = "normal"
 ) -> tuple[CategoricalPanel, int, list[str]]:

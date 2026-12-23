@@ -706,7 +706,20 @@ def _run_did(
         # No column to form groups from: whatever its p, the search compared all
         # units before with all units after.
         status, reason = "inconclusive", (
-            "no column describes groups of units, so there is no comparison group"
+            "no column describes groups of units, so the search only compared all units before "
+            "with all units after: add one (a region, or a copy of the unit column under "
+            "another name) if more than a few units adopt; for a few, see synthetic control (sc)"
+        )
+    elif scan_status == "null" and (missed := next(
+        (r for r in rep.configs if r.summary.get("one_date_switch")), None
+    )):
+        # The policy is in the data, so "null" would be wrong: the search cannot form a
+        # group that holds enough of the units that switch.
+        (k, n), t = missed.summary["one_date_switch"], missed.candidate.treatment
+        status, reason = "inconclusive", (
+            f"{k} of {n} units switch {t} on one date, but no group formed from "
+            f"{', '.join(missed.summary['searched_dims'])} stands out ({scan_reason}): this "
+            "search did not test that policy; synthetic control (sc) can test single units"
         )
     elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"

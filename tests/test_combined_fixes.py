@@ -765,6 +765,66 @@ def test_did_needs_a_column_that_groups_the_units(monkeypatch, tmp_path, region)
     assert ("no column describes groups" in did.reason) == (not region), did.reason
 
 
+def test_a_copy_of_the_unit_column_gives_did_its_groups(monkeypatch, tmp_path):
+    """Ten of 30 states start a policy with an effect of 3, and 20 never do. The reason
+    said that there is no comparison group; now it names the way to use those 20."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 26])
+    unit, year = np.repeat(np.arange(30), 20), np.tile(np.arange(2000, 2020), 30)
+    policy = ((unit < 10) & (year >= 2010)).astype(int)
+    df = pd.DataFrame({"state": [f"s{u:02d}" for u in unit], "year": year, "policy": policy,
+                       "sales": rng.normal(50, 5, 30)[unit] + 3.0 * policy + rng.normal(size=600)})
+
+    def did(data):
+        return survey(data, rng=np.random.default_rng(0), out_dir=tmp_path, budget={"q": 19},
+                      unit="state", time="year").families["did"]
+
+    reason = did(df).reason
+    assert "a copy of the unit column" in reason and "for a few, see synthetic control" in reason
+    found = did(df.assign(state_name=df["state"]))
+    assert found.diagnostics["subset_values"] == {"state_name": [f"s{u:02d}" for u in range(10)]}
+    assert found.key_numbers["tau_dd"] == pytest.approx(3.0, abs=0.4)
+
+
+@pytest.mark.parametrize("extra", ["saved_index", "gdp", "area", "coin"])
+def test_did_policy_of_one_unit_is_no_negative_result(monkeypatch, tmp_path, extra):
+    """The same start of a policy in one state of 30, in a file with one more column. None
+    of them singles the state out, and the survey said "null: scan p=0.50" again. A treatment
+    that changes back and forth at random is still "null"."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 5])
+    unit, year = np.repeat(np.arange(30), 14), np.tile(np.arange(2000, 2014), 30)
+    policy = ((unit == 3) & (year >= 2007)).astype(int)
+    if extra == "coin":
+        policy = rng.integers(0, 2, unit.size)
+    df = pd.DataFrame({"state": [f"s{u:02d}" for u in unit], "year": year, "policy": policy,
+                       "y": rng.normal(size=unit.size) + 2.0 * policy})
+    if extra == "saved_index":  # pandas: to_csv() without index=False
+        df.insert(0, "Unnamed: 0", np.arange(unit.size))
+    else:
+        df["x"] = rng.normal(size=30)[unit] if extra == "area" else rng.normal(size=unit.size)
+    did = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                 unit="state", time="year").families["did"]
+    if extra == "coin":
+        assert did.status == "null", did.reason
+    else:
+        assert did.status == "inconclusive", did.reason
+        assert did.reason.startswith("1 of 30 units switch policy on one date"), did.reason
+
+
+def test_did_jobs_found_and_lost_between_two_waves_are_no_policy(monkeypatch, tmp_path):
+    """Every change falls between the same two dates, but in both directions: nobody
+    started a policy, and "no group stands out" is a real negative result."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 7])
+    df = pd.DataFrame({"person": [f"p{i:03d}" for i in range(120)] * 2,
+                       "wave": np.repeat([1, 2], 120), "employed": rng.integers(0, 2, 240),
+                       "age": np.tile(rng.integers(20, 60, 120), 2), "y": rng.normal(size=240)})
+    did = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                 unit="person", time="wave").families["did"]
+    assert did.status == "null", did.reason
+
+
 # ------------------------------------ one generator
 
 

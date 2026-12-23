@@ -120,7 +120,12 @@ together.
   that: no unit's treatment changes before the start, so there is no early change to test for.
   A search that returned the side that did not adopt is `inconclusive` too: its checks say
   nothing about the side that did. So is every file without a column that groups the units:
-  the search then only sees the whole panel, before and after. Groups are searched without a
+  the search then only sees the whole panel, before and after. Add such a column: a region, or
+  a copy of the unit column under another name. That needs more than a few units that adopt: in
+  a panel of 24 units and 16 years, 4 adopters were found and 3 were not. For a few, use the
+  verdict of synthetic control. `inconclusive` is also the verdict on a policy that some
+  units start on one date when no group stands out, for example one state of 30 and only the
+  columns `area` and `gdp`: the reason counts these units. Groups are searched without a
   time trend when a yes/no policy starts on one date (`--did-degree` overrides this), and for
   every yes/no policy the columns with one value per date are left out. A before/after dummy
   that switches for everybody is `invalid`: no comparison group.
