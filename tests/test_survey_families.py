@@ -563,6 +563,34 @@ def test_sc_names_a_treated_unit_without_an_outcome_after_the_start(tmp_path):
     assert "too few usable placebos" not in sc.reason and "treated unit" in sc.reason
 
 
+@pytest.mark.parametrize("treated", [("u03", "u05"), ("u03", "u04", "u05")])
+def test_sc_leaves_a_treated_unit_without_a_past_out(monkeypatch, tmp_path, treated):
+    """u05 has no outcome before the start. It has no rank: with one other unit the
+    rank-sum p could not get below 1 / (donors + 1) = 0.09, so an effect of 20 standard
+    deviations was "null" at the 5% gate. And in the average its level (30 above the
+    others) looked like a part of the effect."""
+    _only("sc", monkeypatch)
+    df = _panel_df(seed=0, treated=treated)
+    df.loc[df["state"] == "u05", "y"] += 30.0
+    late = (df["state"] == "u05") & (df["year"] < 2000)
+    sc = survey(df[~late], rng=np.random.default_rng(0), out_dir=tmp_path).families["sc"]
+    assert sc.status == "credible", sc.reason
+    assert f"{len(treated) - 1} of {len(treated)} treated units" in sc.reason
+    assert sc.diagnostics["treated_units_left_out"] == ["u05"]
+    without = survey(df[df["state"] != "u05"], rng=np.random.default_rng(0),
+                     out_dir=tmp_path).families["sc"]
+    assert sc.key_numbers == without.key_numbers
+
+
+def test_sc_does_not_blame_the_treated_unit_for_missing_donors(monkeypatch, tmp_path):
+    _only("sc", monkeypatch)
+    df = _panel_df(seed=0, treated=("u03",))
+    df.loc[(df["state"] != "u03") & (df["year"] >= 2000), "y"] = np.nan
+    sc = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path).families["sc"]
+    assert sc.status == "inconclusive"
+    assert "treated unit has no" not in sc.reason and "donors" in sc.reason
+
+
 # ---------------------------------------------------------------- dee
 
 

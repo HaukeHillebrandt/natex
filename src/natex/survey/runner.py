@@ -1448,15 +1448,23 @@ def _run_sc(
     Y, units, times = unit_time_matrix(df, unit, time, outcome)
 
     treated_rows = None  # one row per unit when several treated units are pooled
+    left_out = ""  # says how many treated units had outcomes on both sides of the start
     treated = declared.treated_unit
     t0 = declared.t0
+    tcol = None
     if treated is None or t0 is None:
         def starts_in_some_units(col: str) -> bool:
             start = df[df[col] == 1].groupby(unit)[time].min()
-            return 0 < len(start) < df[unit].nunique() and start.min() > df[time].min()
+            return (
+                0 < len(start) < df[unit].nunique() and start.min() > df[time].min()
+                # and it fits the half that an analyst gave
+                and (treated is None or str(treated) in {str(u) for u in start.index})
+                and (t0 is None or start.min() == float(t0))
+            )
 
         # Not simply the first yes/no column: one that every unit has, or some unit
-        # from the first date on, leaves no donors or no time before the start.
+        # from the first date on, leaves no donors or no time before the start. (With a
+        # unit or a date from an analyst, such a column can still give the other half.)
         yes_no = [c for c in profile.treatment_candidates if c in df.columns]
         tcol = next(filter(starts_in_some_units, yes_no), yes_no[0] if yes_no else None)
         diagnostics["treatment"] = tcol
@@ -1481,6 +1489,19 @@ def _run_sc(
                     ),
                     diagnostics=diagnostics,
                 )
+            if len(ever) > 1:
+                # A unit without an outcome before or after the start has no rank, and in
+                # the average its own level would look like an effect.
+                start = float(df.loc[t_on, time].min() if t0 is None else t0)
+                seen = np.isfinite(Y)
+                both = seen[:, times < start].any(axis=1) & seen[:, times >= start].any(axis=1)
+                n_ever, drop = len(ever), np.isin(units, ever) & ~both
+                if 0 < drop.sum() < n_ever:
+                    left_out = f"{n_ever - drop.sum()} of {n_ever} treated units could be compared: "
+                    diagnostics["treated_units_left_out"] = [str(u) for u in units[drop]]
+                    ever = ever[~np.isin(ever, units[drop])]
+                    t_on &= df[unit].isin(ever).to_numpy()
+                    Y, units = Y[~drop], units[~drop]
             if len(ever) > 1:
                 # Issue #50: a treated indicator marking several units is a
                 # legitimate design — aggregate the ever-treated units into
@@ -1540,7 +1561,7 @@ def _run_sc(
         "n_placebos": len(rep.ratios),
     }
     p = rep.p_value  # audit 5: the +1-rank RMSPE-ratio p, verbatim
-    test, gate = "in-space placebo RMSPE-ratio", SC_ALPHA
+    test, gate = f"{left_out}in-space placebo RMSPE-ratio", SC_ALPHA
     if treated_rows is not None:
         p, own = sc_rank_sum_p(treated_rows, Y[:-1], units[:-1], times, t0, rep.ratios)
         key_numbers["p_value"] = p
@@ -1550,7 +1571,8 @@ def _run_sc(
         test, gate = f"{test} rank-sum test of {len(own)} treated units", ALPHA
     if np.isnan(rep.ratio_treated):
         status, reason = "inconclusive", (
-            "the treated unit has no usable outcome before or after the start — not tested"
+            "the treated unit cannot be compared with its donors both before and after the "
+            "start (missing outcomes) — not tested"
         )
     elif not _finite(p):
         status, reason = (
@@ -1564,6 +1586,8 @@ def _run_sc(
     else:
         status = "null"
         reason = f"{test} p={p:.2f} above {gate}"
+    if tcol is not None:  # a guess: the verdict has to say what it is about
+        reason = f"effect of {tcol} on {outcome}: {reason}"
     return FamilyResult(
         family="sc", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,

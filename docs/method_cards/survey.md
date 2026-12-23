@@ -169,8 +169,12 @@ together.
   third of the policies without any effect (panels of 22 units; nearly always with 60 units).
   Each treated unit is therefore ranked on its own (`sc_rank_sum_p`, see `iv_sc.md`). That p
   is not coarse, so its gate is ALPHA. `p_value_of_the_average` keeps the old number.
+  A treated unit without an outcome before or after the start is left out, and the reason
+  says so: it has no rank, and in the average its own level would look like an effect.
   The policy column is the first yes/no column that some, but not all, units switch on after
-  the first date; the report names it as `treatment`.
+  the first date; the reason names it. When an analyst gives only the treated unit or only
+  the date, it has to fit: that unit has the policy, or it starts on that date. Without such
+  a column the first yes/no column gives the other half.
 - **bunching** — min Holm-adjusted binned-Poisson p at the declared thresholds ≤ ALPHA. The
   test uses only values within `--bunching-window COL=WIDTH` of the threshold (Python:
   `bunching_window=`, one number or a column → number mapping). The density model is

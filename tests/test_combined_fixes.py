@@ -401,6 +401,43 @@ def test_iv_asks_if_the_file_does_not_say_which_column_is_the_treatment(
     assert "natex instruments --treatment" in iv.reason
 
 
+def _one_policy(first):
+    """20 states, 18 years; s04 has the policy from 2010 on (effect 6), others another law."""
+    rng = np.random.default_rng(6)
+    unit, year = np.repeat(np.arange(20), 18), np.tile(np.arange(18), 20)
+    policy = ((unit == 4) & (year >= 10)).astype(int)
+    df = pd.DataFrame({
+        "state": [f"s{u:02d}" for u in unit], "year": 2000 + year, "post": (year >= 10) * 1,
+        "treated": (unit == 4) * 1, "urban": (unit % 3 == 0) * 1, "policy": policy,
+        "other_law": ((unit % 7 == 1) & (year >= 13)) * 1,
+        "y": rng.normal(size=360) + unit % 5 + 6.0 * policy,
+    })
+    return df[["state", "year", *first, "y"]]
+
+
+@pytest.mark.parametrize("half", [{"treated_unit": "s04"}, {"t0": 2010.0}])
+@pytest.mark.parametrize(("first", "used"), [
+    (None, None),  # "post" gives the date of the unit, "treated" the unit of the date
+    (["urban", "policy"], "policy"), (["other_law", "policy"], "policy"),
+])
+def test_synthetic_control_completes_what_the_analyst_left_open(tmp_path, first, used, half):
+    """The analyst names the unit or the date. The column for the other half has to fit;
+    without such a column it is the first one, although that cannot be the policy (every
+    unit has it, or one unit from the first date on)."""
+    if first is None:
+        used = "post" if "treated_unit" in half else "treated"
+        first = [used, "other_law"]
+    df = _one_policy(first)
+    sc = runner_mod._run_sc(
+        df, runner_mod.study(df, rng=np.random.default_rng(0)),
+        runner_mod.DeclaredInputs(unit="state", time="year", **half), None, None,
+        np.random.default_rng(0), tmp_path, {},
+    )
+    assert (sc.diagnostics["treated_unit"], sc.diagnostics["t0"]) == ("s04", 2010.0)
+    assert sc.status == "credible", sc.reason
+    assert f"effect of {used} on y" in sc.reason
+
+
 @pytest.mark.parametrize("other", ["urban", "election", "crisis"])
 def test_synthetic_control_uses_the_column_that_starts_in_some_units(
     monkeypatch, tmp_path, other,
