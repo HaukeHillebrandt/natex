@@ -556,7 +556,8 @@ def _validation_block(cfg: dict) -> dict:
     design = cand.get("design") or _EM
     v = {"design": design, "p_value": _fmt(cfg.get("p_value"))}
     if design == "rdd":
-        no_verdict = (summ.get("ties") or {}).get("inconclusive")
+        ties = summ.get("ties") or {}
+        no_verdict = ties.get("inconclusive") or ties.get("grouped")
         if no_verdict:  # paper and brief print it beside the p-value it qualifies
             v["p_value"] += f", inconclusive: {no_verdict}"
         v["placebo"] = _passfail(summ.get("placebo_passed"))

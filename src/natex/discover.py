@@ -74,6 +74,10 @@ _DESIGNS = ("auto", "rdd", "did")
 # scan is inconclusive (it can miss a jump, or place it elsewhere).
 MAX_UNCUT_SHARE = 0.10
 
+# Rows that share a running value AND their treatment (shared_treatment): above
+# this ratio the scan's p, which counts every row on its own, is too small.
+MAX_SHARED_TREATMENT = 1.5
+
 # Per-config failures that are isolated (status="failed", sweep continues);
 # never a bare except — programming errors still propagate.
 _CONFIG_EXCEPTIONS = (ValueError, RuntimeError, np.linalg.LinAlgError)
@@ -509,13 +513,48 @@ def _effects_by_outcome(ds: Dataset, top, outcome_candidates) -> dict:
     return by_outcome
 
 
+def shared_treatment(t: np.ndarray, x: np.ndarray, k: int) -> float | None:
+    """How much the mean treatment jumps about between neighboring values of ``x``,
+    against rows that are treated one by one (about 1, or less).
+
+    The null of the scan draws every row on its own. The inhabitants of a
+    village, a person measured in five years, the years of a state share the
+    running value AND the treatment: a few dozen groups then look like hundreds
+    of rows, and a lottery between the groups passes as a cutoff.
+
+    For each repeated value: the squared distance of its mean treatment from the
+    line between the means of the two values next to it, over the variance that
+    exchanging all rows of the three values would give. A value counts at most
+    k / 2 rows, one side of a neighborhood. The largest 15% (at least 6) are
+    left out of the average: every real cutoff stands out at two values. None
+    with fewer than 3 values left. Reads no outcome.
+    """
+    values, at, n = np.unique(x, return_inverse=True, return_counts=True)
+    if values.size < 3:
+        return None
+    total, squares = np.bincount(at, t), np.bincount(at, t * t)
+    mean = total / n
+    w = (values[2:] - values[1:-1]) / (values[2:] - values[:-2])
+    gap = mean[1:-1] - w * mean[:-2] - (1.0 - w) * mean[2:]
+    rows, total3, squares3 = (v[:-2] + v[1:-1] + v[2:] for v in (n, total, squares))
+    var = (squares3 - total3**2 / rows) / np.maximum(rows - 1, 1)
+    m = np.minimum(n, k / 2.0)
+    scale = 1.0 / m[1:-1] + w**2 / m[:-2] + (1.0 - w) ** 2 / m[2:]
+    use = (n[1:-1] > 1) & (var > 1e-12 * np.var(t))
+    ratio = np.sort(gap[use] ** 2 / (var[use] * scale[use]))
+    kept = ratio[: max(ratio.size - max(6, int(0.15 * gap.size)), 0)]
+    return float(kept.mean()) if kept.size >= 3 else None
+
+
 def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
     """What tied running values did to a scan of ``ds``; None without ties.
 
     ``ds`` is the copy from ``Dataset.break_ties``. ``inconclusive`` says in
     words why the scan proves neither a jump nor its absence, or is None: too
     many centers could not be cut, or ties are left because every forcing
-    column has too few different values to take noise.
+    column has too few different values to take noise. ``grouped`` is there only
+    when rows with the same value are treated alike (:func:`shared_treatment`):
+    it says in words why a small p then proves nothing.
     """
     if not ds.n_tied:
         return None
@@ -528,12 +567,19 @@ def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
         why += [f"{c} has only {m} different value{'s' * (m != 1)}" for c, m in n_values.items()]
         why.append(f"natex needs {MIN_RUNNING_VALUES} to tell a jump from a slope")
     moved = (ds.Z != ds.Z_recorded).any(axis=0)
+    shared = {c: shared_treatment(ds.T, ds.Z_recorded[:, j], res.k)
+              for j, c in enumerate(ds.spec.forcing)}
+    groups = [c for c, v in shared.items() if v is not None and v > MAX_SHARED_TREATMENT]
     return {
         "n_tied_rows": ds.n_tied,
         "noise_in": [c for c, m in zip(ds.spec.forcing, moved, strict=True) if m],
         "noise_seed": ds.noise_seed,
         "n_centers": n_centers, "n_uncut": res.n_uncut,
         "inconclusive": "; ".join(why) or None,
+        **({} if not groups else {"grouped": (
+            f"rows with the same {' or '.join(groups)} are treated alike, so they are not "
+            "separate cases and the scan p is too small; use one row per value"
+        )}),
     }
 
 

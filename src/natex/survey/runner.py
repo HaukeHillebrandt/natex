@@ -468,6 +468,9 @@ def _run_rdd(
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
     elif scan_status != "credible":
         status, reason = scan_status, scan_reason
+    elif (s.get("ties") or {}).get("grouped"):
+        # The p counts every row on its own, and these rows come in groups.
+        status, reason = "inconclusive", s["ties"]["grouped"]
     elif s.get("placebo_passed") is False:
         # audit 3 phrasing: a failed placebo battery demotes the discovery.
         # Issue #34: None means the battery was VACUOUS (nothing testable) —
@@ -1512,7 +1515,8 @@ def _validated_design(rep: DiscoverReport) -> tuple[DiscoverReport, str | None]:
     its running variables it has no outcome left to debias; then the
     configuration of the SAME treatment that names an outcome and cleared the
     same checks (scan p no larger than the winner's, no cuts hidden by tied
-    values, placebo battery not failed, density test not rejecting) stands in,
+    values, no rows that come in groups, placebo battery not failed, density
+    test not rejecting) stands in,
     highest LLR first. Its corrected p is the caller's to compute. With no such
     configuration the reported one stays, outcome and all missing.
     """
@@ -1525,6 +1529,7 @@ def _validated_design(rep: DiscoverReport) -> tuple[DiscoverReport, str | None]:
             and r.candidate.outcome is not None
             and r.p_value <= best.p_value
             and not (r.summary.get("ties") or {}).get("inconclusive")
+            and not (r.summary.get("ties") or {}).get("grouped")
             and r.summary.get("placebo_passed") is not False
             and _finite(r.summary.get("density_p")) and r.summary["density_p"] > ALPHA
         ]

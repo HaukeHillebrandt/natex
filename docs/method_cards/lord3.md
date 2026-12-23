@@ -92,6 +92,13 @@ Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
    takes no noise. `ties.n_uncut` counts the neighborhoods that still could not be cut;
    above 10% the scan is `inconclusive`. A direct call of `lord3_scan` adds no noise:
    give it `ds.break_ties(rng)`.
+   The scan p counts every row on its own. When rows with the same value also share their
+   treatment (the people of a village, one person in five years, a state in 20 years), a few
+   dozen groups look like hundreds of rows, and a lottery between groups passes as a cutoff.
+   `ties.grouped` says so when the mean treatment jumps about between neighboring values more
+   than 1.5 times as much as independent rows would (`shared_treatment`). `natex survey` then
+   says `inconclusive`: use one row per value. The check only sees groups with exactly the
+   same running value.
 3. **Failure paths**: a neighborhood that cannot be scored is skipped and reported;
    missing statistics serialize to JSON null, never 0.0 (house rule). With only one
    recorded running value on a side, 2SLS is null with a `reason`; the Wald estimate stays.

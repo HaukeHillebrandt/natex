@@ -104,7 +104,8 @@ seven families together.
 - **rdd** — scan p ≤ ALPHA, placebo battery passed, density p > ALPHA. A failed placebo
   battery demotes with the audit-3 phrasing "descriptive only — placebo battery failed".
   A scan in which tied running values kept more than 10% of the neighborhoods from being
-  cut is `inconclusive` whatever its p (see `lord3.md`).
+  cut is `inconclusive` whatever its p, and so is a small scan p when rows with the same
+  running value share their treatment, because they are not separate cases (see `lord3.md`).
   A treatment that is a global deterministic step in a time column is a mechanical
   rediscovery of the design's own adoption boundary (issue #52) and is `inconclusive`
   whatever its scan p.
@@ -159,7 +160,7 @@ seven families together.
   missing mass just below), theta < 0 the reverse.
 - **dee** — a documented status-semantics stretch: dee is a surface fit, not a hypothesis
   test. `credible` means the debiased CATE surface was fitted over a usable ensemble of
-  discovered experiments; a degenerate ensemble reports `null` with the diagnostic reason.
+  discovered experiments; a degenerate ensemble is `inconclusive`, with the diagnostic reason.
 
 ## Coverage: the role space scanned by rdd and did
 

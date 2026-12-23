@@ -17,6 +17,8 @@ from natex.report.bundle import ResultsBundle
 from natex.survey import runner as runner_mod
 from natex.survey import survey
 
+discover_mod = importlib.import_module("natex.discover")  # the name is also a function
+
 BUDGET = {"k": 30, "q": 19}
 
 
@@ -337,6 +339,62 @@ def test_rdd_never_scans_calendar_time(monkeypatch, tmp_path, extra):
     assert rdd.status == ("null" if extra else "inconclusive"), rdd.reason
     if not extra:
         assert "year" in rdd.reason and "calendar time" in rdd.reason
+
+
+# ------------------------------------ repeated values x rows that come in groups
+
+
+def _villages(seed, rule, m=40, n_each=15):
+    """Every person of a village has the village's size and its treatment."""
+    rng = np.random.default_rng([2026, 12, seed])
+    size = rng.normal(1000, 200, m).round(1)
+    treated = {"at random": rng.permutation(m) % 2 == 0, "from 1000 on": size >= 1000}[rule]
+    return pd.DataFrame({"help": np.repeat(treated, n_each).astype(int),
+                         "size": np.repeat(size, n_each), "age": rng.normal(40, 9, m * n_each)})
+
+
+@pytest.mark.parametrize(("rule", "status"),
+                         [("at random", "inconclusive"), ("from 1000 on", "credible")])
+def test_groups_that_share_value_and_treatment(monkeypatch, tmp_path, rule, status):
+    """40 villages are 40 cases, not 600: treatment by lottery passed as a cutoff
+    once noise in the repeated sizes let the scan cut between the villages."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    res = survey(_villages(0, rule), rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"k": 50, "q": 19})
+    rdd = res.families["rdd"]
+    assert rdd.key_numbers["p_corrected"] <= 0.05  # the scan alone would be convinced
+    assert rdd.status == status, rdd.reason
+    assert ("rows with the same size" in rdd.reason) == (rule == "at random")
+
+
+def _shared(t, x, k=50):
+    ratio = discover_mod.shared_treatment(np.asarray(t, float), np.asarray(x, float), k)
+    return ratio is not None and ratio > discover_mod.MAX_SHARED_TREATMENT
+
+
+def test_shared_treatment_tells_groups_from_rows():
+    rng = np.random.default_rng([2026, 12, 23])
+    age = rng.integers(18, 81, 600)
+    rows = {  # every row for itself
+        "no pattern": rng.random(600) < 0.4,
+        "sharp cutoff": age >= 50,
+        "fuzzy cutoff": rng.random(600) < np.where(age >= 50, 0.8, 0.2),
+        "three cutoffs": np.isin(np.digitize(age, [30, 45, 60]), [1, 3]),
+        "smooth hump": rng.random(600) < 0.9 * np.exp(-(((age - 48) / 14) ** 2)),
+        "amount with a step": 10 + 0.1 * age + 5.0 * (age >= 65),
+    }
+    assert [name for name, t in rows.items() if _shared(t, age)] == []
+    many = np.repeat(np.arange(18.0, 81.0), 300)  # small true differences, many rows per age
+    assert not _shared(rng.random(many.size) < np.repeat(rng.normal(0.4, 0.05, 63), 300), many)
+    size = np.repeat(rng.normal(1000, 200, 60), 12)  # 60 groups of 12 rows
+    half = np.repeat(rng.permutation(60) < 30, 12)
+    groups = {
+        "lottery between groups": half,
+        "policy from the 7th year on": half & (np.tile(np.arange(12), 60) >= 6),
+        "amount per group": np.repeat(rng.normal(size=60), 12),
+    }
+    assert [name for name, t in groups.items() if not _shared(t, size)] == []
+    assert discover_mod.shared_treatment(half[::12].astype(float), size[::12], 50) is None
 
 
 # ------------------------------------ one generator

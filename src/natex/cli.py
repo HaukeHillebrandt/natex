@@ -74,6 +74,8 @@ def _echo_ties(n_rows: int, ties: dict | None) -> None:
     )
     if ties["inconclusive"]:
         typer.echo(f"inconclusive: {ties['inconclusive']}")
+    if ties.get("grouped"):
+        typer.echo(f"warning: {ties['grouped']}")
 
 
 @app.command()
