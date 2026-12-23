@@ -75,10 +75,10 @@ heuristic verdicts. You decide per family: `run` true/false, a reason, and optio
 - Families your reply omits keep their heuristic decision.
 
 Worked example: the profile shows a firm-year panel and the context says wage
-subsidies taper above a statutory 30-employee threshold. The heuristics left kink
-and bunching at `needs_input` (no declared cutoff or threshold) — the statutory
-threshold is exactly the input they need, so hint it and turn them on, and confirm
-did on the panel. Response written to
+subsidies taper above a statutory 30-employee threshold and end at a payroll of
+1 million. The heuristics left kink and bunching at `needs_input` (no declared cutoff
+or threshold) — the statutory thresholds are exactly the input they need, so hint them
+and turn them on, and confirm did on the panel. Response written to
 `out/survey/guidance/responses/0003_method_applicability.json` (three decisions
 shown; omitted families keep their heuristic verdicts):
 
@@ -91,9 +91,9 @@ shown; omitted families keep their heuristic verdicts):
                     "instruments": [], "thresholds": [],
                     "treated_unit": null, "t0": null}},
   {"family": "bunching", "run": true,
-   "reason": "firms have an incentive to stay just below the statutory threshold",
+   "reason": "firms have an incentive to keep their payroll just below the statutory threshold",
    "config_hints": {"cutoffs": [], "instruments": [],
-                    "thresholds": [{"column": "n_employees", "value": 30}],
+                    "thresholds": [{"column": "payroll", "value": 1000000}],
                     "treated_unit": null, "t0": null}},
   {"family": "did", "run": true,
    "reason": "firm-year panel with staggered subsidy adoption fits the SuDDDS scan"}
@@ -102,8 +102,9 @@ shown; omitted families keep their heuristic verdicts):
 ```
 
 A threshold hint carries no window: start that run with
-`--bunching-window n_employees=10` (a width you can defend), or bunching comes back
-`inconclusive`.
+`--bunching-window payroll=100000` (a width you can defend), or bunching comes back
+`inconclusive`. Bunching at the 30 employees themselves is `inconclusive` as well: many
+firms share each whole number, too coarse for the density test.
 
 Backend or parse failures fall back to the heuristic verdicts per family with the
 error recorded — never a crash. The default `--backend null` runs fully offline
@@ -154,7 +155,7 @@ inputs yourself to unlock the declared-input families:
 uv run natex survey data.csv --seed 0 --out out/survey \
   --time year --unit firm_id \
   --cutoff n_employees=30 \
-  --threshold n_employees=30 --bunching-window n_employees=10 \
+  --threshold payroll=1000000 --bunching-window payroll=100000 \
   --instrument distance_to_office
 ```
 

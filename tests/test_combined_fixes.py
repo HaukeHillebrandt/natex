@@ -219,3 +219,48 @@ def test_did_chart_uses_the_panel_of_the_reported_scan(
     gap = np.average(gaps[post], weights=kwargs["n"][post])
     dose = did.key_numbers["dose_dd"] or 1.0
     assert gap / dose == pytest.approx(did.key_numbers["tau_dd"], rel=1e-9)
+
+
+# ------------------------------------ bunching: declared window x whole numbers
+
+
+def _bunching(tmp_path, values, window, threshold):
+    res = survey(pd.DataFrame({"size": values, "x": np.arange(len(values)) % 7}),
+                 rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+                 thresholds={"size": threshold}, bunching_window=window)
+    return res.families["bunching"]
+
+
+@pytest.mark.parametrize("window", [5.0, 8.0, 10.0])
+def test_bunching_does_not_judge_whole_numbers(tmp_path, window):
+    """Employees, ages, marks: 20 equal bins cannot share a few whole numbers
+    evenly, and the fit read that as a jump in a smooth density."""
+    size = np.random.default_rng(0).lognormal(3.2, 0.6, 8000)
+    exact = _bunching(tmp_path / "exact", size, window, 30.0)
+    assert exact.status == "null", exact.reason
+    whole = _bunching(tmp_path / "whole", np.floor(size), window, 30.0)
+    assert whole.status == "inconclusive", whole.reason
+    assert "size=30" in whole.reason and "different values" in whole.reason
+    assert whole.key_numbers["p_value"] is None
+
+
+def test_bunching_still_judges_whole_dollars(tmp_path):
+    """A step far finer than the bins does no harm: a pile-up is still found."""
+    rng = np.random.default_rng(1)
+    income = rng.lognormal(10.5, 0.6, 20_000)
+    just_above = (income >= 50_000) & (income < 52_000)
+    piled = np.where(just_above & (rng.random(income.size) < 0.5), 49_999.0, income)
+    assert _bunching(tmp_path / "smooth", np.round(income), 5000.0, 50_000.0).status == "null"
+    assert _bunching(tmp_path / "piled", np.round(piled), 5000.0, 50_000.0).status == "credible"
+
+
+def test_one_whole_number_threshold_does_not_block_the_others(tmp_path):
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"employees": np.floor(rng.lognormal(3.2, 0.6, 5000)),
+                       "payroll": rng.lognormal(10.5, 0.6, 5000)})
+    b = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget=BUDGET,
+               thresholds={"employees": 30.0, "payroll": 50_000.0},
+               bunching_window={"employees": 10.0, "payroll": 5000.0}).families["bunching"]
+    assert b.status == "null", b.reason
+    assert "not every threshold was tested" in b.reason and "employees=30" in b.reason
+    assert "degenerate" not in b.reason

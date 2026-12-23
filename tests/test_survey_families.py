@@ -266,7 +266,8 @@ def test_bunching_declared_threshold(tmp_path):
     assert res0.families["bunching"].status == "null"
 
     # audit 18: a threshold on a calendar-time column carries the caveat
-    years = pd.DataFrame({"year": np.tile(np.arange(1990, 2010), 15)})
+    # (exact dates: 15 rows on each of 20 whole years are too coarse for 20 bins)
+    years = pd.DataFrame({"year": np.random.default_rng(1).uniform(1990, 2010, 300)})
     resy = survey(years, rng=np.random.default_rng(0),
                   out_dir=tmp_path / "year", thresholds={"year": 2000.0},
                   bunching_window=10.0)

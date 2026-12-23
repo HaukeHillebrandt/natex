@@ -1371,6 +1371,8 @@ def _run_bunching(
     p_values: dict[str, float] = {}
     labels: dict[str, str] = {}  # key -> "col=value", for the reason
     no_window: list[str] = []  # threshold columns without a declared window
+    coarse: list[str] = []  # thresholds whose values are too coarse for the bins
+    refused: set[str] = set()  # keys of both
     windows = declared.bunching_window
 
     for col, thrs in declared.thresholds.items():
@@ -1395,10 +1397,25 @@ def _run_bunching(
                 # range the curvature of any smooth density reads as a jump.
                 nan = float("nan")
                 rep = DensityReport(nan, nan, nan, note="not tested: no local window declared")
+                refused.add(key)
             else:
                 # drops non-finite s itself; issue #42: the declared window
                 # restricts the fit to |s| <= window (local jump, not full support)
                 rep = binned_poisson_jump(s, window=window)
+                # Whole numbers (employees, ages, marks) cannot fill the 20 equal bins
+                # evenly: one bin holds a value more than the next, and the fit reads that
+                # as a jump. Harmless while the rows behind one value stay below half the
+                # standard error of a bin's count.
+                inside = s[np.abs(s) <= window]
+                n_values = np.unique(inside).size
+                if inside.size > n_values * max(2.0, 0.5 * np.sqrt(inside.size / 20)):
+                    found = f"{n_values} different values in {inside.size} rows"
+                    rep = dataclasses.replace(
+                        rep, p_value=float("nan"), theta=float("nan"), se=float("nan"),
+                        note=f"not tested: only {found} inside the window",
+                    )
+                    coarse.append(f"{labels[key]} has {found}")
+                    refused.add(key)
             p_values[key] = rep.p_value
             per_threshold[key] = {
                 "threshold": t, "p_value": rep.p_value, "theta": rep.theta,
@@ -1430,17 +1447,23 @@ def _run_bunching(
 
     p_holm, min_holm = _min_holm(p_values)
     diagnostics["p_holm"] = p_holm
-    untested = ""
+    why = []
     if no_window:
-        untested = (
+        why.append(
             "no local window: add "
             + " ".join(f"--bunching-window {shlex.quote(f'{c}=WIDTH')}" for c in no_window)
             + " (over the full range the curvature of a smooth density looks like a jump)"
         )
+    if coarse:
+        why.append(
+            "too few different values inside the window, which looks like a jump: "
+            + ", ".join(coarse)
+        )
+    untested = "; ".join(why)
     if not np.isfinite(min_holm):
         status = "inconclusive"
         reason = untested or "density fits degenerate at every declared threshold"
-        if untested and any(d["window"] is not None for d in per_threshold.values()):
+        if untested and any(k not in refused for k in per_threshold):
             reason += "; density fits degenerate at the other declared threshold(s)"
     elif min_holm <= ALPHA:
         status = "credible"

@@ -152,6 +152,9 @@ seven families together.
   (incomes, test scores) reads as a jump; a threshold without a declared window is therefore
   not tested, and if none has one the verdict is `inconclusive`. Choose a width inside which
   the density is close to a straight line, and check that half and twice the width agree.
+  Values that many rows share (employees, ages, marks) cannot fill the 20 bins evenly, which
+  also reads as a jump: with more rows per value than half the square root of the rows per
+  bin (and more than 2) the threshold is not tested.
   The reason states the direction: theta > 0 is excess mass just above the threshold (or
   missing mass just below), theta < 0 the reverse.
 - **dee** — a documented status-semantics stretch: dee is a surface fit, not a hypothesis
