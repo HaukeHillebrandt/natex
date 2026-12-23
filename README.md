@@ -348,11 +348,13 @@ findings nor nulls, caveats are stated once, and titles describe rather than sel
 
 ## Agent skills
 
-Three Claude Code skills ship in [skills/](skills/):
+Four Claude Code skills ship in [skills/](skills/):
 
 - [discover-natural-experiments](skills/discover-natural-experiments/SKILL.md): find and
   validate natural experiments in a CSV, serving natex's file-based guidance protocol as the
   analyst.
+- [natex-survey](skills/natex-survey/SKILL.md): run `natex survey` on a CSV, serve its
+  applicability task as the analyst, and present the report.
 - [natex-write-paper](skills/natex-write-paper/SKILL.md): render the draft, verify every
   number, and keep to the style contract.
 - [natex-lit-review](skills/natex-lit-review/SKILL.md): generate the research brief, hand it

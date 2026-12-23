@@ -170,7 +170,7 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 - `docs/method_cards/kink.md` — known-cutoff sharp/fuzzy RKD and DiK estimands, assumptions, inference, and fuzzy-composition caveat.
 - `docs/method_cards/llm_analyst.md` — the analyst pass and guidance backends (null/agent/API).
 - `docs/math_audit_final.md` — the governing math audit; **it wins any conflict** with other docs or comments.
-- `skills/` — Claude Code agent skills (`discover-natural-experiments`, `natex-write-paper`, `natex-lit-review`), symlink-installable into `.claude/skills/`.
+- `skills/` — Claude Code agent skills (`discover-natural-experiments`, `natex-survey`, `natex-write-paper`, `natex-lit-review`), symlink-installable into `.claude/skills/`.
 - `docs/status/` — run-of-record numbers per phase (test counts, backtest results).
 - `docs/plans/` — implementation history (the executed phase plans).
 

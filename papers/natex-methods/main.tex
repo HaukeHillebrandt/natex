@@ -202,8 +202,8 @@ kink is always right minus left: $\kappa[Z] = m[Z,\text{right}] - m[Z,\text{left
 with $m$ the one-sided derivative of $E[Z \mid x]$ at zero. Table~\ref{tab:kinks} gives
 the estimands. A group difference-in-kinks contrasts a treated group's kink against a
 control group's at the same cutoff. It is numerically the stacked DiK estimator with the group indicator in place of the
-period indicator. What changes is the identifying assumption, which becomes parallel non-
-policy kinks across groups.
+period indicator. What changes is the identifying assumption, which becomes parallel non-policy
+kinks across groups.
 
 \begin{table}[t]
 \centering
@@ -337,16 +337,16 @@ declared date together with significant kinks at shifted dates means the series 
 over an era, not at the event. Two further safeguards apply. Cells with at most $d+2$ points raise a small-cell warning.
 Leverage near one shrinks squared residuals and overstates HC1 precision. On a 12-point
 series the DiK $z$ had $P(|z| \ge 3.63) = 0.080$ under its own fitted null, against a
-nominal $3.6\times10^{-4}$. And every estimate reports the lag-one autocorrelation of per-
-date mean residuals. A warning fires at 0.25 when no HAC covariance was requested.
+nominal $3.6\times10^{-4}$. And every estimate reports the lag-one autocorrelation of per-date
+mean residuals. A warning fires at 0.25 when no HAC covariance was requested.
 
 \subsection{Effects after discovery}\label{sec:effects}
 
 A SuDDDS effect is tested with a two-sided studentised placebo statistic $|\tau_p /
 se_p|$. The placebo subsets are matched in shape to the discovered one, and the add-one
 rank is the $p$-value. Fewer than five usable placebos is a refusal and the family
-verdict is inconclusive. A synthetic-control effect is tested in space. Every complete donor is refit as pseudo-
-treated under the identical selection rule, with the treated unit removed from every
+verdict is inconclusive. A synthetic-control effect is tested in space. Every complete donor is refit as pseudo-treated
+under the identical selection rule, with the treated unit removed from every
 placebo panel. The statistic is the post/pre RMSPE ratio. The gate for this family is
 0.10. The add-one $p$ has granularity $1/(n+1)$, so 0.05 is often unattainable with few
 donors. The $p$ itself is always reported. Instrument
@@ -530,8 +530,8 @@ change is 3.9 log points per year. It is the most extreme of 49 placebo dates. I
 founding partners, or the non-partners are removed in turn. Shifting the declared date to April 2025 or April 2024 gives calibrated
 $p$-values of 0.18 and 0.86. Blind SuDDDS scans, told nothing about the date, put the
 jump at April or May 2026 for all 21 authorities. A two-way fixed-effects contrast of founding partners against the other 13 authorities
-after April 2026 is 0.42 log points. Its cluster-robust $p$ is 0.33 and its placebo-in-
-space $p$ is 0.41 over 1{,}999 reassignments. The surge is broad-based; these data do not attribute it to the partners.
+after April 2026 is 0.42 log points. Its cluster-robust $p$ is 0.33 and its placebo-in-space
+$p$ is 0.41 over 1{,}999 reassignments. The surge is broad-based; these data do not attribute it to the partners.
 
 \begin{table}[t]
 \centering
@@ -558,8 +558,8 @@ Exploitation did not keep pace (Table~\ref{tab:kev}). Total monthly additions to
 the catalogue's sharpest change in 2022, when it was being populated. Additions of CVEs published within the previous 90
 days did bend, by 1.7 log points per year, at the floor of a 40-position grid. Because
 disclosures rose faster, the share of published CVEs that entered the catalogue within 30
-days fell from 2.7 to 1.9 per thousand. The median lag from publication to catalogue entry fell from 7 to 4 days. The Mann--
-Whitney $p$ is 0.12 on 189 and 149 entries, and the post-period lags are right-censored. A
+days fell from 2.7 to 1.9 per thousand. The median lag from publication to catalogue entry fell from 7 to 4 days. The Mann--Whitney
+$p$ is 0.12 on 189 and 149 entries, and the post-period lags are right-censored. A
 vendor-level contrast of the seven partner vendors against 29 others after April 2026 is
 0.14 log points. Its cluster-robust $p$ is 0.42 and its placebo-in-space $p$ is 0.19.
 

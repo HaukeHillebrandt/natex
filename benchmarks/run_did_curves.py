@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> None:
                              "(thesis-faithful); >= V benchmarks the repaired exact branch")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--small", action="store_true",
-                        help="quick pass: 3 experiments, n=800, coarse grids")
+                        help="quick pass: 3 experiments, n=1200, coarse grids")
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "out")
     args = parser.parse_args(argv)
 

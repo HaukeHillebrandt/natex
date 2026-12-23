@@ -282,8 +282,8 @@ from natex.kink import (
 )
 ```
 
-All five reuse the estimator's right-minus-left reduced-form contrast and NaN-never-0.0
-row handling, and all accept the same `hac_lags` passthrough as the estimator. The density test defaults to a degree-2 bin regression because the paper's
+All but `placebo_calibrated_p` reuse the estimator's right-minus-left reduced-form contrast
+and NaN-never-0.0 row handling, and accept the same `hac_lags` passthrough as the estimator. The density test defaults to a degree-2 bin regression because the paper's
 degree-13 specification over-rejects under the null in calibration; the Table A3 spec is
 available via `degree=13`. These grids are falsification evidence — passing them does not
 certify the identifying assumptions, and a joint pretrend test, CLI flags, and report/paper

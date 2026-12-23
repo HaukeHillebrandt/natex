@@ -37,9 +37,10 @@ profile-only heuristics, so `natex study` / `natex discover` run offline with no
 
 ## Task vocabulary
 
-Six task literals in `natex.llm.backends.TASKS`: `understand`, `prepare`, `search_plan`
+Seven task literals in `natex.llm.backends.TASKS`: `understand`, `prepare`, `search_plan`
 (Stage 0, in this fixed order — the MockBackend contract), `interpret_discovery`,
-`audit_assumptions`, `review_control_group` (in-scan, in this order per scanned config).
+`audit_assumptions`, `review_control_group` (in-scan, in this order per scanned config),
+`method_applicability` (`natex survey`).
 The spec's mid-run `propose_forcing_variables` / `propose_candidate_events` hooks (6c rows
 1–2) are satisfied by the Stage-0 SearchPlan in this phase; the two extra task literals are
 NOT in `TASKS` until a phase needs mid-run refinement.
