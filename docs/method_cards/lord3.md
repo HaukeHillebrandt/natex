@@ -95,10 +95,13 @@ Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
    The scan p counts every row on its own. When rows with the same value also share their
    treatment (the people of a village, one person in five years, a state in 20 years), a few
    dozen groups look like hundreds of rows, and a lottery between groups passes as a cutoff.
-   `ties.grouped` says so when the mean treatment jumps about between neighboring values more
-   than 1.5 times as much as independent rows would (`shared_treatment`). `natex survey` then
-   says `inconclusive`: use one row per value. The check only sees groups with exactly the
-   same running value.
+   `ties.grouped` says so when single values stand out from both of their neighbors more than
+   independent rows would (`shared_treatment`), in the column along which the best cut runs.
+   A cutoff never does that, however many there are; one treated village among untreated
+   ones does (and so does a rule for one single value). `natex survey` then says
+   `inconclusive`: use one row per value, and name the running variable with
+   `natex discover --forcing`, because in such a file it can look like a row number
+   ([survey card](survey.md)). The check only sees groups with exactly the same running value.
    **Smooth curves.** The background model has no curves (degree 1 is a plane). When the
    treatment rate rises and falls smoothly, the k nearest rows can span so much of the hump
    that it looks like a step: in a joint scan over two or more columns (tested with 250 to

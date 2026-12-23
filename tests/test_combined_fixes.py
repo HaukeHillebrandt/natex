@@ -664,23 +664,46 @@ def _villages(seed, rule, m=40, n_each=15):
     """Every person of a village has the village's size and its treatment."""
     rng = np.random.default_rng([2026, 12, seed])
     size = rng.normal(1000, 200, m).round(1)
-    treated = {"at random": rng.permutation(m) % 2 == 0, "from 1000 on": size >= 1000}[rule]
+    order = rng.permutation(m)
+    treated = {"at random": order % 2 == 0, "two at random": order < 2,
+               "from 1000 on": size >= 1000}[rule]
     return pd.DataFrame({"help": np.repeat(treated, n_each).astype(int),
                          "size": np.repeat(size, n_each), "age": rng.normal(40, 9, m * n_each)})
 
 
 @pytest.mark.parametrize(("rule", "status"),
-                         [("at random", "inconclusive"), ("from 1000 on", "credible")])
+                         [("at random", "inconclusive"), ("two at random", "inconclusive"),
+                          ("from 1000 on", "credible")])
 def test_groups_that_share_value_and_treatment(monkeypatch, tmp_path, rule, status):
     """40 villages are 40 cases, not 600: treatment by lottery passed as a cutoff
-    once noise in the repeated sizes let the scan cut between the villages."""
+    once noise in the repeated sizes let the scan cut between the villages. A
+    lottery that only two villages win is no different."""
     monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
     res = survey(_villages(0, rule), rng=np.random.default_rng(0), out_dir=tmp_path,
                  budget={"k": 50, "q": 19})
     rdd = res.families["rdd"]
     assert rdd.key_numbers["p_corrected"] <= 0.05  # the scan alone would be convinced
     assert rdd.status == status, rdd.reason
-    assert ("rows with the same size" in rdd.reason) == (rule == "at random")
+    assert ("rows with the same size" in rdd.reason) == ("at random" in rule)
+
+
+def test_a_group_column_does_not_hide_a_cutoff_in_another_column():
+    """Marks decide on the scholarship, and schools differ in their marks, so pupils
+    of one school are treated alike. The best cut of the joint scan runs along the
+    mark: it compares pupils, not schools."""
+    rng = np.random.default_rng(8)
+    school, size = np.repeat(np.arange(40), 15), rng.permutation(np.arange(100, 900, 20))
+    mark = (62 + rng.normal(0, 9, 40)[school] + rng.normal(0, 11, 600)).round(1)
+    df = pd.DataFrame({"scholarship": rng.random(600) < np.where(mark >= 70, 0.85, 0.1),
+                       "mark": mark, "school_size": size[school]}).astype({"scholarship": int})
+    ds = Dataset(df, DatasetSpec(treatment="scholarship", forcing=["mark", "school_size"],
+                                 covariates=["mark", "school_size"]))
+    ds = ds.break_ties(np.random.default_rng(0))
+    assert _shared(ds.T, df["school_size"])  # the schools alone would raise the flag
+    res = lord3_scan(ds, k=50)
+    influence = dict(zip(ds.spec.forcing, np.abs(res.discoveries[0].normal), strict=True))
+    assert influence["mark"] > 0.9
+    assert "grouped" not in discover_mod.tie_report(ds, res)
 
 
 def _shared(t, x, k=50):
@@ -698,6 +721,9 @@ def test_shared_treatment_tells_groups_from_rows():
         "three cutoffs": np.isin(np.digitize(age, [30, 45, 60]), [1, 3]),
         "smooth hump": rng.random(600) < 0.9 * np.exp(-(((age - 48) / 14) ** 2)),
         "amount with a step": 10 + 0.1 * age + 5.0 * (age >= 65),
+        "amount in tiers of 5 years": age // 5,
+        "ten cutoffs": (age // 6) % 2 == 0,
+        "three treated rows": np.arange(600) < 3,
     }
     assert [name for name, t in rows.items() if _shared(t, age)] == []
     many = np.repeat(np.arange(18.0, 81.0), 300)  # small true differences, many rows per age
@@ -708,6 +734,8 @@ def test_shared_treatment_tells_groups_from_rows():
         "lottery between groups": half,
         "policy from the 7th year on": half & (np.tile(np.arange(12), 60) >= 6),
         "amount per group": np.repeat(rng.normal(size=60), 12),
+        "lottery that two groups win": np.repeat(np.isin(np.argsort(np.argsort(size[::12])),
+                                                         [20, 45]), 12),
     }
     assert [name for name, t in groups.items() if not _shared(t, size)] == []
     assert discover_mod.shared_treatment(half[::12].astype(float), size[::12], 50) is None

@@ -75,8 +75,8 @@ _DESIGNS = ("auto", "rdd", "did")
 MAX_UNCUT_SHARE = 0.10
 
 # Rows that share a running value AND their treatment (shared_treatment): above
-# this ratio the scan's p, which counts every row on its own, is too small.
-MAX_SHARED_TREATMENT = 1.5
+# this the scan's p, which counts every row on its own, is too small.
+MAX_SHARED_TREATMENT = 0.9
 
 # Per-config failures that are isolated (status="failed", sweep continues);
 # never a bare except — programming errors still propagate.
@@ -527,36 +527,38 @@ def _effects_by_outcome(ds: Dataset, top, outcome_candidates) -> dict:
 
 
 def shared_treatment(t: np.ndarray, x: np.ndarray, k: int) -> float | None:
-    """How much the mean treatment jumps about between neighboring values of ``x``,
-    against rows that are treated one by one (about 1, or less).
+    """How far single values of ``x`` stand out in their mean treatment, against
+    rows that are treated one by one (about 0.4, or less).
 
     The null of the scan draws every row on its own. The inhabitants of a
     village, a person measured in five years, the years of a state share the
     running value AND the treatment: a few dozen groups then look like hundreds
     of rows, and a lottery between the groups passes as a cutoff.
 
-    For each repeated value: the squared distance of its mean treatment from the
-    line between the means of the two values next to it, over the variance that
-    exchanging all rows of the three values would give. A value counts at most
-    k / 2 rows, one side of a neighborhood. The largest 15% (at least 6) are
-    left out of the average: every real cutoff stands out at two values. None
-    with fewer than 3 values left. Reads no outcome.
+    A repeated value stands out when its mean treatment is above, or below,
+    those of BOTH values next to it: the smaller of the two squared distances,
+    over the variance that exchanging all rows of the three values would give.
+    A value counts at most k / 2 rows, one side of a neighborhood. A cutoff
+    moves the treatment one way and adds 0, and so does every step of an amount
+    in tiers; a single treated village among untreated ones adds a lot. The
+    average is over the values near which the treatment varies, and six zeros:
+    a few repeated values must not decide by chance. None without any. Reads
+    no outcome.
     """
     values, at, n = np.unique(x, return_inverse=True, return_counts=True)
     if values.size < 3:
         return None
     total, squares = np.bincount(at, t), np.bincount(at, t * t)
-    mean = total / n
-    w = (values[2:] - values[1:-1]) / (values[2:] - values[:-2])
-    gap = mean[1:-1] - w * mean[:-2] - (1.0 - w) * mean[2:]
+    mean, scale = total / n, 1.0 / np.minimum(n, k / 2.0)
     rows, total3, squares3 = (v[:-2] + v[1:-1] + v[2:] for v in (n, total, squares))
     var = (squares3 - total3**2 / rows) / np.maximum(rows - 1, 1)
-    m = np.minimum(n, k / 2.0)
-    scale = 1.0 / m[1:-1] + w**2 / m[:-2] + (1.0 - w) ** 2 / m[2:]
     use = (n[1:-1] > 1) & (var > 1e-12 * np.var(t))
-    ratio = np.sort(gap[use] ** 2 / (var[use] * scale[use]))
-    kept = ratio[: max(ratio.size - max(6, int(0.15 * gap.size)), 0)]
-    return float(kept.mean()) if kept.size >= 3 else None
+    if not use.any():
+        return None
+    left, right = mean[1:-1] - mean[:-2], mean[1:-1] - mean[2:]
+    out = np.minimum(left**2 / (scale[1:-1] + scale[:-2]), right**2 / (scale[1:-1] + scale[2:]))
+    out = np.where(left * right > 0, out, 0.0)[use] / var[use]
+    return float(out.sum() / (out.size + 6))
 
 
 def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
@@ -566,8 +568,10 @@ def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
     words why the scan proves neither a jump nor its absence, or is None: too
     many centers could not be cut, or ties are left because every forcing
     column has too few different values to take noise. ``grouped`` is there only
-    when rows with the same value are treated alike (:func:`shared_treatment`):
-    it says in words why a small p then proves nothing.
+    when rows with the same value are treated alike (:func:`shared_treatment`)
+    in the column along which the best cut runs: it says in words why a small p
+    then proves nothing. A cut along another column (age, within villages) does
+    not compare the groups.
     """
     if not ds.n_tied:
         return None
@@ -580,18 +584,22 @@ def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
         why += [f"{c} has only {m} different value{'s' * (m != 1)}" for c, m in n_values.items()]
         why.append(f"natex needs {MIN_RUNNING_VALUES} to tell a jump from a slope")
     moved = (ds.Z != ds.Z_recorded).any(axis=0)
-    shared = {c: shared_treatment(ds.T, ds.Z_recorded[:, j], res.k)
-              for j, c in enumerate(ds.spec.forcing)}
-    groups = [c for c, v in shared.items() if v is not None and v > MAX_SHARED_TREATMENT]
+    groups = None
+    if res.discoveries:
+        j = int(np.argmax(np.abs(res.discoveries[0].normal)))
+        shared = shared_treatment(ds.T, ds.Z_recorded[:, j], res.k)
+        if shared is not None and shared > MAX_SHARED_TREATMENT:
+            groups = ds.spec.forcing[j]
     return {
         "n_tied_rows": ds.n_tied,
         "noise_in": [c for c, m in zip(ds.spec.forcing, moved, strict=True) if m],
         "noise_seed": ds.noise_seed,
         "n_centers": n_centers, "n_uncut": res.n_uncut,
         "inconclusive": "; ".join(why) or None,
-        **({} if not groups else {"grouped": (
-            f"rows with the same {' or '.join(groups)} are treated alike, so they are not "
-            "separate cases and the scan p is too small; use one row per value"
+        **({} if groups is None else {"grouped": (
+            f"rows with the same {groups} are treated alike, so they are not "
+            "separate cases and the scan p is too small; use one row per value and name "
+            "the column (natex discover --forcing)"
         )}),
     }
 
