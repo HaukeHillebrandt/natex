@@ -333,6 +333,53 @@ def test_which_verdict_wins(monkeypatch, tmp_path, family, corrected, changes, s
     assert (res.status, said in res.reason) == (status, True), res.reason
 
 
+# ------------------------------------ a smooth hump is not a cutoff
+
+
+@pytest.mark.parametrize("forcing, alone, warned", [
+    (["age", "size"], {"age": 0.2, "size": 0.4}, True),
+    (["age", "size"], {"age": 0.2, "income": 0.01}, True),  # not one of its columns
+    (["age", "size"], {}, True),
+    (["age", "size"], {"age": 0.03, "size": 0.4}, False),
+    (["age"], {"age": 0.01}, False),
+])
+def test_a_joint_scan_without_support_from_one_column_carries_a_warning(
+    monkeypatch, tmp_path, forcing, alone, warned,
+):
+    def record(columns, p, treatment="t"):
+        c = DesignCandidate(design="rdd", treatment=treatment, forcing=columns)
+        return SimpleNamespace(summary={"placebo_passed": True, "density_p": 0.5, "effects": {}},
+                               p_value=p, llr=5.0, status="scanned", candidate=c)
+
+    best = record(forcing, 0.01)
+    others = [record([c], p) for c, p in alone.items()] + [record(["age"], 0.01, "other")]
+    rep = SimpleNamespace(searched={"n_scanned": 1}, best=lambda: best, configs=[best, *others])
+    monkeypatch.setattr(runner_mod, "discover", lambda *a, **k: rep)
+    monkeypatch.setattr(runner_mod, "_rdd_dataset", lambda *a: None)
+    monkeypatch.setattr(runner_mod, "_outcome_candidates", lambda *a: [])
+    monkeypatch.setattr(runner_mod, "_mechanical_step_column", lambda *a: None)
+    intake = SimpleNamespace(search_plan=None, profile=None,
+                             prep_plan=SimpleNamespace(column_roles={}))
+    res = runner_mod._run_rdd(
+        None, intake, None, None, None, np.random.default_rng(0), tmp_path, {})
+    assert res.status == "credible"
+    assert ("joint scan over age, size" in res.reason and "smooth hump" in res.reason) == warned
+
+
+def test_a_smooth_hump_in_age_is_never_credible_without_a_warning(monkeypatch, tmp_path):
+    """Who works rises and falls with age, without any cutoff. The 40 people
+    nearest in age and height span many years, and the hump looks like a step."""
+    monkeypatch.setattr(runner_mod, "missing_matplotlib_reason", lambda: "no figures")
+    rng = np.random.default_rng([2026, 12, 23, 2])
+    age, height = rng.uniform(18, 66, 250), rng.normal(170, 9, 250)
+    works = rng.random(250) < 0.85 * np.exp(-(((age - 42) / 11) ** 2))
+    df = pd.DataFrame({"works": works.astype(int), "age": age, "height": height})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path,
+                 budget={"q": 19, "k": 40}).families["rdd"]
+    assert rdd.key_numbers["p_corrected"] <= 0.05  # the scan sees "something"
+    assert rdd.status != "credible" or "smooth hump" in rdd.reason
+
+
 # ------------------------------------ whole numbers x calendar time
 
 

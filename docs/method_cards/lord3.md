@@ -99,6 +99,13 @@ Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
    than 1.5 times as much as independent rows would (`shared_treatment`). `natex survey` then
    says `inconclusive`: use one row per value. The check only sees groups with exactly the
    same running value.
+   **Smooth curves.** The background model has no curves (degree 1 is a plane). When the
+   treatment rate rises and falls smoothly, the k nearest rows can span so much of the hump
+   that it looks like a step: in a joint scan over two or more columns (tested with 250 to
+   5,000 rows), and in files of a few hundred rows also over one column. The scan p is then
+   small without any cutoff. A `credible` verdict of `natex survey` carries a warning when
+   only a joint scan is significant; a real rule on two columns looks the same. Plot the
+   treatment against each column.
 3. **Failure paths**: a neighborhood that cannot be scored is skipped and reported;
    missing statistics serialize to JSON null, never 0.0 (house rule). With only one
    recorded running value on a side, 2SLS is null with a `reason`; the Wald estimate stays.

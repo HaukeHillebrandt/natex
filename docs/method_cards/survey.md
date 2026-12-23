@@ -108,6 +108,8 @@ together.
   A scan in which tied running values kept more than 10% of the neighborhoods from being
   cut is `inconclusive` whatever its p, and so is a small scan p when rows with the same
   running value share their treatment, because they are not separate cases (see `lord3.md`).
+  When only a joint scan over several columns is significant, the `credible` reason says so:
+  a smooth hump looks the same.
   A treatment that is a global deterministic step in a time column is a mechanical
   rediscovery of the design's own adoption boundary (issue #52) and is `inconclusive`
   whatever its scan p.

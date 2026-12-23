@@ -423,6 +423,25 @@ def _scan_gate(rep: DiscoverReport) -> tuple[str, str, dict, list[str]]:
     return status, reason, numbers, caveats
 
 
+def _only_jointly_significant(rep: DiscoverReport) -> list[str]:
+    """The running variables of the best rdd configuration if it uses several of
+    them and no scan over a single one is significant, else an empty list.
+
+    The background model has no curves, and the k rows nearest in several columns
+    span a wide range of each: a smooth hump in one column then looks like a step.
+    """
+    best = rep.best().candidate.model_dump()
+    forcing = best.get("forcing") or []
+    if len(forcing) < 2 or any(
+        r.status == "scanned" and r.candidate.treatment == best["treatment"]
+        and len(r.candidate.forcing) == 1 and r.candidate.forcing[0] in forcing
+        and _finite(r.p_value) and r.p_value <= ALPHA
+        for r in rep.configs
+    ):
+        return []
+    return forcing
+
+
 def _run_rdd(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -507,6 +526,12 @@ def _run_rdd(
             else "placebo battery passed"
         )
         reason = f"{scan_reason}, {placebo_txt}, density p={density_p:.2f}"
+        if joint := _only_jointly_significant(rep):
+            reason += (
+                f"; but only the joint scan over {', '.join(joint)} is significant, no scan over "
+                "one of them alone: a smooth hump in the treatment rate looks the same, so plot "
+                "the treatment against each of them"
+            )
     # placebo_holm in the scan summary is a per-covariate dict; key_numbers is
     # FLAT, so report the battery's decisive number — the min Holm-adjusted p
     # over usable entries (plain min over the reported vector, no new math) —
