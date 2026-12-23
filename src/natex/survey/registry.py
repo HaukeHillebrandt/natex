@@ -55,7 +55,9 @@ class DeclaredInputs:
     )  # col -> declared threshold values
     treated_unit: str | None = None  # sc hint (guidance/config only)
     t0: float | None = None  # sc hint
-    bunching_window: float | None = None  # bunching: restrict fits to |x - threshold| <= window
+    # bunching: fits use only |x - threshold| <= window. One number for every
+    # threshold column, or col -> number; a column without one is not tested.
+    bunching_window: float | dict[str, float] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -211,7 +213,10 @@ _REQ_DECLARED_INSTRUMENTS = Requirement(
 
 _REQ_DECLARED_THRESHOLD = Requirement(
     key="needs_declared_threshold",
-    description="a declared bunching threshold (--threshold COL=VALUE)",
+    description=(
+        "a declared bunching threshold (--threshold COL=VALUE) and its local window "
+        "(--bunching-window COL=WIDTH)"
+    ),
     user_suppliable=True,
     check=_has_declared_threshold,
 )
@@ -330,13 +335,16 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "Bunching designs look for excess mass in the distribution of a variable at a "
             "declared policy threshold — people or firms piling up just at a notch or kink in "
             "their incentives. In a survey run natex tests for a density break at each "
-            "user-declared threshold with a binned Poisson model of counts near the threshold; "
-            "it never searches for thresholds on its own. A credible verdict means the observed "
-            "pile-up at a declared threshold is unlikely under a smooth density."
+            "user-declared threshold with a binned Poisson model of counts inside a "
+            "user-declared window around it; it never searches for thresholds on its own. A "
+            "credible verdict means a density jump at a declared threshold that is unlikely "
+            "under a smooth density; the reason says on which side the mass is in excess."
         ),
         caveat=(
             "Tests run at declared thresholds only — not searched, so no selection correction "
-            "is needed; the density model is a binned-Poisson approximation."
+            "is needed; the density model is a binned-Poisson approximation, log-linear on each "
+            "side of the threshold, so the declared window must be narrow enough for the "
+            "density to be nearly straight inside it."
         ),
         requirements=(_req_min_rows(60), _REQ_DECLARED_THRESHOLD),
     ),

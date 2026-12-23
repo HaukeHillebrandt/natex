@@ -26,7 +26,8 @@ including reasoned SKIPs. The seven families:
 - **sc** — synthetic control: a weighted donor pool tracks one treated unit's
   pre-period outcome; inference by in-space placebos over the donors.
 - **bunching** — excess mass piling up at a policy threshold you declare, tested
-  with a binned-Poisson density break; thresholds are tested, never searched.
+  with a binned-Poisson density break inside a window you declare; thresholds are
+  tested, never searched, and without a window the verdict is `inconclusive`.
 - **dee** — discovered-experiment ensemble debiasing of an observational estimate;
   needs the gp extra installed and only runs after a credible rdd result.
 
@@ -100,6 +101,10 @@ shown; omitted families keep their heuristic verdicts):
 }
 ```
 
+A threshold hint carries no window: start that run with
+`--bunching-window n_employees=10` (a width you can defend), or bunching comes back
+`inconclusive`.
+
 Backend or parse failures fall back to the heuristic verdicts per family with the
 error recorded — never a crash. The default `--backend null` runs fully offline
 with deterministic heuristics: no files to serve.
@@ -117,9 +122,10 @@ with deterministic heuristics: no files to serve.
   jumps at the best boundary that could estimate it, which is the question the
   exhaustive scan exists to answer.
 - `inconclusive` means the design could NOT be validly tested (too few placebos, a
-  mechanical rediscovery of a constructed time step, a calendar-time kink with fewer
-  than 19 placebo positions, instruments that contradict each other). Report it as "not testable here" with the reason;
-  never as a null result and never as evidence for either side.
+  mechanical rediscovery of a constructed time step, a bunching threshold without a
+  window, a calendar-time kink with fewer than 19 placebo positions, instruments that
+  contradict each other). Report it as "not testable here" with the reason; never as a
+  null result and never as evidence for either side.
 - Skipped families are reasoned decisions listed in the verdict table (heuristic or
   analyst reason, with any override, recorded) — present the reason, keep the row.
 - NEVER call a `null` or `needs_input` family a negative finding: `null` means the
@@ -145,14 +151,20 @@ inputs yourself to unlock the declared-input families:
 uv run natex survey data.csv --seed 0 --out out/survey \
   --time year --unit firm_id \
   --cutoff n_employees=30 \
-  --threshold n_employees=30 \
+  --threshold n_employees=30 --bunching-window n_employees=10 \
   --instrument distance_to_office
 ```
 
-- `--time` / `--unit` name the panel columns (did and sc).
+- `--time` / `--unit` name the panel columns (did and sc). The `--time` column is
+  treated as calendar time by every family; declare it whenever the name does not say so
+  (`hour`, `tick`), or a kink in it gets the ordinary p.
 - `--cutoff COL=VALUE` (repeatable) declares a kink cutoff.
 - `--instrument COL` (repeatable) declares candidate instruments for the iv screen.
 - `--threshold COL=VALUE` (repeatable) declares a bunching threshold.
+- `--bunching-window COL=WIDTH` (one per threshold column) limits the density test to
+  values within WIDTH of the threshold. Pick a width inside which the density is close
+  to a straight line, and report whether half and twice the width agree. Quote the
+  direction from the reason: excess mass above and missing mass above are opposite findings.
 
 Budget knobs mirror discover: `--k`, `--q`, `--coarse`, `--n-coarse`,
 `--max-configs` — anything cut by the budget is listed as `skipped_budget`,

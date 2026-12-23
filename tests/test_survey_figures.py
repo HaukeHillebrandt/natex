@@ -102,7 +102,7 @@ def test_kink_and_bunching_figures(tmp_path):
     pytest.importorskip("matplotlib")
     out = tmp_path / "out"
     res = survey(_kink_df(), rng=np.random.default_rng(0), out_dir=out,
-                 cutoffs={"z": 2.0}, thresholds={"z": 2.0})
+                 cutoffs={"z": 2.0}, thresholds={"z": 2.0}, bunching_window=1.0)
 
     kink = res.families["kink"]
     assert kink.status in {"credible", "null"}, kink.reason
@@ -146,6 +146,7 @@ def test_multi_cutoff_figures_do_not_overwrite(tmp_path):
         out_dir=out,
         cutoffs={"z": [1.5, 2.5]},
         thresholds={"z": [1.5, 2.5]},
+        bunching_window=1.0,
     )
 
     kink = res.families["kink"]

@@ -250,7 +250,11 @@ def survey(
     ),
     out: Path = typer.Option(Path("out/survey"), help="output directory"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
-    time: str = typer.Option(None, help="panel time column (did/sc families)"),
+    time: str = typer.Option(
+        None,
+        help="calendar-time column: the panel time of did/sc, and treated as calendar time by "
+             "every other family (rdd forcing, kink gate, bunching caveat) whatever its name",
+    ),
     unit: str = typer.Option(None, help="panel unit column (did/sc families)"),
     cutoff: list[str] = typer.Option(
         None,
@@ -264,6 +268,13 @@ def survey(
         None,
         "--threshold",
         help="declared bunching threshold COL=VALUE (repeatable, incl. several per column)",
+    ),
+    bunching_window: list[str] = typer.Option(
+        None,
+        "--bunching-window",
+        help="local window COL=WIDTH for the thresholds on COL: the density test uses only "
+             "values within WIDTH of the threshold (repeatable, one per column); without it "
+             "bunching is inconclusive",
     ),
     k: int = typer.Option(50, help="scan neighborhood size (forwarded into the budget when passed)"),
     q: int = typer.Option(99, help="randomization replicas (forwarded into the budget when passed)"),
@@ -288,6 +299,14 @@ def survey(
     """
     cutoffs = _parse_col_value_pairs(cutoff, "--cutoff")
     thresholds = _parse_col_value_pairs(threshold, "--threshold")
+    windows = _parse_col_value_pairs(bunching_window, "--bunching-window")
+    for col, values in windows.items():
+        if len(values) > 1 or not (np.isfinite(values[0]) and values[0] > 0):
+            typer.echo(
+                f"--bunching-window expects one positive finite width per column, "
+                f"got {col}={', '.join(f'{v:g}' for v in values)}"
+            )
+            raise typer.Exit(code=2)
     try:
         pd.read_csv(csv)  # readability check only; survey() re-reads and records the path
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -307,7 +326,8 @@ def survey(
         csv, context=context, guidance=guidance, rng=np.random.default_rng(seed),
         out_dir=out, budget=budget or None, time=time, unit=unit,
         cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
-        thresholds=thresholds or None, seed=seed,
+        thresholds=thresholds or None,
+        bunching_window={col: values[0] for col, values in windows.items()} or None, seed=seed,
     )
     for name, fam in res.families.items():
         typer.echo(f"{name:<9}{fam.status:<12}{fam.reason[:70]}")

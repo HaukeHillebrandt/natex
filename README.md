@@ -106,7 +106,8 @@ skips:
 ```bash
 uv run natex survey mydata.csv --seed 0
 uv run natex survey mydata.csv --seed 0 --context "state-year panel of cigarette sales" \
-  --cutoff score=215 --instrument rainfall --threshold income=85000 --out out/survey
+  --cutoff score=215 --instrument rainfall --threshold income=85000 \
+  --bunching-window income=5000 --out out/survey
 open out/survey/report.html    # report.md is always written alongside
 ```
 
@@ -116,7 +117,8 @@ with a one-sentence reason), then a section per family with key numbers, the per
 effects table for rdd, figures and caveats. `null` means the design was tested and nothing
 credible surfaced. `inconclusive` means it could not be validly tested and is never a
 negative finding. Families whose inputs you did not declare (kink cutoffs, instruments,
-bunching thresholds) are reported as `needs_input`. The rdd and did families scan the full
+bunching thresholds) are reported as `needs_input`; a bunching threshold without
+`--bunching-window` is `inconclusive`. The rdd and did families scan the full
 role space and record what they excluded. Details:
 [docs/method_cards/survey.md](docs/method_cards/survey.md) and the
 [natex-survey skill](skills/natex-survey/SKILL.md).

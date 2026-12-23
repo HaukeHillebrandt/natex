@@ -3,7 +3,8 @@
 **Modules:** `natex.survey.registry` / `natex.survey.applicability` / `natex.survey.runner` /
 `natex.survey.figures`; report renderers in `natex.report.survey_html`.
 **CLI:** `natex survey CSV [--context ...] [--backend ...] [--seed N] [--cutoff COL=VALUE ...]
-[--instrument COL ...] [--threshold COL=VALUE ...] [--time COL --unit COL] [--out DIR]`.
+[--instrument COL ...] [--threshold COL=VALUE ...] [--bunching-window COL=WIDTH ...]
+[--time COL --unit COL] [--out DIR]`.
 **Skill:** [skills/natex-survey](../../skills/natex-survey/SKILL.md).
 **Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the audit wins every
 conflict. **Plan of record:** [docs/plans/phase-survey.md](../plans/phase-survey.md).
@@ -66,13 +67,23 @@ are dropped and recorded, and explicit user declarations always win. Analyst pro
 config (cutoffs, instruments, thresholds, treated unit, t0) — never statistics: the
 statistics are bitwise identical with and without guidance.
 
+**Which columns count as calendar time.** A column is time-like when it holds dates, when its
+values are whole numbers between 1800 and 2100, or when its name contains a date or
+calendar-unit word as a whole word (`release_date`, `days_since_o1`, `quarter_idx`; names split
+at punctuation, spaces and capitals). `t` and `time` count only as the full name or in the
+name of a clock (`time_index`, `event_time`). `monthly_income`, `candidate_votes`, `sentiment`
+and `Training time (hours)` are not time. Names that the rule misses (`hour`, `tick`) are
+declared with `--time COL`; a declared column is time-like everywhere: never a forcing column
+or an outcome, gated on the placebo-calibrated p in the kink family, and a panel time
+candidate.
+
 ## Status semantics
 
 | status | meaning |
 |---|---|
 | `credible` | the family ran and its design-specific gate passed (see below) |
 | `null` | the family ran, the design was testable, and no credible design surfaced — a real, reported outcome |
-| `inconclusive` | the family ran but the design could not be validly tested: a refused placebo test (too few placebos), a configuration that could not be scanned, a mechanical rediscovery of a constructed time step, a degenerate kink/density fit or DEE ensemble, a calendar-time kink with fewer than 19 placebo positions (floor above alpha), or declared instruments that contradict each other. Never a negative finding |
+| `inconclusive` | the family ran but the design could not be validly tested: a refused placebo test (too few placebos), a configuration that could not be scanned, a mechanical rediscovery of a constructed time step, a degenerate kink/density fit or DEE ensemble, a bunching threshold without a declared window, a calendar-time kink with fewer than 19 placebo positions (floor above alpha), or declared instruments that contradict each other. Never a negative finding |
 | `skipped` | the family did not run: heuristics said inapplicable, the analyst said skip, or a runtime gate held it back (dee without a credible rdd) |
 | `needs_input` | requirements unmet that only the user can supply — declare them and re-run |
 | `failed` | the family raised; the verbatim error is recorded and other families are unaffected |
@@ -113,7 +124,15 @@ Design-specific `credible` gates (ALPHA = 0.05 unless stated):
   granularity rationale, not a lower bar: the +1-rank p has granularity 1/(n_used+1), so
   with few usable placebo donors 0.05 is often unattainable by construction. Fewer than 5
   usable placebos is a refusal (p = NaN) and the verdict is `inconclusive`.
-- **bunching** — min Holm-adjusted binned-Poisson p at the declared thresholds ≤ ALPHA.
+- **bunching** — min Holm-adjusted binned-Poisson p at the declared thresholds ≤ ALPHA. The
+  test uses only values within `--bunching-window COL=WIDTH` of the threshold (Python:
+  `bunching_window=`, one number or a column → number mapping). The density model is
+  log-linear on each side, so over the full range the ordinary curvature of a smooth density
+  (incomes, test scores) reads as a jump; a threshold without a declared window is therefore
+  not tested, and if none has one the verdict is `inconclusive`. Choose a width inside which
+  the density is close to a straight line, and check that half and twice the width agree.
+  The reason states the direction: theta > 0 is excess mass just above the threshold (or
+  missing mass just below), theta < 0 the reverse.
 - **dee** — a documented status-semantics stretch: dee is a surface fit, not a hypothesis
   test. `credible` means the debiased CATE surface was fitted over a usable ensemble of
   discovered experiments; a degenerate ensemble reports `null` with the diagnostic reason.

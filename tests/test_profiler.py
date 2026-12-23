@@ -94,3 +94,46 @@ def test_time_like_detection_by_name_covers_elapsed_time_running_variables():
         assert by_name[name].is_time_like, name
     for name in ("holiday", "payday", "score"):
         assert not by_name[name].is_time_like, name
+
+
+def test_time_words_inside_other_words_do_not_make_a_column_calendar_time():
+    """Only whole words count: 'candidate' contains 'date', 'sentiment' contains
+    'time', and a duration ("Training time (hours)") is not a calendar column."""
+    values = np.random.default_rng(0).normal(size=50)
+    not_time = (
+        "candidate_vote_margin", "sentiment", "sentiment_score", "height_centimeters",
+        "mandate_index", "consolidated_debt", "updates_per_user", "validated",
+        "headquarters", "runtime_s", "monthly_active_users", "monthly_income",
+        "quarterly_revenue", "lifetime_value", "overtime_hours", "time_to_work",
+        "predicted_time_no_ai", "Training time (hours)", "Time per case (seconds)",
+        "Time Horizon (80%)", "t_stat", "week4_weight",
+    )
+    time = (
+        "t", "T", "time", "Time", "days", "wave", "year", "YEAR", "quarter_idx", "month",
+        "timestamp", "week", "period", "days_since_o1", "Days since launch",
+        "release_date", "releaseDate", "Publication date", "caldate", "time_index", "time_idx",
+        "event_time",
+    )
+    df = pd.DataFrame({name: values for name in (*not_time, *time)})
+    flagged = {c.name for c in profile(df).columns if c.is_time_like}
+    assert flagged == set(time)
+
+
+def test_year_values_are_calendar_time_whatever_the_name():
+    df = pd.DataFrame({"cohort": np.arange(1990, 2010), "votes": np.arange(20) * 1000})
+    flagged = {c.name for c in profile(df).columns if c.is_time_like}
+    assert flagged == {"cohort"}
+
+
+def test_declared_time_column_is_calendar_time_whatever_the_name():
+    """Names the whole-word rule cannot settle are declared: the column then
+    counts as time everywhere the profile is read, panel detection included."""
+    df = pd.DataFrame({
+        "firm": np.repeat([f"f{i}" for i in range(5)], 8), "tick": np.tile(np.arange(8), 5),
+    })
+    before = profile(df)
+    assert not any(c.is_time_like for c in before.columns)
+    assert before.panel_candidates == []
+    after = profile(df, time_column="tick")
+    assert [c.name for c in after.columns if c.is_time_like] == ["tick"]
+    assert after.panel_candidates == [("firm", "tick")]

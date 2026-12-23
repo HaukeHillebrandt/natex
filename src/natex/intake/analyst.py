@@ -243,6 +243,7 @@ def study(
     rng: np.random.Generator | None = None,
     out: str | Path | None = None,
     strict: bool = False,
+    time: str | None = None,
 ) -> IntakeReport:
     """Stage-0 analyst pass: profile -> understand -> prepare -> search_plan.
 
@@ -253,7 +254,8 @@ def study(
     naming the step). When ``out`` is given, every request+response (including
     fallbacks) is appended to ``out/guidance_log.jsonl`` and the report is
     saved to ``out``. The PrepPlan subsample seed is drawn from ``rng`` and
-    stored IN the plan, so the serialized plan replays bitwise.
+    stored IN the plan, so the serialized plan replays bitwise. ``time`` declares
+    a calendar-time column: it is profiled as time-like whatever its name.
     """
     if rng is None:
         raise ValueError("pass an explicit numpy Generator (reproducibility contract)")
@@ -290,7 +292,7 @@ def study(
             errors.append(f"{request.task}: {exc} -- fell back to NullBackend heuristics")
             return validate(fallback.complete(request).content)
 
-    prof = profile(df)
+    prof = profile(df, time_column=time)
     prof_dict = json.loads(prof.to_json())
 
     understanding: Understanding = ask(
@@ -328,7 +330,7 @@ def study(
         prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
 
     df2, prep_log = prep_plan.apply(df)
-    prof2 = profile(df2)
+    prof2 = profile(df2, time_column=time)
 
     search_request = GuidanceRequest(
         task="search_plan",

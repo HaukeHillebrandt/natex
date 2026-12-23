@@ -10,13 +10,22 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-# Calendar-time columns by name: dates and calendar units anywhere in the
-# name, plus elapsed-time running variables ("days", "days_since_o1", "wave",
-# "period", "t") as whole tokens — so "holiday" or "payday" never match.
-_TIME_NAME = re.compile(
-    r"date|time|year|month|quarter|(^|_)(day|days|week|weeks|period|periods|wave|waves|t)($|_)",
-    re.IGNORECASE,
+# Calendar-time columns by name: a date or calendar-unit word anywhere in the
+# name ("release_date", "days_since_o1", "quarter_idx"), as a WHOLE word — names
+# split at punctuation, spaces and capitals, so "candidate", "sentiment" and
+# "monthly_income" never match.
+_TIME_WORDS = frozenset(
+    "date dates datetime timestamp caldate year years yearmonth month months quarter quarters "
+    "day days week weeks period periods wave waves".split()
 )
+# "t" and "time" count only as the full name ("t_stat" is a statistic, "Training
+# time (hours)" a duration), or in one of these names of a clock. Whatever this
+# misses ("hour", "tick") is declared through ``time_column``.
+_TIME_NAMES = frozenset({
+    "t", "time", "time index", "time idx", "time id", "time step", "time stamp",
+    "event time", "relative time", "calendar time",
+})
+_NAME_WORD = re.compile(r"(?:[A-Z]+(?![a-z])|[A-Z]?[a-z]+)[0-9]*|[0-9]+")
 
 
 @dataclass
@@ -56,8 +65,13 @@ class IntakeProfile:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
 
 
+def _is_time_name(name: str) -> bool:
+    words = [w.lower() for w in _NAME_WORD.findall(name)]
+    return " ".join(words) in _TIME_NAMES or not _TIME_WORDS.isdisjoint(words)
+
+
 def _is_time_like(s: pd.Series, name: str) -> bool:
-    if _TIME_NAME.search(name):
+    if _is_time_name(name):
         return True
     if pd.api.types.is_datetime64_any_dtype(s):
         return True
@@ -104,7 +118,9 @@ def mechanical_step_column(
     return None
 
 
-def profile(df: pd.DataFrame) -> IntakeProfile:
+def profile(df: pd.DataFrame, time_column: str | None = None) -> IntakeProfile:
+    """Profile every column; ``time_column`` (a user declaration) is time-like
+    whatever its name and values say."""
     cols: list[ColumnProfile] = []
     for name in df.columns:
         s = df[name]
@@ -125,7 +141,7 @@ def profile(df: pd.DataFrame) -> IntakeProfile:
                 missing_frac=float(s.isna().mean()),
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and vals <= {0, 1, 0.0, 1.0}),
-                is_time_like=_is_time_like(s, str(name)),
+                is_time_like=str(name) == time_column or _is_time_like(s, str(name)),
                 first_valid_index=first_valid,
                 prefix_missing_frac=prefix_frac,
                 is_monotone=bool(

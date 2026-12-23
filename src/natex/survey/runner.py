@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shlex
 import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -65,7 +66,7 @@ from natex.report.survey_html import render_survey_html, render_survey_md
 from natex.survey.applicability import FamilyPlan, resolve_applicability
 from natex.survey.figures import missing_matplotlib_reason, render_family_figures
 from natex.survey.registry import FAMILIES, FAMILY_ORDER, DeclaredInputs
-from natex.validate.density import binned_poisson_jump
+from natex.validate.density import DensityReport, binned_poisson_jump
 
 # Holm step-down with NaN entries excluded and preserved — the SAME
 # convention as placebo_tests/did.effects/validate.panel (plan task 6: no
@@ -545,6 +546,11 @@ _CALENDAR_KINK_CAVEAT = (
     "not a density test (audit 18)"
 )
 
+_UNDECLARED_TIME_CAVEAT = (
+    "the kink p at {col!r} is the ordinary HC1 p, which is oversized on calendar time "
+    "(issue #51): if {col!r} is a date or a time counter, re-run with --time {arg}"
+)
+
 
 def _placebo_cutoff_grid(
     r: np.ndarray, cutoff: float, bandwidth: float,
@@ -834,6 +840,8 @@ def _run_kink(
                 sensitivity_errors[key] = str(exc)
         if col in time_like:
             caveats.append(_CALENDAR_KINK_CAVEAT.format(col=col))
+        else:
+            caveats.append(_UNDECLARED_TIME_CAVEAT.format(col=col, arg=shlex.quote(col)))
 
     # Issue #52: the survey kink pools ALL rows — with a binary group column
     # in the data, a treated-vs-control (group DiK) contrast is out of its
@@ -1250,6 +1258,14 @@ def _run_sc(
     )
 
 
+def _jump_direction(theta: float) -> str:
+    """theta = log(density just above / just below); a jump alone cannot say
+    which side carries the abnormal mass, so both readings are named."""
+    if theta > 0:
+        return "excess mass just above (or missing mass just below)"
+    return "missing mass just above (or excess mass just below)"
+
+
 def _run_bunching(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -1266,6 +1282,9 @@ def _run_bunching(
     skipped: dict[str, str] = {}
     per_threshold: dict[str, dict] = {}
     p_values: dict[str, float] = {}
+    labels: dict[str, str] = {}  # key -> "col=value", for the reason
+    no_window: list[str] = []  # threshold columns without a declared window
+    windows = declared.bunching_window
 
     for col, thrs in declared.thresholds.items():
         if col not in df.columns:
@@ -1274,19 +1293,29 @@ def _run_bunching(
         if col not in numeric:
             skipped[col] = f"threshold column {col!r} is not numeric"
             continue
+        window = windows.get(col) if isinstance(windows, dict) else windows
+        if window is None:
+            no_window.append(col)
         for thr in thrs:
             t = float(thr)
             # Issue #48 key convention: bare column when one declared value,
             # ``col=value`` under multiplicity.
             key = col if len(thrs) == 1 else f"{col}={t:g}"
             s = df[col].to_numpy(dtype=float) - t
-            # drops non-finite s itself; issue #42: an analyst-declared window
-            # restricts the fit to |s| <= window (local jump, not full support)
-            rep = binned_poisson_jump(s, window=declared.bunching_window)
+            labels[key] = f"{col}={t:g}"
+            if window is None:
+                # The density model is log-linear on each side: over the full
+                # range the curvature of any smooth density reads as a jump.
+                nan = float("nan")
+                rep = DensityReport(nan, nan, nan, note="not tested: no local window declared")
+            else:
+                # drops non-finite s itself; issue #42: the declared window
+                # restricts the fit to |s| <= window (local jump, not full support)
+                rep = binned_poisson_jump(s, window=window)
             p_values[key] = rep.p_value
             per_threshold[key] = {
                 "threshold": t, "p_value": rep.p_value, "theta": rep.theta,
-                "se": rep.se, "window": declared.bunching_window,
+                "se": rep.se, "window": window,
                 "n_finite": int(np.isfinite(s).sum()),
                 # issue #44 audit trail: side counts and the refusal reason
                 "n_left": rep.n_left, "n_right": rep.n_right, "note": rep.note,
@@ -1314,14 +1343,27 @@ def _run_bunching(
 
     p_holm, min_holm = _min_holm(p_values)
     diagnostics["p_holm"] = p_holm
+    untested = ""
+    if no_window:
+        untested = (
+            "no local window: add "
+            + " ".join(f"--bunching-window {shlex.quote(f'{c}=WIDTH')}" for c in no_window)
+            + " (over the full range the curvature of a smooth density looks like a jump)"
+        )
     if not np.isfinite(min_holm):
         status = "inconclusive"
-        reason = "density fits degenerate at every declared threshold"
+        reason = untested or "density fits degenerate at every declared threshold"
+        if untested and any(d["window"] is not None for d in per_threshold.values()):
+            reason += "; density fits degenerate at the other declared threshold(s)"
     elif min_holm <= ALPHA:
         status = "credible"
+        jumps = "; ".join(
+            f"at {labels[k]}: {_jump_direction(per_threshold[k]['theta'])}"
+            for k, p in p_holm.items() if p <= ALPHA
+        )
         reason = (
-            "density discontinuity at a declared threshold — bunching/manipulation "
-            f"signal (min Holm-adjusted p={min_holm:.3g})"
+            f"density jump {jumps} — bunching/manipulation signal "
+            f"(min Holm-adjusted p={min_holm:.3g})"
         )
     else:
         status = "null"
@@ -1329,6 +1371,8 @@ def _run_bunching(
             "no density discontinuity at the declared threshold(s) "
             f"(min Holm-adjusted p={min_holm:.2f})"
         )
+    if untested and np.isfinite(min_holm):
+        reason += f"; not every threshold was tested — {untested}"
     first = per_threshold[next(iter(per_threshold))]
     key_numbers = {
         "p_value": first["p_value"], "theta": first["theta"],
@@ -1444,7 +1488,8 @@ def survey(
     cutoffs: dict[str, float | Sequence[float]] | None = None,
     instruments: list[str] | None = None,
     thresholds: dict[str, float | Sequence[float]] | None = None,
-    bunching_window: float | None = None,  # issue #42: |x - threshold| <= window
+    # issue #42: |x - threshold| <= window; one number, or threshold column -> number
+    bunching_window: float | dict[str, float] | None = None,
     seed: int | None = None,  # metadata only; rng governs randomness
 ) -> SurveyResult:
     """Run every applicable method family against one dataset; see module docstring."""
@@ -1468,7 +1513,7 @@ def survey(
     fam_rngs = dict(zip(FAMILY_ORDER, rng.spawn(7), strict=True))
 
     intake = study(csv_or_df, context=context, guidance=guidance, rng=rng,
-                   out=out_dir / "intake")
+                   out=out_dir / "intake", time=time)
 
     wrapped: GuidanceBackend | None = None
     guidance_log_path: str | None = None

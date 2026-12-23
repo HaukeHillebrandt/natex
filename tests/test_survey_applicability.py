@@ -125,7 +125,7 @@ def test_dee_needs_gp_and_outcome(monkeypatch):
     df = pd.DataFrame(
         {
             "T": np.tile([0, 1], 150),
-            "time_score": rng.normal(size=300),  # time-like by name, so not an outcome
+            "days": rng.normal(size=300),  # time-like by name, so not an outcome
         }
     )
     verdicts = heuristic_applicability(profile(df), None, DeclaredInputs())

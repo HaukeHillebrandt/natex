@@ -251,7 +251,7 @@ def test_bunching_declared_threshold(tmp_path):
     gap = np.concatenate([s, bump, bump])  # mass on [0, 0.1] tripled
 
     res = survey(pd.DataFrame({"v": gap}), rng=np.random.default_rng(0),
-                 out_dir=tmp_path / "gap", thresholds={"v": 0.0})
+                 out_dir=tmp_path / "gap", thresholds={"v": 0.0}, bunching_window=1.0)
     b = res.families["bunching"]
     assert b.status == "credible", b.reason
     assert b.key_numbers["min_holm_p"] <= ALPHA
@@ -262,13 +262,14 @@ def test_bunching_declared_threshold(tmp_path):
     assert se is not None and np.isfinite(se) and se > 0
 
     res0 = survey(pd.DataFrame({"v": s}), rng=np.random.default_rng(0),
-                  out_dir=tmp_path / "null", thresholds={"v": 0.0})
+                  out_dir=tmp_path / "null", thresholds={"v": 0.0}, bunching_window=1.0)
     assert res0.families["bunching"].status == "null"
 
     # audit 18: a threshold on a calendar-time column carries the caveat
     years = pd.DataFrame({"year": np.tile(np.arange(1990, 2010), 15)})
     resy = survey(years, rng=np.random.default_rng(0),
-                  out_dir=tmp_path / "year", thresholds={"year": 2000.0})
+                  out_dir=tmp_path / "year", thresholds={"year": 2000.0},
+                  bunching_window=10.0)
     by = resy.families["bunching"]
     assert by.status in {"credible", "null"}
     assert "information-free" in " ".join(by.diagnostics["caveats"])
@@ -284,7 +285,7 @@ def test_bunching_small_side_refusal_surfaces_counts(tmp_path):
     rng = np.random.default_rng(2)
     x = np.concatenate([rng.uniform(20.0, 24.9, 67), rng.uniform(25.0, 26.0, 3)])
     res = survey(pd.DataFrame({"v": x}), rng=np.random.default_rng(0),
-                 out_dir=tmp_path / "small", thresholds={"v": 25.0})
+                 out_dir=tmp_path / "small", thresholds={"v": 25.0}, bunching_window=5.0)
     b = res.families["bunching"]
     assert b.status == "inconclusive"
     assert "degenerate" in b.reason
@@ -316,6 +317,122 @@ def test_bunching_window_threads_through_survey(tmp_path):
     direct = binned_poisson_jump(x - 25.0, window=1.0)
     assert detail["p_value"] == direct.p_value  # bitwise
     assert detail["theta"] == direct.theta
+
+
+def _incomes(seed=0, n=4000):
+    """Smooth log-normal incomes: no bunching anywhere."""
+    return np.random.default_rng(seed).lognormal(10.5, 0.6, n)
+
+
+def test_bunching_without_a_window_is_inconclusive_and_names_the_option(tmp_path):
+    """The density model is a straight line (in logs) on each side of the
+    threshold. Over the full range the ordinary curvature of a smooth density
+    reads as a jump (p < 1e-20 on these incomes), so without a declared local
+    window nothing is tested."""
+    df = pd.DataFrame({"income": _incomes()})
+    b = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "none",
+               thresholds={"income": 50000.0}).families["bunching"]
+    assert b.status == "inconclusive"
+    assert "--bunching-window income=WIDTH" in b.reason[:70]  # survives the CLI cut
+    assert b.key_numbers["p_value"] is None and b.key_numbers["theta"] is None
+    detail = b.diagnostics["per_threshold"]["income"]
+    assert detail["window"] is None and "window" in detail["note"]
+
+    b = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "local",
+               thresholds={"income": 50000.0}, bunching_window=5000.0).families["bunching"]
+    assert b.status == "null", b.reason
+
+
+@pytest.mark.parametrize("below", [True, False])
+def test_bunching_reason_states_the_direction(tmp_path, below):
+    """A pile-up just below and a pile-up just above are opposite findings."""
+    rng = np.random.default_rng(1)
+    x = _incomes()
+    near = (np.abs(x - 50000.0) < 1500.0) & (rng.random(len(x)) < 0.7)
+    x[near] = 50000.0 + (-1 if below else 1) * rng.uniform(1.0, 1000.0, near.sum())
+    b = survey(pd.DataFrame({"income": x}), rng=np.random.default_rng(0),
+               out_dir=tmp_path / "out", thresholds={"income": 50000.0},
+               bunching_window=5000.0).families["bunching"]
+    assert b.status == "credible", b.reason
+    assert (b.key_numbers["theta"] < 0) is below
+    head = "missing mass just above" if below else "excess mass just above"
+    assert f"at income=50000: {head}" in b.reason
+
+
+def test_bunching_windows_per_column(tmp_path):
+    """One window per threshold column; a column without one stays untested and
+    the reason says so, also when another column is credible."""
+    rng = np.random.default_rng(2)
+    score = rng.uniform(0.0, 100.0, 4000)
+    move = (score > 58.0) & (score < 60.0)
+    score[move] = 60.0 + rng.uniform(0.0, 2.0, move.sum())
+    df = pd.DataFrame({"score": score, "income": _incomes()})
+    b = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+               thresholds={"income": 50000.0, "score": [30.0, 60.0]},
+               bunching_window={"score": 10.0}).families["bunching"]
+    assert b.status == "credible", b.reason
+    assert "at score=60: excess mass just above" in b.reason
+    assert "score=30" not in b.reason  # tested, and not a finding
+    assert "--bunching-window income=WIDTH" in b.reason
+    per = b.diagnostics["per_threshold"]
+    assert per["score=30"]["window"] == per["score=60"]["window"] == 10.0
+    assert per["income"]["p_value"] is None
+    assert b.diagnostics["p_holm"]["income"] is None
+
+
+# ---------------------------------------------------------------- time roles
+
+
+def test_declared_time_gets_the_calendar_time_kink_gate(tmp_path):
+    """A smooth curve without a bend: the ordinary HC1 p calls the curvature a
+    kink. A column declared with ``time=`` is judged by the placebo-calibrated
+    p, whatever its name."""
+    hour = np.arange(240.0)
+    y = 0.25 * (hour / 12.0) ** 2 + np.random.default_rng(1).normal(0.0, 1.0, 240)
+    df = pd.DataFrame({"hour": hour, "y": y})
+    kink = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "declared",
+                  cutoffs={"hour": 120.0}, thresholds={"hour": 120.0}, bunching_window=60.0,
+                  time="hour")
+    k = kink.families["kink"]
+    assert k.status == "null", k.reason
+    assert k.diagnostics["per_cutoff"]["hour"]["inference"] == "placebo_calibrated"
+    assert any("is calendar time" in c for c in k.diagnostics["caveats"])
+    assert "information-free" in " ".join(kink.families["bunching"].diagnostics["caveats"])
+
+    # Undeclared, the report says how to declare it.
+    k = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "undeclared",
+               cutoffs={"hour": 120.0}).families["kink"]
+    assert any("--time hour" in c for c in k.diagnostics["caveats"])
+
+
+def test_declared_time_is_not_a_forcing_column(tmp_path):
+    rng = np.random.default_rng(4)
+    df = pd.DataFrame({
+        "tick": np.arange(200.0), "x": rng.normal(size=200), "y": rng.normal(size=200),
+        "treat": rng.integers(0, 2, 200),
+    })
+    res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+                 budget=_BUDGET, time="tick")
+    searched = res.families["rdd"].diagnostics["searched"]
+    assert "tick" not in searched["role_space"]["forcing"]
+    assert ("tick", "forcing") in {(e["column"], e["role"]) for e in searched["excluded"]}
+
+
+@pytest.mark.parametrize("column", ["monthly_income", "candidate_vote_margin"])
+def test_running_variable_with_a_time_word_inside_its_name_is_scanned(tmp_path, column):
+    """A cutoff rule on monthly_income is a textbook discontinuity, not a
+    mechanical step in calendar time."""
+    rng = np.random.default_rng(9)
+    z = rng.gamma(5.0, 500.0, 300)
+    treat = (z < 2200.0).astype(int)
+    df = pd.DataFrame({
+        "savings": 0.1 * z + 80.0 * treat + rng.normal(0.0, 60.0, 300), column: z, "benefit": treat,
+    })
+    res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out", budget=_BUDGET)
+    rdd = res.families["rdd"]
+    assert "mechanical" not in rdd.reason
+    assert column in rdd.diagnostics["searched"]["role_space"]["forcing"]
+    assert res.dataset["time_column"] is None
 
 
 # ---------------------------------------------------------------- sc
