@@ -182,6 +182,33 @@ def _dose_contrast(
     return float(gaps[post_ok].mean() - gaps[pre_ok].mean())
 
 
+def treatment_shift(panel: CategoricalPanel, discovery: DiDDiscovery) -> tuple[float, str]:
+    """``(change, role)``: how the treatment moved in the subset against all other units.
+
+    ``change`` is the "dd" contrast of ``theta`` that :func:`did_effect` divides
+    by; it needs no outcome. The scan statistic is even in the sign of the step
+    (``C^2 / 2B``), so the subset it returns can be the side that did NOT move:
+
+    - ``"treated"``: the treatment rose here
+    - ``"treatment fell"``: it fell here, relative to the other units
+    - ``"did not adopt"``: a yes/no treatment that rose in the other units
+    - ``"treatment kept"``: a yes/no treatment that fell in the other units
+    - ``"no contrast"``: no other units, or both sides moved alike
+    """
+    mask = np.asarray(discovery.mask, dtype=bool)
+    others = ControlResult(method="dd", y0_hat=np.empty(0), pre_mse=float("nan"),
+                           control_mask=~mask, weights=None, alpha=None)
+    change = _dose_contrast(panel, discovery, others)
+    if not np.isfinite(change) or abs(change) < _DOSE_TOL:
+        return change, "no contrast"
+    if _theta_is_binary(panel.theta):
+        post = panel.t >= discovery.t0
+        own = float(panel.theta[mask & post].mean() - panel.theta[mask & ~post].mean())
+        if abs(own) < abs(change) / 2.0:  # most of the change happened elsewhere
+            return change, "treatment kept" if change > 0.0 else "did not adopt"
+    return change, "treated" if change > 0.0 else "treatment fell"
+
+
 def did_effect(
     panel: CategoricalPanel,
     discovery: DiDDiscovery,
@@ -203,6 +230,12 @@ def did_effect(
     ``tau/se`` is invariant to normalization. ``|delta_hat| < 1e-10`` gives
     ``tau = se = NaN`` with the near-zero dose still reported.
 
+    A 0/1 treatment is divided under ``"auto"`` only when ``delta_hat`` is
+    negative: the subset lost the treatment, or the others gained it, and the
+    raw contrast has the opposite sign of the treatment's effect. A positive
+    change (also a partial one) is not divided. ``delta_hat`` is always in
+    ``extras["treatment_change"]``; ``dose`` is None when it was not used.
+
     Raises ``ValueError`` when ``panel.y`` is None: estimation requires the
     outcome even though discovery upstream never read it.
     """
@@ -217,14 +250,17 @@ def did_effect(
     y = np.asarray(panel.y, dtype=float)
     tau_rf, se_rf, n_used, n_skipped, h = _mean_gap(panel, discovery, y, ctrl.y0_hat)
 
+    delta = _dose_contrast(panel, discovery, ctrl)
     apply_dose = (
-        not _theta_is_binary(panel.theta) if dose_normalize == "auto" else bool(dose_normalize)
+        not _theta_is_binary(panel.theta) or delta <= -_DOSE_TOL
+        if dose_normalize == "auto" else bool(dose_normalize)
     )
     extras = {
         "tau_rf": tau_rf,
         "se_rf": se_rf,
         "n_skipped_nan": n_skipped,
         "n_post_periods": h,
+        "treatment_change": delta,
     }
     if not apply_dose:
         return DiDEffect(
@@ -237,7 +273,6 @@ def did_effect(
             extras=extras,
         )
 
-    delta = _dose_contrast(panel, discovery, ctrl)
     if not np.isfinite(delta) or abs(delta) < _DOSE_TOL:
         tau, se = float("nan"), float("nan")
     else:

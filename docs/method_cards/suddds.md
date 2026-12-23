@@ -61,6 +61,14 @@ MLE `Delta_hat = C / B`. The statistic is even in `Delta`, so **both signs of th
 scanned** (sign matters only in the priority ordering). This is the fast exact-priority path
 (`method="single_delta"`); it requires the normal model.
 
+Because the sign does not count, the subset returned can be the side whose treatment did
+**not** move. `natex.did.effects.treatment_shift` says which side it is; the results carry it
+as `treatment_change` (change of `theta` at `T0` in the subset, minus the change in all other
+units) and `subset_role` (`treated`, `treatment fell`, `did not adopt`, `treatment kept`, `no
+contrast`). `did_effect` divides by this change for a continuous treatment, and for a 0/1
+treatment when the change is negative, so that `tau` is the effect of having the treatment,
+never of missing it.
+
 ### Bernoulli variant (audit item 19)
 
 The model class must match `theta`'s type. For binary `theta` the window contrast is scored
@@ -124,7 +132,10 @@ floor (audit item 24).
 * **Composition + anticipation checks replace McCrary-in-time** (audit item 18): McCrary on
   calendar time is information-free when record times are design-determined. Composition:
   chi-square independence of unit/profile counts pre vs post inside the window. Anticipation:
-  placebo jumps at `T0 − shift·step` restricted to `t < T0`, Holm across shifts.
+  placebo jumps at `T0 − shift·step` restricted to `t < T0`, Holm across shifts. A check that
+  cannot be computed reports NaN and `passed = False`, with the reason in `note`. That is the
+  normal case for a policy that no unit changes before its start date: there is no early
+  change to look for. A survey then says `inconclusive`, not `null`.
 * **`tau_randomization_test`** (audit item 5): two-sided **studentized** statistic
   `|tau_p / se_p|` (`se` = sd of per-post-period mean gaps / `sqrt(h)`, a documented simple
   choice), +1-rank p, placebo subsets **matched in shape** — same number of full covariate
@@ -171,7 +182,8 @@ every default below is a natex decision, documented here and in docstrings.
 | `min_side` | 3 | Audit-12 minimum two-sided in-window support per cutoff candidate. |
 | `n_rho` | 10 | WCC rho draws, U(0,1). |
 | `exhaustive_max_values` | 12 | Per-dimension exact enumeration threshold (audit 16). |
-| `degree` | 1 | Background polynomial order in standardized time. **For a binary one-shot policy dummy use 0**: theta's only time variation IS the candidate jump, so any time polynomial partially absorbs the signal and redistributes it as a spurious trend across every control unit (Prop 99: degree=1 manufactures a whole-panel `t0=1980` optimum, llr 8.53, that traps greedy/wcc; degree=0 recovers California exactly with all methods, llr 13.8). |
+| `degree` | 1; 0 when the normal model searches groups for a yes/no policy that starts on one date (`default_panel`; `suddds_scan` itself: 1) | Background polynomial order in standardized time. **For a binary one-shot policy dummy use 0**: theta's only time variation IS the candidate jump, so any time polynomial partially absorbs the signal and redistributes it as a spurious trend across every control unit (Prop 99: degree=1 manufactures a whole-panel `t0=1980` optimum, llr 8.53, that traps greedy/wcc; degree=0 recovers California exactly with all methods, llr 13.8). In simulated panels (24 units, 10 or 30 years) degree 1 returned the units that never adopted in 42 of 72 runs with 4 or 8 adopters; degree 0 found the adopters in all 144 runs with 4 to 18. With several starting dates degree 0 merges them into one step in between, a false date that can pass both checks: those keep 1. So do a search without groups, which has no wrong side, and the Bernoulli model, which found the adopters in 60 of 60 runs at degree 1. |
+| columns left out | normal model, yes/no policy: columns with one value per date (`post`, the date as text) | They split time, not units, and can hide the step from every group. Listed as `left_out_dims`. |
 | `shrink` | count-based `10/(10+n_prof)` | Variance shrinkage toward global; data-scaled floor (audit 24). |
 | `Q` (LLR calibration) | caller-set (99 in backtests) | +1-rank p; parametric bootstrap, never "exact". |
 | `Q` (tau placebos) | `"auto"`: enumerate when the profile pool yields <= 200 placebos, else sample 199 | Enumerate mode on single-profile `s_tau` = Abadie's placebo-in-space. |
@@ -226,8 +238,8 @@ degree 0, seed 0; 39 states × 31 years).
   a scan failure: the **discovery** calibration is significant (Bernoulli scan vs
   Bernoulli(p_hat) nulls: p = 0.01 at Q = 99), while the normal/ar1_unit null is structurally
   conservative here (p = 1.0, pinned as a regression).
-* **Validation battery**: composition chi-square p = 1 (balanced panel); anticipation
-  placebo jumps at shifts 1–3 exactly 0 (constant pre-period residuals); per-dimension
+* **Validation battery**: composition chi-square p = 1 (balanced panel); anticipation cannot
+  be computed (no state has the policy before it starts); per-dimension
   composition placebos Holm p = 1.0 on all four free dimensions (time-invariant covariates —
   the zero-movement studentization case).
 * **y-blindness**: the scan with `outcome=None` equals the outcome-loaded scan bitwise

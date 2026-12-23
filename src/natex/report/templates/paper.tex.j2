@@ -105,7 +105,8 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 \item Forcing-variable influence (absolute normal components): {{ best.forcing_influence | texesc }}.
 \item Density falsification p (frozen discovered geometry): {{ best.density_p | texesc }}.
 {% else %}
-\item Treated subset: {{ best.subset | texesc }}.
+\item {{ best.subset_label | texesc }}: {{ best.subset | texesc }}.
+\item Change of its treatment at $T_0$, relative to the other units: {{ best.treatment_change | texesc }}.
 \item Intervention time $T_0$ = {{ best.t0 | texesc }}; scan window = {{ best.window | texesc }}.
 {% endif %}
 \end{itemize}

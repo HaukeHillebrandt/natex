@@ -326,6 +326,45 @@ def _passfail(x) -> str:
     return "passed" if x else "failed"
 
 
+def _did_check(summ: dict, name: str) -> str:
+    """A did check: passed, failed, or that it could not be computed and why.
+
+    Files saved before the reason was recorded still show it by having no
+    p-value at all."""
+    passed, note, p = (summ.get(f"{name}_{key}") for key in ("passed", "note", "p"))
+    has_p = f"{name}_p" not in summ or any(
+        _fmt(v) != _EM for v in (p if isinstance(p, list) else [p])
+    )
+    if passed is False and (note or not has_p):
+        return "could not be computed" + (f" ({note})" if note else "")
+    return _passfail(passed)
+
+
+# The scan cannot tell which side of the contrast moved; the role recorded by
+# natex.did.effects.treatment_shift can. Only one of these is a treated subset.
+_SUBSET_LABELS = {
+    "treated": "Treated subset",
+    "treatment fell": "Subset whose treatment fell relative to the other units",
+    "did not adopt": "Side that did not adopt (the treatment rose in the other units)",
+    "treatment kept": "Side that kept the treatment (it fell in the other units)",
+    "no contrast": "Subset (its treatment moved no differently than in the other units)",
+}
+
+
+def _subset_role(summ: dict) -> str | None:
+    """The recorded role; for files saved before it, what the dose says, or None."""
+    dose = ((summ.get("effects") or {}).get("dd") or {}).get("dose")
+    if summ.get("subset_role") or not isinstance(dose, (int, float)):
+        return summ.get("subset_role")
+    return "treated" if dose > 0.0 else "treatment fell" if dose < 0.0 else None
+
+
+def _subset_label(summ: dict) -> str:
+    return _SUBSET_LABELS.get(
+        _subset_role(summ), "Subset found (how its treatment changed was not recorded)"
+    )
+
+
 def _data_context(data: dict | None) -> dict | None:
     if not isinstance(data, dict):
         return None
@@ -422,6 +461,8 @@ def _effects_rows(design: str, effects) -> list[dict]:
                 and math.isfinite(float(tau)) and math.isfinite(float(se))):
             lo, hi = tau - 1.96 * se, tau + 1.96 * se
         flags = [f"placebo p = {_fmt(block.get('p'))}"]
+        if _fmt(block.get("dose")) != _EM:
+            flags.append(f"divided by the treatment change {_fmt(block['dose'])}")
         if block.get("vetoed_by_guidance"):
             flags.append("guidance veto (advisory)")
         rows.append({
@@ -468,6 +509,8 @@ def _best_block(cfg: dict) -> dict:
             )
             or "all units"
         )
+        best["subset_label"] = _subset_label(summ)
+        best["treatment_change"] = _fmt(summ.get("treatment_change"))
         best["t0"] = _fmt_loc(summ.get("t0"))
         best["window"] = _fmt_loc(summ.get("window"))
     return best
@@ -502,8 +545,8 @@ def _validation_block(cfg: dict) -> dict:
         v["density_p"] = _fmt(summ.get("density_p"))
     else:
         v["null_kind"] = str(summ.get("null_kind") or _EM)
-        v["composition"] = _passfail(summ.get("composition_passed"))
-        v["anticipation"] = _passfail(summ.get("anticipation_passed"))
+        v["composition"] = _did_check(summ, "composition")
+        v["anticipation"] = _did_check(summ, "anticipation")
     return v
 
 

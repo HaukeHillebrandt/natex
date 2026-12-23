@@ -583,6 +583,14 @@ def rdd_figures(
     return figs
 
 
+def _gap_ylabel(panel: CategoricalPanel, discovery: DiDDiscovery) -> str | None:
+    """Axis label for a subset that is not the treated side; None keeps the default."""
+    from natex.did.effects import treatment_shift
+
+    treated = treatment_shift(panel, discovery)[1] == "treated"
+    return None if treated else "subset − other units gap (raw y)"
+
+
 def did_figures(
     bundle: ResultsBundle,
     panel: CategoricalPanel,
@@ -612,7 +620,8 @@ def did_figures(
     out = bundle.figures_dir
     g = period_gaps(panel, discovery, control)
     figs: dict[str, FigurePaths] = {
-        "pretrend": pretrend_plot(g.times, g.gap, g.t0, n=g.n, out_dir=out)
+        "pretrend": pretrend_plot(g.times, g.gap, g.t0, n=g.n, out_dir=out,
+                                  ylabel=_gap_ylabel(panel, discovery))
     }
     effects = summary.get("effects") or {}
     labels: list[str] = []

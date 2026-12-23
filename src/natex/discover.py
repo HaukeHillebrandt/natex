@@ -25,9 +25,13 @@ import pandas as pd
 
 from natex.data.spec import MIN_RUNNING_VALUES, Dataset, DatasetSpec
 from natex.did.controls import gess_control
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
-from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.did.effects import did_effect, tau_randomization_test, treatment_shift
+from natex.did.suddds import (
+    default_panel,
+    nothing_to_compare,
+    resolve_default_model,
+    suddds_scan,
+)
 from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
@@ -52,6 +56,8 @@ from natex.validate.randomization import randomization_test
 _BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse": False,
                     "n_coarse": 2000, "bins": 4, "restarts": 8, "method": "single_delta",
                     "model": "auto", "windows": None, "report_top_m": 20,
+                    # did only: None = chosen per treatment (default_panel).
+                    "did_degree": None,
                     # issue #55: None (default refusal) | "permutation" — opt-in
                     # effect-leg inference when the placebo pool is unusable.
                     "fallback_inference": None}
@@ -350,7 +356,9 @@ def _effective_budget(search_plan: SearchPlan | None, budget: dict | None) -> di
     ``additionalProperties: true`` (Epoch dogfood finding 3): unknown keys
     (e.g. a ``note``) are advertised as acceptable, so they are ignored here
     rather than crashing the plan discover solicited. The explicit ``budget``
-    argument is caller-typed and still raises on unknown keys.
+    argument is caller-typed and still raises on unknown keys. An explicit
+    ``degree`` applies to did as well unless ``did_degree`` is given; a plan's
+    hint does not, so did keeps choosing its own.
     """
     eff = dict(_BUDGET_DEFAULTS)
     plan_budget = search_plan.budget if search_plan else {}
@@ -362,6 +370,8 @@ def _effective_budget(search_plan: SearchPlan | None, budget: dict | None) -> di
             f"unknown budget keys: {unknown}; known keys: {sorted(_BUDGET_DEFAULTS)}"
         )
     eff.update(src)
+    if "degree" in src and "did_degree" not in src:
+        eff["did_degree"] = src["degree"]
     return eff
 
 
@@ -377,6 +387,13 @@ def _candidate_error(candidate: DesignCandidate, df: pd.DataFrame) -> str | None
         return f"forcing columns must be numeric: {bad}"
     if candidate.time is not None and not pd.api.types.is_numeric_dtype(df[candidate.time]):
         return f"time column must be numeric: {candidate.time}"
+    if candidate.design == "did" and mechanical_step_column(
+        df, candidate.treatment, [candidate.time]
+    ):
+        return (
+            f"treatment {candidate.treatment!r} switches in all rows at one {candidate.time}: "
+            "no comparison group"
+        )
     return None
 
 
@@ -597,7 +614,7 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
              hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
     """SuDDDS scan + panel randomization/composition/anticipation + effects."""
-    q, degree, bins = int(budget["q"]), int(budget["degree"]), int(budget["bins"])
+    q, bins = int(budget["q"]), int(budget["bins"])
     windows = budget["windows"]
     if windows is not None:
         windows = tuple(float(w) for w in windows)
@@ -608,9 +625,10 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     # model='bernoulli' still raises inside suddds_scan.
     method = budget["method"]
     model = resolve_default_model(budget["model"], method)
-    panel = build_panel(ds, bins=bins)
+    panel, degree, left_out = default_panel(ds, bins=bins, degree=budget["did_degree"],
+                                            model=model)
     res = suddds_scan(ds, windows=windows, restarts=int(budget["restarts"]),
-                      model=model, method=method,
+                      model=model, method=method, dims=panel.dim_names,
                       bins=bins, degree=degree, rng=rng, panel=panel)
     if not res.discoveries:
         raise ValueError("no qualifying discovery")
@@ -622,6 +640,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     # (issue #12): a full-panel background would leak the real jump into the
     # trend coefficients and fail clean discoveries.
     antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    change, role = treatment_shift(panel, top)
     summary = {
         "design": "did",
         "subset_values": top.subset_values,
@@ -630,16 +649,24 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         "llr": top.llr,
         "p_value": rand.p_value,
         "null_kind": rand.null_kind,
+        # The scan cannot see which side moved: say how the treatment changed here.
+        "treatment_change": change,
+        "subset_role": role,
+        "scan_note": nothing_to_compare(panel, top),
         "composition_passed": comp.passed,
+        "composition_note": comp.note,  # why a check could not be computed
         "anticipation_passed": antic.passed,
+        "anticipation_note": antic.note,
         "searched_windows": list(res.windows),
         "restarts": res.restarts,
+        "degree": degree,
+        "left_out_dims": left_out,
     }
     # Advisory hooks after validation, before effects (spec 6c) — see _run_rdd.
     hooks.interpret(summary)
     hooks.audit({"p_value": rand.p_value, "null_kind": rand.null_kind,
-                 "composition_passed": comp.passed,
-                 "anticipation_passed": antic.passed}, summary)
+                 "composition_passed": comp.passed, "composition_note": comp.note,
+                 "anticipation_passed": antic.passed, "anticipation_note": antic.note}, summary)
     # Issue #36: per-discovery localization table — see _run_rdd (appended
     # after the hooks so their payloads stay byte-stable).
     summary["top_discoveries"] = [

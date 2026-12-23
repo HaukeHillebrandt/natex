@@ -139,7 +139,8 @@ uv run natex discover data.csv \
 - `--covariates` (alias `--dims`): columns admitted to the scan space; default all
   non-reserved columns, so exclude stray labels or NaN-heavy metrics here.
 - `--k`: neighbourhood size; `--q`: null replicas for the randomization test; `--seed`.
-- `--degree`: polynomial degree of the background treatment model (default 1).
+- `--degree`: polynomial degree of the background treatment model (default 1; with
+  `--design did` it is 0 when groups are searched for a yes/no policy that starts on one date).
 - `--coarse` with `--n-coarse` (default 2000): coarse-to-fine scan for large data. Coverage
   is reported in `results.json` (`frac_centers_scanned`), never silently cut.
 

@@ -82,7 +82,8 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 * Forcing-variable influence (|normal| components): {{ best.forcing_influence }}.
 * Density falsification p (frozen discovered geometry): {{ best.density_p }}.
 {% else %}
-* Treated subset: {{ best.subset }}.
+* {{ best.subset_label }}: {{ best.subset }}.
+* Change of its treatment at T0, relative to the other units: {{ best.treatment_change }}.
 * Intervention time T0 = {{ best.t0 }}; scan window = {{ best.window }}.
 {% endif %}
 {% endif %}

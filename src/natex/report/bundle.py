@@ -144,8 +144,15 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "t0": top.get("t0"),
             "window": top.get("window"),
             "null_kind": scan.get("null_kind"),
+            "treatment_change": did.get("treatment_change"),
+            "subset_role": did.get("subset_role"),
+            "scan_note": did.get("scan_note"),
+            "composition_p": validation.get("composition_p"),
             "composition_passed": validation.get("composition_passed"),
+            "composition_note": validation.get("composition_note"),
+            "anticipation_p": validation.get("anticipation_p_holm"),
             "anticipation_passed": validation.get("anticipation_passed"),
+            "anticipation_note": validation.get("anticipation_note"),
             "effects": did.get("effects") or {},
         }
     elif isinstance(payload.get("scan"), dict):

@@ -471,6 +471,34 @@ def _run_rdd(
     )
 
 
+def _did_checks(s: dict) -> tuple[str, str]:
+    """(status, reason) of a did discovery whose scan p is small enough.
+
+    "null" needs a check that was computed and failed. A check that could not
+    be computed, or checks on a subset that is not the side whose treatment
+    moved, leave the design untested: "inconclusive".
+    """
+    untested = {
+        "did not adopt": "the search returned the side that did not adopt: its checks say "
+                         "nothing about the side that did",
+        "treatment kept": "the search returned the side that kept the treatment: its checks say "
+                          "nothing about the side that lost it",
+        "no contrast": "no other units whose treatment moved differently: nothing to compare",
+    }.get(s.get("subset_role"))
+    if untested is not None:
+        return "inconclusive", untested
+    notes = {check: s.get(f"{check}_note") for check in ("composition", "anticipation")}
+    if not notes["composition"] and not s.get("composition_passed"):
+        return "null", "composition check failed — the subset's makeup shifts at T0"
+    if not notes["anticipation"] and not s.get("anticipation_passed"):
+        return "null", "anticipation check failed — the subset's treatment shifts before T0"
+    if any(notes.values()):
+        return "inconclusive", "; ".join(
+            f"{check} check not possible — {note}" for check, note in notes.items() if note
+        )
+    return "credible", "composition and anticipation checks passed"
+
+
 def _run_did(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -498,27 +526,23 @@ def _run_did(
         ds=ds, report=rep, budget=_effective_budget(intake.search_plan, budget), summary=s,
     )
     p = best.p_value
-    if not _finite(p):
+    if s.get("scan_note"):
+        status, reason = "inconclusive", s["scan_note"]
+    elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
     elif p > ALPHA:
         status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
-    elif not s.get("composition_passed"):
-        status, reason = (
-            "null", "composition check failed — the treated subset's makeup shifts at adoption"
-        )
-    elif not s.get("anticipation_passed"):
-        status, reason = (
-            "null", "anticipation check failed — pre-adoption trend break in the treated subset"
-        )
     else:
-        status = "credible"
-        reason = f"scan p={p:.3f} at or below {ALPHA}, composition and anticipation checks passed"
+        status, reason = _did_checks(s)
+        if status == "credible":
+            reason = f"scan p={p:.3f} at or below {ALPHA}, {reason}"
     key_numbers = {
         "llr": best.llr,
         "p_value": p,
         "t0": s.get("t0"),
         "window": s.get("window"),
         "n_configs_scanned": rep.searched["n_scanned"],
+        "treatment_change": s.get("treatment_change"),  # in the subset, against the others
     }
     for name in ("dd", "synthetic", "gess"):
         eff = (s.get("effects") or {}).get(name)
@@ -529,6 +553,10 @@ def _run_did(
             key_numbers[f"dose_{name}"] = eff.get("dose")  # audit 19: dose shown
     diagnostics["best_candidate"] = best.candidate.model_dump()
     diagnostics["subset_values"] = s.get("subset_values")
+    diagnostics["subset_role"] = s.get("subset_role")
+    diagnostics["background_degree"] = s.get("degree")
+    if s.get("left_out_dims"):
+        diagnostics["left_out_columns"] = s["left_out_dims"]
     return FamilyResult(
         family="did", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,

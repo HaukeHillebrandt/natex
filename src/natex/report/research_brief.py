@@ -22,6 +22,8 @@ from natex.report.paper import (
     _fmt,
     _fmt_loc,
     _reported_data,
+    _subset_label,
+    _subset_role,
     _validation_block,
 )
 
@@ -45,7 +47,7 @@ _OPEN_QUESTIONS = (
     "Competing policies: do other programs or policies switch at the same "
     "threshold (or at the same date), contaminating the contrast?",
     "External validity: the estimate is local to units near the threshold "
-    "(or to the treated subset) — how far do the findings generalize?",
+    "(or to the subset found) — how far do the findings generalize?",
     "Selection into the forcing variable: can units manipulate or sort on "
     "the forcing variable (or anticipate the policy date)? The density test "
     "above is only a partial check.",
@@ -70,6 +72,15 @@ _HOW_TO_USE = (
     "it informs the paper draft — the draft carries an AI-generated banner "
     "for the same reason."
 )
+
+
+# What happened to the treatment at T0, by the subset's role (see _SUBSET_LABELS).
+_WHAT_HAPPENED = {
+    "treated": "switched on for {}",
+    "treatment fell": "fell for {} relative to the other units",
+    "did not adopt": "rose in the units outside {}",
+    "treatment kept": "fell in the units outside {}",
+}
 
 
 def _scanned_configs(results: dict) -> list[dict]:
@@ -158,7 +169,9 @@ def _design_lines(cfg: dict) -> list[str]:
         ]
     else:
         lines += [
-            f"- Treated subset: {_subset_str(summ)}",
+            f"- {_subset_label(summ)}: {_subset_str(summ)}",
+            f"- Change of its treatment at T0, relative to the other units: "
+            f"{_fmt(summ.get('treatment_change'))}",
             f"- Onset T0 = {_fmt_loc(summ.get('t0'))}; "
             f"window = {_fmt_loc(summ.get('window'))}",
         ]
@@ -241,11 +254,12 @@ def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
             time = cand.get("time") or "time"
             t0 = _fmt_loc(summ.get("t0"))
             subset = _subset_str(summ)
+            happened = _WHAT_HAPPENED.get(_subset_role(summ), "changed (subset found: {})")
             questions += [
                 f"What other policies changed at {time} = {t0} that could "
                 f"affect {subset}?",
                 f"What documented intervention explains why {treatment} "
-                f"switched on for {subset} at {time} = {t0}?",
+                f"{happened.format(subset)} at {time} = {t0}?",
                 f"What quasi-experimental studies exploit staggered adoption "
                 f"of {treatment} in comparable settings?",
             ]

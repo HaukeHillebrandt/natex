@@ -18,9 +18,13 @@ from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset
 from natex.dee.debias import QueryLatticeTooLarge, dee_debias, query_lattice
 from natex.dee.vknn import select_m_prime
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
-from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.did.effects import did_effect, tau_randomization_test, treatment_shift
+from natex.did.suddds import (
+    default_panel,
+    nothing_to_compare,
+    resolve_default_model,
+    suddds_scan,
+)
 from natex.discover import discover as run_discover
 from natex.discover import tie_report
 from natex.estimate.local2sls import local_2sls, wald_estimate
@@ -295,6 +299,11 @@ def survey(
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
                                 help="coarse-to-fine scan (large datasets)"),
     n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size"),
+    did_degree: int = typer.Option(
+        None, "--did-degree",
+        help="did family only: degree of the time trend in the treatment model; default 0 "
+             "when groups are searched for a yes/no policy that starts on one date, else 1",
+    ),
     max_configs: int = typer.Option(
         None, "--max-configs",
         help="scan-attempt budget across configurations; the remainder is "
@@ -334,6 +343,8 @@ def survey(
     for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse)):
         if _given(ctx, key):
             budget[key] = value
+    if did_degree is not None:
+        budget["did_degree"] = did_degree
     if max_configs is not None:
         budget["max_configs"] = max_configs
     res = run_survey(
@@ -366,6 +377,7 @@ def _discover_plan(
     q: int,
     coarse: bool,
     n_coarse: int,
+    degree: int,
     seed: int,
     out: Path,
     fallback_inference: str | None = None,
@@ -377,7 +389,7 @@ def _discover_plan(
     with the report's search plan: ranked candidates first, exhaustive
     remainder still, every budget cut listed as ``skipped_budget``. Budget =
     plan hints overridden by CLI options the user explicitly passed
-    (k/q/coarse/n-coarse) plus ``--max-configs``. Exits 1 when no
+    (k/q/coarse/n-coarse/degree) plus ``--max-configs``. Exits 1 when no
     configuration scanned successfully.
     """
 
@@ -422,7 +434,8 @@ def _discover_plan(
         workdir if workdir is not None else out / "guidance",
     )
     budget: dict = {}
-    for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse)):
+    for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse),
+                       ("degree", degree)):
         if given(key):
             budget[key] = value
     if max_configs is not None:
@@ -485,7 +498,10 @@ def discover(
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
-    degree: int = typer.Option(1, help="background polynomial degree of the treatment model"),
+    degree: int = typer.Option(
+        1, help="background polynomial degree of the treatment model (did, when not given: 0 "
+                "when groups are searched for a yes/no policy that starts on one date, else 1)"
+    ),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
                                 help="coarse-to-fine scan (large datasets)"),
     n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size"),
@@ -557,7 +573,7 @@ def discover(
         _discover_plan(
             ctx, csv=csv, plan=plan, prep_plan=prep_plan, backend=backend,
             model=model, workdir=workdir, max_configs=max_configs, design=design,
-            k=k, q=q, coarse=coarse, n_coarse=n_coarse, seed=seed, out=out,
+            k=k, q=q, coarse=coarse, n_coarse=n_coarse, degree=degree, seed=seed, out=out,
             fallback_inference=fallback,
         )
         return
@@ -580,7 +596,8 @@ def discover(
         _discover_did(
             csv, treatment=treatment, outcome=outcome, forcing=forcing,
             covariates=covariates, q=q,
-            seed=seed, degree=degree, time=time, unit=unit, bins=bins,
+            seed=seed, degree=degree if _given(ctx, "degree") else None,
+            time=time, unit=unit, bins=bins,
             windows=windows, restarts=restarts, method=method, model=model, out=out,
             fallback_inference=fallback,
         )
@@ -1362,7 +1379,7 @@ def _discover_did(
     covariates: str | None,
     q: int,
     seed: int,
-    degree: int,
+    degree: int | None,
     time: str | None,
     unit: str | None,
     bins: int,
@@ -1398,15 +1415,15 @@ def _discover_did(
     )
     window_grid = tuple(float(w) for w in windows.split(",")) if windows else None
     rng = np.random.default_rng(seed)
-    panel = build_panel(ds, bins=bins)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's
     # Gaussian profile GLR on binary treatments — resolve the default
     # combination exactly as natex.discover does (shared helper, 405a7ae);
     # an explicit --model bernoulli still raises inside suddds_scan.
     model = resolve_default_model(model, method)
+    panel, degree, left_out = default_panel(ds, bins=bins, degree=degree, model=model)
     res = suddds_scan(
         ds, windows=window_grid, restarts=restarts, model=model, method=method,
-        bins=bins, degree=degree, rng=rng, panel=panel,
+        bins=bins, degree=degree, dims=panel.dim_names, rng=rng, panel=panel,
     )
     if not res.discoveries:
         typer.echo("no qualifying discovery (no cutoff had two-sided support); nothing to report")
@@ -1420,6 +1437,8 @@ def _discover_did(
     # (issue #12): a full-panel background would leak the real jump into the
     # trend coefficients and fail clean discoveries.
     antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    change, role = treatment_shift(panel, top)
+    scan_note = nothing_to_compare(panel, top)
     effects = {}
     if ds.y is not None:
         for control in ("dd", "synthetic", "gess"):
@@ -1460,12 +1479,18 @@ def _discover_did(
                      "window": d.window, "llr": d.llr}
                     for d in res.top(20)
                 ],
+                # How the treatment moved in the top subset: see treatment_shift.
+                "treatment_change": change,
+                "subset_role": role,
+                "scan_note": scan_note,
                 "validation": {
                     "composition_p": comp.p_value,
                     "composition_passed": comp.passed,
+                    "composition_note": comp.note,
                     "anticipation_shifts": list(antic.shifts),
                     "anticipation_p_holm": antic.p_holm.tolist(),
                     "anticipation_passed": antic.passed,
+                    "anticipation_note": antic.note,
                 },
                 "effects": effects,
                 # spec 6b: always report what was searched.
@@ -1473,6 +1498,7 @@ def _discover_did(
                     "windows": list(res.windows), "restarts": res.restarts,
                     "method": res.method, "model": res.model,
                     "dims": list(panel.dim_names),
+                    "left_out_dims": left_out,
                     "bin_counts": dict(zip(panel.dim_names, panel.dim_sizes)),
                 },
             },
@@ -1480,9 +1506,23 @@ def _discover_did(
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(payload, indent=1))
-    typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
+    typer.echo(f"model={res.model}  degree={degree}  max LLR={rand.observed_max_llr:.2f}  "
+               f"scan p={rand.p_value:.3f}")
+    if left_out:
+        typer.echo(f"left out of the search (one value per date): {', '.join(left_out)}")
+    if scan_note:
+        typer.echo(f"no result: {scan_note}")
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
-    typer.echo(f"composition passed: {comp.passed}   anticipation passed: {antic.passed}")
+    change_txt = "undefined" if np.isnan(change) else f"{change:+.3f}"
+    divided = "; the effects are divided by it" if effects and effects["dd"]["dose"] else ""
+    typer.echo(
+        f"treatment change in it, relative to the other units: {change_txt} ({role}){divided}"
+    )
+    comp_txt, antic_txt = (
+        str(check.passed) if check.note is None else f"not computed ({check.note})"
+        for check in (comp, antic)
+    )
+    typer.echo(f"composition passed: {comp_txt}   anticipation passed: {antic_txt}")
     if effects:
         e = effects["dd"]
         # Issue #37: a bare 'p=nan' hid the randomization-test refusal; name

@@ -185,20 +185,22 @@ def _render_did(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
     cells — did_figures rationale)."""
     from natex.did.controls import _profile_from_discovery
     from natex.did.effects import period_gaps
-    from natex.did.panel import build_panel
-    from natex.did.suddds import DiDDiscovery
+    from natex.did.suddds import DiDDiscovery, default_panel, resolve_default_model
 
     s, b = art["summary"], art["budget"]
-    panel = build_panel(best_dataset(art["ds"], art["report"]), bins=int(b["bins"]))
+    model = resolve_default_model(b["model"], b["method"])
+    panel, _, _ = default_panel(best_dataset(art["ds"], art["report"]), bins=int(b["bins"]),
+                                degree=b["did_degree"], model=model)
     if panel.y is not None:
         top = DiDDiscovery(
             subset_values=s["subset_values"], mask=np.ones(panel.n, dtype=bool), t0=s["t0"],
-            window=s["window"], llr=s["llr"], model=b["model"], method=b["method"],
+            window=s["window"], llr=s["llr"], model=model, method=b["method"],
         )
         top.mask = panel.subset_mask(_profile_from_discovery(panel, top))
         g = period_gaps(panel, top, "dd")
         _record(figs, "pretrend", report_figures.pretrend_plot(
             g.times, g.gap, g.t0, n=g.n, out_dir=fig_dir, stem="did_pretrend",
+            ylabel=report_figures._gap_ylabel(panel, top),
         ))
     effects = art["summary"].get("effects") or {}
     labels: list[str] = []

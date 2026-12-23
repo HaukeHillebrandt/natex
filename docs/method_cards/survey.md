@@ -83,7 +83,7 @@ candidate.
 |---|---|
 | `credible` | the family ran and its design-specific gate passed (see below) |
 | `null` | the family ran, the design was testable, and no credible design surfaced — a real, reported outcome |
-| `inconclusive` | the family ran but the design could not be validly tested: a refused placebo test (too few placebos), a configuration that could not be scanned, a mechanical rediscovery of a constructed time step, a degenerate kink/density fit or DEE ensemble, a bunching threshold without a declared window, a calendar-time kink with fewer than 19 placebo positions (floor above alpha), or declared instruments that contradict each other. Never a negative finding |
+| `inconclusive` | the family ran but the design could not be validly tested: a refused placebo test (too few placebos), a configuration that could not be scanned, a mechanical rediscovery of a constructed time step, a did check that could not be computed, a degenerate kink/density fit or DEE ensemble, a bunching threshold without a declared window, a calendar-time kink with fewer than 19 placebo positions (floor above alpha), or declared instruments that contradict each other. Never a negative finding |
 | `skipped` | the family did not run: heuristics said inapplicable, the analyst said skip, or a runtime gate held it back (dee without a credible rdd) |
 | `needs_input` | requirements unmet that only the user can supply — declare them and re-run |
 | `failed` | the family raised; the verbatim error is recorded and other families are unaffected |
@@ -97,7 +97,15 @@ Design-specific `credible` gates (ALPHA = 0.05 unless stated):
   A treatment that is a global deterministic step in a time column is a mechanical
   rediscovery of the design's own adoption boundary (issue #52) and is `inconclusive`
   whatever its scan p.
-- **did** — scan p ≤ ALPHA plus the composition and anticipation checks passed.
+- **did** — scan p ≤ ALPHA plus the composition and anticipation checks passed. A check that
+  was computed and failed gives `null`. A check that could not be computed gives
+  `inconclusive` with the reason. A clean policy that starts on one date gets no further than
+  that: no unit's treatment changes before the start, so there is no early change to test for.
+  A search that returned the side that did not adopt is `inconclusive` too: its checks say
+  nothing about the side that did. Groups are searched without a time trend when a yes/no
+  policy starts on one date (`--did-degree` overrides this), and for every yes/no policy the
+  columns with one value per date are left out. A before/after dummy that switches for
+  everybody is `invalid`: no comparison group.
 - **kink** — min Holm-adjusted kink p across the tested cutoffs ≤ ALPHA, where the
   per-cutoff p is the nominal HC1 p for a cross-sectional running variable and the
   **placebo-calibrated p** for a calendar-time (time-like) running variable: the same

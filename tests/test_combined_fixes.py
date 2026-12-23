@@ -112,3 +112,50 @@ def test_dee_debiases_the_scan_the_report_shows(monkeypatch, tmp_path):
     assert seen["llr"] == pytest.approx(best["llr"], rel=1e-9)
     np.testing.assert_array_equal(seen["ds"].Z_recorded[:, 0], _marks()["mark"])
     assert (seen["query"].min(), seen["query"].max()) == (0.0, 29.0)
+
+
+# ------------------------------------ did: default panel x charts
+
+
+def _law_panel():
+    """20 counties, 2006 to 2021: 'audit' is random and comes first; 'law' starts
+    in 2014 in the 6 eastern counties, true effect +4; 'era' has one value per year."""
+    rng = np.random.default_rng(0)
+    rows = []
+    for u in range(20):
+        level = rng.normal(20.0, 3.0)
+        for year in range(2006, 2022):
+            on = u < 6 and year >= 2014
+            rows.append((f"c{u:02d}", "east" if u < 6 else "west",
+                         "new" if year >= 2014 else "old", year,
+                         level + 4.0 * on + rng.normal(), int(rng.random() < 0.5), int(on)))
+    return pd.DataFrame(rows, columns=["county", "region", "era", "year", "wage", "audit", "law"])
+
+
+@pytest.mark.parametrize("budget, region, ylabel", [
+    ({}, "east", None),
+    # the old trend still returns the side that never adopted: the axis says so
+    ({"did_degree": 1}, "west", "subset − other units gap (raw y)"),
+])
+def test_did_chart_uses_the_panel_of_the_reported_scan(
+    monkeypatch, tmp_path, budget, region, ylabel
+):
+    """The scan leaves 'era' out and starts from another treatment: the chart
+    must show the reported group and date, and name the side as the text does."""
+    pytest.importorskip("matplotlib")
+    figures = importlib.import_module("natex.report.figures")
+    drawn, real = [], figures.pretrend_plot
+    monkeypatch.setattr(figures, "pretrend_plot",
+                        lambda *a, **k: drawn.append((a, k)) or real(*a, **k))
+    did = survey(_law_panel(), rng=np.random.default_rng(0), out_dir=tmp_path, time="year",
+                 unit="county", budget={"q": 9, "restarts": 2, **budget}).families["did"]
+    assert did.diagnostics["best_candidate"]["treatment"] == "law"
+    assert did.diagnostics["left_out_columns"] == ["era"]
+    assert did.diagnostics["subset_values"] == {"region": [region]}
+    ((times, gaps, t0), kwargs), = drawn
+    assert t0 == did.key_numbers["t0"]
+    assert kwargs["ylabel"] == ylabel
+    post = np.asarray(times) >= t0
+    gap = np.average(gaps[post], weights=kwargs["n"][post])
+    dose = did.key_numbers["dose_dd"] or 1.0
+    assert gap / dose == pytest.approx(did.key_numbers["tau_dd"], rel=1e-9)
