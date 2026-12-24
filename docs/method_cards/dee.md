@@ -108,6 +108,12 @@ between-model covariance (aggregate CIs far too narrow). natex (`dee/bma.py`):
 - sampling draws **one Bernoulli(w) model label per posterior draw**, then the whole draw from
   that component.
 
+The joint covariance needs memory in m² for m query points. `dee_debias(..., full_cov=False)`
+computes only its diagonal (`mixture.var`; `mixture.cov` is None and `mixture.sample` refuses,
+because independent per-point draws would repeat the defect above). `natex debias` and the
+survey report only means and sds and use this path; their query lattice is capped at
+1,000,000 points.
+
 Model A's posterior is the bias posterior shifted by `cate_raw` — the observational
 estimator's own uncertainty is not modeled (paper behavior, documented).
 

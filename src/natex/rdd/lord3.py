@@ -54,6 +54,9 @@ class LoRD3Result:
     model: str
     k: int
     centers: np.ndarray | None = None
+    # Centers whose neighborhood holds different treatments but offers no cut,
+    # because its rows share too few forcing values (see Dataset.break_ties).
+    n_uncut: int = 0
 
     def top(self, m: int) -> list[Discovery]:
         return self.discoveries[:m]
@@ -146,6 +149,7 @@ def lord3_scan(
         eta = logit(p_hat)
 
     discoveries: list[Discovery] = []
+    n_uncut = 0
     n = Z.shape[0]
     center_iter = range(n) if centers is None else np.asarray(centers, dtype=int)
     for i in center_iter:
@@ -164,6 +168,7 @@ def lord3_scan(
         cz = Z[members] - Z[i]
         G, keep = geometry.partitions_for(i, Z)
         if G.shape[1] == 0:
+            n_uncut += 1
             continue
         if kind == "normal":
             llrs = normal_llr_all_splits(r[members], 1.0 / sigma2[members], G)
@@ -183,4 +188,4 @@ def lord3_scan(
             )
         )
     discoveries.sort(key=lambda d: d.llr, reverse=True)
-    return LoRD3Result(discoveries=discoveries, model=kind, k=k, centers=centers)
+    return LoRD3Result(discoveries=discoveries, model=kind, k=k, centers=centers, n_uncut=n_uncut)

@@ -50,7 +50,12 @@ from scipy import stats
 from sklearn.linear_model import Lasso, LassoCV
 from sklearn.model_selection import KFold
 
-from natex.estimate.iv2sls import _WEAK_F_THRESHOLD, _first_stage_diagnostics, _residualize
+from natex.estimate.iv2sls import (
+    _WEAK_F_THRESHOLD,
+    _control_basis,
+    _first_stage_diagnostics,
+    _residualize,
+)
 
 _SKLEARN_MAX_ITER = 10_000
 _INIT_CORR_COLUMNS = 5  # BCCH-style eps^0: residual of d on the 5 most correlated columns
@@ -163,7 +168,7 @@ def select_instruments(
         return _empty_result(p, nan, np.zeros(p), 0, extras)
 
     t_used = t_all[finite]
-    cfull = np.c_[np.ones(n), c_all[finite]]
+    cfull = _control_basis(c_all[finite])
     d = _residualize(t_used, cfull)
     z_partial_all = _residualize(z_all[finite], cfull)
 

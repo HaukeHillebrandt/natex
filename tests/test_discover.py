@@ -10,7 +10,7 @@ import pytest
 from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_did import make_did_synthetic
-from natex.discover import discover, enumerate_configs
+from natex.discover import DiscoverReport, best_dataset, discover, enumerate_configs
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.llm import GuidanceResponse, MockBackend
 
@@ -886,3 +886,34 @@ def test_best_ranks_calibrated_p_before_raw_llr():
     # the same ranking discover() applies
     rep.best_index = min(range(3), key=lambda i: (records[i].p_value, -records[i].llr))
     assert rep.best().candidate.treatment == "T"
+
+
+# ---------------------------------------------------------------------------
+# best_dataset: the data the REPORTED configuration was scanned on
+# ---------------------------------------------------------------------------
+
+
+def test_best_dataset_is_the_winning_configurations_dataset():
+    """Figures, papers and the debiasing step must use the dataset behind the
+    reported verdict, not the one the run was started with."""
+    from natex.rdd.lord3 import lord3_scan
+
+    ds = _rdd_dataset_with_decoy()  # T + the decoy 'holiday'
+    start = Dataset(ds.df_input, ds.spec.model_copy(update={"treatment": "holiday"}))
+    rep = discover(start, search_plan=_two_candidate_plan(), rng=np.random.default_rng(0),
+                   budget=SMALL)
+    best = rep.best()
+    assert best.candidate.treatment == "T"  # the decoy the run started from lost
+    won = best_dataset(start, rep)
+    assert won.spec.treatment == "T"
+    assert won.spec.forcing == best.candidate.forcing
+    rescan = lord3_scan(won, k=SMALL["k"], rng=np.random.default_rng(0))
+    assert rescan.discoveries[0].llr == best.llr
+
+
+def test_best_dataset_returns_the_bound_dataset_when_it_won_or_nothing_was_scanned():
+    ds = _rdd_dataset()
+    rep = discover(ds, rng=np.random.default_rng(1), budget=SMALL)
+    assert best_dataset(ds, rep) is ds
+    empty = DiscoverReport(configs=[], searched={}, best_index=None, guidance_log_path=None)
+    assert best_dataset(ds, empty) is ds

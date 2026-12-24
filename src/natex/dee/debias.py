@@ -43,6 +43,8 @@ Conventions that bind here (docs/math_audit_final.md + phase-4 plan):
 
 from __future__ import annotations
 
+import math
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -76,6 +78,59 @@ from natex.estimate.local2sls import EffectEstimate
 from natex.rdd.lord3 import Discovery, LoRD3Result
 
 _WEIGHTINGS = ("stacking", "loo", "mll")
+
+# Largest query lattice that `natex debias` and the survey's dee family build.
+# A lattice has grid**d points for d forcing columns. `natex debias` needs about
+# 1.5 kB per point (measured, mostly for the JSON payload), so the cap is
+# roughly 1.5 GB: five columns at the default --grid 15 fit, six do not.
+MAX_QUERY_POINTS = 1_000_000
+
+
+class QueryLatticeTooLarge(ValueError):
+    """A query lattice would have more than ``MAX_QUERY_POINTS`` points."""
+
+
+def query_lattice(Z: np.ndarray, grid: int) -> np.ndarray:
+    """(grid**d, d) lattice with ``grid`` points per column over the ranges of ``Z``.
+
+    Raises QueryLatticeTooLarge before allocating anything when the lattice has more
+    than ``MAX_QUERY_POINTS`` points.
+    """
+    d = Z.shape[1]
+    if int(grid) ** d > MAX_QUERY_POINTS:
+        raise QueryLatticeTooLarge(
+            f"a query grid with {grid} points for each of {d} forcing columns has "
+            f"{grid}^{d} points; the limit is {MAX_QUERY_POINTS:,}"
+        )
+    axes = [np.linspace(Z[:, j].min(), Z[:, j].max(), grid) for j in range(d)]
+    mesh = np.meshgrid(*axes, indexing="ij")
+    return np.column_stack([m.ravel() for m in mesh])
+
+
+def _physical_memory_bytes() -> float:
+    """Installed memory in bytes; inf where the platform does not report it."""
+    try:
+        total = float(os.sysconf("SC_PAGE_SIZE")) * float(os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, ValueError, OSError):
+        return math.inf
+    return total if total > 0 else math.inf
+
+
+def _check_full_cov_fits(m: int) -> None:
+    """Refuse a joint covariance larger than this machine's memory.
+
+    Three (m, m) matrices are kept (both components and the mixture) and a
+    fourth is alive while they are built. macOS accepts such a request and
+    swaps, so a MemoryError cannot be relied on.
+    """
+    need = 4.0 * float(m) ** 2 * 8.0
+    have = _physical_memory_bytes()
+    if need > have:
+        raise ValueError(
+            f"the joint covariance over {m:,} query points needs about {need / 1e9:,.0f} GB "
+            f"and this machine has {have / 1e9:,.0f} GB; pass full_cov=False to compute "
+            "only the variances, or use fewer query points"
+        )
 
 
 @dataclass
@@ -139,6 +194,7 @@ def dee_debias(
     balance_alpha: float | None = 0.05,
     n_folds: int = 5,
     rng: np.random.Generator | None = None,
+    full_cov: bool = True,
 ) -> DEEResult:
     """Run the full DEE debiasing pipeline; see the module docstring.
 
@@ -159,6 +215,11 @@ def dee_debias(
     n_folds : folds for BOTH the leave-experiment-out cross-fit (audit 9) and
         the buffered stacking.
     rng : REQUIRED explicit numpy Generator (reproducibility contract).
+    full_cov : when True (default), ``mixture`` carries the joint (m, m)
+        covariance over the query points, which ``mixture.sample`` needs; its
+        memory grows with m**2 and a request beyond this machine's memory
+        raises ValueError. When False, only the pointwise variances
+        (``mixture.var``) are computed and every ``cov`` is None.
     """
     rng = _require_rng(rng)
     if weighting not in _WEIGHTINGS:
@@ -167,6 +228,8 @@ def dee_debias(
         raise ValueError("dee_debias needs a dataset with an outcome column")
     query = np.asarray(query, dtype=float)
     query_std = dataset.standardize(query)  # validates (m, d); ValueError on mismatch
+    if full_cov:
+        _check_full_cov_fits(query_std.shape[0])
     if factory is None:
         factory = default_factory(rng)
 
@@ -296,7 +359,9 @@ def dee_debias(
             query=query,
             cate_raw=cate_raw,
             cate_debiased=np.full(m, np.nan),
-            cate_direct=np.asarray(gp_direct.posterior(query_std).mean, dtype=float),
+            cate_direct=np.asarray(
+                gp_direct.posterior(query_std, full_cov=False).mean, dtype=float
+            ),
             mixture=None,
             diagnostics=diagnostics,
         )
@@ -334,12 +399,12 @@ def dee_debias(
     # --- query predictions -------------------------------------------------------
     full_model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
     cate_raw = np.asarray(full_model.predict_cate(query_std), dtype=float)
-    post_bias = gp_bias.posterior(query_std)
-    post_direct = gp_direct.posterior(query_std)
+    post_bias = gp_bias.posterior(query_std, full_cov=full_cov)
+    post_direct = gp_direct.posterior(query_std, full_cov=full_cov)
     cate_debiased = cate_raw - post_bias.mean
     # Model A posterior: the bias posterior shifted by cate_raw (the estimator's
     # own uncertainty is not modeled -- paper behavior, documented above).
-    post_a = GPPosterior(mean=cate_debiased.copy(), cov=post_bias.cov)
+    post_a = GPPosterior(mean=cate_debiased.copy(), cov=post_bias.cov, var=post_bias.var)
     mixture = mixture_posterior(post_a, post_direct, weights.w_debias)
 
     return DEEResult(

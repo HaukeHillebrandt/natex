@@ -26,6 +26,7 @@ family sub-generator (calibrated through the CLI across seeds 0-3: iv tau
 import json
 
 import numpy as np
+import pandas as pd
 from typer.testing import CliRunner
 
 from natex.cli import app
@@ -205,3 +206,39 @@ def test_cli_survey_exact_duplicate_cutoff_flags_deduplicate(tmp_path):
     assert result.exit_code == 0, result.output
     saved = json.loads((out / "survey.json").read_text())
     assert saved["families"]["kink"]["diagnostics"]["cutoffs"] == {"x0": 0.5}
+
+
+def test_cli_survey_bunching_window(tmp_path):
+    csv = tmp_path / "x.csv"  # no binary column: only bunching has something to run
+    draws = np.random.default_rng(0).uniform(size=(300, 2))
+    pd.DataFrame(draws, columns=["x0", "x1"]).to_csv(csv, index=False)
+    out = tmp_path / "out"
+    args = ["survey", str(csv), "--seed", "0", *_FAST, "--out", str(out),
+            "--threshold", "x0=0.4", "--threshold", "x0=0.6", "--threshold", "x1=0.5"]
+    result = runner.invoke(app, [*args, "--bunching-window", "x0=0.2"])
+    assert result.exit_code == 0, result.output
+    fam = json.loads((out / "survey.json").read_text())["families"]["bunching"]
+    per = fam["diagnostics"]["per_threshold"]
+    assert per["x0=0.4"]["window"] == per["x0=0.6"]["window"] == 0.2
+    assert per["x0=0.4"]["p_value"] is not None
+    assert per["x1"]["window"] is None and per["x1"]["p_value"] is None
+
+    # No window at all: the verdict line names the option to add.
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    line = next(ln for ln in result.output.splitlines() if ln.startswith("bunching"))
+    assert line.split()[:2] == ["bunching", "inconclusive"]  # a space after the longest verdict
+    assert "--bunching-window x0=WIDTH" in line
+
+
+def test_cli_survey_bad_bunching_window(tmp_path):
+    csv = _write_synthetic_csv(tmp_path)
+    out = tmp_path / "out"
+    for flags in (["x0:1"], ["x0=0"], ["x0=-1"], ["x0=inf"], ["x0=1", "x0=2"]):
+        args = [a for f in flags for a in ("--bunching-window", f)]
+        result = runner.invoke(
+            app, ["survey", str(csv), "--threshold", "x0=0.5", *args, "--out", str(out)]
+        )
+        assert result.exit_code == 2, flags
+        assert "--bunching-window" in result.output and "x0" in result.output
+        assert not (out / "survey.json").exists()

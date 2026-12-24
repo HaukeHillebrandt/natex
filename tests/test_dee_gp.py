@@ -5,6 +5,8 @@ closed-form LOO == brute force (rtol 1e-6), prior lengthscale/variance
 properties, rng determinism, NaN-never-0.0 policy.
 """
 
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -229,3 +231,64 @@ def test_nan_noise_rows_dropped_too():
     gp = HeteroskedasticGP.fit(X, y, noise_var, rng=np.random.default_rng(0))
     assert gp.X.shape[0] == X.shape[0] - 2
     assert gp.fit_report["n_dropped"] == 2
+
+
+# ------------------------------------------------- variance-only posterior
+
+
+def _multi_d_gp(n=30, d=3, seed=3):
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(n, d))
+    y = np.sin(X[:, 0]) + 0.3 * X[:, 1]
+    noise = rng.uniform(0.01, 0.2, n)
+    gp = HeteroskedasticGP(
+        lengthscale=1.1, outputscale=1.7, mean_const=0.2, X=X, y=y, noise_var=noise
+    )
+    return gp, rng
+
+
+def test_variance_only_posterior_equals_diagonal_of_full():
+    gp, rng = _multi_d_gp()
+    Xq = rng.normal(size=(125, 3)) * 2.0
+    full = gp.posterior(Xq)
+    marginal = gp.posterior(Xq, full_cov=False)
+    assert marginal.cov is None
+    np.testing.assert_array_equal(marginal.mean, full.mean)
+    np.testing.assert_allclose(marginal.var, np.diag(full.cov), rtol=0.0, atol=1e-10)
+    np.testing.assert_array_equal(full.var, np.diag(full.cov))
+
+
+def test_variance_only_posterior_memory_is_linear_in_query():
+    """4,000 query points: one (m, m) matrix is 128 MB, the variances need ~4 MB."""
+    gp, rng = _multi_d_gp()
+    Xq = rng.normal(size=(4000, 3))
+    tracemalloc.start()
+    try:
+        gp.posterior(Xq, full_cov=False)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 32e6, f"peak {peak / 1e6:.0f} MB"
+
+
+def test_variance_only_posterior_degenerate_is_nan_never_zero():
+    X, y, noise_var = _easy_problem(n=6)
+    gp = HeteroskedasticGP.fit(
+        X, np.full_like(y, np.nan), noise_var, rng=np.random.default_rng(0)
+    )
+    post = gp.posterior(np.array([[1.0], [2.0]]), full_cov=False)
+    assert post.cov is None
+    assert np.all(np.isnan(post.mean)) and np.all(np.isnan(post.var))
+
+
+def test_variance_only_posterior_refuses_joint_draws():
+    """Independent per-point draws would understate aggregate uncertainty (audit 8)."""
+    gp, _ = _multi_d_gp()
+    post = gp.posterior(np.zeros((2, 3)), full_cov=False)
+    with pytest.raises(ValueError, match="full_cov=True"):
+        post.sample(np.random.default_rng(0))
+
+
+def test_posterior_without_cov_or_var_is_rejected():
+    with pytest.raises(ValueError, match="cov or var"):
+        GPPosterior(mean=np.zeros(2), cov=None)

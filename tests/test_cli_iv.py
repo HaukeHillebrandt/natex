@@ -15,6 +15,8 @@ placebo ~ 3.13, so p == 1/20 exactly.
 import json
 
 import numpy as np
+import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 from natex.cli import app
@@ -141,6 +143,64 @@ def test_instruments_nan_clean_json_on_pure_noise_pool(tmp_path):
     assert est["tau"] is None
     assert est["se"] is None
     assert est["ar_kind"] is None
+
+
+def test_instruments_control_unit_and_redundant_dummies(tmp_path):
+    """Overnight review natex-iv-1/-11: a control in persons, and a full set of
+    region dummies, both give the estimate that the harmless version gives."""
+    rng = np.random.default_rng(12)
+    n = 1000
+    z = rng.normal(size=(n, 2))
+    u, x = rng.normal(size=n), rng.normal(size=n)
+    region = rng.integers(0, 3, size=n)
+    T = 0.6 * z.sum(axis=1) + 0.4 * x + u + 0.3 * rng.normal(size=n)
+    df = pd.DataFrame(z, columns=["z1", "z2"]).assign(
+        T=T, y=T + 0.8 * u + 0.5 * x + region + rng.normal(size=n), millions=9.0 * np.exp(1.2 * x)
+    )
+    df["persons"] = df["millions"] * 1e6
+    for j, name in enumerate("NES"):
+        df[name] = (region == j).astype(int)
+    csv = tmp_path / "pop.csv"
+    df.to_csv(csv, index=False)
+
+    def run(controls):
+        out = tmp_path / controls.replace(",", "_")
+        result = runner.invoke(
+            app,
+            ["instruments", str(csv), "--treatment", "T", "--outcome", "y",
+             "--pool", "z1,z2", "--controls", controls, "--out", str(out)],
+        )
+        assert result.exit_code == 0, result.output
+        return _strict_loads((out / "instruments.json").read_text())["estimate"], result.output
+
+    millions, _ = run("millions,N,E")
+    assert abs(millions["tau"] - 1.0) < 0.3
+    assert millions["redundant_controls"] == 0 and millions["reason"] is None
+    persons, _ = run("persons,N,E")
+    all_dummies, output = run("millions,N,E,S")
+    for est in (persons, all_dummies):
+        for key in ("tau", "se", "first_stage_F", "j_p"):
+            assert est[key] == pytest.approx(millions[key], rel=1e-6)
+        assert est["ci"] == pytest.approx(millions["ci"], rel=1e-6)
+        assert est["ar_ci"] == pytest.approx(millions["ar_ci"], rel=1e-6)
+    assert all_dummies["redundant_controls"] == 1
+    assert "1 redundant control" in output
+
+
+def test_instruments_without_an_estimate_prints_the_reason(tmp_path):
+    """natex-iv-11: a NaN line used to say 'J p=n/a (just-identified)'."""
+    csv, _ = _iv_csv(tmp_path, n=500, p=50, s=5, mu2=0.0, seed=0)
+    result = runner.invoke(
+        app,
+        ["instruments", str(csv), "--treatment", "T", "--outcome", "y",
+         "--seed", "0", "--out", str(tmp_path / "out")],
+    )
+    assert result.exit_code == 0, result.output
+    est = _strict_loads((tmp_path / "out" / "instruments.json").read_text())["estimate"]
+    assert est["tau"] is None
+    assert est["reason"] == "empty selection"
+    assert "no estimate: empty selection" in result.output
+    assert "just-identified" not in result.output
 
 
 def test_instruments_bad_lam_exits_2(tmp_path):

@@ -9,6 +9,10 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, model_validator
 
+# A column with fewer different values gets no tie-breaking noise: a slope and a
+# jump look the same there. The intake profiler asks a running variable for the same.
+MIN_RUNNING_VALUES = 20
+
 
 class DatasetSpec(BaseModel):
     """Column-role mapping bound to a :class:`Dataset`.
@@ -40,6 +44,11 @@ class DatasetSpec(BaseModel):
 
 
 class Dataset:
+    # Set only on the copy that ``break_ties`` returns.
+    n_tied: int = 0  # rows with a repeated running value (see ``break_ties``)
+    noise_seed: int | None = None  # ``break_ties(noise_seed)`` draws the same noise again
+    _z_recorded: np.ndarray | None = None
+
     def __init__(self, df: pd.DataFrame, spec: DatasetSpec):
         # Every declared role is validated eagerly — outcome included (issue
         # #26: a missing outcome column must fail here, not as a raw KeyError
@@ -144,6 +153,50 @@ class Dataset:
         other.spec = self.spec.model_copy(update={"outcome": outcome})
         return other
 
+    def break_ties(self, rng: np.random.Generator | int) -> "Dataset":
+        """Row-aligned copy with repeated running values spread out by seeded noise.
+
+        Rows with equal values cannot be cut apart, so a running variable in
+        whole numbers (age, exam marks) hides its cutoff from the scan once a
+        neighborhood holds only a few values. In every forcing column, each
+        value that occurs more than once moves by a random amount, at most
+        half-way to the next recorded value on that side: different values
+        never change their order, and the empty space between whole numbers is
+        filled (smaller noise would leave a gap that still hides the cutoff).
+        Columns with fewer than ``MIN_RUNNING_VALUES`` different values stay as
+        they are.
+
+        Call it once and give the copy to every step; ``Z_recorded`` keeps the
+        recorded values. Without repeated values this returns ``self`` and
+        leaves ``rng`` alone. The noise seed comes from a child stream
+        (``rng.spawn``), so no other random number of the run changes; pass the
+        ``noise_seed`` of an earlier copy instead of ``rng`` to get the same
+        values again.
+        """
+        repeated = {
+            c: self.df[c].duplicated(keep=False).to_numpy() for c in self.spec.forcing
+            if self.df[c].nunique() >= MIN_RUNNING_VALUES
+        }
+        tied = self.df[self.spec.forcing].duplicated(keep=False).to_numpy()
+        tied = np.logical_or.reduce([tied, *repeated.values()])
+        if not tied.any():
+            return self
+        if isinstance(rng, np.random.Generator):
+            rng = int(rng.spawn(1)[0].integers(2**32))
+        noise = np.random.default_rng(rng)
+        other = copy.copy(self)
+        other.n_tied, other.noise_seed = int(tied.sum()), rng
+        other._z_recorded = self.Z
+        other.df = self.df.copy()
+        for c, move in repeated.items():
+            x = self.df[c].to_numpy(dtype=float)
+            values, at = np.unique(x, return_inverse=True)
+            half = np.diff(values) / 2.0  # the outer sides mirror the inner ones
+            left, right = np.r_[half[0], half][at], np.r_[half, half[-1]][at]
+            u = noise.uniform(-0.999, 0.999, x.size)
+            other.df[c] = np.where(move, x + u * np.where(u < 0, left, right), x)
+        return other
+
     @property
     def n(self) -> int:
         return len(self.df)
@@ -171,6 +224,11 @@ class Dataset:
     @property
     def Z(self) -> np.ndarray:
         return self.df[self.spec.forcing].to_numpy(dtype=float)
+
+    @property
+    def Z_recorded(self) -> np.ndarray:
+        """Forcing values as recorded, for display; ``Z`` unless ``break_ties`` made this copy."""
+        return self.Z if self._z_recorded is None else self._z_recorded
 
     @property
     def Z_std(self) -> np.ndarray:

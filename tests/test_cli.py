@@ -484,6 +484,68 @@ def test_debias_smoke(tmp_path):
     assert payload["params"]["m_prime_used"] == 10
 
 
+def _dee_csv(tmp_path, n=500, extra=0):
+    """The smoke-test DEE data plus ``extra`` irrelevant numeric columns."""
+    from natex.data.synthetic_dee import make_dee_synthetic
+
+    rng = np.random.default_rng(0)
+    ds, _ = make_dee_synthetic(
+        n=n, constant_surfaces=(2.0, 3.0), type_probs=(0.1, 0.4, 0.4, 0.1), rng=rng
+    )
+    df = ds.df.assign(**{f"extra{j}": rng.uniform(-1, 1, n) for j in range(extra)})
+    csv = tmp_path / "dee.csv"
+    df.to_csv(csv, index=False)
+    return csv
+
+
+def test_debias_four_numeric_columns_default_grid_runs(tmp_path, monkeypatch):
+    """Four numeric columns at the default --grid 15 give 50,625 lattice points.
+    With full covariance matrices that took about 82 GB; only variances are
+    needed. The spy refuses to start a run that would build the matrices."""
+    import natex.cli as cli_mod
+
+    real = cli_mod.dee_debias
+
+    def spy(ds, query, *args, **kwargs):
+        assert query.shape == (15**4, 4)
+        assert kwargs.get("full_cov") is False, "would allocate 50,625 x 50,625 matrices"
+        return real(ds, query, *args, **kwargs)
+
+    monkeypatch.setattr(cli_mod, "dee_debias", spy)
+    result = CliRunner().invoke(
+        app,
+        ["debias", str(_dee_csv(tmp_path, n=900, extra=2)), "--treatment", "D",
+         "--outcome", "y", "--k", "25", "--m-prime", "10", "--k-prime", "60",
+         "--t-side", "8", "--out", str(tmp_path / "out")],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    grid = json.loads((tmp_path / "out" / "dee_result.json").read_text())["grid"]
+    for key in ("cate_debiased", "cate_direct", "mixture"):
+        sd = np.array(grid[key]["sd"], dtype=float)
+        assert sd.shape == (15**4,)
+        assert np.all(np.isfinite(sd)) and np.all(sd > 0.0)
+
+
+def test_debias_oversized_grid_stops_before_the_scan(tmp_path, monkeypatch):
+    """Eight numeric columns at --grid 15 are 2.6 billion points: exit 2 before
+    the scan, naming both options that make the grid smaller."""
+    import natex.cli as cli_mod
+
+    def no_scan(*args, **kwargs):
+        raise AssertionError("scan ran before the grid check")
+
+    monkeypatch.setattr(cli_mod, "lord3_scan", no_scan)
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        app,
+        ["debias", str(_dee_csv(tmp_path, n=100, extra=6)), "--treatment", "D",
+         "--outcome", "y", "--out", str(out)],
+    )
+    assert result.exit_code == 2, (result.output, result.exception)
+    assert "--forcing" in result.output and "--grid" in result.output
+    assert not out.exists()
+
+
 def test_debias_requires_outcome(tmp_path):
     """debias without --outcome: nonzero exit, message names --outcome."""
     from natex.data.synthetic_dee import make_dee_synthetic

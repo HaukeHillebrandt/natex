@@ -18,6 +18,7 @@ test_survey_figures precedent); everything else is deterministic
 doctored-dict rendering.
 """
 
+import importlib.util
 import json
 import re
 import sys
@@ -242,3 +243,32 @@ def test_effects_by_outcome_render_as_a_table_not_a_blob(tmp_path):
     assert "<td>spend</td>" in html and "<td>hours</td>" in html
     assert "effects_by_outcome:" not in html
     assert _trap_words(html) == []
+
+
+def test_locations_print_in_full_and_estimates_keep_three_digits(tmp_path):
+    """Dates, cutoffs and codes identify something, so they are never rounded
+    to three significant digits (2024.400273 used to be printed as 2.02e+03)."""
+    result = _doctored_result()
+    result["dataset"].update(time_column="t", time_range=[2023.692308, 2026.0])
+    did = result["families"]["did"]
+    did["key_numbers"] = {"t0": 2024.400273, "window": 1.25, "tau_dd": 1234.5678, "p_value": 0.0123456}
+    did["diagnostics"]["subset_values"] = {"naics": ["5112", "0213"], "size": [41313.5]}
+    result["families"]["kink"]["diagnostics"].update(
+        cutoffs={"income": 41313.0},
+        per_cutoff={"income": {"cutoff": 41313.0, "bandwidth": 12500.5, "tau": 0.123456}},
+    )
+    result["families"]["sc"]["diagnostics"].update(
+        treated_unit="06075", t0=2012.0, treated_adoption_times=[2012.0, 2014.5],
+    )
+    texts = [render_survey_md(result, tmp_path).read_text("utf-8")]
+    if importlib.util.find_spec("jinja2") is not None:
+        texts.append(render_survey_html(result, tmp_path).read_text("utf-8"))
+    for text in texts:
+        assert "2023.692308 – 2026" in text
+        assert "2024.400273" in text and "1.23e+03" in text and "0.0123" in text
+        assert "naics: [5112, 0213], size: [41313.5]" in text
+        assert "{income: 41313}" in text
+        assert "cutoff: 41313, bandwidth: 12500.5, tau: 0.123}" in text
+        assert "06075" in text and "[2012, 2014.5]" in text
+        assert "e+03" not in text.replace("1.23e+03", "")
+        assert _trap_words(text) == []

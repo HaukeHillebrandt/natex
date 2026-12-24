@@ -16,12 +16,17 @@ import typer
 
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset
-from natex.dee.debias import dee_debias
+from natex.dee.debias import QueryLatticeTooLarge, dee_debias, query_lattice
 from natex.dee.vknn import select_m_prime
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
-from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.did.effects import did_effect, tau_randomization_test, treatment_shift
+from natex.did.suddds import (
+    default_panel,
+    nothing_to_compare,
+    resolve_default_model,
+    suddds_scan,
+)
 from natex.discover import discover as run_discover
+from natex.discover import tie_report
 from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
 from natex.intake.analyst import study as run_study
@@ -33,7 +38,7 @@ from natex.kink import difference_in_kinks, regression_kink
 from natex.llm import AgentBackend, AnthropicBackend, GeminiBackend, GuidanceBackend
 from natex.rdd.lord3 import lord3_scan
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import render_paper
+from natex.report.paper import _best_note, render_paper
 from natex.report.research_brief import research_brief
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
@@ -56,6 +61,21 @@ def main() -> None:
 
 
 _clean = jsonable  # extracted to natex.jsonutil; alias kept for the commands below
+
+
+def _echo_ties(n_rows: int, ties: dict | None) -> None:
+    """Say what tied running values did to the scan; silent without ties."""
+    if ties is None:
+        return
+    noise = ", ".join(ties["noise_in"]) or "no column"
+    typer.echo(
+        f"tied values: {ties['n_tied_rows']} of {n_rows} rows (seeded noise in: {noise}); "
+        f"{ties['n_uncut']} of {ties['n_centers']} neighborhoods could not be cut"
+    )
+    if ties["inconclusive"]:
+        typer.echo(f"inconclusive: {ties['inconclusive']}")
+    if ties.get("grouped"):
+        typer.echo(f"warning: {ties['grouped']}")
 
 
 @app.command()
@@ -250,7 +270,11 @@ def survey(
     ),
     out: Path = typer.Option(Path("out/survey"), help="output directory"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
-    time: str = typer.Option(None, help="panel time column (did/sc families)"),
+    time: str = typer.Option(
+        None,
+        help="calendar-time column: the panel time of did/sc, and treated as calendar time by "
+             "every other family (rdd forcing, kink gate, bunching caveat) whatever its name",
+    ),
     unit: str = typer.Option(None, help="panel unit column (did/sc families)"),
     cutoff: list[str] = typer.Option(
         None,
@@ -265,11 +289,23 @@ def survey(
         "--threshold",
         help="declared bunching threshold COL=VALUE (repeatable, incl. several per column)",
     ),
+    bunching_window: list[str] = typer.Option(
+        None,
+        "--bunching-window",
+        help="local window COL=WIDTH for the thresholds on COL: the density test uses only "
+             "values within WIDTH of the threshold (repeatable, one per column); without it "
+             "bunching is inconclusive",
+    ),
     k: int = typer.Option(50, help="scan neighborhood size (forwarded into the budget when passed)"),
     q: int = typer.Option(99, help="randomization replicas (forwarded into the budget when passed)"),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
                                 help="coarse-to-fine scan (large datasets)"),
     n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size"),
+    did_degree: int = typer.Option(
+        None, "--did-degree",
+        help="did family only: degree of the time trend in the treatment model; default 0 "
+             "when groups are searched for a yes/no policy that starts on one date, else 1",
+    ),
     max_configs: int = typer.Option(
         None, "--max-configs",
         help="scan-attempt budget across configurations; the remainder is "
@@ -288,6 +324,14 @@ def survey(
     """
     cutoffs = _parse_col_value_pairs(cutoff, "--cutoff")
     thresholds = _parse_col_value_pairs(threshold, "--threshold")
+    windows = _parse_col_value_pairs(bunching_window, "--bunching-window")
+    for col, values in windows.items():
+        if len(values) > 1 or not (np.isfinite(values[0]) and values[0] > 0):
+            typer.echo(
+                f"--bunching-window expects one positive finite width per column, "
+                f"got {col}={', '.join(f'{v:g}' for v in values)}"
+            )
+            raise typer.Exit(code=2)
     try:
         pd.read_csv(csv)  # readability check only; survey() re-reads and records the path
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -301,16 +345,19 @@ def survey(
     for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse)):
         if _given(ctx, key):
             budget[key] = value
+    if did_degree is not None:
+        budget["did_degree"] = did_degree
     if max_configs is not None:
         budget["max_configs"] = max_configs
     res = run_survey(
         csv, context=context, guidance=guidance, rng=np.random.default_rng(seed),
         out_dir=out, budget=budget or None, time=time, unit=unit,
         cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
-        thresholds=thresholds or None, seed=seed,
+        thresholds=thresholds or None,
+        bunching_window={col: values[0] for col, values in windows.items()} or None, seed=seed,
     )
     for name, fam in res.families.items():
-        typer.echo(f"{name:<9}{fam.status:<12}{fam.reason[:70]}")
+        typer.echo(f"{name:<9}{fam.status:<12} {fam.reason[:69]}")
     for note in res.coverage.get("notes", []):
         typer.echo(f"note: {note}")
     typer.echo(f"report: {out / (res.report_html or res.report_md)}")
@@ -332,6 +379,7 @@ def _discover_plan(
     q: int,
     coarse: bool,
     n_coarse: int,
+    degree: int,
     seed: int,
     out: Path,
     fallback_inference: str | None = None,
@@ -343,7 +391,7 @@ def _discover_plan(
     with the report's search plan: ranked candidates first, exhaustive
     remainder still, every budget cut listed as ``skipped_budget``. Budget =
     plan hints overridden by CLI options the user explicitly passed
-    (k/q/coarse/n-coarse) plus ``--max-configs``. Exits 1 when no
+    (k/q/coarse/n-coarse/degree) plus ``--max-configs``. Exits 1 when no
     configuration scanned successfully.
     """
 
@@ -388,7 +436,8 @@ def _discover_plan(
         workdir if workdir is not None else out / "guidance",
     )
     budget: dict = {}
-    for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse)):
+    for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse),
+                       ("degree", degree)):
         if given(key):
             budget[key] = value
     if max_configs is not None:
@@ -423,10 +472,12 @@ def _discover_plan(
     if best is None:
         typer.echo(f"no configuration scanned successfully; report: {path}")
         raise typer.Exit(code=1)
+    note = _best_note({"multiplicity": rep.multiplicity})
     typer.echo(
         f"best: {_candidate_line(best.candidate)}  "
-        f"llr={best.llr:.2f}  p={best.p_value:.3f}"
+        f"llr={best.llr:.2f}  p={best.p_value:.3f}" + (f"\n{note}" if note else "")
     )
+    _echo_ties(best.n_rows_used, best.summary.get("ties"))
     typer.echo(f"report: {path}")
     typer.echo(f"results: {bundle_path}")
 
@@ -450,7 +501,10 @@ def discover(
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
-    degree: int = typer.Option(1, help="background polynomial degree of the treatment model"),
+    degree: int = typer.Option(
+        1, help="background polynomial degree of the treatment model (did, when not given: 0 "
+                "when groups are searched for a yes/no policy that starts on one date, else 1)"
+    ),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
                                 help="coarse-to-fine scan (large datasets)"),
     n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size"),
@@ -522,7 +576,7 @@ def discover(
         _discover_plan(
             ctx, csv=csv, plan=plan, prep_plan=prep_plan, backend=backend,
             model=model, workdir=workdir, max_configs=max_configs, design=design,
-            k=k, q=q, coarse=coarse, n_coarse=n_coarse, seed=seed, out=out,
+            k=k, q=q, coarse=coarse, n_coarse=n_coarse, degree=degree, seed=seed, out=out,
             fallback_inference=fallback,
         )
         return
@@ -545,7 +599,8 @@ def discover(
         _discover_did(
             csv, treatment=treatment, outcome=outcome, forcing=forcing,
             covariates=covariates, q=q,
-            seed=seed, degree=degree, time=time, unit=unit, bins=bins,
+            seed=seed, degree=degree if _given(ctx, "degree") else None,
+            time=time, unit=unit, bins=bins,
             windows=windows, restarts=restarts, method=method, model=model, out=out,
             fallback_inference=fallback,
         )
@@ -558,6 +613,7 @@ def discover(
         covariates=covariates.split(",") if covariates else "auto",
     )
     rng = np.random.default_rng(seed)
+    ds = ds.break_ties(rng)  # once: every step below reads the same values
     coarse_block, geometry, search = None, None, None
     if coarse:
         geometry = build_geometry(ds.Z_std, k)
@@ -577,28 +633,23 @@ def discover(
         )
     else:
         res = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    ties = tie_report(ds, res)
     if not res.discoveries:
         # Issue #28: the audit-item-21 fast path skips every treatment-
         # homogeneous neighborhood, so a well-separated dataset can yield an
         # empty scan — exit cleanly (mirrors the did branch) instead of
         # tracebacking inside randomization_test.
-        typer.echo(
-            "no scoreable neighborhood: every size-k neighborhood is "
+        cause = (ties or {}).get("inconclusive") or (
+            "every size-k neighborhood is "
             "treatment-homogeneous; try a larger --k or check the forcing columns"
         )
+        typer.echo(f"no scoreable neighborhood: {cause}")
         raise typer.Exit(code=1)
     rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
                               geometry=geometry, search=search)
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
     dens = density_test(ds, top)
-    effects = {}
-    if ds.y is not None:
-        for est in (local_2sls(ds, top), wald_estimate(ds, top)):
-            effects[est.method] = {
-                "tau": est.tau, "se": est.se, "ci": list(est.ci),
-                "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
-            }
     payload = _clean(
         {
             # Issue #29: record the run's roles (the RESOLVED spec forcing, so
@@ -613,7 +664,7 @@ def discover(
                      "observed_max_llr": rand.observed_max_llr},
             "discoveries": [
                 {
-                    "center_z": ds.Z[d.center_index].tolist(),
+                    "center_z": ds.Z_recorded[d.center_index].tolist(),
                     "llr": d.llr,
                     "normal": d.normal.tolist(),
                     "forcing_influence": dict(
@@ -629,10 +680,12 @@ def discover(
                 "placebo_note": placebo.note,
                 "density_p": dens.p_value, "density_se": dens.se,
             },
-            "effects": effects,
+            "effects": {},  # filled in below
+            **({"ties": ties} if ties is not None else {}),
             **({"coarse": coarse_block} if coarse_block is not None else {}),
         }
     )
+    # Written before the effect step, so that an error there cannot lose the scan.
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(payload, indent=1))
     typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
@@ -641,16 +694,32 @@ def discover(
             f"coarse-to-fine: scanned {coarse_block['frac_centers_scanned']:.1%} of centers "
             f"(n_coarse={n_coarse}, top_m={coarse_block['top_m']})"
         )
-    typer.echo(f"top center (raw z): {ds.Z[top.center_index]}")
+    _echo_ties(ds.n, ties)
+    typer.echo(f"top center (raw z): {ds.Z_recorded[top.center_index]}")
     placebo_txt = (
         "— (no non-forcing covariate was testable; battery vacuous)"
         if placebo.passed is None
         else str(placebo.passed)
     )
     typer.echo(f"placebo passed: {placebo_txt}   density p: {dens.p_value:.3f}")
-    if effects:
-        e = effects["2sls"]
-        typer.echo(f"2SLS tau={e['tau']:.3f} CI=({e['ci'][0]:.3f},{e['ci'][1]:.3f}) weak_iv={e['weak_instrument']}")
+    if ds.y is not None:
+        effects = {}
+        for est in (local_2sls(ds, top), wald_estimate(ds, top)):
+            effects[est.method] = {
+                "tau": est.tau, "se": est.se, "ci": list(est.ci),
+                "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
+                **({"reason": est.reason} if est.reason else {}),
+            }
+        payload["effects"] = _clean(effects)
+        (out / "results.json").write_text(json.dumps(payload, indent=1))
+        e, name = effects["2sls"], "2SLS"
+        if "reason" in e:
+            typer.echo(f"2SLS: not available ({e['reason']})")
+            e, name = effects["wald"], "Wald"
+        typer.echo(
+            f"{name} tau={e['tau']:.3f} CI=({e['ci'][0]:.3f},{e['ci'][1]:.3f}) "
+            f"weak_iv={e['weak_instrument']}"
+        )
     typer.echo(f"results: {out / 'results.json'}")
 
 
@@ -950,6 +1019,8 @@ def debias(
     table, raw/debiased/direct/mixture predictions (mean + sd) on a
     ``grid``-per-dimension query lattice spanning the observed forcing ranges,
     and the pipeline diagnostics. NaN values are serialized as null, never 0.
+    The lattice has ``grid`` to the power of the number of forcing columns
+    points; more than 1,000,000 points stops the command before the scan.
     """
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
@@ -958,34 +1029,42 @@ def debias(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
     )
+    # query lattice: `grid` points per forcing dim spanning the observed range.
+    # Built first, so a lattice that is too large stops before the scan is paid for.
+    try:
+        query = query_lattice(ds.Z, grid)
+    except QueryLatticeTooLarge as exc:
+        typer.echo(
+            f"{exc}. Name fewer columns with --forcing (default: every numeric column) "
+            "or lower --grid."
+        )
+        raise typer.Exit(code=2) from None
     rng = np.random.default_rng(seed)
-    res_scan = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    noisy = ds.break_ties(rng)  # once: every step below reads the same values
+    res_scan = lord3_scan(noisy, k=k, degree=degree, rng=rng)
+    ties = tie_report(noisy, res_scan)
     if q_null > 0:
         rand = randomization_test(
-            ds, res_scan, Q=q_null, rng=rng, scan_kwargs={"k": k, "degree": degree}
+            noisy, res_scan, Q=q_null, rng=rng, scan_kwargs={"k": k, "degree": degree}
         )
         m_prime_used = select_m_prime(res_scan, rand.null_max_llrs)
     else:
         m_prime_used = int(m_prime)
-    # query lattice: `grid` points per forcing dim spanning the observed range
-    axes = [np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), grid)
-            for j in range(ds.Z.shape[1])]
-    mesh = np.meshgrid(*axes, indexing="ij")
-    query = np.column_stack([m.ravel() for m in mesh])
     res = dee_debias(
-        ds, query, res_scan, m_prime=m_prime_used, k_prime=k_prime,
+        noisy, query, res_scan, m_prime=m_prime_used, k_prime=k_prime,
         t_side=t_side, weighting=weighting, rng=rng,
+        full_cov=False,  # the payload holds only means and sds
     )
 
-    def _mean_sd(mean: np.ndarray, cov: np.ndarray | None) -> dict:
-        sd = np.sqrt(np.maximum(np.diag(cov), 0.0)) if cov is not None else np.full(
+    def _mean_sd(mean: np.ndarray, var: np.ndarray | None) -> dict:
+        sd = np.sqrt(np.maximum(var, 0.0)) if var is not None else np.full(
             mean.shape[0], np.nan
         )
         return {"mean": mean, "sd": sd}
 
-    # model A cov = bias posterior cov; model B cov = direct posterior cov
-    cov_a = res.mixture.post_a.cov if res.mixture is not None else None
-    cov_b = res.mixture.post_b.cov if res.mixture is not None else None
+    # model A variance = bias posterior; model B variance = direct posterior
+    var_a = res.mixture.post_a.var if res.mixture is not None else None
+    var_b = res.mixture.post_b.var if res.mixture is not None else None
     payload = _clean(
         {
             "params": {"k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
@@ -1006,6 +1085,7 @@ def debias(
                     "obs_cate": obs,
                     "bias_obs": bias,
                     "noise_var": nv,
+                    **({"reason": eff.reason} if eff.reason else {}),
                 }
                 for e, eff, used, obs, bias, nv in zip(
                     res.vknn.experiments, res.effects, res.used.tolist(),
@@ -1015,20 +1095,22 @@ def debias(
             "grid": {
                 "query": res.query,
                 "cate_raw": res.cate_raw,
-                "cate_debiased": _mean_sd(res.cate_debiased, cov_a),
-                "cate_direct": _mean_sd(res.cate_direct, cov_b),
+                "cate_debiased": _mean_sd(res.cate_debiased, var_a),
+                "cate_direct": _mean_sd(res.cate_direct, var_b),
                 "mixture": _mean_sd(
                     res.mixture.mean if res.mixture is not None
                     else np.full(res.cate_raw.shape[0], np.nan),
-                    res.mixture.cov if res.mixture is not None else None,
+                    res.mixture.var if res.mixture is not None else None,
                 ),
             },
             "diagnostics": res.diagnostics,
+            **({"ties": ties} if ties is not None else {}),
         }
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "dee_result.json").write_text(json.dumps(payload, indent=1))
     diag = res.diagnostics
+    _echo_ties(ds.n, ties)
     typer.echo(
         f"experiments: {diag['n_experiments']} repaired, "
         f"{diag['n_experiments_used']} used (m_prime={m_prime_used})"
@@ -1134,6 +1216,8 @@ def instruments(
                 "j_stat": est.j_stat, "j_p": est.j_p, "j_df": est.j_df,
                 "first_stage_F": est.first_stage_F, "partial_r2": est.partial_r2,
                 "weak_instrument": est.weak_instrument, "n_used": est.n_used,
+                "redundant_controls": est.extras.get("redundant_controls", 0),
+                "reason": est.extras.get("reason"),  # why tau is null; else null
             },
             # None when honest; the post-selection warning string when --no-honest.
             "caveat": res.extras.get("caveat"),
@@ -1156,9 +1240,13 @@ def instruments(
         ar = (f"AR CI=({est.ar_ci[0]:.3f},{est.ar_ci[1]:.3f})" if est.ar_ci is not None
               else f"AR set: {est.ar_kind}")
         j_txt = "n/a (just-identified)" if est.j_p is None else f"{est.j_p:.3f}"
+        reason = est.extras.get("reason")
         typer.echo(
-            f"2SLS tau={est.tau:.3f} CI=({est.ci[0]:.3f},{est.ci[1]:.3f})  {ar}  J p={j_txt}"
+            f"2SLS tau={est.tau:.3f} CI=({est.ci[0]:.3f},{est.ci[1]:.3f})  "
+            + (f"{ar}  J p={j_txt}" if reason is None else f"no estimate: {reason}")
         )
+        if redundant := est.extras.get("redundant_controls"):
+            typer.echo(f"{redundant} redundant control column(s) ignored")
     typer.echo(f"results: {out / 'instruments.json'}")
 
 
@@ -1294,7 +1382,7 @@ def _discover_did(
     covariates: str | None,
     q: int,
     seed: int,
-    degree: int,
+    degree: int | None,
     time: str | None,
     unit: str | None,
     bins: int,
@@ -1330,15 +1418,15 @@ def _discover_did(
     )
     window_grid = tuple(float(w) for w in windows.split(",")) if windows else None
     rng = np.random.default_rng(seed)
-    panel = build_panel(ds, bins=bins)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's
     # Gaussian profile GLR on binary treatments — resolve the default
     # combination exactly as natex.discover does (shared helper, 405a7ae);
     # an explicit --model bernoulli still raises inside suddds_scan.
     model = resolve_default_model(model, method)
+    panel, degree, left_out = default_panel(ds, bins=bins, degree=degree, model=model)
     res = suddds_scan(
         ds, windows=window_grid, restarts=restarts, model=model, method=method,
-        bins=bins, degree=degree, rng=rng, panel=panel,
+        bins=bins, degree=degree, dims=panel.dim_names, rng=rng, panel=panel,
     )
     if not res.discoveries:
         typer.echo("no qualifying discovery (no cutoff had two-sided support); nothing to report")
@@ -1352,6 +1440,8 @@ def _discover_did(
     # (issue #12): a full-panel background would leak the real jump into the
     # trend coefficients and fail clean discoveries.
     antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    change, role = treatment_shift(panel, top)
+    scan_note = nothing_to_compare(panel, top)
     effects = {}
     if ds.y is not None:
         for control in ("dd", "synthetic", "gess"):
@@ -1392,12 +1482,18 @@ def _discover_did(
                      "window": d.window, "llr": d.llr}
                     for d in res.top(20)
                 ],
+                # How the treatment moved in the top subset: see treatment_shift.
+                "treatment_change": change,
+                "subset_role": role,
+                "scan_note": scan_note,
                 "validation": {
                     "composition_p": comp.p_value,
                     "composition_passed": comp.passed,
+                    "composition_note": comp.note,
                     "anticipation_shifts": list(antic.shifts),
                     "anticipation_p_holm": antic.p_holm.tolist(),
                     "anticipation_passed": antic.passed,
+                    "anticipation_note": antic.note,
                 },
                 "effects": effects,
                 # spec 6b: always report what was searched.
@@ -1405,6 +1501,7 @@ def _discover_did(
                     "windows": list(res.windows), "restarts": res.restarts,
                     "method": res.method, "model": res.model,
                     "dims": list(panel.dim_names),
+                    "left_out_dims": left_out,
                     "bin_counts": dict(zip(panel.dim_names, panel.dim_sizes)),
                 },
             },
@@ -1412,9 +1509,23 @@ def _discover_did(
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(payload, indent=1))
-    typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
+    typer.echo(f"model={res.model}  degree={degree}  max LLR={rand.observed_max_llr:.2f}  "
+               f"scan p={rand.p_value:.3f}")
+    if left_out:
+        typer.echo(f"left out of the search (one value per date): {', '.join(left_out)}")
+    if scan_note:
+        typer.echo(f"no result: {scan_note}")
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
-    typer.echo(f"composition passed: {comp.passed}   anticipation passed: {antic.passed}")
+    change_txt = "undefined" if np.isnan(change) else f"{change:+.3f}"
+    divided = "; the effects are divided by it" if effects and effects["dd"]["dose"] else ""
+    typer.echo(
+        f"treatment change in it, relative to the other units: {change_txt} ({role}){divided}"
+    )
+    comp_txt, antic_txt = (
+        str(check.passed) if check.note is None else f"not computed ({check.note})"
+        for check in (comp, antic)
+    )
+    typer.echo(f"composition passed: {comp_txt}   anticipation passed: {antic_txt}")
     if effects:
         e = effects["dd"]
         # Issue #37: a bare 'p=nan' hid the randomization-test refusal; name

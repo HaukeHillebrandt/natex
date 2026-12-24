@@ -39,6 +39,7 @@ class EffectEstimate:
     n_used: int = 0  # members with finite y actually used
     ar_ci: tuple[float, float] | None = None  # weak-IV-robust AR/Fieller interval (2SLS only)
     ar_kind: str | None = None  # "interval" | "empty" | "disjoint" | "unbounded"
+    reason: str | None = None  # why the estimate is NaN, when it could not be computed
 
 
 def _oriented_side(Tm: np.ndarray, group1: np.ndarray) -> np.ndarray:
@@ -87,7 +88,7 @@ def _package(tau, se, method, fs_jump, fs_t, n_used, ar_ci=None, ar_kind=None):
     )
 
 
-def _nan_estimate(method, fs_jump, fs_t, n_used):
+def _nan_estimate(method, fs_jump, fs_t, n_used, reason=None):
     """Underdetermined estimate: NaN effect (never 0.0), instrument flagged weak."""
     nan = float("nan")
     return EffectEstimate(
@@ -99,12 +100,15 @@ def _nan_estimate(method, fs_jump, fs_t, n_used):
         first_stage_t=fs_t,
         weak_instrument=True,
         n_used=n_used,
+        reason=reason,
     )
 
 
 def _wald_first_stage(Tm: np.ndarray, g: np.ndarray):
     n1, n0 = int(g.sum()), int((~g).sum())
     dt = Tm[g].mean() - Tm[~g].mean()
+    if min(n1, n0) < 2:  # a single row has no variance
+        return float(dt), float("nan"), float("nan")
     vt = Tm[g].var(ddof=1) / n1 + Tm[~g].var(ddof=1) / n0
     fs_se = float(np.sqrt(vt))
     if fs_se > 0:
@@ -114,7 +118,7 @@ def _wald_first_stage(Tm: np.ndarray, g: np.ndarray):
         # a nonzero jump over a zero se is an infinitely strong first stage.
         fs_t = float(np.copysign(np.inf, dt))
     else:
-        fs_t = float("nan")  # constant T (or single-point side: NaN variance)
+        fs_t = float("nan")  # constant T
     return float(dt), float(fs_t), float(vt)
 
 
@@ -150,6 +154,20 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     if not g.any() or g.all():
         return _nan_estimate("2sls", *_fallback_first_stage(T_all, s_all, g1_all, "2sls"), n_used)
     gf = g.astype(float)
+    # A side with one distinct running value has a level but no slope: the four
+    # columns below lose a rank, and neither the effect nor the first stage is
+    # identified. Judged on the recorded values, because the noise of
+    # Dataset.break_ties makes values different but adds no slope.
+    r = dataset.standardize(dataset.Z_recorded[[d.center_index, *m[keep]]]) @ d.normal
+    r = (r[1:] - r[0]) / max(float(np.ptp(r)), np.finfo(float).tiny)
+    if np.linalg.matrix_rank(np.c_[np.ones(n_used), r, r * gf, gf]) < 4:
+        nan = float("nan")
+        return _nan_estimate(
+            "2sls", nan, nan, n_used,
+            reason="one side of the cut has only one value of the running variable, so its "
+                   "slope cannot be estimated; use a larger k, or the Wald estimate, "
+                   "which ignores the slope",
+        )
     controls = np.c_[np.ones(n_used), s, s * gf]
     Zmat = np.c_[controls, gf]
     Xmat = np.c_[controls, Tm]
@@ -162,8 +180,9 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     fs_jump, fs_t = _first_stage(Tm, controls, gf)
     # Weak-IV-robust AR/Fieller set (audit section 3 adopted): k = 1 with the
     # frozen oriented side indicator as the instrument and [1, s, s*g] as the
-    # partialled controls, on the same finite-y rows. n_used >= 8 guarantees
-    # dof = n - 3 - 1 >= 4, so the set is always defined here.
+    # partialled controls, on the same finite-y rows. n_used >= 8 gives
+    # dof = n - 3 - 1 >= 4, and two running values per side leave variation in
+    # the instrument after partialling, so the set is defined here.
     ar = ar_confidence_set(ym, Tm, gf[:, None], controls=np.c_[s, s * gf])
     return _package(
         beta[-1],
@@ -198,6 +217,8 @@ def wald_estimate(dataset: Dataset, d: Discovery) -> EffectEstimate:
     n1, n0 = int(g.sum()), int((~g).sum())
     dy = ym[g].mean() - ym[~g].mean()
     tau = dy / dt
+    if min(n1, n0) < 2:  # no variance, so no standard error (NaN, never 0.0)
+        return _package(tau, float("nan"), "wald", dt, fs_t, n_used)
     vy = ym[g].var(ddof=1) / n1 + ym[~g].var(ddof=1) / n0
     # Full delta method for the ratio dy/dt (issue #32): y and T share the
     # same observations, so Cov(dy, dt) = Cov(y,T|side1)/n1 + Cov(y,T|side0)/n0
@@ -205,8 +226,7 @@ def wald_estimate(dataset: Dataset, d: Discovery) -> EffectEstimate:
     # the SE wrong in both directions — anti-conservative whenever
     # dy*Cov(dy, dt) < 0 — and reported SE 0.268 for the exactly proportional
     # y = 2T case whose ratio has zero sampling variance. The existing clamp
-    # keeps that case's roundoff (~-1e-17) from producing NaN; a single-member
-    # side still yields NaN via var/cov with ddof=1 (NaN-never-0.0).
+    # keeps that case's roundoff (~-1e-17) from producing NaN.
     cyt = np.cov(ym[g], Tm[g], ddof=1)[0, 1] / n1 + np.cov(ym[~g], Tm[~g], ddof=1)[0, 1] / n0
     se = float(np.sqrt(max(vy / dt**2 + (dy**2 / dt**4) * vt - 2.0 * (dy / dt**3) * cyt, 0.0)))
     return _package(tau, se, "wald", dt, fs_t, n_used)

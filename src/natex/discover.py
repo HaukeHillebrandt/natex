@@ -10,30 +10,38 @@ failures are recorded, never dropped, and never fabricate numbers
 (``llr``/``p_value`` stay ``None``; NaN serializes to null, never 0).
 
 Statistics are reused verbatim from the scan/validate/estimate modules —
-this module adds NO new inference code (audit 1 lineage). Discovery never
+this module adds NO new inference code (audit 1 lineage) except one
+multiplication: the best configuration's p times the number scanned
+(:func:`_correct_for_search`). Discovery never
 reads the outcome; effects are estimated only when the candidate names one.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from natex.data.spec import Dataset, DatasetSpec
+from natex.data.spec import MIN_RUNNING_VALUES, Dataset, DatasetSpec
 from natex.did.controls import gess_control
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
-from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.did.effects import did_effect, tau_randomization_test, treatment_shift
+from natex.did.suddds import (
+    default_panel,
+    nothing_to_compare,
+    one_date_switch,
+    resolve_default_model,
+    suddds_scan,
+)
 from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
-from natex.rdd.lord3 import lord3_scan
+from natex.rdd.lord3 import LoRD3Result, lord3_scan
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
 from natex.validate.density import density_test
@@ -52,11 +60,24 @@ from natex.validate.randomization import randomization_test
 _BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse": False,
                     "n_coarse": 2000, "bins": 4, "restarts": 8, "method": "single_delta",
                     "model": "auto", "windows": None, "report_top_m": 20,
+                    # did only: None = chosen per treatment (default_panel).
+                    "did_degree": None,
                     # issue #55: None (default refusal) | "permutation" — opt-in
                     # effect-leg inference when the placebo pool is unusable.
-                    "fallback_inference": None}
+                    "fallback_inference": None,
+                    # Most null replicas for calibrating the best configuration
+                    # again (_correct_for_search); enough for 500 configurations.
+                    "q_rerun_max": 9999}
 
 _DESIGNS = ("auto", "rdd", "did")
+
+# Tied running values: with a larger share of centers that could not be cut, a
+# scan is inconclusive (it can miss a jump, or place it elsewhere).
+MAX_UNCUT_SHARE = 0.10
+
+# Rows that share a running value AND their treatment (shared_treatment): above
+# this the scan's p, which counts every row on its own, is too small.
+MAX_SHARED_TREATMENT = 0.9
 
 # Per-config failures that are isolated (status="failed", sweep continues);
 # never a bare except — programming errors still propagate.
@@ -168,14 +189,21 @@ class DiscoverReport:
 
     configs: list[ConfigRecord]
     searched: dict  # spec 6b coverage: counts, effective budget, candidate split
-    best_index: int | None  # argmax llr over scanned configs; None if none scanned
+    best_index: int | None  # see best(); None if none scanned
     guidance_log_path: str | None
+    # best()'s p corrected for the number of configurations it was picked
+    # from, see _correct_for_search; None if none scanned
+    multiplicity: dict | None = None
 
     def best(self) -> ConfigRecord | None:
         """The scanned config with the smallest fitted-null p, ties broken by
         LLR. Raw LLRs are not comparable across configurations with different
         forcing dimensions (a random decoy in one dimension can out-score a
-        real jump in three), so the calibrated p ranks first."""
+        real jump in three), so p ranks first.
+
+        Its ``p_value`` is valid for that configuration alone. As the smallest
+        of all scanned ones it is NOT calibrated for the search: judge the
+        design on ``multiplicity["p_corrected"]``."""
         return None if self.best_index is None else self.configs[self.best_index]
 
     def to_json(self) -> str:
@@ -184,6 +212,7 @@ class DiscoverReport:
             "searched": self.searched,
             "best_index": self.best_index,
             "guidance_log_path": self.guidance_log_path,
+            "multiplicity": self.multiplicity,
         }
         return json.dumps(jsonable(payload), indent=1)
 
@@ -241,7 +270,8 @@ def enumerate_role_configs(
 
     Also excluded, with the reason recorded in the returned role-space dict:
     time-like forcing columns (calendar time is a before/after contrast, not
-    a scannable running variable) and treatments that are a global
+    a scannable running variable), columns that count the rows of the file,
+    and treatments that are a global
     deterministic step in a time column (:func:`mechanical_step_column`: the
     scan would re-find the design's own adoption boundary, issue #52). The
     bound configuration from :func:`enumerate_configs` is always scanned
@@ -272,6 +302,16 @@ def enumerate_role_configs(
             continue
         treatments.append(t)
 
+    excluded += [{
+        "column": c.name, "role": "forcing",
+        "reason": (
+            "counts the rows of the file: in a file sorted by treatment it switches at one "
+            "point, whatever decided the treatment. If it is a real rank, name it as the "
+            "running variable (natex discover --forcing)"
+        ),
+        "row_number": True,
+    } for c in profile.columns if c.is_row_number]
+
     forcing: list[str] = []
     for z in dict.fromkeys(profile.forcing_candidates):
         if z not in df.columns or z in treatments:
@@ -281,8 +321,10 @@ def enumerate_role_configs(
                 "column": z, "role": "forcing",
                 "reason": (
                     "time-like column: calendar time is a before/after contrast, "
-                    "not a scannable running variable"
+                    "not a scannable running variable. If it is a birth year or a "
+                    "duration, name it: natex discover --forcing"
                 ),
+                "time_like": True,
             })
             continue
         if z in known_outcomes:
@@ -346,7 +388,9 @@ def _effective_budget(search_plan: SearchPlan | None, budget: dict | None) -> di
     ``additionalProperties: true`` (Epoch dogfood finding 3): unknown keys
     (e.g. a ``note``) are advertised as acceptable, so they are ignored here
     rather than crashing the plan discover solicited. The explicit ``budget``
-    argument is caller-typed and still raises on unknown keys.
+    argument is caller-typed and still raises on unknown keys. An explicit
+    ``degree`` applies to did as well unless ``did_degree`` is given; a plan's
+    hint does not, so did keeps choosing its own.
     """
     eff = dict(_BUDGET_DEFAULTS)
     plan_budget = search_plan.budget if search_plan else {}
@@ -358,6 +402,8 @@ def _effective_budget(search_plan: SearchPlan | None, budget: dict | None) -> di
             f"unknown budget keys: {unknown}; known keys: {sorted(_BUDGET_DEFAULTS)}"
         )
     eff.update(src)
+    if "degree" in src and "did_degree" not in src:
+        eff["did_degree"] = src["degree"]
     return eff
 
 
@@ -373,6 +419,13 @@ def _candidate_error(candidate: DesignCandidate, df: pd.DataFrame) -> str | None
         return f"forcing columns must be numeric: {bad}"
     if candidate.time is not None and not pd.api.types.is_numeric_dtype(df[candidate.time]):
         return f"time column must be numeric: {candidate.time}"
+    if candidate.design == "did" and mechanical_step_column(
+        df, candidate.treatment, [candidate.time]
+    ):
+        return (
+            f"treatment {candidate.treatment!r} switches in all rows at one {candidate.time}: "
+            "no comparison group"
+        )
     return None
 
 
@@ -418,6 +471,32 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
     return Dataset(data.df_input, new_spec)
 
 
+def _known_outcomes(data: Dataset, records: list[ConfigRecord]) -> set[str]:
+    """Every candidate's outcome plus the bound spec's (issue #7)."""
+    known = {r.candidate.outcome for r in records if r.candidate.outcome is not None}
+    if data.spec.outcome is not None:
+        known.add(data.spec.outcome)
+    return known
+
+
+def best_dataset(data: Dataset, report: DiscoverReport) -> Dataset:
+    """The dataset behind ``report.best()``, given the one the run STARTED from.
+
+    The run scans many configurations, so ``data`` usually binds another
+    treatment, outcome or forcing than the reported one: figures, papers and
+    follow-up estimates of the reported configuration need this dataset. With
+    repeated running values it carries the noise of the reported scan
+    (``Dataset.break_ties``), so a new scan of it finds the reported jump.
+    Returns ``data`` when it won without noise, or when nothing was scanned.
+    """
+    best = report.best()
+    if best is None:
+        return data
+    ds = _dataset_for(data, best.candidate, _known_outcomes(data, report.configs))
+    ties = best.summary.get("ties")
+    return ds if ties is None else ds.break_ties(ties["noise_seed"])
+
+
 def _effects_for(ds: Dataset, top) -> dict:
     """``{method: {tau, se, ci, first_stage_t, weak_instrument}}`` at ``top``."""
     effects: dict = {}
@@ -426,6 +505,7 @@ def _effects_for(ds: Dataset, top) -> dict:
             "tau": est.tau, "se": est.se, "ci": list(est.ci),
             "first_stage_t": est.first_stage_t,
             "weak_instrument": est.weak_instrument,
+            **({"reason": est.reason} if est.reason else {}),
         }
     return effects
 
@@ -447,10 +527,89 @@ def _effects_by_outcome(ds: Dataset, top, outcome_candidates) -> dict:
     return by_outcome
 
 
-def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
-             hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
-    """LoRD3 scan + randomization/placebo/density + local 2SLS effects."""
-    k, q, degree = int(budget["k"]), int(budget["q"]), int(budget["degree"])
+def shared_treatment(t: np.ndarray, x: np.ndarray, k: int) -> float | None:
+    """How far single values of ``x`` stand out in their mean treatment, against
+    rows that are treated one by one (about 0.4, or less).
+
+    The null of the scan draws every row on its own. The inhabitants of a
+    village, a person measured in five years, the years of a state share the
+    running value AND the treatment: a few dozen groups then look like hundreds
+    of rows, and a lottery between the groups passes as a cutoff.
+
+    A repeated value stands out when its mean treatment is above, or below,
+    those of BOTH values next to it: the smaller of the two squared distances,
+    over the variance that exchanging all rows of the three values would give.
+    A value counts at most k / 2 rows, one side of a neighborhood. A cutoff
+    moves the treatment one way and adds 0, and so does every step of an amount
+    in tiers; a single treated village among untreated ones adds a lot. The
+    average is over the values near which the treatment varies, and six zeros:
+    a few repeated values must not decide by chance. None without any. Reads
+    no outcome.
+    """
+    values, at, n = np.unique(x, return_inverse=True, return_counts=True)
+    if values.size < 3:
+        return None
+    total, squares = np.bincount(at, t), np.bincount(at, t * t)
+    mean, scale = total / n, 1.0 / np.minimum(n, k / 2.0)
+    rows, total3, squares3 = (v[:-2] + v[1:-1] + v[2:] for v in (n, total, squares))
+    var = (squares3 - total3**2 / rows) / np.maximum(rows - 1, 1)
+    use = (n[1:-1] > 1) & (var > 1e-12 * np.var(t))
+    if not use.any():
+        return None
+    left, right = mean[1:-1] - mean[:-2], mean[1:-1] - mean[2:]
+    out = np.minimum(left**2 / (scale[1:-1] + scale[:-2]), right**2 / (scale[1:-1] + scale[2:]))
+    out = np.where(left * right > 0, out, 0.0)[use] / var[use]
+    return float(out.sum() / (out.size + 6))
+
+
+def tie_report(ds: Dataset, res: LoRD3Result) -> dict | None:
+    """What tied running values did to a scan of ``ds``; None without ties.
+
+    ``ds`` is the copy from ``Dataset.break_ties``. ``inconclusive`` says in
+    words why the scan proves neither a jump nor its absence, or is None: too
+    many centers could not be cut, or ties are left because every forcing
+    column has too few different values to take noise. ``grouped`` is there only
+    when rows with the same value are treated alike (:func:`shared_treatment`)
+    in the column along which the best cut runs: it says in words why a small p
+    then proves nothing. A cut along another column (age, within villages) does
+    not compare the groups.
+    """
+    if not ds.n_tied:
+        return None
+    n_centers = ds.n if res.centers is None else len(res.centers)
+    why = []
+    if res.n_uncut > MAX_UNCUT_SHARE * n_centers:
+        why.append(f"{res.n_uncut} of {n_centers} neighborhoods could not be cut (tied values)")
+    n_values = {c: ds.df[c].nunique() for c in ds.spec.forcing}
+    if max(n_values.values()) < MIN_RUNNING_VALUES:  # no column took noise: the ties are left
+        why += [f"{c} has only {m} different value{'s' * (m != 1)}" for c, m in n_values.items()]
+        why.append(f"natex needs {MIN_RUNNING_VALUES} to tell a jump from a slope")
+    moved = (ds.Z != ds.Z_recorded).any(axis=0)
+    groups = None
+    if res.discoveries:
+        j = int(np.argmax(np.abs(res.discoveries[0].normal)))
+        shared = shared_treatment(ds.T, ds.Z_recorded[:, j], res.k)
+        if shared is not None and shared > MAX_SHARED_TREATMENT:
+            groups = ds.spec.forcing[j]
+    return {
+        "n_tied_rows": ds.n_tied,
+        "noise_in": [c for c, m in zip(ds.spec.forcing, moved, strict=True) if m],
+        "noise_seed": ds.noise_seed,
+        "n_centers": n_centers, "n_uncut": res.n_uncut,
+        "inconclusive": "; ".join(why) or None,
+        **({} if groups is None else {"grouped": (
+            f"rows with the same {groups} are treated alike, so they are not "
+            "separate cases and the scan p is too small; use one row per value and name "
+            "the column (natex discover --forcing)"
+        )}),
+    }
+
+
+def _rdd_search(ds: Dataset, budget: dict, rng: np.random.Generator) -> tuple:
+    """``(scan, coarse_block, calibrate)``: the LoRD3 scan of ``ds`` and
+    ``calibrate(q)``, its randomization test with q replicas that are searched
+    the way ``ds`` was (coarse-to-fine or in full)."""
+    k, degree = int(budget["k"]), int(budget["degree"])
     coarse_block, geometry, search = None, None, None
     if budget["coarse"]:
         # Geometry depends only on Z_std (identical across null replicas):
@@ -472,16 +631,32 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
         )
     else:
         res = lord3_scan(ds, k=k, degree=degree, rng=rng)
+
+    def calibrate(n_replicas: int):
+        return randomization_test(ds, res, Q=n_replicas, rng=rng,
+                                  scan_kwargs={"k": k, "degree": degree},
+                                  geometry=geometry, search=search)
+
+    return res, coarse_block, calibrate
+
+
+def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
+             hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
+    """LoRD3 scan + randomization/placebo/density + local 2SLS effects."""
+    ds = ds.break_ties(rng)  # once: every step below reads the same values
+    res, coarse_block, calibrate = _rdd_search(ds, budget, rng)
+    ties = tie_report(ds, res)
     if not res.discoveries:
-        raise ValueError("no scoreable neighborhood")
-    rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
-                              geometry=geometry, search=search)
+        cause = f": {ties['inconclusive']}" if ties and ties["inconclusive"] else ""
+        raise ValueError(f"no scoreable neighborhood{cause}")
+
+    rand = calibrate(int(budget["q"]))
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
     dens = density_test(ds, top)
     summary = {
         "design": "rdd",
-        "center_z": ds.Z[top.center_index].tolist(),
+        "center_z": ds.Z_recorded[top.center_index].tolist(),
         "normal": top.normal.tolist(),
         "forcing_influence": dict(
             zip(ds.spec.forcing, np.abs(top.normal).tolist(), strict=True)
@@ -498,6 +673,8 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
         "density_se": dens.se,
         "coarse": coarse_block,
     }
+    if ties is not None:
+        summary["ties"] = ties
     # Advisory hooks after validation, before effects (spec 6c); the audit
     # fires even when outcome is None — it is about the design, and a veto is
     # a flag only: effects below are computed regardless.
@@ -510,7 +687,7 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
     # AFTER the hooks so their payloads stay byte-stable across the feature.
     summary["top_discoveries"] = [
         {
-            "center_z": ds.Z[d.center_index].tolist(),
+            "center_z": ds.Z_recorded[d.center_index].tolist(),
             "llr": d.llr,
             "normal": d.normal.tolist(),
             "forcing_influence": dict(
@@ -519,15 +696,22 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
         }
         for d in res.top(int(budget["report_top_m"]))
     ]
-    summary["effects"] = _effects_for(ds, top) if ds.y is not None else {}
+    summary["effects"] = {}
+    if ds.y is not None:
+        try:
+            summary["effects"] = _effects_for(ds, top)
+        except _CONFIG_EXCEPTIONS as exc:
+            # Never lose a finished scan to its effect step.
+            summary["effects"] = {"error": str(exc)}
     summary["effects_by_outcome"] = _effects_by_outcome(ds, top, outcome_candidates)
-    return float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary
+    return (float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary,
+            calibrate)
 
 
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
              hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
     """SuDDDS scan + panel randomization/composition/anticipation + effects."""
-    q, degree, bins = int(budget["q"]), int(budget["degree"]), int(budget["bins"])
+    q, bins = int(budget["q"]), int(budget["bins"])
     windows = budget["windows"]
     if windows is not None:
         windows = tuple(float(w) for w in windows)
@@ -538,20 +722,26 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     # model='bernoulli' still raises inside suddds_scan.
     method = budget["method"]
     model = resolve_default_model(budget["model"], method)
-    panel = build_panel(ds, bins=bins)
+    panel, degree, left_out = default_panel(ds, bins=bins, degree=budget["did_degree"],
+                                            model=model)
     res = suddds_scan(ds, windows=windows, restarts=int(budget["restarts"]),
-                      model=model, method=method,
+                      model=model, method=method, dims=panel.dim_names,
                       bins=bins, degree=degree, rng=rng, panel=panel)
     if not res.discoveries:
         raise ValueError("no qualifying discovery")
-    rand = panel_randomization_test(ds, res, Q=q, rng=rng,
-                                    scan_kwargs={"bins": bins, "degree": degree})
+
+    def calibrate(n_replicas: int):
+        return panel_randomization_test(ds, res, Q=n_replicas, rng=rng,
+                                        scan_kwargs={"bins": bins, "degree": degree})
+
+    rand = calibrate(q)
     top = res.discoveries[0]
     comp = composition_test(panel, top)
     # anticipation_test refits its own nuisance on the pre-period sub-panel
     # (issue #12): a full-panel background would leak the real jump into the
     # trend coefficients and fail clean discoveries.
     antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    change, role = treatment_shift(panel, top)
     summary = {
         "design": "did",
         "subset_values": top.subset_values,
@@ -560,16 +750,26 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         "llr": top.llr,
         "p_value": rand.p_value,
         "null_kind": rand.null_kind,
+        # The scan cannot see which side moved: say how the treatment changed here.
+        "treatment_change": change,
+        "subset_role": role,
+        "scan_note": nothing_to_compare(panel, top),
         "composition_passed": comp.passed,
+        "composition_note": comp.note,  # why a check could not be computed
         "anticipation_passed": antic.passed,
+        "anticipation_note": antic.note,
         "searched_windows": list(res.windows),
         "restarts": res.restarts,
+        "degree": degree,
+        "searched_dims": list(panel.dim_names),  # the columns that groups were formed from
+        "one_date_switch": one_date_switch(panel),  # (units that switch, all units) or None
+        "left_out_dims": left_out,
     }
     # Advisory hooks after validation, before effects (spec 6c) — see _run_rdd.
     hooks.interpret(summary)
     hooks.audit({"p_value": rand.p_value, "null_kind": rand.null_kind,
-                 "composition_passed": comp.passed,
-                 "anticipation_passed": antic.passed}, summary)
+                 "composition_passed": comp.passed, "composition_note": comp.note,
+                 "anticipation_passed": antic.passed, "anticipation_note": antic.note}, summary)
     # Issue #36: per-discovery localization table — see _run_rdd (appended
     # after the hooks so their payloads stay byte-stable).
     summary["top_discoveries"] = [
@@ -608,7 +808,69 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         if review is not None:
             effects["gess"]["vetoed_by_guidance"] = bool(review.get("veto", False))
     summary["effects"] = effects
-    return float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary
+    return (float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary,
+            calibrate)
+
+
+def _rank_key(rec: ConfigRecord) -> tuple[float, float]:
+    """Smallest p first, ties by the larger LLR; missing values last."""
+    p, v = rec.p_value, rec.llr
+    p = p if p is not None and np.isfinite(p) else float("inf")
+    v = v if v is not None and np.isfinite(v) else float("-inf")
+    return (p, -v)
+
+
+_LEVEL = 0.05  # what the corrected p is compared with; a test ties it to the survey's ALPHA
+
+
+def _times(p: float, m: int) -> float:
+    """Bonferroni. Rounded, so that 12 * (1/240) is 0.05 and not a hair above.
+    The order inside min keeps a missing p missing (NaN)."""
+    return min(round(m * p, 12), 1.0)
+
+
+def _correct_for_search(records: list[ConfigRecord], best_index: int | None,
+                        calibrate: Callable | None, budget: dict) -> dict | None:
+    """The best configuration's p, corrected for being the best of m.
+
+    Every scanned p is valid for its own configuration. The smallest of m of
+    them is below 0.05 far more often than 5% of the time when there is
+    nothing to find, so it is multiplied by m. With q replicas the product
+    cannot go below m / (q + 1), which is too coarse or even above 0.05. So
+    the best configuration ALONE is calibrated again with m (q + 1) - 1 fresh
+    replicas, about as many as the whole scan used, unless its p is above 0.05
+    anyway. The product then moves in steps of 1 / (q + 1), like the p of a
+    single configuration. Over pure noise it ends at or below 0.05 in at most
+    m * (0.05 / m) = 5% of the searches, however the best one was picked.
+
+    ``q_rerun_max`` caps the rerun. ``p_corrected`` stays None, with the
+    reason in ``unresolved``, when the cap is below the 20 m - 1 replicas that
+    can reach 0.05 at all, or when the rerun fails: that is no evidence for or
+    against the design.
+    """
+    if best_index is None:
+        return None
+    m = sum(r.status == "scanned" for r in records)
+    p, q = records[best_index].p_value, int(budget["q"])
+    needed, limit = round(m / _LEVEL) - 1, int(budget["q_rerun_max"])
+    n_replicas = min(m * (q + 1) - 1, limit)
+    block = {"n_configs": m, "p_value": p, "q": q, "p_rerun": None, "q_rerun": None,
+             "p_corrected": None, "unresolved": None}
+    if p > _LEVEL or q >= max(needed, n_replicas):  # settled by the first pass
+        block["p_corrected"] = _times(p, m)
+    elif n_replicas < needed:
+        block["unresolved"] = (
+            f"{m} configurations need {needed} null replicas, the limit is {limit} "
+            "(budget key q_rerun_max)"
+        )
+    else:
+        try:
+            p = float(calibrate(n_replicas).p_value)
+        except _CONFIG_EXCEPTIONS as exc:
+            block["unresolved"] = f"the rerun of the best of {m} configurations failed: {exc}"
+        else:
+            block.update(p_rerun=p, q_rerun=n_replicas, p_corrected=_times(p, m))
+    return block
 
 
 def discover(
@@ -650,6 +912,12 @@ def discover(
     ``top_discoveries`` table — the ``budget["report_top_m"]`` (default 20)
     LLR-ranked discoveries with their locations (issue #36: localization work
     needs more than the single best ``center_z``).
+
+    Each configuration's p is valid for that configuration alone. The best
+    one's, corrected for the number scanned, is in ``report.multiplicity``
+    (:func:`_correct_for_search`): it may take a rerun of that one
+    configuration with more replicas, after all scans and from the same
+    ``rng``, so no other number changes.
 
     With ``guidance``, three ADVISORY hooks fire per scanned config, in this
     order (the contract MockBackend response lists rely on):
@@ -725,14 +993,13 @@ def discover(
     # Issue #7: every candidate's outcome (plus the bound spec's) is reserved
     # from every scan's covariates — an outcome named by ONE candidate must
     # never feed another candidate's background model or listwise deletion.
-    known_outcomes = {r.candidate.outcome for r in records if r.candidate.outcome is not None}
-    if data.spec.outcome is not None:
-        known_outcomes.add(data.spec.outcome)
+    known_outcomes = _known_outcomes(data, records)
 
     # -- sequential execution within budget ------------------------------------
     max_configs = eff_budget["max_configs"]
     n_attempted = 0
-    for rec in records:
+    best_index = best_calibrate = None
+    for i, rec in enumerate(records):
         if rec.status == "invalid":
             continue
         if max_configs is not None and n_attempted >= int(max_configs):
@@ -749,7 +1016,7 @@ def discover(
             rec.n_rows_used = ds.n_rows_used
             rec.row_loss = ds.top_row_loss()
             runner = _run_rdd if rec.candidate.design == "rdd" else _run_did
-            llr, p_value, n_disc, summary = runner(
+            llr, p_value, n_disc, summary, calibrate = runner(
                 ds, eff_budget, rng, hooks, outcome_candidates or ()
             )
         except _CONFIG_EXCEPTIONS as exc:
@@ -761,6 +1028,10 @@ def discover(
         rec.p_value = p_value
         rec.n_discoveries = n_disc
         rec.summary = summary
+        if best_index is None or _rank_key(rec) < _rank_key(records[best_index]):
+            best_index, best_calibrate = i, calibrate
+        del calibrate  # holds a whole scan: only the best one's stays in memory
+    multiplicity = _correct_for_search(records, best_index, best_calibrate, eff_budget)
 
     searched = {
         "n_total": len(records),
@@ -780,22 +1051,12 @@ def discover(
         "excluded": list(role_space["excluded"]) if role_space is not None else [],
     }
 
-    scanned_idx = [i for i, r in enumerate(records) if r.status == "scanned"]
-    best_index = None
-    if scanned_idx:
-        def _rank_key(i: int) -> tuple[float, float]:
-            p, v = records[i].p_value, records[i].llr
-            p = p if p is not None and np.isfinite(p) else float("inf")
-            v = v if v is not None and np.isfinite(v) else float("-inf")
-            return (p, -v)
-
-        best_index = min(scanned_idx, key=_rank_key)
-
     report = DiscoverReport(
         configs=records,
         searched=searched,
         best_index=best_index,
         guidance_log_path=guidance_log_path,
+        multiplicity=multiplicity,
     )
     if out is not None:
         report.save(out)

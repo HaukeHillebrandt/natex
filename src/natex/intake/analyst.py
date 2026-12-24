@@ -187,6 +187,8 @@ class IntakeReport:
             and not (roles.get(col) in ("ignore", "time", "unit") and col not in used)
         ]
         if c.design == "rdd":
+            df2 = without_row_numbers(df2, self.profile, self.search_plan)
+            covariates = [col for col in covariates if col in df2.columns]
             spec = DatasetSpec(
                 treatment=c.treatment, outcome=c.outcome,
                 forcing=list(c.forcing), covariates=covariates,
@@ -236,6 +238,22 @@ def _candidate_columns(c: DesignCandidate) -> list[str]:
     return cols
 
 
+def without_row_numbers(
+    df: pd.DataFrame, profile: IntakeProfile, search_plan: SearchPlan
+) -> pd.DataFrame:
+    """``df`` without the columns that only count its rows, for the rdd scan.
+
+    In a file sorted by treatment such a number predicts the treatment
+    perfectly: as a running variable it is a false cutoff, and as a covariate
+    it hides the real one. A column that a planned design names stays.
+    """
+    named = {col for c in search_plan.ranked() for col in _candidate_columns(c)}
+    return df.drop(columns=[
+        c.name for c in profile.columns
+        if c.is_row_number and c.name in df.columns and c.name not in named
+    ])
+
+
 def study(
     csv_or_df: str | Path | pd.DataFrame,
     context: str | None = None,
@@ -243,6 +261,7 @@ def study(
     rng: np.random.Generator | None = None,
     out: str | Path | None = None,
     strict: bool = False,
+    time: str | None = None,
 ) -> IntakeReport:
     """Stage-0 analyst pass: profile -> understand -> prepare -> search_plan.
 
@@ -253,7 +272,8 @@ def study(
     naming the step). When ``out`` is given, every request+response (including
     fallbacks) is appended to ``out/guidance_log.jsonl`` and the report is
     saved to ``out``. The PrepPlan subsample seed is drawn from ``rng`` and
-    stored IN the plan, so the serialized plan replays bitwise.
+    stored IN the plan, so the serialized plan replays bitwise. ``time`` declares
+    a calendar-time column: it is profiled as time-like whatever its name.
     """
     if rng is None:
         raise ValueError("pass an explicit numpy Generator (reproducibility contract)")
@@ -290,7 +310,7 @@ def study(
             errors.append(f"{request.task}: {exc} -- fell back to NullBackend heuristics")
             return validate(fallback.complete(request).content)
 
-    prof = profile(df)
+    prof = profile(df, time_column=time)
     prof_dict = json.loads(prof.to_json())
 
     understanding: Understanding = ask(
@@ -328,7 +348,7 @@ def study(
         prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
 
     df2, prep_log = prep_plan.apply(df)
-    prof2 = profile(df2)
+    prof2 = profile(df2, time_column=time)
 
     search_request = GuidanceRequest(
         task="search_plan",

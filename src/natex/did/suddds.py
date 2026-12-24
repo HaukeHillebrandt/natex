@@ -75,6 +75,100 @@ def resolve_default_model(model: str, method: str) -> str:
     if method == "single_delta" and model == "auto":
         return "normal"
     return model
+
+
+def policy_dates(panel: CategoricalPanel) -> tuple[np.ndarray, np.ndarray] | None:
+    """(last date before, first date after the switch) of every unit that switches.
+
+    None unless theta is a yes/no policy: 0/1, constant within every (unit,
+    time) cell, and no unit switches more than once. Never reads the outcome.
+    """
+    if set(np.unique(panel.theta).tolist()) != {0.0, 1.0}:
+        return None
+    order = np.lexsort((panel.theta, panel.t, panel.unit))
+    unit, t, theta = panel.unit[order], panel.t[order], panel.theta[order]
+    last = np.flatnonzero((unit[1:] == unit[:-1]) & (theta[1:] != theta[:-1]))
+    before, after = t[last], t[last + 1]
+    if last.size == 0 or np.unique(unit[last]).size < last.size or np.any(before == after):
+        return None
+    return before, after
+
+
+def one_date_switch(panel: CategoricalPanel) -> tuple[int, int] | None:
+    """``(units that switch, all units)`` of a yes/no policy (:func:`policy_dates`) that
+    starts on ONE date, or ends on one, else None. Units that switch in both directions
+    (jobs found and lost between two waves of a survey) are no policy."""
+    dates = policy_dates(panel)
+    if dates is None or dates[0].max() >= dates[1].min():
+        return None
+    order = np.lexsort((panel.t, panel.unit))
+    unit, theta = panel.unit[order], panel.theta[order]
+    steps = np.diff(theta)[unit[1:] == unit[:-1]]
+    if steps.min() < 0 < steps.max():
+        return None
+    return int(dates[0].size), int(np.unique(panel.unit).size)
+
+
+def default_panel(
+    dataset: Dataset, bins: int = 4, degree: int | None = None, model: str = "normal"
+) -> tuple[CategoricalPanel, int, list[str]]:
+    """``(panel, background degree, left-out columns)`` of the DEFAULT did search.
+
+    A yes/no policy (:func:`policy_dates`) that starts on ONE date gets no time
+    trend in the background (degree 0) when the normal model searches groups of
+    units. The policy's step is theta's only movement, so a trend shared by all
+    units absorbs part of it and tilts the units that never adopted the other
+    way — with almost no noise, so they won the search whenever a minority
+    adopted, with the sign of the effect reversed. Everything else keeps degree
+    1: several starting dates (degree 0 merges them into one step in between, a
+    false date that can pass both checks), a search without groups (it has no
+    wrong side) and the Bernoulli model (it finds the adopters either way).
+
+    Columns with one value per date (``post``, the date as text) are left out
+    for every yes/no policy under the normal model: they split time, not units,
+    and can hide the step from every group. An explicit ``degree`` always wins.
+    The entry points (:func:`natex.discover`, the CLI, the survey figure) all
+    call this so they cannot drift.
+    """
+    panel = build_panel(dataset, bins=bins)
+    left_out: list[str] = []
+    dates = None
+    if model == "normal":
+        df = dataset.df
+        by_time = df.groupby(dataset.spec.time)
+        if by_time.size().median() >= 2:  # else every column has one value per date
+            left_out = [c for c in panel.dim_names
+                        if df[c].nunique() > 1 and by_time[c].nunique().max() == 1]
+        keep = [c for c in panel.dim_names if c not in left_out]
+        units_only = build_panel(dataset, dims=keep, bins=bins) if left_out else panel
+        dates = policy_dates(units_only)
+    if dates is None:
+        return panel, 1 if degree is None else int(degree), []
+    if degree is None:  # one date = a single cutoff separates before from after in every unit
+        degree = 0 if units_only.dim_names and dates[0].max() < dates[1].min() else 1
+    return units_only, int(degree), left_out
+
+
+def nothing_to_compare(panel: CategoricalPanel, top: DiDDiscovery) -> str | None:
+    """Why a best score of 0 does not mean "no effect"; None when it is above 0.
+
+    It is 0 when theta never changes inside any profile, typically because a
+    searched column moves with the policy (its name, the date as text).
+    """
+    if top.llr > _TOL:
+        return None
+    unit = panel.unit
+    moving = [
+        name for j, name in enumerate(panel.dim_names)
+        if np.unique(np.column_stack([unit, panel.codes[:, j]]), axis=0).shape[0]
+        > np.unique(unit).size
+    ]
+    note = "no group could be compared before and after any date"
+    if moving:
+        note += f"; try without the columns that change within a unit: {', '.join(moving)}"
+    return note
+
+
 _MAX_ALTERNATIONS = 20
 _TOL = 1e-12
 _MAX_INIT_REDRAWS = 100

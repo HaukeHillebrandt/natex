@@ -23,6 +23,7 @@ from natex.did.panel import build_panel  # noqa: E402
 from natex.did.suddds import suddds_scan  # noqa: E402
 from natex.kink import KinkEstimate, regression_kink  # noqa: E402
 from natex.rdd.lord3 import lord3_scan  # noqa: E402
+from natex.report import figures as figures_mod  # noqa: E402
 from natex.report.bundle import ResultsBundle  # noqa: E402
 from natex.report.figures import (  # noqa: E402
     FigurePaths,
@@ -35,7 +36,11 @@ from natex.report.figures import (  # noqa: E402
     pretrend_plot,
     rdd_figures,
 )
-from report_helpers import make_did_bundle, make_rdd_bundle  # noqa: E402
+from report_helpers import (  # noqa: E402
+    make_did_bundle,
+    make_mismatch_bundle,
+    make_rdd_bundle,
+)
 
 
 def _assert_saved(paths: FigurePaths) -> None:
@@ -308,3 +313,59 @@ def test_import_guard_names_plot_extra(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
     with pytest.raises(ImportError, match=r"natex-discovery\[plot\]"):
         discovery_scatter(np.zeros((3, 1)), np.zeros(3), out_dir=tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# titles print years and cutoffs in full; bundle figures match the report
+# ---------------------------------------------------------------------------
+
+
+def _capture_titles(monkeypatch):
+    """Record every axes title at save time (figures close afterwards)."""
+    titles: list[str] = []
+    real = figures_mod._save
+
+    def spy(fig, out_dir, stem):
+        titles.extend(ax.get_title() for ax in fig.axes)
+        return real(fig, out_dir, stem)
+
+    monkeypatch.setattr(figures_mod, "_save", spy)
+    return titles
+
+
+def test_titles_print_years_and_cutoffs_in_full(monkeypatch, tmp_path):
+    """T0 = 2012 used to be titled 2.01e+03, a cutoff of 41313 as 4.13e+04."""
+    titles = _capture_titles(monkeypatch)
+    pretrend_plot([2010.0, 2011.0, 2012.0], [0.0, 0.1, 2.0], 2012.0, out_dir=tmp_path)
+    x = np.linspace(40000.0, 42000.0, 60)
+    bunching_hist(x, 41313.0, out_dir=tmp_path, p_value=0.0123456)
+    kink_fit_plot(x, x / 1000.0, 41313.0, 900.0, tmp_path / "kink")
+    assert any("T0 = 2012" in t for t in titles)
+    assert any("threshold = 41313 — p = 0.0123" in t for t in titles)  # p keeps 3 digits
+    assert any("cutoff = 41313" in t for t in titles)
+    assert not any("e+0" in t for t in titles)
+
+
+def test_rdd_figures_refuse_a_dataset_that_is_not_the_reported_one(tmp_path):
+    """The density p and the effects come from the bundle's best configuration:
+    drawing them over the starting treatment's data shows the wrong design."""
+    from natex.discover import best_dataset
+
+    bundle, report, start = make_mismatch_bundle(tmp_path)
+    with pytest.raises(ValueError, match="best_dataset"):
+        rdd_figures(bundle, start, lord3_scan(start, k=25, rng=np.random.default_rng(0)))
+    assert bundle.results["figures"] == []
+    won = best_dataset(start, report)
+    figs = rdd_figures(bundle, won, lord3_scan(won, k=25, rng=np.random.default_rng(0)))
+    assert set(figs) == {"discovery_scatter", "density_hist", "effect_forest"}
+
+
+def test_did_figures_refuse_a_discovery_that_is_not_the_reported_one(tmp_path):
+    from dataclasses import replace
+
+    bundle, _report, ds = make_did_bundle(tmp_path)
+    panel = build_panel(ds)
+    top = suddds_scan(ds, panel=panel, restarts=2, rng=np.random.default_rng(0)).discoveries[0]
+    with pytest.raises(ValueError, match="T0"):
+        did_figures(bundle, panel, replace(top, t0=top.t0 + 1.0))
+    assert bundle.results["figures"] == []

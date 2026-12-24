@@ -8,7 +8,9 @@ so ``natex survey`` and any re-render from a saved file share one path.
 
 Every number passes through the paper renderer's :func:`~natex.report.paper._fmt`
 (em dash for missing/non-finite — the strings "nan" and "None" never reach a
-rendered page). The HTML report is SELF-CONTAINED: inline CSS, every figure
+rendered page); locations and labels (``_LOCATION_KEYS``, time ranges, text
+values) pass through :func:`~natex.report.paper._fmt_loc` and are not rounded
+to three digits. The HTML report is SELF-CONTAINED: inline CSS, every figure
 PNG read from ``out_dir`` and embedded as a base64 data URI, no external
 requests; a missing PNG file degrades to the no-figure reason, never a
 broken ``<img>``. Status badges use the Okabe–Ito palette, matching
@@ -22,7 +24,7 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-from natex.report.paper import _fmt
+from natex.report.paper import _fmt, _fmt_loc
 from natex.survey.registry import FAMILIES, FAMILY_ORDER
 
 __all__ = ["SURVEY_BANNER", "render_survey_html", "render_survey_md"]
@@ -45,17 +47,25 @@ _BADGES = {
 }
 _UNKNOWN_BADGE = ("#666666", "?")
 
+# Values under these keys say WHERE, in units of a data column: never rounded.
+_LOCATION_KEYS = frozenset({
+    "t0", "window", "windows", "cutoff", "cutoffs", "threshold", "bandwidth",
+    "subset_values", "treated_adoption_times",
+})
 
-def _value_text(v) -> str:
-    """Compact human string for a nested JSON value; scalars via ``_fmt``
-    (so None/non-finite become the em dash at every depth)."""
+
+def _value_text(v, key: str = "", loc: bool = False) -> str:
+    """Compact human string for the (nested) JSON value stored under ``key``;
+    scalars via ``_fmt``, locations and text via ``_fmt_loc`` (so
+    None/non-finite become the em dash at every depth)."""
+    loc = loc or key in _LOCATION_KEYS
     if isinstance(v, dict):
-        inner = ", ".join(f"{k}: {_value_text(x)}" for k, x in v.items())
+        inner = ", ".join(f"{k}: {_value_text(x, str(k), loc)}" for k, x in v.items())
         return "{" + inner + "}" if inner else _EM
     if isinstance(v, (list, tuple)):
-        inner = ", ".join(_value_text(x) for x in v)
+        inner = ", ".join(_value_text(x, loc=loc) for x in v)
         return "[" + inner + "]" if inner else _EM
-    return _fmt(v)
+    return _fmt_loc(v) if loc or isinstance(v, str) else _fmt(v)
 
 
 def _said(v) -> str:
@@ -164,13 +174,15 @@ def _family_context(name: str, fam: dict, out_dir: Path | None) -> dict:
         "applicability_line": app_line,
         "override_line": over_line,
         "guidance_error": guidance_err,
-        "key_numbers": [(str(k), _fmt(v)) for k, v in (fam.get("key_numbers") or {}).items()],
+        "key_numbers": [
+            (str(k), _value_text(v, str(k))) for k, v in (fam.get("key_numbers") or {}).items()
+        ],
         "effect_columns": list(_EFFECT_COLUMNS),
         "effect_rows": _effect_rows(diagnostics.get("effects_by_outcome")),
         "figures": _figure_entries(fam, out_dir),
         "no_figure_reason": str(fam.get("no_figure_reason") or ""),
         "diagnostics": [
-            (str(k), _value_text(v))
+            (str(k), _value_text(v, str(k)))
             for k, v in diagnostics.items()
             # caveats and the effects table render apart; tracebacks stay in json
             if k not in _HIDDEN_DIAGNOSTICS
@@ -187,7 +199,7 @@ def _survey_context(result: dict, out_dir: Path | None) -> dict:
     source = str(dataset.get("source") or _EM)
     tr = dataset.get("time_range")
     if isinstance(tr, (list, tuple)) and len(tr) == 2:
-        time_range = f"{_fmt(tr[0])} – {_fmt(tr[1])}"
+        time_range = f"{_fmt_loc(tr[0])} – {_fmt_loc(tr[1])}"
     else:
         time_range = _EM
     fams_in = result.get("families") or {}
@@ -258,7 +270,8 @@ def render_survey_md(result: dict, out_dir: str | Path) -> Path:
                 lines.append(f"| {_cell(k)} | {_cell(v)} |")
         if fam["effect_rows"]:
             lines += [
-                "", "Effects by outcome (at the best boundary that could estimate each):", "",
+                "", "Effects by outcome (at the best boundary that could estimate each; "
+                "scan p is for that boundary alone, not corrected for the search):", "",
                 "| " + " | ".join(fam["effect_columns"]) + " |",
                 "|" + "---|" * len(fam["effect_columns"]),
             ]

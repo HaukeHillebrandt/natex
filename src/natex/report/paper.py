@@ -9,7 +9,9 @@ importing this module works on a core-only install; calling
 The context builder :func:`_paper_context` is a pure dict function (fully
 testable without jinja2). Every number passes through :func:`_fmt`: finite
 values become fixed-significant-digit strings, missing values become an em
-dash — the strings "nan" and "None" never reach a rendered page.
+dash — the strings "nan" and "None" never reach a rendered page. Locations
+(T0, cutoffs, time ranges, subset values) go through :func:`_fmt_loc`, which
+does not round them to three digits.
 """
 
 from __future__ import annotations
@@ -52,10 +54,11 @@ _CORRECTIONS_NOTE = (
     "formulas wherever the two-model math audit found errors — "
     "`docs/math_audit_final.md` is the authoritative document (it wins every "
     "conflict) and the README section \"Corrections vs the papers\" lists the "
-    "headline repairs. In particular, every p-value reported here is a "
-    "+1-rank Monte Carlo estimate calibrated against a fitted null (a "
-    "parametric bootstrap), never an exact randomization p-value (audit "
-    "item 1)."
+    "headline repairs. In particular, every scan p-value reported here is a "
+    "+1-rank Monte Carlo estimate against a fitted null (a parametric "
+    "bootstrap), never an exact randomization p-value (audit item 1). It is "
+    "valid for one configuration: the p-value of the best of several is also "
+    "multiplied by the number of configurations scanned."
 )
 
 
@@ -246,6 +249,17 @@ def _fmt(x, nd: int = 3) -> str:
     return f"{v:.{nd}g}"
 
 
+def _fmt_loc(x) -> str:
+    """Render-safe LOCATION or label (T0, cutoff, window, subset value): whole
+    numbers in full, other numbers to 10 significant digits, strings unchanged
+    ("5112" is a code, not a number); missing/non-finite to an em dash."""
+    if isinstance(x, str):
+        return _EM if x.strip().lower() in ("", "nan") else x
+    if isinstance(x, float) and x.is_integer():
+        return str(int(x))
+    return _fmt(x, nd=10)
+
+
 def _cards_dir(explicit: str | Path | None) -> Path | None:
     """Method-card directory: explicit arg, else the repo checkout relative to
     this file (src layout, works for editable installs), else cwd, else None
@@ -277,10 +291,79 @@ def _candidate_label(cand: dict) -> str:
     return label if unit is None else f"{label} by {unit}"
 
 
+def _best_config(results: dict) -> dict | None:
+    """The best configuration's record, or None when nothing was scanned."""
+    configs = [c for c in (results.get("configs") or []) if isinstance(c, dict)]
+    idx = results.get("best_index")
+    return configs[int(idx)] if idx is not None and 0 <= int(idx) < len(configs) else None
+
+
+def _reported_data(results: dict) -> dict | None:
+    """The ``data`` block, always describing the best configuration.
+
+    Bundles saved before natex recorded the winner there hold the dataset the
+    run STARTED from; roles and row count then come from the winner's own
+    record, and its covariates (not recorded) stay missing.
+    """
+    data, best = results.get("data"), _best_config(results)
+    if not isinstance(data, dict) or best is None:
+        return data
+    cand, n_rows = best.get("candidate") or {}, best.get("n_rows_used")
+
+    def identity(d: dict) -> tuple:
+        rdd = cand.get("design") == "rdd"
+        own = sorted(d.get("forcing") or []) if rdd else (d.get("time"), d.get("unit"))
+        return d.get("treatment"), d.get("outcome"), own
+
+    if identity(data) == identity(cand):
+        return data if n_rows is None else {**data, "n_rows": n_rows}
+    roles = {k: cand.get(k) for k in ("treatment", "outcome", "forcing", "time", "unit")}
+    return {**data, **roles, "n_rows": n_rows, "covariates": None}
+
+
 def _passfail(x) -> str:
     if x is None:
         return _EM
     return "passed" if x else "failed"
+
+
+def _did_check(summ: dict, name: str) -> str:
+    """A did check: passed, failed, or that it could not be computed and why.
+
+    Files saved before the reason was recorded still show it by having no
+    p-value at all."""
+    passed, note, p = (summ.get(f"{name}_{key}") for key in ("passed", "note", "p"))
+    has_p = f"{name}_p" not in summ or any(
+        _fmt(v) != _EM for v in (p if isinstance(p, list) else [p])
+    )
+    if passed is False and (note or not has_p):
+        return "could not be computed" + (f" ({note})" if note else "")
+    return _passfail(passed)
+
+
+# The scan cannot tell which side of the contrast moved; the role recorded by
+# natex.did.effects.treatment_shift can. Only one of these is a treated subset.
+_SUBSET_LABELS = {
+    "treated": "Treated subset",
+    "treatment fell": "Subset whose treatment fell relative to the other units",
+    "did not adopt": "Side that did not adopt (the treatment rose in the other units)",
+    "treatment kept": "Side that kept the treatment (it fell in the other units)",
+    "no contrast": "Subset (its treatment moved no differently than in the other units)",
+}
+
+
+def _subset_role(summ: dict) -> str | None:
+    """The recorded role; for files saved before it, what the dose says, or None."""
+    dose = ((summ.get("effects") or {}).get("dd") or {}).get("dose")
+    if summ.get("subset_role") or not isinstance(dose, (int, float)):
+        return summ.get("subset_role")
+    return "treated" if dose > 0.0 else "treatment fell" if dose < 0.0 else None
+
+
+def _subset_label(summ: dict) -> str:
+    return _SUBSET_LABELS.get(
+        _subset_role(summ), "Subset found (how its treatment changed was not recorded)"
+    )
 
 
 def _data_context(data: dict | None) -> dict | None:
@@ -348,12 +431,16 @@ def _effects_rows(design: str, effects) -> list[dict]:
     if not isinstance(effects, dict):
         return rows
     if design == "rdd":
+        if "error" in effects:  # the effect step failed after a finished scan
+            effects = {"2sls": {"reason": effects["error"]}}
         for name in ("2sls", "wald"):
             block = effects.get(name)
             if not isinstance(block, dict):
                 continue
             ci = block.get("ci") or [None, None]
-            if block.get("weak_instrument"):
+            if block.get("reason"):  # no estimate: say why instead of blaming the instrument
+                flags = str(block["reason"])
+            elif block.get("weak_instrument"):
                 flags = f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})"
             else:
                 flags = _EM
@@ -375,6 +462,8 @@ def _effects_rows(design: str, effects) -> list[dict]:
                 and math.isfinite(float(tau)) and math.isfinite(float(se))):
             lo, hi = tau - 1.96 * se, tau + 1.96 * se
         flags = [f"placebo p = {_fmt(block.get('p'))}"]
+        if _fmt(block.get("dose")) != _EM:
+            flags.append(f"divided by the treatment change {_fmt(block['dose'])}")
         if block.get("vetoed_by_guidance"):
             flags.append("guidance veto (advisory)")
         rows.append({
@@ -387,6 +476,38 @@ def _effects_rows(design: str, effects) -> list[dict]:
     return rows
 
 
+def _best_note(results: dict) -> str:
+    """What the best configuration's p is worth after the search: its own p,
+    the number of configurations it was picked from, the corrected p. Empty
+    when only one was scanned. A bundle saved before natex corrected for the
+    search gets the plain product, without a rerun."""
+    block = results.get("multiplicity")
+    if not isinstance(block, dict):
+        configs = [c for c in (results.get("configs") or []) if isinstance(c, dict)]
+        best = results.get("best_index")
+        if best is None or not 0 <= int(best) < len(configs):
+            return ""
+        m = sum(c.get("status") == "scanned" for c in configs)
+        p = configs[int(best)].get("p_value")
+        block = {"n_configs": m, "p_value": p,
+                 "p_corrected": None if p is None else min(m * p, 1.0)}
+    m, rerun = block["n_configs"], block.get("p_rerun")
+    if m <= 1:
+        return ""
+    if block.get("unresolved"):
+        return (
+            f"Corrected p-value not resolved: {block['unresolved']}. The uncorrected "
+            f"p-value is the smallest of {m} and is no evidence by itself."
+        )
+    own = _fmt(block["p_value"]) if rerun is None else (
+        f"{_fmt(rerun)}, from {block['q_rerun']} fresh null replicas"
+    )
+    return (
+        f"Corrected p-value = {_fmt(block['p_corrected'])}. This is the best of {m} "
+        f"scanned configurations, so its own p-value ({own}) is multiplied by {m}."
+    )
+
+
 def _best_block(cfg: dict) -> dict:
     """Best-config detail: rdd cutoff center/influence/density, did subset/T0."""
     cand = cfg.get("candidate") or {}
@@ -395,6 +516,7 @@ def _best_block(cfg: dict) -> dict:
     best = {
         "design": design,
         "label": _candidate_label(cand),
+        "outcome": cand.get("outcome"),
         "llr": _fmt(cfg.get("llr")),
         "p_value": _fmt(cfg.get("p_value")),
     }
@@ -403,9 +525,9 @@ def _best_block(cfg: dict) -> dict:
         center = summ.get("center_z") or []
         if names and len(names) == len(center):
             pairs = zip(names, center, strict=True)
-            best["center"] = ", ".join(f"{n} = {_fmt(v)}" for n, v in pairs)
+            best["center"] = ", ".join(f"{n} = {_fmt_loc(v)}" for n, v in pairs)
         else:
-            best["center"] = ", ".join(_fmt(v) for v in center) or _EM
+            best["center"] = ", ".join(_fmt_loc(v) for v in center) or _EM
         infl = summ.get("forcing_influence") or {}
         best["forcing_influence"] = (
             ", ".join(f"{k} = {_fmt(v)}" for k, v in infl.items()) or _EM
@@ -415,13 +537,15 @@ def _best_block(cfg: dict) -> dict:
         sv = summ.get("subset_values") or {}
         best["subset"] = (
             "; ".join(
-                f"{dim} in {{{', '.join(str(v) for v in vals)}}}"
+                f"{dim} in {{{', '.join(_fmt_loc(v) for v in vals)}}}"
                 for dim, vals in sv.items()
             )
             or "all units"
         )
-        best["t0"] = _fmt(summ.get("t0"))
-        best["window"] = _fmt(summ.get("window"))
+        best["subset_label"] = _subset_label(summ)
+        best["treatment_change"] = _fmt(summ.get("treatment_change"))
+        best["t0"] = _fmt_loc(summ.get("t0"))
+        best["window"] = _fmt_loc(summ.get("window"))
     return best
 
 
@@ -432,6 +556,10 @@ def _validation_block(cfg: dict) -> dict:
     design = cand.get("design") or _EM
     v = {"design": design, "p_value": _fmt(cfg.get("p_value"))}
     if design == "rdd":
+        ties = summ.get("ties") or {}
+        no_verdict = ties.get("inconclusive") or ties.get("grouped")
+        if no_verdict:  # paper and brief print it beside the p-value it qualifies
+            v["p_value"] += f", inconclusive: {no_verdict}"
         v["placebo"] = _passfail(summ.get("placebo_passed"))
         holm = summ.get("placebo_holm")
         if isinstance(holm, dict):
@@ -451,8 +579,8 @@ def _validation_block(cfg: dict) -> dict:
         v["density_p"] = _fmt(summ.get("density_p"))
     else:
         v["null_kind"] = str(summ.get("null_kind") or _EM)
-        v["composition"] = _passfail(summ.get("composition_passed"))
-        v["anticipation"] = _passfail(summ.get("anticipation_passed"))
+        v["composition"] = _did_check(summ, "composition")
+        v["anticipation"] = _did_check(summ, "anticipation")
     return v
 
 
@@ -484,14 +612,13 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         for cfg in configs
     ]
 
-    best_index = r.get("best_index")
-    best_cfg = None
-    if best_index is not None and 0 <= int(best_index) < len(configs):
-        best_cfg = configs[int(best_index)]
+    best_cfg = _best_config(r)
     best = _best_block(best_cfg) if best_cfg else None
     validation = _validation_block(best_cfg) if best_cfg else None
     effects = (best_cfg.get("summary") or {}).get("effects") if best_cfg else None
     effects_rows = _effects_rows(best["design"], effects) if best else []
+    if best:
+        best["search_note"] = _best_note(r)
 
     searched = r.get("searched")
     coverage = None
@@ -518,7 +645,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         relpath = rel if Path(rel).is_absolute() else f"../{rel}"
         figures.append({"name": entry.get("name") or _EM, "relpath": relpath})
 
-    data = _data_context(r.get("data"))
+    data = _data_context(_reported_data(r))
     version = r.get("natex_version") or _EM
     title = "Automated natural-experiment discovery report"
     if data is not None and data["treatment"] != _EM:

@@ -16,10 +16,15 @@ from typing import TYPE_CHECKING
 
 from natex.report.paper import (
     _EM,
+    _best_note,
     _candidate_label,
     _data_context,
     _effects_rows,
     _fmt,
+    _fmt_loc,
+    _reported_data,
+    _subset_label,
+    _subset_role,
     _validation_block,
 )
 
@@ -43,7 +48,7 @@ _OPEN_QUESTIONS = (
     "Competing policies: do other programs or policies switch at the same "
     "threshold (or at the same date), contaminating the contrast?",
     "External validity: the estimate is local to units near the threshold "
-    "(or to the treated subset) — how far do the findings generalize?",
+    "(or to the subset found) — how far do the findings generalize?",
     "Selection into the forcing variable: can units manipulate or sort on "
     "the forcing variable (or anticipate the policy date)? The density test "
     "above is only a partial check.",
@@ -70,6 +75,15 @@ _HOW_TO_USE = (
 )
 
 
+# What happened to the treatment at T0, by the subset's role (see _SUBSET_LABELS).
+_WHAT_HAPPENED = {
+    "treated": "switched on for {}",
+    "treatment fell": "fell for {} relative to the other units",
+    "did not adopt": "rose in the units outside {}",
+    "treatment kept": "fell in the units outside {}",
+}
+
+
 def _scanned_configs(results: dict) -> list[dict]:
     return [
         cfg for cfg in (results.get("configs") or [])
@@ -84,8 +98,8 @@ def _center_str(cand: dict, summ: dict) -> str:
     center = summ.get("center_z") or []
     if names and len(names) == len(center):
         pairs = zip(names, center, strict=True)
-        return ", ".join(f"{n} = {_fmt(v)}" for n, v in pairs)
-    return ", ".join(_fmt(v) for v in center) or _EM
+        return ", ".join(f"{n} = {_fmt_loc(v)}" for n, v in pairs)
+    return ", ".join(_fmt_loc(v) for v in center) or _EM
 
 
 def _top_influence(summ: dict) -> str:
@@ -108,14 +122,14 @@ def _subset_str(summ: dict) -> str:
     if not isinstance(sv, dict) or not sv:
         return "all units"
     return "; ".join(
-        f"{dim} in {{{', '.join(_fmt(v) for v in (vals or []))}}}"
+        f"{dim} in {{{', '.join(_fmt_loc(v) for v in (vals or []))}}}"
         for dim, vals in sv.items()
     )
 
 
 def _context_lines(results: dict) -> list[str]:
     lines: list[str] = []
-    data = _data_context(results.get("data"))
+    data = _data_context(_reported_data(results))
     if data is None:
         lines.append("- (no data description was recorded in this bundle)")
     else:
@@ -156,8 +170,11 @@ def _design_lines(cfg: dict) -> list[str]:
         ]
     else:
         lines += [
-            f"- Treated subset: {_subset_str(summ)}",
-            f"- Onset T0 = {_fmt(summ.get('t0'))}; window = {_fmt(summ.get('window'))}",
+            f"- {_subset_label(summ)}: {_subset_str(summ)}",
+            f"- Change of its treatment at T0, relative to the other units: "
+            f"{_fmt(summ.get('treatment_change'))}",
+            f"- Onset T0 = {_fmt_loc(summ.get('t0'))}; "
+            f"window = {_fmt_loc(summ.get('window'))}",
         ]
     lines.append(
         f"- Monte Carlo p = {_fmt(cfg.get('p_value'))} "
@@ -174,7 +191,9 @@ def _effects_lines(results: dict, scanned: list[dict]) -> list[str]:
                              (cfg.get("summary") or {}).get("effects"))
         if not rows:
             continue
-        lines.append(f"For {_candidate_label(cand)}:")
+        # The label names no outcome (the scan never reads it), the effect needs one.
+        on = f", effect on {cand['outcome']}" if cand.get("outcome") else ""
+        lines.append(f"For {_candidate_label(cand)}{on}:")
         for row in rows:
             flags = "" if row["flags"] == _EM else f" — {row['flags']}"
             lines.append(
@@ -234,13 +253,14 @@ def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
             ]
         else:
             time = cand.get("time") or "time"
-            t0 = _fmt(summ.get("t0"))
+            t0 = _fmt_loc(summ.get("t0"))
             subset = _subset_str(summ)
+            happened = _WHAT_HAPPENED.get(_subset_role(summ), "changed (subset found: {})")
             questions += [
                 f"What other policies changed at {time} = {t0} that could "
                 f"affect {subset}?",
                 f"What documented intervention explains why {treatment} "
-                f"switched on for {subset} at {time} = {t0}?",
+                f"{happened.format(subset)} at {time} = {t0}?",
                 f"What quasi-experimental studies exploit staggered adoption "
                 f"of {treatment} in comparable settings?",
             ]
@@ -270,6 +290,14 @@ def _brief_text(results: dict) -> str:
     lines += ["## Discovery context", "", *_context_lines(results), ""]
 
     lines += ["## Discovered designs", ""]
+    note = _best_note(results)
+    if note:
+        best = results["configs"][int(results["best_index"])]
+        lines += [
+            f"Best configuration: {_candidate_label(best.get('candidate') or {})}. {note} "
+            "Every Monte Carlo p below is for one configuration alone.",
+            "",
+        ]
     if scanned:
         for cfg in scanned:
             lines += [*_design_lines(cfg), ""]

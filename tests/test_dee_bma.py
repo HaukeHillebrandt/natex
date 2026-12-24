@@ -289,3 +289,30 @@ def test_stacking_requires_rng():
     X, tau, obs, noise_var = _stacking_scenario(seed=0)
     with pytest.raises((ValueError, TypeError)):
         buffered_stacking_weights(X, tau, obs, noise_var, rng=None)
+
+
+# ------------------------------------------------------ variance-only mixture
+
+
+def _marginal(post):
+    return GPPosterior(mean=post.mean, cov=None, var=np.diag(post.cov).copy())
+
+
+@pytest.mark.parametrize("w", [0.0, 0.3, 1.0])
+def test_mixture_variance_only_equals_diagonal_of_full(w):
+    post_a, post_b, full = _two_point_mixture(w)
+    mix = mixture_posterior(_marginal(post_a), _marginal(post_b), w)
+    assert mix.cov is None
+    np.testing.assert_array_equal(mix.mean, full.mean)
+    np.testing.assert_allclose(mix.var, np.diag(full.cov), rtol=0.0, atol=1e-10)
+    np.testing.assert_allclose(full.var, np.diag(full.cov), rtol=0.0, atol=1e-10)
+
+
+def test_mixture_variance_only_nan_w_and_refused_draws():
+    post_a, post_b, _ = _two_point_mixture()
+    mix = mixture_posterior(_marginal(post_a), _marginal(post_b), float("nan"))
+    assert mix.cov is None
+    assert np.all(np.isnan(mix.mean)) and np.all(np.isnan(mix.var))
+    mix = mixture_posterior(_marginal(post_a), _marginal(post_b), 0.5)
+    with pytest.raises(ValueError, match="full_cov=True"):
+        mix.sample(np.random.default_rng(0), size=3)

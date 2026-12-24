@@ -159,4 +159,14 @@ def density_test(
     *,
     window: float | None = None,
 ) -> DensityReport:
-    return binned_poisson_jump(signed_distance(dataset, d), n_bins, window=window)
+    s = signed_distance(dataset, d)
+    n_values = np.unique(s).size
+    if n_values < min(n_bins, s.size):
+        # Tied values (whole numbers) leave bins empty by construction, and the
+        # fit reads that pattern as a jump. Dataset.break_ties removes the ties.
+        nan = float("nan")
+        return DensityReport(
+            p_value=nan, theta=nan, se=nan,
+            note=f"only {n_values} different values among {s.size} rows for {n_bins} bins",
+        )
+    return binned_poisson_jump(s, n_bins, window=window)

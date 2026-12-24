@@ -179,6 +179,8 @@ writes `out/results.json`. Report to the user:
   and the local likelihood ratio (LLR); the best configuration is ranked by scan
   p-value before LLR (LLRs are not comparable across forcing dimensions);
 - the scan p-value;
+- `ties`, if present (running values that repeat, such as age in years): with
+  `ties.inconclusive` set, the scan shows neither a jump nor its absence — say so;
 - the validation battery: randomization test, placebo battery (intercept-continuity
   tests with Holm correction, not side-means), density test;
 - effects, both `2sls` and `wald`: `tau`, `se`, `ci`, `first_stage_t`,
@@ -189,6 +191,9 @@ Inference notes — state these ONCE, in a closing paragraph, not after every nu
 
 - p-values come from a **fitted-null Monte Carlo** (parametric bootstrap) with the
   **+1-rank** correction — they are **not exact** and must not be described as exact.
+- In plan mode the best configuration's own p-value is the smallest of many, and often
+  below 0.05 in pure noise. Quote `multiplicity.p_corrected`, which is corrected for the
+  number of configurations scanned. If it is null, quote `multiplicity.unresolved`.
 - Prefer the **honest split** — separate discovery and estimation halves — before
   making any headline effect claim; estimates from the discovery half are
   post-selection and optimistic.

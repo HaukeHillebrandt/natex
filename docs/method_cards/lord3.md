@@ -37,7 +37,8 @@ Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
   a parametric bootstrap against the fitted null — each replica redraws `T*` from the
   fitted model and reruns the full scan. natex states this honestly and offers an
   honest discovery/estimation split (`natex.validate.honest`) as the primary
-  post-selection guarantee.
+  post-selection guarantee. The p covers one treatment/forcing configuration. For the
+  best of m scanned configurations, compare m × p with 0.05 ([survey card](survey.md)).
 * **Bernoulli nulls are drawn as Bernoulli(p̂) directly** (item 2): the released
   generator thresholds a Gaussian at a uniform draw, whose success probability is not
   p̂ (≈ .176 instead of .1 at p̂ = .1, σ̂ = .3).
@@ -83,7 +84,33 @@ Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
 
 1. **Hyperplane tie convention** (item 23): the neighborhood center lies on every
    candidate hyperplane; membership is explicit — signed distance ≥ 0 ⇒ group 1.
-2. **Failure paths**: a neighborhood that cannot be scored is skipped and reported;
-   missing statistics serialize to JSON null, never 0.0 (house rule).
-3. **One rng**: a single `numpy.random.Generator` flows through every stochastic call
+2. **Repeated running values** (age in years, exam marks): rows with the same value
+   cannot be cut apart. `natex discover`, `natex debias` and `natex survey` therefore call
+   `Dataset.break_ties` once: every value that occurs more than once moves by seeded
+   noise, at most half-way to the next recorded value. Every step reads the same noisy
+   values; outputs show the recorded ones. A column with fewer than 20 different values
+   takes no noise. `ties.n_uncut` counts the neighborhoods that still could not be cut;
+   above 10% the scan is `inconclusive`. A direct call of `lord3_scan` adds no noise:
+   give it `ds.break_ties(rng)`.
+   The scan p counts every row on its own. When rows with the same value also share their
+   treatment (the people of a village, one person in five years, a state in 20 years), a few
+   dozen groups look like hundreds of rows, and a lottery between groups passes as a cutoff.
+   `ties.grouped` says so when single values stand out from both of their neighbors more than
+   independent rows would (`shared_treatment`), in the column along which the best cut runs.
+   A cutoff never does that, however many there are; one treated village among untreated
+   ones does (and so does a rule for one single value). `natex survey` then says
+   `inconclusive`: use one row per value, and name the running variable with
+   `natex discover --forcing`, because in such a file it can look like a row number
+   ([survey card](survey.md)). The check only sees groups with exactly the same running value.
+   **Smooth curves.** The background model has no curves (degree 1 is a plane). When the
+   treatment rate rises and falls smoothly, the k nearest rows can span so much of the hump
+   that it looks like a step: in a joint scan over two or more columns (tested with 250 to
+   5,000 rows), and in files of a few hundred rows also over one column. The scan p is then
+   small without any cutoff. A `credible` verdict of `natex survey` carries a warning when
+   only a joint scan is significant; a real rule on two columns looks the same. Plot the
+   treatment against each column.
+3. **Failure paths**: a neighborhood that cannot be scored is skipped and reported;
+   missing statistics serialize to JSON null, never 0.0 (house rule). With only one
+   recorded running value on a side, 2SLS is null with a `reason`; the Wald estimate stays.
+4. **One rng**: a single `numpy.random.Generator` flows through every stochastic call
    (scan, null replicas, estimation), so runs replay bitwise given the seed.

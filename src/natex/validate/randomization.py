@@ -105,6 +105,12 @@ def randomization_test(
     null_max = np.empty(Q)
     for q_i in range(Q):
         t_star = _draw_null_treatment(kind, fitted, sigma2, rng)
+        if kind == "bernoulli" and np.unique(t_star).size < 2:
+            # Likely with a handful of treated rows, and refused by the scan. A
+            # treatment that never changes has no jump: the maximum is exactly 0
+            # (same rule as panel_randomization_test, issue #14).
+            null_max[q_i] = 0.0
+            continue
         df_star = dataset.df.copy()
         df_star[dataset.spec.treatment] = t_star
         ds_star = Dataset(df_star, dataset.spec)

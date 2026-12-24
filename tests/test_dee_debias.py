@@ -32,7 +32,8 @@ import pytest
 
 from natex.data.spec import Dataset
 from natex.data.synthetic_dee import make_dee_synthetic
-from natex.dee.debias import DEEResult, dee_debias
+from natex.dee import debias as debias_mod
+from natex.dee.debias import DEEResult, QueryLatticeTooLarge, dee_debias, query_lattice
 from natex.dee.observational import TLearner
 from natex.rdd.lord3 import lord3_scan
 
@@ -358,6 +359,54 @@ def test_query_standardization_consistency(synth, monkeypatch):
     assert np.array_equal(r1.cate_raw, r2.cate_raw)
     assert np.array_equal(r1.cate_debiased, r2.cate_debiased)
     assert np.array_equal(r1.cate_direct, r2.cate_direct)
+
+
+# ------------------------------------------------- variance-only query surface
+
+
+def test_full_cov_false_same_numbers_without_square_matrices(synth, cheap_result):
+    """Same run, same seed: every reported number equals the full-covariance
+    run (variances to 1e-10), but no (m, m) matrix is kept."""
+    ds, truth, scan = synth
+    res = _cheap_run(ds, truth.query, scan, full_cov=False)
+    full = cheap_result.mixture
+    assert res.weights.w_debias == cheap_result.weights.w_debias
+    np.testing.assert_array_equal(res.cate_debiased, cheap_result.cate_debiased)
+    np.testing.assert_array_equal(res.cate_direct, cheap_result.cate_direct)
+    np.testing.assert_array_equal(res.mixture.mean, full.mean)
+    for got, want in (
+        (res.mixture, full),
+        (res.mixture.post_a, full.post_a),
+        (res.mixture.post_b, full.post_b),
+    ):
+        assert got.cov is None
+        np.testing.assert_allclose(got.var, np.diag(want.cov), rtol=0.0, atol=1e-10)
+
+
+def test_full_cov_larger_than_memory_refused_up_front(synth, monkeypatch):
+    """The default keeps the joint covariance; a query that cannot fit stops
+    before any work, and the message names the way out."""
+    ds, truth, scan = synth
+    monkeypatch.setattr(debias_mod, "_physical_memory_bytes", lambda: 1e6)
+    monkeypatch.setattr(
+        debias_mod, "voronoi_knn_repair", lambda *a, **k: pytest.fail("pipeline started")
+    )
+    with pytest.raises(ValueError, match="full_cov=False"):
+        dee_debias(ds, truth.query, scan, m_prime=5, rng=np.random.default_rng(0))
+
+
+def test_query_lattice_spans_observed_ranges(synth):
+    ds, _, _ = synth
+    q = query_lattice(ds.Z, 4)
+    assert q.shape == (16, 2)
+    np.testing.assert_array_equal(q.min(axis=0), ds.Z.min(axis=0))
+    np.testing.assert_array_equal(q.max(axis=0), ds.Z.max(axis=0))
+
+
+def test_query_lattice_too_large_raises_before_allocating():
+    Z = np.random.default_rng(0).normal(size=(50, 40))  # 15**40 points
+    with pytest.raises(QueryLatticeTooLarge, match=r"15\^40"):
+        query_lattice(Z, 15)
 
 
 # ------------------------------------------------------------ package exports

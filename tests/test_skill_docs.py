@@ -48,3 +48,9 @@ def test_discover_skill_explains_coverage_and_per_outcome_effects():
     text = _read("skills/discover-natural-experiments/SKILL.md")
     assert "role_space" in text and "effects_by_outcome" in text
     assert "excluded" in text
+
+
+def test_survey_docs_say_that_bunching_needs_a_declared_window():
+    for rel in ("docs/method_cards/survey.md", "skills/natex-survey/SKILL.md", "AGENTS.md",
+                "README.md"):
+        assert "--bunching-window" in _read(rel), rel

@@ -26,7 +26,8 @@ including reasoned SKIPs. The seven families:
 - **sc** — synthetic control: a weighted donor pool tracks one treated unit's
   pre-period outcome; inference by in-space placebos over the donors.
 - **bunching** — excess mass piling up at a policy threshold you declare, tested
-  with a binned-Poisson density break; thresholds are tested, never searched.
+  with a binned-Poisson density break inside a window you declare; thresholds are
+  tested, never searched, and without a window the verdict is `inconclusive`.
 - **dee** — discovered-experiment ensemble debiasing of an observational estimate;
   needs the gp extra installed and only runs after a credible rdd result.
 
@@ -74,10 +75,10 @@ heuristic verdicts. You decide per family: `run` true/false, a reason, and optio
 - Families your reply omits keep their heuristic decision.
 
 Worked example: the profile shows a firm-year panel and the context says wage
-subsidies taper above a statutory 30-employee threshold. The heuristics left kink
-and bunching at `needs_input` (no declared cutoff or threshold) — the statutory
-threshold is exactly the input they need, so hint it and turn them on, and confirm
-did on the panel. Response written to
+subsidies taper above a statutory 30-employee threshold and end at a payroll of
+1 million. The heuristics left kink and bunching at `needs_input` (no declared cutoff
+or threshold) — the statutory thresholds are exactly the input they need, so hint them
+and turn them on, and confirm did on the panel. Response written to
 `out/survey/guidance/responses/0003_method_applicability.json` (three decisions
 shown; omitted families keep their heuristic verdicts):
 
@@ -90,15 +91,20 @@ shown; omitted families keep their heuristic verdicts):
                     "instruments": [], "thresholds": [],
                     "treated_unit": null, "t0": null}},
   {"family": "bunching", "run": true,
-   "reason": "firms have an incentive to stay just below the statutory threshold",
+   "reason": "firms have an incentive to keep their payroll just below the statutory threshold",
    "config_hints": {"cutoffs": [], "instruments": [],
-                    "thresholds": [{"column": "n_employees", "value": 30}],
+                    "thresholds": [{"column": "payroll", "value": 1000000}],
                     "treated_unit": null, "t0": null}},
   {"family": "did", "run": true,
    "reason": "firm-year panel with staggered subsidy adoption fits the SuDDDS scan"}
  ]
 }
 ```
+
+A threshold hint carries no window: start that run with
+`--bunching-window payroll=100000` (a width you can defend), or bunching comes back
+`inconclusive`. Bunching at the 30 employees themselves is `inconclusive` as well: many
+firms share each whole number, too coarse for the density test.
 
 Backend or parse failures fall back to the heuristic verdicts per family with the
 error recorded — never a crash. The default `--backend null` runs fully offline
@@ -116,10 +122,14 @@ with deterministic heuristics: no files to serve.
   the rdd family, lead with the "Effects by outcome" table: it says which outcome
   jumps at the best boundary that could estimate it, which is the question the
   exhaustive scan exists to answer.
+- For rdd and did, quote `p_corrected` (corrected for the number of configurations
+  scanned), not `p_value`: the smallest of many p-values is often below 0.05 in pure
+  noise.
 - `inconclusive` means the design could NOT be validly tested (too few placebos, a
-  mechanical rediscovery of a constructed time step, a calendar-time kink with fewer
-  than 19 placebo positions). Report it as "not testable here" with the reason;
-  never as a null result and never as evidence for either side.
+  did check that could not be computed, a mechanical rediscovery of a constructed time
+  step, a bunching threshold without a window, a calendar-time kink with fewer than 19
+  placebo positions, instruments that contradict each other). Report it as "not testable
+  here" with the reason; never as a null result and never as evidence for either side.
 - Skipped families are reasoned decisions listed in the verdict table (heuristic or
   analyst reason, with any override, recorded) — present the reason, keep the row.
 - NEVER call a `null` or `needs_input` family a negative finding: `null` means the
@@ -130,7 +140,11 @@ with deterministic heuristics: no files to serve.
 - A calendar-time kink verdict rests on the placebo-calibrated p (`placebo_calibrated_p`,
   `n_placebos`, `min_attainable_p` in the family's numbers); quote that p, not the
   nominal HC1 p, and never describe placebo rejections elsewhere in the series as
-  evidence that the test "has power".
+  evidence that the test "has power". If `placebo_p_by_z` and `placebo_p_by_size` are
+  there, the data start or end close to the date: say so. `placebo_calibrated_p` is then
+  the largest of three p-values.
+- Declare at most two calendar dates, chosen before you look at the outcome. With three
+  or more no bend can pass and the kink verdict is `inconclusive`.
 
 ## 4. Declared-input flags for non-LLM runs
 
@@ -141,14 +155,22 @@ inputs yourself to unlock the declared-input families:
 uv run natex survey data.csv --seed 0 --out out/survey \
   --time year --unit firm_id \
   --cutoff n_employees=30 \
-  --threshold n_employees=30 \
+  --threshold payroll=1000000 --bunching-window payroll=100000 \
   --instrument distance_to_office
 ```
 
-- `--time` / `--unit` name the panel columns (did and sc).
+- `--time` / `--unit` name the panel columns (did and sc). The `--time` column is
+  treated as calendar time by every family; declare it whenever the name does not say so
+  (`hour`, `tick`), or a kink in it gets the ordinary p.
 - `--cutoff COL=VALUE` (repeatable) declares a kink cutoff.
 - `--instrument COL` (repeatable) declares candidate instruments for the iv screen.
 - `--threshold COL=VALUE` (repeatable) declares a bunching threshold.
+- `--bunching-window COL=WIDTH` (one per threshold column) limits the density test to
+  values within WIDTH of the threshold. Pick a width inside which the density is close
+  to a straight line, and report whether half and twice the width agree. Quote the
+  direction from the reason: excess mass above and missing mass above are opposite findings.
+- `--did-degree N` sets the time trend that did removes from the treatment before it searches
+  (0 = none). The default is 0 for a yes/no policy with one start date, else 1.
 
 Budget knobs mirror discover: `--k`, `--q`, `--coarse`, `--n-coarse`,
 `--max-configs` — anything cut by the budget is listed as `skipped_budget`,

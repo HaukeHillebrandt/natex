@@ -67,7 +67,7 @@ def test_rdd_shape_end_to_end(tmp_path):
     assert list(res.families) == list(FAMILY_ORDER)
 
     rdd = res.families["rdd"]
-    assert rdd.status in {"credible", "null"}, rdd.reason
+    assert rdd.status == "inconclusive", rdd.reason  # 9 replicas cannot give a p of 0.05
     assert np.isfinite(rdd.key_numbers["p_value"])
     # key_numbers is FLAT name->number: no nested dicts/lists (report contract)
     assert all(not isinstance(v, (dict, list)) for v in rdd.key_numbers.values())
@@ -187,7 +187,8 @@ def test_declared_time_binds_the_did_family_over_candidate_guesses(tmp_path):
     did = res.families["did"]
     assert "time column must be numeric" not in (did.error or "")
     assert "time column must be numeric" not in did.reason
-    assert did.status in ("credible", "null"), (did.status, did.reason, did.error)
+    # the file has no column that groups the units: the scan runs, nothing to compare
+    assert did.status == "inconclusive", (did.status, did.reason, did.error)
     assert did.diagnostics.get("searched") is not None
 
 

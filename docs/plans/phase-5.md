@@ -130,6 +130,9 @@ points — change only with a code comment stating the calibration evidence.
 - **Hansen J (pinned).** With 2SLS residuals `e` and partialled instruments `Z̃`:
   `J = (Z̃'e)' [Σ_i z̃_i z̃_i' e_i²]⁻¹ (Z̃'e)`, df = k − 1 (one endogenous regressor),
   p from χ²_{k−1}; `j_stat = j_p = None` when k = 1 (never a fabricated value).
+  *Corrected 2026-12-23:* χ²_{k−1} holds at the minimiser of this weighted expression, not at
+  the 2SLS estimate. With `m = Z̃'ỹ`, `g = Z̃'T̃`, `S = Σ_i z̃_i z̃_i' e_i²`:
+  `b = (g'S⁻¹m)/(g'S⁻¹g)`, `J = (m − b g)' S⁻¹ (m − b g)`.
 - **2SLS sandwich (pinned, generalizes `local_2sls`).** `X = [1, controls, T]`,
   `Zfull = [1, controls, instruments]`, `X̂ = P_{Zfull} X`, `β = (X̂'X)⁻¹X̂'y`, `e = y − Xβ`,
   `cov = (X̂'X)⁻¹ X̂'diag(e²)X̂ (X'X̂)⁻¹ · n/(n−p)` (HC1). `pinv` throughout; rank deficiency →

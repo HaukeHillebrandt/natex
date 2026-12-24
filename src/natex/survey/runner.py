@@ -30,12 +30,14 @@ The survey layer adds NO new inference code: rdd and did REUSE
 ``binned_poisson_jump`` and ``lord3_scan``/``dee_debias`` respectively.
 dee carries one runtime gate ON TOP of applicability: it only runs after a
 CREDIBLE rdd family result (there must be a validated discovery to debias).
+Its runner also skips itself when the joint query grid would be too large.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import shlex
 import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -47,15 +49,32 @@ import pandas as pd
 from scipy import stats
 
 from natex.data.spec import Dataset, DatasetSpec
-from natex.dee.debias import dee_debias
+from natex.dee.debias import QueryLatticeTooLarge, dee_debias, query_lattice
 
 # _effective_budget is discover's own budget resolution (defaults <- plan
 # hints <- explicit dict); dee reuses it so its scan k matches the rdd
 # family's effective budget exactly.
-from natex.discover import DiscoverReport, _effective_budget, discover
-from natex.intake.analyst import IntakeReport, outcome_candidates, study
+from natex.discover import (
+    DiscoverReport,
+    _correct_for_search,
+    _effective_budget,
+    _rdd_search,
+    best_dataset,
+    discover,
+)
+from natex.intake.analyst import (
+    IntakeReport,
+    outcome_candidates,
+    study,
+    without_row_numbers,
+)
 from natex.intake.profiler import mechanical_step_column
-from natex.iv.donors import sc_placebo_test, select_donors, unit_time_matrix
+from natex.iv.donors import (
+    sc_placebo_test,
+    sc_rank_sum_p,
+    select_donors,
+    unit_time_matrix,
+)
 from natex.iv.pipeline import discover_instruments
 from natex.jsonutil import jsonable
 from natex.kink import placebo_calibrated_p, placebo_kinks, regression_kink, sensitivity_grid
@@ -65,7 +84,7 @@ from natex.report.survey_html import render_survey_html, render_survey_md
 from natex.survey.applicability import FamilyPlan, resolve_applicability
 from natex.survey.figures import missing_matplotlib_reason, render_family_figures
 from natex.survey.registry import FAMILIES, FAMILY_ORDER, DeclaredInputs
-from natex.validate.density import binned_poisson_jump
+from natex.validate.density import DensityReport, binned_poisson_jump
 
 # Holm step-down with NaN entries excluded and preserved — the SAME
 # convention as placebo_tests/did.effects/validate.panel (plan task 6: no
@@ -80,7 +99,16 @@ SC_ALPHA = 0.10
 # card, "Time as the running variable"): with N shifted cutoffs the smallest
 # attainable p is 1/(N+1), so fewer than 19 positions cannot clear ALPHA.
 MIN_PLACEBO_CUTOFFS = 19
-_PLACEBO_GRID_TARGET = 49  # at most this many shifted cutoffs per declared cutoff
+# iv: rows that share the value of an instrument (the years of a state, the people of a
+# household) are not separate cases. If they were copies of each other, the variances would be
+# sum(n^2) / sum(n) times larger, n = rows per state. Up to this factor the verdict stands: a
+# person entered twice changes nothing, and with a third of the units in two identical rows
+# the 95% interval still held the truth in 92% of simulated files.
+MAX_ROWS_PER_CASE = 1.5
+# At most this many shifted cutoffs per declared cutoff. Deliberately not raised with
+# the number of declared dates: placebo windows overlap, so a finer grid adds little
+# information (3 dates on 59 positions: noise is called credible in 12-14% of series).
+_PLACEBO_GRID_TARGET = 49
 
 
 @dataclass
@@ -91,7 +119,8 @@ class FamilyResult:
     # inconclusive: ran but could not be validly tested — refused inference
     #   (too few placebos), a degenerate or vacuous configuration (mechanical
     #   rediscovery of a constructed step, no scannable config, a placebo
-    #   floor above alpha). Never a negative finding.
+    #   floor above alpha), or placebo rankings that contradict each other
+    #   (kink at the edge of the data). Never a negative finding.
     # skipped | needs_input: did not run.  failed: raised.
     status: str  # credible|null|inconclusive|skipped|needs_input|failed
     reason: str  # one sentence, always set
@@ -206,12 +235,14 @@ def _outcome_role_columns(intake: IntakeReport) -> set[str]:
 def _rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
     """First ranked rdd candidate via ``intake.prepare``; else a constructed spec
     mirroring ``Dataset.from_csv`` defaults (covariates = all minus outcome-role
-    columns; forcing = profiled forcing candidates minus {treatment, outcome})."""
+    columns; forcing = profiled forcing candidates minus {treatment, outcome} and
+    minus time-like columns)."""
     idx = _first_candidate_index(intake, "rdd")
     if idx is not None:
         return intake.prepare(df, candidate=idx)
     df2, _ = intake.prep_plan.apply(df)
     profile = intake.profile
+    df2 = without_row_numbers(df2, profile, intake.search_plan)
     if not profile.treatment_candidates:
         raise ValueError("no treatment candidate available for a constructed rdd spec")
     treatment = profile.treatment_candidates[0]
@@ -222,7 +253,10 @@ def _rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
     )
     reserved = {treatment, outcome} | _outcome_role_columns(intake)
     covariates = [c for c in df2.columns if c not in reserved]
-    forcing = [c for c in profile.forcing_candidates if c in covariates]
+    # discover() scans the bound forcing whatever it is, so the rule of
+    # enumerate_role_configs has to hold here too: never calendar time.
+    forcing = [c for c in profile.forcing_candidates
+               if c in covariates and c not in _time_like_columns(intake)]
     spec = DatasetSpec(
         treatment=treatment, outcome=outcome, forcing=forcing, covariates=covariates
     )
@@ -302,6 +336,7 @@ def _scanless_result(family: str, rep: DiscoverReport, diagnostics: dict) -> Fam
     reason = (
         f"no {family} configuration could be scanned "
         f"({searched['n_invalid']} invalid of {searched['n_total']} enumerated)"
+        + "".join(f"; {e['column']}: {e['reason']}" for e in searched.get("excluded", ()))
     )
     return FamilyResult(
         family=family, status="inconclusive", reason=reason, diagnostics=diagnostics,
@@ -350,6 +385,127 @@ def _best_effects_by_outcome(rep: DiscoverReport) -> dict:
     return table
 
 
+def _scan_gate(rep: DiscoverReport) -> tuple[str, str, dict, list[str]]:
+    """The scan part of the rdd and did verdicts: the p of the best of m
+    scanned configurations, times m, against ALPHA.
+
+    Returns (status, reason, key numbers, caveats). "credible" means only that
+    this part is passed. A report without the correction block (an older or
+    hand-built one) is multiplied here, without a rerun.
+    """
+    p, m = rep.best().p_value, rep.searched["n_scanned"]
+    if not _finite(p):
+        return "inconclusive", "", {"p_corrected": None}, []  # the callers name the reason
+    block = getattr(rep, "multiplicity", None) or {"p_corrected": min(m * p, 1.0)}
+    corrected, rerun = block["p_corrected"], block.get("p_rerun")
+    numbers = {"p_corrected": corrected}
+    if rerun is not None:
+        numbers.update(p_rerun=rerun, q_rerun=block["q_rerun"])
+    caveats = [] if m == 1 else [
+        f"this is the best of {m} scanned configurations, and the smallest of {m} p-values is "
+        f"often below {ALPHA} in pure noise: the verdict compares {m} times its p-value "
+        f"with {ALPHA}"
+    ]
+    if block.get("unresolved"):
+        status, reason = "inconclusive", f"corrected scan p not resolved: {block['unresolved']}"
+    elif p > ALPHA and 1.0 / (block.get("q", 99) + 1) > ALPHA:
+        # Even the smallest possible p is above ALPHA: nothing could have passed.
+        status, reason = "inconclusive", (
+            f"with {block['q']} null replicas the p-value cannot go below "
+            f"{1.0 / (block['q'] + 1):.2g}; use --q 19 or more"
+        )
+    elif p > ALPHA:
+        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
+    elif m == 1:
+        status, reason = "credible", f"scan p={p:.3f} at or below {ALPHA}"
+    else:
+        status = "credible" if corrected <= ALPHA else "null"
+        side = "at or below" if corrected <= ALPHA else "above"
+        source = "" if rerun is None else f", {block['q_rerun']} fresh replicas"
+        reason = (
+            f"corrected scan p={corrected:.3g} {side} {ALPHA} (best of {m} configurations: "
+            f"{m} × {p if rerun is None else rerun:.2g}{source})"
+        )
+    return status, reason, numbers, caveats
+
+
+def _only_jointly_significant(rep: DiscoverReport) -> list[str]:
+    """The running variables of the best rdd configuration if it uses several of
+    them and no scan over a single one is significant, else an empty list.
+
+    The background model has no curves, and the k rows nearest in several columns
+    span a wide range of each: a smooth hump in one column then looks like a step.
+    """
+    best = rep.best().candidate.model_dump()
+    forcing = best.get("forcing") or []
+    if len(forcing) < 2 or any(
+        r.status == "scanned" and r.candidate.treatment == best["treatment"]
+        and len(r.candidate.forcing) == 1 and r.candidate.forcing[0] in forcing
+        and _finite(r.p_value) and r.p_value <= ALPHA
+        for r in rep.configs
+    ):
+        return []
+    return forcing
+
+
+def _follows_row_order(t: np.ndarray) -> bool:
+    """Whether a treatment depends on the place of its row in the file, as in a file sorted
+    by it, or by a rank that decides it.
+
+    One of two signs is enough. A yes/no treatment switches once, with at most a fifth of
+    the rarer value on the wrong side: this catches a rule for the best 5%. Or its
+    correlation with the place in the file is above 0.5: this catches a rule with exceptions
+    (85% against 8%). Where whole states or firms are treated, a file sorted by them often
+    reaches 0.2 by chance.
+    """
+    place = np.flatnonzero(np.isfinite(t))
+    t = t[place]
+    if np.unique(t).size < 2:
+        return False
+    if abs(np.corrcoef(place, t)[0, 1]) > 0.5:
+        return True
+    if not np.isin(t, (0.0, 1.0)).all():
+        return False
+    ones = np.r_[0.0, np.cumsum(t)]  # before each possible split
+    zeros_after = (t.size - ones[-1]) - (np.arange(t.size + 1) - ones)
+    wrong = min((ones + zeros_after).min(), (t.size - ones - zeros_after).min())
+    return bool(wrong <= 0.2 * min(ones[-1], t.size - ones[-1]))
+
+
+def _row_number_doubt(ds: Dataset, rep: DiscoverReport) -> tuple[bool, str]:
+    """``(doubt, sentence)`` about the columns that count the rows and were not scanned;
+    ``(False, "")`` without any.
+
+    A file sorted by treatment and then numbered looks the same as a cutoff in a file with
+    one row per rank, mark or age: the treatment follows the number. The data cannot tell
+    which of the two it is, so that is no negative result. A column without a name is the
+    index that pandas saved, not a rank.
+    """
+    scanned = {z for r in rep.configs for z in r.candidate.forcing or ()}
+    left_out = [e["column"] for e in rep.searched.get("excluded", ())
+                if e.get("row_number") and e["column"] not in scanned
+                and not e["column"].startswith("Unnamed: ")]
+    if not left_out:
+        return False, ""
+    rows = ds.df_input  # prepared: yes/no in words can be 1/0 here; in the order of the file
+    for t in rows.columns.intersection(rep.searched.get("role_space", {}).get("treatments", ())):
+        # (a plan can name a column of words: it was never scanned)
+        if pd.api.types.is_numeric_dtype(rows[t]) and _follows_row_order(
+            rows[t].to_numpy(dtype=float, na_value=np.nan)
+        ):
+            return True, (
+                f"{left_out[0]} was left out because it counts the rows of the file, but {t} "
+                f"depends on the order of the rows: if {left_out[0]} is a real rank, mark or "
+                f"age, test it with natex discover --treatment {shlex.quote(t)} "
+                f"--forcing {shlex.quote(left_out[0])}"
+            )
+    names, one = " and ".join(left_out), len(left_out) == 1
+    return False, (
+        f"{names} {'was' if one else 'were'} not tested because {'it goes' if one else 'they go'} "
+        "up by 1 per row (a real running variable: name it with natex discover --forcing)"
+    )
+
+
 def _run_rdd(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -374,6 +530,8 @@ def _run_rdd(
     best = rep.best()
     if best is None:
         return _scanless_result("rdd", rep, diagnostics)
+    scan_status, scan_reason, scan_numbers, scan_caveats = _scan_gate(rep)
+    diagnostics["caveats"] += scan_caveats
     s = best.summary
     diagnostics["effects_by_outcome"] = _best_effects_by_outcome(rep)
     mechanical = _mechanical_step_column(df, best.candidate.treatment, declared, intake)
@@ -387,11 +545,12 @@ def _run_rdd(
             "boundary (issue #52) — a deterministic step in time is not scan evidence of "
             "a natural experiment"
         )
-    # Figure payload (task 7): the glue re-scans ds at the same effective
-    # k/degree — presentational only, the randomization test is NOT re-run.
+    # Figure payload (task 7): the glue re-scans the BEST config's dataset
+    # (best_dataset(ds, report)) at the same effective k/degree —
+    # presentational only, the randomization test is NOT re-run.
     eff_budget = _effective_budget(intake.search_plan, budget)
     artifacts.update(
-        ds=ds, k=int(eff_budget["k"]), degree=int(eff_budget["degree"]),
+        ds=ds, report=rep, k=int(eff_budget["k"]), degree=int(eff_budget["degree"]),
         rng=fam_rng, summary=s,
     )
     p, density_p = best.p_value, s.get("density_p")
@@ -401,10 +560,17 @@ def _run_rdd(
             f"mechanical rediscovery — treatment {best.candidate.treatment!r} is a "
             f"deterministic step in the time column {mechanical!r}, not a natural experiment"
         )
+    elif (s.get("ties") or {}).get("inconclusive"):
+        # Tied running values hid cuts from the scan: it proves neither a jump
+        # nor its absence, whatever its p.
+        status, reason = "inconclusive", s["ties"]["inconclusive"]
     elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
+    elif scan_status != "credible":
+        status, reason = scan_status, scan_reason
+    elif (s.get("ties") or {}).get("grouped"):
+        # The p counts every row on its own, and these rows come in groups.
+        status, reason = "inconclusive", s["ties"]["grouped"]
     elif s.get("placebo_passed") is False:
         # audit 3 phrasing: a failed placebo battery demotes the discovery.
         # Issue #34: None means the battery was VACUOUS (nothing testable) —
@@ -423,10 +589,32 @@ def _run_rdd(
             if s.get("placebo_passed") is None
             else "placebo battery passed"
         )
-        reason = (
-            f"scan p={p:.3f} at or below {ALPHA}, {placebo_txt}, "
-            f"density p={density_p:.2f}"
+        reason = f"{scan_reason}, {placebo_txt}, density p={density_p:.2f}"
+        if joint := _only_jointly_significant(rep):
+            alone = any(  # false when --max-configs skipped them
+                r.status == "scanned" and r.candidate.treatment == best.candidate.treatment
+                and len(r.candidate.forcing) == 1 and r.candidate.forcing[0] in joint
+                for r in rep.configs
+            )
+            reason += (
+                f"; but only the joint scan over {', '.join(joint)} "
+                f"{'is significant, no' if alone else 'was run, not a'} scan over "
+                "one of them alone: a smooth hump in the treatment rate looks the same, so plot "
+                "the treatment against each of them"
+            )
+    not_scanned = [e["column"] for e in rep.searched.get("excluded", ())
+                   if e.get("time_like") and e["column"] != declared.time]
+    if status == "null" and not_scanned:
+        # A "null" must not read as a verdict on a reform by birth year.
+        reason += (
+            f"; not scanned, as calendar time: {', '.join(not_scanned)} (if one is a birth year "
+            "or a duration, name it: natex discover --forcing)"
         )
+    doubt, sentence = _row_number_doubt(ds, rep)
+    if doubt and status == "null":  # the likeliest running variable was not tested
+        status, reason = "inconclusive", f"{sentence}; the other columns: {reason}"
+    elif doubt or (sentence and status == "null"):
+        reason += f"; {sentence}"
     # placebo_holm in the scan summary is a per-covariate dict; key_numbers is
     # FLAT, so report the battery's decisive number — the min Holm-adjusted p
     # over usable entries (plain min over the reported vector, no new math) —
@@ -436,22 +624,57 @@ def _run_rdd(
     key_numbers = {
         "llr": best.llr,
         "p_value": p,
+        **scan_numbers,
         "density_p": density_p,
         "placebo_holm": min(usable) if usable else None,
         "n_configs_scanned": rep.searched["n_scanned"],
     }
     diagnostics["placebo_holm_by_covariate"] = holm
-    eff = (s.get("effects") or {}).get("2sls")
+    if s.get("ties"):
+        diagnostics["ties"] = s["ties"]
+    effects = s.get("effects") or {}
+    eff = effects.get("2sls")
     if eff:
         key_numbers.update(
             tau_2sls=eff["tau"], se_2sls=eff["se"],
             ci_low_2sls=eff["ci"][0], ci_high_2sls=eff["ci"][1],
         )
+    why_no_effect = effects.get("error") or (eff or {}).get("reason")
+    if why_no_effect:
+        diagnostics["effect_2sls"] = why_no_effect
     diagnostics["best_candidate"] = best.candidate.model_dump()
     return FamilyResult(
         family="rdd", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,
     )
+
+
+def _did_checks(s: dict) -> tuple[str, str]:
+    """(status, reason) of a did discovery whose scan p is small enough.
+
+    "null" needs a check that was computed and failed. A check that could not
+    be computed, or checks on a subset that is not the side whose treatment
+    moved, leave the design untested: "inconclusive".
+    """
+    untested = {
+        "did not adopt": "the search returned the side that did not adopt: its checks say "
+                         "nothing about the side that did",
+        "treatment kept": "the search returned the side that kept the treatment: its checks say "
+                          "nothing about the side that lost it",
+        "no contrast": "no other units whose treatment moved differently: nothing to compare",
+    }.get(s.get("subset_role"))
+    if untested is not None:
+        return "inconclusive", untested
+    notes = {check: s.get(f"{check}_note") for check in ("composition", "anticipation")}
+    if not notes["composition"] and not s.get("composition_passed"):
+        return "null", "composition check failed — the subset's makeup shifts at T0"
+    if not notes["anticipation"] and not s.get("anticipation_passed"):
+        return "null", "anticipation check failed — the subset's treatment shifts before T0"
+    if any(notes.values()):
+        return "inconclusive", "; ".join(
+            f"{check} check not possible — {note}" for check, note in notes.items() if note
+        )
+    return "credible", "composition and anticipation checks passed"
 
 
 def _run_did(
@@ -474,35 +697,52 @@ def _run_did(
     best = rep.best()
     if best is None:
         return _scanless_result("did", rep, diagnostics)
+    scan_status, scan_reason, scan_numbers, scan_caveats = _scan_gate(rep)
+    diagnostics["caveats"] += scan_caveats
     s = best.summary
-    # Figure payload (task 7): the glue rebuilds the panel and re-runs the
-    # scan at the same effective budget to recover the pretrend discovery.
+    # Figure payload (task 7): the glue rebuilds the BEST config's panel and
+    # draws the reported subset and T0 on it.
     artifacts.update(
-        ds=ds, budget=_effective_budget(intake.search_plan, budget),
-        rng=fam_rng, summary=s,
+        ds=ds, report=rep, budget=_effective_budget(intake.search_plan, budget), summary=s,
     )
     p = best.p_value
-    if not _finite(p):
+    if s.get("scan_note"):
+        status, reason = "inconclusive", s["scan_note"]
+    elif s.get("searched_dims") == []:
+        # No column to form groups from: whatever its p, the search compared all
+        # units before with all units after.
+        status, reason = "inconclusive", (
+            "no column describes groups of units, so the search only compared all units before "
+            "with all units after: add one (a region, or a copy of the unit column under "
+            "another name) if more than a few units adopt; for a few, see synthetic control (sc)"
+        )
+    elif scan_status == "null" and (missed := next(
+        (r for r in rep.configs if r.summary.get("one_date_switch")), None
+    )):
+        # The policy is in the data, so "null" would be wrong: the search cannot form a
+        # group that holds enough of the units that switch.
+        (k, n), t = missed.summary["one_date_switch"], missed.candidate.treatment
+        status, reason = "inconclusive", (
+            f"{k} of {n} units switch {t} on one date, but no group formed from "
+            f"{', '.join(missed.summary['searched_dims'])} stands out ({scan_reason}): this "
+            "search did not test that policy; synthetic control (sc) can test single units"
+        )
+    elif not _finite(p):
         status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
-    elif not s.get("composition_passed"):
-        status, reason = (
-            "null", "composition check failed — the treated subset's makeup shifts at adoption"
-        )
-    elif not s.get("anticipation_passed"):
-        status, reason = (
-            "null", "anticipation check failed — pre-adoption trend break in the treated subset"
-        )
+    elif scan_status != "credible":
+        status, reason = scan_status, scan_reason
     else:
-        status = "credible"
-        reason = f"scan p={p:.3f} at or below {ALPHA}, composition and anticipation checks passed"
+        status, reason = _did_checks(s)
+        if status == "credible":
+            reason = f"{scan_reason}, {reason}"
     key_numbers = {
         "llr": best.llr,
         "p_value": p,
+        **scan_numbers,
         "t0": s.get("t0"),
         "window": s.get("window"),
         "n_configs_scanned": rep.searched["n_scanned"],
+        "treatment_change": s.get("treatment_change"),  # in the subset, against the others
     }
     for name in ("dd", "synthetic", "gess"):
         eff = (s.get("effects") or {}).get(name)
@@ -513,6 +753,10 @@ def _run_did(
             key_numbers[f"dose_{name}"] = eff.get("dose")  # audit 19: dose shown
     diagnostics["best_candidate"] = best.candidate.model_dump()
     diagnostics["subset_values"] = s.get("subset_values")
+    diagnostics["subset_role"] = s.get("subset_role")
+    diagnostics["background_degree"] = s.get("degree")
+    if s.get("left_out_dims"):
+        diagnostics["left_out_columns"] = s["left_out_dims"]
     return FamilyResult(
         family="did", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,
@@ -541,6 +785,11 @@ _CALENDAR_KINK_CAVEAT = (
     "not a density test (audit 18)"
 )
 
+_UNDECLARED_TIME_CAVEAT = (
+    "the kink p at {col!r} is the ordinary HC1 p, which is oversized on calendar time "
+    "(issue #51): if {col!r} is a date or a time counter, re-run with --time {arg}"
+)
+
 
 def _placebo_cutoff_grid(
     r: np.ndarray, cutoff: float, bandwidth: float,
@@ -562,6 +811,38 @@ def _placebo_cutoff_grid(
         idx = np.unique(np.linspace(0, inside.size - 1, n_target).round().astype(int))
         inside = inside[idx]
     return [float(v) for v in inside]
+
+
+def _matched_placebo_windows(
+    r: np.ndarray, cutoff: float, bandwidth: float,
+    n_target: int = _PLACEBO_GRID_TARGET, exclusion_frac: float = 0.25,
+) -> list[tuple[float, float, float]] | None:
+    """Placebo ``(cutoff, low, high)`` for a declared cutoff with the start or end of the
+    data inside its bandwidth, or None when the data reach further on both sides.
+
+    With a few dates on one side the headline z is far noisier than at placebo dates
+    with a full window, and a rank among those calls noise a kink 3-6 times too often.
+    Every placebo window is therefore cut to the declared cutoff's own number of
+    distinct running values before and after it; only positions that can host such a
+    window are used, a quarter-bandwidth away and thinned as in the plain grid."""
+    values = np.unique(r[np.isfinite(r)])
+    if values.size == 0:
+        return None
+    if min(cutoff - values[0], values[-1] - cutoff) >= bandwidth:
+        return None
+    distance = values - cutoff
+    before = int(np.sum((distance < 0.0) & (distance > -bandwidth)))
+    after = int(np.sum((distance >= 0.0) & (distance < bandwidth)))
+    if before == 0 or after == 0:
+        return []
+    hosts = np.arange(before, values.size - after + 1)
+    hosts = hosts[np.abs(distance[hosts]) > exclusion_frac * bandwidth]
+    if hosts.size > n_target:
+        hosts = hosts[np.unique(np.linspace(0, hosts.size - 1, n_target).round().astype(int))]
+    return [
+        (float(values[i]), float(values[i - before]), float(values[i + after - 1]))
+        for i in hosts
+    ]
 
 
 def _numeric_columns(intake: IntakeReport) -> set[str]:
@@ -711,35 +992,74 @@ def _run_kink(
                 "ci": list(est.ci), "bandwidth": bw, "n_used": est.n_used,
                 "p_value": nominal_p, "nominal_p": nominal_p, "inference": "nominal_hc1",
             }
+            if est.extras.get("reason"):
+                per_cutoff[key]["fit_reason"] = est.extras["reason"]
             if col in time_like:
                 # Calendar time: the gate is the placebo-calibrated p over
                 # shifted cutoffs (kink method card); HC1 is nominal only.
                 grid_cutoffs = _placebo_cutoff_grid(r, c, bw)
-                calibrated = float("nan")
+                dates = np.unique(r[np.isfinite(r) & np.isfinite(y)])
+                matched = _matched_placebo_windows(dates, c, bw)
+                calibrated = by_z = by_size = float("nan")
                 n_placebos, floor, size = 0, float("nan"), float("nan")
                 if grid_cutoffs:
                     try:
                         grid = placebo_kinks(y, r, grid_cutoffs, bandwidth=bw)
+                        short = placebo_kinks(
+                            y, r, [w[0] for w in matched], bandwidth=bw,
+                            windows=[w[1:] for w in matched],
+                        ) if matched else None
                     except (ValueError, np.linalg.LinAlgError) as exc:
                         per_cutoff[key]["placebo_error"] = str(exc)
                     else:
                         n_placebos = grid.n_evaluated
                         floor, size = grid.min_attainable_p, grid.empirical_size
+                        if matched is not None:
+                            n_placebos = min(n_placebos, short.n_evaluated if matched else 0)
+                            floor = 1.0 / (n_placebos + 1) if n_placebos else float("nan")
                         if n_placebos >= MIN_PLACEBO_CUTOFFS:
                             calibrated = placebo_calibrated_p(est, grid)
+                            if matched is not None:
+                                by_z = placebo_calibrated_p(est, short)
+                                by_size = placebo_calibrated_p(est, short, statistic="estimate")
+                full_p = calibrated
+                if matched is not None:
+                    # Each hurdle stops a different false alarm: z from a few dates can be
+                    # large by a lucky standard error, a slope change can be large because
+                    # the noise grew, and on a smooth curve the last dates always win among
+                    # short windows. The largest p counts.
+                    calibrated = float(np.max([full_p, by_z, by_size]))
                 per_cutoff[key].update({
                     "inference": "placebo_calibrated",
                     "p_value": calibrated,
                     "placebo_calibrated_p": calibrated,
+                    "placebo_windows": "full" if matched is None else "matched",
                     "n_placebos": n_placebos,
                     "min_attainable_p": floor,
                     "placebo_rejection_rate": size,  # empirical size at nominal ALPHA
                 })
+                if matched is not None:
+                    per_cutoff[key].update(
+                        placebo_p_full_windows=full_p, placebo_p_by_z=by_z,
+                        placebo_p_by_size=by_size,
+                    )
+                notes = []
+                if matched is not None and "fit_reason" not in per_cutoff[key]:
+                    notes.append(
+                        f"the data start or end inside the bandwidth of {col}={c:g} "
+                        f"({np.sum(dates < c)} dates before it, {np.sum(dates >= c)} from it on): "
+                        "besides the usual ranking by z it is ranked by z and by the size of the "
+                        "slope change among placebo dates with equally short windows, and the "
+                        "largest p counts"
+                    )
+                    caveats.append(notes[0])
                 if n_placebos < MIN_PLACEBO_CUTOFFS:
-                    per_cutoff[key]["inference_note"] = (
+                    notes.append(
                         f"only {n_placebos} usable placebo cutoff positions: the calibrated "
                         f"floor 1/(n+1) sits above {ALPHA}, so this cutoff is not gateable"
                     )
+                if notes:
+                    per_cutoff[key]["inference_note"] = "; ".join(notes)
                 p_values[key] = calibrated
             else:
                 p_values[key] = nominal_p
@@ -759,6 +1079,8 @@ def _run_kink(
                 sensitivity_errors[key] = str(exc)
         if col in time_like:
             caveats.append(_CALENDAR_KINK_CAVEAT.format(col=col))
+        else:
+            caveats.append(_UNDECLARED_TIME_CAVEAT.format(col=col, arg=shlex.quote(col)))
 
     # Issue #52: the survey kink pools ALL rows — with a binary group column
     # in the data, a treated-vs-control (group DiK) contrast is out of its
@@ -795,37 +1117,98 @@ def _run_kink(
 
     p_holm, min_holm = _min_holm(p_values)
     diagnostics["p_holm"] = p_holm
-    m = len(p_values)
+    tested = [k for k, p in p_values.items() if np.isfinite(p)]
+    m = len(tested)  # Holm's multiplier: a cutoff without a p-value was not tested
     calibrated_keys = [k for k, d in per_cutoff.items() if d["inference"] == "placebo_calibrated"]
     label = "placebo-calibrated kink p" if calibrated_keys else "kink p"
+    # Holm multiplies the smallest p by m, so a floor of 1/(N+1) clears ALPHA only from
+    # 19, 39, 59, ... placebo dates on for 1, 2, 3, ... tested cutoffs.
+    needed = max(m, 1) * (MIN_PLACEBO_CUTOFFS + 1) - 1
     floored = {
         k: per_cutoff[k]["n_placebos"]
         for k in calibrated_keys
-        if per_cutoff[k]["n_placebos"] < MIN_PLACEBO_CUTOFFS
+        if per_cutoff[k]["n_placebos"] < needed and "fit_reason" not in per_cutoff[k]
     }
+    matched_keys = [k for k in calibrated_keys if per_cutoff[k]["placebo_windows"] == "matched"]
+    detail = ", ".join(
+        f"{k}: {n} with equally short windows" if k in matched_keys else f"{k}: {n}"
+        for k, n in floored.items()
+    )
+    could_pass = [k for k in tested if k not in floored]
+    no_verdict = dict(skipped)  # declared cutoffs that must not read as a tested null
+    for k, d in per_cutoff.items():
+        if k in floored:
+            need = f"{needed} needed with {m} dates" if k in tested else (
+                f"{MIN_PLACEBO_CUTOFFS} needed"
+            )
+            no_verdict[k] = f"{floored[k]} placebo dates, {need}"
+        elif k not in tested:
+            no_verdict[k] = d.get("fit_reason", "no finite p-value")
+
+    def not_testable(leave_out=()) -> str:
+        names = [f"{k} ({why})" for k, why in no_verdict.items() if k not in leave_out]
+        return "; not testable: " + ", ".join(names) if names else ""
+
+    # Dates that stand out but cannot be called: only on their own, because Holm lifts the
+    # floor of their p above ALPHA, or among equally short windows by one ranking or both
+    # without passing all three. (Full windows alone prove nothing near the edge.)
+    short_p = {
+        k: min(per_cutoff[k]["placebo_p_by_z"], per_cutoff[k]["placebo_p_by_size"])
+        for k in matched_keys if k in could_pass
+    }
+    short_holm, _ = _min_holm({**p_values, **short_p})
+    unsettled = {}
+    for k in tested:
+        if k in floored and p_values[k] <= ALPHA:
+            unsettled[k] = f"only on its own (p={p_values[k]:.2g}; {no_verdict[k]})"
+        elif k in short_p and short_p[k] < p_values[k] and short_holm[k] <= ALPHA:
+            d = per_cutoff[k]
+            unsettled[k] = (
+                "in some of three rankings only (among equally short windows "
+                f"p={d['placebo_p_by_z']:.2g} by z and {d['placebo_p_by_size']:.2g} by the size "
+                f"of the slope change, among full windows {d['placebo_p_full_windows']:.2g} by z"
+                + (f"; times {m} for {m} dates)" if m > 1 else ")")
+            )
+
     if not np.isfinite(min_holm):
         status = "inconclusive"
         if floored:
-            detail = ", ".join(f"{k}: {n}" for k, n in floored.items())
             reason = (
                 "calendar-time kink not gateable: too few placebo cutoff positions for a "
                 f"placebo-calibrated p at or below {ALPHA} ({detail}; {MIN_PLACEBO_CUTOFFS} "
-                "needed) — the nominal HC1 p is not trusted on a calendar-time running variable"
+                "needed)"
             )
         else:
             reason = "kink fits degenerate — no finite kink p-value at any declared cutoff"
+        reason += not_testable(leave_out=floored)
     elif min_holm <= ALPHA:
         status = "credible"
         reason = (
             f"min Holm-adjusted {label}={min_holm:.3g} at or below {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
+            f"across {m} tested cutoff(s)"
+        ) + not_testable(leave_out=tested)
+    elif not could_pass:
+        status = "inconclusive"
+        enough_for = (max(floored.values()) + 1) // (MIN_PLACEBO_CUTOFFS + 1)
+        reason = (
+            f"no bend could pass with {m} tested dates: Holm multiplies the smallest p by {m}, "
+            f"so a date needs at least {needed} placebo dates ({detail}) — declare at most "
+            f"{enough_for} date(s)"
+        ) + (
+            ", or use a longer or finer series" if needed <= _PLACEBO_GRID_TARGET
+            else f" (the survey uses at most {_PLACEBO_GRID_TARGET} placebo dates)"
+        ) + not_testable(leave_out=tested)
+    elif unsettled:
+        status = "inconclusive"
+        reason = "a declared date stands out but cannot be called: " + "; ".join(
+            f"{k} {why}" for k, why in unsettled.items()
+        ) + not_testable(leave_out=unsettled)
     else:
         status = "null"
         reason = (
-            f"min Holm-adjusted {label}={min_holm:.2f} above {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
+            f"min Holm-adjusted {label}={min_holm:.3g} above {ALPHA} "
+            f"across {len(could_pass)} tested cutoff(s)"
+        ) + not_testable()
         if group_columns:
             reason += " (pooled across groups; a group-DiK contrast is not expressible here)"
     first = per_cutoff[next(iter(per_cutoff))]
@@ -841,6 +1224,11 @@ def _run_kink(
             placebo_calibrated_p=first["placebo_calibrated_p"],
             n_placebos=first["n_placebos"],
         )
+        if first["placebo_windows"] == "matched":
+            key_numbers.update({
+                name: first[name]
+                for name in ("placebo_p_full_windows", "placebo_p_by_z", "placebo_p_by_size")
+            })
     return FamilyResult(
         family="kink", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,
@@ -858,14 +1246,42 @@ def _run_iv(
     artifacts: dict,
 ) -> FamilyResult:
     numeric = _numeric_columns(intake)
-    treatment = next(
-        (g.column for g in intake.understanding.treatments if g.column in df.columns),
-        None,
-    )
-    if treatment is None:
-        if not intake.profile.treatment_candidates:
-            raise ValueError("no treatment candidate available for the iv family")
-        treatment = intake.profile.treatment_candidates[0]
+    named = [g.column for g in intake.understanding.treatments if g.column in df.columns]
+    yes_no = intake.profile.treatment_candidates
+    guesses = [*named, *yes_no]
+    if not guesses:
+        raise ValueError("no treatment candidate available for the iv family")
+    # The first guess is often the first yes/no column, and that can be a declared
+    # instrument (a lottery): it is never the treatment. Nor is a column with one value.
+    left = list(dict.fromkeys(
+        c for c in guesses if c not in declared.instruments and df[c].nunique() > 1
+    ))
+    unclear = None
+    if not left:
+        unclear = (
+            "every possible treatment column is a declared instrument "
+            f"({', '.join(declared.instruments)})"
+        )
+    elif guesses[0] in declared.instruments and named in ([], yes_no):
+        # Without an analyst the guesses are the yes/no columns in file order. Behind an
+        # instrument, the next one can just as well be a covariate (female) or a RESULT of the
+        # treatment (passed the exam), above all if the treatment is a number (hours).
+        numbers = outcome_candidates(
+            intake.profile, intake.understanding, df,
+            (declared.unit, declared.time, *declared.instruments),
+        )
+        if len(left) > 1 or len(numbers) > 1:
+            unclear = (
+                f"the first yes/no column ({guesses[0]}) is a declared instrument, and more than "
+                "one other column can be the treatment"
+            )
+    if unclear:
+        return FamilyResult(
+            family="iv", status="needs_input",
+            reason=f"{unclear}; name the treatment with `natex instruments --treatment`",
+            diagnostics={"caveats": [FAMILIES["iv"].caveat]},
+        )
+    treatment = left[0]
 
     dropped: dict[str, str] = {}
     pool: list[str] = []
@@ -874,8 +1290,6 @@ def _run_iv(
             dropped[col] = "not in the dataset"
         elif col not in numeric:
             dropped[col] = "not numeric"
-        elif col == treatment:
-            dropped[col] = "is the treatment column"
         else:
             pool.append(col)
     if not pool:
@@ -923,6 +1337,18 @@ def _run_iv(
         # Figure payload (task 7): forest of the 2SLS row (+ finite AR interval).
         artifacts["estimate"] = est
 
+    # Selected instruments with one value per state, or one per year: far fewer cases than rows.
+    panel = next(iter(intake.profile.panel_candidates), (None, None))
+    shared: list[tuple[str, list[str]]] = []
+    for by in (declared.unit or panel[0], declared.time or panel[1]):
+        if by not in df.columns:
+            continue
+        rows = df[by].value_counts()
+        if float((rows**2).sum() / rows.sum()) > MAX_ROWS_PER_CASE:
+            same = [c for c in search.selected if (df.groupby(by)[c].nunique() <= 1).all()]
+            shared += [(by, same)] if same else []
+    diagnostics["one_value_per"] = dict(shared)
+
     if not search.selected:
         status, reason = "null", "no instrument selected from the declared pool"
     elif search.weak or (est is not None and est.weak_instrument):
@@ -941,6 +1367,33 @@ def _run_iv(
                 f"first-stage F unavailable on the {half} half — "
                 "instrument relevance not established (audit 10)"
             )
+    elif est is not None and est.j_p is not None and not est.j_p > ALPHA:
+        # A strong first stage does not make the instruments agree. J <= ALPHA
+        # points to an invalid instrument, not to which one.
+        status = "inconclusive"
+        reason = (
+            "the instruments contradict each other (over-identification test "
+            f"p={est.j_p:.2g}): at least one looks invalid and the data cannot say which"
+            if _finite(est.j_p) else
+            "the over-identification test could not be computed — agreement of the "
+            "instruments not established"
+        )
+    elif est is not None and est.ar_kind != "interval":
+        status = "inconclusive"
+        reason = (
+            f"the Anderson-Rubin set is {est.ar_kind or 'unavailable'} — "
+            "no finite range of effects fits the instruments (the set assumes "
+            "equal noise in all rows)"
+        )
+    elif shared:
+        # F and the intervals count every row; no clustered version exists yet.
+        by, same = min(shared, key=lambda item: df[item[0]].nunique())
+        status = "inconclusive"
+        reason = (
+            f"{', '.join(same)} has one value per {by}, so {len(df)} rows are only "
+            f"{df[by].nunique()} separate cases and the first-stage F and the interval "
+            f"look too good; use one row per {by} (below 80 rows with `natex instruments`)"
+        )
     else:
         f_used = key_numbers["first_stage_F"]
         tail = (
@@ -952,8 +1405,10 @@ def _run_iv(
             f"{len(search.selected)} instrument(s) selected with "
             f"first-stage F={f_used:.1f}{tail}"
         )
+    # Both columns are guesses: the verdict has to say what it is about.
+    about = f"effect of {treatment} on {outcome}" if outcome else f"treatment {treatment}"
     return FamilyResult(
-        family="iv", status=status, reason=reason,
+        family="iv", status=status, reason=f"{about}: {reason}",
         key_numbers=key_numbers, diagnostics=diagnostics,
         no_figure_reason=(
             "no figure: selection-only run (no outcome column)"
@@ -992,10 +1447,27 @@ def _run_sc(
         )
     Y, units, times = unit_time_matrix(df, unit, time, outcome)
 
+    treated_rows = None  # one row per unit when several treated units are pooled
+    left_out = ""  # says how many treated units had outcomes on both sides of the start
     treated = declared.treated_unit
     t0 = declared.t0
+    tcol = None
     if treated is None or t0 is None:
-        tcol = next((c for c in profile.treatment_candidates if c in df.columns), None)
+        def starts_in_some_units(col: str) -> bool:
+            start = df[df[col] == 1].groupby(unit)[time].min()
+            return (
+                0 < len(start) < df[unit].nunique() and start.min() > df[time].min()
+                # and it fits the half that an analyst gave
+                and (treated is None or str(treated) in {str(u) for u in start.index})
+                and (t0 is None or start.min() == float(t0))
+            )
+
+        # Not simply the first yes/no column: one that every unit has, or some unit
+        # from the first date on, leaves no donors or no time before the start. (With a
+        # unit or a date from an analyst, such a column can still give the other half.)
+        yes_no = [c for c in profile.treatment_candidates if c in df.columns]
+        tcol = next(filter(starts_in_some_units, yes_no), yes_no[0] if yes_no else None)
+        diagnostics["treatment"] = tcol
         if tcol is None:
             return FamilyResult(
                 family="sc", status="needs_input",
@@ -1018,12 +1490,25 @@ def _run_sc(
                     diagnostics=diagnostics,
                 )
             if len(ever) > 1:
+                # A unit without an outcome before or after the start has no rank, and in
+                # the average its own level would look like an effect.
+                start = float(df.loc[t_on, time].min() if t0 is None else t0)
+                seen = np.isfinite(Y)
+                both = seen[:, times < start].any(axis=1) & seen[:, times >= start].any(axis=1)
+                n_ever, drop = len(ever), np.isin(units, ever) & ~both
+                if 0 < drop.sum() < n_ever:
+                    left_out = f"{n_ever - drop.sum()} of {n_ever} treated units could be compared: "
+                    diagnostics["treated_units_left_out"] = [str(u) for u in units[drop]]
+                    ever = ever[~np.isin(ever, units[drop])]
+                    t_on &= df[unit].isin(ever).to_numpy()
+                    Y, units = Y[~drop], units[~drop]
+            if len(ever) > 1:
                 # Issue #50: a treated indicator marking several units is a
                 # legitimate design — aggregate the ever-treated units into
                 # one treated series (mean by time) instead of refusing.
                 treated_units = [str(u) for u in ever]
                 mask = np.isin(units, ever)
-                block = Y[mask]
+                block = treated_rows = Y[mask]
                 finite = np.isfinite(block)
                 counts = finite.sum(axis=0)
                 sums = np.where(finite, block, 0.0).sum(axis=0)
@@ -1038,7 +1523,9 @@ def _run_sc(
                 diagnostics["treated_adoption_times"] = adoption
                 caveat = (
                     f"multi-treated aggregate: {treated_units} pooled as the per-time "
-                    "mean outcome; unit-level effect heterogeneity is not identified"
+                    "mean outcome; unit-level effect heterogeneity is not identified; the "
+                    "p-value ranks each treated unit on its own among the donors, because an "
+                    "average is quieter than a single unit"
                 )
                 if len(set(adoption)) > 1:
                     caveat += (
@@ -1074,21 +1561,45 @@ def _run_sc(
         "n_placebos": len(rep.ratios),
     }
     p = rep.p_value  # audit 5: the +1-rank RMSPE-ratio p, verbatim
-    if not _finite(p):
+    test, gate = f"{left_out}in-space placebo RMSPE-ratio", SC_ALPHA
+    if treated_rows is not None:
+        p, own = sc_rank_sum_p(treated_rows, Y[:-1], units[:-1], times, t0, rep.ratios)
+        key_numbers["p_value"] = p
+        diagnostics["treated_unit_ratios"] = own.tolist()
+        diagnostics["p_value_of_the_average"] = rep.p_value
+        # This p is not coarse, so the usual gate applies.
+        test, gate = f"{test} rank-sum test of {len(own)} treated units", ALPHA
+    if np.isnan(rep.ratio_treated):
+        status, reason = "inconclusive", (
+            "the treated unit cannot be compared with its donors both before and after the "
+            "start (missing outcomes) — not tested"
+        )
+    elif not _finite(p):
         status, reason = (
             "inconclusive",
             "too few usable placebos (<5) for the RMSPE-ratio placebo test — not tested",
         )
-    elif p <= SC_ALPHA:
+    elif p <= gate:
         status = "credible"
-        reason = f"in-space placebo RMSPE-ratio p={p:.3f} at or below {SC_ALPHA}"
+        shown = f"{p:.3f}" if p >= 0.001 else f"{p:.1g}"
+        reason = f"{test} p={shown} at or below {gate}"
     else:
         status = "null"
-        reason = f"in-space placebo RMSPE-ratio p={p:.2f} above {SC_ALPHA}"
+        reason = f"{test} p={p:.2f} above {gate}"
+    if tcol is not None:  # a guess: the verdict has to say what it is about
+        reason = f"effect of {tcol} on {outcome}: {reason}"
     return FamilyResult(
         family="sc", status=status, reason=reason,
         key_numbers=key_numbers, diagnostics=diagnostics,
     )
+
+
+def _jump_direction(theta: float) -> str:
+    """theta = log(density just above / just below); a jump alone cannot say
+    which side carries the abnormal mass, so both readings are named."""
+    if theta > 0:
+        return "excess mass just above (or missing mass just below)"
+    return "missing mass just above (or excess mass just below)"
 
 
 def _run_bunching(
@@ -1107,6 +1618,11 @@ def _run_bunching(
     skipped: dict[str, str] = {}
     per_threshold: dict[str, dict] = {}
     p_values: dict[str, float] = {}
+    labels: dict[str, str] = {}  # key -> "col=value", for the reason
+    no_window: list[str] = []  # threshold columns without a declared window
+    coarse: list[str] = []  # thresholds whose values are too coarse for the bins
+    refused: set[str] = set()  # keys of both
+    windows = declared.bunching_window
 
     for col, thrs in declared.thresholds.items():
         if col not in df.columns:
@@ -1115,19 +1631,44 @@ def _run_bunching(
         if col not in numeric:
             skipped[col] = f"threshold column {col!r} is not numeric"
             continue
+        window = windows.get(col) if isinstance(windows, dict) else windows
+        if window is None:
+            no_window.append(col)
         for thr in thrs:
             t = float(thr)
             # Issue #48 key convention: bare column when one declared value,
             # ``col=value`` under multiplicity.
             key = col if len(thrs) == 1 else f"{col}={t:g}"
             s = df[col].to_numpy(dtype=float) - t
-            # drops non-finite s itself; issue #42: an analyst-declared window
-            # restricts the fit to |s| <= window (local jump, not full support)
-            rep = binned_poisson_jump(s, window=declared.bunching_window)
+            labels[key] = f"{col}={t:g}"
+            if window is None:
+                # The density model is log-linear on each side: over the full
+                # range the curvature of any smooth density reads as a jump.
+                nan = float("nan")
+                rep = DensityReport(nan, nan, nan, note="not tested: no local window declared")
+                refused.add(key)
+            else:
+                # drops non-finite s itself; issue #42: the declared window
+                # restricts the fit to |s| <= window (local jump, not full support)
+                rep = binned_poisson_jump(s, window=window)
+                # Whole numbers (employees, ages, marks) cannot fill the 20 equal bins
+                # evenly: one bin holds a value more than the next, and the fit reads that
+                # as a jump. Harmless while the rows behind one value stay below half the
+                # standard error of a bin's count.
+                inside = s[np.abs(s) <= window]
+                n_values = np.unique(inside).size
+                if inside.size > n_values * max(2.0, 0.5 * np.sqrt(inside.size / 20)):
+                    found = f"{n_values} different values in {inside.size} rows"
+                    rep = dataclasses.replace(
+                        rep, p_value=float("nan"), theta=float("nan"), se=float("nan"),
+                        note=f"not tested: only {found} inside the window",
+                    )
+                    coarse.append(f"{labels[key]} has {found}")
+                    refused.add(key)
             p_values[key] = rep.p_value
             per_threshold[key] = {
                 "threshold": t, "p_value": rep.p_value, "theta": rep.theta,
-                "se": rep.se, "window": declared.bunching_window,
+                "se": rep.se, "window": window,
                 "n_finite": int(np.isfinite(s).sum()),
                 # issue #44 audit trail: side counts and the refusal reason
                 "n_left": rep.n_left, "n_right": rep.n_right, "note": rep.note,
@@ -1155,14 +1696,33 @@ def _run_bunching(
 
     p_holm, min_holm = _min_holm(p_values)
     diagnostics["p_holm"] = p_holm
+    why = []
+    if no_window:
+        why.append(
+            "no local window: add "
+            + " ".join(f"--bunching-window {shlex.quote(f'{c}=WIDTH')}" for c in no_window)
+            + " (over the full range the curvature of a smooth density looks like a jump)"
+        )
+    if coarse:
+        why.append(
+            "too few different values inside the window, which looks like a jump: "
+            + ", ".join(coarse)
+        )
+    untested = "; ".join(why)
     if not np.isfinite(min_holm):
         status = "inconclusive"
-        reason = "density fits degenerate at every declared threshold"
+        reason = untested or "density fits degenerate at every declared threshold"
+        if untested and any(k not in refused for k in per_threshold):
+            reason += "; density fits degenerate at the other declared threshold(s)"
     elif min_holm <= ALPHA:
         status = "credible"
+        jumps = "; ".join(
+            f"at {labels[k]}: {_jump_direction(per_threshold[k]['theta'])}"
+            for k, p in p_holm.items() if p <= ALPHA
+        )
         reason = (
-            "density discontinuity at a declared threshold — bunching/manipulation "
-            f"signal (min Holm-adjusted p={min_holm:.3g})"
+            f"density jump {jumps} — bunching/manipulation signal "
+            f"(min Holm-adjusted p={min_holm:.3g})"
         )
     else:
         status = "null"
@@ -1170,6 +1730,8 @@ def _run_bunching(
             "no density discontinuity at the declared threshold(s) "
             f"(min Holm-adjusted p={min_holm:.2f})"
         )
+    if untested and np.isfinite(min_holm):
+        reason += f"; not every threshold was tested — {untested}"
     first = per_threshold[next(iter(per_threshold))]
     key_numbers = {
         "p_value": first["p_value"], "theta": first["theta"],
@@ -1186,6 +1748,44 @@ def _run_bunching(
 _DEE_GRID = 8
 
 
+def _validated_design(rep: DiscoverReport) -> tuple[DiscoverReport, str | None]:
+    """The report headed by the configuration dee debiases, plus a caveat when
+    that is not the winner.
+
+    It is the reported rdd configuration. When the guessed outcome is one of
+    its running variables it has no outcome left to debias; then the
+    configuration of the SAME treatment that names an outcome and cleared the
+    same checks (scan p no larger than the winner's, no cuts hidden by tied
+    values, no rows that come in groups, placebo battery not failed, density
+    test not rejecting) stands in,
+    highest LLR first. Its corrected p is the caller's to compute. With no such
+    configuration the reported one stays, outcome and all missing.
+    """
+    best = rep.best()
+    if best.candidate.outcome is None:
+        passed = [
+            i for i, r in enumerate(rep.configs)
+            if r.status == "scanned"
+            and r.candidate.treatment == best.candidate.treatment
+            and r.candidate.outcome is not None
+            and r.p_value <= best.p_value
+            and not (r.summary.get("ties") or {}).get("inconclusive")
+            and not (r.summary.get("ties") or {}).get("grouped")
+            and r.summary.get("placebo_passed") is not False
+            and _finite(r.summary.get("density_p")) and r.summary["density_p"] > ALPHA
+        ]
+        if passed:
+            i = max(passed, key=lambda j: rep.configs[j].llr)
+            c = rep.configs[i].candidate
+            return dataclasses.replace(rep, best_index=i), (
+                f"the reported rdd configuration ({best.candidate.treatment} on "
+                f"{', '.join(best.candidate.forcing)}) leaves no outcome to debias; this family "
+                f"uses {c.treatment} on {', '.join(c.forcing)} with outcome {c.outcome}, which "
+                "passed the same checks"
+            )
+    return rep, None
+
+
 def _run_dee(
     df: pd.DataFrame,
     intake: IntakeReport,
@@ -1195,21 +1795,64 @@ def _run_dee(
     fam_rng: np.random.Generator,
     fam_dir: Path,
     artifacts: dict,
+    rdd: dict,
 ) -> FamilyResult:
-    # The survey() loop already gated on a CREDIBLE rdd family result; this
-    # runner rebuilds the same rdd Dataset and debiases over its discoveries.
-    ds = _rdd_dataset(df, intake)
+    # The survey() loop already gated on a CREDIBLE rdd family result; ``rdd``
+    # is that family's figure payload (starting dataset + discover report), and
+    # dee debiases the VALIDATED treatment, not the first planned one.
+    rep, stand_in = _validated_design(rdd["report"])
+    ds = best_dataset(rdd["ds"], rep)
+    caveats = [FAMILIES["dee"].caveat, *([stand_in] if stand_in else [])]
+    design = {
+        "treatment": ds.spec.treatment, "outcome": ds.spec.outcome,
+        "forcing": list(ds.spec.forcing),
+    }
+    if ds.y is None:
+        return FamilyResult(
+            family="dee", status="inconclusive",
+            reason=(
+                f"the validated discovery ({design['treatment']} on "
+                f"{', '.join(design['forcing'])}) has no outcome column and no other "
+                "configuration of that treatment with an outcome passed the same checks — "
+                "nothing to debias"
+            ),
+            diagnostics={"caveats": caveats, **design},
+        )
+    # query lattice: _DEE_GRID points per forcing dim over observed ranges
+    try:
+        query = query_lattice(ds.Z_recorded, _DEE_GRID)
+    except QueryLatticeTooLarge as exc:
+        # Too many running variables for a joint grid: nothing was estimated.
+        reason = f"{exc}; run `natex debias` with fewer --forcing columns or a lower --grid"
+        return FamilyResult(
+            family="dee", status="skipped", reason=reason,
+            no_figure_reason=f"no figure: family did not run ({reason})",
+        )
     eff = _effective_budget(intake.search_plan, budget)
     scan = lord3_scan(ds, k=int(eff["k"]), degree=1, rng=fam_rng)
-    # query lattice: _DEE_GRID points per forcing dim over observed ranges
-    axes = [
-        np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), _DEE_GRID)
-        for j in range(ds.Z.shape[1])
-    ]
-    mesh = np.meshgrid(*axes, indexing="ij")
-    query = np.column_stack([m.ravel() for m in mesh])
+    if stand_in:
+        # The rdd verdict corrected the winner's p for the number of scanned
+        # configurations, with fresh replicas. The stand-in is another one of
+        # them, so it has to pass the same test, with the same kind of search.
+        calibrate = _rdd_search(ds, eff, fam_rng)[-1]
+        block = _correct_for_search(rep.configs, rep.best_index, calibrate, eff)
+        scan_status, scan_reason, scan_numbers, _ = _scan_gate(
+            dataclasses.replace(rep, multiplicity=block)
+        )
+        design.update(scan_numbers)
+        if scan_status != "credible":
+            return FamilyResult(
+                family="dee", status="inconclusive",
+                reason=(
+                    "the validated discovery has no outcome column, and "
+                    f"{design['treatment']} on {', '.join(design['forcing'])} cannot stand in "
+                    f"for it — {scan_reason}"
+                ),
+                diagnostics={"caveats": caveats, **design},
+            )
     res = dee_debias(
-        ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng
+        ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng,
+        full_cov=False,  # only means and weights are reported
     )
     n_experiments = len(res.vknn.experiments)
     n_used = int(np.asarray(res.used, dtype=bool).sum())
@@ -1226,7 +1869,8 @@ def _run_dee(
         "mean_cate_direct": _nanmean(res.cate_direct),
     }
     diagnostics = {
-        "caveats": [FAMILIES["dee"].caveat],
+        "caveats": caveats,
+        **design,
         "weights_strategy": res.weights.strategy,
         "scan_k": int(eff["k"]),
         "n_query": int(query.shape[0]),
@@ -1285,7 +1929,8 @@ def survey(
     cutoffs: dict[str, float | Sequence[float]] | None = None,
     instruments: list[str] | None = None,
     thresholds: dict[str, float | Sequence[float]] | None = None,
-    bunching_window: float | None = None,  # issue #42: |x - threshold| <= window
+    # issue #42: |x - threshold| <= window; one number, or threshold column -> number
+    bunching_window: float | dict[str, float] | None = None,
     seed: int | None = None,  # metadata only; rng governs randomness
 ) -> SurveyResult:
     """Run every applicable method family against one dataset; see module docstring."""
@@ -1309,7 +1954,7 @@ def survey(
     fam_rngs = dict(zip(FAMILY_ORDER, rng.spawn(7), strict=True))
 
     intake = study(csv_or_df, context=context, guidance=guidance, rng=rng,
-                   out=out_dir / "intake")
+                   out=out_dir / "intake", time=time)
 
     wrapped: GuidanceBackend | None = None
     guidance_log_path: str | None = None
@@ -1355,8 +2000,9 @@ def survey(
         fam_dir = out_dir / "families" / name
         runner_fn = globals()[f"_run_{name}"]  # module attribute: monkeypatchable
         try:
+            extra = {"rdd": family_artifacts["rdd"]} if name == "dee" else {}
             result = runner_fn(df, intake, declared, plan, budget, fam_rngs[name],
-                               fam_dir, family_artifacts.setdefault(name, {}))
+                               fam_dir, family_artifacts.setdefault(name, {}), **extra)
         except Exception as exc:  # noqa: BLE001 — DOCUMENTED isolation boundary (plan task 5):
             # a family failure must never abort the survey; BaseException
             # (KeyboardInterrupt/SystemExit) still propagates.
@@ -1371,6 +2017,10 @@ def survey(
         result.key_numbers = jsonable(result.key_numbers)
         result.diagnostics = jsonable(result.diagnostics)
         families[name] = result
+        if result.status == "skipped":
+            # a runner's own size gate (dee's query grid): nothing was estimated
+            not_run[name] = result.reason
+            continue
         ran.append(name)
 
     # ------------------------------------------------------------------

@@ -18,6 +18,15 @@ instruments are collapsed to an orthonormal basis (tau unchanged) with
 instrument block can never buy a structurally guaranteed J pass, an
 F deflated by k/k_eff, or a misparametrized AR set.
 
+Units never matter: the controls are taken out of (y, T, Z) first
+(Frisch-Waugh-Lovell), and every block of several columns is centred and
+divided by its standard deviations before a rank is judged. A single pinv of
+the raw squared table [1, controls, T]'[1, controls, T] used to drop the
+treatment (tau = 0.000, se = 0.000) as soon as a control was measured in
+persons or dollars. Redundant controls (all dummies of a category, one control
+twice) are collapsed the same way and counted in
+``extras["redundant_controls"]``.
+
 Weak-IV-robust inference (audit section 3 adopted): ``ar_confidence_set``
 inverts the Anderson–Rubin test in closed form. With controls-plus-intercept
 partialled out of (y, T, Z) and P the projection onto the partialled
@@ -130,40 +139,73 @@ def _effective_instruments(z_mat: np.ndarray, z_res: np.ndarray) -> tuple[int, n
     return r, u[:, :r]
 
 
+def _unit_scale(a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Columns of ``a`` centred and in SD units, plus the uncentred columns in SD units.
+
+    The second array anchors rank tolerances: centring leaves rounding noise
+    in proportion to the original level. A column whose SD is itself rounding
+    noise is constant and becomes zero in both.
+    """
+    sd = a.std(axis=0)
+    constant = sd <= a.shape[0] * np.finfo(float).eps * np.abs(a).max(axis=0)
+    sd = np.where(constant, np.inf, sd)
+    return (a - a.mean(axis=0)) / sd, a / sd
+
+
+def _control_basis(controls: np.ndarray) -> np.ndarray:
+    """Orthonormal basis of [1, controls]: free of units, redundant columns collapsed."""
+    n = controls.shape[0]
+    scaled, anchor = _unit_scale(controls)
+    return np.c_[np.full(n, 1.0 / np.sqrt(n)), _effective_instruments(anchor, scaled)[1]]
+
+
+def _partial_instruments(z_mat: np.ndarray, cfull: np.ndarray) -> tuple[int, np.ndarray]:
+    """Effective rank and orthonormal basis of the instruments after the controls."""
+    scaled, anchor = _unit_scale(z_mat)
+    return _effective_instruments(anchor, _residualize(scaled, cfull))
+
+
 def _first_stage_diagnostics(
     t_vec: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray
 ) -> tuple[float, float]:
-    """HC1 Wald F that the k instrument coefficients are jointly zero in
-    T ~ [1, controls, instruments] (chi^2/k form), plus the instruments'
-    partial R^2 after the controls."""
+    """HC1 Wald F that the instrument coefficients are jointly zero in
+    T ~ [1, controls, instruments] (chi^2/k form, k = effective rank), plus the
+    instruments' partial R^2 after the controls. ``cfull`` comes from
+    ``_control_basis``."""
     n = t_vec.size
-    k = z_mat.shape[1]
-    w_mat = np.c_[cfull, z_mat]
-    p = w_mat.shape[1]
-    wtw_inv = np.linalg.pinv(w_mat.T @ w_mat)
-    gamma = wtw_inv @ (w_mat.T @ t_vec)
-    u = t_vec - w_mat @ gamma
-    meat = w_mat.T @ (w_mat * (u**2)[:, None])
-    cov = wtw_inv @ meat @ wtw_inv * (n / max(n - p, 1))
-    g = gamma[-k:]
-    wald = float(g @ np.linalg.pinv(cov[-k:, -k:]) @ g)
-    f_stat = wald / k
     t_res = _residualize(t_vec, cfull)
-    z_res = _residualize(z_mat, cfull)
+    k, z_res = _partial_instruments(z_mat, cfull)
+    if k == 0:
+        return float("nan"), float("nan")
+    g = z_res.T @ t_res  # coefficients on the orthonormal instrument basis
+    u = t_res - z_res @ g
+    cov = z_res.T @ (z_res * (u**2)[:, None]) * (n / max(n - cfull.shape[1] - k, 1))
+    f_stat = float(g @ np.linalg.pinv(cov) @ g) / k
     sst = float(t_res @ t_res)
     if sst <= 0:
         return f_stat, float("nan")
-    resid = t_res - z_res @ np.linalg.lstsq(z_res, t_res, rcond=None)[0]
-    return f_stat, float(1.0 - (resid @ resid) / sst)
+    return f_stat, float(1.0 - (u @ u) / sst)
 
 
-def _hansen_j(e: np.ndarray, z_res: np.ndarray, k: int) -> tuple[float | None, float | None, int]:
-    """Hansen J with df = k - 1 (one endogenous regressor); None when k == 1."""
+def _hansen_j(
+    y_t: np.ndarray, t_t: np.ndarray, z_t: np.ndarray, e: np.ndarray, k: int
+) -> tuple[float | None, float | None, int]:
+    """Hansen J with df = k - 1 (one endogenous regressor); None when k == 1.
+
+    J is the minimum over b of (Z'(y - bT))' S^-1 (Z'(y - bT)) with
+    S = sum_i z_i z_i' e_i^2 from the 2SLS residuals ``e``. The minimiser is
+    the efficient second-step estimate, not the 2SLS one: only there is the
+    value chi^2_{k-1} when the noise is unequal.
+    """
     if k < 2:
         return None, None, 0
-    m = z_res.T @ e
-    s_mat = z_res.T @ (z_res * (e**2)[:, None])
-    j = float(m @ np.linalg.pinv(s_mat) @ m)
+    s_inv = np.linalg.pinv(z_t.T @ (z_t * (e**2)[:, None]))
+    m, g = z_t.T @ y_t, z_t.T @ t_t
+    curvature = float(g @ s_inv @ g)
+    if not curvature > 0:  # no residual noise to weight with: J is undefined
+        return float("nan"), float("nan"), k - 1
+    r = m - float(g @ s_inv @ m) / curvature * g
+    j = float(r @ s_inv @ r)
     return j, float(stats.chi2.sf(j, k - 1)), k - 1
 
 
@@ -230,10 +272,11 @@ def ar_confidence_set(
     """Closed-form Anderson–Rubin/Fieller confidence set for the effect of T.
 
     Intercept and ``controls`` are partialled out of (y, T, instruments);
-    the level-alpha set inverts AR(tau) <= F_crit(k, n-q-k) with k the
-    EFFECTIVE rank of the partialled instruments (issue #11): duplicated or
-    control-collinear instruments collapse to their orthonormal basis, and
-    instruments with no variation left after partialling raise. The four
+    the level-alpha set inverts AR(tau) <= F_crit(k, n-q-k) with q the number
+    of independent columns in [1, controls] and k the EFFECTIVE rank of the
+    partialled instruments (issue #11): duplicated or control-collinear
+    instruments collapse to their orthonormal basis, and instruments with no
+    variation left after partialling raise. The four
     possible set kinds are reported honestly — a weak first stage yields
     "unbounded" or "disjoint" (never a fabricated finite interval); "empty"
     (model rejected at every tau) is reachable only when k >= 2. k = 1 is
@@ -253,20 +296,17 @@ def ar_confidence_set(
         & np.isfinite(c_all).all(axis=1)
     )
     n = int(finite.sum())
-    q = 1 + c_all.shape[1]
-    if n <= q:
+    if n == 0:
         raise ValueError("underdetermined: need n - q - k_eff >= 1 finite rows")
-    cfull = np.c_[np.ones(n), c_all[finite]]
-    y_t = _residualize(y[finite], cfull)
-    t_t = _residualize(t_all[finite], cfull)
-    z_t = _residualize(z_all[finite], cfull)
-    k_eff, z_basis = _effective_instruments(z_all[finite], z_t)
-    if k_eff == 0:
+    cfull = _control_basis(c_all[finite])
+    k_eff, z_t = _partial_instruments(z_all[finite], cfull)
+    if n > cfull.shape[1] and k_eff == 0:
         raise ValueError("instruments collinear with controls (no variation after partialling)")
-    dof = n - q - k_eff
+    dof = n - cfull.shape[1] - k_eff
     if dof < 1:
         raise ValueError("underdetermined: need n - q - k_eff >= 1 finite rows")
-    return _ar_set_partialled(y_t, t_t, z_t if k_eff == k else z_basis, dof, alpha)
+    y_t, t_t = _residualize(y[finite], cfull), _residualize(t_all[finite], cfull)
+    return _ar_set_partialled(y_t, t_t, z_t, dof, alpha)
 
 
 def iv_2sls(
@@ -281,7 +321,9 @@ def iv_2sls(
     An intercept is added internally; ``controls`` (n, q) enter both the
     structural equation and the instrument set. Rows with any non-finite
     value in (y, T, instruments, controls) are dropped and counted in
-    ``extras["n_dropped"]``.
+    ``extras["n_dropped"]``. Redundant controls change nothing and are counted
+    in ``extras["redundant_controls"]``. A NaN estimate always comes with
+    ``extras["reason"]``.
     """
     y = np.asarray(y, dtype=float).ravel()
     t_all = np.asarray(T, dtype=float).ravel()
@@ -305,50 +347,45 @@ def iv_2sls(
     if n_used < p + 3:
         extras["reason"] = "underdetermined: fewer than p + 3 finite rows"
         return _nan_estimate(k, n_used, extras)
-    ym, tm = y[finite], t_all[finite]
-    cfull = np.c_[np.ones(n_used), c_all[finite]]
-    z_mat = z_all[finite]
-    z_res = _residualize(z_mat, cfull)
-    k_eff, z_basis = _effective_instruments(z_mat, z_res)
+    tm, z_mat = t_all[finite], z_all[finite]
+    cfull = _control_basis(c_all[finite])
+    p = cfull.shape[1] + 1  # independent columns only
+    if p < c_all.shape[1] + 2:
+        extras["redundant_controls"] = c_all.shape[1] + 2 - p
+    k_eff, z_t = _partial_instruments(z_mat, cfull)
     if k_eff == 0:
         extras["rank_deficient"] = True
         extras["k_effective"] = 0
         extras["reason"] = "instruments collinear with controls"
         return _nan_estimate(k_eff, n_used, extras)
     if k_eff < k:
-        # Honest flagged degradation: swap in an orthonormal basis of the
+        # Honest flagged degradation: z_t is an orthonormal basis of the
         # partialled instrument space (identical 2SLS projection, so tau is
-        # unchanged) and use k_eff wherever the nominal k appeared.
+        # unchanged) and k_eff replaces the nominal k everywhere.
         extras["rank_deficient"] = True
         extras["k_effective"] = k_eff
-        z_mat = z_basis
-        z_res = z_basis
-    zfull = np.c_[cfull, z_mat]
-    x_mat = np.c_[cfull, tm]
-    if np.linalg.matrix_rank(zfull) < zfull.shape[1] or np.linalg.matrix_rank(x_mat) < p:
+    y_t, t_t = _residualize(y[finite], cfull), _residualize(tm, cfull)
+    t_hat = z_t @ (z_t.T @ t_t)
+    if _effective_instruments(tm[:, None], t_hat[:, None])[0] == 0:
         extras["rank_deficient"] = True
-    x_hat = zfull @ np.linalg.lstsq(zfull, x_mat, rcond=None)[0]
-    if np.linalg.matrix_rank(x_hat) < p:
-        # tau's column is in the null space of the projected design: unidentified.
-        extras["rank_deficient"] = True
-        return _nan_estimate(k, n_used, extras)
-    a_inv = np.linalg.pinv(x_hat.T @ x_mat)
-    beta = a_inv @ (x_hat.T @ ym)
-    e = ym - x_mat @ beta
-    meat = x_hat.T @ (x_hat * (e**2)[:, None])
-    cov = a_inv @ meat @ a_inv.T * (n_used / max(n_used - p, 1))
-    tau = float(beta[-1])
-    se = float(np.sqrt(max(cov[-1, -1], 0.0)))
+        extras["reason"] = (
+            "nothing of the predicted treatment is left after taking out the controls"
+        )
+        return _nan_estimate(k_eff, n_used, extras)
+    # Frisch-Waugh-Lovell: these are the tau entries of the full 2SLS
+    # coefficient vector and of its HC1 sandwich.
+    denom = float(t_hat @ t_t)
+    tau = float(t_hat @ y_t) / denom
+    e = y_t - tau * t_t
+    se = float(np.sqrt(((t_hat * e) ** 2).sum() * (n_used / max(n_used - p, 1)))) / denom
     zcrit = float(stats.norm.ppf(1.0 - alpha / 2.0))
     f_stat, partial_r2 = _first_stage_diagnostics(tm, cfull, z_mat)
-    j_stat, j_p, j_df = _hansen_j(e, z_res, k_eff)
+    j_stat, j_p, j_df = _hansen_j(y_t, t_t, z_t, e, k_eff)
     ar_ci: tuple[float, float] | None = None
     ar_kind: str | None = None
     dof = n_used - cfull.shape[1] - k_eff
     if dof >= 1:
-        ar = _ar_set_partialled(
-            _residualize(ym, cfull), _residualize(tm, cfull), z_res, dof, alpha
-        )
+        ar = _ar_set_partialled(y_t, t_t, z_t, dof, alpha)
         ar_kind = ar.kind
         ar_ci = ar.interval
         extras["ar_at_2sls"] = ar.ar_at_2sls

@@ -106,17 +106,21 @@ skips:
 ```bash
 uv run natex survey mydata.csv --seed 0
 uv run natex survey mydata.csv --seed 0 --context "state-year panel of cigarette sales" \
-  --cutoff score=215 --instrument rainfall --threshold income=85000 --out out/survey
+  --cutoff score=215 --instrument rainfall --threshold income=85000 \
+  --bunching-window income=5000 --out out/survey
 open out/survey/report.html    # report.md is always written alongside
 ```
 
 The report opens with the banner "AI-generated — verify before citing", then a verdict
 table (credible / null / inconclusive / skipped / needs_input / failed, one row per family
 with a one-sentence reason), then a section per family with key numbers, the per-outcome
-effects table for rdd, figures and caveats. `null` means the design was tested and nothing
+effects table for rdd, figures and caveats. The rdd and did verdicts correct the best
+configuration's scan p-value for the number of configurations scanned.
+`null` means the design was tested and nothing
 credible surfaced. `inconclusive` means it could not be validly tested and is never a
 negative finding. Families whose inputs you did not declare (kink cutoffs, instruments,
-bunching thresholds) are reported as `needs_input`. The rdd and did families scan the full
+bunching thresholds) are reported as `needs_input`; a bunching threshold without
+`--bunching-window` is `inconclusive`. The rdd and did families scan the full
 role space and record what they excluded. Details:
 [docs/method_cards/survey.md](docs/method_cards/survey.md) and the
 [natex-survey skill](skills/natex-survey/SKILL.md).
@@ -137,7 +141,8 @@ uv run natex discover data.csv \
 - `--covariates` (alias `--dims`): columns admitted to the scan space; default all
   non-reserved columns, so exclude stray labels or NaN-heavy metrics here.
 - `--k`: neighbourhood size; `--q`: null replicas for the randomization test; `--seed`.
-- `--degree`: polynomial degree of the background treatment model (default 1).
+- `--degree`: polynomial degree of the background treatment model (default 1; with
+  `--design did` it is 0 when groups are searched for a yes/no policy that starts on one date).
 - `--coarse` with `--n-coarse` (default 2000): coarse-to-fine scan for large data. Coverage
   is reported in `results.json` (`frac_centers_scanned`), never silently cut.
 
@@ -159,7 +164,9 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 designs. `natex discover --plan` scans the ranked candidates first and then the full role
 space from the profile, within budget. The report records every configuration as
 `scanned`, `skipped_budget`, `failed` or `invalid`, the enumerated roles in `role_space`,
-and the excluded columns with reasons. Plan mode also writes the results bundle that
+and the excluded columns with reasons. `multiplicity` corrects the best configuration's
+p-value for the number of configurations scanned: the smallest of many p-values is often
+below 0.05 in pure noise. Plan mode also writes the results bundle that
 `natex paper` and `natex brief` read.
 
 `--backend null` is deterministic and offline. `--backend agent` writes each question as
@@ -210,6 +217,7 @@ from natex.validate.randomization import randomization_test
 
 ds = Dataset.from_csv("data.csv", treatment="T", outcome="y", forcing=["score", "age"])
 rng = np.random.default_rng(0)
+ds = ds.break_ties(rng)                             # repeated values (age, marks) hide cutoffs
 
 res = lord3_scan(ds, k=50, rng=rng)                 # discovery: uses only (x, z, T)
 rep = randomization_test(ds, res, Q=99, rng=rng,    # fitted-null Monte Carlo, +1-rank p
@@ -262,6 +270,8 @@ print(rkd.tau, dik.tau, placebo_calibrated_p(rkd, grid), grid.min_attainable_p)
 
 When the running variable is calendar time, the placebo-calibrated p is the inference of
 record and needs at least 19 placebo positions; the survey applies this rule automatically.
+For a date near the start or end of the data, also rank it among equally short placebo
+windows (`windows=` in `placebo_kinks`, see the method card). The survey does both.
 A worked application is the [Epoch kinks case study](docs/case_studies/epoch-kinks.md).
 
 ### DEE, IV and synthetic control
@@ -318,12 +328,14 @@ uv add 'natex-discovery[paperbanana]'
 Python API:
 
 ```python
+from natex.discover import best_dataset
 from natex.report import ResultsBundle, render_paper, research_brief
 from natex.report.figures import rdd_figures  # or did_figures
 
 bundle = ResultsBundle.from_discover(report, "out/", dataset=ds, intake=intake, seed=0)
 bundle.save()                                # out/results.json + figures/ + paper/
-figs = rdd_figures(bundle, ds, res)          # PNG and PDF per figure
+best = best_dataset(ds, report)              # data of the configuration the draft reports
+figs = rdd_figures(bundle, best, lord3_scan(best, k=50))  # PNG and PDF per figure
 draft = render_paper(bundle, format="md")    # out/paper/paper.md
 brief = research_brief(bundle, "out/")       # out/research-brief.md
 ```
@@ -431,6 +443,8 @@ found errors. [docs/math_audit_final.md](docs/math_audit_final.md) governs every
   floor; the legacy code indexed reverse neighbours with an absolute floor.
 - **Sharp splits** are scored by boundary likelihood suprema instead of dropped.
 - **Hyperplane ties**: signed distance at or above zero is group 1, the centre included.
+- **Repeated running values** (age in years, exam marks) are spread out once by seeded
+  noise, at most half-way to the next value; outputs show the recorded values.
 - **Density falsification** runs on the signed distance along the frozen discovered normal
   and is documented as a falsification test only.
 

@@ -1,6 +1,8 @@
 import numpy as np
+import pandas as pd
 import pytest
 
+from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic import make_synthetic
 from natex.rdd.lord3 import lord3_scan
 from natex.validate.randomization import randomization_test
@@ -128,3 +130,15 @@ def test_issue_25_empty_discoveries_rejected():
     empty = LoRD3Result(discoveries=[], model="normal", k=20)
     with pytest.raises(ValueError, match="no discoveries"):
         randomization_test(ds, empty, Q=3, rng=np.random.default_rng(5), scan_kwargs={"k": 20})
+
+
+def test_a_replica_without_a_treated_row_counts_as_no_jump():
+    """With 3 treated rows of 250 one null draw in 20 has none. The scan refuses
+    such data, and that error used to end the whole randomization test."""
+    x = np.random.default_rng(0).normal(size=250)
+    df = pd.DataFrame({"x": x, "T": np.isin(np.arange(250), [40, 120, 200]).astype(float)})
+    ds = Dataset(df, DatasetSpec(treatment="T", covariates=["x"], forcing=["x"]))
+    res = lord3_scan(ds, k=40, rng=np.random.default_rng(0))
+    rep = randomization_test(ds, res, Q=99, rng=np.random.default_rng(1), scan_kwargs={"k": 40})
+    assert 0 < np.sum(rep.null_max_llrs == 0.0) < 20
+    assert np.isfinite(rep.null_max_llrs).all() and 0.01 <= rep.p_value <= 1.0

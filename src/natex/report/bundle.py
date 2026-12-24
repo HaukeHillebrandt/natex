@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from natex.data.spec import Dataset
-from natex.discover import DiscoverReport
+from natex.discover import DiscoverReport, best_dataset
 from natex.intake.analyst import IntakeReport
 from natex.jsonutil import jsonable
 
@@ -61,9 +61,12 @@ def ivw_pooled(tau, se) -> PooledEffect:
 
 
 def _data_block(dataset: Dataset | None, report: DiscoverReport) -> dict | None:
-    """The ``data`` block: from the bound spec when given, else the best (or
-    first) config's candidate with ``n_rows`` null — never fabricated."""
+    """The ``data`` block of the BEST configuration, whose effects are reported:
+    rows and covariates come from ``dataset`` (the one the run started from)
+    when given, else ``n_rows`` is null — never fabricated. With no scanned
+    config it describes ``dataset`` itself, or the first candidate."""
     if dataset is not None:
+        dataset = best_dataset(dataset, report)
         spec = dataset.spec
         return {
             "n_rows": len(dataset.df),
@@ -141,8 +144,15 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "t0": top.get("t0"),
             "window": top.get("window"),
             "null_kind": scan.get("null_kind"),
+            "treatment_change": did.get("treatment_change"),
+            "subset_role": did.get("subset_role"),
+            "scan_note": did.get("scan_note"),
+            "composition_p": validation.get("composition_p"),
             "composition_passed": validation.get("composition_passed"),
+            "composition_note": validation.get("composition_note"),
+            "anticipation_p": validation.get("anticipation_p_holm"),
             "anticipation_passed": validation.get("anticipation_passed"),
+            "anticipation_note": validation.get("anticipation_note"),
             "effects": did.get("effects") or {},
         }
     elif isinstance(payload.get("scan"), dict):
@@ -173,6 +183,8 @@ def _scan_payload_config(payload: dict) -> dict | None:
         }
         if payload.get("coarse") is not None:
             summary["coarse"] = payload["coarse"]
+        if payload.get("ties") is not None:
+            summary["ties"] = payload["ties"]
     else:
         return None
     return {
@@ -230,6 +242,7 @@ class ResultsBundle:
             "searched": report.searched,  # coverage verbatim (spec 6b)
             "configs": [rec.to_dict() for rec in report.configs],
             "best_index": report.best_index,
+            "multiplicity": report.multiplicity,
             "guidance_log_path": guidance_log_path,
             "data": _data_block(dataset, report),
             "intake": _intake_block(intake),
@@ -296,6 +309,7 @@ class ResultsBundle:
                 "searched": rep.get("searched"),
                 "configs": rep.get("configs", []),
                 "best_index": rep.get("best_index"),
+                "multiplicity": rep.get("multiplicity"),
                 "guidance_log_path": rep.get("guidance_log_path"),
                 "data": None,
                 "intake": None,

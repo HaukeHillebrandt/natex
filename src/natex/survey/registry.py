@@ -55,7 +55,9 @@ class DeclaredInputs:
     )  # col -> declared threshold values
     treated_unit: str | None = None  # sc hint (guidance/config only)
     t0: float | None = None  # sc hint
-    bunching_window: float | None = None  # bunching: restrict fits to |x - threshold| <= window
+    # bunching: fits use only |x - threshold| <= window. One number for every
+    # threshold column, or col -> number; a column without one is not tested.
+    bunching_window: float | dict[str, float] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -95,7 +97,10 @@ def _has_treatment(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -
 
 
 def _has_numeric_forcing(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    return bool(p.forcing_candidates) or bool(s is not None and s.forcing)
+    # A row number is a numeric column: kink can test a cutoff declared on it, and rdd
+    # says that it left it out.
+    return (bool(p.forcing_candidates) or any(c.is_row_number for c in p.columns)
+            or bool(s is not None and s.forcing))
 
 
 def _has_panel(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
@@ -211,7 +216,10 @@ _REQ_DECLARED_INSTRUMENTS = Requirement(
 
 _REQ_DECLARED_THRESHOLD = Requirement(
     key="needs_declared_threshold",
-    description="a declared bunching threshold (--threshold COL=VALUE)",
+    description=(
+        "a declared bunching threshold (--threshold COL=VALUE) and its local window "
+        "(--bunching-window COL=WIDTH)"
+    ),
     user_suppliable=True,
     check=_has_declared_threshold,
 )
@@ -293,13 +301,16 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "a survey run natex screens the declared candidate instruments with a Lasso-based "
             "first-stage search on a discovery half of the rows and estimates two-stage least "
             "squares on the held-out estimation half. A credible verdict means instruments were "
-            "selected, the first stage stays strong on the estimation half, and the resulting "
-            "estimate is stable."
+            "selected, the first stage stays strong on the estimation half, the instruments do "
+            "not contradict each other (over-identification test, when more than one is "
+            "selected) and the Anderson-Rubin confidence set is a finite interval. A fault that "
+            "all instruments share cannot be seen in the data."
         ),
         caveat=(
             "Instrument exclusion is untestable from data — the honest discovery/estimation "
             "split is the guarantee; a weak first stage on either half invalidates the Wald "
-            "interval."
+            "interval. Every row counts as a separate case: when several rows belong to one "
+            "state, village or person, name that column with --unit."
         ),
         requirements=(_req_min_rows(80), _REQ_ANY_TREATMENT, _REQ_DECLARED_INSTRUMENTS),
     ),
@@ -328,13 +339,16 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "Bunching designs look for excess mass in the distribution of a variable at a "
             "declared policy threshold — people or firms piling up just at a notch or kink in "
             "their incentives. In a survey run natex tests for a density break at each "
-            "user-declared threshold with a binned Poisson model of counts near the threshold; "
-            "it never searches for thresholds on its own. A credible verdict means the observed "
-            "pile-up at a declared threshold is unlikely under a smooth density."
+            "user-declared threshold with a binned Poisson model of counts inside a "
+            "user-declared window around it; it never searches for thresholds on its own. A "
+            "credible verdict means a density jump at a declared threshold that is unlikely "
+            "under a smooth density; the reason says on which side the mass is in excess."
         ),
         caveat=(
             "Tests run at declared thresholds only — not searched, so no selection correction "
-            "is needed; the density model is a binned-Poisson approximation."
+            "is needed; the density model is a binned-Poisson approximation, log-linear on each "
+            "side of the threshold, so the declared window must be narrow enough for the "
+            "density to be nearly straight inside it."
         ),
         requirements=(_req_min_rows(60), _REQ_DECLARED_THRESHOLD),
     ),

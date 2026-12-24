@@ -268,10 +268,13 @@ class MixturePosterior:
     """Two-component mixture of GP posteriors with the audit-8 covariance."""
 
     mean: np.ndarray  # (m,) w mu_a + (1-w) mu_b
-    cov: np.ndarray  # (m, m) w Sa + (1-w) Sb + w(1-w)(mu_a-mu_b)(mu_a-mu_b)^T
+    # (m, m) w Sa + (1-w) Sb + w(1-w)(mu_a-mu_b)(mu_a-mu_b)^T; None when a
+    # component carries variances only
+    cov: np.ndarray | None
     w: float
     post_a: GPPosterior = field(repr=False)
     post_b: GPPosterior = field(repr=False)
+    var: np.ndarray | None = None  # (m,) the diagonal of that covariance
 
     def sample(self, rng: np.random.Generator | None = None, size: int = 1) -> np.ndarray:
         """(size, m) draws: ONE Bernoulli(w) model label per draw (audit 8).
@@ -297,6 +300,8 @@ def mixture_posterior(post_a: GPPosterior, post_b: GPPosterior, w: float) -> Mix
 
     ``w`` is the weight on model A. NaN ``w`` (degenerate weighting upstream)
     propagates NaN mean/cov -- never 0.0. Finite ``w`` outside [0, 1] raises.
+    If either component carries variances only (``cov`` is None), so does the
+    mixture: ``var`` is the diagonal of the same formula and ``cov`` is None.
     """
     w = float(w)
     if np.isfinite(w) and not 0.0 <= w <= 1.0:
@@ -306,20 +311,26 @@ def mixture_posterior(post_a: GPPosterior, post_b: GPPosterior, w: float) -> Mix
     if mu_a.shape != mu_b.shape:
         raise ValueError(f"posterior sizes differ: {mu_a.shape} vs {mu_b.shape}")
     m = mu_a.shape[0]
+    full_cov = post_a.cov is not None and post_b.cov is not None
     if not np.isfinite(w):
         return MixturePosterior(
             mean=np.full(m, np.nan),
-            cov=np.full((m, m), np.nan),
+            cov=np.full((m, m), np.nan) if full_cov else None,
             w=w,
             post_a=post_a,
             post_b=post_b,
+            var=np.full(m, np.nan),
         )
     diff = mu_a - mu_b
-    cov = w * post_a.cov + (1.0 - w) * post_b.cov + w * (1.0 - w) * np.outer(diff, diff)
+    var = w * post_a.var + (1.0 - w) * post_b.var + w * (1.0 - w) * diff**2
+    cov = None
+    if full_cov:
+        cov = w * post_a.cov + (1.0 - w) * post_b.cov + w * (1.0 - w) * np.outer(diff, diff)
     return MixturePosterior(
         mean=w * mu_a + (1.0 - w) * mu_b,
         cov=cov,
         w=w,
         post_a=post_a,
         post_b=post_b,
+        var=var,
     )

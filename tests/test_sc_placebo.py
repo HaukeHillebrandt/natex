@@ -22,6 +22,7 @@ from natex.iv.donors import (
     SCPlaceboReport,
     _rmspe_ratio,
     sc_placebo_test,
+    sc_rank_sum_p,
     select_donors,
     unit_time_matrix,
 )
@@ -282,3 +283,19 @@ def test_rmspe_ratio_never_fake_zero_on_failure():
     assert _rmspe_ratio(0.0, 2.0) == inf  # genuinely perfect pre fit
     assert np.isnan(_rmspe_ratio(0.0, 0.0))  # 0/0 undefined
     assert _rmspe_ratio(2.0, 1.0) == 0.5
+
+
+# ---------------------------------------------------------------- several treated units
+
+
+def test_rank_sum_of_one_treated_unit_is_the_plus_one_rank_p():
+    for effect in (0.0, 1.0, 10.0):
+        d = make_sc_synthetic(effect=effect, noise=0.5, n_units=20, rng=np.random.default_rng(3))
+        Y, units, times = _matrix(d.df)
+        rep = sc_placebo_test(Y, units, times, d.treated_unit, d.t0)
+        own = units == d.treated_unit
+        p, ratios = sc_rank_sum_p(Y[own], Y[~own], units[~own], times, d.t0, rep.ratios)
+        assert p == pytest.approx(rep.p_value)
+        assert ratios == pytest.approx([rep.ratio_treated])
+        assert np.isnan(sc_rank_sum_p(Y[own], Y[~own], units[~own], times, d.t0,
+                                      rep.ratios[:4])[0])  # too few donors: no test
