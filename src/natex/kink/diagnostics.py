@@ -109,15 +109,12 @@ class DensityKinkDifference:
     reason: str | None
 
 
-def _p_value(estimate: float, se: float, critical_df: int | None) -> float:
+def _p_value(estimate: float, se: float, critical_df: int) -> float:
     if not (np.isfinite(estimate) and np.isfinite(se)):
         return float("nan")
     if se == 0.0:
         return float("nan") if estimate == 0.0 else 0.0
-    statistic = abs(estimate / se)
-    if critical_df is not None:
-        return float(2.0 * stats.t.sf(statistic, critical_df))
-    return float(2.0 * stats.norm.sf(statistic))
+    return float(2.0 * stats.t.sf(abs(estimate / se), critical_df))
 
 
 def _contrast_row(estimate: KinkEstimate) -> tuple[float, float, float, int, str | None]:
@@ -128,7 +125,7 @@ def _contrast_row(estimate: KinkEstimate) -> tuple[float, float, float, int, str
         # An exact fit leaves roundoff dust in the contrast; canonicalize it
         # exactly as the estimator does for an exact-zero first stage.
         value = _canonical_zero(value, slopes)
-    p_value = _p_value(value, se, estimate.extras.get("critical_df"))
+    p_value = _p_value(value, se, estimate.extras["critical_df"])
     return (value, se, p_value, estimate.n_used, estimate.extras.get("reason"))
 
 
@@ -289,6 +286,7 @@ def placebo_kinks(
     cutoffs,
     *,
     bandwidth: float,
+    true_cutoff: float | None = None,
     post=None,
     group=None,
     degree: int = 1,
@@ -306,22 +304,25 @@ def placebo_kinks(
     Evaluates the outcome's right-minus-left slope contrast (post-minus-pre
     or group1-minus-group0 when ``post`` or ``group`` is given) at each supplied
     cutoff with a unit denominator. ``empirical_size`` is the share of evaluable
-    contrasts with ``p_value < alpha``; supply cutoffs away from the true kink so
-    that the share estimates false-rejection size. Unevaluable cutoffs are reported
-    as ``NaN`` with a reason and excluded from the share.
+    contrasts with ``p_value < alpha``. A window that contains the true kink sees that
+    kink, so name it in ``true_cutoff``: every placebo then uses only the rows on its own
+    side of it, and the share estimates the false-rejection size. Unevaluable cutoffs are
+    reported as ``NaN`` with a reason and excluded from the share.
     """
     if post is not None and group is not None:
         raise ValueError("supply at most one of post (time DiK) or group (group DiK)")
     cutoff_grid = [float(c) for c in np.atleast_1d(np.asarray(cutoffs, dtype=float))]
     if not cutoff_grid:
         raise ValueError("cutoffs must be non-empty")
+    x = np.asarray(running, dtype=float)
     placebos: list[PlaceboKink] = []
     n_evaluated = 0
     n_significant = 0
     for placebo_cutoff in cutoff_grid:
+        own_side = true_cutoff is None or (x >= true_cutoff) == (placebo_cutoff >= true_cutoff)
         estimate = _reduced_form(
             y,
-            running,
+            np.where(own_side, x, np.nan),
             post=post,
             group=group,
             cutoff=placebo_cutoff,
@@ -606,8 +607,8 @@ def _absolute_statistic(value: float, se: float, statistic: str) -> float:
         return abs(value)
     if not np.isfinite(se):
         return float("nan")
-    if se == 0.0:
-        return float("inf") if value != 0.0 else float("nan")
+    if se == 0.0:  # an exact fit: any change is infinitely clear, none is none
+        return float("inf") if value != 0.0 else 0.0
     return abs(value / se)
 
 
@@ -627,9 +628,9 @@ def placebo_calibrated_p(
 
     This is the honest inference on serially correlated (time-running) series
     where HC1/CR1 - and, to a smaller degree, ``hac_lags`` - over-reject:
-    supply cutoffs away from the true kink, and pass the same ``hac_lags`` to
-    ``placebo_kinks`` as to the headline estimate so both sides use one
-    covariance recipe. Unevaluable placebos are excluded from the denominator;
+    pass ``true_cutoff`` and the same ``hac_lags`` to ``placebo_kinks`` as to the
+    headline estimate, so that no placebo window contains the true kink and both
+    sides use one covariance recipe. Unevaluable placebos are excluded from the denominator;
     an unevaluable headline contrast returns ``NaN``, never ``0.0``.
     """
     if statistic not in ("z", "estimate"):

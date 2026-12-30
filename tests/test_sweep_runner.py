@@ -2,12 +2,14 @@
 
 import importlib
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 import natex
+from natex.sweep.columns import build_table
 from natex.sweep.did import Movers
 from natex.sweep.runner import sweep
 
@@ -358,3 +360,15 @@ def test_only_a_date_that_somebody_named_is_called_named(seed):
     assert lead.test.group == "state = S03 or S07" and "named in advance" not in lead.sentence
     named = sweep(df, replicas=99, designs=["did"], search=False, at=[("year", 1987, "a law")])
     assert "That is the point named in advance: a law." in named.findings[0].sentence
+
+
+def test_a_table_typed_by_the_caller_is_used_as_it_is():
+    """Whoever knows that a column is a clock can say so before the sweep."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"step": np.arange(120.0), "y": rng.normal(size=120)})
+    table = build_table(df)
+    assert table["step"].kind == "numeric"
+    table.variables = [replace(v, kind="time") if v.key == "step" else v for v in table.variables]
+    asked = dict(rng=rng, at=[("step", 60.0, "")], search=False, designs=("rd", "its"))
+    assert set(sweep(df, **asked).tests.design) == {"rd"}
+    assert set(sweep(table, **asked).tests.design) == {"its"}

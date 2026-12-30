@@ -725,12 +725,8 @@ def _estimate(
     elif n_time_points is not None and n_time_points >= 2:
         critical_df = n_time_points - 1
     else:
-        critical_df = None
-    critical_value = float(
-        stats.t.isf(alpha / 2.0, critical_df)
-        if critical_df is not None
-        else stats.norm.isf(alpha / 2.0)
-    )
+        critical_df = n - p  # not positive: the estimate is refused below
+    critical_value = float(stats.t.isf(alpha / 2.0, critical_df))
     if prepared.hac is not None:
         inference = "HAC"
     elif prepared.clusters is not None:
