@@ -65,12 +65,13 @@ def test_the_outcome_is_tested_where_the_benefit_formula_bends():
 
 def test_the_numbers_of_the_units_are_names_not_measurements():
     rng = np.random.default_rng(2)
-    df = pd.DataFrame({"city": np.repeat(np.arange(1, 31), 12), "year": np.tile(
-        np.arange(2000, 2012), 30), "sales": rng.normal(50, 9, 360)})
-    table = build_table(df)
-    assert table.panel.unit == "city" and "city" not in table
-    assert table.skipped["city"] == "names the units of the panel"
-    assert "city" not in {j.running for j in plan(table)}
+    for name in ("city", "batch"):  # a word for a thing, and a word that says nothing
+        df = pd.DataFrame({name: np.repeat(np.arange(1, 31), 12), "year": np.tile(
+            np.arange(2000, 2012), 30), "sales": rng.normal(50, 9, 360)})
+        table = build_table(df)
+        assert table.panel.unit == name and name not in table
+        assert name not in {j.running for j in plan(table)}
+    assert table.skipped["batch"] == "names the units of the panel"
 
 
 def test_where_different_kinds_of_rows_meet_a_finding_is_not_strong():

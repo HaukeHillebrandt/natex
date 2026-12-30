@@ -41,7 +41,7 @@ ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", 
 _ID = {"id", "ids", "uuid"}
 _CODE = {
     "code", "codes", "url", "link", "links", "doi", "isbn", "fips", "zip", "zipcode", "postcode",
-    "msa", "sic", "naics", "permno", "gvkey", "cusip",
+    "msa", "sic", "naics", "permno", "gvkey", "cusip", "puma", "cbsa", "geoid", "cik", "isin",
 }
 _THING = {
     "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
@@ -52,6 +52,13 @@ _THING = {
     "brand", "sku", "unit", "entity",
 }
 _ROW = ID_WORDS | {"row", "no", "nr", "num", "number"}
+_RECORD = {"case", "obs", "observation", "record", "seq", "sequence", "serial"}
+# Written as one word: studyid, countyfips, bcode. But grid, paid and opioid are no ids.
+_JOINED = re.compile(r"(?!.*(?:aid|oid)$)[a-z]+id|[a-z]+(?:fips|code)")
+_NO_ID = {
+    "acid", "amid", "arid", "bid", "covid", "did", "fluid", "grid", "humid", "hybrid", "invalid",
+    "kid", "lid", "lipid", "liquid", "mid", "morbid", "pyramid", "rapid", "skid", "solid", "valid",
+}
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
 _CLOCK_TIME = r"(?:[T ]\d{1,2}:\d{2}.*)?"
 _DATE_TEXT = re.compile(
@@ -274,8 +281,14 @@ def is_code(name: str, x: np.ndarray) -> bool:
         return False
     if _ID & set(words) or words[-1] in _CODE | _THING:
         return True
-    if rest or not _ROW & set(words) or np.unique(v).size < v.size:
-        return False  # the number of patients is a number, and row numbers never repeat
+    if _JOINED.fullmatch(words[-1]) and words[-1] not in _NO_ID:
+        return v.min() >= 0 and np.unique(v).size > 12  # and not a number of young kids
+    if rest or not (_ROW | _RECORD) & set(words):
+        return False  # the number of patients is a number
+    values, count = np.unique(v, return_counts=True)
+    if values.size < v.size:  # row numbers never repeat; person 13 comes up once per year
+        return set(words) <= {"no", "nr"} and values.size >= 10 and np.mean(
+            count == np.median(count)) >= 0.9
     return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
 
 
