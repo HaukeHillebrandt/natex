@@ -186,14 +186,17 @@ def _heuristic_plan(verdict: FamilyVerdict, error: str | None = None) -> FamilyP
 def _clean_hints(
     hints: ConfigHints, known: set[str], numeric: set[str]
 ) -> tuple[ConfigHints, list[str]]:
-    """Drop hints naming unknown/non-numeric columns; return (kept, notes)."""
+    """Drop hints that name unknown columns, or text where a number is needed, with notes.
+
+    An instrument may have names: which judge or office somebody drew by lot.
+    """
     notes: list[str] = []
 
     def _bad(kind: str, column: str) -> bool:
         if column not in known:
             notes.append(f"{kind} hint dropped: column {column!r} not in profile")
             return True
-        if column not in numeric:
+        if kind != "instrument" and column not in numeric:
             notes.append(f"{kind} hint dropped: column {column!r} is not numeric")
             return True
         return False
@@ -292,7 +295,7 @@ def resolve_applicability(
     (recorded); families the reply omits keep their heuristic decision.
 
     Hint hygiene: cutoff/threshold/instrument columns must exist in the
-    profile and be numeric; ``treated_unit`` must be a string (model-
+    profile, the first two as numbers; ``treated_unit`` must be a string (model-
     enforced); invalid hints are DROPPED and recorded in the family's
     ``guidance_error`` — never a crash, and hints never overwrite an
     explicitly declared value (CLI/user declarations win). Returns the merged

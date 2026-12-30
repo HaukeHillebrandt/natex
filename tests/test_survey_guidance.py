@@ -174,6 +174,16 @@ def test_hint_hygiene():
     assert merged.cutoffs == {"z": (1.5,), "y": (0.5,)}
 
 
+def test_an_instrument_in_words_is_a_valid_hint():
+    """Which judge or office somebody drew is the classic instrument, and it has a name."""
+    hints = {"config_hints": {"instruments": ["state", "nope"]}, "family": "iv", "run": True,
+             "reason": "cases are assigned to offices by lot"}
+    plans, merged = resolve_applicability(
+        profile(_cross_section()), None, DeclaredInputs(), MockBackend([{"families": [hints]}]))
+    assert merged.instruments == ["state"]
+    assert "nope" in plans["iv"].guidance_error and "state" not in plans["iv"].guidance_error
+
+
 def test_backend_failure_falls_back():
     prof = profile(_cross_section())
     declared = DeclaredInputs()
