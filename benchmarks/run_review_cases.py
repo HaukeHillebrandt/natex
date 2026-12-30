@@ -71,8 +71,14 @@ def number(r, family: str, *names: str) -> float:
     return float(next((values[n] for n in names if values.get(n) is not None), np.nan))
 
 
-def cutoff(treatment: str, running: str, at: float, tol: float, moved: str | None = None):
-    """Does the discontinuity family report this treatment, at this place?"""
+def cutoff(treatment: str, running: str, at: float, tol: float, moved: str | None = None,
+           truth: float | None = None):
+    """Does the discontinuity family report this treatment, at this place? With ``moved`` also
+    this outcome: that it clearly moved, or that its interval contains the ``truth``."""
+
+    def tells(o: dict) -> bool:
+        return o["outcome"] == moved and (
+            o["moved"] if truth is None else o["low"] <= truth <= o["high"])
 
     def said(r) -> bool:
         f = r.families["rdd"]
@@ -86,8 +92,7 @@ def cutoff(treatment: str, running: str, at: float, tol: float, moved: str | Non
                     and (moved is None or moved in told))
         return any(d["status"] in USABLE and d["treatment"] == treatment
                    and d["running"] == [running] and abs(d["cutoff"] - at) <= tol
-                   and (moved is None or any(o["outcome"] == moved and o["moved"]
-                                             for o in d["outcomes"])) for d in designs)
+                   and (moved is None or any(map(tells, d["outcomes"]))) for d in designs)
 
     return said
 
@@ -481,10 +486,11 @@ CASES = (
          cutoff("aid", "points", 50, 3)),
     Case(CUT, "A subsidy below an income of 30 is found next to a column that restates age", True,
          beside_a_recode, cutoff("subsidy", "income", 30, 1.5)),
-    Case(CUT, "Eligibility and take-up in one table: the take-up is found", True, take_up,
-         cutoff("enrolled", "score", 70, 1.5)),
-    Case(CUT, "An effect on a yes/no outcome (graduated) is measured", True, graduates,
-         cutoff("scholarship", "score", 70, 1, moved="graduated")),
+    Case(CUT, "Eligibility and take-up in one table: the jump of the take-up is found", True,
+         take_up, lambda r: cutoff("enrolled", "score", 70, 1.5)(r)
+         or cutoff("eligible", "score", 70, 1.5, moved="enrolled")(r)),
+    Case(CUT, "An effect on a yes/no outcome (graduated) is measured, and the interval is right",
+         True, graduates, cutoff("scholarship", "score", 70, 1, moved="graduated", truth=0.4)),
     Case(CUT, "60% of those just below pushed themselves over the cutoff: called usable", False,
          pushed_across, status("rdd", *USABLE)),
     Case(PANEL, "8 of 24 states adopt a law with an effect of 5: found, and within 1 of it", True,
