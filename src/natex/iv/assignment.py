@@ -18,7 +18,7 @@ treatment, and with it its own reasons for treatment, out of the instrument.
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -30,6 +30,8 @@ MIN_GROUPS = 10
 MANY_VALUES = 10
 # A series of dates counts as this many consecutive stretches.
 DATE_BLOCKS = 15
+# How the leave-one-out mean of a category is called: "judge (other rows)".
+OTHER_ROWS = " (other rows)"
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,8 @@ class Assignment:
     n_groups: int
     column: str | None = None  # the column that names the groups
     how: str = "every row has its own draw"
+    # columns that restate the instrument (a trial arm's label) or only name its groups
+    labels: frozenset[str] = frozenset()
 
     @property
     def by_row(self) -> bool:
@@ -51,31 +55,41 @@ def _codes(s: pd.Series) -> np.ndarray:
     return pd.factorize(s)[0].astype(np.int64)
 
 
-def _one_draw_each(group: np.ndarray, z: np.ndarray, named: bool) -> bool | None:
-    """Do the groups hold a single value of ``z`` each, and could they be units that drew it?
+def _one_draw_each(group: np.ndarray, z: np.ndarray, baseline: int) -> bool | None:
+    """Could the groups be the units that drew the instrument ``z``?
 
-    None when a group holds several values. False when the column merely
-    restates the instrument, like the label of a trial arm or the hours spent
-    in a program that only winners may enter: then some value of the
-    instrument belongs to one group alone. A policy that a single state has
-    looks the same, so names with many groups are still accepted, unless the
-    lone group dwarfs the others ("none", "not applicable").
+    None when a group holds several values of it. False when the column only
+    says the instrument over again: "offered" and "control" for 1 and 0, or what
+    became of the winners (the counselor they got) while everybody else shares
+    one large "none". When in doubt the groups count: seven states with seven
+    different values are seven draws, though they could be seven arms.
     """
     values = int(z.max()) + 1
     pairs = np.unique(group * values + z)
     size = np.bincount(group)
     if pairs.size != np.count_nonzero(size):
         return None
-    groups_per_value = np.bincount(pairs % values, minlength=values)
-    alone = groups_per_value[pairs % values] == 1
-    if not alone.any() or (named and values >= MANY_VALUES):
+    alone = np.bincount(pairs % values)[pairs % values] == 1
+    if alone.all():
+        return values > 2
+    if values >= MANY_VALUES or not alone.any():
         return True
-    largest = size[pairs[alone] // values].max()
-    return bool(named and pairs.size >= MIN_GROUPS and largest <= 9 * np.median(size[size > 0]))
+    largest = size[pairs[alone] // values].min() >= 2 * np.median(size[pairs[~alone] // values])
+    return not (largest and np.all(pairs[alone] % values == baseline))
+
+
+def _is_measured(s: pd.Series) -> bool:
+    """Figures like 812.374 are measured, once for everybody who shares them; a dose of 0.5 is
+    given to one person at a time."""
+    if not pd.api.types.is_numeric_dtype(s):
+        return False
+    v = s.dropna().unique().astype(float)
+    return v.size > 2 and any(float(f"{x:.4g}") != x for x in v)
 
 
 def find_assignment(
     df: pd.DataFrame, instrument: str, unit: str | None = None, times: Collection[str] = (),
+    after: Collection[str] = (),
 ) -> Assignment:
     """The coarsest groups of rows that share one draw of ``instrument``.
 
@@ -86,17 +100,22 @@ def find_assignment(
     a table of 5,000 people); the panel ``unit``, always; and for an instrument
     that drifts over the dates of a single series, consecutive stretches of
     it. The reading with the fewest groups wins, which can only cost precision.
+    Columns measured ``after`` the draw cannot name its groups.
     """
-    n = len(df)
-    z = _codes(df[instrument])
+    n, column = len(df), df[instrument]
+    z = _codes(column)
     known = z >= 0
     if not known.any():
         return Assignment(np.arange(n), n)
     values = int(z.max()) + 1
+    number = pd.api.types.is_numeric_dtype(column)
+    baseline = int(z[np.nanargmin(column.to_numpy(dtype=float, na_value=np.nan))] if number
+                   else np.bincount(z[known]).argmax())
     found: list[Assignment] = []
+    labels = set()
 
-    def add(codes: np.ndarray, column: str | None, how: str) -> None:
-        found.append(Assignment(codes, int(np.unique(codes[known]).size), column, how))
+    def add(codes: np.ndarray, name: str | None, how: str) -> None:
+        found.append(Assignment(codes, int(np.unique(codes[known]).size), name, how))
 
     if unit is not None and unit in df.columns:
         add(_codes(df[unit]), unit, f"rows of the same {unit} belong together")
@@ -105,9 +124,14 @@ def find_assignment(
     for name in df.columns if repeats else ():
         codes = _codes(df[name])
         both = known & (codes >= 0)
-        if name == instrument or not 2 < codes.max() + 1 < 0.8 * n or both.sum() < 0.9 * known.sum():
+        if name == instrument or name in after:
             continue
-        fits = _one_draw_each(codes[both], z[both], not pd.api.types.is_numeric_dtype(df[name]))
+        if not 1 < codes.max() + 1 < 0.8 * n or both.sum() < 0.9 * known.sum():
+            continue
+        fits = _one_draw_each(codes[both], z[both], baseline)
+        one_to_one = codes.max() + 1 == values
+        if fits is not None and (one_to_one or not pd.api.types.is_numeric_dtype(df[name])):
+            labels.add(str(name))
         if fits:
             add(codes, name, f"{instrument} is the same for all rows with the same {name}")
         elif fits is None:
@@ -120,13 +144,19 @@ def find_assignment(
             cells = np.unique(cell).size
             if cells < 0.8 * n and np.unique(cell * values + z[both]).size == cells:
                 add(a, name, f"{instrument} differs only by {name} and {time}")
-    if repeats and values >= MANY_VALUES:
-        same = next((a.column for a in found if a.n_groups == values), None)
-        add(z, same, f"{instrument} is the same for all rows with the same {same}" if same
-            else f"{instrument} takes only {values:,} different values")
+    if repeats and (values >= MANY_VALUES or _is_measured(column)):
+        add(z, None, f"{instrument} takes only {values:,} different values" if number
+            else f"all rows with the same {instrument} count as one")
     if not found:
         found = _date_blocks(df, known, times, instrument)
-    return min(found, key=lambda a: a.n_groups) if found else Assignment(np.arange(n), n)
+    if not found:
+        return Assignment(np.arange(n), n, labels=frozenset(labels))
+
+    def preference(a: Assignment) -> tuple:  # fewest groups, then a name, whatever the column order
+        named = a.column is not None and not pd.api.types.is_numeric_dtype(df[a.column])
+        return a.n_groups, not named, a.column is None, str(a.column)
+
+    return replace(min(found, key=preference), labels=frozenset(labels))
 
 
 def _date_blocks(
@@ -140,6 +170,9 @@ def _date_blocks(
         ok = known & np.isfinite(when)
         if ok.sum() < 5 * DATE_BLOCKS or np.unique(when[ok]).size < 0.8 * ok.sum():
             continue
+        years = when[ok].min() >= 1000 and when[ok].max() <= 2300
+        if not years and np.any(when[ok] != np.round(when[ok])):
+            continue  # neither dates nor a counter: 12.3 years of schooling
         order = np.flatnonzero(ok)[np.argsort(when[ok], kind="stable")]
         v = df[instrument].to_numpy(dtype=float)[order]
         v = v - v.mean()
@@ -174,7 +207,7 @@ def encode(s: pd.Series, t: np.ndarray, as_groups: bool = False) -> dict[str, np
         return {name: s.to_numpy(dtype=float, na_value=np.nan)}
     codes = _codes(s)
     if as_groups or codes.max(initial=-1) + 1 >= MANY_VALUES:
-        return {f"{name} (other rows)": leave_one_out(codes, np.asarray(t, dtype=float))}
+        return {name + OTHER_ROWS: leave_one_out(codes, np.asarray(t, dtype=float))}
     count = s.value_counts()  # the most frequent level is what the others are compared with
     return {f"{name} = {level}": np.where(s.isna(), np.nan, (s == level).astype(float))
             for level in count.index[1:] if count[level] >= 5}

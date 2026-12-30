@@ -149,7 +149,7 @@ def test_kink_declared_cutoff(tmp_path):
 def test_iv_declared_instruments(tmp_path):
     df, pool = _iv_df(seed=100, mu2=180.0)
     res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
-                 instruments=pool)
+                 instruments=pool, treatment="T", outcomes=["y"])
     iv = res.families["iv"]
     assert iv.status == "credible", iv.reason
     assert iv.key_numbers["n_selected"] >= 1
@@ -161,8 +161,9 @@ def test_iv_declared_instruments(tmp_path):
     res0 = survey(df0, rng=np.random.default_rng(0), out_dir=tmp_path / "out0",
                   instruments=pool0)
     iv0 = res0.families["iv"]
-    assert iv0.status == "null"
-    assert "no instrument selected" in iv0.reason
+    # Instruments that move nothing say nothing about effects: not a null result.
+    assert iv0.status == "inconclusive"
+    assert "do not clearly move" in iv0.reason
 
 
 # ---------------------------------------------------------------- bunching

@@ -44,7 +44,12 @@ import numpy as np
 import pandas as pd
 
 from natex.estimate.iv2sls import IVEstimate, iv_2sls
-from natex.iv.assignment import Assignment, encode, find_assignment
+from natex.iv.assignment import (
+    MANY_VALUES,
+    Assignment,
+    encode,
+    find_assignment,
+)
 from natex.iv.search import InstrumentSearchResult, select_instruments, take_instruments
 from natex.validate.honest import honest_split
 
@@ -75,12 +80,54 @@ def split_groups(
     return np.flatnonzero(chosen), np.flatnonzero(~chosen)
 
 
-def encode_pool(df: pd.DataFrame, pool: list[str], t: np.ndarray, rows: np.ndarray) -> dict:
-    """The instrument columns of every instrument in ``pool``, computed from ``rows`` alone."""
-    out: dict[str, np.ndarray] = {}
-    for name in pool:
-        out.update(encode(df[name].iloc[rows], t[rows]))
-    return out
+def _names_groups(s: pd.Series, t: np.ndarray, group: np.ndarray | None) -> bool:
+    """Is this whole number a name (judge 17) and not a quantity?
+
+    It is when the number itself does not move the treatment ``t`` but the
+    groups it stands for do.
+    """
+    if not pd.api.types.is_numeric_dtype(s):
+        return False
+    v = s.dropna().to_numpy(dtype=float)
+    if np.any(v != np.round(v)) or not MANY_VALUES <= np.unique(v).size < v.size / 5:
+        return False
+    number, names = (take_instruments(t, np.column_stack([*c.values()]), [*c], cluster=group)
+                     for c in (encode(s, t), encode(s, t, as_groups=True)))
+    return number.weak and not names.weak and names.pi_post[0] > 0
+
+
+def choose_instruments(
+    df: pd.DataFrame, treatment: str, pool: list[str], level: Assignment,
+    first: np.ndarray, rows: np.ndarray, controls: np.ndarray | None = None,
+    lam: float | str = "plugin", rng: np.random.Generator | None = None,
+) -> tuple[InstrumentSearchResult, dict[str, np.ndarray]]:
+    """The instruments that move ``treatment``, judged by the rows ``first``, as columns over ``rows``.
+
+    A single instrument is taken as it is, several go through the Lasso. Each
+    set of rows builds its own leave-one-out means, so nothing of the rows used
+    for choosing enters the rows used for estimating.
+    """
+    t = df[treatment].to_numpy(dtype=float)
+    group = None if level.by_row else level.codes
+    as_groups = {name: _names_groups(df[name].iloc[first], t[first],
+                                     None if group is None else group[first]) for name in pool}
+
+    def columns(part: np.ndarray) -> dict[str, np.ndarray]:
+        out: dict[str, np.ndarray] = {}
+        for name in pool:
+            out.update(encode(df[name].iloc[part], t[part], as_groups[name]))
+        return out
+
+    offered = columns(first)
+    matrix = np.column_stack([*offered.values()]) if offered else np.empty((first.size, 0))
+    part = {"controls": None if controls is None else controls[first],
+            "cluster": None if group is None else group[first]}
+    if len(pool) > 1:
+        search = select_instruments(t[first], matrix, pool_names=[*offered], lam=lam, rng=rng, **part)
+    else:
+        search = take_instruments(t[first], matrix, [*offered], **part)
+    kept = columns(rows)
+    return search, {name: kept[name] for name in search.selected if name in kept}
 
 
 def discover_instruments(
@@ -125,7 +172,6 @@ def discover_instruments(
     if level is None:
         level = min((find_assignment(df, name) for name in pool), key=lambda a: a.n_groups,
                     default=Assignment(np.arange(len(df)), len(df)))
-    t_all = df[treatment].to_numpy(dtype=float)
     c_full = df[list(controls)].to_numpy(dtype=float) if controls else None
 
     extras: dict = {"level": level}
@@ -137,25 +183,14 @@ def discover_instruments(
     extras["idx_discovery"] = idx_d
     extras["idx_estimation"] = idx_e
 
-    def part(rows: np.ndarray) -> dict:
-        return {"controls": c_full[rows] if c_full is not None else None,
-                "cluster": None if level.by_row else level.codes[rows]}
-
-    offered = encode_pool(df, pool, t_all, idx_d)
-    matrix = np.column_stack([*offered.values()]) if offered else np.empty((idx_d.size, 0))
-    if select:
-        search = select_instruments(t_all[idx_d], matrix, pool_names=[*offered], lam=lam,
-                                    rng=rng, **part(idx_d))
-    else:
-        search = take_instruments(t_all[idx_d], matrix, [*offered], **part(idx_d))
-
+    search, columns = choose_instruments(df, treatment, pool, level, idx_d, idx_e, c_full, lam, rng)
     estimate: IVEstimate | None = None
     if outcome is not None:
-        kept = encode_pool(df, pool, t_all, idx_e)
-        columns = [kept[name] for name in search.selected if name in kept]
         estimate = iv_2sls(
-            df[outcome].to_numpy(dtype=float)[idx_e], t_all[idx_e],
-            np.column_stack(columns) if columns else np.empty((idx_e.size, 0)), **part(idx_e),
+            df[outcome].to_numpy(dtype=float)[idx_e], df[treatment].to_numpy(dtype=float)[idx_e],
+            np.column_stack([*columns.values()]) if columns else np.empty((idx_e.size, 0)),
+            controls=None if c_full is None else c_full[idx_e],
+            cluster=None if level.by_row else level.codes[idx_e],
         )
         if not columns:
             estimate.extras["reason"] = "empty selection"
