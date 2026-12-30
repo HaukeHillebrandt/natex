@@ -23,6 +23,7 @@ from natex.survey.families.common import FamilyResult
 from natex.survey.families.dee import run_dee
 from natex.survey.registry import DeclaredInputs
 
+_RUNNING = ["score", "distance", "age", "height", "rooms"]
 NULL = np.full(19, 11.0)  # best scores of scans without a jump have their 95% point near 11
 
 
@@ -32,18 +33,18 @@ def _table(rng, n=2000, effect=1.0, jump=3.2, columns=2):
     in everything on record differ by about 1.7 in income without any effect of the grant."""
     x, drive = rng.normal(size=(n, columns)), rng.normal(size=n)
     pull = jump * ((x[:, 0] >= 0.2) - 0.5) + 0.9 * drive + 0.6 * rng.normal(size=n)
-    df = pd.DataFrame(x, columns=["score", "distance", "age", "height", "rooms"][:columns])
+    df = pd.DataFrame(x, columns=_RUNNING[:columns])
     df["grant"] = (pull > 0).astype(int)
     df["income"] = 0.5 * x[:, 0] + effect * df.grant + drive + 0.5 * rng.normal(size=n)
     df["mood"] = 0.3 * x[:, 0] + rng.normal(size=n)
     return df
 
 
-def _given(df, **more):
+def _given(df, forcing=None, covariates=(), **more):
     """What the survey hands over: the best configuration of the discontinuity family."""
-    forcing = [c for c in df.columns if c not in ("grant", "income", "mood")]
+    forcing = forcing or [c for c in df.columns if c in _RUNNING]
     ds = Dataset(df, DatasetSpec(treatment="grant", outcome="income",
-                                 forcing=forcing, covariates=forcing))
+                                 forcing=forcing, covariates=[*forcing, *covariates]))
     return {"rdd": {"ds": ds, "k": 50, "degree": 1, "null_max": NULL, **more}}
 
 
@@ -129,6 +130,65 @@ def test_every_outcome_is_answered():
     a = answers["income"]  # both intervals hold together: 97.5% each
     assert (a["ci_high"] - a["ci_low"]) / a["se"] == pytest.approx(
         2 * stats.t.isf(0.0125, a["n_experiments_used"] - 1))
+
+
+def _with_spending(rng):
+    """The grant moves a second outcome, and nothing in the table says that it is one."""
+    df = _table(rng)
+    drive = df.income - 0.5 * df.score - df.grant
+    return df.assign(spending=0.9 * df.grant + 0.5 * drive + 0.4 * rng.normal(size=len(df)))
+
+
+def test_a_second_outcome_is_not_held_against_a_place():
+    # Before: a place counted as unbalanced for income when spending jumped there as well.
+    df = _with_spending(np.random.default_rng(102))
+    given = _given(df, forcing=["score", "distance"], covariates=["spending", "mood"])
+    r, art = _run(df, given, seed=2)
+    assert {"income", "spending"} <= {a["outcome"] for a in r.diagnostics["outcomes"]}
+    assert art["outcome"] == "income"
+
+
+def test_finding_a_place_reads_no_outcome_even_if_none_is_declared():
+    # Before: spending served as a predictor of the treatment in the search for jumps.
+    df = _with_spending(np.random.default_rng(14))
+    shuffled = df.copy()
+    order = np.random.default_rng(0).permutation(len(df))
+    shuffled[["income", "spending", "mood"]] = df[["income", "spending", "mood"]].to_numpy()[order]
+    counts = []
+    for table in (df, shuffled):
+        given = _given(table, forcing=["score", "distance"], covariates=["spending", "mood"])
+        r, _ = _run(table, given)
+        counts.append([r.key_numbers[k] for k in ("n_candidates", "n_experiments")]
+                      + [a["n_places"] for a in r.diagnostics["outcomes"]])
+    assert counts[0] == counts[1]
+
+
+def test_with_many_outcomes_the_clearest_are_checked(monkeypatch):
+    # A full check takes a second or two, and a wide table has hundreds of columns.
+    monkeypatch.setattr(dee_family, "MAX_OUTCOMES", 2)
+    rng = np.random.default_rng(12)
+    df = _with_spending(rng)
+    noise = {f"m{j}": rng.normal(size=len(df)) for j in range(3)}
+    df = df.assign(**noise)[["mood", *noise, "spending", "income", "score", "distance", "grant"]]
+    r, _ = _run(df, _given(df, forcing=["score", "distance"]))
+    assert {a["outcome"] for a in r.diagnostics["outcomes"]} == {"income", "spending"}
+    assert set(r.diagnostics["not_computed"]) == {"mood", *noise}
+    assert r.key_numbers["n_outcomes"] == 6  # the intervals allow for all that were looked at
+    k = r.key_numbers
+    assert (k["ci_high"] - k["ci_low"]) / k["se"] == pytest.approx(
+        2 * stats.t.isf(0.025 / 6, k["n_experiments_used"] - 1))
+
+
+def test_places_where_something_else_jumps_do_not_count():
+    # People above the cutoff are older as well, so the jump in income mixes the two.
+    rng = np.random.default_rng(13)
+    df = _table(rng)
+    df["age"] = 40 + 15 * (df.score >= 0.2) + 10 * rng.normal(size=len(df))
+    given = _given(df, forcing=["score", "distance"], covariates=["age"])
+    r, _ = _run(df, given, outcomes=["income"])
+    assert r.status == "inconclusive"
+    assert "of them age jumps as well" in r.reason
+    assert r.key_numbers["n_places"] < 3
 
 
 @pytest.mark.parametrize("smooth", [False, True])

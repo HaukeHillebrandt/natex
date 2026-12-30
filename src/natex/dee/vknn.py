@@ -65,6 +65,11 @@ class VKNNResult:
     k_prime: int  # effective k' (clamped to n)
     t_side: int
 
+    @property
+    def n_places(self) -> int:
+        """Distinct places: each half of the rows finds them for the other, mostly the same."""
+        return max(sum(e.half == half for e in self.experiments) for half in (0, 1))
+
 
 def _ordered_candidates(discoveries: Sequence[Discovery], m_prime: int) -> list[Discovery]:
     """Top-m_prime candidates, defensively re-sorted if llr is not non-increasing."""

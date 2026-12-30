@@ -18,7 +18,7 @@ from natex.data.parse import read_value
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset
 from natex.dee.debias import dee_debias
-from natex.dee.vknn import honest_experiments
+from natex.dee.vknn import honest_experiments, strong_experiments
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
 from natex.did.suddds import resolve_default_model, suddds_scan
@@ -1124,11 +1124,11 @@ def debias(
     out.mkdir(parents=True, exist_ok=True)
     (out / "dee_result.json").write_text(json.dumps(payload, indent=1))
     diag = res.diagnostics
-    clear = sum(not e.weak_instrument for e in res.effects)
+    clear = strong_experiments(ds, res.vknn).n_places
     typer.echo(
         f"experiments: {diag['n_experiments']} repaired, "
-        f"{diag['n_experiments_used']} used (m_prime={m_prime_used}), "
-        f"{clear} with a clear jump in treatment"
+        f"{diag['n_experiments_used']} used (m_prime={m_prime_used}); "
+        f"places with a clear jump in treatment: {clear}"
     )
     if clear < 3:
         typer.echo("fewer than 3 places have a clear jump: do not trust the corrected effect")

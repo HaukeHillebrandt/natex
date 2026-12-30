@@ -19,13 +19,15 @@ from natex.dee.debias import dee_debias
 from natex.dee.observational import comparable_rows
 from natex.dee.vknn import (
     QuasiExperiment,
+    VKNNResult,
     balance_filter,
+    experiment_effects,
     honest_experiments,
     strong_experiments,
 )
 from natex.discover import _effective_budget
 from natex.intake.analyst import IntakeReport
-from natex.rdd.lord3 import LoRD3Result, lord3_scan
+from natex.rdd.lord3 import lord3_scan
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
     ALPHA,
@@ -36,11 +38,13 @@ from natex.survey.families.common import (
 from natex.survey.families.rdd import rdd_dataset
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.columns import format_number
+from natex.validate.placebo import placebo_tests
 from natex.validate.randomization import randomization_test
 
 MIN_PLACES = 3  # fewer cannot tell how the error of the plain comparison varies
 MIN_COMPARABLE = 1 / 3  # share of the rows with a counterpart, below which nothing is compared
 MAX_ROWS = 20_000  # a place is its 200 nearest rows, so more rows add time, not precision
+MAX_OUTCOMES = 10  # a check takes a second or two; the intervals allow for every candidate
 _CAVEAT = (
     "The places lie where treatment jumps; that their correction also holds for rows far from "
     "them is an assumption, and the interval does not include the error of the learner that "
@@ -64,17 +68,26 @@ def _from_table(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs
     }))
 
 
-def _null_maxima(
-    ds: Dataset, scan: LoRD3Result | None, k: int, degree: int, rng: np.random.Generator
-) -> np.ndarray:
+def _null_maxima(ds: Dataset, k: int, degree: int, rng: np.random.Generator) -> np.ndarray:
     """Best scores of 19 scans of tables without any jump, when nobody handed them over."""
     centers = np.sort(rng.choice(ds.n, min(ds.n, 300), replace=False))
-    scan = scan or lord3_scan(ds, k=k, degree=degree, centers=centers)
+    scan = lord3_scan(ds, k=k, degree=degree, centers=centers)
     if not scan.discoveries:
         return np.array([np.inf])  # treatment does not vary anywhere, so nothing can jump
     return randomization_test(
         ds, scan, Q=19, rng=rng, centers=centers, scan_kwargs={"k": k, "degree": degree}
     ).null_max_llrs
+
+
+def _clarity(data: Dataset, places: VKNNResult) -> float:
+    """By how many standard errors the outcome moves at all the places together."""
+    effects = experiment_effects(data, places)
+    tau, se = (np.array([getattr(e, name) for e in effects]) for name in ("tau", "se"))
+    use = np.isfinite(tau) & (se > 0)
+    if not use.any():
+        return -np.inf  # nothing to see: last in the order
+    weight = se[use] ** -2.0
+    return float(abs(weight @ tau[use]) / np.sqrt(weight.sum()))
 
 
 def _verdict(a: dict) -> str:
@@ -126,7 +139,8 @@ def run_dee(
     artifacts: dict,
 ) -> FamilyResult:
     """Check the discontinuity result in ``artifacts["rdd"]`` (keys ``ds``, ``k``,
-    ``degree``, ``null_max``, ``scan``); whatever is missing is worked out from the table."""
+    ``degree``, ``null_max``); whatever is missing is worked out from the table. Its scan is
+    of no use here: the places have to be found in rows that do not measure them."""
     given = artifacts.pop("rdd", {})
     eff = _effective_budget(intake.search_plan, budget)
     ds = given["ds"] if "ds" in given else _from_table(df, intake, declared)
@@ -167,55 +181,73 @@ def run_dee(
         )
 
     # --- places, found without reading any outcome -------------------------------
+    # a column is an outcome under test or a check of the places, never both
+    checks = [c for c in spec.covariates if c not in outcomes]
+
+    def table_for(outcome: str) -> Dataset:
+        columns = dict.fromkeys((treatment, *spec.forcing, *checks, outcome))
+        return Dataset(ds.df[list(columns)], spec.model_copy(update={
+            "outcome": outcome, "covariates": checks, "time": None, "unit": None}))
+
+    bare = table_for(treatment)  # stands in for an outcome without gaps: here only jumps count
     null_max = given.get("null_max")
     if null_max is None:
-        null_max = _null_maxima(ds, given.get("scan"), k, degree, fam_rng)
+        null_max = _null_maxima(bare, k, degree, fam_rng)
     found = honest_experiments(
-        ds, k=k, degree=degree, null_max_llrs=np.asarray(null_max, dtype=float), rng=fam_rng
+        bare, k=k, degree=degree, null_max_llrs=np.asarray(null_max, dtype=float), rng=fam_rng
     )
-    key_numbers["n_candidates"] = int(found.accepted.size + found.rejected.size)
-    key_numbers["n_experiments"] = len(found.experiments)
+    strong = strong_experiments(bare, found)
+    clean = balance_filter(bare, strong)
+    key_numbers |= {"n_candidates": int(found.accepted.size + found.rejected.size),
+                    "n_experiments": len(found.experiments), "n_places": clean.n_places,
+                    "n_outcomes": len(outcomes)}
+    if clean.n_places < MIN_PLACES:
+        n, unfit, but = strong.n_places, strong.n_places - clean.n_places, ""
+        if unfit:
+            also = sorted({c for e in strong.experiments
+                           for c, p in placebo_tests(bare, e).p_holm.items() if p <= ALPHA})
+            but = f", but at {unfit} of them {', '.join(also[:3])} jumps as well"
+        return unclear(
+            f"{treatment} clearly jumps at {n} place{'s' * (n != 1)} in rows that had no part in "
+            f"finding them{but}; at least {MIN_PLACES} are needed to tell how the error of the "
+            "plain comparison varies"
+        )
 
-    # --- each outcome at the places whose treatment clearly jumps ------------------
-    answers, runs, most = [], {}, 0
-    for outcome in outcomes:
-        covariates = [c for c in spec.covariates if c != outcome]
-        data = Dataset(ds.df, spec.model_copy(
-            update={"outcome": outcome, "covariates": covariates}))
-        places = balance_filter(data, strong_experiments(data, found))
-        # each half of the rows finds the places for the other half: do not count them twice
-        n_places = max(sum(e.half == half for e in places.experiments) for half in (0, 1))
-        most = max(most, n_places)
-        if n_places < MIN_PLACES:
+    # --- each outcome at these places ---------------------------------------------
+    left_out: dict[str, str] = {}
+    chosen = outcomes
+    if len(outcomes) > MAX_OUTCOMES:
+        moves = {c: _clarity(table_for(c), clean) for c in outcomes}
+        chosen = sorted(outcomes, key=lambda c: (c != spec.outcome, -moves[c]))[:MAX_OUTCOMES]
+        left_out = {c: "moves less clearly at the places than those that were checked"
+                    for c in outcomes if c not in chosen}
+    answers, runs = [], {}
+    for outcome in chosen:
+        data = table_for(outcome)
+        places = strong_experiments(data, clean)  # an outcome can be missing in many rows
+        if places.n_places < MIN_PLACES:
+            left_out[outcome] = "is missing in too many rows at the places"
             continue
         res = dee_debias(data, None, places, balance_alpha=None, rng=fam_rng)
         if res.average is None:
-            diagnostics.setdefault("not_computed", {})[outcome] = res.diagnostics["reason"]
+            left_out[outcome] = res.diagnostics["reason"]
             continue
         answers.append({  # the intervals of all outcomes hold together
             "outcome": outcome, **res.average_effect(ALPHA / len(outcomes)),
-            "w_debias": res.weights.w_debias, "n_places": n_places,
+            "w_debias": res.weights.w_debias, "n_places": places.n_places,
             "n_experiments_used": int(res.used.sum()),
         })
         runs[outcome] = res
-    diagnostics["outcomes"] = answers
+    diagnostics |= {"outcomes": answers, "not_computed": left_out}
     if not answers:
-        key_numbers["n_places"] = most
-        if most >= MIN_PLACES:
-            return unclear("the plain comparison could not be computed at the places where "
-                           f"{treatment} jumps")
         return unclear(
-            f"{treatment} clearly jumps at {most} place{'s' * (most != 1)} in rows that had no "
-            f"part in finding them; at least {MIN_PLACES} are needed to tell how the error of "
-            "the plain comparison varies"
-        )
+            f"the plain comparison could not be computed at the places where {treatment} jumps")
 
     # --- the headline: the outcome of the discontinuity result, else the clearest ---
     main = next((a for a in answers if a["outcome"] == spec.outcome), None) or max(
         answers, key=lambda a: abs(a["effect"]) / a["se"])
     outcome, res = main["outcome"], runs[main["outcome"]]
     key_numbers |= {name: v for name, v in main.items() if name != "outcome"}
-    key_numbers["n_outcomes"] = len(outcomes)
     diagnostics |= {"outcome": outcome, "weights_strategy": res.weights.strategy,
                     "dropped_experiments": res.diagnostics["dropped"]}
     used = np.flatnonzero(res.used)
