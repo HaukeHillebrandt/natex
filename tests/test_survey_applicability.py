@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 
 import numpy as np
 import pandas as pd
@@ -114,20 +113,16 @@ def test_min_rows_gate():
         assert "min_rows" in verdicts[family].unmet, family
 
 
-def test_dee_needs_gp_and_outcome(monkeypatch):
-    # Missing gp extra -> inapplicable with the install hint in the reason.
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+def test_dee_needs_an_outcome_and_no_extra_package():
     verdicts = heuristic_applicability(profile(_cross_section()), None, DeclaredInputs())
-    assert verdicts["dee"].status == "inapplicable"
-    assert 'natex-discovery[gp]' in verdicts["dee"].reason
-    assert verdicts["dee"].unmet == ["needs_gp_extra"]
+    assert verdicts["dee"].status == "applicable"  # with or without torch
 
-    # No continuous non-time outcome (gp present) -> inapplicable naming the outcome.
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    # No continuous non-time outcome -> inapplicable naming the outcome.
+    rng = np.random.default_rng(2)
     df = pd.DataFrame(
         {
             "T": np.tile([0, 1], 150),
-            "week": np.arange(300),  # a clock, so not an outcome
+            "week": rng.permutation(np.arange(300)),  # a clock, so not an outcome
         }
     )
     verdicts = heuristic_applicability(profile(df), None, DeclaredInputs())

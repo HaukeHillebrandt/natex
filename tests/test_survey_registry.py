@@ -69,6 +69,17 @@ class _RecordingProfile:
             raise AttributeError(name) from None
 
 
+def test_the_texts_promise_no_check_that_is_not_made():
+    """Kink spoke of a "clear, robust slope change", iv of a "stable" estimate, bunching of
+    "counts near the threshold", dee of "trustworthy" debiasing: nothing checked these."""
+    text = " ".join(f"{f.title} {f.description} {f.caveat}" for f in FAMILIES.values())
+    for claim in ("robust", "is stable", "trustworthy", "near the threshold", "policy kink",
+                  "guarantee"):
+        assert claim not in text, claim
+    for name in ("kink", "bunching"):  # they test what is known; the search is elsewhere
+        assert "natex sweep" in FAMILIES[name].description
+
+
 def test_family_order_and_keys():
     assert list(FAMILIES) == list(FAMILY_ORDER)
     assert FAMILY_ORDER == ("rdd", "did", "kink", "iv", "sc", "bunching", "dee")
@@ -105,15 +116,6 @@ def test_predicates_profile_only():
     assert accessed <= _ALLOWED_PROFILE_ATTRS, f"predicates read {accessed - _ALLOWED_PROFILE_ATTRS}"
 
 
-def test_gp_predicate_env_only(monkeypatch):
-    req = next(r for r in FAMILIES["dee"].requirements if r.key == "needs_gp_extra")
-    prof = _dummy_profile()
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
-    assert req.check(prof, None, DeclaredInputs()) is False
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
-    assert req.check(prof, None, DeclaredInputs()) is True
-
-
 def test_no_bunching_hyphenation_traps():
     """Registry prose stays clean of 'None'/'nan' word tokens (report string hygiene)."""
     parts: list[str] = []
@@ -132,21 +134,13 @@ def test_kink_cutoff_requirement_is_user_suppliable():
     assert req.check(_dummy_profile(), None, DeclaredInputs(cutoffs={"score": 10.0})) is True
 
 
-def test_the_texts_promise_no_check_that_is_not_made():
-    """Kink spoke of a "clear, robust slope change", iv of a "stable" estimate, bunching of
-    "counts near the threshold", dee of "trustworthy" debiasing: nothing checked these."""
-    text = " ".join(f"{f.title} {f.description} {f.caveat}" for f in FAMILIES.values())
-    for claim in ("robust", "is stable", "trustworthy", "near the threshold", "policy kink",
-                  "guarantee"):
-        assert claim not in text, claim
-    for name in ("kink", "bunching"):  # they test what is known; the search is elsewhere
-        assert "natex sweep" in FAMILIES[name].description
-
-
-def test_gp_requirement_names_install_hint():
-    req = next(r for r in FAMILIES["dee"].requirements if r.key == "needs_gp_extra")
-    assert req.user_suppliable is False
-    assert 'pip install "natex-discovery[gp]"' in req.description
+def test_no_family_asks_for_installed_packages(monkeypatch):
+    """Every family is plain numpy; DEE used to wait for torch and then not use it."""
+    monkeypatch.setattr(importlib.util, "find_spec", lambda *a: pytest.fail("asked for a package"))
+    for fam in FAMILIES.values():
+        for req in fam.requirements:
+            req.check(_dummy_profile(), None, DeclaredInputs())
+            assert "extra" not in req.description
 
 
 if __name__ == "__main__":  # pragma: no cover
