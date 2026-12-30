@@ -18,7 +18,8 @@ from natex.sweep.designs import relations
 
 ALWAYS_LABELS = {"id", "ids", "uuid", "idx", "code", "codes", "zip", "fips"}
 MIN_UNITS = 10  # fewer groups than this cannot stand in for independent observations
-STEADY = 0.5  # share of the treatment's variation that lies between units
+STEADY = 0.5  # share of a column's variation between units from which on it is theirs
+WORTH = 1.3  # rows are counted as units only if they tell at least this much less than alone
 
 
 def is_whole(v: np.ndarray) -> bool:
@@ -126,7 +127,7 @@ def determined(
     return any(v[at] <= 1.1 * np.delete(v, at).max() for v in (change, rate))
 
 
-def _between(ids: np.ndarray, t: np.ndarray) -> float:
+def between(ids: np.ndarray, t: np.ndarray) -> float:
     """Share of the variance of ``t`` between groups, corrected for small groups."""
     count = np.bincount(ids)
     mean = np.bincount(ids, t) / count
@@ -138,6 +139,11 @@ def _between(ids: np.ndarray, t: np.ndarray) -> float:
     size = (n - (count**2).sum() / n) / (groups - 1)
     spread = max(between - within, 0.0) / size
     return spread / (spread + within) if spread + within > 0 else 0.0
+
+
+def _known(ids: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ok = np.isfinite(x) & (ids >= 0)
+    return np.unique(ids[ok], return_inverse=True)[1], x[ok]
 
 
 def _blocks(t: np.ndarray, x: np.ndarray) -> np.ndarray | None:
@@ -160,15 +166,15 @@ def _blocks(t: np.ndarray, x: np.ndarray) -> np.ndarray | None:
 
 def groupings(
     table: ColumnTable, frame: pd.DataFrame, t: np.ndarray, declared: str | None = None,
-) -> list[np.ndarray]:
-    """Groups of rows that are repeated observations of one unit, the likeliest first.
+) -> list[tuple[float, np.ndarray]]:
+    """Groups of rows that may be repeated observations of one unit: (how much of the
+    treatment's variation lies between them, labels), the likeliest first.
 
     Ten rows of one school are one school, not ten. The groups are those of the declared
-    unit; else the unit of a panel and every column of names or codes within which the
-    treatment hardly varies.
+    unit; else the unit of a panel and every column of names or codes.
     """
     if declared is not None and declared in frame.columns:
-        return [_codes(frame[declared])]
+        return [(1.0, _codes(frame[declared]))]
     known = np.isfinite(t)
     found = [] if table.cluster is None else [table.cluster]
     for name in frame.columns:
@@ -181,25 +187,35 @@ def groupings(
         size = size[size > 0]
         if size.size < MIN_UNITS or np.median(size) < 2 or ok.sum() < 0.5 * known.sum():
             continue
-        if not pd.api.types.is_numeric_dtype(s) or _irregular(ids[ok], t[ok]):
+        if (not pd.api.types.is_numeric_dtype(s) or _irregular(ids[ok], t[ok])
+                or not_measured(name, s.to_numpy(dtype=float, na_value=np.nan)) is not None):
             found.append(ids)
-    shares = []
-    for ids in found:
-        ok = known & (ids >= 0)
-        shares.append(_between(np.unique(ids[ok], return_inverse=True)[1], t[ok]))
-    order = np.argsort(-np.array(shares), kind="stable") if shares else []
-    return [found[i] for i in order if shares[i] > STEADY]
+    return sorted(((between(*_known(ids, t)), ids) for ids in found), key=lambda pair: -pair[0])
 
 
-def units(groups: list[np.ndarray], t: np.ndarray, xs: list[np.ndarray]) -> np.ndarray | None:
-    """The groups to use along the running variables ``xs``, or None for independent rows.
+def loss(ids: np.ndarray, alike: float) -> float:
+    """How many rows it takes to learn what one row would tell if all were on their own, when
+    the rows with the same label are ``alike`` to that degree (0 to 1)."""
+    size = np.unique(ids, return_counts=True)[1]
+    return 1 + alike * (float((size**2).sum()) / size.sum() - 1)
 
-    A column that merely groups the values of a running variable (an age band) is no unit.
+
+def units(
+    groups: list[tuple[float, np.ndarray]], t: np.ndarray, xs: list[np.ndarray],
+) -> np.ndarray | None:
+    """The groups whose rows are one observation along ``xs``, or None for independent rows.
+
+    Either the treatment was given to whole groups. Or groups merely differ in how often they
+    are treated, like clinics; that matters only along a variable that hardly moves within
+    them. A column that groups the values of a running variable (an age band) is no unit.
     In a file that lost its ids, blocks of neighbouring rows that share treatment and
     position stand in for the units.
     """
-    for ids in groups:
-        if not any(_groups_values(ids, x) for x in xs):
+    for share, ids in groups:
+        ok = ids >= 0
+        if (share > STEADY or loss(ids[ok], share) > WORTH and any(
+                between(*_known(ids, x)) > STEADY for x in xs)) and not any(
+                    _groups_values(ids, x) for x in xs):
             return ids
     return next((ids for ids in (_blocks(t, x) for x in xs) if ids is not None), None)
 

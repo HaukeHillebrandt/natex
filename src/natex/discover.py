@@ -468,7 +468,7 @@ class _Discontinuities:
         self.first = first  # known to be older than the treatment
         self.declared, self.guesses = declared, guesses  # outcomes to measure
         self.variables: dict[str, Variable] = {}
-        self.groups: dict[str, list[np.ndarray]] = {}
+        self.groups: dict[str, list[tuple[float, np.ndarray]]] = {}
         self.searches: dict[tuple[str, frozenset], Search] = {}
         self.designs: dict[int, Design] = {}  # by the identity of the boundary
 
@@ -496,7 +496,7 @@ class _Discontinuities:
         if treatment not in self.groups:
             self.groups[treatment] = groupings(self.table, self.older, t, self.unit)
         if self.unit is not None:
-            return next(iter(self.groups[treatment]), None)
+            return next((ids for _, ids in self.groups[treatment]), None)
         return units(self.groups[treatment], t, [self._variable(z).values for z in forcing])
 
     def search(self, treatment: str, forcing: list[str]) -> Search:
@@ -522,7 +522,8 @@ class _Discontinuities:
         if rules:
             return Search(note=f"{place(rules[0])[0]} alone decides {treatment}, so nothing is "
                                "left for several variables together")
-        return search_across(vs, t, unit, self.rng, self.replicas, self.k, known)
+        return search_across(vs, t, unit, self.rng, self.replicas, self.k, known,
+                             [ids for _, ids in self.groups[treatment]])
 
     def examine(self) -> list[Design]:
         """Pass 2: correct over every place tested, then examine the places that survive.
@@ -531,12 +532,11 @@ class _Discontinuities:
         place can hold a second experiment with it.
         """
         corrected(list(self.searches.values()), benjamini_hochberg)
-        places = [(treatment, forcing, b) for (treatment, forcing), search in self.searches.items()
+        places = [(treatment, b, search.unit) for (treatment, _), search in self.searches.items()
                   for b in search.tests if b.significant]
         rules: dict[str, str] = {}
-        for treatment, forcing, b in sorted(places, key=lambda p: not p[2].decides):
-            d = self._examine(treatment, b, self._unit(treatment, sorted(forcing)),
-                              None if b.decides else rules.get(treatment))
+        for treatment, b, unit in sorted(places, key=lambda p: not p[1].decides):
+            d = self._examine(treatment, b, unit, None if b.decides else rules.get(treatment))
             self.designs[id(b)] = d
             if b.decides and d.doubt is None:
                 rules.setdefault(treatment, d.where)

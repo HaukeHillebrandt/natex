@@ -188,6 +188,37 @@ def test_an_oblique_boundary_needs_the_search_over_pairs():
         assert np.isnan(cutoff) and where.startswith(("a + ", "b + "))
 
 
+def clinics(seed, noise=0.0):
+    """600 patients of 40 clinics. Clinics differ in size and in how often they treat."""
+    rng = np.random.default_rng(seed)
+    clinic = np.repeat(np.arange(40), 15)
+    beds = rng.uniform(20, 200, 40)[clinic] + rng.normal(0, 1, 600) * noise
+    often = 1 / (1 + np.exp(-rng.normal(0, 1.5, 40)))[clinic]
+    return rng, pd.DataFrame({"clinic": [f"c{i}" for i in clinic], "beds": beds,
+                              "age": rng.uniform(20, 90, 600),
+                              "treated": rng.binomial(1, often).astype(float)})
+
+
+def test_habits_of_clinics_are_no_boundary():
+    """A neighbourhood of similar clinics and ages holds three or four clinics. Counting their
+    patients one by one, the habits of clinics looked like a boundary in 46 of 100 tables."""
+    found = 0
+    for seed in range(20):
+        rng, df = clinics(seed)
+        best = search_across([numeric("beds", df["beds"]), numeric("age", df["age"])],
+                             df["treated"].to_numpy(), None, rng).tests[0]
+        found += best.p_value <= 0.05
+    assert found <= 3
+
+
+def test_patients_count_as_clinics_only_where_clinics_differ():
+    _, df = clinics(0, noise=5.0)
+    treated, beds, age = (df[name].to_numpy() for name in ("treated", "beds", "age"))
+    found = groupings(build_table(df), df, treated)
+    assert np.unique(units(found, treated, [beds])).size == 40
+    assert units(found, treated, [age]) is None  # patients of all ages in every clinic
+
+
 def test_a_boundary_needs_different_values_on_both_sides():
     """Whoever gets the subsidy pays no tax, so along the tax there is nobody to compare.
     A second column of noise used to hide that."""
