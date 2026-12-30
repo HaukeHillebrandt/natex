@@ -40,26 +40,22 @@ column that located a break is never the evidence for what else changed there), 
 stochastic step consumes one explicit `numpy.random.Generator`, and a failed computation
 returns `NaN`, never `0.0`.
 
-## What changed in v0.3.0
+## What changed in v0.4.0
 
-A review of the July 2026 paper collection found three structural problems in the
-automated pipeline. All three are fixed in 0.3.0
-([release notes](docs/release_notes/v0.3.0.md)).
+A review asked whether natex goes through any table and finds the causal evidence in it.
+Version 0.3 did not ([the review](docs/status/pipeline-review.md),
+[release notes](docs/release_notes/v0.4.0.md)).
 
-- **The search is exhaustive.** The analyst plan (heuristics or an LLM) used to decide
-  which configurations were scanned. Now it only orders them: `discover` and `survey`
-  scan every binary treatment column against every single non-time forcing column, record
-  what they excluded and why, and estimate every candidate outcome at each discovered
-  boundary.
-- **`inconclusive` is a verdict.** A refused placebo test, a configuration that could not
-  be scanned, a mechanical rediscovery of a constructed time step, or a degenerate fit
-  used to be reported as `null`. They are now `inconclusive`, and `null` means the design
-  was tested.
-- **Calendar-time kinks are gated on the placebo-calibrated p.** The same estimator runs at
-  up to 49 shifted placebo dates and the declared date is ranked among them. Nominal
-  robust p-values, which reject at 14 to 88% of placebo dates on real series, are reported
-  for reference only. Fewer than 19 placebo positions cannot reach 5% and give
-  `inconclusive`.
+- **It searches everything.** Version 0.3 looked for a jump of a clean 0/1 column. The new
+  `natex sweep` also finds jumps and bends in any outcome, breaks in time series, groups that
+  leave the others, piles of rows, and columns that stop being reported.
+- **It charges for every question.** Judging the best of many tests as if it were the only
+  one made 58% of small tables of coin flips "credible".
+- **It shows the finding first**: a figure with a raincloud of the data behind it, then one
+  short paragraph.
+- **Every method was repaired.** Among other things, a larger effect no longer makes a design
+  less credible, a textbook difference in differences is no longer always `null`, and column
+  names and their order no longer decide verdicts.
 
 ## Papers
 
@@ -158,7 +154,7 @@ method families (rdd, did, kink, iv, sc, bunching, dee), including reasoned skip
 
 ```bash
 uv run natex survey mydata.csv --seed 0
-uv run natex survey mydata.csv --seed 0 --context "state-year panel of cigarette sales" \
+uv run natex survey mydata.csv --seed 0 --context "Cigarette sales in 39 states, 1970-2000." \
   --cutoff score=215 --instrument rainfall --threshold income=85000 --out out/survey
 open out/survey/report.html    # report.md is always written alongside
 ```
