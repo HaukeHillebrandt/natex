@@ -1,0 +1,153 @@
+"""Typed columns for the sweep: any table in, scannable variables out.
+
+The sweep must not lose a natural experiment because a date is a string, a
+policy is written "Yes"/"No", an organisation list sits in one cell, or an id
+is an integer. Every column is either turned into variables or listed with a
+reason — never dropped silently.
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.sweep.columns import build_table
+
+
+def _models(n=400, seed=0):
+    rng = np.random.default_rng(seed)
+    dates = pd.Timestamp("2015-01-01") + pd.to_timedelta(rng.integers(0, 3600, n), unit="D")
+    compute = 10 ** rng.normal(23, 2, n)
+    df = pd.DataFrame({
+        "Model": [f"model-{i}" for i in range(n)],
+        "Organization": rng.choice(["Google", "OpenAI", "Google,OpenAI", "Meta"], n),
+        "Publication date": dates.strftime("%Y-%m-%d"),
+        "Training compute (FLOP)": np.where(rng.random(n) < 0.4, np.nan, compute),
+        "Open weights?": rng.choice(["Yes", "No"], n),
+        "Training time (hours)": rng.gamma(2.0, 50.0, n),
+        "Notes": [f"free text {i} about something" if i % 3 else None for i in range(n)],
+        "Constant": 1,
+    })
+    return df
+
+
+def test_string_dates_become_a_time_variable_in_decimal_years():
+    t = build_table(_models())
+    v = t["Publication date"]
+    assert v.kind == "time"
+    assert 2015 <= np.nanmin(v.values) and np.nanmax(v.values) < 2025.1
+    assert v.show(2020.5).startswith("Jul 2020") or v.show(2020.5).startswith("Jun 2020")
+
+
+@pytest.mark.parametrize("fmt", ["%Y-%m", "%b %Y", "%B %d, %Y", "%m/%d/%Y", "%Y/%m/%d"])
+def test_common_date_spellings_are_understood(fmt):
+    df = _models()
+    df["when"] = pd.to_datetime(df["Publication date"]).dt.strftime(fmt)
+    assert build_table(df)["when"].kind == "time"
+
+
+@pytest.mark.parametrize("name", [
+    "candidate", "sentiment", "centimeter", "headquarters", "Training time (hours)",
+    "update count", "lifetime value",
+])
+def test_time_is_recognised_by_whole_words_and_values_not_substrings(name):
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame({name: rng.normal(100, 20, 300), "y": rng.normal(size=300)})
+    assert build_table(df)[name].kind == "numeric"
+
+
+@pytest.mark.parametrize("name,values", [
+    ("year", np.repeat(np.arange(1990, 2010), 10)),
+    ("fiscal year", np.repeat(np.arange(1990, 2010), 10)),
+    ("t", np.repeat(np.arange(20), 10)),
+    ("week", np.repeat(np.arange(1, 21), 10)),
+])
+def test_integer_calendar_columns_are_time(name, values):
+    df = pd.DataFrame({name: values, "y": np.arange(200.0)})
+    assert build_table(df)[name].kind == "time"
+
+
+@pytest.mark.parametrize("pair", [("Yes", "No"), (True, False), ("true", "false"), ("Y", "N"), (1, 0), (2, 1)])
+def test_two_valued_columns_are_binary(pair):
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"flag": rng.choice(np.array(pair, dtype=object), 200), "y": rng.normal(size=200)})
+    v = [v for v in build_table(df).variables if v.source == "flag"]
+    assert len(v) == 1 and v[0].kind == "binary"
+    assert set(np.unique(v[0].values)) == {0.0, 1.0}
+
+
+def test_multi_valued_cells_are_split_into_membership_indicators():
+    t = build_table(_models())
+    g = t["Organization = Google"]
+    assert g.kind == "binary"
+    raw = _models()["Organization"]
+    np.testing.assert_array_equal(g.values, raw.str.contains("Google").astype(float))
+    assert "Organization = Google,OpenAI" not in t
+
+
+def test_missingness_is_a_variable_because_disclosure_is_an_outcome():
+    df = _models()
+    t = build_table(df)
+    v = t["Training compute (FLOP) is reported"]
+    np.testing.assert_array_equal(v.values, df["Training compute (FLOP)"].notna().astype(float))
+
+
+def test_wide_ranging_positive_columns_are_scanned_on_a_log_scale():
+    t = build_table(_models())
+    v = t["Training compute (FLOP)"]
+    assert v.transform == "log10"
+    assert 15 < np.nanmedian(v.values) < 30
+    assert build_table(_models())["Training time (hours)"].transform in ("identity", "log10")
+
+
+def test_every_column_is_used_or_explained():
+    df = _models()
+    t = build_table(df)
+    used = {v.source for v in t.variables}
+    for col in df.columns:
+        assert col in used or col in t.skipped, col
+    assert "constant" in t.skipped["Constant"].lower()
+    assert "Model" in t.skipped
+
+
+def test_numeric_text_with_separators_and_units_is_parsed():
+    rng = np.random.default_rng(3)
+    raw = rng.integers(1000, 9_000_000, 200)
+    df = pd.DataFrame({
+        "cost": [f"${v:,}" for v in raw],
+        "share": [f"{v:.1f}%" for v in rng.uniform(0, 100, 200)],
+    })
+    t = build_table(df)
+    assert t["cost"].kind == "numeric"
+    assert t["cost"].transform == "identity"  # a flat spread needs no log scale
+    np.testing.assert_allclose(t["cost"].values, raw)
+    assert t["share"].kind == "numeric"
+
+
+def test_declared_roles_and_ignored_columns_are_respected():
+    df = _models()
+    t = build_table(df, ignore=["Organization"])
+    assert not [v for v in t.variables if v.source == "Organization"]
+    assert "ignored" in t.skipped["Organization"].lower()
+    with pytest.raises(ValueError, match="not in"):
+        build_table(df, ignore=["nope"])
+
+
+def test_exact_duplicate_indicators_are_scanned_once_and_listed():
+    df = _models()
+    df["Organization copy"] = df["Organization"]
+    t = build_table(df)
+    keys = [v.key for v in t.variables]
+    assert "Organization = Google" in keys and "Organization copy = Google" not in keys
+    assert "Organization copy = Google" in t["Organization = Google"].aliases
+    assert t["Organization copy = Google"] is t["Organization = Google"]
+
+
+def test_panel_structure_is_found_for_string_and_integer_units():
+    years = np.arange(2000, 2012)
+    for units in ([f"s{i}" for i in range(20)], list(range(100, 120))):
+        df = pd.DataFrame([(u, y) for u in units for y in years], columns=["state", "year"])
+        df["y"] = np.random.default_rng(0).normal(size=len(df))
+        t = build_table(df)
+        assert t.panel is not None
+        assert (t.panel.unit, t.panel.time) == ("state", "year")
+    assert build_table(_models()).panel is None
