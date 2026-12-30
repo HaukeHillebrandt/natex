@@ -55,7 +55,7 @@ from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep.columns import ColumnTable, Variable, any_of, build_table
 from natex.sweep.designs import Job, Test, benjamini_hochberg, run_job
 from natex.sweep.did import adoption_effect
-from natex.sweep.findings import Check, Finding, examine
+from natex.sweep.findings import Check, Effect, Finding, examine
 from natex.sweep.runner import sweep
 
 UNRECORDED = "(none recorded)"
@@ -81,6 +81,17 @@ class Setting:
     units: list[str]  # columns that can take a policy up, coarsest first
     reading: Reading
     outcomes: list[str]
+
+    @property
+    def dated(self) -> bool:
+        """Periods are dates (as decimal years), not whole years or a counter."""
+        t = self.t[np.isfinite(self.t)]
+        return not np.all(t == np.round(t))
+
+    @property
+    def step(self) -> str:
+        """The unit of time in which a change of slope is told."""
+        return "year" if self.dated or "year" in self.time.lower() else self.time
 
 
 def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> list[str]:
@@ -364,8 +375,8 @@ def setting_table(df: pd.DataFrame, s: Setting, policies: list[Policy]) -> Colum
     table = build_table(df[s.outcomes])
     table.variables = [v for v in table.variables
                        if v.kind != "time" and v.transform != "reported"]
-    dated = not np.all(s.t[np.isfinite(s.t)] == np.round(s.t[np.isfinite(s.t)]))
-    table.variables.append(Variable(s.time, s.time, "time", s.t, "date" if dated else "identity"))
+    table.variables.append(
+        Variable(s.time, s.time, "time", s.t, "date" if s.dated else "identity"))
     for p in policies:
         ends = p.name == f"end of {p.column}"
         table.variables.append(Variable(p.name, p.column, "binary", p.on,
@@ -483,7 +494,15 @@ def _drift(f: Finding) -> Check:
                  f"{min(share, 9.99):.0%} of it")
 
 
-def _look_closely(table: ColumnTable, pairs: list[Pair]) -> None:
+def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
+    """The change in the words of its outcome; a change of slope counts per unit of time."""
+    size = show_change(v, e.estimate, e.ci)
+    if t.kind == "kink":
+        size["effect_in"] += f" per {s.step}"
+    return size
+
+
+def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
     """All checks for the pairs that moved, or for the closest one when none did."""
     tested = sorted((p for p in pairs if np.isfinite(p.p_value)), key=lambda p: p.p_value)
     for p in [q for q in tested if q.moved][:EXAMINED] or tested[:1]:
@@ -492,8 +511,7 @@ def _look_closely(table: ColumnTable, pairs: list[Pair]) -> None:
             if p.test.design == "policy":
                 p.finding.checks.append(_drift(p.finding))
         if not np.isfinite(p.effect):
-            e = p.finding.effect
-            for k, v in show_change(table[p.test.target], e.estimate, e.ci).items():
+            for k, v in _size(s, table[p.test.target], p.test, p.finding.effect).items():
                 setattr(p, k, v)
         words = {True: "passed", False: "FAILED", None: "not computable"}
         p.checks = "; ".join(f"{c.name}: {words[c.passed]}" for c in p.finding.checks)
@@ -523,8 +541,7 @@ def _guesses(df: pd.DataFrame, s: Setting) -> list[Policy]:
 
 def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[ColumnTable, list]:
     """The sweep's search over all groups and dates, for the outcomes of this setting."""
-    whole = np.all(s.t[np.isfinite(s.t)] == np.round(s.t[np.isfinite(s.t)]))
-    time = pd.Series(s.t) if whole else pd.Series(
+    time = pd.Series(s.t) if not s.dated else pd.Series(
         [decimal_year_to_date(x) if np.isfinite(x) else pd.NaT for x in s.t])
     groups = list(dict.fromkeys((*s.reading.groups, *[c for c in s.units if c != "year"])))
     frame = pd.concat([time.rename("year"), df[groups].reset_index(drop=True).astype(str).where(
@@ -546,7 +563,7 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
         v, g = found.table[t.target], found.table[t.group]
         n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
         f = done.get((t.group, t.target, t.kind))
-        size = show_change(v, f.effect.estimate, f.effect.ci) if f is not None else {}
+        size = _size(s, v, f.test, f.effect) if f is not None else {}
         pairs.append(Pair(
             policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,
             date=show_time(t.cutoff) if np.isfinite(t.cutoff) else "",
@@ -678,7 +695,7 @@ def run_did(
                 p.group, p.policy = tried[p.policy], UNRECORDED
         for p, q in zip(pairs, benjamini_hochberg(np.array([p.p_value for p in pairs]))):
             p.corrected_p = float(q)
-        _look_closely(table, pairs)
+        _look_closely(table, s, pairs)
     elif not r.everyone:
         table, pairs = _breaks(df, s, fam_rng)
     best = _best(pairs)

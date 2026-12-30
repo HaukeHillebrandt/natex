@@ -120,6 +120,26 @@ def test_many_columns_of_take_up_get_the_repetitions_their_correction_needs():
     assert any("at least 120 repetitions" in c for c in found[19]["caveats"])
 
 
+@pytest.mark.parametrize("time, unit", [("year", "wage per year"), ("week", "wage per week")])
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_change_of_slope_is_given_per_unit_of_time(time, unit, recorded):
+    """One of nine regions starts to pull away in period 12, by 1.5 more in every period."""
+    rng = np.random.default_rng(5)
+    regions, t = [f"r{i}" for i in range(9)], np.arange(1995, 2021) - (0 if time == "year" else 1994)
+    since = np.clip(np.arange(t.size) - 11, 0, None)
+    y = (rng.normal(20, 2, 9)[:, None] + np.cumsum(rng.normal(0.3, 0.3, t.size))
+         + rng.normal(scale=0.5, size=(9, t.size)))
+    y[4] += 1.5 * since
+    d = pd.DataFrame({"region": np.repeat(regions, t.size), time: np.tile(t, 9), "wage": y.ravel()})
+    if recorded:
+        d["law"] = ((d["region"] == "r4") & (np.tile(since, 9) > 0)).astype(int)
+    r = run_family(d, "did")
+    trend = next(p for p in r.diagnostics["pairs"] if p["kind"] == "trend"
+                 and p["group"] == "region = r4" and np.isfinite(p["effect"]))
+    assert trend["effect"] == pytest.approx(1.5, abs=0.4)
+    assert trend["effect_in"] == unit
+
+
 # ---------------------------------------------------------------------------------------
 # what is no evidence
 # ---------------------------------------------------------------------------------------
