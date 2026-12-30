@@ -38,6 +38,16 @@ def test_two_groups_in_words_are_a_yes_no_column():
     assert by["sex = female"].made_from == "sex" and by["sex"].made_from is None
 
 
+@pytest.mark.parametrize("zero, one", [
+    ("control", "fertilizer"), ("untreated", "treated"), ("no insurance", "insurance"),
+    ("non-smoker", "smoker"), ("never married", "married"), ("before 2010", "2010 or later"),
+    ("no prior conviction", "prior conviction")])
+def test_of_two_values_the_one_that_says_no_is_the_zero(zero, one):
+    """Even where it is the rarer one, else the effect of a treatment changes its sign."""
+    df = pd.DataFrame({"x": [zero] * 10 + [one] * 30, "y": np.arange(40.0)})
+    assert [c.name for c in profile(df).columns if c.made_from] == [f"x = {one}"]
+
+
 def test_two_numbers_are_low_and_high_and_the_code_is_kept_in_the_record():
     df = _table().assign(sign=lambda d: np.where(d["spend"] > 100, 1, -1), percent=lambda d: 100 * (d["y"] > 0))
     out, read_as = typed_frame(df)

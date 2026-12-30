@@ -122,9 +122,8 @@ _TWO_PERIODS = {"post", "after", "later", "followup", "endline", "wave", "period
 
 def tells_time(c: ColumnProfile) -> bool:
     """Dates and calendar counters, and yes/no columns such as "post" (but not "T")."""
-    if c.is_binary:
-        return bool(name_words(c.name) & _TWO_PERIODS)
-    return c.is_time_like
+    return c.is_time_like or (
+        c.is_binary and c.made_from is None and bool(name_words(c.name) & _TWO_PERIODS))
 
 
 def _has_time(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:

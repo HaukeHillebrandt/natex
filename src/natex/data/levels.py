@@ -10,6 +10,7 @@ An age group is no such category: it only spells the age (:func:`cut_from`).
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Collection
 
@@ -21,7 +22,26 @@ SEPARATORS = (";", "|", "\n", ",")
 MOST_VALUES = 5  # tried per category with three values or more
 MOST_GROUPS = 20  # tried per table, categories with few values first
 FEW = 5  # rows that each of two values needs
-_REST = {"control", "controls", "comparison", "placebo", "untreated", "never", "none", "other"}
+_BEFORE = {"before", "pre", "prior", "baseline", "pretest", "pretreatment"}
+_AFTER = {"after", "post", "later", "follow", "followup", "endline", "posttest", "posttreatment"}
+# Of two values the one with such a word is the 0: "arm = treated", not "arm = control".
+_REST = {
+    "no", "not", "non", "without", "never", "none", "control", "controls", "comparison", "placebo",
+    "untreated", "other",
+}
+
+
+def _words(value: str) -> set[str]:
+    return set(re.findall("[a-z]+", str(value).lower()))
+
+
+def later(values: Collection[str]) -> str | None:
+    """Of two periods in words ("before 2010" and "after 2010") the second; else None."""
+    if len(values) == 2:
+        for first, second in (tuple(values), tuple(values)[::-1]):
+            if _words(first) & _BEFORE and _words(second) & _AFTER:
+                return second
+    return None
 
 
 def split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
@@ -56,10 +76,11 @@ class Category:
         self.usable = [t for t in order if self.support <= self.count[t] <= n - self.support]
 
     def tried(self) -> list[str]:
-        """Of two values the rarer one, or the one that is not the control; else the first few."""
+        """Of two values the rarer one, unless it says "control" or "before"; else the first few."""
         if not self.two:
             return self.usable[:MOST_VALUES]
-        return sorted(self.usable, key=lambda t: t.lower() not in _REST)[-1:]
+        return sorted(self.usable, key=lambda t: (
+            not _words(t) & _REST, not _words(t) & _BEFORE))[-1:]
 
     def flag(self, value: str) -> np.ndarray:
         out = np.full(self.present.size, np.nan)

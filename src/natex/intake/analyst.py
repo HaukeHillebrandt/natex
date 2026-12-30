@@ -377,22 +377,25 @@ def study(
 
     def keep_known(plan: SearchPlan, origin: str = "") -> SearchPlan:
         """Drop candidates that the PREPARED frame cannot serve. A category named as treatment
-        or outcome stands for the yes/no columns made from it, one candidate each."""
+        or outcome stands for the yes/no columns made from it, one candidate each, and a
+        period in words for the column that tells before from after."""
         surviving: list[DesignCandidate] = []
         for i, c in enumerate(plan.candidates):
             treatments = prof2.stands_for(c.treatment)
             outcomes = [None] if c.outcome is None else prof2.stands_for(c.outcome)
+            time = None if c.time is None else prof2.clock(c.time)
             unknown = sorted({col for col in _candidate_columns(c) if col not in known})
-            text = {*treatments, *outcomes, *c.forcing, c.time} - {None} - numbers
-            if unknown or text:
-                errors.append(
-                    f"search_plan{origin}: dropped candidate {i} ({c.design}, "
-                    f"treatment='{c.treatment}'): " + (
-                        f"unknown columns {unknown}" if unknown else
-                        f"{', '.join(sorted(text))}: text without values to compare")
-                )
+            text = sorted({*treatments, *outcomes, *c.forcing} - {None} - numbers)
+            fault = (
+                f"unknown columns {unknown}" if unknown
+                else f"{', '.join(text)}: text without values to compare" if text
+                else f"{c.time}: the order of its words in time is not known"
+                if time is None and c.time is not None else "")
+            if fault:
+                errors.append(f"search_plan{origin}: dropped candidate {i} ({c.design}, "
+                              f"treatment='{c.treatment}'): {fault}")
                 continue
-            surviving += [c.model_copy(update={"treatment": t, "outcome": y})
+            surviving += [c.model_copy(update={"treatment": t, "outcome": y, "time": time})
                           for t in treatments for y in outcomes]
         return SearchPlan(candidates=surviving, budget=plan.budget)
 

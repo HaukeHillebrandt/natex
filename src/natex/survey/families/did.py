@@ -99,9 +99,10 @@ class Setting:
         return "year" if self.dated or "year" in self.time.lower() else self.time
 
     def when(self, x: float) -> str:
-        """A date in words; a column that only tells before from after is named."""
-        flag = set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}
-        return f"{self.time} = {x:.0f}" if flag else show_time(x)
+        """A date in words. Of a counter or a column for before and after it tells the name."""
+        if set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}:
+            return self.time if " = " in self.time and x == 1 else f"{self.time} = {x:.0f}"
+        return show_time(x) if x >= 1000 else f"{self.time} {x:.0f}"
 
 
 def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> list[str]:
