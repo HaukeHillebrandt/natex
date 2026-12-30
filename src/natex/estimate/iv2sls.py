@@ -153,7 +153,7 @@ def _first_stage_diagnostics(
     w_mat = np.c_[cfull, z_mat]
     if group is not None:
         fit = grouped_fit(w_mat, t_vec[:, None], group, k)
-        f_stat = float("nan") if fit is None else float(fit.f(fit.wald(np.array([1.0])))[0])
+        f_stat = float("nan") if fit is None else float(fit.f(fit.wald(np.ones(1), False))[0])
     else:
         p = w_mat.shape[1]
         wtw_inv = np.linalg.pinv(w_mat.T @ w_mat)
@@ -294,19 +294,34 @@ class GroupedFit:
     """Least-squares coefficients of the instruments for one or more outcomes at once."""
 
     b: np.ndarray  # (k, m): what one unit of each of the k instruments does to each outcome
-    cov: np.ndarray  # (k, m, k, m): joint covariance of all of them
+    covs: tuple[np.ndarray, np.ndarray]  # (k, m, k, m) each: joint covariance by group, and plain
     dof: float  # effective number of groups, minus one
     n_groups: int
 
-    def wald(self, directions: np.ndarray) -> np.ndarray:
-        """Wald statistic that the instruments do not move ``Y @ a``, for every row ``a``."""
+    def wald(self, directions: np.ndarray, careful: bool = True) -> np.ndarray:
+        """Wald statistic that the instruments do not move ``Y @ a``, for every row ``a``.
+
+        A test takes the smaller one of the two covariances' statistics: an
+        effect has to be clear with both. The strength of a first stage is by
+        convention measured with the first alone (``careful=False``).
+        """
         a = np.atleast_2d(np.asarray(directions, dtype=float))
         d = a @ self.b.T
-        s = np.einsum("tj,ijkl,tl->tik", a, self.cov, a)
-        with np.errstate(divide="ignore", invalid="ignore"):
+
+        def one(cov: np.ndarray) -> np.ndarray:
+            s = np.einsum("tj,ijkl,tl->tik", a, cov, a)
             if d.shape[1] == 1:
                 return d[:, 0] ** 2 / s[:, 0, 0]
             return np.einsum("ti,ti->t", d, np.einsum("tij,tj->ti", np.linalg.pinv(s), d))
+
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.fmin(*map(one, self.covs)) if careful else one(self.covs[0])
+
+    def se(self, pull: np.ndarray, towards: np.ndarray) -> float:
+        """Standard error of ``pull @ b @ towards``, the larger one of the two covariances."""
+        return float(np.sqrt(max(
+            float(np.einsum("i,j,ijkl,k,l->", pull, towards, cov, pull, towards))
+            for cov in self.covs)))
 
     def f(self, wald: float | np.ndarray, k: int | None = None) -> float | np.ndarray:
         """The statistic per instrument, corrected for a covariance estimated from few groups."""
@@ -319,7 +334,9 @@ class GroupedFit:
         return stats.f.sf(self.f(wald, k), k, max(self.dof - k + 1, 1e-9))
 
 
-def grouped_fit(w_mat: np.ndarray, y_mat: np.ndarray, group: np.ndarray, k: int) -> GroupedFit | None:
+def grouped_fit(
+    w_mat: np.ndarray, y_mat: np.ndarray, group: np.ndarray, k: int, absorbed: int = 0
+) -> GroupedFit | None:
     """OLS of every column of ``y_mat`` on ``w_mat`` when rows of one group move together.
 
     The first column of ``w_mat`` is the intercept, the last ``k`` are the
@@ -334,10 +351,19 @@ def grouped_fit(w_mat: np.ndarray, y_mat: np.ndarray, group: np.ndarray, k: int)
     jackknife with ``effective groups - 1`` degrees of freedom stays below 7%
     everywhere. A group counts by its share of the instruments' variation, so
     fifty states of which two have the policy count as about two.
+
+    The textbook covariance of independent rows with equal spread comes along,
+    and a test has to pass with both. When 3% win and 2% fall ill, often none
+    of the winners is ill. They then have no spread of their own, and the
+    difference looked certain in 16 to 41% of tables without any effect.
+
+    ``absorbed`` counts the means already taken out of all columns (one per
+    date, say). What is left varies less than the errors do: with five rows
+    per date, 8% of noise instruments passed at 5%.
     """
     n, p = w_mat.shape
     size = int(group.max()) + 1 if n else 0
-    if size <= p:
+    if size <= p or n <= p + absorbed:
         return None
     # centred and scaled columns: years and dollars must not decide what is singular
     centre, spread = w_mat[:, 1:].mean(axis=0), w_mat[:, 1:].std(axis=0)
@@ -374,9 +400,13 @@ def grouped_fit(w_mat: np.ndarray, y_mat: np.ndarray, group: np.ndarray, k: int)
     m = y_mat.shape[1]
     basis = np.linalg.qr(_residualize(w[:, p - k :], w[:, : p - k]))[0]
     share = by_group((basis**2).sum(axis=1))
+    left = y_mat - w @ beta
+    bread = np.linalg.inv(a)[p - k :, p - k :] / np.outer(spread[-k:], spread[-k:])
+    lost = (n - p) / (n - p - absorbed)
     return GroupedFit(
         b=beta[p - k :] / spread[-k:, None],
-        cov=(factor * moves.T @ moves).reshape(k, m, k, m),
+        covs=((lost * factor * moves.T @ moves).reshape(k, m, k, m),
+              lost * np.einsum("ik,jl->ijkl", bread, left.T @ left / (n - p))),
         dof=max(float(share.sum() ** 2 / (share @ share)) - 1.0, 1.0),
         n_groups=size,
     )
@@ -427,11 +457,11 @@ def _ar_set_grouped(fit: GroupedFit, tau: float, se: float, alpha: float) -> tup
 
 def _grouped_2sls(
     y: np.ndarray, t: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray, group: np.ndarray,
-    alpha: float, extras: dict,
+    absorbed: int, alpha: float, extras: dict,
 ) -> IVEstimate:
     """2SLS, F, J and Anderson-Rubin from one jointly estimated first stage and reduced form."""
     k = z_mat.shape[1]
-    fit = grouped_fit(np.c_[cfull, z_mat], np.c_[y, t], group, k)
+    fit = grouped_fit(np.c_[cfull, z_mat], np.c_[y, t], group, k, absorbed)
     if fit is None:
         extras["reason"] = "too few groups of rows for this many instruments and controls"
         return _nan_estimate(k, y.size, extras)
@@ -444,12 +474,10 @@ def _grouped_2sls(
         extras["reason"] = "the instruments do not move the treatment at all"
         return _nan_estimate(k, y.size, extras)
     tau = float(b_y @ pull) / strength
-    towards = np.array([1.0, -tau])
-    var = np.einsum("i,j,ijkl,k,l->", pull, towards, fit.cov, pull, towards) / strength**2
-    se = float(np.sqrt(max(var, 0.0)))
+    se = fit.se(pull, np.array([1.0, -tau])) / strength
     reach = float(stats.t.ppf(1.0 - alpha / 2.0, fit.dof)) * se
     ar, smallest = _ar_set_grouped(fit, tau, se, alpha)
-    first = float(fit.f(fit.wald(np.array([0.0, 1.0])))[0])
+    first = float(fit.f(fit.wald(np.array([0.0, 1.0]), careful=False))[0])
     extras["ar_at_2sls"] = ar.ar_at_2sls
     extras["effective_groups"] = fit.dof + 1.0
     if ar.rays is not None:
@@ -482,6 +510,7 @@ def iv_2sls(
     controls: np.ndarray | None = None,
     alpha: float = 0.05,
     cluster: np.ndarray | None = None,
+    absorbed: int = 0,
 ) -> IVEstimate:
     """HC1-sandwich 2SLS of ``y`` on ``T`` with ``instruments`` (n, k), k >= 1.
 
@@ -491,7 +520,8 @@ def iv_2sls(
     ``extras["n_dropped"]``. ``cluster`` gives the group of every row; the
     whole inference then counts groups, not rows (:func:`grouped_fit`), also
     when every row is a group of its own (``np.arange(n)``), which makes the
-    Anderson-Rubin test robust to unequal variances.
+    Anderson-Rubin test robust to unequal variances. ``absorbed`` says how many
+    means were taken out of all columns before (only with ``cluster``).
     """
     y = np.asarray(y, dtype=float).ravel()
     t_all = np.asarray(T, dtype=float).ravel()
@@ -535,7 +565,7 @@ def iv_2sls(
         z_res = z_basis
     if cluster is not None:
         group = np.unique(np.asarray(cluster)[finite], return_inverse=True)[1]
-        return _grouped_2sls(ym, tm, cfull, z_mat, group, alpha, extras)
+        return _grouped_2sls(ym, tm, cfull, z_mat, group, absorbed, alpha, extras)
     zfull = np.c_[cfull, z_mat]
     x_mat = np.c_[cfull, tm]
     if np.linalg.matrix_rank(zfull) < zfull.shape[1] or np.linalg.matrix_rank(x_mat) < p:

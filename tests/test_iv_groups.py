@@ -107,3 +107,34 @@ def test_too_few_groups_give_nan_not_a_number():
     est = iv_2sls(y, t, z, cluster=g)
     assert np.isnan(est.tau) and np.isnan(est.ar_p) and est.weak_instrument
     assert "too few groups" in est.extras["reason"]
+
+
+def test_taking_out_a_mean_per_date_costs_certainty():
+    # Five rows per date, compared within the date. Counting only what is left, 0.08 of useless
+    # instruments moved the outcome at the 5% level; 0.05 when the lost means are counted too.
+    rng = np.random.default_rng(7)
+    date = np.repeat(np.arange(60), 5)
+    ps = []
+    for _ in range(1200):
+        y, t, z = rng.normal(size=(3, date.size)) + 2 * rng.normal(size=(3, 60))[:, date]
+        t = t + z
+        y, t, z = (v - (np.bincount(date, v) / 5)[date] for v in (y, t, z))
+        ps.append([iv_2sls(y, t, z, cluster=np.arange(date.size), absorbed=lost).ar_p
+                   for lost in (0, 59)])
+    ignored, counted = np.mean(np.array(ps) <= 0.05, axis=0)
+    assert counted <= 0.06 < ignored
+
+
+@pytest.mark.parametrize("rows", [1500, 3000])
+def test_a_rare_event_that_no_winner_has_is_no_certain_effect(rows):
+    # 3% win, 2% fall ill, nothing acts on anything. If none of 45 winners is ill, the winners
+    # have no spread of their own, and the difference passed for certain: 0.41 of tables with
+    # 1,500 rows and 0.16 with 3,000 were "significant at 5%".
+    rng = np.random.default_rng(4)
+    ps = []
+    for _ in range(250):
+        won = (rng.random(rows) < 0.03).astype(float)
+        ill = (rng.random(rows) < 0.02).astype(float)
+        treated = np.where(won == 1, rng.random(rows) < 0.8, rng.random(rows) < 0.1).astype(float)
+        ps.append(iv_2sls(ill, treated, won, cluster=np.arange(rows)).ar_p)
+    assert np.mean(np.array(ps) <= 0.05) <= 0.07
