@@ -3,7 +3,8 @@
 A plan is a JSON list with one entry per table. Only ``file`` is required (a path
 relative to the plan); every other key says something about the table that the
 data cannot: ``name``, ``about`` (one sentence for the report), ``rows`` (what a
-row is, in the plural), ``ignore``, ``at`` (cutoffs known in advance), and the
+row is, in the plural), ``units`` (what the columns are when each of them is one state,
+firm, ...), ``ignore``, ``at`` (cutoffs known in advance), and the
 restrictions ``running``, ``targets``, ``groups`` and ``designs``.
 """
 
@@ -18,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 
 SUFFIXES = (".csv", ".tsv", ".csv.gz", ".tsv.gz", ".csv.zip", ".parquet", ".xlsx")
-PLAN_KEYS = ("about", "rows", "ignore", "at", "running", "targets", "groups", "designs")
+PLAN_KEYS = ("about", "rows", "units", "ignore", "at", "running", "targets", "groups", "designs")
 
 
 @dataclass

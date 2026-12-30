@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import read_value
+from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, build_table
@@ -439,6 +440,7 @@ def sweep(
     max_findings: int = 40,
     replicas: int = 499,
     workers: int = 1,
+    units: str | None = None,
     rows: str = "rows",
     name: str = "table",
     about: str = "",
@@ -455,6 +457,8 @@ def sweep(
     search : False tests only the cutoffs of ``at``, and nothing else.
     fdr : expected share of false alarms among the reported breaks.
     workers : processes; the result does not depend on it.
+    units : what the numeric columns are when each of them is one unit ("state"), as in
+        "Year, Ohio, Iowa, Utah, ..."; every unit is then compared with the others.
     rows : what one row is, in the plural, for the sentences ("models", "patients").
     name, about : title and a one-sentence description of the data for the report.
 
@@ -464,6 +468,7 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
+    df, turned = longer(df) if units is None else (stacked(df, units), None)
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = build_table(df, ignore=list(ignore), rows=rows,
                         keep=[*(running or ()), *(targets or ()), *(groups or ())])
@@ -471,7 +476,10 @@ def sweep(
     known = _cutoffs(df, table, at)
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, **limits) if search else []
-    notes = list(table.notes)
+    notes = [*([turned] if turned else []), *table.notes]
+    if table.series is not None and len(table.of_kind("numeric")) >= 8 and not table.categories:
+        notes.append("every row is one period; if the columns are units of the same kind (states, "
+                     "firms), say so with --units, and they are compared with each other")
     if not jobs and not known:
         notes.append("nothing to test: a sweep needs a date or a measured variable with at least "
                      "10 distinct values, and a second column")

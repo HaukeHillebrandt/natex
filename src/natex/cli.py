@@ -372,6 +372,9 @@ def sweep(
     out: Path = typer.Option(Path("out/sweep"), help="output directory"),
     about: str = typer.Option("", help="one sentence describing the data, for the report"),
     rows: str = typer.Option("rows", help="what one row is, in the plural: patients, models"),
+    units: str = typer.Option(
+        None, help="what every numeric column is, in tables like 'Year, Ohio, Iowa, ...': state"
+    ),
     ignore: list[str] = typer.Option(None, "--ignore", help="column to leave out (repeatable)"),
     at: list[str] = typer.Option(
         None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
@@ -406,7 +409,8 @@ def sweep(
     workers = _cpus(workers)
     results, failed = [], {}
     for f in files:
-        options = {"about": about, "rows": rows, "ignore": list(ignore or []), "at": known,
+        options = {"about": about, "rows": rows, "units": units, "ignore": list(ignore or []),
+                   "at": known,
                    "designs": list(design) if design else None, **f.options}
         try:
             df = read_table(f.path)
@@ -417,8 +421,8 @@ def sweep(
         try:
             res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
                             max_findings=max_findings, workers=workers, name=f.name, **options)
-        except ValueError as exc:  # a cutoff in a column that does not exist
-            typer.echo(f"{f.name}: --at: {exc}")
+        except ValueError as exc:  # a cutoff in a column that does not exist, no dates
+            typer.echo(f"{f.name}: {'--units' if 'dates' in str(exc) else '--at'}: {exc}")
             raise typer.Exit(code=2) from None
         results.append(res)
         typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
