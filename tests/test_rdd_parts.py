@@ -96,11 +96,11 @@ def test_the_chance_of_a_perfect_separation_is_counted():
 
 def test_a_covariate_is_rejected_when_it_jumps_and_seldom_otherwise():
     p = {name: [] for name in ("smooth", "one sd", "town", "town moves")}
-    for rng, x in draws(400):
-        up, age = x >= 70, 40 + 0.2 * x + rng.normal(0, 10, 400)
-        town = rng.choice(["a", "b", "c", "d"], 400)
+    for rng, x in draws(500):
+        up, age = x >= 70, 40 + 0.2 * x + rng.normal(0, 10, 500)
+        town = rng.choice(["a", "b", "c", "d"], 500)
         for name, column in (("smooth", age), ("one sd", age + 10 * up), ("town", town), (
-                "town moves", np.where(up & (rng.random(400) < 0.5), "a", town))):
+                "town moves", np.where(up & (rng.random(500) < 0.5), "a", town))):
             p[name].append(covariate_jump(x, column, 70.0)[0] <= 0.05)
     share = {name: np.mean(hits) for name, hits in p.items()}
     assert share["smooth"] <= 0.15 and share["town"] <= 0.15

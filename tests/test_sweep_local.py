@@ -64,6 +64,31 @@ def test_tied_running_values_are_clusters():
     assert f.se > 5 * naive  # 30 independent values, not 1200 rows
 
 
+def test_noise_along_whole_numbers_does_not_jump():
+    """Each value of a rounded score fills many rows. Counting every value as one observation
+    leaves so few of them that their error comes out too small: noise jumped in one of five."""
+    jumped = []
+    for seed in range(120):
+        rng = np.random.default_rng(seed)
+        age = rng.integers(18, 39, 1000).astype(float)
+        jumped.append(local_fit(age, rng.normal(size=1000), 30.0, "jump").robust_p <= 0.05)
+    assert np.mean(jumped) < 0.1
+
+
+@pytest.mark.parametrize(("units", "rows"), [(100, 1), (40, 10)])
+def test_noise_seldom_jumps_when_few_observations_carry_the_fit(units, rows):
+    """100 rows, or 40 schools with ten pupils each: ordinary robust errors are too small
+    near the edge of a window, so that noise jumped in 11% and 18% of such tables."""
+    jumped = []
+    for seed in range(200):
+        rng = np.random.default_rng(seed)
+        school = np.repeat(np.arange(units), rows)
+        x = rng.uniform(0, 100, units)[school]
+        y = rng.normal(0, 0.6, units)[school] + rng.normal(0, 0.8, school.size)
+        jumped.append(local_fit(x, y, 50.0, "jump", unit=school).robust_p <= 0.05)
+    assert np.mean(jumped) < 0.09
+
+
 def test_placebo_cutoffs_rank_a_real_jump_first():
     x, y = _rd(tau=1.5)
     f = local_fit(x, y, 0.5, "jump")

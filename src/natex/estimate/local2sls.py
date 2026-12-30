@@ -33,7 +33,7 @@ from natex.data.spec import Dataset
 from natex.estimate.iv2sls import ar_confidence_set
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import determined
-from natex.sweep.local import LocalFit, _clusters, _design, local_fit
+from natex.sweep.local import LocalFit, _design, leave_one_out, local_fit, spread
 from natex.validate.placebo import DETERMINED, hc1_ols, perfect_split, signed_distance
 
 
@@ -80,9 +80,8 @@ def jumps(
 ) -> tuple[np.ndarray, np.ndarray, int] | None:
     """Jumps of several columns at ``c`` in one window, with their joint covariance.
 
-    The same weighted regression as ``natex.sweep.local`` (triangular weights, HC1 or
-    clustered errors); returns (jumps, covariance, degrees of freedom), or None when the
-    window holds too few rows.
+    The same regression and errors as ``natex.sweep.local``; returns (jumps, covariance,
+    degrees of freedom), or None when the window holds too few rows.
     """
     u = (x - c) / h
     m = np.isfinite(Y).all(axis=1) & np.isfinite(u) & (np.abs(u) < 1)
@@ -90,22 +89,8 @@ def jumps(
     if u.size == 0:
         return None
     X, j = _design(u, "jump", degree)
-    n, p = X.shape
-    Xw = X * (1.0 - np.abs(u))[:, None]
-    gram = X.T @ Xw
-    if n <= p + 1 or np.linalg.matrix_rank(gram, tol=1e-10 * np.abs(np.diag(gram)).max()) < p:
-        return None
-    inverse = np.linalg.inv(gram)
-    beta = inverse @ (Xw.T @ Y)
-    score = (Xw @ inverse[j])[:, None] * (Y - X @ beta)
-    cluster = _clusters(u, None if unit is None else unit[m])
-    if cluster is None:
-        return beta[j], score.T @ score * n / (n - p), n - p
-    g = int(cluster.max()) + 1
-    if g <= p + 1:
-        return None
-    sums = np.stack([np.bincount(cluster, column, g) for column in score.T], axis=1)
-    return beta[j], sums.T @ sums * g / (g - 1) * (n - 1) / (n - p), g - p
+    fit = leave_one_out(X, Y, 1.0 - np.abs(u), u, None if unit is None else unit[m])
+    return None if fit is None else (fit[0][j], *spread(fit[1][:, j], X.shape[1]))
 
 
 def ratio_interval(d: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float]:

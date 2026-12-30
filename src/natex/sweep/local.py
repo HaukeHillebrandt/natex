@@ -1,9 +1,9 @@
 """Effect at a frozen cutoff, and the robustness checks a break must survive.
 
 Estimation is standard regression-discontinuity / regression-kink practice:
-two lines around the cutoff, triangular weights, heteroskedasticity-robust
-errors (clustered on the unit, or on the running variable when its values
-repeat), and a bias-corrected interval from the same window with one more polynomial degree
+two lines around the cutoff, triangular weights, jackknife errors (clustered on the unit,
+or on the running value when rows that share one are more alike than others), and a
+bias-corrected interval from the same window with one more polynomial degree
 (the b = h case of Calonico, Cattaneo and Titiunik 2014). The window is the
 widest one in which both sides still look straight, so the estimate is the gap
 between the two lines a reader sees in the figure. Series ordered in time use the
@@ -64,38 +64,81 @@ def _design(u: np.ndarray, kind: str, degree: int) -> tuple[np.ndarray, int]:
     return np.stack(cols, axis=1), degree + 1
 
 
-def _wls(X: np.ndarray, y: np.ndarray, w: np.ndarray, cluster: np.ndarray | None):
-    """Weighted least squares with HC1 or CR1 covariance; None when rank-deficient."""
+def _together(rest: np.ndarray, p: int, u: np.ndarray, unit: np.ndarray | None):
+    """Labels of the rows that count as one observation, or None when every row counts.
+
+    Rows of one unit belong together. When no unit is known but running values repeat, they
+    may be rounded numbers with independent rows, and a few values as clusters would throw
+    most of the rows away. Or ten rows with one value are one firm. The rows themselves tell:
+    those of a firm are more alike than the fitted lines explain (``rest`` = what is left).
+    """
+    values, labels = np.unique(u if unit is None else unit, return_inverse=True)
+    n, g = u.size, values.size
+    if g >= 0.8 * n:
+        return None
+    if unit is not None or g <= p:
+        return labels
+    size = np.bincount(labels)[:, None]
+    mean = _totals(rest, labels, g) / size
+    between, within = (size * mean**2).sum(axis=0), ((rest - mean[labels]) ** 2).sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        chance = stats.f.sf(between / within * (n - g) / (g - p), g - p, n - g)
+    return None if (chance > 0.2).all() else labels
+
+
+def _totals(rows: np.ndarray, labels: np.ndarray, g: int) -> np.ndarray:
+    columns = rows.reshape(len(rows), -1).T
+    return np.stack([np.bincount(labels, v, g) for v in columns], axis=1)
+
+
+def leave_one_out(
+    X: np.ndarray, Y: np.ndarray, w: np.ndarray, u: np.ndarray | None = None,
+    unit: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Weighted least squares for the columns of ``Y``, and what each observation does to it.
+
+    Returns the coefficients and their changes when one observation is left out [left out,
+    coefficient, column]; None when rank-deficient. An observation is a row, or all rows of
+    one unit or one running value ``u`` (see ``_together``). The spread of the changes is the
+    jackknife error (HC3 and CR3). Unlike HC1 and CR1 it stays large enough when few
+    observations carry the fit, and at a cutoff the ones right next to it do.
+    """
     n, p = X.shape
-    if n <= p:
-        return None
     Xw = X * w[:, None]
-    bread = X.T @ Xw
-    if np.linalg.matrix_rank(bread, tol=1e-10 * max(np.abs(np.diag(bread)).max(), 1e-300)) < p:
+    gram = X.T @ Xw
+    if n <= p or np.linalg.matrix_rank(
+            gram, tol=1e-10 * max(np.abs(np.diag(gram)).max(), 1e-300)) < p:
         return None
-    inv = np.linalg.inv(bread)
-    beta = inv @ (Xw.T @ y)
-    score = Xw * (y - X @ beta)[:, None]
-    if cluster is None:
-        meat, factor, dof = score.T @ score, n / (n - p), n - p
-    else:
-        g = int(cluster.max()) + 1
-        if g <= p:
-            return None
-        sums = np.zeros((g, p))
-        np.add.at(sums, cluster, score)
-        meat, factor, dof = sums.T @ sums, g / (g - 1) * (n - 1) / (n - p), g - p
-    return beta, inv @ meat @ inv * factor, dof
+    inverse = np.linalg.inv(gram)
+    beta = inverse @ (Xw.T @ Y)
+    rest = Y - X @ beta
+    labels = None if u is None else _together(rest, p, u, unit)
+    if labels is None:
+        pull = Xw @ inverse
+        own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 1e-9, None)  # 0: fits itself exactly
+        return beta, pull[:, :, None] * (rest / own[:, None])[:, None, :]
+    g = int(labels.max()) + 1
+    if g <= p:
+        return None
+    grams = _totals(Xw[:, :, None] * X[:, None, :], labels, g).reshape(g, p, p)
+    scores = _totals(Xw[:, :, None] * rest[:, None, :], labels, g).reshape(g, p, -1)
+    return beta, np.linalg.solve(gram * (1 + 1e-9) - grams, scores)
+
+
+def spread(change: np.ndarray, p: int) -> tuple[np.ndarray, int]:
+    """Jackknife covariance of what changed, and its degrees of freedom."""
+    n = len(change)
+    return change.T @ change * (n - 1) / n, n - p
+
+
+def _wls(X, y, w, u=None, unit=None):
+    """(coefficients, covariance, degrees of freedom) for one outcome; None when impossible."""
+    fit = leave_one_out(X, y[:, None], w, u, unit)
+    return None if fit is None else (fit[0][:, 0], *spread(fit[1][:, :, 0], X.shape[1]))
 
 
 def _take(v: np.ndarray | None, mask: np.ndarray) -> np.ndarray | None:
     return None if v is None else np.asarray(v)[mask]
-
-
-def _clusters(u: np.ndarray, unit: np.ndarray | None) -> np.ndarray | None:
-    """Cluster by unit, or by running value when values repeat (Lee and Card 2008)."""
-    values, ids = np.unique(u if unit is None else unit, return_inverse=True)
-    return ids if values.size < 0.8 * u.size else None
 
 
 def _fit(x, y, c, kind, h, degree, unit, weight, rho):
@@ -107,11 +150,11 @@ def _fit(x, y, c, kind, h, degree, unit, weight, rho):
         return None
     X, j = _design(u, kind, degree)
     if weight is None:
-        fit = _wls(X, v, 1.0 - np.abs(u), _clusters(u, _take(unit, m)))
+        fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m))
     else:  # an ordered series: flat kernel, AR(1) errors
         r = np.sqrt(weight[m] / weight[m].mean())
         A, v = _ar(X * r[:, None], rho), _ar(v * r, rho)
-        fit = _wls(A, v, np.ones(v.size), None)
+        fit = _wls(A, v, np.ones(v.size))
     return None if fit is None else (u, j, *fit)
 
 
