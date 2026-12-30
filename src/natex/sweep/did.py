@@ -309,10 +309,10 @@ def movers(
         """(largest between-set statistic, order, size of the first set) per row of ``b``."""
         order = np.argsort(-b, axis=1, kind="stable")
         wo = w[order]
-        cw, cwb = np.cumsum(wo, axis=1), np.cumsum(wo * np.take_along_axis(b, order, 1), axis=1)
-        w1, m1 = cw[:, :-1], cwb[:, :-1] / cw[:, :-1]
-        w0 = cw[:, -1:] - w1
-        m0 = (cwb[:, -1:] - cwb[:, :-1]) / w0
+        wb = wo * np.take_along_axis(b, order, 1)
+        w1, m1 = np.cumsum(wo, axis=1)[:, :-1], np.cumsum(wb, axis=1)[:, :-1]
+        w0, m0 = (np.cumsum(v[:, :0:-1], axis=1)[:, ::-1] for v in (wo, wb))  # from the other end
+        m1, m0 = m1 / w1, m0 / w0
         q = (m1 - m0) ** 2 * w1 * w0 / (w1 + w0)
         k = q.argmax(axis=1)
         rows = np.arange(b.shape[0])
