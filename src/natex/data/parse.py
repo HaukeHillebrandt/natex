@@ -9,9 +9,11 @@ words of its name, never from how it goes together with a possible outcome.
 
 from __future__ import annotations
 
+import datetime
 import re
 import warnings
 from collections.abc import Collection
+from numbers import Number
 
 import numpy as np
 import pandas as pd
@@ -117,6 +119,33 @@ _WITH_UNIT = (r"^([-+]?[\d.,]*\d[.,]?(?:[eE][-+]?\d+)?)\s*"
               r"((?!(?:st|nd|rd|th)$)[^\W\d_]\D*|[%°]\D*)?$")  # 1st and 2nd are no amounts
 _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "billion": 1e9}
 _NOTHING = r"[\W_]*|n\.?/?a\.?|missing|no data|not available|#\S+[!?]"  # .. - * n.a. #DIV/0!
+
+
+def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """The table with ordinary columns only.
+
+    Names are texts, a second "x" is "x.1". Categories, intervals and lists become what they
+    show, periods their first day and durations a number of days.
+    """
+    names: dict[str, None] = {}
+    for c in df.columns:
+        base = " ".join(map(str, c)) if isinstance(c, tuple) else str(c)
+        names[next(n for n in (base, *(f"{base}.{k}" for k in range(1, df.shape[1] + 1)))
+                   if n not in names)] = None
+    out = df.set_axis(list(names), axis=1)
+    for name in names:
+        s = out[name]
+        if isinstance(s.dtype, pd.PeriodDtype):
+            out[name] = s.dt.to_timestamp().array
+        elif pd.api.types.is_timedelta64_dtype(s):
+            out[name] = (s / pd.Timedelta(days=1)).array
+        elif isinstance(s.dtype, pd.CategoricalDtype) or s.dtype == object:
+            cells = pd.Series(np.asarray(s, dtype=object), index=s.index)
+            first = next(iter(cells.dropna()), None)
+            if not isinstance(first, (str, Number, datetime.date, type(None))):
+                cells = cells.map(str, na_action="ignore")
+            out[name] = cells.infer_objects() if isinstance(s.dtype, pd.CategoricalDtype) else cells
+    return out
 
 
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
@@ -276,6 +305,8 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
     Only one number in eight ends in a valid month, so three different ones that all do
     are no accident.
     """
+    if s.isna().all():
+        return None
     numeric = pd.api.types.is_numeric_dtype(s)
     clean = s if numeric else s.where(s.isna(), s.astype(str))
     if not numeric:
@@ -365,7 +396,7 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
     ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
     without it 2,000 is two thousand.
     """
-    if not s.dropna().astype("string").str.contains(r"\d").mean() >= 0.9:
+    if s.isna().all() or s.dropna().astype("string").str.contains(r"\d").mean() < 0.9:
         return None
     text, factor = _bare(s)
     read = _comma(text[s.notna().to_numpy()])
@@ -648,6 +679,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     and yes/no columns for the frequent values of categories ("tier = gold", see
     :mod:`natex.data.levels`). Reading a frame twice changes nothing.
     """
+    df = plain_columns(df)
     out = df.copy()
     read_as: dict[str, str] = {}
     categories: dict[str, pd.Series] = {}

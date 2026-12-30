@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import read_value
+from natex.data.parse import plain_columns, read_value
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.breaks import SHARP, bin_series
@@ -490,6 +490,7 @@ def sweep(
     rng = np.random.default_rng(0) if rng is None else rng
     turned = None
     if not isinstance(df, ColumnTable):
+        df = plain_columns(df)
         df, turned = longer(df) if units is None else (stacked(df, units), None)
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(

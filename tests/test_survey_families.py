@@ -269,11 +269,12 @@ def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
         prep_plan=SimpleNamespace(apply=lambda frame: (frame, []), column_roles={}),
         profile=SimpleNamespace(
             treatment_candidates=["T"], forcing_candidates=["z"], columns=[],
-            panel_candidates=[],
+            panel_candidates=[], stands_for=lambda column: [column],
         ),
         understanding=SimpleNamespace(
             outcomes=[SimpleNamespace(column="y")], did_structures=[]
         ),
+        known_outcomes=lambda: set(),
     )
     summary = {
         "placebo_passed": None,
