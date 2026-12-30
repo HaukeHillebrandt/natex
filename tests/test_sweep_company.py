@@ -1,12 +1,15 @@
 """What else is known about a cutoff: schedules that bend there, columns that change there too."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.derived import schedule
-from natex.sweep.designs import plan
+from natex.sweep.designs import plan, relations
+from natex.sweep.findings import one_sided
 from natex.sweep.runner import sweep
 
 
@@ -29,6 +32,18 @@ def test_a_piecewise_linear_function_gives_its_bends_and_steps():
     year = np.arange(1950.0, 1988)
     assert schedule(year, np.maximum(year - 1973, 0)) == [1973]
     assert schedule(year, np.round(800 * 1.03 ** (year - 1950), 1)) is None  # growth
+
+
+def test_the_cap_of_a_logarithm_is_a_rule_too():
+    """log(min(deaths, 250)) bends at 250 along deaths, because somebody computed it so."""
+    rng = np.random.default_rng(1)
+    deaths = np.exp(rng.normal(4.4, 1.2, 300)).round(1)
+    df = pd.DataFrame({"deaths": deaths, "lcapped": np.log(np.minimum(deaths, 250.0)),
+                       "gdp": rng.normal(size=300)})
+    rel = relations(build_table(df))
+    assert ("deaths", "lcapped") in rel.schedules
+    (at,) = rel.rules["deaths", "lcapped"]
+    assert 10**at == pytest.approx(250, rel=0.03)
 
 
 def test_the_outcome_is_tested_where_the_benefit_formula_bends():
@@ -81,10 +96,30 @@ def test_a_rule_that_touches_one_outcome_says_that_the_rest_is_alike():
     n = 2500
     score = rng.uniform(0, 100, n)
     df = pd.DataFrame({"score": score, "pay": 20 + 0.1 * score + 4 * (score >= 60)
-                       + rng.normal(0, 3, n), **{k: rng.normal(size=n) for k in "abcdef"}})
+                       + rng.normal(0, 3, n), "bonus": (score >= 60) * 1,
+                       **{k: rng.normal(size=n) for k in "abcdef"}})
     lead = sweep(df, replicas=199).findings[0]
     check = _check(lead, "other columns")
     assert check.passed and "of 6 other columns" in check.detail and lead.grade == "strong"
+
+
+def test_a_column_that_flips_and_flips_back_is_no_rule():
+    """Two states drew their samples from different ranges of wages: the state flips at 245, but
+    it flips back at 370. A grant that starts at 245 and is not always taken up is a rule."""
+    rng = np.random.default_rng(1)
+    wage = rng.uniform(100, 600, 4000)
+    middle = (wage >= 245) & (wage < 370)
+    df = pd.DataFrame({"wage": wage,
+                       "kentucky": np.where(wage < 500, ~middle, rng.random(4000) < 0.7) * 1,
+                       "grant": ((wage >= 245) & (rng.random(4000) < 0.7)) * 1})
+    df["saved"] = 5.0 * df.grant + rng.normal(0, 4, 4000)
+    table = build_table(df)
+
+    def flip(column):
+        return SimpleNamespace(test=SimpleNamespace(running="wage", target=column, cutoff=245.0))
+    assert one_sided(table, flip("grant")) and not one_sided(table, flip("kentucky"))
+    lead = next(f for f in sweep(df, replicas=199).findings if f.test.target == "saved")
+    assert "grant goes from 0%" in _check(lead, "known rule").detail and lead.grade == "strong"
 
 
 def test_a_threshold_that_only_reflects_the_year_does_not_hold():

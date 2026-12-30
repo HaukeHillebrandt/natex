@@ -54,8 +54,11 @@ from natex.sweep.did import movers
 from natex.sweep.findings import (
     GRADES,
     Finding,
+    after_search,
     examine,
+    known_rule,
     name_of,
+    one_sided,
     other_columns,
     switch_words,
     switches,
@@ -270,8 +273,12 @@ def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Even
         axes = {table[k].source for k in (e.lead.running, e.lead.group) if k is not None}
         return axes | moved(e)
 
-    keep = []
+    keep: list[Event] = []
     for e in events:
+        pair = {e.lead.target, e.lead.group}
+        if e.lead.design == "waves" and any(
+                o.lead.design == "waves" and {o.lead.target, o.lead.group} == pair for o in keep):
+            continue  # more women among the married, more married among the women
         if e.lead.design == "rd" and e.lead.label is None:
             axis, seen = table[e.lead.running].source, moved(e)
             clearer = [o for o in events if o is not e and axis in moved(o) and (
@@ -411,7 +418,7 @@ def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float,
     """Known cutoffs, translated to the scale each variable is scanned on."""
     out = []
     for key, value, label in at:
-        c = read_value(value)
+        c, label = read_value(value), label or f"{key} = {value}"
         if key in table.copies:  # a cutoff in log income is one in income
             original, own, other = table.copies[key]
             ok = np.isfinite(own) & np.isfinite(other)
@@ -573,6 +580,9 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> lis
         if isinstance(result, str):
             notes.append(f"could not check {t.target} along {t.running}: {result}")
         else:
+            result.add(after_search(t))
+            if t.design == "rd":
+                result.add(known_rule(_why_there(table, rel, e)), first=True)
             if t.design == "rd" and table.series is None:
                 there = [o for o in tests if (o.design, o.running) == ("rd", t.running)
                          and o.cutoff == e.lead.cutoff]
@@ -586,17 +596,21 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> lis
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
         switch = next((f for f in mine if switches(table, f)), None)
+        if switch is not None and one_sided(table, switch):
+            for f in mine:  # a rule that some rows do not follow
+                if f is not switch and not e.rule and f.test.design == "rd":
+                    f.checks = [c for c in f.checks if c.name != "known rule"]
+                    f.add(known_rule(switch_words(table, switch).removeprefix("That is ")
+                                     .removesuffix(".")), first=True)
+            mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
         moved = [f for f in mine if f is not switch and f.grade != "weak"]
         if switch is not None and moved:  # the outcome is the story, the switch its reason
             mine = [*moved, *(f for f in mine if f is not switch and f.grade == "weak")]
             mine[0].sentence = f"{mine[0].sentence} {switch_words(table, switch)}"
         lead = mine[0]
         if e.rule:
-            bends = all((lead.test.running, k) in rel.schedules for k in e.rule)
-            one = " and " not in lead.test.label
-            what = ("changes its slope" if one else "change their slope") if bends else (
-                "switches" if one else "switch")
-            lead.sentence += f" That is exactly where {lead.test.label} {what}."
+            why = _why_there(table, rel, e).removesuffix(" exactly there")
+            lead.sentence += f" That is exactly where {why}."
         elif lead.test.label in NATURAL:
             axis = lead.test.running
             lead.sentence += (f" That is where {axis} changes its sign."
@@ -606,6 +620,22 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> lis
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     return sorted(findings, key=lambda f: (GRADES.index(f.grade), f.test.p_value))[:most]
+
+
+def _why_there(table: ColumnTable, rel: Relations, e: Event) -> str | None:
+    """What says that something should happen at this point, in words; None if nothing does."""
+    t = e.lead
+    if e.rule:
+        bends = all((t.running, k) in rel.schedules for k in e.rule)
+        one = len(e.rule) == 1
+        return " and ".join(e.rule[:3]) + (
+            (" changes its slope" if one else " change their slope") if bends else
+            (" switches" if one else " switch")) + " exactly there"
+    if t.label == "zero":
+        return f"it is where {t.running} changes its sign"
+    if t.label == "one half":
+        return f"it is one half of {t.running}"
+    return f"named in advance: {t.label}" if t.label else None
 
 
 def _on_firm_ground(tests: list[Test]) -> list[Test]:

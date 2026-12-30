@@ -6,7 +6,7 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, run_job
-from natex.sweep.findings import _over, cut_words, examine, round_number_in
+from natex.sweep.findings import Check, _over, cut_words, examine, grade_of, round_number_in
 from natex.sweep.runner import sweep
 from natex.words import format_number
 
@@ -172,6 +172,26 @@ def test_the_label_of_a_cutoff_is_where_the_line_is_drawn():
     assert "drops" in f.headline
 
 
+def test_the_first_value_above_a_gap_is_the_threshold_of_whole_numbers():
+    """School years: everything changes between 11 and 12, so the rule says 12, not 11."""
+    rng = np.random.default_rng(4)
+    educ = rng.integers(4, 18, 3000).astype(float)
+    df = pd.DataFrame({"educ": educ, "wage": 5 + 0.2 * educ + 3 * (educ >= 12)
+                       + rng.normal(0, 2, 3000)})
+    _, t, f = _find(df, design="rd", target="wage", running="educ")
+    assert t.gap == (11, 12) and f.headline == "A jump in wage at educ = 12"
+
+
+def test_rows_that_pile_up_at_one_value_name_that_value():
+    """An acre has 43,560 square feet; nobody would look for a rule at 43,000."""
+    rng = np.random.default_rng(5)
+    land = np.r_[rng.uniform(2000, 90000, 500), np.full(60, 43560.0),
+                 rng.uniform(43560, 60000, 150)].round()
+    df = pd.DataFrame({"land": land, "noise": rng.normal(size=land.size)})
+    _, _, f = _find(df, design="density", target="number of rows", running="land")
+    assert f.headline == "The number of rows jumps at land = 43,560"
+
+
 def test_rows_can_be_called_by_their_name():
     rng = np.random.default_rng(5)
     x = rng.uniform(0, 10, 3000)
@@ -187,6 +207,42 @@ def test_a_column_that_follows_the_rule_exactly_does_not_break_the_checks():
     _, _, f = _find(df, design="rd", target="pay", running="score")
     assert f.effect.estimate == pytest.approx(5.0, abs=0.05)
     assert np.isnan(_over(1.0, 0.0)) and np.isnan(_over(float("nan"), 1.0))
+
+
+def test_strong_needs_a_replication_and_every_needed_answer():
+    fine = [Check(k, True, "") for k in ("sharp", "window", "clear size", "sorting")]
+    assert grade_of(fine, comparison=True) == "moderate"  # nothing repeated the result
+    fine.append(Check("held-out halves", True, ""))
+    assert grade_of(fine, comparison=True) == "strong"
+    assert grade_of(fine, comparison=False) == "moderate"
+    unknown = Check("known rule", None, "", needed=True)
+    assert grade_of([*fine, unknown], comparison=True) == "moderate"  # an open question, no fault
+    assert grade_of([*fine, Check("sharp", False, ""), unknown], comparison=True) == "moderate"
+    lucky = Check("clear after the search", None, "", needed=True)  # one of many questions
+    assert grade_of([*fine, lucky], comparison=True) == "moderate"
+    assert grade_of([*fine, Check("sharp", False, ""), lucky], comparison=True) == "weak"
+
+
+def test_an_outcome_that_follows_from_the_rule_by_definition_says_so():
+    """People of 65 and older in a household, against the age of the person who answered."""
+    rng = np.random.default_rng(0)
+    age = rng.integers(25, 90, 2500).astype(float)
+    df = pd.DataFrame({"age": age, "seniors": (age >= 65) + (rng.random(2500) < 0.2) * 1.0
+                       + (rng.random(2500) < 0.1), "income": rng.normal(50, 9, 2500)})
+    _, t, f = _find(df, design="rd", target="seniors", running="age")
+    check = {c.name: c for c in f.checks}["not by definition"]
+    assert t.cutoff == 65 and check.passed is False and f.grade != "strong"
+    assert "no row just above that point has less than 1" in check.detail
+    _, _, f = _find(_grants(), design="rd", target="income", running="score")
+    assert "not by definition" not in {c.name for c in f.checks}
+
+
+def test_an_interval_that_includes_no_change_is_no_clear_change_in_the_sentence():
+    from natex.sweep.findings import Effect, _change
+    from natex.sweep.columns import Variable
+    v = Variable("y", "y", "numeric", np.zeros(1), "identity")
+    assert _change(v, Effect(3.0, 1, (1.0, 5.0), 1, 4))[1] == "1 to 5"
+    assert _change(v, Effect(3.0, 2, (-1.0, 7.0), 1, 4))[1].endswith("7, so maybe no change")
 
 
 def test_round_numbers_inside_the_interval_are_preferred():

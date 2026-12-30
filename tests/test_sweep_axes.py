@@ -61,17 +61,53 @@ def test_a_policy_in_a_short_panel_is_examined():
     assert lead.test.design == "policy" and lead.effect.estimate == pytest.approx(-6, abs=1.2)
 
 
+def _laws(seed=0, states=32, years=24, effect=-3.0):
+    """Two laws of the states: one in force for part of the year it starts, one an age limit."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for i in range(states):
+        start, level = 8 + rng.integers(0, 10) + 0.25 * rng.integers(1, 4), rng.normal(20, 3)
+        raised = 5 + int(rng.integers(0, 6)) if i % 2 else None
+        for t in range(years):
+            strict = float(np.clip(t + 1 - start, 0, 1))
+            limit = 21.0 if raised is None or t > raised else 19.5 if t == raised else 18.0
+            rows.append((f"S{i:02d}", 1980 + t, strict, limit, float(rng.random() < 0.5),
+                         level + 0.2 * t + effect * (strict >= 0.5) + rng.normal(0, 1.2)))
+    return pd.DataFrame(rows, columns=["state", "year", "zerotol", "minage", "rain", "deaths"])
+
+
+def test_a_law_in_force_for_part_of_a_year_is_a_policy_and_so_is_a_limit_that_moves():
+    table = build_table(_laws())
+    law, limit = table["zerotol"], table["minage rises"]
+    assert law.kind == limit.kind == "binary" and set(np.unique(law.values)) == {0.0, 1.0}
+    assert "minage" not in {v.key for v in table.of_kind("numeric")}
+    assert np.isclose(limit.values[_laws().state == "S01"].sum(), 24 - 1 - np.flatnonzero(
+        _laws().query("state == 'S01'").minage.to_numpy() == 18)[-1])
+    jobs = plan(table)
+    assert {j.group for j in jobs if j.design == "policy"} == {"zerotol", "minage rises"}
+    assert not {"zerotol", "minage rises", "minage"} & {k for j in jobs for k in j.targets}
+    assert not any(j.group in ("zerotol", "minage rises") for j in jobs if j.design == "did")
+
+
+def test_the_effect_of_such_a_law_is_found():
+    out = sweep(_laws(), replicas=199)
+    lead = out.findings[0]
+    assert (lead.test.design, lead.test.group, lead.test.target) == ("policy", "zerotol", "deaths")
+    assert lead.effect.estimate == pytest.approx(-3, abs=0.8) and lead.grade == "strong"
+    assert not any(f.test.group == "minage rises" for f in out.findings)
+
+
 def test_zero_and_one_half_are_natural_thresholds():
     rng = np.random.default_rng(3)
     margin = rng.normal(0, 30, 1300)
-    df = pd.DataFrame({"margin": margin, "share": 50 + margin / 2, "income": np.exp(
-        rng.normal(10, 1, 1300)), "size": rng.uniform(5, 45, 1300)})
+    df = pd.DataFrame({"margin": margin, "income": np.exp(rng.normal(10, 1, 1300)),
+                       "size": rng.uniform(5, 45, 1300), "age": rng.uniform(18, 95, 1300),
+                       "union_vote": np.clip(rng.normal(55, 12, 1300), 1, 99)})
     df["next"] = 45 + 0.25 * margin + 7 * (margin > 0) + rng.normal(0, 14, 1300)
-    df = df.drop(columns="share").assign(turnout=np.clip(rng.normal(55, 12, 1300), 1, 99))
     table = build_table(df)
     points = natural_points(table, relations(table))
-    assert ("margin", 0.0, "zero") in points and ("turnout", 50.0, "one half") in points
-    assert {k for k, _, _ in points} <= {"margin", "turnout", "next"}
+    assert ("margin", 0.0, "zero") in points and ("union_vote", 50.0, "one half") in points
+    assert {k for k, _, _ in points} <= {"margin", "union_vote", "next"}  # nobody is half an age
     out = sweep(df, replicas=199)
     lead = out.findings[0]
     assert (lead.test.running, lead.test.target, lead.test.label) == ("margin", "next", "zero")

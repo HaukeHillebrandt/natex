@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from natex.sweep.columns import build_table
-from natex.sweep.designs import benjamini_hochberg, plan, relations, run_job
+from natex.sweep.designs import benjamini_hochberg, count_grid, plan, relations, run_job
 
 
 def _run(table, jobs, seed=0, replicas=199):
@@ -157,6 +157,41 @@ def test_the_density_is_searched_for_jumps_not_for_bends():
     table = build_table(df)
     job = next(j for j in plan(table, designs=["density"]) if j.running == "staff")
     assert {t.kind for t in run_job(table, job, np.random.default_rng(1), replicas=99)} == {"jump"}
+
+
+def test_a_few_extreme_values_do_not_blur_the_counting():
+    """Returns and profit margins: with a few extreme rows, bins of equal width put the whole
+    middle into three of them, and the slope of the bell looked like a cliff."""
+    false = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        x = rng.standard_t(2, 220) * 10 + 15
+        table = build_table(pd.DataFrame({"roe": x, "size": rng.normal(size=x.size)}))
+        job = next(j for j in plan(table, designs=["density"]) if j.running == "roe")
+        edges = count_grid(x, timed=False)
+        middle = np.quantile(x, [0.25, 0.75])
+        assert np.histogram(middle, edges)[0].sum() == 2
+        assert (middle[1] - middle[0]) / (edges[1] - edges[0]) >= 4
+        false += run_job(table, job, rng, replicas=199)[0].p_value <= 0.05
+    assert false <= 2
+
+
+def test_the_date_of_a_row_is_never_an_outcome():
+    """Two surveys in one table: prices tell them apart, which is no effect of prices."""
+    rng = np.random.default_rng(2)
+    year = rng.choice([82, 87], 400)
+    df = pd.DataFrame({"year": year, "income": 8000 + 200 * (year - 82) + rng.normal(0, 300, 400),
+                       "post": (year == 87) * 1, "crime": rng.normal(size=400)})
+    targets = {k for j in plan(build_table(df)) for k in j.targets}
+    assert "crime" in targets and not {"year = 87", "post"} & targets
+
+
+def test_a_discontinuity_needs_more_rows_than_a_series():
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"x": rng.random(30), "y": rng.normal(size=30)})
+    table = build_table(df)
+    job = next(j for j in plan(table, designs=["rd"]) if j.running == "x")
+    assert "need 40" in run_job(table, job, rng)[0].reason
 
 
 def test_a_single_unit_is_not_tested_against_yes_no_columns():

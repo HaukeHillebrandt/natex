@@ -37,6 +37,19 @@ def test_two_years_and_a_group_are_a_difference_in_differences():
     assert "two periods" in lead.assumption
 
 
+def test_one_interaction_of_two_traits_is_one_finding():
+    """More of the women are married in the later survey: so are more of the married women."""
+    rng = np.random.default_rng(6)
+    n = 3000
+    late, female = rng.random(n) < 0.5, rng.random(n) < 0.5
+    married = rng.random(n) < 0.4 + 0.25 * late * female
+    df = pd.DataFrame({"year": np.where(late, 85, 78), "female": female * 1,
+                       "married": married * 1, "wage": rng.normal(10, 3, n)})
+    out = sweep(df, replicas=199)
+    waves = [f for f in out.findings if f.test.design == "waves"]
+    assert len(waves) == 1 and {waves[0].test.target, waves[0].test.group} == {"female", "married"}
+
+
 def test_without_an_effect_there_is_no_finding():
     alarms = 0
     for seed in range(12):

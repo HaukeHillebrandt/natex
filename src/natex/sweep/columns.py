@@ -40,6 +40,7 @@ from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
 
 _SEPARATORS = (";", "|", "\n", ",")
+LEVELS_OF_A_LIMIT = 12  # most distinct values of a legal limit: ages of 18, 19, 21
 
 
 @dataclass
@@ -54,6 +55,7 @@ class Variable:
     aliases: list[str] = field(default_factory=list)
     level: str | None = None
     season: str | None = None  # "year" when what repeats every year has been taken out
+    law: bool = False  # a rule recorded per unit and period: a treatment, never an outcome
 
     @property
     def n(self) -> int:
@@ -289,6 +291,56 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
     return best
 
 
+def _read_laws(table: ColumnTable, keep) -> None:
+    """Columns of a panel that hardly ever change within a unit are rules, not measurements.
+
+    A law that starts in October is often recorded as 0, 0, 0.25, 1, 1: it becomes the yes/no
+    column that it stands for. A limit that moves, such as a drinking age of 18, then 19.5,
+    then 21, becomes "minage rises". Neither is an outcome.
+    """
+    ids = table.units[table.panel.unit]
+    when = next(v for v in table.of_kind("time") if v.source == table.panel.time).values
+    order = np.lexsort((when, ids))
+    who = ids[order]
+    same = (who[1:] == who[:-1]) & (who[1:] >= 0)
+    for v in list(table.of_kind("numeric")):
+        x = raw(v)[order]
+        both = same & np.isfinite(x[1:]) & np.isfinite(x[:-1])
+        moved = both & (x[1:] != x[:-1])
+        known = x[np.isfinite(x)]
+        if v.key in keep or not moved.any() or moved.sum() > 0.15 * both.sum():
+            continue
+        if known.min() == 0 and known.max() == 1 and np.isin(known, (0, 1)).mean() >= 0.9:
+            v.values = np.where(np.isfinite(v.values), (raw(v) >= 0.5) * 1.0, np.nan)
+            v.kind, v.transform, v.law = "binary", "flag", True
+            continue
+        if np.unique(known).size > LEVELS_OF_A_LIMIT:
+            continue
+        flag, change = np.full(table.n, np.nan), {}
+        for u in np.unique(who[who >= 0]):
+            rows = order[who == u]
+            path = raw(v)[rows]
+            path = path[np.isfinite(path)]
+            if path.size and (np.diff(path) >= 0).all() | (np.diff(path) <= 0).all():
+                change[u] = path[0], path[-1] - path[0]
+        up = sum(d > 0 for _, d in change.values())
+        down = sum(d < 0 for _, d in change.values())
+        if len(change) < 0.8 * np.unique(who[who >= 0]).size or max(up, down) < 0.8 * (up + down):
+            continue  # it goes up and down like anything that is counted
+        for u, (start, d) in change.items():
+            rows = ids == u
+            if d == 0:
+                flag[rows & np.isfinite(v.values)] = 0.0
+            elif (d > 0) == (up >= down):
+                flag[rows] = np.where(np.isfinite(v.values[rows]), (
+                    (raw(v)[rows] - start) / d >= 0.5) * 1.0, np.nan)
+        name = f"{v.key} {'rises' if up >= down else 'falls'}"
+        table.variables[table.variables.index(v)] = Variable(
+            name, v.source, "binary", flag, "flag", law=True)
+        table.notes.append(f"{v.key} hardly ever changes within a {table.panel.unit}: it is read "
+                           "as a rule that changes, not as an outcome")
+
+
 def _find_pairs(df: pd.DataFrame, table: ColumnTable) -> np.ndarray | None:
     """The same people asked twice: a column in which nearly every value occurs in two rows."""
     for col in df.columns:
@@ -470,6 +522,7 @@ def build_table(
     if table.panel is not None:
         _add_units(df, table)
         _drop_unit_numbers(table, keep)
+        _read_laws(table, keep)
     else:
         table.series = _find_series(table)
         table.pairs = _find_pairs(df, table)

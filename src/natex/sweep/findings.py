@@ -4,12 +4,20 @@ Each design gets the checks that matter for it. A check says what was done and
 what came out; it fails, passes, or states that it could not be run. The grade
 summarises them:
 
-``strong``    at least four checks ran, all passed, and the design has a comparison
-``moderate``  at most one check failed, or nothing failed but there is no comparison group
-``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``)
+``strong``    at least four checks ran, all passed, and the design has a comparison; the
+              result was repeated (placebo or held-out rows), is clear after the search,
+              and something says why it happens there (``Check.needed``)
+``moderate``  at most one check failed, or nothing failed but one of these is missing
+``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``),
+              or one failed and the result could be luck among so many questions
 
 "Strong" means the pattern is real, abrupt and not explained by the usual
 artefacts. Whether it is causal rests on the assumption printed with it.
+
+A break along a measured variable that nothing explains is never strong. Real tables are
+full of them: first basemen drop fewer balls than others, and a two-year degree takes two
+years. A rule in the table, a change of sign, or somebody who names the rule makes the
+difference, so the finding asks for one.
 """
 
 from __future__ import annotations
@@ -56,6 +64,8 @@ from natex.sweep.local import (
 from natex.words import MINUS, any_of, capitalized, format_number
 
 GRADES = ("strong", "moderate", "weak")
+CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
+SEARCHED = "clear after the search"
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 
 
@@ -65,6 +75,7 @@ class Check:
     passed: bool | None  # None: could not be run on these data
     detail: str
     decisive: bool = False  # failing this one alone means that the finding does not hold up
+    needed: bool = False  # as long as this one is open the finding is at most moderate
 
 
 @dataclass(frozen=True)
@@ -93,9 +104,9 @@ class Finding:
     evidence: dict = field(default_factory=dict)  # arrays behind the figure
     comparison: bool = True  # is there anything to compare with?
 
-    def add(self, check: Check) -> None:
+    def add(self, check: Check, first: bool = False) -> None:
         """One more check, made after the finding was first graded."""
-        self.checks.append(check)
+        self.checks.insert(0 if first else len(self.checks), check)
         self.grade = grade_of(self.checks, self.comparison)
 
     @property
@@ -108,18 +119,19 @@ class Finding:
 # ---------------------------------------------------------------------------------------
 
 
-def round_number_in(lo: float, hi: float) -> float:
-    """The roundest number in [lo, hi]: thresholds set by people are round."""
+def round_number_in(lo: float, hi: float, above: bool = False) -> float:
+    """The roundest number in [lo, hi], or in (lo, hi]: thresholds set by people are round."""
     if not (np.isfinite(lo) and np.isfinite(hi)):
         return lo
     lo, hi = min(lo, hi), max(lo, hi)
-    if lo <= 0 <= hi:
+    above = above and hi > lo
+    if lo <= 0 <= hi and not (above and lo == 0):
         return 0.0
     top = np.floor(np.log10(max(abs(lo), abs(hi))))
     for digits in range(8):
         for multiple in (10.0, 5.0, 1.0):
             step = multiple * 10.0 ** (top - digits)
-            k = np.ceil(lo / step - 1e-9)
+            k = np.floor(lo / step + 1e-9) + 1 if above else np.ceil(lo / step - 1e-9)
             if k * step <= hi * (1 + 1e-12 * np.sign(hi)):
                 return float(f"{k * step:.12g}")
     return lo
@@ -162,9 +174,24 @@ def cut_words(r: Variable, t: Test) -> str:
     hi = max(min(t.cutoff_ci[1], t.cutoff + near), t.gap[1])
     if r.transform == "log10":
         lo, hi = 10.0**lo, 10.0**hi
-    if t.design != "density":  # the last value on the left side is not the threshold itself,
-        lo += 1e-12 * abs(lo)  # except where rows pile up exactly at a limit
-    return format_number(round_number_in(lo, hi))
+    if t.design == "density":  # rows that pile up name the value themselves
+        pile = _pile(x, t.gap)
+        if pile is not None:
+            return format_number(10.0**pile if r.transform == "log10" else pile)
+    # the last value on the left side is not the threshold itself, except next to a notch
+    return format_number(round_number_in(lo, hi, above=t.design != "density"))
+
+
+def _pile(x: np.ndarray, gap: tuple[float, float]) -> float | None:
+    """The value at the edge of a jump in the number of rows that many of them share exactly."""
+    size = {v: int((x == v).sum()) for v in gap}
+    pile = max(size, key=size.get)
+    if size[pile] < 5:
+        return None
+    values, count = np.unique(x, return_counts=True)
+    at = int(np.searchsorted(values, pile))
+    around = np.r_[count[max(at - 10, 0): at], count[at + 1: at + 11]]
+    return float(pile) if around.size and size[pile] >= 3 * np.median(around) + 2 else None
 
 
 def step_name(width: float, r: Variable) -> str:
@@ -207,14 +234,16 @@ def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
     if v is None:
         n = [max(0.05, (z / 2) ** 2 - 3 / 8) for z in (e.left, e.right)]
         return _ratio(n[1] / n[0]), ""
+    unsure = ", so maybe no change" if lo <= 0 <= hi else ""
     if v.kind == "binary":
         return (f"{abs(100 * e.estimate):.0f} percentage points "
                 f"{'higher' if e.estimate > 0 else 'lower'}",
-                f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points")
+                f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points{unsure}")
     if v.transform == "log10":
-        return _ratio(10.0**e.estimate), f"{_factor(10.0**lo)} to {_factor(10.0**hi)}"
+        return (_ratio(10.0**e.estimate),
+                f"{_factor(10.0**lo)} to {_factor(10.0**hi)}{unsure}")
     return (f"{format_number(abs(e.estimate))} {'higher' if e.estimate > 0 else 'lower'}",
-            f"{format_number(lo)} to {format_number(hi)}")
+            f"{format_number(lo)} to {format_number(hi)}{unsure}")
 
 
 def _slope(v: Variable | None, r: Variable, s: float) -> str:
@@ -301,6 +330,45 @@ def other_columns(table: ColumnTable, t: Test, there: list[Test], known) -> Chec
     )
 
 
+def known_rule(why: str | None) -> Check:
+    """Does anything say why it happens at this value? A discontinuity needs a rule."""
+    return Check("known rule", None if why is None else True, why or (
+        "nothing in this table says why it should happen at this value: look for a law, a limit "
+        "or a rule there"), needed=True)
+
+
+def after_search(t: Test) -> Check:
+    """Clear enough for one of very many questions? (false-discovery rate)"""
+    clear = t.q_value <= CLEAR
+    return Check(SEARCHED, True if clear else None,
+                 f"clear even after correcting for every question asked (q = {t.q_value:.2g})"
+                 if clear else
+                 f"among breaks this clear about 1 in {1 / t.q_value:.0f} is a false alarm, given "
+                 f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
+
+
+def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check]:
+    """The warning that an outcome with a few values follows from the running variable itself:
+    a household of a 65-year-old cannot have fewer than one member of 65 or older."""
+    y = v.values
+    near = np.isfinite(x) & np.isfinite(y) & (np.abs(x - c) < h)
+    below, above = y[near & (x < c)], y[near & (x >= c)]
+    if min(below.size, above.size) < 30 or np.unique(y[near]).size > 15:
+        return []
+    for here, there, side, other in ((above, below, "above", "below"),
+                                     (below, above, "below", "above")):
+        for limit, beyond, words in (
+                (here.min(), there < here.min(), "less"), (here.max(), there > here.max(), "more")):
+            if beyond.mean() >= 0.25:
+                never = f"has {words} than {format_number(float(limit))}" if v.kind != "binary" \
+                    else ("is without " if words == "less" else "has ") + v.key
+                return [Check("not by definition", False,
+                              f"no row just {side} that point {never}, but {100 * beyond.mean():.0f}"
+                              f"% just {other} do: {v.key} may be the rule itself or follow from it "
+                              "by definition")]
+    return []
+
+
 def _placebo(p: float, k: int, what: str, best: float) -> Check:
     rank = f"{k} other {what}"
     return _verdict(
@@ -348,9 +416,12 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
     ran = sum(c.passed is not None for c in checks)
     if any(c.decisive and c.passed is False for c in checks):
         return "weak"
-    if failed == 0 and ran >= 4 and comparison:
+    repeated = any(c.passed for c in checks if c.name.startswith(("placebo", "held-out")))
+    if failed == 0 and ran >= 4 and comparison and repeated and all(
+            c.passed for c in checks if c.needed):
         return "strong"
-    return "moderate" if failed <= 1 and ran >= 2 else "weak"
+    lucky = any(c.name == SEARCHED and not c.passed for c in checks)
+    return "moderate" if failed + lucky <= 1 and ran >= 2 else "weak"
 
 
 # ---------------------------------------------------------------------------------------
@@ -425,6 +496,8 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         dated = worst is not None and table[worst].kind in ("time", "binary")
         checks.append(replace(check, decisive=dated or table.series is not None))
     checks.append(_size(fit.ci))
+    if t.kind == "jump" and not alone:
+        checks += _by_definition(v, x, c, h)
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
     at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
@@ -488,6 +561,23 @@ def switches(table: ColumnTable, f: Finding) -> bool:
     return (f.test.kind == "jump" and f.test.design in ("rd", "its", "did")
             and f.test.target in table and table[f.test.target].transform in ("flag", "level")
             and abs(f.effect.estimate) >= SWITCH)
+
+
+def one_sided(table: ColumnTable, f: Finding) -> bool:
+    """Nobody below the limit has it, or everybody above: a rule that some rows do not follow.
+
+    A column that flips at the cutoff and flips back further away, or is mixed on both
+    sides, only says that rows of another kind begin there."""
+    x, y = table[f.test.running].values, table[f.test.target].values
+    ok = np.isfinite(x) & np.isfinite(y)
+    below, above = ok & (x < f.test.cutoff), ok & (x >= f.test.cutoff)
+    for clean, other in ((below, above), (above, below)):
+        if min(clean.sum(), other.sum()) < 20 or 0.05 < y[clean].mean() < 0.95:
+            continue
+        parts = np.array_split(y[other][np.argsort(x[other], kind="stable")], 5)
+        if all(abs(p.mean() - round(y[clean].mean())) >= SWITCH / 2 for p in parts):
+            return True
+    return False
 
 
 def switch_words(table: ColumnTable, f: Finding) -> str:

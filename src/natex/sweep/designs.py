@@ -47,6 +47,7 @@ ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
 AXIS = 10  # distinct values a variable needs before a break along it can be searched
+ROWS_NEEDED = {"rd": 40}  # complete rows, when not 20: two curves through a cloud, not a series
 SHORT = 3  # periods a policy panel needs
 NATURAL = ("zero", "one half")  # thresholds that no data had to show
 
@@ -162,7 +163,11 @@ def relations(table: ColumnTable) -> Relations:
                     continue
                 if b.kind == "numeric" and (b.key, a.key) not in rel.rules and \
                         table.series in (None, a.key):
-                    bends = schedule(raw(a)[ok], raw(b)[ok])
+                    u, v = raw(a)[ok], raw(b)[ok]
+                    bends = schedule(u, v)
+                    if bends is None and u.min() > 0:  # the log of an amount with a cap
+                        bends = schedule(np.log(u), v)
+                        bends = None if bends is None else [float(np.exp(c)) for c in bends]
                     if bends is not None:
                         rel.rules[(a.key, b.key)] = [float(np.log10(c)) if a.transform == "log10"
                                                      else c for c in bends]
@@ -211,11 +216,15 @@ def _axes(table: ColumnTable, rel: Relations) -> list[Variable]:
     return out
 
 
+SHARES = {"share", "percent", "pct", "perc", "percentage", "vote", "votes", "fraction", "proportion"}
+
+
 def natural_points(table: ColumnTable, rel: Relations) -> list[tuple[str, float, str]]:
     """(running variable, cutoff, label) for thresholds that nobody has to look for.
 
     Zero, for what can be positive or negative: a vote margin, a profit, a distance to a limit.
-    One half, for shares: a majority. Both need a tenth of the rows on either side.
+    One half, for shares: a majority. Both need a tenth of the rows on either side. Numbers up
+    to 100 are shares when their name says so; ages and test scores are not.
     """
     out = []
     for v in _axes(table, rel) if table.series is None else []:
@@ -225,7 +234,8 @@ def natural_points(table: ColumnTable, rel: Relations) -> list[tuple[str, float,
         points = [(0.0, "zero")] if x.min() < 0 else []
         if x.min() >= 0 and x.max() <= 1:
             points = [(0.5, "one half")]
-        elif x.min() >= 0 and 50 < x.max() <= 100:
+        elif x.min() >= 0 and 50 < x.max() <= 100 and (
+                name_words(v.source) & SHARES or "%" in v.source):
             points = [(50.0, "one half")]
         out += [(v.key, c, label) for c, label in points
                 if min((x < c).mean(), (x > c).mean()) >= 0.1]
@@ -265,9 +275,17 @@ def _policy(table: ColumnTable, t: Variable, column: Variable) -> tuple[str, str
     return None
 
 
+CALENDAR = {"year", "yr", "date", "month", "quarter", "week", "day", "wave", "period", "round"}
 BEFORE = {"before", "pre", "baseline"}
 AFTER = {"after", "post", "year", "yr", "wave", "period", "round", "time", "date", "month",
          "quarter", "followup"}
+
+
+def _tells_time(v: Variable) -> bool:
+    """A yes/no column that says when a row was observed: "year = 87", "post"."""
+    words = name_words(v.source)
+    return v.kind == "binary" and v.transform in ("flag", "level") and bool(
+        words & (CALENDAR if v.level is not None or " = " in v.key else BEFORE | AFTER))
 
 
 def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]]:
@@ -352,6 +370,7 @@ def plan(
         for late, g in _waves(table, rel):
             if groups is None or g in flags:
                 keys = tuple(v.key for v in goal if v.key not in declared
+                             and (targets is not None or not _tells_time(v))
                              and v.source not in (late.source, g.source)
                              and not rel.linked(v.key, g.key))
                 if keys and (wanted is None or "waves" in wanted):
@@ -363,7 +382,8 @@ def plan(
         # a column that follows a rule along r, or that units adopt, is a treatment: its own
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
-              and v.key not in policies and v.key not in declared]
+              and v.key not in policies and v.key not in declared
+              and (targets is not None or not (v.law or _tells_time(v)))]
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
             # rows are events, unless there is one per period, or one per unit and period
@@ -390,7 +410,7 @@ def plan(
                 unit, policy = policies[g.key]
                 add("policy", r, [k for k in keys if table[k].source != unit], unit=unit,
                     group=policy)
-            elif r not in short:
+            elif r not in short and not g.law:
                 add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
         for g in table.unit_flags:
             if groups is None and r not in short:
@@ -413,7 +433,9 @@ def count_grid(x: np.ndarray, timed: bool) -> np.ndarray:
             width = next((w for w in (1 / 12, 0.25, 0.5) if span / w <= MAX_BINS), 1.0)
             start = float(np.floor(x.min() / width) * width)
         return start + width * np.arange(int(np.ceil((x.max() - start) / width + 1e-9)) + 1)
-    lo, hi = np.quantile(x, [0.01, 0.99])
+    lo, q1, q3, hi = np.quantile(x, [0.01, 0.25, 0.75, 0.99])
+    if q3 > q1:  # a few extreme values would make every bin so wide that a bell has cliffs
+        lo, hi = max(lo, q1 - 3 * (q3 - q1)), min(hi, q3 + 3 * (q3 - q1))
     bins = int(np.clip(2 * np.sqrt(x.size), 20, 100))
     values = np.unique(x)
     step = float(np.min(np.diff(values))) if values.size > 1 else 1.0
@@ -521,6 +543,7 @@ def run_job(
         return out
     cache: dict[tuple, tuple | str] = {}
     alone = timed or r.key == table.series  # the rows of a series are not those of units
+    need = 20 if alone else ROWS_NEEDED.get(job.design, 20)
     for key in job.targets:
         y = table.along(r.key, key).values
         unit = None if alone else table.dependent(job.running, key)
@@ -529,7 +552,7 @@ def run_job(
         if sig not in cache:
             if len(cache) >= 24:
                 cache.clear()
-            cache[sig] = f"only {int(ok.sum())} complete rows (need 20)" if ok.sum() < 20 else (
+            cache[sig] = f"only {int(ok.sum())} complete rows (need {need})" if ok.sum() < need else (
                 row_scanner(x[ok], serial=table.serial(r.key),
                             unit=None if unit is None else unit[ok],
                             at=job.at))
@@ -563,6 +586,7 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
     clumped = timed or table.panel is not None or table.series is not None
     grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
                         end=edges[1:], serial=clumped, kinds=kinds, min_side=5, min_bins=5,
+                        counted=True,
                         per_df=6 if timed else 3, at=job.at)
     out = []
     for key in job.targets:

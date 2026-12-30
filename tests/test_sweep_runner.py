@@ -45,6 +45,30 @@ def test_nobody_names_a_treatment_and_both_planted_effects_come_back(planted):
     assert rd.test.cutoff == pytest.approx(70, abs=0.1)
 
 
+def _checks(f):
+    return {c.name: c for c in f.checks}
+
+
+def test_a_cutoff_that_nothing_explains_is_moderate_until_somebody_names_the_rule():
+    rng = np.random.default_rng(5)
+    age = rng.uniform(17, 25, 3000)
+    df = pd.DataFrame({"age": age, "deaths": 20 + 0.3 * age + 5 * (age >= 21)
+                       + rng.normal(0, 4, 3000)})
+    blind = sweep(df, rng=np.random.default_rng(0), replicas=199).findings[0]
+    assert blind.headline == "A jump in deaths at age = 21" and blind.grade == "moderate"
+    assert _checks(blind)["known rule"].passed is None
+    assert "nothing in this table says why" in _checks(blind)["known rule"].detail
+    told = sweep(df, rng=np.random.default_rng(0), replicas=199,
+                 at=[("age", 21, "alcohol is legal")]).findings[0]
+    assert told.grade == "strong" and "alcohol is legal" in _checks(told)["known rule"].detail
+
+
+def test_what_is_known_about_the_place_is_said(planted):
+    rd = next(f for f in planted.findings if f.test.target == "earnings")
+    assert "scholarship switches" in _checks(rd)["known rule"].detail
+    assert _checks(rd)["clear after the search"].passed
+
+
 def test_an_assignment_rule_is_not_sold_as_an_effect(planted):
     assert not any(f.test.target == "scholarship" and f.test.running == "score"
                    for f in planted.findings)
@@ -113,7 +137,8 @@ def test_groups_that_move_together_are_compared_with_those_that_do_not(seed):
     out = sweep(df, rng=np.random.default_rng(1), replicas=199)
     (f,) = out.findings
     assert f.test.group == "region = East or West" and f.test.design == "did"
-    assert f.effect.estimate == pytest.approx(-60, abs=15) and f.grade == "strong"
+    assert f.effect.estimate == pytest.approx(-60, abs=15)
+    assert all(c.passed is not False for c in f.checks)
     assert "but not for the others" in f.headline
 
 
@@ -156,7 +181,7 @@ def test_distractors_stay_out(planted):
 def test_the_changed_variable_as_the_axis_is_a_mirror_image_not_a_finding(planted):
     assert not any(f.test.running == "earnings" for f in planted.findings)
     mirrored = planted.tests.query("running == 'earnings' and target == 'score'")
-    assert len(mirrored) and mirrored.q_value.min() < 0.05  # logged, but not sold
+    assert len(mirrored) and mirrored.p_value.min() < 0.05  # logged, but not sold
     assert any("mirror" in n for n in planted.notes)
 
 
