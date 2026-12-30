@@ -107,7 +107,7 @@ def _results(
     """One policy against every outcome, and what to beware of."""
     ids, caveats = table.units[p.unit], []
     dates = p.dates(ids, s.t)
-    base = who_and_when(df, p, dates)
+    base = who_and_when(df, s, p, dates)
     treated = dates.index[np.isfinite(dates)]
     if treated.size > MAX_TREATED:
         dates = dates.drop(rng.permutation(treated.to_numpy())[MAX_TREATED:])

@@ -9,6 +9,8 @@ import pandas as pd
 import pytest
 from survey_helpers import run_family
 
+from natex.survey.figures import render_family_figures
+
 STATES = [f"s{i:02d}" for i in range(24)]
 ADOPTERS = STATES[1:18:3]  # six of 24
 YEARS = np.arange(1995, 2011)
@@ -65,6 +67,52 @@ def test_two_waves_of_shops():
     assert r.key_numbers["ci_low"] < 4.0 < r.key_numbers["ci_high"]
     # sixty shops, but only two states: that must be said
     assert any("only two values" in c for c in r.diagnostics["caveats"])
+
+
+@pytest.mark.parametrize("columns", [
+    ["year", "near", "y81", "near_y81"],  # with the product, as in regression tables
+    ["year", "near"],  # only the place: the later wave is "after"
+])
+def test_two_groups_and_two_waves_give_the_textbook_number_and_its_limits(columns, tmp_path):
+    """Houses near a planned incinerator and elsewhere, sold in 1978 and 1981. The classical
+    difference in differences is reported, but two places cannot prove anything."""
+    rng = np.random.default_rng(4)
+    d = pd.DataFrame({"year": rng.choice([1978, 1981], 320), "near": rng.integers(0, 2, 320)})
+    d["y81"] = (d["year"] == 1981).astype(int)
+    d["near_y81"] = d["near"] * d["y81"]
+    d["price"] = 80 - 18 * d["near"] + 20 * d["y81"] - 12 * d["near_y81"] + rng.normal(0, 9, 320)
+    d["rooms"] = rng.normal(6, 1, 320)
+    d["y81_rooms"] = d["y81"] * d["rooms"]  # another regression column: no outcome
+    kept = {}
+    r = run_family(d[[*columns, "price", "rooms", "y81_rooms"]], "did", artifacts=kept)
+    assert r.diagnostics["searched"]["outcomes"] == ["price", "rooms"]
+    assert r.diagnostics["columns"]["y81_rooms"] == "rooms, set to zero in other periods"
+    cells = d.groupby(["near", "y81"])["price"].agg(["mean", "var", "size"])
+    m = cells["mean"]
+    number = (m[1, 1] - m[1, 0]) - (m[0, 1] - m[0, 0])
+    se = np.sqrt((cells["var"] / cells["size"]).sum())
+    k = r.key_numbers
+    assert (k["outcome"], k["n_treated"], k["n_control"]) == ("price", 1, 1)
+    assert k["effect"] == pytest.approx(number)
+    assert (k["ci_low"], k["ci_high"]) == pytest.approx((number - 1.96 * se, number + 1.96 * se))
+    assert r.status == "inconclusive" and np.isnan(k["p_value"])
+    assert "only two groups" in r.reason and "lower in near = 1" in r.reason
+    figs, _ = render_family_figures("did", kept, tmp_path)
+    assert figs and all((tmp_path / f).exists() for f in figs.values())
+
+
+def test_a_before_and_after_column_is_called_by_its_name():
+    """The published table of benefit increases knows no year, only a column 'afchnge'."""
+    rng = np.random.default_rng(5)
+    d = pd.DataFrame({"afchnge": rng.integers(0, 2, 400), "highearn": rng.integers(0, 2, 400)})
+    d["afhigh"] = d["afchnge"] * d["highearn"]
+    d["ky"] = 1  # one state only: a column without any difference is no policy
+    d["ldurat"] = 1 + 0.3 * d["highearn"] + 0.2 * d["afhigh"] + rng.normal(0, 0.5, 400)
+    r = run_family(d, "did", time="afchnge", outcomes=("ldurat",))
+    assert r.status == "inconclusive" and np.isfinite(r.key_numbers["effect"])
+    assert r.key_numbers["date"] == "afchnge = 1" and "From afchnge = 1 on" in r.reason
+    assert r.diagnostics["columns"]["ky"] == "the same in every row"
+    assert not r.diagnostics["searched"]["take_up_scans"]
 
 
 def test_interviews_with_new_people_every_year():
@@ -366,8 +414,6 @@ def test_the_figure_data_belong_to_the_reported_pair():
 
 def test_figures_are_drawn_from_the_reported_pair(tmp_path):
     pytest.importorskip("matplotlib")
-    from natex.survey.figures import render_family_figures
-
     art: dict = {}
     run_family(panel()[["state", "year", "law", "wage"]], "did", artifacts=art)
     figures, reason = render_family_figures("did", art, tmp_path)

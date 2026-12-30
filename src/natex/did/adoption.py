@@ -227,6 +227,28 @@ def _dummies(
     return out
 
 
+def switched_off_copies(
+    df: pd.DataFrame, t: np.ndarray, columns: Collection[str]
+) -> dict[str, str]:
+    """Products of another column and a dummy for some periods, with their role in words.
+
+    Tables made for regressions carry them (log distance times "sold in 1981"). In the other
+    periods they are zero for everybody, so they would "jump" wherever the original is large.
+    """
+    out, period = {}, pd.factorize(t)[0]
+    numbers = {c: df[c].to_numpy(dtype=float) for c in df.select_dtypes("number").columns}
+    for c in columns:
+        x = numbers[c]
+        on = pd.Series(x != 0).groupby(period).transform("any").to_numpy()
+        if on.all() or not on.any() or np.unique(x[on]).size == 1:
+            continue
+        for other, y in numbers.items():
+            if other != c and (y[~on] != 0).any() and np.array_equal(y[on], x[on], equal_nan=True):
+                out[c] = f"{other}, set to zero in other periods"
+                break
+    return out
+
+
 def _is_fixed(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> bool:
     by_unit = _cells(ids, t, p).groupby("u")
     return bool(by_unit.size().max() > 1 and
@@ -447,7 +469,8 @@ def read_policies(
     for c in dict.fromkeys((*[w for w in wanted if w not in {*out.roles, *dates, *fixed}],
                             *numbers)):
         x = number(c)
-        if np.isfinite(x).sum() < 2:
+        if np.unique(x[np.isfinite(x)]).size < 2:
+            out.roles[c] = "the same in every row"
             continue
         # a share is a law when it lies between 0 and 1 only while units switch
         share = np.nanmin(x) == 0 and np.nanmax(x) == 1
