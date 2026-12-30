@@ -487,7 +487,7 @@ def test_did_path_summary_and_effects():
         assert {"tau", "se", "p", "pre_mse", "dose"} <= set(block)
     assert s["searched_windows"] == [4.0]
     assert s["restarts"] == 2
-    assert s["null_kind"] in ("ar1_unit", "iid", "bernoulli")
+    assert s["null_kind"] == "shifted"
     json.loads(rep.to_json())  # serializable (NaN -> null, never 0)
 
 

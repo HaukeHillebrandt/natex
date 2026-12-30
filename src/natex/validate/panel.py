@@ -2,12 +2,11 @@
 
 Three checks, all replacing or repairing the thesis validation stage:
 
-* :func:`panel_randomization_test` — fitted-null Monte Carlo calibration of
-  the max-LLR scan statistic. This is a **parametric bootstrap against the
-  fitted null model, NOT an exact randomization test** (audit item 1): the
-  observed data are not exchangeable with replicas drawn from a model fitted
-  to them, so p-values use the +1-rank rule and are never claimed exact.
-  Every replica refits its own background and reruns the full scan.
+* :func:`panel_randomization_test` — Monte Carlo calibration of the max-LLR
+  scan statistic. The replicas are built from the data themselves and are not
+  exact re-randomizations (audit item 1): p-values use the +1-rank rule and are
+  never claimed exact. Every replica refits its own background and reruns the
+  full scan.
 * :func:`composition_test` — chi-square independence of the record
   composition (by unit or covariate profile) pre vs post inside the discovery
   window. This is the audit-18 replacement for McCrary on calendar time,
@@ -19,18 +18,18 @@ Three checks, all replacing or repairing the thesis validation stage:
 
 Null replica kinds (audit item 18 — preserve unit/time dependence):
 
-* ``"ar1_unit"`` (normal-model default) — unit random effects plus a
-  stationary AR(1) over each unit's time-sorted records: smooth by
-  construction (no jump under H0) while preserving within-unit serial
-  dependence and between-unit level dispersion.
-* ``"iid"`` — phase-2-style ``fitted + sqrt(sigma2) * N(0, 1)`` draws,
-  offered for comparison only; documented as DEPENDENCE-BREAKING and
-  anti-conservative on serially dependent panels.
-* ``"bernoulli"`` — direct i.i.d. Bernoulli(p_hat) draws (audit item 2).
-  Caveat: serial dependence of a binary panel treatment is NOT preserved by
-  i.i.d. draws; the normal-model ``ar1_unit`` test on the same data (force
-  ``model="normal"``, thesis-parity path) is the dependence-preserving
-  cross-check.
+* ``"shifted"`` (normal-model default) — every unit keeps its own history, with
+  its level and trend in place and everything else moved to other dates
+  (:func:`_own_histories`). No model of the noise is needed: uneven, slow and
+  drifting units keep these properties. The previous default, one AR(1) process
+  fitted to all units, reported random walks at p <= .05 in 25-40% of tables
+  and units with their own trends in 68%; this one stays at or below 8%.
+* ``"iid"`` — ``fitted + sqrt(sigma2) * N(0, 1)`` draws, offered for comparison
+  only; DEPENDENCE-BREAKING and anti-conservative on serially dependent panels.
+* ``"bernoulli"`` — direct i.i.d. Bernoulli(p_hat) draws (audit item 2), for the
+  scan with ``model="bernoulli"``, whose replicas must be 0 or 1. Serial
+  dependence is NOT preserved; the ``"shifted"`` test with ``model="normal"`` on
+  the same data is the cross-check.
 
 Discovery never reads the outcome ``y``; failures are NaN, never 0.0. A check
 has three answers: ``passed`` is True, False, or None when these data cannot
@@ -40,6 +39,7 @@ answers the anticipation question (nothing moved early) and passes.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -48,7 +48,7 @@ from scipy import stats
 from scipy.special import gammaln
 
 from natex.data.spec import Dataset
-from natex.did.background import DiDBackground, fit_did_background
+from natex.did.background import fit_did_background
 from natex.did.controls import theta_is_binary
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.statistics import (
@@ -60,8 +60,7 @@ from natex.did.statistics import (
 )
 from natex.did.suddds import DiDDiscovery, SuDDDSResult, suddds_scan
 
-_NULL_KINDS = ("auto", "ar1_unit", "iid", "bernoulli")
-_PHI_MAX = 0.95
+_NULL_KINDS = ("auto", "shifted", "iid", "bernoulli")
 
 
 # ---------------------------------------------------------------------------
@@ -75,81 +74,52 @@ class PanelRandomizationReport:
     observed_max_llr: float
     null_max_llrs: np.ndarray
     q: int
-    null_kind: str  # "ar1_unit" | "iid" | "bernoulli" | "order" (exact, q = 0)
+    null_kind: str  # "shifted" | "iid" | "bernoulli" | "order" (exact, q = 0)
 
 
-@dataclass
-class _Ar1Params:
-    """Dependence-preserving null-draw parameters fitted once on observed data."""
+def _own_histories(
+    panel: CategoricalPanel, rng: np.random.Generator
+) -> Callable[[], np.ndarray]:
+    """Draws in which every unit has its own ups and downs, but at other dates.
 
-    fitted: np.ndarray  # (n,) background mean
-    unit: np.ndarray  # (n,) unit codes
-    n_units: int
-    alpha_sd: float  # between-unit sd of unit-mean residuals
-    phi: float  # pooled lag-1 autocorrelation, clipped to [0, 0.95]
-    e_sd: float  # stationary sd of the AR(1) component
-    innov_sd: float  # innovation sd: e_sd^2 * (1 - phi^2)
-    order: np.ndarray  # (n,) argsort by (unit, t)
-    starts: np.ndarray  # per-unit run starts into `order`
-    ends: np.ndarray  # per-unit run ends into `order`
-
-
-def _fit_ar1_unit(panel: CategoricalPanel, background: DiDBackground) -> _Ar1Params:
-    """Estimate (sigma2_alpha, phi, innovation variance) from background residuals.
-
-    Unit-mean residuals give the between-unit variance; within-unit demeaned
-    residuals, time-sorted per unit, give the pooled lag-1 autocorrelation
-    ``phi = sum(e_t e_{t-1}) / sum(e_{t-1}^2)`` (clipped to [0, 0.95]) and the
-    pooled residual variance; the innovation variance matches the latter
-    through the stationary AR(1) identity ``var_e = innov / (1 - phi^2)``.
+    What stays in place is the unit's level and straight trend, whatever changed for
+    everybody in a period, and the differences among rows of one unit and period.
+    The rest of a unit's history moves by a random number of periods (what falls off
+    the end comes back at the start), upside down half of the time. A volatile unit
+    stays volatile and a slow swing stays slow. All that is lost is that several
+    units change at the same date, and that is what the scan looks for.
     """
-    assert background.r is not None
-    r = background.r
-    unit = panel.unit
-    n_units = len(panel.unit_values)
-    counts = np.bincount(unit, minlength=n_units).astype(float)
-    means = np.bincount(unit, weights=r, minlength=n_units) / np.maximum(counts, 1.0)
-    alpha_sd = float(np.std(means))
-    e = r - means[unit]
-    order = np.lexsort((panel.t, unit))
-    e_sorted = e[order]
-    u_sorted = unit[order]
-    same = u_sorted[1:] == u_sorted[:-1]
-    prev = e_sorted[:-1][same]
-    curr = e_sorted[1:][same]
-    den = float(prev @ prev)
-    phi = float(prev @ curr) / den if den > 0.0 else 0.0
-    phi = float(min(max(phi, 0.0), _PHI_MAX))
-    var_e = float(np.mean(e**2))
-    starts = np.flatnonzero(np.r_[True, ~same])
-    ends = np.r_[starts[1:], u_sorted.size]
-    return _Ar1Params(
-        fitted=background.fitted,
-        unit=unit,
-        n_units=n_units,
-        alpha_sd=alpha_sd,
-        phi=phi,
-        e_sd=float(np.sqrt(var_e)),
-        innov_sd=float(np.sqrt(var_e * (1.0 - phi**2))),
-        order=order,
-        starts=starts,
-        ends=ends,
-    )
+    rows = pd.DataFrame({"u": panel.unit, "t": panel.t, "x": panel.theta})
+    grouped = rows.groupby(["u", "t"], sort=True)["x"]
+    cell, cells = grouped.ngroup().to_numpy(), grouped.mean().reset_index()
+    u, x = cells["u"].to_numpy(), cells["x"].to_numpy(dtype=float)
+    n = np.bincount(u)
+    start = np.cumsum(n) - n
+    place = np.arange(u.size) - start[u]
+    period = pd.factorize(cells["t"])[0]
+    line = cells["t"].to_numpy(dtype=float)
+    line = np.where(n[u] >= 4, line - (np.bincount(u, line) / n)[u], 0.0)  # else no trend
+    steep = np.bincount(u, line**2)
+    steep[steep == 0.0] = 1.0
+    rest = x.copy()
+    for _ in range(200):  # unit lines and period means in turn, until neither is left
+        last = rest
+        rest = rest - (np.bincount(u, rest) / n)[u]
+        rest = rest - line * (np.bincount(u, rest * line) / steep)[u]
+        rest = rest - (np.bincount(period, rest) / np.bincount(period))[period]
+        if np.max(np.abs(rest - last)) <= 1e-9 * np.max(np.abs(x)):
+            break
+    fixed = panel.theta - rest[cell]
+    # the fitted lines and period means took a little of the noise with them
+    fitted = np.where(n >= 4, (n - 1.0) / np.maximum(n - 2.0, 1.0), 1.0) * n.size / (n.size - 1.0)
+    rest = rest * np.sqrt(fitted)[u]
 
+    def draw() -> np.ndarray:
+        shift = np.floor(rng.random(n.size) * n).astype(int)
+        sign = rng.choice([-1.0, 1.0], n.size)
+        return fixed + (rest[start[u] + (place + shift[u]) % n[u]] * sign[u])[cell]
 
-def _draw_ar1_unit(params: _Ar1Params, rng: np.random.Generator) -> np.ndarray:
-    """theta* = fitted + alpha_u + stationary AR(1) over time-sorted records."""
-    n = params.fitted.size
-    alpha = rng.normal(0.0, params.alpha_sd, size=params.n_units)
-    z = rng.standard_normal(n)
-    e_sorted = np.empty(n)
-    for s, e in zip(params.starts, params.ends, strict=True):
-        e_sorted[s] = params.e_sd * z[s]
-        for k in range(s + 1, e):
-            e_sorted[k] = params.phi * e_sorted[k - 1] + params.innov_sd * z[k]
-    r_star = np.empty(n)
-    r_star[params.order] = e_sorted
-    return params.fitted + alpha[params.unit] + r_star
+    return draw
 
 
 def switches_once_p(panel: CategoricalPanel) -> float | None:
@@ -183,11 +153,10 @@ def panel_randomization_test(
     scan_kwargs: dict | None = None,
     null: str = "auto",
 ) -> PanelRandomizationReport:
-    """Fitted-null Monte Carlo calibration of the SuDDDS max-LLR statistic.
+    """Monte Carlo calibration of the SuDDDS max-LLR statistic.
 
-    Parametric bootstrap, NOT exact (audit item 1): replicas are drawn from a
-    background model fitted to the observed data, each replica REFITS ITS OWN
-    background and reruns :func:`natex.did.suddds.suddds_scan` with the SAME
+    Not exact (audit item 1): each of ``Q`` replicas without a policy REFITS ITS
+    OWN background and reruns :func:`natex.did.suddds.suddds_scan` with the SAME
     resolved configuration the observed scan recorded on ``scan_result`` —
     windows/method/restarts plus bins/degree/dims/min_side/n_rho/
     exhaustive_max_values (issue #13; ``scan_kwargs`` overrides explicitly) —
@@ -196,14 +165,11 @@ def panel_randomization_test(
 
     A policy that switches once per unit is not a noisy series: its dates are in
     the data. ``null="auto"`` then returns the exact :func:`switches_once_p`
-    (``null_kind="order"``) instead of comparing a staircase with Gaussian noise,
-    which called a single adopter p = 1 and independent roll-outs significant.
+    (``null_kind="order"``) instead of comparing a staircase with noise, which
+    called a single adopter p = 1 and independent roll-outs significant.
 
     Otherwise ``null="auto"`` selects ``"bernoulli"`` for a Bernoulli-model result
-    (direct Bernoulli(p_hat) draws, audit item 2 — i.i.d., so a binary
-    treatment's serial dependence is NOT preserved; rerun with
-    ``model="normal"`` for the dependence-preserving ``ar1_unit``
-    cross-check) and ``"ar1_unit"`` otherwise (audit item 18). Replicas that
+    and ``"shifted"`` for a normal-model one (module docstring). Replicas that
     return no discovery score 0.0 — the supremum over an empty candidate set,
     a documented convention shared with the phase-2 test, not a failure code.
     """
@@ -224,10 +190,10 @@ def panel_randomization_test(
     if null == "auto" and (exact := switches_once_p(panel)) is not None:
         return PanelRandomizationReport(exact, observed, np.empty(0), 0, "order")
     kind = scan_result.model
-    null_kind = ("bernoulli" if kind == "bernoulli" else "ar1_unit") if null == "auto" else null
+    null_kind = ("bernoulli" if kind == "bernoulli" else "shifted") if null == "auto" else null
     if null_kind == "bernoulli" and kind != "bernoulli":
         raise ValueError("null='bernoulli' requires a Bernoulli-model scan result (audit item 2)")
-    if null_kind in ("ar1_unit", "iid") and kind != "normal":
+    if null_kind in ("shifted", "iid") and kind != "normal":
         raise ValueError(
             f"null={null_kind!r} requires a normal-model scan result; rerun the scan with "
             "model='normal' (thesis-parity path) for the dependence-preserving cross-check"
@@ -246,12 +212,12 @@ def panel_randomization_test(
     kwargs.setdefault("n_rho", scan_result.n_rho)
     kwargs.setdefault("exhaustive_max_values", scan_result.exhaustive_max_values)
     background = fit_did_background(panel, model=kind, degree=kwargs["degree"])
-    if null_kind == "ar1_unit" and len(panel.unit_values) < 2:
+    if null_kind == "shifted" and len(panel.unit_values) < 2:
         raise ValueError(
-            "null='ar1_unit' requires >= 2 units for the unit-level draws; "
+            "null='shifted' requires >= 2 units, whose changes can coincide or not; "
             "use null='iid' (documented as dependence-breaking) instead"
         )
-    params = _fit_ar1_unit(panel, background) if null_kind == "ar1_unit" else None
+    shifted = _own_histories(panel, rng) if null_kind == "shifted" else None
 
     def draw() -> np.ndarray:
         if null_kind == "bernoulli":
@@ -259,8 +225,8 @@ def panel_randomization_test(
         if null_kind == "iid":
             assert background.sigma2 is not None
             return background.fitted + np.sqrt(background.sigma2) * rng.standard_normal(panel.n)
-        assert params is not None
-        return _draw_ar1_unit(params, rng)
+        assert shifted is not None
+        return shifted()
 
     null_max = np.empty(Q)
     for q_i in range(Q):

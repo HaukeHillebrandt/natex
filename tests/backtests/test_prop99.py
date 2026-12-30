@@ -40,6 +40,8 @@ deterministic run of record, calibrated 2026-07-11):
   p = 0.01 at Q = 99.
 """
 
+from math import comb
+
 import numpy as np
 import pytest
 
@@ -161,24 +163,19 @@ def test_llr_significant(ds, bernoulli_scan):
     assert rep.p_value <= 0.05
 
 
-def test_ar1_null_documented_conservative(ds, scans):
-    # Structural finding (investigated, method card "validation battery"):
-    # the dependence-preserving ar1_unit null CANNOT calibrate a deterministic
-    # policy dummy. 38 of 39 units have identically-zero residuals, so the
-    # pooled AR(1) fit absorbs California's step as autocorrelated noise
-    # (phi ~ 0.94) and every replica hands all 39 units that noise — null max
-    # LLRs (~54) dwarf the observed 13.82 and p pins at 1.0. Documented as a
-    # regression so a future null-model change is visible.
+def test_the_date_of_a_clean_policy_needs_no_simulation(ds, scans):
+    # The policy is 0 for 19 years and 1 for the last 12, in one state. In random
+    # order that happens with probability 2 / C(31, 12), exactly. (The AR(1) null
+    # this replaces took the step for slow noise in all 39 states and said p = 1.)
     rep = panel_randomization_test(
         ds,
         scans["single_delta"],
         Q=19,
         rng=np.random.default_rng(2),
-        null="ar1_unit",
         scan_kwargs={"degree": DEGREE, "bins": BINS},
     )
-    assert rep.null_kind == "ar1_unit"
-    assert rep.p_value >= 0.5  # observed: 1.0
+    assert rep.null_kind == "order"
+    assert rep.p_value == pytest.approx(2 / comb(31, 12))
 
 
 # ---------------------------------------------------------------------------

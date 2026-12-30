@@ -2,7 +2,7 @@
 
 Covers audit item 1 (+1-rank parametric-bootstrap p-values, per-replica
 background refits), item 2 (direct Bernoulli(p_hat) null draws), and item 18
-(dependence-preserving ar1_unit nulls; composition/anticipation checks
+(dependence-preserving nulls; composition/anticipation checks
 replacing the information-free McCrary on calendar time), plus power/null
 calibration and determinism.
 """
@@ -16,6 +16,7 @@ from natex.data.synthetic_did import make_did_synthetic
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.suddds import DiDDiscovery, SuDDDSResult, suddds_scan
 from natex.validate.panel import (
+    _own_histories,
     anticipation_test,
     composition_test,
     panel_randomization_test,
@@ -156,7 +157,7 @@ def test_power_planted_zeta8():
     rep = panel_randomization_test(
         ds, res, Q=19, rng=np.random.default_rng(7), scan_kwargs=SCAN
     )
-    assert rep.null_kind == "ar1_unit"
+    assert rep.null_kind == "shifted"
     assert rep.q == 19 and rep.null_max_llrs.shape == (19,)
     assert rep.p_value <= 0.10
 
@@ -174,29 +175,68 @@ def test_null_calibration_zeta0():
     assert rep.p_value >= 0.2
 
 
-def test_ar1_null_vs_iid_dependence_regression():
-    # Audit item 18: on an AR(1) phi=0.8 unit-dependent panel with NO jump,
-    # iid replicas break the serial dependence, understate the null max-LLR
-    # distribution and yield a smaller (anti-conservative) p than ar1_unit.
-    # Calibration (Q=19, scan rng 0, test rng 1): data seeds 0-7 give
-    # (p_ar1, p_iid) = (.05,.05), (.35,.05), (.60,.15), (.05,.05),
-    # (.95,.95), (.65,.15), (.40,.05), (.80,.45); ar1 null maxima 9.8-14.8
-    # vs iid 4.4-6.3 on every seed, so p_ar1 >= p_iid always holds (seeds 0
-    # and 3 hit the 1/20 floor for both: their observed drift realization is
-    # extreme, exactly the anti-conservative case). Seed 1 pinned
-    # (p_ar1 = 0.35 vs p_iid = 0.05).
+def slow_units(kind: str, rng: np.random.Generator, n_units: int = 16, T: int = 14):
+    """A quantity that wanders or drifts in every unit on its own: nobody changed a policy."""
+    steps = rng.normal(size=(n_units, T))
+    if kind == "walk":
+        x = np.cumsum(steps, axis=1)
+    else:
+        x = steps + 0.3 * rng.normal(size=(n_units, 1)) * np.arange(T)
+    df = pd.DataFrame({"unit": np.repeat(np.arange(n_units), T).astype(str),
+                       "time": np.tile(np.arange(T, dtype=float), n_units), "theta": x.ravel()})
+    return Dataset(df, DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=[],
+                                   time="time", unit="unit"))
+
+
+@pytest.mark.parametrize("kind", ["walk", "drift"])
+def test_units_that_wander_or_drift_are_no_policy_change(kind):
+    """Audit item 18. Out of 10 tables without any policy, the scan may report one or two at
+    p <= .10, not most. One AR(1) process fitted to all units gave 5 (walk) and 9 (drift)."""
+    p = []
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        ds = slow_units(kind, rng)
+        res = suddds_scan(ds, rng=rng)
+        p.append(panel_randomization_test(ds, res, Q=9, rng=rng).p_value)
+    assert np.sum(np.array(p) <= 0.10) <= 2
+
+
+def test_iid_noise_is_the_wrong_yardstick_for_slow_units():
     ds = ar1_dataset(seed=1)
     scan_kw = dict(windows=(5.0,), restarts=3, bins=4, method="single_delta")
     res = suddds_scan(ds, rng=np.random.default_rng(0), **scan_kw)
-    rep_ar1 = panel_randomization_test(
-        ds, res, Q=19, rng=np.random.default_rng(1), scan_kwargs=scan_kw, null="ar1_unit"
-    )
-    rep_iid = panel_randomization_test(
-        ds, res, Q=19, rng=np.random.default_rng(1), scan_kwargs=scan_kw, null="iid"
-    )
-    assert rep_ar1.null_kind == "ar1_unit" and rep_iid.null_kind == "iid"
-    assert rep_ar1.p_value >= 0.1
-    assert rep_ar1.p_value >= rep_iid.p_value
+    shifted, iid = (
+        panel_randomization_test(ds, res, Q=19, rng=np.random.default_rng(1), scan_kwargs=scan_kw,
+                                 null=null)
+        for null in ("shifted", "iid"))
+    assert (shifted.null_kind, iid.null_kind) == ("shifted", "iid")
+    assert iid.p_value == 0.05 < 0.1 <= shifted.p_value
+
+
+def test_a_replica_keeps_levels_trends_and_common_changes_in_place():
+    """Two people per unit and period; lines and shocks for all come back unchanged, and
+    what is moved to other dates is each unit's own remainder."""
+    rng = np.random.default_rng(0)
+    N, T = 6, 12
+    u, t = np.repeat(np.arange(N), 2 * T), np.tile(np.repeat(np.arange(T, dtype=float), 2), N)
+    person = np.tile([-0.5, 0.5], N * T)
+    common = rng.normal(size=T)[t.astype(int)]
+    lines = 3.0 * u + 0.4 * u * t + common + person
+
+    def draw(theta):
+        df = pd.DataFrame({"unit": u, "time": t, "theta": theta})
+        spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=[],
+                           time="time", unit="unit")
+        return _own_histories(build_panel(Dataset(df, spec)), rng)()
+
+    np.testing.assert_allclose(draw(lines), lines, atol=1e-6)
+    size = np.repeat([1.0, 6.0], N // 2)[:, None]
+    own = np.repeat(rng.normal(size=(N, T)) * size, 2, axis=1).ravel()
+    moved = draw(lines + own) - lines
+    np.testing.assert_allclose(moved[::2], moved[1::2], atol=1e-6)  # people stay together
+    sd = moved.reshape(N, -1).std(axis=1)
+    assert sd[:3].max() < sd[3:].min()  # calm units stay calm, volatile ones volatile
+    assert not np.allclose(moved, own)
 
 
 # ---------------------------------------------------------------------------
@@ -326,10 +366,10 @@ def test_randomization_invalid_arguments():
         model="bernoulli", method="greedy", windows=(3.0,), restarts=1,
     )
     with pytest.raises(ValueError):  # dependence-preserving null needs the normal model
-        panel_randomization_test(ds, fake_bern, Q=19, rng=rng, null="ar1_unit")
+        panel_randomization_test(ds, fake_bern, Q=19, rng=rng, null="shifted")
 
 
-def test_ar1_unit_requires_two_units():
+def test_shifted_histories_require_two_units():
     # spec.unit set but constant -> a single unit; unit-level draws undefined.
     rng = np.random.default_rng(0)
     df = pd.DataFrame(
