@@ -39,6 +39,7 @@ from natex.data.parse import (
     name_words,
     parse_dates,
     parse_numbers,
+    plain_columns,
     yes_no,
 )
 from natex.data.units import PER_CELL, find_panels
@@ -423,7 +424,7 @@ def build_table(
     support a level, a missingness indicator or its complement needs
     (default ``max(12, 1% of rows)``).
     """
-    df = df.reset_index(drop=True)
+    df = plain_columns(df).reset_index(drop=True)
     unknown = [c for c in ignore if c not in df.columns]
     if unknown:
         raise ValueError(f"ignored columns not in the table: {unknown}")

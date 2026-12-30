@@ -3,6 +3,7 @@ import json
 import numpy as np
 import pandas as pd
 
+from natex import study
 from natex.intake.profiler import IntakeProfile, profile
 
 
@@ -28,10 +29,23 @@ def test_profile_panel_dataset():
     assert parsed["n_rows"] == 400
 
 
-def test_a_counter_is_a_complete_number_that_never_falls():
-    df = pd.DataFrame({"days": np.arange(4.0), "gap": [1.0, np.nan, 3.0, 4.0],
-                       "wiggle": [2.0, 1.0, 3.0, 4.0], "text": list("abcd")})
-    assert [c.name for c in profile(df).columns if c.is_monotone] == ["days"]
+def test_a_table_sorted_by_its_outcome_keeps_it():
+    """Whole numbers that never fall were taken for a counter, so a table sorted by earnings
+    had no earnings. A counter goes up in even steps, one row or one block of rows each."""
+    rng = np.random.default_rng(0)
+    n = 300
+    score = rng.uniform(0, 100, n)
+    df = pd.DataFrame({
+        "score": score, "passed": (score > 50).astype(int), "visits": rng.poisson(6, n),
+        "earnings": rng.normal(30_000, 5_000, n).round().astype(int)})
+    for name in ("earnings", "visits"):
+        d = df.sort_values(name, ignore_index=True)
+        d = d.assign(run=np.arange(n))
+        kept = d[~d.index.isin(rng.choice(n, 60, replace=False))]  # a counter with gaps
+        for table in (d, kept.astype({"run": float}), d.assign(run=np.arange(n) // 6)):
+            report = study(table, rng=np.random.default_rng(0))
+            assert set(report.outcome_candidates(table)) == {"score", "passed", "visits", "earnings"}
+            assert "numbers the rows" in report.profile.not_scanned["run"]
 
 
 def test_time_like_detection():

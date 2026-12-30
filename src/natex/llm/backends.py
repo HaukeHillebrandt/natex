@@ -260,12 +260,7 @@ class NullBackend:
                 for c in cols
                 if c.get("is_numeric") and not c.get("is_binary")
                 and not c.get("is_time_like") and not c.get("is_code")
-                # issue #52: a monotone integer counter (row/run id) is a
-                # bookkeeping column, never an auto-proposed outcome.
-                and not (
-                    c.get("is_monotone")
-                    and str(c.get("dtype", "")).lower().startswith(("int", "uint"))
-                )
+                and not c.get("counts_rows")  # issue #52: a row number is never an outcome
                 and c["n_unique"] > 1
             ] + [
                 {"column": t, "reason": "a yes/no answer"}

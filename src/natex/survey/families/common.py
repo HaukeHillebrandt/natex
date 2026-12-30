@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from natex.discover import DiscoverReport
 from natex.intake.analyst import IntakeReport, outcome_candidates
@@ -20,11 +19,6 @@ ALPHA = 0.05  # verdict gate for scan/kink/bunching p-values
 # sc placebo gate: the in-space +1-rank test has granularity 1/(n_used+1), so
 # 0.05 is often unattainable with few donors — documented coarser gate.
 SC_ALPHA = 0.10
-# Calendar-time kinks are gated on the placebo-calibrated p (kink method
-# card, "Time as the running variable"): with N shifted cutoffs the smallest
-# attainable p is 1/(N+1), so fewer than 19 positions cannot clear ALPHA.
-MIN_PLACEBO_CUTOFFS = 19
-PLACEBO_GRID_TARGET = 49  # at most this many shifted cutoffs per declared cutoff
 
 
 # What a verdict means, for every family alike. Two questions are kept apart: is there a
@@ -160,41 +154,6 @@ def time_like_columns(intake: IntakeReport) -> set[str]:
     return {c.name for c in intake.profile.columns if c.is_time_like}
 
 
-def first_outcome_guess(
-    intake: IntakeReport,
-    df: pd.DataFrame,
-    exclude: set[str],
-    declared: DeclaredInputs | None = None,
-) -> str | None:
-    """First Understanding outcome guess that exists, is numeric, and is not excluded.
-
-    Issue #52 hygiene: design and bookkeeping columns are never auto-assigned
-    as outcomes — the declared time and unit, profiled panel unit/time
-    columns, proposed did-structure unit/time columns, time-like columns, and
-    monotone integer counters are all banned. An analyst can still study such
-    a column deliberately through the dedicated CLIs; the survey's automatic
-    role assignment must not.
-    """
-    numeric = numeric_columns(intake)
-    banned = set(exclude) | time_like_columns(intake)
-    if declared is not None:
-        banned |= {c for c in (declared.time, declared.unit) if c is not None}
-    for unit_col, time_col in intake.profile.panel_candidates:
-        banned |= {unit_col, time_col}
-    for structure in intake.understanding.did_structures:
-        banned |= {structure.unit, structure.time}
-    banned |= {
-        c.name
-        for c in intake.profile.columns
-        if c.is_monotone and str(c.dtype).lower().startswith(("int", "uint"))
-    }
-    return next(
-        (g.column for g in intake.understanding.outcomes
-         if g.column not in banned and g.column in df.columns and g.column in numeric),
-        None,
-    )
-
-
 def mechanical_step(
     df: pd.DataFrame,
     treatment: str,
@@ -213,13 +172,6 @@ def mechanical_step(
     if declared is not None and declared.time is not None:
         candidates = candidates | {declared.time}
     return mechanical_step_column(df, treatment, candidates)
-
-
-def two_sided_p(tau: float, se: float) -> float:
-    """Normal two-sided p for tau/se; NaN — never 0.0 — when undefined."""
-    if not (np.isfinite(tau) and np.isfinite(se)) or se <= 0.0:
-        return float("nan")
-    return float(2.0 * stats.norm.sf(abs(tau / se)))
 
 
 def nanmean(a) -> float:

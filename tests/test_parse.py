@@ -1,6 +1,7 @@
 """One reader for dates, numbers and yes/no answers, shared by every command."""
 
 import json
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -402,6 +403,29 @@ def test_signs_and_words_that_are_answers_stay():
         flags = [c for c in out if c.startswith(f"{column} = ")]
         assert flags and out[flags].notna().all(axis=None), column
         assert column == "test" or f"{column} = {level}" in out or len(flags) == 1
+
+
+def test_columns_of_every_kind_are_read():
+    """Tables from Parquet files, SQL or Python code hold more than numbers and texts."""
+    n = 60
+    day = pd.date_range("2001-01-01", periods=n, freq="MS")
+    df = pd.DataFrame({
+        0: pd.Categorical(np.tile([1, 2, 3], 20)), "size": pd.cut(np.arange(n) % 9, [-1, 2, 5, 8]),
+        "month": day.to_period("M"), "stay": pd.to_timedelta(np.arange(n) % 14, unit="D"),
+        "born": [d.date() for d in day], "tags": ["", *([i % 2] for i in range(1, n))],
+        "paid": [Decimal("12.50") + i for i in range(n)], "none": [None] * n,
+        "flag": pd.array([True, False, None] * 20, dtype="boolean")}, index=[7] * n)
+    df.insert(1, "x", np.arange(n) / 7)
+    df.insert(2, "x", np.arange(n) * 7 % 11 / 9, allow_duplicates=True)
+    out, read_as = typed_frame(df)
+    assert {"0", "x", "x.1", "size = (2, 5]", "tags = [0]"} <= set(out)
+    assert read_as | {"month": "date", "born": "date", "paid": "number", "flag": "yes/no"} == read_as
+    assert out["stay"].tolist()[:3] == [0, 1, 2] and out["month"].iloc[12] == 2002
+    kinds = {v.key: v.kind for v in build_table(df).variables}
+    assert (kinds["month"], kinds["stay"], kinds["x.1"]) == ("time", "numeric", "numeric")
+    assert {"x", "x.1", "stay", "paid"} <= set(profile(df).forcing_candidates)
+    for rows in (0, 1, 2):
+        assert profile(df.iloc[:rows]).n_rows == rows
 
 
 def test_a_comma_means_the_same_in_every_column_of_a_table():

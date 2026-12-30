@@ -15,7 +15,7 @@ from typing import Callable
 
 from natex.data.parse import name_words, read_value
 from natex.data.spec import DatasetSpec
-from natex.intake.profiler import ColumnProfile, IntakeProfile
+from natex.intake.profiler import ColumnProfile, IntakeProfile, running_variables
 
 
 def _declared_value_tuples(
@@ -114,7 +114,7 @@ def _has_treatment_besides_instruments(
 
 
 def _has_numeric_forcing(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    return bool(p.forcing_candidates or d.cutoffs) or bool(s is not None and s.forcing)
+    return bool(running_variables(p) or d.cutoffs) or bool(s is not None and s.forcing)
 
 
 _TWO_PERIODS = {"post", "after", "later", "followup", "endline", "wave", "period", "round"}

@@ -28,7 +28,12 @@ from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.intake.plans import DesignCandidate, SearchPlan, Understanding, own_settings
 from natex.intake.prep import PrepPlan
-from natex.intake.profiler import IntakeProfile, describe, nothing_to_search
+from natex.intake.profiler import (
+    IntakeProfile,
+    describe,
+    nothing_to_search,
+    running_variables,
+)
 from natex.jsonutil import jsonable
 from natex.llm import (
     GuidanceBackend,
@@ -227,7 +232,7 @@ def outcome_candidates(
     The columns that the preparation plan (``roles``) declares as outcomes come first and
     are never doubted. Then the numeric guesses that survive the issue-#52 role bans, in
     guess order: never a time-like column, a profiled or proposed panel unit/time column,
-    a monotone integer counter, or anything in ``extra_banned``. These are the outcomes a
+    a column that numbers the rows, or anything in ``extra_banned``. These are the outcomes a
     discovered boundary is estimated against; the scan itself never reads them.
     """
     declared = [c for col, role in (roles or {}).items() if role == "outcome"
@@ -239,11 +244,7 @@ def outcome_candidates(
         banned |= {unit_col, time_col}
     for structure in understanding.did_structures:
         banned |= {structure.unit, structure.time}
-    banned |= {
-        c.name
-        for c in profile.columns
-        if c.is_monotone and str(c.dtype).lower().startswith(("int", "uint"))
-    }
+    banned |= {c.name for c in profile.columns if c.counts_rows}
     guessed = [c for g in understanding.outcomes for c in profile.stands_for(g.column)
                if c not in banned and c in numeric]
     return [c for c in dict.fromkeys([*declared, *guessed]) if c in df.columns]
@@ -410,9 +411,7 @@ def study(
     # natex.discover searches columns only. What nobody named comes last.
     roles = {c.name: prep_plan.column_roles.get(c.name, prep_plan.column_roles.get(c.made_from))
              for c in prof2.columns}
-    clocks = {c.name for c in prof2.columns if c.is_time_like}
-    along = [c for c in prof2.forcing_candidates
-             if c not in clocks and roles[c] in (None, "forcing", "covariate")]
+    along = [c for c in running_variables(prof2) if roles[c] in (None, "forcing", "covariate")]
     wanted = "treatment" if "treatment" in roles.values() else None
     last = max((c.priority for c in search_plan.candidates), default=-1)
     search_plan.candidates += [

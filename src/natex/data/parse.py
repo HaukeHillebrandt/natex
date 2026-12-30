@@ -9,9 +9,11 @@ words of its name, never from how it goes together with a possible outcome.
 
 from __future__ import annotations
 
+import datetime
 import re
 import warnings
 from collections.abc import Collection
+from numbers import Number
 
 import numpy as np
 import pandas as pd
@@ -119,6 +121,37 @@ _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "bn": 1
 _NOTHING = r"[\W_]*|n\.?/?a\.?|missing|no data|not available|#\S+[!?]"  # .. - * n.a. #DIV/0!
 
 
+def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """The table with ordinary columns only.
+
+    Names are texts, a second "x" is "x.1". Categories, intervals and lists become what they
+    show, periods their first day and durations a number of days.
+    """
+    names: dict[str, None] = {}
+    for c in df.columns:
+        base = name = " ".join(map(str, c)) if isinstance(c, tuple) else str(c)
+        again = 0
+        while name in names:
+            again += 1
+            name = f"{base}.{again}"
+        names[name] = None
+    out = df.set_axis(list(names), axis=1)
+    for name in names:
+        s = out[name]
+        if isinstance(s.dtype, pd.PeriodDtype):
+            out[name] = s.dt.to_timestamp().array
+        elif pd.api.types.is_timedelta64_dtype(s):
+            out[name] = (s / pd.Timedelta(days=1)).array
+        elif isinstance(s.dtype, pd.CategoricalDtype) or s.dtype == object:
+            cells = pd.Series(np.asarray(s, dtype=object), index=s.index)
+            plain = [issubclass(k, (str, Number, datetime.date))
+                     for k in cells.dropna().map(type).unique()]
+            if not all(plain):
+                cells = cells.map(str, na_action="ignore")
+            out[name] = cells.infer_objects() if isinstance(s.dtype, pd.CategoricalDtype) else cells
+    return out
+
+
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
     """Datetimes -> decimal years (2020.5 = 2 July 2020); NaT -> NaN."""
     year = d.dt.year.to_numpy(dtype=float)
@@ -214,10 +247,10 @@ def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
     v = np.unique(x[np.isfinite(x)])
     if v.size < 12:
         return None
-    month = np.round(100 * x)
-    if 1800 < v[0] and v[-1] < 2201 and np.nanmax(np.abs(100 * x - month)) < 0.02 and np.all(
-            (np.unique(month[np.isfinite(x)]) % 100 >= 1) & (np.unique(month[np.isfinite(x)]) % 100 <= 12)):
-        return _coded_dates(month)
+    month = np.round(100 * v)
+    if 1800 < v[0] and v[-1] < 2201 and np.abs(100 * v - month).max() < 0.02 and np.all(
+            (month % 100 >= 1) & (month % 100 <= 12)):
+        return _coded_dates(np.round(100 * x))
     if np.any(v != np.round(v)):
         return None
     nat = np.where(np.isfinite(x), x, 0)
@@ -276,6 +309,8 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
     Only one number in eight ends in a valid month, so three different ones that all do
     are no accident.
     """
+    if s.isna().all():
+        return None
     numeric = pd.api.types.is_numeric_dtype(s)
     clean = s if numeric else s.where(s.isna(), s.astype(str))
     if not numeric:
@@ -365,7 +400,7 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
     ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
     without it 2,000 is two thousand.
     """
-    if not s.dropna().astype("string").str.contains(r"\d").mean() >= 0.9:
+    if s.isna().all() or s.dropna().astype("string").str.contains(r"\d").mean() < 0.9:
         return None
     text, factor = _bare(s)
     read = _comma(text[s.notna().to_numpy()])
@@ -519,6 +554,18 @@ def is_code(name: str, x: np.ndarray) -> bool:
     return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
 
 
+def counts_rows(x: np.ndarray) -> bool:
+    """Whether a column numbers the rows, or equal blocks of rows, in the order of the table.
+
+    A table sorted by its outcome rises from row to row as well, but not in such even steps.
+    """
+    if not np.all(np.isfinite(x)) or np.any(x != np.round(x)) or np.any(np.diff(x) < 0):
+        return False
+    values, count = np.unique(x, return_counts=True)
+    return bool(values.size > 1 and np.ptp(values) < 1.5 * values.size
+                and np.mean(count == np.median(count)) >= 0.9)
+
+
 def is_unit_number(name: str, x: np.ndarray) -> bool:
     """Whether the numbers of a panel's unit only tell the units apart.
 
@@ -648,6 +695,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     and yes/no columns for the frequent values of categories ("tier = gold", see
     :mod:`natex.data.levels`). Reading a frame twice changes nothing.
     """
+    df = plain_columns(df)
     out = df.copy()
     read_as: dict[str, str] = {}
     categories: dict[str, pd.Series] = {}

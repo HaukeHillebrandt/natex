@@ -13,6 +13,7 @@ import pandas as pd
 from natex.data.levels import FEW, MOST_GROUPS, Category, cut_from, made_from
 from natex.data.parse import (
     code_text,
+    counts_rows,
     is_calendar_counter,
     is_code,
     is_unit_number,
@@ -37,7 +38,7 @@ class ColumnProfile:
     is_code: bool = False  # a name written in digits, such as person 1007
     made_from: str | None = None  # the category behind a yes/no column "tier = gold"
     cut_from: str | None = None  # the number behind a category such as an age group
-    is_monotone: bool = False  # a complete number that never falls from row to row
+    counts_rows: bool = False  # 1, 2, 3 ... from the first row to the last: no outcome
 
 
 @dataclass
@@ -84,10 +85,19 @@ def no_treatment(p: IntakeProfile) -> str:
     return text
 
 
+def running_variables(p: IntakeProfile) -> list[str]:
+    """The numbers to jump along. Time is none: before and after is compared across units."""
+    clocks = {c.name for c in p.columns if c.is_time_like}
+    return [c for c in p.forcing_candidates if c not in clocks]
+
+
 def no_running_variable(p: IntakeProfile) -> str:
     """Why no number can be jumped along, and the column that comes closest."""
     text = f"no number has {FEW_VALUES} different values"
-    some = [c for c in p.columns if c.is_numeric and not c.is_code and c.n_unique > 2]
+    if clock := next((c.name for c in p.columns if c.is_time_like), None):
+        text = f"apart from the time ({clock}) {text}"
+    some = [c for c in p.columns
+            if c.is_numeric and not c.is_code and not c.is_time_like and c.n_unique > 2]
     if some:
         c = max(some, key=lambda c: c.n_unique)
         text += f" ({c.name} comes closest with {c.n_unique})"
@@ -99,7 +109,7 @@ def nothing_to_search(p: IntakeProfile) -> str:
     why = []
     if not (p.treatment_candidates or p.level_candidates):
         why.append(no_treatment(p))
-    if not (p.forcing_candidates or p.panel_candidates):
+    if not (running_variables(p) or p.panel_candidates):
         why.append(no_running_variable(p) + " and no unit is seen again and again")
     return "" if not why else (
         f"nothing to search with a treatment: {'; '.join(why)}. natex sweep searches every column "
@@ -170,7 +180,7 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
                                   and is_calendar_counter(name, x)),
                 is_code=bool(numeric and is_code(name, x)),
                 made_from=made_from(name, names),
-                is_monotone=bool(numeric and missing == 0 and s.is_monotonic_increasing),
+                counts_rows=bool(numeric and counts_rows(x)),
             )
         )
     n = len(df)
@@ -212,7 +222,9 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str]) -
             if c.n_unique < FEW_VALUES and not c.is_binary:
                 why = ": nothing to jump along" if c.n_unique > 2 else \
                     f", one of them in fewer than {FEW} rows"
-                out[c.name] = (f"only {c.n_unique} different numbers{why}, used as an outcome")
+                out[c.name] = f"only {c.n_unique} different numbers{why}, used as an outcome"
+            elif c.counts_rows and not c.is_binary:
+                out[c.name] = "numbers the rows in their order, so it is no outcome"
         else:
             category = Category(code_text(df[c.name].to_numpy(dtype=float, na_value=np.nan))
                                 if c.is_code else df[c.name])
