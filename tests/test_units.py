@@ -190,6 +190,17 @@ def test_the_units_are_those_a_rule_was_made_for():
     assert profile(df.drop(columns="raised")).panel_candidates == [("town", "year")]
 
 
+def test_a_number_that_goes_with_a_law_is_no_unit_next_to_the_states():
+    """Everybody in a state and year has the same number of fines, so they were compared as
+    if "3 fines" were a place, and nobody asked what the law did to the fines."""
+    df = _people()
+    year = df.groupby(["state", "year"]).ngroup()
+    df["fines"] = df["raised"] * np.random.default_rng(1).integers(1, 6, year.max() + 1)[year]
+    df["first_year"] = df["raised"] * (df["year"] == 2015)
+    p = profile(df)
+    assert p.panel_candidates == [("state", "year")] and "fines" in p.forcing_candidates
+
+
 def test_events_on_scattered_dates_are_no_panel():
     """Organisations that publish now and then are not observed over time."""
     for seed in range(6):
