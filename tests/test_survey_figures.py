@@ -57,7 +57,7 @@ def test_executed_families_have_figures(tmp_path):
     res = survey(str(csv), rng=np.random.default_rng(0), out_dir=out, budget=_BUDGET)
 
     rdd = res.families["rdd"]
-    assert rdd.status in {"credible", "null"}, rdd.reason
+    assert rdd.status not in {"skipped", "needs_input", "failed"}, rdd.reason
     assert rdd.figures, rdd.no_figure_reason  # executed => nonempty figures map
     for rel in rdd.figures.values():
         assert rel.startswith("figures/rdd_")  # <family>_ stem prefix

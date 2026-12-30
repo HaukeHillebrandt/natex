@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 from natex.cli import app
@@ -54,14 +55,54 @@ def test_every_option_has_help_text():
     assert not missing, f"typer.Option without help= at src/natex/cli.py lines {missing}"
 
 
-def test_discover_end_to_end(tmp_path):
+def _exam_csv(root):
+    """A grant from 70 points on that raises grades by 0.8, beside text and an empty column."""
+    rng = np.random.default_rng(0)
+    score = rng.uniform(40, 100, 300)
+    grant = (score >= 70).astype(int)
+    path = root / "exam.csv"
+    pd.DataFrame({
+        "score": score, "grant": grant, "gpa": 0.8 * grant + rng.normal(0, 0.5, 300),
+        "label": [f"q{i}" for i in range(300)], "empty": np.nan,
+    }).to_csv(path, index=False)
+    return path
+
+
+@pytest.mark.parametrize("extra", [[], ["--forcing", "score"], ["--covariates", "score"]],
+                         ids=["all columns", "named running variable", "limited table"])
+def test_discover_gives_the_verdict_of_the_survey(extra, tmp_path):
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grant", "--outcome", "gpa",
+              "--seed", "0", "--out", str(out), *extra])
+    assert result.exit_code == 0, result.output
+    assert "credible: grant jumps at score = 70 (0% just below, 100% just above); gpa is " in (
+        " ".join(result.output.split()))
+    report = json.loads((out / "discover_report.json").read_text())
+    assert report["status"] == "credible" and report["designs"][0]["cutoff"] == 70
+    assert "gpa" in (out / "discover_report.md").read_text()
+    bundle = json.loads((out / "results.json").read_text())
+    best = bundle["configs"][bundle["best_index"]]
+    assert best["candidate"]["treatment"] == "grant"
+    assert best["summary"]["effects_by_outcome"]["gpa"]["2sls"]["tau"] == pytest.approx(0.8, abs=.4)
+    assert bundle["params"]["treatment"] == "grant"
+
+
+def test_discover_names_missing_columns(tmp_path):
+    result = CliRunner().invoke(
+        app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grand",
+              "--out", str(tmp_path / "out")])
+    assert result.exit_code == 2 and "grand" in result.output
+
+
+def test_discover_lord3_end_to_end(tmp_path):
     ds, _ = make_synthetic(n=500, zeta=4.0, kind="real", rng=np.random.default_rng(0))
     csv = tmp_path / "d.csv"
     ds.df.to_csv(csv, index=False)
     runner = CliRunner()
     result = runner.invoke(
         app,
-        ["discover", str(csv), "--treatment", "T", "--outcome", "y",
+        ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
          "--k", "25", "--q", "9", "--seed", "0", "--out", str(tmp_path / "out")],
     )
     assert result.exit_code == 0, result.output
@@ -116,7 +157,7 @@ def test_discover_coarse_smoke(tmp_path):
     runner = CliRunner()
     result = runner.invoke(
         app,
-        ["discover", str(csv), "--treatment", "T", "--outcome", "y",
+        ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
          "--k", "25", "--q", "9", "--seed", "0", "--coarse", "--n-coarse", "200",
          "--out", str(tmp_path / "out")],
     )
@@ -149,7 +190,7 @@ def test_issue_21_cli_coarse_uses_procedure_matched_replicas(tmp_path, monkeypat
     ds.df.to_csv(csv, index=False)
     result = CliRunner().invoke(
         app,
-        ["discover", str(csv), "--treatment", "T", "--outcome", "y",
+        ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
          "--k", "25", "--q", "9", "--seed", "0", "--coarse", "--n-coarse", "100",
          "--out", str(tmp_path / "out")],
     )
@@ -209,7 +250,7 @@ def test_issue_29_rdd_params_record_roles(tmp_path):
     ds.df.to_csv(csv, index=False)
     result = CliRunner().invoke(
         app,
-        ["discover", str(csv), "--treatment", "T", "--outcome", "y",
+        ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
          "--k", "25", "--q", "9", "--seed", "0", "--out", str(tmp_path / "out")],
     )
     assert result.exit_code == 0, result.output
@@ -251,7 +292,7 @@ def test_issue_35_covariates_flag_restricts_rdd_scan_space(tmp_path):
     df["extra_metric"] = np.nan  # would listwise-delete EVERY row
     csv = tmp_path / "d.csv"
     df.to_csv(csv, index=False)
-    args = ["discover", str(csv), "--treatment", "T", "--outcome", "y",
+    args = ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
             "--k", "25", "--q", "9", "--seed", "0", "--out", str(tmp_path / "out")]
     # without the flag the NaN column silently deletes every scan row
     assert CliRunner().invoke(app, args).exit_code != 0
@@ -318,7 +359,7 @@ def test_issue_34_vacuous_placebo_records_null_not_true(tmp_path):
     df.to_csv(csv, index=False)
     result = CliRunner().invoke(
         app,
-        ["discover", str(csv), "--treatment", "T", "--outcome", "y",
+        ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
          "--forcing", "z", "--k", "25", "--q", "9", "--seed", "0",
          "--out", str(tmp_path / "out")],
     )
@@ -350,7 +391,7 @@ def test_issue_28_discover_rdd_homogeneous_neighborhoods_exit_1(tmp_path):
     df.to_csv(csv, index=False)
     result = CliRunner().invoke(
         app,
-        ["discover", str(csv), "--treatment", "t", "--outcome", "y",
+        ["discover", str(csv), "--design", "lord3", "--treatment", "t", "--outcome", "y",
          "--forcing", "z", "--k", "20", "--q", "9", "--seed", "0",
          "--out", str(tmp_path / "out")],
     )
@@ -507,7 +548,7 @@ def test_discover_degree_passthrough(tmp_path):
     runner = CliRunner()
     result = runner.invoke(
         app,
-        ["discover", str(csv), "--treatment", "T", "--outcome", "y",
+        ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
          "--k", "25", "--q", "9", "--seed", "0", "--degree", "2",
          "--out", str(tmp_path / "out")],
     )
