@@ -207,12 +207,9 @@ class ColumnTable:
 
     def serial(self, key: str) -> bool:
         """Do rows hang together with their neighbours along this axis? They do along time, and
-        along the whole numbers of a series, which may count periods under another name."""
+        along the axis of a series, which may be time under another name."""
         v = self[key]
-        if v.kind == "time" or v.key != self.series:
-            return v.kind == "time"
-        x = raw(v)[np.isfinite(v.values)]
-        return bool(np.all(x == np.round(x)))
+        return v.kind == "time" or v.key == self.series
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
@@ -269,7 +266,7 @@ class ColumnTable:
         old = self[key]
         new = replace(old, values=np.where(rows, np.nan, old.values))
         return replace(self, variables=[new if v is old else v for v in self.variables],
-                       _along={})
+                       _along={}, _cycles={})  # both are read off the axis
 
 
 def _skew(v: np.ndarray) -> float:
