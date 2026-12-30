@@ -229,7 +229,8 @@ def enumerate_role_configs(
     rdd: every profiled binary treatment candidate (the bound treatment first)
     x every single non-time-like forcing candidate, plus the joint all-forcing
     candidate per treatment when more than one forcing column survives. did:
-    every treatment x every profiled ``(unit, time)`` panel candidate. The
+    every treatment x every profiled ``(unit, time)`` panel candidate with one
+    row per unit and time (groups of rows only when there is no such panel). The
     outcome is the bound spec's outcome unless the candidate uses that column
     in another role.
 
@@ -316,7 +317,8 @@ def enumerate_role_configs(
                         "non-time forcing columns"
                     ),
                 ))
-    panels = [tuple(p) for p in profile.panel_candidates]
+    single = [p for p in profile.panel_candidates if p not in profile.cells_to_average]
+    panels = [tuple(p) for p in single or profile.panel_candidates]
     if design in ("auto", "did"):
         for t in treatments:
             for unit, time in panels:

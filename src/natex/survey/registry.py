@@ -9,7 +9,6 @@ never over dataset content. No predicate in this module accepts a DataFrame.
 
 from __future__ import annotations
 
-import importlib.util
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Callable
@@ -68,13 +67,13 @@ class DeclaredInputs:
         )
         object.__setattr__(self, "outcomes", tuple(self.outcomes))
         if self.t0 is not None:
-            object.__setattr__(self, "t0", read_value(self.t0))
+            object.__setattr__(self, "t0", read_value(self.t0, date=True))
 
 
 @dataclass(frozen=True)
 class Requirement:
     key: str  # e.g. "needs_numeric_forcing"
-    description: str  # human sentence, used verbatim in reasons
+    description: str  # what is needed, as in "needs at least 60 rows"
     user_suppliable: bool  # unmet+True -> needs_input; unmet+False -> inapplicable
     check: Callable[[IntakeProfile, DatasetSpec | None, DeclaredInputs], bool]
 
@@ -96,11 +95,26 @@ class MethodFamily:
 
 
 def _has_treatment(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    return bool(p.treatment_candidates) or s is not None
+    return bool(p.treatment_candidates or p.level_candidates or d.treatment) or s is not None
+
+
+def _measured(p: IntakeProfile, d: DeclaredInputs) -> list[str]:
+    """The numbers that measure something: no yes/no columns, clocks or ids."""
+    return [c.name for c in p.columns
+            if c.is_numeric and not (c.is_binary or c.is_time_like or c.is_code)
+            and c.n_unique > 1 and c.name not in (d.treatment, d.time, d.unit)]
+
+
+def _has_treatment_besides_instruments(
+    p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs
+) -> bool:
+    """An instrument can move a number (years of schooling) as well as a yes/no treatment."""
+    columns = {*p.treatment_candidates, *p.level_candidates, *_measured(p, d)}
+    return _has_treatment(p, s, d) if d.treatment else bool(columns - set(d.instruments))
 
 
 def _has_numeric_forcing(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    return bool(p.forcing_candidates) or bool(s is not None and s.forcing)
+    return bool(p.forcing_candidates or d.cutoffs) or bool(s is not None and s.forcing)
 
 
 def _has_panel(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
@@ -116,9 +130,11 @@ def _has_time(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> boo
 
 
 def _has_outcome(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    if any(c.is_numeric and not c.is_binary and not c.is_time_like for c in p.columns):
+    """A number, or a yes/no answer when another column can be the treatment."""
+    if d.outcomes or (s is not None and s.outcome is not None) or _measured(p, d):
         return True
-    return bool(s is not None and s.outcome is not None)
+    answers = [c for c in p.treatment_candidates if c != d.treatment]
+    return len(answers) > (0 if d.treatment or p.level_candidates else 1)
 
 
 def _has_declared_cutoff(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
@@ -140,14 +156,6 @@ def _min_rows(n: int) -> Callable[[IntakeProfile, DatasetSpec | None, DeclaredIn
     return check
 
 
-def _gp_extra_installed(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    # Environment predicate, still content-blind: checks installed packages only.
-    return (
-        importlib.util.find_spec("torch") is not None
-        and importlib.util.find_spec("gpytorch") is not None
-    )
-
-
 # ---------------------------------------------------------------------------
 # Requirement builders.
 # ---------------------------------------------------------------------------
@@ -156,7 +164,7 @@ def _gp_extra_installed(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInpu
 def _req_min_rows(n: int) -> Requirement:
     return Requirement(
         key="min_rows",
-        description=f"at least {n} rows (conservative floor for this family)",
+        description=f"at least {n} rows",
         user_suppliable=False,
         check=_min_rows(n),
     )
@@ -164,21 +172,21 @@ def _req_min_rows(n: int) -> Requirement:
 
 _REQ_BINARY_TREATMENT = Requirement(
     key="needs_binary_treatment",
-    description="a binary treatment column (profiled treatment candidate or declared spec)",
+    description="a yes/no treatment",
     user_suppliable=False,
     check=_has_treatment,
 )
 
 _REQ_ANY_TREATMENT = Requirement(
     key="needs_binary_or_continuous_treatment",
-    description="a treatment column (profiled treatment candidate or declared spec)",
+    description="a treatment: a number or a yes/no column that is not an instrument",
     user_suppliable=False,
-    check=_has_treatment,
+    check=_has_treatment_besides_instruments,
 )
 
 _REQ_NUMERIC_FORCING = Requirement(
     key="needs_numeric_forcing",
-    description="a numeric forcing (running) variable",
+    description="a running variable (a number that a rule could cut)",
     user_suppliable=False,
     check=_has_numeric_forcing,
 )
@@ -195,37 +203,30 @@ _REQ_PANEL = Requirement(
 
 _REQ_OUTCOME = Requirement(
     key="needs_outcome",
-    description="a continuous numeric outcome column",
+    description="an outcome: a number or a yes/no column besides treatment, time and ids",
     user_suppliable=False,
     check=_has_outcome,
 )
 
 _REQ_DECLARED_CUTOFF = Requirement(
     key="needs_declared_cutoff",
-    description="no pre-declared cutoff (kink is candidate evaluation, not discovery)",
+    description="a cutoff you know (--cutoff COL=VALUE)",
     user_suppliable=True,
     check=_has_declared_cutoff,
 )
 
 _REQ_DECLARED_INSTRUMENTS = Requirement(
     key="needs_candidate_instruments",
-    description="declared candidate instrument columns (--instrument COL, repeatable)",
+    description="an instrument you name (--instrument COL)",
     user_suppliable=True,
     check=_has_declared_instruments,
 )
 
 _REQ_DECLARED_THRESHOLD = Requirement(
     key="needs_declared_threshold",
-    description="a declared bunching threshold (--threshold COL=VALUE)",
+    description="a threshold you know (--threshold COL=VALUE)",
     user_suppliable=True,
     check=_has_declared_threshold,
-)
-
-_REQ_GP_EXTRA = Requirement(
-    key="needs_gp_extra",
-    description='the gp extra is not installed (pip install "natex-discovery[gp]")',
-    user_suppliable=False,
-    check=_gp_extra_installed,
 )
 
 
@@ -234,21 +235,22 @@ FAMILY_ORDER: tuple[str, ...] = ("rdd", "did", "kink", "iv", "sc", "bunching", "
 _FAMILY_LIST: tuple[MethodFamily, ...] = (
     MethodFamily(
         name="rdd",
-        title="Regression discontinuity (LoRD3 scan)",
+        title="Regression discontinuity",
         description=(
-            "Regression discontinuity designs arise when a rule assigns treatment to units on "
-            "one side of a cutoff in a numeric running variable, so units just above and just "
-            "below the cutoff are comparable except for treatment. In a survey run natex applies "
-            "the LoRD3 scan to search local neighborhoods for discontinuity structure, validates "
-            "the strongest candidates with placebo and density checks, and estimates the local "
-            "treatment effect at the boundary. A credible verdict means the scan found a "
-            "discontinuity that survives the validation battery, supporting a local causal "
-            "comparison at the cutoff."
+            "Some treatments depend on a cutoff in a score, an age or an income. People just "
+            "above and just below it are alike except for the treatment, so a jump in an outcome "
+            "at that point is the effect of the treatment. natex looks along every number that "
+            "measures something, alone and in combination, for places where the share of treated "
+            "rows jumps. This search never reads an outcome, and its p-values are corrected for "
+            "all places tried. Of every place it then asks whether rows could have chosen their "
+            "side and whether columns that were fixed before the treatment jump there too, and it "
+            "measures how far every outcome jumps. A credible verdict means that the treatment "
+            "jumps, that no check speaks against the place, and that an outcome clearly moved."
         ),
         caveat=(
-            "Scan p-values are fitted-null Monte Carlo p-values, not exact; the density "
-            "diagnostic is valid only on the frozen scan geometry, so oblique projections can "
-            "still hide manipulation."
+            "The comparison holds only close to the cutoff. Something else may change at the same "
+            "place, and no table can rule that out. Checks that could not be made are listed with "
+            "the result."
         ),
         requirements=(_req_min_rows(100), _REQ_BINARY_TREATMENT, _REQ_NUMERIC_FORCING),
     ),
@@ -273,38 +275,42 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
     ),
     MethodFamily(
         name="kink",
-        title="Regression kink (declared cutoffs)",
+        title="Regression kink",
         description=(
-            "A regression kink design uses a policy rule whose slope, not its level, changes at "
-            "a known threshold of a running variable, so the outcome should change slope at the "
-            "same point if the policy matters. In a survey run natex fits local polynomials on "
-            "each side of every user-declared cutoff and reports the slope change "
-            "(right-minus-left), scaled by the policy kink when one is given. A credible verdict "
-            "means a clear, robust slope change at a pre-declared cutoff."
+            "A kink design uses a rule whose slope changes at a known point, such as a benefit "
+            "that stops growing above some income. If the benefit matters, the trend of an "
+            "outcome bends at the same point. natex tests every outcome at every cutoff or date "
+            "you name for a jump in its level and for a bend in its trend, allows for a curved "
+            "background, and corrects for all these tests. A change is credible only if it sits "
+            "at the named point and not at a clearer break elsewhere, if rows do not pile up on "
+            "one side, if no column that is not an outcome changes there too, and if a bend along "
+            "time is abrupt and not part of a smooth curve. It tests points you know; natex sweep "
+            "searches for unknown ones."
         ),
         caveat=(
-            "Conventional local-polynomial Wald inference may retain smoothing bias; a kink in a "
-            "calendar-time running variable is a before/after slope contrast and needs the "
-            "calendar-time caveats, not a density test."
+            "Anything else that changes at the same point looks the same. Along time this is a "
+            "comparison of before and after: other events at that date cannot be told apart from "
+            "the policy."
         ),
         requirements=(_req_min_rows(60), _REQ_NUMERIC_FORCING, _REQ_DECLARED_CUTOFF),
     ),
     MethodFamily(
         name="iv",
-        title="Instrumental variables (honest Lasso selection)",
+        title="Instrumental variables",
         description=(
-            "Instrumental variables recover a causal effect when treatment is confounded, by "
-            "using variables that move the treatment but affect the outcome only through it. In "
-            "a survey run natex screens the declared candidate instruments with a Lasso-based "
-            "first-stage search on a discovery half of the rows and estimates two-stage least "
-            "squares on the held-out estimation half. A credible verdict means instruments were "
-            "selected, the first stage stays strong on the estimation half, and the resulting "
-            "estimate is stable."
+            "An instrument changes who gets a treatment and has no other way to the outcome, such "
+            "as a lottery or a distance. Comparing outcomes along the instrument then shows the "
+            "effect of the treatment even where people chose it themselves. natex takes the "
+            "instruments you name and tries them with every treatment and every outcome in the "
+            "table. It checks that they clearly move the treatment, that they move no other "
+            "column, and that several of them agree. A credible verdict means that these checks "
+            "passed and that an outcome moved after a correction for all pairs tried; the "
+            "interval stays valid when the instrument is weak."
         ),
         caveat=(
-            "Instrument exclusion is untestable from data — the honest discovery/estimation "
-            "split is the guarantee; a weak first stage on either half invalidates the Wald "
-            "interval."
+            "That an instrument has no other way to the outcome can be refuted but never shown. "
+            "The result therefore says how large a second way would have to be to explain it "
+            "away."
         ),
         requirements=(_req_min_rows(80), _REQ_ANY_TREATMENT, _REQ_DECLARED_INSTRUMENTS),
     ),
@@ -328,18 +334,21 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
     ),
     MethodFamily(
         name="bunching",
-        title="Bunching at declared thresholds",
+        title="Bunching",
         description=(
-            "Bunching designs look for excess mass in the distribution of a variable at a "
-            "declared policy threshold — people or firms piling up just at a notch or kink in "
-            "their incentives. In a survey run natex tests for a density break at each "
-            "user-declared threshold with a binned Poisson model of counts near the threshold; "
-            "it never searches for thresholds on its own. A credible verdict means the observed "
-            "pile-up at a declared threshold is unlikely under a smooth density."
+            "When a rule makes it costly to cross a threshold, people stop just before it and pile "
+            "up there. natex counts the rows at every threshold you name and compares them with a "
+            "smooth curve through the rest of the distribution and with other values that are as "
+            "round. It also tests whether the number of rows jumps there, higher all along on one "
+            "side than on the other. A credible verdict means that more rows sit at the threshold "
+            "than these comparisons explain, after a correction for all thresholds. It tests "
+            "thresholds you know; natex sweep searches all positions for jumps in the number of "
+            "rows."
         ),
         caveat=(
-            "Tests run at declared thresholds only — not searched, so no selection correction "
-            "is needed; the density model is a binned-Poisson approximation."
+            "Bunching shows that people respond to the threshold. It measures no effect on "
+            "another outcome, and it warns against comparing the rows on the two sides, because "
+            "they chose their side."
         ),
         requirements=(_req_min_rows(60), _REQ_DECLARED_THRESHOLD),
     ),
@@ -347,24 +356,23 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
         name="dee",
         title="Discovered-experiment ensemble debiasing (DEE)",
         description=(
-            "Discovered-experiment ensembles debias observational effect estimates by finding "
-            "many small pockets of the data where treatment is as-good-as-random, estimating the "
-            "bias of an observational learner inside those pockets, and subtracting a smoothed "
-            "version of that bias elsewhere. In a survey run natex fits the ensemble on the "
-            "declared treatment, forcing, and outcome columns and reports raw versus debiased "
-            "effect estimates. A credible verdict means the discovered experiments cover the "
-            "covariate space well enough for the debiasing to be trustworthy."
+            "Rows with and without a treatment that look alike can still differ in something that "
+            "nobody recorded. At the places where a treatment jumps, the jump in the outcome shows "
+            "the effect without that problem. DEE measures at many such places how far the plain "
+            "comparison of treated and untreated rows is off, and carries a smooth version of "
+            "that error over to all other rows. natex runs it only after a credible "
+            "discontinuity, as a check of that result and never as a finding of its own: it says "
+            "whether the plain comparison holds up."
         ),
         caveat=(
-            "Debiasing quality depends on how well the discovered experiments cover the "
-            "covariate space; the output is a corrected estimate, not a hypothesis test."
+            "That the correction also holds for rows far from these places is an assumption. The "
+            "result is a corrected estimate, not a test."
         ),
         requirements=(
             _req_min_rows(200),
             _REQ_BINARY_TREATMENT,
             _REQ_NUMERIC_FORCING,
             _REQ_OUTCOME,
-            _REQ_GP_EXTRA,
         ),
     ),
 )

@@ -62,21 +62,9 @@ def _holm(p_values: dict[str, float]) -> dict[str, float]:
 
 
 def placebo_tests(dataset: Dataset, d: Discovery, alpha: float = 0.05) -> PlaceboReport:
-    import pandas as pd
-
-    skipped: dict[str, str] = {}
-    usable_cols: list[str] = []
-    for c in dataset.spec.covariates:
-        col = dataset.df[c]
-        if not pd.api.types.is_numeric_dtype(col) and col.nunique() == len(col):
-            # covariates="auto" sweeps in string date/ID columns; a row-unique
-            # column can never be a placebo, and its one-hot levels would each
-            # enter the Holm family as a powerless support-<=1 test, silently
-            # diluting genuine placebo failures (issue #3).
-            skipped[c] = "row-unique non-numeric column (ID/date); excluded before one-hot"
-            continue
-        usable_cols.append(c)
-    Xdf = pd.get_dummies(dataset.df[usable_cols], dtype=float)
+    # Names, ids and long categories never enter the Holm family: their one-hot levels are
+    # powerless tests that dilute the genuine ones (issue #3).
+    Xdf, skipped = dataset.covariate_table()
     non_forcing = [c for c in Xdf.columns if c not in dataset.spec.forcing]
     s = signed_distance(dataset, d)
     side = d.group1.astype(float)
@@ -84,7 +72,9 @@ def placebo_tests(dataset: Dataset, d: Discovery, alpha: float = 0.05) -> Placeb
     p_values: dict[str, float] = {}
     for c in non_forcing:
         yv = Xdf[c].to_numpy(dtype=float)[d.members]
-        if np.var(yv) == 0:
+        known = np.isfinite(yv)  # tested on the rows that report it
+        yv = yv[known]
+        if yv.size == 0 or np.var(yv) == 0:
             skipped[c] = "constant within the neighborhood"
             continue
         vals = np.unique(yv)
@@ -96,9 +86,9 @@ def placebo_tests(dataset: Dataset, d: Discovery, alpha: float = 0.05) -> Placeb
                 # var == 0 guard, which is the minority-count-0 case).
                 skipped[c] = "degenerate 0/1 level (minority count < 2 in the neighborhood)"
                 continue
-        beta, se = hc1_ols(design, yv)
+        beta, se = hc1_ols(design[known], yv)
         t = beta[1] / se[1] if se[1] > 0 else np.nan
-        dof = max(s.size - 4, 1)
+        dof = max(yv.size - 4, 1)
         p_values[c] = float(2 * stats.t.sf(abs(t), dof)) if np.isfinite(t) else float("nan")
     p_holm = _holm(p_values)
     m = sum(1 for p in p_values.values() if not np.isnan(p))

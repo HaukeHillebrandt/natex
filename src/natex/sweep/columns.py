@@ -24,23 +24,28 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import split_cells
 from natex.data.parse import (
     ID_WORDS,
     blanks_missing,
+    code_text,
     dates_to_decimal_years,
     decimal_year_to_date,
     is_calendar_counter,
+    is_code,
+    joined_clocks,
     name_words,
     parse_dates,
     parse_numbers,
     yes_no,
 )
+from natex.data.units import PER_CELL, find_panels
 from natex.sweep.derived import find_copies, raw
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
 
-_SEPARATORS = (";", "|", "\n", ",")
 LEVELS_OF_A_LIMIT = 12  # most distinct values of a legal limit: ages of 18, 19, 21
+KINDS_OF_A_LAW = 6  # most codes for kinds of a law: 0 none, 1 primary, 2 secondary
 
 
 @dataclass
@@ -237,58 +242,13 @@ def _wants_log(v: np.ndarray) -> bool:
     return bool((hi / lo > 20 and logged < raw) or (hi / lo > 4 and raw > 1 and logged < raw / 2))
 
 
-def _split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
-    """Detect list-valued cells ("Google, OpenAI") and return their tokens per row."""
-    for sep in _SEPARATORS:
-        has = text.str.contains(sep, regex=False)
-        if has.mean() < 0.03:
-            continue
-        rows = [[t.strip() for t in cell.split(sep) if t.strip()] for cell in text]
-        tokens = Counter(t for row in rows for t in set(row))
-        total = sum(tokens.values())
-        singles = {cell.strip() for cell in text[~has]}
-        reused = sum(1 for t in tokens if t in singles and tokens[t] > 1)
-        if len(tokens) < 0.5 * total and reused >= 1 and max(map(len, tokens)) <= 60:
-            return sep, rows
-    return None
-
-
 def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
-    """A (unit, time) pair that identifies rows and repeats every unit over time.
-
-    Names and declared ids come before other whole numbers: sales of 12 in one
-    state and 13 in another can identify the rows of a year just as well.
-    """
-    best: Panel | None = None
-    rank = (False, 0)
-    for tv in table.of_kind("time"):
-        for col in df.columns:
-            if col == tv.source or col in table.skipped and "ignored" in table.skipped[col]:
-                continue
-            s = df[col]
-            if pd.api.types.is_float_dtype(s) and not np.all(
-                (v := s.dropna().to_numpy(dtype=float)) == np.round(v)
-            ):
-                continue
-            if any(v.source == col and v.kind == "time" for v in table.variables):
-                continue
-            keep = s.notna().to_numpy() & np.isfinite(tv.values)
-            n = int(keep.sum())
-            units = s[keep].astype(str).to_numpy()
-            n_units = np.unique(units).size
-            if n < 20 or n_units < 2 or n_units > n / 3:
-                continue
-            pairs = pd.DataFrame({"u": units, "t": tv.values[keep]}).drop_duplicates()
-            if len(pairs) < 0.95 * n or pairs.groupby("u").size().median() < 4:
-                continue
-            # A table of dated events is not a panel: units must share their times.
-            if (pairs.groupby("t")["u"].transform("size") >= 2).mean() < 0.5:
-                continue
-            found = Panel(str(col), tv.source, int(n_units), int(np.unique(tv.values[keep]).size))
-            named = not pd.api.types.is_numeric_dtype(s) or bool(name_words(col) & ID_WORDS)
-            if (named, found.n_units) > rank:
-                best, rank = found, (named, found.n_units)
-    return best
+    """A unit and a time that identify the rows: rows of one unit are not independent."""
+    used = df[[c for c in df.columns if "ignored" not in table.skipped.get(str(c), "")]]
+    for p in find_panels(used, {v.source: v.values for v in table.of_kind("time")}):
+        if p.per_cell <= PER_CELL:
+            return Panel(p.unit, p.time, p.n_units, p.n_times)
+    return None
 
 
 def _read_laws(table: ColumnTable, keep) -> None:
@@ -296,7 +256,8 @@ def _read_laws(table: ColumnTable, keep) -> None:
 
     A law that starts in October is often recorded as 0, 0, 0.25, 1, 1: it becomes the yes/no
     column that it stands for. A limit that moves, such as a drinking age of 18, then 19.5,
-    then 21, becomes "minage rises". Neither is an outcome.
+    then 21, becomes "minage rises". A few codes that come and go, such as 0 for no seat belt
+    law and 1 and 2 for two kinds of it, become a policy each. None of them is an outcome.
     """
     ids = table.units[table.panel.unit]
     when = next(v for v in table.of_kind("time") if v.source == table.panel.time).values
@@ -314,7 +275,8 @@ def _read_laws(table: ColumnTable, keep) -> None:
             v.values = np.where(np.isfinite(v.values), (raw(v) >= 0.5) * 1.0, np.nan)
             v.kind, v.transform, v.law = "binary", "flag", True
             continue
-        if np.unique(known).size > LEVELS_OF_A_LIMIT:
+        levels = np.unique(known)
+        if levels.size > LEVELS_OF_A_LIMIT:
             continue
         flag, change = np.full(table.n, np.nan), {}
         for u in np.unique(who[who >= 0]):
@@ -325,8 +287,15 @@ def _read_laws(table: ColumnTable, keep) -> None:
                 change[u] = path[0], path[-1] - path[0]
         up = sum(d > 0 for _, d in change.values())
         down = sum(d < 0 for _, d in change.values())
+        at, note = table.variables.index(v), f"{v.key} hardly ever changes within a unit: it is "
         if len(change) < 0.8 * np.unique(who[who >= 0]).size or max(up, down) < 0.8 * (up + down):
-            continue  # it goes up and down like anything that is counted
+            if levels.size <= KINDS_OF_A_LAW and np.all(levels == np.round(levels)):
+                table.variables[at: at + 1] = [Variable(
+                    f"{v.key} = {format_number(q)}", v.source, "binary",
+                    np.where(np.isfinite(v.values), (raw(v) == q) * 1.0, np.nan), "level",
+                    level=format_number(q), law=True) for q in levels]
+                table.notes.append(note + "read as kinds of a rule, not as an outcome")
+            continue
         for u, (start, d) in change.items():
             rows = ids == u
             if d == 0:
@@ -335,10 +304,8 @@ def _read_laws(table: ColumnTable, keep) -> None:
                 flag[rows] = np.where(np.isfinite(v.values[rows]), (
                     (raw(v)[rows] - start) / d >= 0.5) * 1.0, np.nan)
         name = f"{v.key} {'rises' if up >= down else 'falls'}"
-        table.variables[table.variables.index(v)] = Variable(
-            name, v.source, "binary", flag, "flag", law=True)
-        table.notes.append(f"{v.key} hardly ever changes within a {table.panel.unit}: it is read "
-                           "as a rule that changes, not as an outcome")
+        table.variables[at] = Variable(name, v.source, "binary", flag, "flag", law=True)
+        table.notes.append(note + "read as a rule that changes, not as an outcome")
 
 
 def _find_pairs(df: pd.DataFrame, table: ColumnTable) -> np.ndarray | None:
@@ -399,7 +366,8 @@ def build_table(
         sig = np.nan_to_num(v.values, nan=-9.87e99).tobytes()
         twin = seen.get(sig)
         if twin is not None:
-            twin.aliases.append(v.key)
+            if v.key != twin.key:
+                twin.aliases.append(v.key)
             return
         seen[sig] = v
         table.variables.append(v)
@@ -443,15 +411,21 @@ def build_table(
             add(Variable(name, name, "binary", answer, "flag"))
             continue
 
-        number = None
+        when = parse_dates(s)
+        if when is not None:
+            add(Variable(name, name, "time", when, "date"))
+            continue
         if pd.api.types.is_numeric_dtype(s):
             number = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         else:
-            when = parse_dates(s)
-            if when is not None:
-                add(Variable(name, name, "time", when, "date"))
-                continue
             number = parse_numbers(s)
+        if number is not None and distinct > 2 and is_code(name, number):
+            if distinct == n_present:
+                if not made:
+                    table.skipped[name] = "row identifier"
+                continue
+            df[col] = code_text(number)  # state 36 is a category
+            values, number = df[col][present], None
         if number is not None:
             number = np.where(np.isfinite(number), number, np.nan)
             v = number[np.isfinite(number)]
@@ -469,12 +443,9 @@ def build_table(
                 key = name if plain else f"{name} = {format_number(levels[1])}"
                 add(Variable(key, name, "binary", flag, "flag"))
                 continue
-            if name_words(name) & ID_WORDS and levels.size == v.size:
-                if not made:
-                    table.skipped[name] = "row identifier"
-                continue
             if is_calendar_counter(name, number):
-                add(Variable(name, name, "time", number, "identity"))
+                dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
+                add(Variable(name, name, "time", number, "date" if dated else "identity"))
                 continue
             if _wants_log(v):
                 with np.errstate(divide="ignore", invalid="ignore"):
@@ -485,7 +456,7 @@ def build_table(
 
         # ---- text: categories, lists of categories, or free text / names ----
         text = values.astype(str).str.strip()
-        split = _split_cells(text)
+        split = split_cells(text)
         if split is not None:
             _, rows = split
             counts = Counter(t for row in rows for t in set(row))
@@ -516,6 +487,13 @@ def build_table(
             ind[where] = [float(level in row) for row in rows]
             add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level))
 
+    clocks = {v.source: v.values for v in table.of_kind("time")}
+    for name, clock in joined_clocks(df.drop(columns=list(ignore)).assign(**clocks)).items():
+        add(Variable(name, name, "time", clock, "date"))
+        part = name.split(" + ")[1]
+        for v in table.variables:
+            if v.source == part and v.kind == "time":
+                v.kind = "numeric"  # the month of the year comes round again
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():
         table.units[name] = _level_ids(cat)

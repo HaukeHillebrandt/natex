@@ -261,24 +261,6 @@ def test_sc_aggregates_two_ever_treated_units(tmp_path):
 # ---------------------------------------------------------------- dee
 
 
-def test_dee_gate_no_gp_extra(monkeypatch, tmp_path):
-    """find_spec -> None for torch/gpytorch: dee never runs and the reason
-    names the extra. With find_spec real and torch actually absent (core-only
-    CI) the same skip holds through the identical predicate."""
-    real = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util, "find_spec",
-        lambda name, *a: None if name in ("torch", "gpytorch") else real(name, *a),
-    )
-    df = pd.DataFrame(np.random.default_rng(0).normal(size=(250, 4)),
-                      columns=[f"x{i}" for i in range(4)])
-    res = survey(df, rng=np.random.default_rng(1), out_dir=tmp_path / "out")
-    dee = res.families["dee"]
-    assert dee.status == "skipped"
-    assert 'natex-discovery[gp]' in dee.reason
-    assert dee.applicability["heuristic"]["status"] == "inapplicable"
-
-
 def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
     """Issue #34: ``placebo_passed`` is None (not True) for a vacuous battery;
     the rdd gate must not misread that null as a FAILED battery — a scan that

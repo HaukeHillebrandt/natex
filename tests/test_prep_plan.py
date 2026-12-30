@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.parse import typed_frame
 from natex.intake.prep import OPS, ROLES, PrepFilter, PrepPlan, Subsample
 
 
@@ -103,6 +104,14 @@ def test_json_round_trip_applies_identically() -> None:
     assert log1 == log2
 
 
+def test_dropping_a_category_drops_the_yes_no_columns_made_from_it() -> None:
+    df = typed_frame(pd.DataFrame({"tier": ["gold", "tin", "zinc"] * 30, "x": range(90)}))[0]
+    assert list(df.columns) == ["tier", "x", "tier = gold", "tier = tin", "tier = zinc"]
+    out, log = PrepPlan(drop_cols=["tier"]).apply(df)
+    assert list(out.columns) == ["x"]
+    assert log == ["drop columns: ['tier', 'tier = gold', 'tier = tin', 'tier = zinc']"]
+
+
 def test_empty_result_after_filters_logged() -> None:
     df = golden_df()
     plan = PrepPlan(filters=[PrepFilter(col="pretest", op=">", value=1e9)])
@@ -172,10 +181,12 @@ def test_rejects_unknown_role_by_name() -> None:
         plan.validate_against(golden_df())
 
 
-def test_rejects_two_outcomes() -> None:
-    plan = PrepPlan(column_roles={"score": "outcome", "pretest": "outcome"})
-    with pytest.raises(ValueError, match="outcome"):
-        plan.validate_against(golden_df())
+def test_several_outcomes_but_one_treatment_time_and_unit() -> None:
+    PrepPlan(column_roles={"score": "outcome", "pretest": "outcome"}).validate_against(golden_df())
+    for role in ("treatment", "time", "unit"):
+        plan = PrepPlan(column_roles={"score": role, "pretest": role})
+        with pytest.raises(ValueError, match=f"role '{role}' assigned to multiple columns"):
+            plan.validate_against(golden_df())
 
 
 def test_rejects_bins_below_two() -> None:

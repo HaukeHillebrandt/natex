@@ -26,6 +26,8 @@ family sub-generator (calibrated through the CLI across seeds 0-3: iv tau
 import json
 
 import numpy as np
+import pandas as pd
+import typer
 from typer.testing import CliRunner
 
 from natex.cli import app
@@ -164,6 +166,24 @@ def test_cli_survey_unknown_backend(tmp_path):
     assert result.exit_code == 2
     assert "bogus" in result.output
     assert not (tmp_path / "out" / "survey.json").exists()
+
+
+def test_cli_survey_takes_one_value_of_a_category_as_the_treatment(tmp_path, monkeypatch):
+    """The file has a column tier; "tier = gold" is made when it is read."""
+    rng = np.random.default_rng(0)
+    csv, asked = tmp_path / "customers.csv", []
+    pd.DataFrame({"points": rng.normal(size=90), "tier": rng.choice(["basic", "silver", "gold"], 90)}
+                 ).to_csv(csv, index=False)
+
+    def stop(*args, treatment, **kwargs):
+        asked.append(treatment)
+        raise typer.Exit
+
+    monkeypatch.setattr("natex.cli.run_survey", stop)
+    assert runner.invoke(app, ["survey", str(csv), "--treatment", "tier = gold"]).exit_code == 0
+    refused = runner.invoke(app, ["survey", str(csv), "--treatment", "tier = bronze"])
+    assert refused.exit_code == 2 and "no column 'tier = bronze'" in refused.output
+    assert asked == ["tier = gold"]
 
 
 def test_cli_survey_repeated_cutoffs_on_one_column_all_run(tmp_path):

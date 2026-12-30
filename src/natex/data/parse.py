@@ -3,7 +3,8 @@
 Every command reads a table through :func:`typed_frame`, so that "2022-11-30",
 "$1,200" and "Yes" mean the same thing everywhere. Dates become decimal years
 (2020.5 is 2 July 2020): one numeric scale, slopes per year, no special cases.
-Reading looks at one column at a time, never at the relation between columns.
+What a column is (a clock, a code, an answer) is read from its own values and from whole
+words of its name, never from how it goes together with a possible outcome.
 """
 
 from __future__ import annotations
@@ -14,34 +15,65 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import FEW, level_flags
+
 TRUE_WORDS = {"yes", "true", "y", "t"}
 FALSE_WORDS = {"no", "false", "n", "f"}
 
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
-_TIME_WORDS = {
-    "year", "years", "yr", "fy", "date", "month", "quarter", "week", "day", "time", "t",
-    "period", "wave", "timestamp", "round",
+# Words for a moment, words that may also mean a stretch of time ("training time", "benefit
+# days"), and words that make a stretch count from an event ("days since launch").
+_YEAR = {"year", "yr", "fy", "decade", "season"}
+_STAMP = {"date", "datetime", "timestamp"}
+_MOMENT = _YEAR | _STAMP | {"semester", "quarter", "qtr", "month", "week", "day", "wave", "round"}
+_STRETCH = {
+    "time", "t", "period", "periods", "years", "yrs", "quarters", "months", "weeks", "days",
+    "waves", "rounds",
 }
-# A duration, rate or duration-like quantity is a measurement, not a calendar.
-_NOT_CALENDAR = {
-    "hours", "minutes", "seconds", "duration", "training", "lifetime", "per", "count", "value",
-    "remaining", "elapsed", "age",
-}
+_TIME = _MOMENT | _STRETCH
+_SINCE = {"since", "after", "before", "until"}
+_PARTS = {"month": 12, "mon": 12, "quarter": 4, "qtr": 4}
+_SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
+_PREPOSITIONS = {"of", "to", "in", "per", "for", "by", "from", "on", "at"}
+_NUMBERED = {"id", "index", "idx", "no", "nr", "num", "number"}
 ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", "doi", "unnamed"}
+# Whole numbers under these words tell things apart: person_id, zip code, state.
+_ID = {"id", "ids", "uuid"}
+_CODE = {
+    "code", "codes", "url", "link", "links", "doi", "isbn", "fips", "zip", "zipcode", "postcode",
+    "msa", "sic", "naics", "permno", "gvkey", "cusip",
+}
+_THING = {
+    "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
+    "village", "zone", "station", "tract", "precinct", "firm", "company", "store", "shop", "plant",
+    "school", "hospital", "clinic", "bank", "branch", "site", "household", "person", "individual",
+    "patient", "participant", "respondent", "subject", "student", "pupil", "teacher", "judge",
+    "officer", "user", "customer", "client", "worker", "employee", "player", "team", "product",
+    "brand", "sku", "unit", "entity",
+}
+_ROW = ID_WORDS | {"row", "no", "nr", "num", "number"}
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+_CLOCK_TIME = r"(?:[T ]\d{1,2}:\d{2}.*)?"
 _DATE_TEXT = re.compile(
-    r"^\s*(?:"
-    r"\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?(?:[T ]\d{1,2}:\d{2}.*)?"  # 2023-05, 2023-05-04, ...
-    r"|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?:[T ]\d{1,2}:\d{2}.*)?"  # 5/4/2023
-    rf"|{_MONTH}\.?,?\s+\d{{4}}"  # May 2023
+    r"^\s*(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:"
+    rf"\d{{4}}(?:[-/]\d{{1,2}}(?:[-/]\d{{1,2}})?|\.\d{{1,2}}\.\d{{1,2}}){_CLOCK_TIME}"  # 2023-05-04
+    rf"|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}{_CLOCK_TIME}"  # 5/4/2023
+    r"|\d{1,2}[-/]\d{4}"  # 05/2023
+    rf"|{_MONTH}\.?,?[-/\s]+\d{{4}}"  # May 2023, May-2023
     rf"|{_MONTH}\.?\s+\d{{1,2}},?\s+\d{{4}}"  # May 4, 2023
     rf"|\d{{1,2}}\.?[-\s]{_MONTH}\.?,?[-\s]\d{{2,4}}"  # 4 May 2023
-    r"|\d{4}[-\s]?q[1-4]"  # 2023Q2
+    r"|\d{4}[-\s]?(?:q[1-4]|m\d{1,2})|q[1-4][-/\s]*\d{4}"  # 2023Q2, 2023M05, Q2 2023
     r")\s*$",
     re.IGNORECASE,
 )
-_QUARTER = re.compile(r"^\s*(\d{4})[-\s]?q([1-4])\s*$", re.IGNORECASE)
-_NUMBER_TEXT = re.compile(r"^\s*[-+]?[$€£]?\s*[-+]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*%?\s*$")
+_QUARTER = re.compile(r"^\s*(?:(\d{4})[-\s]?q([1-4])|q([1-4])[-/\s]*(\d{4}))\s*$", re.IGNORECASE)
+_YEAR_M_MONTH = re.compile(r"^\s*(\d{4})[-\s]?m(\d{1,2})\s*$", re.IGNORECASE)
+_TWO_THEN_YEAR = r"^\s*(?:[a-z]+\.?,?\s+)?(\d{1,2})([-/.])(\d{1,2})[-/.]\d{2,4}"
+_SIGN = r"^\s*[-+]?[$€£]?\s*[-+]?"
+_END = r"(?:[eE][-+]?\d+)?\s*%?\s*$"
+# 1,200.50 and 12,34,567; then, where commas are decimals, 1.200,50 and 12,5
+_NUMBER_TEXT = re.compile(rf"{_SIGN}(?:(?:\d{{1,3}}(?:,\d{{2,3}})*,\d{{3}}|\d+)\.?\d*|\.\d+){_END}")
+_DECIMAL_COMMA = re.compile(rf"{_SIGN}(?:\d{{1,3}}(?:\.\d{{3}})+|\d+)(?:,\d+)?{_END}")
 
 
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
@@ -55,51 +87,201 @@ def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
 
 
 def decimal_year_to_date(x: float) -> pd.Timestamp:
+    """The nearest day. A twelfth of a year that is no whole day is the first of a month:
+    series of months are often written 2005.0, 2005.083, 2005.167."""
     year = int(np.floor(x))
-    days = 366 if pd.Timestamp(year=year, month=1, day=1).is_leap_year else 365
-    return pd.Timestamp(year=year, month=1, day=1) + pd.Timedelta(days=round((x - year) * days))
+    first = pd.Timestamp(year=year, month=1, day=1)
+    day, month = (x - year) * (366 if first.is_leap_year else 365), (x - year) * 12
+    if abs(day - round(day)) > 1e-6 and abs(month - round(month)) < 0.01:
+        return first + pd.DateOffset(months=round(month))
+    return first + pd.Timedelta(days=round(day))
 
 
 def name_words(name: str) -> set[str]:
     return {w.lower() for w in _WORD.findall(str(name))}
 
 
-def parse_dates(s: pd.Series) -> np.ndarray | None:
-    text = s.dropna().astype(str)
-    if text.empty or text.str.match(_DATE_TEXT).mean() < 0.85:
+def name_parts(name: str) -> tuple[list[str], list[str]]:
+    """The words of a column name up to a preposition, and the words from there on.
+
+    The last word of the first part says what is measured: the number of patients is a
+    number, and sales per store are sales.
+    """
+    words = [w.lower() for w in _WORD.findall(str(name))]
+    cut = next((i for i, w in enumerate(words) if w in _PREPOSITIONS), len(words))
+    return words[:cut], words[cut:]
+
+
+def _day_first(text: pd.Series) -> bool:
+    """Whether 04/05/2023 is 4 May. One answer for the whole column.
+
+    A number above 12 settles it; a number that never changes is the day (the first of
+    every month); otherwise dots mean day first (04.05.2023) and other signs month first.
+    """
+    parts = text.str.extract(_TWO_THEN_YEAR, flags=re.IGNORECASE).dropna()
+    one, two = parts[0].astype(int), parts[2].astype(int)
+    if parts.empty or (one > 12).any() != (two > 12).any():
+        return bool((one > 12).any())
+    if (one.nunique() == 1) != (two.nunique() == 1):
+        return one.nunique() == 1
+    return bool((parts[1] == ".").mean() > 0.5)
+
+
+def _coded_dates(x: np.ndarray) -> np.ndarray | None:
+    """202305 and 20230504 as decimal years, if every number is such a date; else None."""
+    v = x[np.isfinite(x)]
+    if v.size == 0 or np.any(v != np.round(v)):
         return None
+    for low, high, form in ((180001, 220012, "%Y%m"), (18000101, 22001231, "%Y%m%d")):
+        if low <= v.min() and v.max() <= high:
+            text = pd.Series(x).map("{:.0f}".format, na_action="ignore")
+            when = pd.to_datetime(text, format=form, errors="coerce")
+            if when.notna().sum() == v.size:
+                return dates_to_decimal_years(when)
+    return None
+
+
+def parse_dates(s: pd.Series) -> np.ndarray | None:
+    """A column of dates, as text or as numbers like 202305, in decimal years; else None.
+
+    Only one number in eight ends in a valid month, so three different ones that all do
+    are no accident.
+    """
+    numeric = pd.api.types.is_numeric_dtype(s)
+    text = s.dropna().astype(str)
+    if numeric or text.empty or text.str.match(_DATE_TEXT).mean() < 0.85:
+        x = s.to_numpy(dtype=float, na_value=np.nan) if numeric else parse_numbers(s)
+        return None if x is None or np.unique(x[np.isfinite(x)]).size < 3 else _coded_dates(x)
     clean = s.astype("string").str.replace(
-        _QUARTER, lambda m: f"{m.group(1)}-{3 * int(m.group(2)) - 2:02d}-01", regex=True
-    )
+        _QUARTER, lambda m: f"{m[1] or m[4]}-{3 * int(m[2] or m[3]) - 2:02d}-01", regex=True
+    ).str.replace(_YEAR_M_MONTH, lambda m: f"{m[1]}-{int(m[2]):02d}", regex=True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True)
+        parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True,
+                                dayfirst=_day_first(text))
     if parsed.notna().sum() < 0.85 * len(text):
         return None
     return dates_to_decimal_years(parsed.dt.tz_localize(None))
 
 
 def parse_numbers(s: pd.Series) -> np.ndarray | None:
+    """"$1,200", "12%" and "12,5" as numbers, if nearly every cell is one; else None."""
     text = s.dropna().astype(str)
-    if text.empty or text.str.match(_NUMBER_TEXT).mean() < 0.9:
+    if text.empty:
         return None
-    clean = s.astype("string").str.replace(r"[$€£,%\s]", "", regex=True)
+    clean = s.astype("string").str.replace(r"[$€£%\s]", "", regex=True)
+    if text.str.match(_NUMBER_TEXT).mean() >= 0.9:
+        clean = clean.str.replace(",", "", regex=False)
+    elif text.str.match(_DECIMAL_COMMA).mean() >= 0.9:
+        clean = clean.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    else:
+        return None
     return pd.to_numeric(clean, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
 
 
-def is_calendar_counter(name: str, x: np.ndarray) -> bool:
-    """Integer-valued column whose NAME says calendar (whole words) — years, weeks, waves."""
-    words = name_words(name)
-    if not words & _TIME_WORDS or words & _NOT_CALENDAR:
-        return False
+def _time_words(name: str) -> str | None:
+    """How a column name speaks of time, read as whole words; None when it does not.
+
+    "stamp" (start date), "year" (birth year), "count" (week, survey wave, time), "since"
+    (days since launch) or "part" (year built: a year among other words). The last word
+    before a preposition says what is measured: a sales month is a month, but month sales
+    are sales; and the time to failure, benefit days, years of education or the time
+    since one's own last visit are lengths of time, which are measurements.
+    """
+    words, rest = name_parts(name)
+    said = name_words(name)
+    if _SINCE & said and said & (_TIME | _SHORT):
+        return None if said & {"birth", "last"} else "since"
+    if len(words) > 1 and words[-1] in _SHORT and words[-2] in {"time", "t"}:
+        words.pop()  # time (hours)
+    rest, numbered = set(rest), set(words) & _NUMBERED
+    head = [w for w in words if w not in _NUMBERED]
+    if not head or rest & _TIME:  # day of week, year to date
+        return None
+    if head[-1] in _STRETCH:
+        others = set(head) - _TIME - {"event", "relative", "calendar"}
+        return None if others or rest or numbered and head[-1].endswith("s") else "count"
+    if head[-1] in _MOMENT:
+        return "stamp" if head[-1] in _STAMP else "year" if head[-1] in _YEAR else "count"
+    return "part" if set(head) & _YEAR else None
+
+
+def are_dates(x: np.ndarray) -> bool:
+    """Decimal years that all stand for a day of the calendar: dates read earlier."""
     v = x[np.isfinite(x)]
-    if v.size == 0 or np.any(v != np.round(v)):
+    if v.size == 0 or v.min() < 1500 or v.max() >= 2300:
         return False
-    if words & {"year", "years", "yr", "fy"}:
-        return bool(v.min() >= 1000 and v.max() <= 2300) or np.unique(v).size <= 200
-    distinct = np.unique(v)
-    # a counter is dense: most integers between its ends occur
-    return bool(distinct.size >= 0.5 * (distinct[-1] - distinct[0] + 1))
+    year = np.floor(v)
+    leap = (year % 4 == 0) & ((year % 100 != 0) | (year % 400 == 0))
+    day = (v - year) * np.where(leap, 366.0, 365.0)
+    return bool(np.any(v != year) and np.all(np.abs(day - np.round(day)) < 1e-6))
+
+
+def _counts(v: np.ndarray) -> bool:
+    """Even steps (1, 2, 3 or 0.5, 1.0, 1.5), most of which occur."""
+    u = np.unique(v)
+    if u.size < 2:
+        return False
+    steps = np.diff(u) / np.diff(u).min()
+    return bool(np.all(np.abs(steps - np.round(steps)) < 0.05) and u.size > 0.5 * steps.sum())
+
+
+def _in_order(v: np.ndarray) -> bool:
+    """One row after the other: every value later (or every value earlier) than the last."""
+    step = np.diff(v)
+    return v.size >= 5 and bool(np.all(step > 0) or np.all(step < 0))
+
+
+def is_calendar_counter(name: str, x: np.ndarray) -> bool:
+    """Whether a column of numbers is a clock: dates, years, weeks, waves, days since an event.
+
+    Name and values must agree. The name is read as whole words (:func:`_time_words`), so
+    "candidate" and "sentiment" say nothing about time; the values have to count on or
+    lie in the calendar, so a score called t_1 or weeks_z stays a score. Two kinds of values
+    need no name: decimal years that are whole days, and years of the 20th and 21st
+    century that follow each other and repeat.
+    """
+    v = x[np.isfinite(x)]
+    if v.size == 0:
+        return False
+    if are_dates(v):
+        return True
+    said, words, u = _time_words(name), name_words(name), np.unique(v)
+    whole = bool(np.all(v == np.round(v)))
+    if said is None:
+        return bool(whole and u.size >= 5 and u[0] >= 1900 and u[-1] <= 2035 and _counts(v)
+                    and (v.size >= 2 * u.size or _in_order(v)))
+    if set(u) <= {0.0, 1.0}:  # before and after; "T" and "first year" are answers instead
+        return not words - _TIME - _NUMBERED and words != {"t"}
+    if said in ("year", "stamp", "part") and u[0] >= 1000 and u[-1] <= 2300:
+        return whole or said != "part"
+    if said in ("since", "stamp") and whole:
+        return True
+    return said != "part" and (_counts(v) or _in_order(v))
+
+
+def is_code(name: str, x: np.ndarray) -> bool:
+    """Whether a column of numbers names things: person_id 1007, state 36, numbered rows.
+
+    A code measures nothing, so nothing can jump along it and it is no outcome either.
+    The last word of the name decides, so patient_age and class_size are measured. An
+    "index" is a code only where it numbers the rows; a price index is not.
+    """
+    v = x[np.isfinite(x)]
+    words, rest = name_parts(name)
+    words = [w for w in words if not w.isdigit()]
+    if v.size == 0 or not words or np.any(v != np.round(v)):
+        return False
+    if _ID & set(words) or words[-1] in _CODE | _THING:
+        return True
+    if rest or not _ROW & set(words) or np.unique(v).size < v.size:
+        return False  # the number of patients is a number, and row numbers never repeat
+    return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
+
+
+def code_text(x: np.ndarray) -> pd.Series:
+    """Codes as the names they are: 36.0 -> "36"."""
+    return pd.Series(x, dtype=object).map("{:.0f}".format, na_action="ignore")
 
 
 def blanks_missing(s: pd.Series) -> pd.Series:
@@ -124,37 +306,113 @@ def yes_no(s: pd.Series) -> np.ndarray | None:
                      for v in s])
 
 
+def _part_of_year(s: pd.Series) -> np.ndarray:
+    """1 to 12 for months and 1 to 4 for quarters, also when written March, Mar or Q2."""
+    if pd.api.types.is_numeric_dtype(s):
+        return s.to_numpy(dtype=float, na_value=np.nan)
+    text = s.astype(str).str.strip()
+    month = pd.to_datetime(text.str[:3], format="%b", errors="coerce").dt.month
+    number = pd.to_numeric(text.str.lstrip("Qq"), errors="coerce")
+    return month.fillna(number).to_numpy(dtype=float)
+
+
+def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
+    """A year column and its month or quarter column as one clock, "year + month".
+
+    They belong together when the rest of their names agrees (sale_year, sale_month).
+    Nothing is made when a column of dates, already in decimal years, has the same years.
+    """
+    words = {c: name_parts(c)[0] for c in df.columns if not pd.api.types.is_bool_dtype(df[c])}
+    made: dict[str, np.ndarray] = {}
+    for year in [c for c, w in words.items() if w and w[-1] in {"year", "yr", "fy"}]:
+        y = pd.to_numeric(df[year], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        for part in [c for c, w in words.items() if w and w[-1] in _PARTS]:
+            name, most = f"{year} + {part}", _PARTS[words[part][-1]]
+            if words[part][:-1] != words[year][:-1] or name in df.columns:
+                continue
+            m = _part_of_year(df[part])
+            ok = np.isfinite(y) & np.isfinite(m)
+            if np.unique(m[ok]).size < 2 or not (
+                set(m[ok]) <= set(range(1, most + 1)) and set(y[ok]) <= set(range(1700, 2201))
+            ):
+                continue
+            dates = [x for c in df if pd.api.types.is_numeric_dtype(df[c])
+                     and are_dates(x := df[c].to_numpy(dtype=float, na_value=np.nan))]
+            if any(np.mean(np.floor(x)[ok] == y[ok]) > 0.95 for x in dates):
+                continue
+            first = pd.DataFrame({"year": y[ok], "month": (m[ok] - 1) * 12 / most + 1, "day": 1})
+            made[name] = np.full(len(df), np.nan)
+            made[name][ok] = dates_to_decimal_years(pd.to_datetime(first))
+    return made
+
+
+def measured(df: pd.DataFrame) -> dict[str, np.ndarray]:
+    """The numbers of a table that has been read: no codes and no yes/no columns."""
+    numbers = {str(c): df[c].to_numpy(dtype=float, na_value=np.nan)
+               for c in df.columns if pd.api.types.is_numeric_dtype(df[c])}
+    return {c: x for c, x in numbers.items()
+            if not is_code(c, x) and np.unique(x[np.isfinite(x)]).size > 2}
+
+
 def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     """``df`` with dates, numbers and yes/no answers as numbers, and what was read as what.
 
-    The second value maps each converted column to "date" (decimal years),
-    "number" or "yes/no" (1/0; also for a column coded 1/2, where 2 becomes 1).
-    Names, categories and free text stay as they are. Reading a frame twice
-    changes nothing.
+    The second value maps each converted column to "date" (decimal years), "number",
+    "yes/no" (1/0), or, for a column with two other numbers, to what counts as 1
+    ("5.05 counts as 1, 4.25 as 0"), unless it counts periods or names things. Names,
+    categories and free text stay as they are.
+
+    Columns are added at the end: one clock for a year and a month column ("year + month"),
+    and yes/no columns for the frequent values of categories ("tier = gold", see
+    :mod:`natex.data.levels`). Reading a frame twice changes nothing.
     """
     out = df.copy()
     read_as: dict[str, str] = {}
+    categories: dict[str, pd.Series] = {}
     for name in df.columns:
         s = blanks_missing(df[name])
         if pd.api.types.is_datetime64_any_dtype(s):
             stamp = s.dt.tz_localize(None) if getattr(s.dt, "tz", None) is not None else s
             out[name], read_as[str(name)] = dates_to_decimal_years(stamp), "date"
-        elif (flag := yes_no(s)) is not None:
+            continue
+        if (flag := yes_no(s)) is not None:
             out[name], read_as[str(name)] = flag, "yes/no"
-        elif pd.api.types.is_numeric_dtype(s):
-            if set(pd.unique(s.dropna()).tolist()) == {1, 2}:
-                out[name], read_as[str(name)] = s.to_numpy(dtype=float, na_value=np.nan) - 1, "yes/no"
-        elif (when := parse_dates(s)) is not None:
+            continue
+        if (when := parse_dates(s)) is not None:
             out[name], read_as[str(name)] = when, "date"
-        elif (number := parse_numbers(s)) is not None:
-            out[name], read_as[str(name)] = number, "number"
-    return out, read_as
+            continue
+        if pd.api.types.is_numeric_dtype(s):
+            x = s.to_numpy(dtype=float, na_value=np.nan)
+        elif (x := parse_numbers(s)) is not None:
+            out[name], read_as[str(name)] = x, "number"
+        elif s.notna().any():
+            categories[str(name)] = s
+            continue
+        else:
+            continue
+        if is_code(name, x):
+            categories[str(name)] = code_text(x)
+            continue
+        values, count = np.unique(x[np.isfinite(x)], return_counts=True)
+        if values.size == 2 and count.min() >= FEW and set(values) != {0.0, 1.0} \
+                and not is_calendar_counter(name, x):
+            out[name] = np.where(np.isfinite(x), (x == values[1]).astype(float), np.nan)
+            read_as[str(name)] = f"{values[1]:g} counts as 1, {values[0]:g} as 0"
+    for name, clock in joined_clocks(out).items():
+        out[name], read_as[name] = clock, "date"
+    names = [str(c) for c in out.columns]
+    return out.assign(**level_flags(categories, names, measured(out))), read_as
 
 
-def read_value(raw: object) -> float:
-    """A number or a date ("2022-11-30", "May 2023", "2023Q2") on the scale of the tables."""
+def read_value(raw: object, date: bool = False) -> float:
+    """A number or a date ("2022-11-30", "May 2023", "2023Q2") on the scale of the tables.
+
+    ``date`` says that the column holds dates, so that 202305 is May 2023 there as well.
+    """
     try:
-        return float(raw)  # type: ignore[arg-type]
+        value = float(raw)  # type: ignore[arg-type]
+        when = _coded_dates(np.array([value])) if date else None
+        return value if when is None else float(when[0])
     except (TypeError, ValueError):
         when = parse_dates(pd.Series([str(raw)]))
     if when is None or not np.isfinite(when[0]):

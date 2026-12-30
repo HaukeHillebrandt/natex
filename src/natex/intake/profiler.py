@@ -4,22 +4,18 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import re
-from collections.abc import Collection
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import typed_frame
+from natex.data.levels import MOST_GROUPS, Category, cut_from, made_from
+from natex.data.parse import code_text, is_calendar_counter, is_code, measured, typed_frame
+from natex.data.units import PER_CELL, find_panels
 
-# Calendar-time columns by name: dates and calendar units anywhere in the
-# name, plus elapsed-time running variables ("days", "days_since_o1", "wave",
-# "period", "t") as whole tokens — so "holiday" or "payday" never match.
-_TIME_NAME = re.compile(
-    r"date|time|year|month|quarter|(^|_)(day|days|week|weeks|period|periods|wave|waves|t)($|_)",
-    re.IGNORECASE,
-)
+
+FEW_VALUES = 6  # different numbers that something to jump along needs
 
 
 @dataclass
@@ -31,50 +27,76 @@ class ColumnProfile:
     is_numeric: bool
     is_binary: bool
     is_time_like: bool
-    # Structural-missingness evidence (issue #6): positional row index of the
-    # first non-missing cell (None if the column is entirely missing), and the
-    # fraction of the column's missing cells that lie in the all-missing row
-    # prefix before it (None — never 0.0 — when the column has no missing cell).
-    first_valid_index: int | None = None
-    prefix_missing_frac: float | None = None
-    # Numeric, fully observed, and non-decreasing in row order: such a column
-    # can express a row boundary as a declarative ``>=`` filter (issue #6).
-    is_monotone: bool = False
+    is_code: bool = False  # a name written in digits, such as person 1007
+    made_from: str | None = None  # the category behind a yes/no column "tier = gold"
+    cut_from: str | None = None  # the number behind a category such as an age group
+    is_monotone: bool = False  # a complete number that never falls from row to row
 
 
 @dataclass
 class IntakeProfile:
     n_rows: int
     columns: list[ColumnProfile]
+    # (unit, time) pairs, the best one first, and those of them with several rows per unit
+    # and time: people in states over years are a panel of states once they are averaged.
     panel_candidates: list[tuple[str, str]] = field(default_factory=list)
+    cells_to_average: list[tuple[str, str]] = field(default_factory=list)
+    # Numbers that a treatment could jump along; columns with two values, which can be
+    # treatments and outcomes; and single values of longer categories ("tier = gold").
     forcing_candidates: list[str] = field(default_factory=list)
     treatment_candidates: list[str] = field(default_factory=list)
-    # For every candidate boundary row b (a column's first_valid_index > 0):
-    # each monotone column's value AT row b, so a data-blind backend can turn
-    # the positional boundary into a value filter (issue #6). JSON round trips
-    # turn the int keys into strings; consumers must accept both.
-    boundary_values: dict[int, dict[str, float]] = field(default_factory=dict)
+    level_candidates: list[str] = field(default_factory=list)
+    not_scanned: dict[str, str] = field(default_factory=dict)  # column -> why, or in what part
+
+    def stands_for(self, column: str) -> list[str]:
+        """The columns to use when somebody names one: the yes/no columns made from a
+        category ("arm" -> "arm = treated"), else the column itself."""
+        flags = [c.name for c in self.columns if c.made_from == column and c.is_binary]
+        return flags or [column]
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
 
+    @classmethod
+    def from_dict(cls, d: dict) -> IntakeProfile:
+        """The profile in a saved report; JSON has lists where the profile has tuples."""
+        pairs = {k: [tuple(p) for p in d[k]] for k in ("panel_candidates", "cells_to_average")}
+        return cls(**{**d, **pairs, "columns": [ColumnProfile(**c) for c in d["columns"]]})
 
-def _is_time_like(s: pd.Series, name: str) -> bool:
-    if _TIME_NAME.search(name):
-        return True
-    if pd.api.types.is_datetime64_any_dtype(s):
-        return True
-    if pd.api.types.is_numeric_dtype(s):
-        v = s.dropna()
-        if len(v) and np.allclose(v, v.round()) and 1800 <= v.min() and v.max() <= 2100:
-            return True
-    if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
-        try:
-            pd.to_datetime(s.dropna().head(20), errors="raise", format="mixed")
-            return True
-        except (ValueError, TypeError):
-            return False
-    return False
+
+def no_treatment(p: IntakeProfile) -> str:
+    """Why nothing can be the treatment, and the column that comes closest."""
+    text = "no column has exactly two values and no category has a frequent one"
+    if cut := next((c for c in p.columns if c.cut_from), None):
+        return (f"{text}, apart from {cut.name}, which is cut from {cut.cut_from} (declare the "
+                "value that counts as treated if it decides who gets something)")
+    few = [c for c in p.columns if 2 < c.n_unique <= 12 and not c.is_time_like]
+    if few:
+        c = min(few, key=lambda c: c.n_unique)
+        text += f" ({c.name} comes closest with {c.n_unique}: a yes/no column made from it would do)"
+    return text
+
+
+def no_running_variable(p: IntakeProfile) -> str:
+    """Why no number can be jumped along, and the column that comes closest."""
+    text = f"no number has {FEW_VALUES} different values"
+    some = [c for c in p.columns if c.is_numeric and not c.is_code and c.n_unique > 2]
+    if some:
+        c = max(some, key=lambda c: c.n_unique)
+        text += f" ({c.name} comes closest with {c.n_unique})"
+    return text
+
+
+def nothing_to_search(p: IntakeProfile) -> str:
+    """Why a table holds no design with a treatment; empty when it can hold one."""
+    why = []
+    if not (p.treatment_candidates or p.level_candidates):
+        why.append(no_treatment(p))
+    if not (p.forcing_candidates or p.panel_candidates):
+        why.append(no_running_variable(p) + " and no unit is seen again and again")
+    return "" if not why else (
+        f"nothing to search with a treatment: {'; '.join(why)}. natex sweep searches every column "
+        "for breaks and needs no treatment")
 
 
 def mechanical_step_column(
@@ -107,59 +129,96 @@ def mechanical_step_column(
     return None
 
 
-def profile(df: pd.DataFrame, dates: Collection[str] = ()) -> IntakeProfile:
+def profile(df: pd.DataFrame) -> IntakeProfile:
     """Describe every column and what it could be used for.
 
-    ``dates`` names the numeric columns that hold decimal years, see
-    :func:`natex.data.parse.typed_frame`; other date columns are read here.
+    The frame is read by :func:`natex.data.parse.typed_frame` first; a frame that was
+    read before gives the same profile.
     """
-    df, read_as = typed_frame(df)
-    dates = set(dates) | {c for c, kind in read_as.items() if kind == "date"}
+    return describe(typed_frame(df)[0])
+
+
+def describe(df: pd.DataFrame) -> IntakeProfile:
+    """:func:`profile` of a frame that ``typed_frame`` has read: adds no columns to it."""
+    names = [str(c) for c in df.columns]
+    part_of_year = {name.split(" + ")[1] for name in names if " + " in name}
     cols: list[ColumnProfile] = []
-    for name in df.columns:
+    numbers: dict[str, np.ndarray] = {}
+    for name in names:
         s = df[name]
         numeric = pd.api.types.is_numeric_dtype(s)
-        uniq = int(s.nunique(dropna=True))
-        vals = set(pd.unique(s.dropna()).tolist()) if uniq <= 2 else set()
-        notna = s.notna().to_numpy()
-        n_missing = int((~notna).sum())
-        # Positional first-valid row: every row before it is missing, so the
-        # prefix holds exactly ``first_valid`` of the column's missing cells.
-        first_valid = int(np.argmax(notna)) if notna.any() else None
-        prefix_frac = first_valid / n_missing if first_valid is not None and n_missing else None
+        if numeric:
+            numbers[name] = s.to_numpy(dtype=float, na_value=np.nan)
+        x = numbers.get(name, np.zeros(0))
+        uniq, missing = int(s.nunique(dropna=True)), float(s.isna().mean())
         cols.append(
             ColumnProfile(
-                name=str(name),
+                name=name,
                 dtype=str(s.dtype),
                 n_unique=uniq,
-                missing_frac=float(s.isna().mean()),
+                missing_frac=missing,
                 is_numeric=bool(numeric),
-                is_binary=bool(numeric and uniq <= 2 and vals <= {0, 1, 0.0, 1.0}),
-                is_time_like=str(name) in dates or _is_time_like(s, str(name)),
-                first_valid_index=first_valid,
-                prefix_missing_frac=prefix_frac,
-                is_monotone=bool(
-                    numeric and len(s) and n_missing == 0 and s.is_monotonic_increasing
-                ),
+                is_binary=bool(numeric and uniq <= 2 and set(s.dropna().unique()) <= {0, 1}),
+                is_time_like=bool(numeric and name not in part_of_year
+                                  and is_calendar_counter(name, x)),
+                is_code=bool(numeric and is_code(name, x)),
+                made_from=made_from(name, names),
+                is_monotone=bool(numeric and missing == 0 and s.is_monotonic_increasing),
             )
         )
     n = len(df)
-    monotone_cols = [c.name for c in cols if c.is_monotone]
-    boundary_values: dict[int, dict[str, float]] = {
-        b: {m: float(df[m].iloc[b]) for m in monotone_cols}
-        for b in sorted({c.first_valid_index for c in cols if c.first_valid_index})
-    }
-    panel: list[tuple[str, str]] = []
-    time_cols = [c.name for c in cols if c.is_time_like]
-    id_cols = [c.name for c in cols if not c.is_numeric and 1 < c.n_unique < n]
-    for u in id_cols:
-        for t in time_cols:
-            if u != t and df.groupby([u, t]).ngroups >= 0.95 * n:
-                panel.append((u, t))
-    forcing = [c.name for c in cols if c.is_numeric and not c.is_binary and c.n_unique >= 20]
-    treatment = [c.name for c in cols if c.is_binary]
+    by = {c.name: c for c in cols}
+    spelled = [c for c in cols if 2 < c.n_unique < 0.5 * n and (c.is_code or not c.is_numeric)]
+    sizes = measured(df) if spelled else {}
+    for c in spelled:
+        c.cut_from = cut_from(df[c.name], sizes)
+    panels = find_panels(df, {c.name: numbers[c.name] for c in cols if c.is_time_like})
+    units = {p.unit for p in panels}
+    two = [c for c in cols if c.is_binary and c.n_unique == 2 and not c.is_time_like]
+    levels = [c.name for c in two if c.made_from and by[c.made_from].n_unique > 2]
     return IntakeProfile(
-        n_rows=n, columns=cols, panel_candidates=panel,
-        forcing_candidates=forcing, treatment_candidates=treatment,
-        boundary_values=boundary_values,
+        n_rows=n, columns=cols, panel_candidates=[(p.unit, p.time) for p in panels],
+        cells_to_average=[(p.unit, p.time) for p in panels if p.per_cell > PER_CELL],
+        forcing_candidates=[c.name for c in cols if c.is_numeric and not c.is_code
+                            and c.n_unique >= FEW_VALUES],
+        treatment_candidates=[c.name for c in two if c.name not in levels],
+        level_candidates=[name for name in levels if by[name].made_from not in units
+                          and not by[by[name].made_from].cut_from],
+        not_scanned=_not_scanned(df, cols, units),
     )
+
+
+def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str]) -> dict[str, str]:
+    """Why a column of the table is not used, or only in part."""
+    made = Counter(c.made_from for c in cols)
+    out: dict[str, str] = {}
+    for c in cols:
+        if c.name in units or c.is_time_like or c.made_from:
+            continue
+        if c.n_unique == 0:
+            out[c.name] = "empty"
+        elif c.n_unique == 1:
+            out[c.name] = "the same value in every row"
+        elif c.is_numeric and not c.is_code:
+            if 2 < c.n_unique < FEW_VALUES:
+                out[c.name] = (f"only {c.n_unique} different numbers: nothing to jump along, "
+                               "used as an outcome")
+        else:
+            category = Category(code_text(df[c.name].to_numpy(dtype=float, na_value=np.nan))
+                                if c.is_code else df[c.name])
+            tried, usable = made[c.name], len(category.usable)
+            if tried == 0 and usable == 0:
+                kind = "a code that names rows" if c.is_code else "names or free text"
+                few = f"no value has {category.support} rows and leaves as many others"
+                out[c.name] = few if c.n_unique < 0.5 * len(category.rows) else kind
+            elif c.cut_from:
+                out[c.name] = (
+                    f"each value covers one stretch of {c.cut_from}, so its steps are there by "
+                    "definition. If it decides who gets something, declare the value that counts "
+                    f"as treated, for example {f'{c.name} = {category.usable[0]}'!r}")
+            elif tried == 0:
+                out[c.name] = f"{MOST_GROUPS} groups from categories with fewer values are tried"
+            elif not category.two and tried < usable:
+                out[c.name] = (
+                    f"only its {tried} most frequent values are tried as groups, of {usable}")
+    return out

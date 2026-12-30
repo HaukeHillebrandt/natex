@@ -74,8 +74,9 @@ def test_study_null_end_to_end(tmp_path):
         assert name in result.output
     report = json.loads((out / "intake_report.json").read_text())
     assert any(c["treatment"] == "treat" for c in report["search_plan"]["candidates"])
-    # NullBackend run: no fallbacks, so no "warning: " lines
-    assert "warning:" not in result.output
+    # NullBackend run: no fallbacks. The one warning says that nobody read the context.
+    warning, = [line for line in result.output.splitlines() if line.startswith("warning:")]
+    assert "context was not used" in warning and "--backend" in warning
 
 
 def test_study_unknown_backend_exit_2(tmp_path):
@@ -302,3 +303,16 @@ def test_discover_plan_scans_the_full_role_space_and_reports_effects_by_outcome(
     scanned = [c for c in payload["configs"] if c["status"] == "scanned"]
     assert scanned and all("effects_by_outcome" in c["summary"] for c in scanned)
     assert any(c["summary"]["effects_by_outcome"] for c in scanned)
+
+
+def test_plan_mode_says_what_a_table_without_a_treatment_lacks(tmp_path):
+    """"candidate index 0 out of range for 0 ranked candidates" helped nobody."""
+    csv, out = tmp_path / "t.csv", tmp_path / "out"
+    rng = np.random.default_rng(0)
+    pd.DataFrame({"x": rng.normal(size=60), "y": rng.normal(size=60)}).to_csv(csv, index=False)
+    res = runner.invoke(app, ["study", str(csv), "--out", str(out)])
+    assert res.exit_code == 0 and "no column has exactly two values" in res.output
+    res = runner.invoke(app, ["discover", "--plan", str(out / "intake_report.json"),
+                              "--out", str(tmp_path / "d")])
+    assert res.exit_code == 2
+    assert "no column has exactly two values" in res.output and "natex sweep" in res.output

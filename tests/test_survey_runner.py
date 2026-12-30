@@ -82,7 +82,7 @@ def test_rdd_shape_end_to_end(tmp_path):
 
     kink = res.families["kink"]
     assert kink.status == "needs_input"
-    assert kink.reason == "no pre-declared cutoff (kink is candidate evaluation, not discovery)"
+    assert "--cutoff" in kink.reason and "natex sweep" in kink.reason
 
     path = out / "survey.json"
     assert path.exists()
