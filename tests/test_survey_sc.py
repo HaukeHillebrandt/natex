@@ -62,6 +62,29 @@ def test_a_law_without_consequence_is_a_design_without_effect():
     assert r.key_numbers["p_value"] > 0.10 and "no outcome clearly left that path" in r.reason
 
 
+def test_without_an_effect_the_verdict_rests_on_states_that_can_be_followed():
+    """Three laws without effect. The people of the first law's states come and go in a rhythm
+    of their own, which no mix of other states has: that comparison is the closest to an
+    effect, but it is no design. The second closest is one."""
+    rng = np.random.default_rng(5)
+    states, years = [f"s{i:02d}" for i in range(24)], np.arange(1995, 2011)
+    d = pd.DataFrame({"state": np.repeat(states, 16), "year": np.tile(years, 24)})
+    order = rng.permutation(states)
+    for k, name in enumerate(("law", "ban", "tax")):
+        d[name] = (d["state"].isin(order[3 * k: 3 * k + 3]) & (d["year"] >= 2004)).astype(int)
+    rhythm = np.isin(states, order[:3])[:, None] * np.sin(np.arange(16) * 1.1) * 3
+    d["wage"] = (rng.normal(20, 2, (24, 1)) + np.cumsum(rng.normal(0.2, 0.4, 16))
+                 + rng.normal(size=(24, 16))).ravel()
+    d["people"] = (rng.normal(50, 2, (24, 1)) + rhythm + rng.normal(size=(24, 16))).ravel()
+    r = run_family(d, "sc")
+    assert r.status == "design", r.reason
+    closest = r.diagnostics["pairs"][0]
+    assert (closest["policy"], closest["outcome"]) == ("law", "people")
+    assert "followed before: FAILED" in closest["checks"]
+    assert (r.key_numbers["policy"], r.key_numbers["outcome"]) == ("ban", "wage")
+    assert r.diagnostics["checks"]["followed before"]["passed"] is True
+
+
 @pytest.mark.parametrize("starts", [(2000,), (1998, 2000, 2002)])
 def test_states_that_drift_away_all_along_are_not_an_effect(starts):
     """Nothing asked what the gap did before the law: 13 of 24 such tables passed."""

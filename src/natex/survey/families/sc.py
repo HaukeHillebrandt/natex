@@ -78,8 +78,10 @@ class Result:
 
     @property
     def failed(self) -> list[tuple]:
+        """Checks that speak against the claim; without a claim only a bad fit matters."""
         found = [] if self.lead is None else self.lead["checks"]
-        return [c for c in found if c[1] is False and c[0] in SERIOUS]
+        return [c for c in found if c[1] is False
+                and c[0] in (SERIOUS if self.moved else SERIOUS[:1])]
 
     @property
     def moved(self) -> bool:
@@ -147,10 +149,11 @@ def _correct_for_policies(results: list[Result]) -> int:
 
 
 def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None:
-    """All checks and figure data for what moved, or for the closest result when nothing did."""
+    """Checks and figure data for what moved; if nothing did, for the closest that has a mix."""
     fitted = [r for r in results if np.isfinite(r.effect)]
     fitted.sort(key=lambda r: (not np.isfinite(r.corrected_p), r.corrected_p))
-    for r in [q for q in fitted if q.moved][:EXAMINED] or fitted[:1]:
+    moved = [r for r in fitted if r.moved]
+    for r in (moved or fitted)[:EXAMINED]:
         v, e, c = r.variable, r.controls.effects[r.variable.key], r.controls
         d = c.look(v.key, show=lambda x, v=v: _amount(v, x))
         size, interval = _change(v, Effect(e.effect, float("nan"), e.ci, float("nan"),
@@ -180,6 +183,8 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
         words = {True: "passed", False: "FAILED", None: "not computable"}
         r.checks = r.lead["row"]["checks"] = "; ".join(
             f"{name}: {words[passed]}" for name, passed, _ in d["checks"])
+        if not (moved or r.failed):
+            break
 
 
 def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tuple[str, str]:
@@ -201,7 +206,7 @@ def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tup
             f"{lead}: {best.n_placebos} placebo assignments and {n_policies} "
             f"{'policy' if n_policies == 1 else 'policies'} allow no p-value below "
             f"{best.reachable_p:.2g}, whatever the policy did")
-    if any(c[0] == "followed before" for c in best.failed):
+    if best.failed:
         return "null", f"{lead}, but no mix of other units follows them: {best.failed[0][2]}"
     return "design", (f"{lead} and a mix of other units follows them before, but no outcome "
                       f"clearly left that path ({p} at best)")

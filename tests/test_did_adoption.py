@@ -172,6 +172,21 @@ def test_a_law_that_ends_during_a_year_counts_until_the_year_before():
     assert np.isnan(p.on[treated]).all()
 
 
+def test_a_law_by_parts_of_years_that_comes_and_goes_is_neither_policy_nor_outcome():
+    """An older blood-alcohol limit is replaced by a stricter one: in most states it ends, in
+    some it had to start first. No single start or end describes it."""
+    d = table()
+    starts = d["state"].map({f"s{i:02d}": s for i, s in enumerate(
+        [0, 0, 0, 0, 0, 1996.5, 1998.25, 1997, 1999.75, 1996, 2100, 2100])})
+    ends = d["state"].map({f"s{i:02d}": s for i, s in enumerate(
+        [2001.5, 2003, 2100, 2100, 2004.25, 2003.75, 2006, 2002, 2100, 2001.5, 0, 0])})
+    whole = d["year"] + 1
+    d["limit10"] = ((np.minimum(whole, ends) - np.maximum(d["year"], starts)).clip(0, 1))
+    r = read(d, [], numbers=["limit10"])
+    assert not (r.policies or r.take_up)
+    assert r.roles["limit10"] == "a law by parts of years that starts and ends more than once"
+
+
 def test_two_waves_and_a_group_are_a_policy():
     d = table(years=(1992, 1993), start=1993)
     r = read(d, ["treated"])

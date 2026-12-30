@@ -275,6 +275,18 @@ def _switch(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> tuple[bool, np.nda
     return bool(old), on, int(np.unique(u).size - used.sum())
 
 
+def _by_parts_of_periods(ids: np.ndarray, t: np.ndarray, x: np.ndarray) -> bool:
+    """Is this share really a yes/no state, 0.25 when it began in October?
+
+    Then nearly all values are 0 or 1, and what lies between is a single period.
+    """
+    c = _cells(ids, t, x)
+    u, part = c["u"].to_numpy(), ((c["mean"] > 0) & (c["mean"] < 1)).to_numpy()
+    in_a_row = part[1:] & part[:-1] & (u[1:] == u[:-1])
+    return bool(0 < part.mean() <= 1 - MOSTLY and in_a_row.sum() <= ODD * part.sum()
+                and (c["max"] - c["min"]).max() == 0)
+
+
 def _steps(
     ids: np.ndarray, t: np.ndarray, x: np.ndarray, declared: bool
 ) -> list[tuple[str, np.ndarray, int]]:
@@ -448,7 +460,9 @@ def read_policies(
                     add(f"{word} {c}", c, u, on, left)
                 break
         else:
-            if c in wanted:
+            if share and any(_by_parts_of_periods(ids[u], t, x) for u in units):
+                out.roles[c] = "a law by parts of years that starts and ends more than once"
+            elif c in wanted:
                 out.take_up.append(c)
                 out.roles[c] = "take-up: a quantity without one clear step per unit"
     out.policies, repeated = _one_of_each(out.policies, ids, t)

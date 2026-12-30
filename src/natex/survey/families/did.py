@@ -64,6 +64,7 @@ LONG = 10  # periods the sweep needs to tell a break from ordinary movement
 MAX_GROUPS = 25  # values of a column that are tried as groups
 MAX_SCANS = 20  # take-up columns searched for a group and a date
 EXAMINED = 12  # pairs that get the full set of checks
+CLOSEST = 4  # pairs that are looked at for a usable comparison when nothing moved
 SHOWN = 200  # pairs listed in the diagnostics
 CELLS = 1e7  # units x periods x re-assignments per estimate
 
@@ -374,6 +375,8 @@ class Pair:
         if self.finding is None:
             return []
         bad = [c for c in self.finding.checks if c.passed is False]
+        if not self.moved:  # nothing to explain away: only the comparison itself matters
+            return [c for c in bad if c.name == "parallel before"]
         serious = [c for c in bad
                    if c.name in ("parallel before", "drift continued", "placebo groups")]
         return serious or (bad if self.finding.grade == "weak" else [])
@@ -534,9 +537,10 @@ def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
 
 
 def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
-    """All checks for the pairs that moved, or for the closest one when none did."""
+    """All checks for the pairs that moved; if none did, for the closest with a usable comparison."""
     tested = sorted((p for p in pairs if np.isfinite(p.p_value)), key=lambda p: p.p_value)
-    for p in [q for q in tested if q.moved][:EXAMINED] or tested[:1]:
+    moved = [p for p in tested if p.moved][:EXAMINED]
+    for p in moved or tested[:CLOSEST]:
         if p.finding is None:
             p.finding = examine(p.table or table, p.test, p.rng)
             if p.test.design == "policy":
@@ -546,6 +550,8 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
                 setattr(p, k, v)
         words = {True: "passed", False: "FAILED", None: "not computable"}
         p.checks = "; ".join(f"{c.name}: {words[c.passed]}" for c in p.finding.checks)
+        if not (moved or p.failed):
+            break
 
 
 # ---------------------------------------------------------------------------------------
@@ -650,7 +656,8 @@ def _key_numbers(p: Pair, n_pairs: int) -> dict:
 
 
 def _best(pairs: list[Pair]) -> Pair | None:
-    """The pair to show: one that moved and stands, then one that moved, then the closest."""
+    """The pair to show: one that moved and stands, then one that moved, then the closest with
+    a usable comparison."""
     tested = [p for p in pairs if np.isfinite(p.p_value) and p.finding is not None]
     return min(tested, key=lambda p: (not p.moved, bool(p.failed), p.p_value), default=None)
 
@@ -684,6 +691,8 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
         return "inconclusive", (
             f"{lead}: with so few units and {tried}, chance alone reaches "
             f"p = {min(1.0, best.reachable_p * len(pairs)):.2g}, whatever the policy did")
+    if best.failed:
+        return "null", f"{lead}, but {best.failed[0].detail} ({p} at best)"
     return "design", f"{lead}, but no outcome clearly moved ({p} at best)"
 
 

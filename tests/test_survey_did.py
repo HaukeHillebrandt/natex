@@ -219,6 +219,22 @@ def test_a_law_without_consequence_is_a_design_without_effect():
     assert r.key_numbers["p_value"] > 0.05
 
 
+def test_without_an_effect_the_verdict_rests_on_a_usable_comparison():
+    """The closest of four outcomes drifted apart before the law; the next one did not."""
+    d = panel(effect=0.0, seed=24)[["state", "year", "law"]]
+    rng = np.random.default_rng(24)
+    for k in range(4):
+        d[f"y{k}"] = (rng.normal(20, 2, (24, 1)) + np.cumsum(rng.normal(0.2, 0.4, 16))
+                      + rng.normal(size=(24, 16))).ravel()
+    kept = {}
+    r = run_family(d, "did", artifacts=kept)
+    assert r.status == "design", r.reason
+    assert r.diagnostics["pairs"][0]["outcome"] == "y3"
+    assert "parallel before: FAILED" in r.diagnostics["pairs"][0]["checks"]
+    assert (r.key_numbers["outcome"], kept["leads"][0]["outcome"]) == ("y1", "y1")
+    assert r.diagnostics["checks"]["parallel before"]["passed"] is True
+
+
 def test_a_change_for_everybody_has_nobody_to_compare_with():
     d = panel(effect=0.0)
     d["wage"] += 3.0 * d["post"]
