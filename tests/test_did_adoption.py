@@ -70,6 +70,108 @@ def test_a_change_for_everybody_has_no_comparison_group():
     assert "nobody to compare with" in r.roles["post"]
 
 
+def test_dummies_for_years_and_units_are_no_policies():
+    """Economists' tables carry one yes/no column per year and per city. Crossed with each
+    other they used to make hundreds of invented policies."""
+    d = table()
+    years = {f"d{y}": (d["year"] == y).astype(int) for y in range(1996, 2009)}
+    states = {f"c_{s}": (d["state"] == s).astype(int) for s in d["state"].unique()}
+    d = d.drop(columns=["treated", "post"]).assign(**years, **states)
+    r = read(d, [c for c in d if c not in ("state", "year")])
+    assert [p.name for p in r.policies] == ["law"]
+    assert dates_of(r.policies[0], d) == dict.fromkeys(ADOPTERS, 2002.0)
+    assert r.roles["d2003"] == "marks the period 2003"
+    assert r.roles["c_s05"] == "marks one state: s05"
+    assert not (r.everyone or r.groups or r.take_up)
+
+
+def test_year_dummies_do_not_date_a_fixed_group():
+    d = table()
+    d["north"], d["coast"] = d["state"].isin(["s02", "s03"]), d["state"].isin(["s03", "s08"])
+    d = d.drop(columns=["treated", "post", "law"]).assign(
+        **{f"y{y}": d["year"] == y for y in range(1996, 2009)})
+    r = read(d, [c for c in d if c not in ("state", "year")])
+    assert not (r.policies or r.everyone)
+    assert r.groups == ["north", "coast"]
+
+
+def test_a_flag_for_the_later_of_two_waves_is_still_a_date():
+    d = table(years=(1978, 1981), start=1981)
+    d["y78"], d["y81"] = d["year"] == 1978, d["year"] == 1981
+    for wanted in (["treated", "y81"], ["treated", "y78", "y81"]):
+        (p,) = read(d, wanted).policies
+        np.testing.assert_array_equal(p.on, d["law"])
+
+
+def test_what_comes_and_goes_for_everybody_is_not_searched_for_groups():
+    """A column for elections, or for winter, is the same in every state."""
+    d = table()
+    d["election"] = (d["year"] % 4 == 0).astype(int)
+    r = read(d, ["election"])
+    assert not (r.policies or r.take_up)
+    assert r.roles["election"] == "comes and goes for everybody: nobody to compare with"
+
+
+def test_a_programme_for_one_group_counts_while_it_runs():
+    d = table()
+    d["active"] = d["year"].between(2002, 2004).astype(int)
+    (p,) = read(d, ["treated", "active"]).policies
+    assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0)
+    assert np.isnan(p.on[(d["treated"] == 1) & (d["year"] > 2004)]).all()
+
+
+def test_lags_leads_and_changes_of_a_policy_are_not_further_policies():
+    d = table()
+    d.loc[d["state"].eq("s04"), "law"] = (d["year"] >= 2004)[d["state"].eq("s04")].astype(int)
+    by = d.groupby("state")["law"]
+    d["law_1"], d["law_lead"], d["claw"] = by.shift(1), by.shift(-1), by.diff()
+    d["d_reform"], d["reform"] = d["claw"], d["law"]  # the same start under another name
+    for wanted in (["law", "law_1", "law_lead", "claw"], ["claw", "law_lead", "law_1", "law"]):
+        r = read(d, wanted)
+        assert [p.name for p in r.policies] == ["law"]
+        assert dates_of(r.policies[0], d) == {"s01": 2002.0, "s04": 2004.0, "s07": 2002.0}
+        assert np.isfinite(r.policies[0].on).all()
+        assert set(r.roles) == set(wanted)
+        assert r.policies[0].together == ()
+    r = read(d, ["law", "reform", "d_reform"])
+    assert [(p.name, p.together) for p in r.policies] == [("law", ("reform",))]
+    assert r.roles["d_reform"] == "repeats reform"
+
+
+def test_two_laws_in_the_same_states_stay_two_when_their_dates_differ():
+    d = table()
+    d["ban"] = d["treated"] * (d["year"] >= 2005)
+    assert [p.name for p in read(d, ["law", "ban"]).policies] == ["law", "ban"]
+
+
+def test_a_law_in_force_for_part_of_its_first_year():
+    """0.25 for a law that starts in October: common in tables of state laws."""
+    d = table()
+    starts = {"s01": 2001.75, "s04": 2004.5, "s07": 1999.0}
+    d["law"] = (d["year"] + 1 - d["state"].map(starts)).clip(0, 1).fillna(0.0)
+    rng = np.random.default_rng(0)
+    d["share_urban"] = rng.integers(0, 5, len(d)) / 4  # touches 0 and 1 as well: measured
+    r = read(d, [], numbers=["law", "share_urban"])
+    (p,) = r.policies
+    assert dates_of(p, d) == {"s01": 2002.0, "s04": 2005.0, "s07": 1999.0}
+    part = ~d["law"].isin([0.0, 1.0])
+    assert part.sum() == 2 and np.isnan(p.on[part]).all() and np.isfinite(p.on[~part]).all()
+
+
+def test_a_law_that_ends_during_a_year_counts_until_the_year_before():
+    d = table()
+    d["law"] = d["law"].astype(float).where(d["year"] < 2006, 0.0)
+    d.loc[(d["state"] == "s01") & (d["year"] == 2005), "law"] = 0.5
+    d.loc[(d["state"] == "s04") & (d["year"] == 2006), "law"] = 0.25
+    d.loc[(d["state"] == "s07") & (d["year"] == 2006), "law"] = 0.75
+    (p,) = read(d, [], numbers=["law"]).policies
+    assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0)
+    last = {s: d["year"][(d["state"] == s) & (p.on == 1)].max() for s in ADOPTERS}
+    assert last == {"s01": 2004, "s04": 2005, "s07": 2005}
+    treated = d["state"].isin(ADOPTERS) & (d["year"] > 2005)
+    assert np.isnan(p.on[treated]).all()
+
+
 def test_two_waves_and_a_group_are_a_policy():
     d = table(years=(1992, 1993), start=1993)
     r = read(d, ["treated"])
@@ -175,7 +277,7 @@ def test_people_in_a_state_are_not_separate_experiments():
     """Interviews of new people every year: the law belongs to the state, not to them."""
     d = pd.concat([table()] * 5, ignore_index=True)
     d["person"] = [f"p{i}" for i in range(len(d))]
-    d["female"] = np.arange(len(d)) % 7 % 2
+    d["female"] = np.arange(len(d)) % 5 % 2
     r = read(d, ["law", "female"], units=("person", "state"))
     assert [(p.name, p.unit) for p in r.policies] == [("law", "state")]
     assert r.take_up == ["female"]
