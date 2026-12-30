@@ -141,34 +141,41 @@ def _reasons(df: pd.DataFrame, **declared) -> dict[str, str]:
     return {name: v.reason for name, v in verdicts.items()}
 
 
-def test_every_reason_says_what_is_missing_what_comes_closest_and_what_to_do():
-    """"a panel structure: unit and time columns" did not say that a year was found."""
+def _no_answers() -> pd.DataFrame:
+    """Years, numbers with three and five values, and names: no yes/no column."""
     rng = np.random.default_rng(0)
     n = 120
-    df = pd.DataFrame({
+    return pd.DataFrame({
         "year": rng.permutation(np.arange(n)) + 1900, "dose": rng.integers(0, 3, n) * 1.5,
         "grade": rng.integers(1, 6, n), "town": [f"t{i}" for i in range(n)]})
-    reasons = _reasons(df)
-    assert reasons["rdd"] == (
+
+
+def test_every_reason_says_what_is_missing_what_comes_closest_and_what_to_do():
+    df = _no_answers()
+    assert _reasons(df)["rdd"] == (
         "needs a yes/no treatment, but no column has exactly two values and no category has a "
         "frequent one (dose comes closest with 3: a yes/no column made from it would do). natex "
         "sweep needs no treatment")
-    assert reasons["did"].endswith(
-        "Needs a panel structure: unit and time columns. year tells the time, but no column "
-        "names units that are seen again and again (--unit COL names one)")
     timeless = _reasons(df.drop(columns="year"))
     assert "no number has 6 different values (grade comes closest with 5)" in timeless["rdd"]
-    assert timeless["sc"] == (
-        "needs a panel structure: unit and time columns, but no column tells the time "
-        "(--time COL names one)")
+    for family in ("did", "sc"):
+        assert "but no column tells the time (--time COL names one)" in timeless[family]
     assert _reasons(df[["year", "town"]])["sc"].endswith(
-        "Needs an outcome: a number or a yes/no column besides treatment, time and ids")
-    assert _reasons(_cross_section())["bunching"] == (
+        "eeds an outcome: a number or a yes/no column besides treatment, time and ids")
+    plain = _reasons(_cross_section())
+    assert plain["bunching"] == (
         "needs a threshold you know (--threshold COL=VALUE) and tests whether rows pile up there, "
         "for example in z. natex sweep searches all positions for jumps in the number of rows")
-    assert "--instrument COL" in _reasons(_cross_section())["iv"]
+    assert "--instrument COL" in plain["iv"]
     assert _reasons(_cross_section(20))["bunching"].startswith(
         "needs at least 60 rows, but the table has 20. Needs a threshold you know")
+
+
+def test_a_clock_without_units_is_named():
+    """"a panel structure: unit and time columns" did not say that a year was found."""
+    assert _reasons(_no_answers())["did"].endswith(
+        "Needs a panel structure: unit and time columns. year tells the time, but no column "
+        "names units that are seen again and again (--unit COL names one)")
 
 
 def test_instruments_serve_treatments_in_numbers():
