@@ -133,13 +133,13 @@ def test_dee_needs_an_outcome_and_no_extra_package():
     df = pd.DataFrame(
         {
             "T": np.tile([0, 1], 150),
-            "week": rng.permutation(np.arange(300)),  # a clock, so not an outcome
+            "week": rng.permutation(np.arange(300)),  # a clock: no outcome, nothing to jump along
         }
     )
     verdicts = heuristic_applicability(profile(df), None, DeclaredInputs())
     assert verdicts["dee"].status == "inapplicable"
     assert "outcome" in verdicts["dee"].reason
-    assert verdicts["dee"].unmet == ["needs_outcome"]
+    assert verdicts["dee"].unmet == ["needs_numeric_forcing", "needs_outcome"]
 
 
 def _reasons(df: pd.DataFrame, **declared) -> dict[str, str]:
@@ -161,7 +161,8 @@ def test_every_reason_says_what_is_missing_what_comes_closest_and_what_to_do():
     assert _reasons(df)["rdd"] == (
         "needs a yes/no treatment, but no column has exactly two values and no category has a "
         "frequent one (dose comes closest with 3: a yes/no column made from it would do). natex "
-        "sweep needs no treatment")
+        "sweep needs no treatment. Needs a running variable (a number that a rule could cut), but "
+        "apart from the time (year) no number has 6 different values (grade comes closest with 5)")
     timeless = _reasons(df.drop(columns="year"))
     assert "no number has 6 different values (grade comes closest with 5)" in timeless["rdd"]
     for family in ("did", "sc"):

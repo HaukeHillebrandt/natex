@@ -28,7 +28,12 @@ from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.intake.plans import DesignCandidate, SearchPlan, Understanding, own_settings
 from natex.intake.prep import PrepPlan
-from natex.intake.profiler import IntakeProfile, describe, nothing_to_search
+from natex.intake.profiler import (
+    IntakeProfile,
+    describe,
+    nothing_to_search,
+    running_variables,
+)
 from natex.jsonutil import jsonable
 from natex.llm import (
     GuidanceBackend,
@@ -410,9 +415,7 @@ def study(
     # natex.discover searches columns only. What nobody named comes last.
     roles = {c.name: prep_plan.column_roles.get(c.name, prep_plan.column_roles.get(c.made_from))
              for c in prof2.columns}
-    clocks = {c.name for c in prof2.columns if c.is_time_like}
-    along = [c for c in prof2.forcing_candidates
-             if c not in clocks and roles[c] in (None, "forcing", "covariate")]
+    along = [c for c in running_variables(prof2) if roles[c] in (None, "forcing", "covariate")]
     wanted = "treatment" if "treatment" in roles.values() else None
     last = max((c.priority for c in search_plan.candidates), default=-1)
     search_plan.candidates += [

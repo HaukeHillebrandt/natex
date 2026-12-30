@@ -18,6 +18,7 @@ from natex import Dataset, IntakeReport, PrepPlan, discover, study
 from natex.data.parse import typed_frame
 from natex.data.synthetic import make_synthetic
 from natex.llm import MockBackend, NullBackend
+from natex.survey.applicability import resolve_applicability
 from natex.survey.families.common import declared_outcomes, outcome_columns
 from natex.survey.registry import DeclaredInputs
 
@@ -352,6 +353,17 @@ def test_a_table_without_a_treatment_says_what_is_missing():
     assert "dose comes closest with 3" in note and "natex sweep" in note
     with pytest.raises(ValueError, match="dose comes closest with 3"):
         report.prepare()
+
+
+def test_time_alone_is_nothing_to_jump_along():
+    """One row per day with a policy, but no other units and no other number to compare with."""
+    df = pd.DataFrame({"date": pd.date_range("2020-01-01", periods=80),
+                       "policy": (np.arange(80) > 40).astype(int)})
+    report = study(df, rng=np.random.default_rng(0))
+    note, = report.guidance_errors
+    assert "apart from the time (date) no number has 6 different values" in note
+    plans, _ = resolve_applicability(report.profile, None, DeclaredInputs(), None)
+    assert not plans["rdd"].run and "apart from the time (date)" in plans["rdd"].reason
 
 
 def test_columns_that_an_analyst_drops_are_listed_with_the_reason(tmp_path):
