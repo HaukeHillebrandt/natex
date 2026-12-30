@@ -28,12 +28,12 @@ from natex.survey.families.common import NO_OUTCOME_REASON, SC_ALPHA, FamilyResu
 from natex.survey.families.did import (
     SHOWN,
     Setting,
+    moves_by_itself,
     read_setting,
     separated,
     setting_table,
     show_change,
     unit_names,
-    varies,
     who_and_when,
 )
 from natex.survey.registry import FAMILIES, DeclaredInputs
@@ -114,7 +114,7 @@ def _results(
     ok = np.isfinite(p.on) & np.isfinite(s.t) & np.isin(ids, dates.index)
     periods = np.unique(s.t[ok])
     outcomes = {v.key: v for v in table.variables if v.source in s.outcomes
-                and v.source != p.column and varies(ids, v.values, p.on)}
+                and v.source != p.column and moves_by_itself(ids, s, v.values, p)}
     rows = pd.DataFrame({"unit": ids, "time": s.t} | {k: v.values for k, v in outcomes.items()})
     cells = rows[ok].groupby(["unit", "time"])[list(outcomes)].mean()
     grids = {k: cells[k].unstack().reindex(index=dates.index, columns=periods).to_numpy()
@@ -244,7 +244,7 @@ def run_sc(
         return FamilyResult("sc", "needs_input", (
             "no column records which units took something up and when; name a treated unit and "
             "the date (treated_unit, t0)"), diagnostics=diagnostics)
-    clean, caveats = separated(r.policies, df)
+    clean, caveats = separated(r.policies, df, s.t)
     table, results = setting_table(df, s, clean), []
     for p in clean:
         found, more = _results(table, df, s, p, fam_rng.spawn(1)[0])

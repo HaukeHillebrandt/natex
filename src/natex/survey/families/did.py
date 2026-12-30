@@ -20,7 +20,7 @@ outcome that moved.
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +31,7 @@ from natex.data.spec import Dataset, DatasetSpec
 from natex.did.adoption import (
     Policy,
     Reading,
+    late_entrants,
     periods_of,
     read_policies,
     show_time,
@@ -54,7 +55,7 @@ from natex.survey.families.common import (
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep.columns import ColumnTable, Variable, any_of, build_table
 from natex.sweep.designs import Job, Test, benjamini_hochberg, run_job
-from natex.sweep.did import adoption_effect
+from natex.sweep.did import _gaps, adoption_effect
 from natex.sweep.findings import Check, Effect, Finding, examine
 from natex.sweep.runner import sweep
 
@@ -143,7 +144,7 @@ def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) 
             on = np.where(df[u].notna(), (same & (s.t >= d.t0)).astype(float), np.nan)
             mine = Policy("declared treatment", u, u, on)
             others = [replace(p, on=np.where(same, 0.0, p.on)) for p in r.policies]
-            return [without_other_policies(mine, others, df)[0]]
+            return [without_other_policies(mine, others, df, s.t)[0]]
         for p in r.policies if same.any() else []:
             treated = _treated_rows(p, df)
             if p.unit == u and (treated & same).any():
@@ -191,37 +192,51 @@ def read_setting(
 
 
 def without_other_policies(
-    p: Policy, policies: list[Policy], df: pd.DataFrame
+    p: Policy, policies: list[Policy], df: pd.DataFrame, t: np.ndarray
 ) -> tuple[Policy, list[str]]:
-    """Leave out what another policy may have moved, as long as enough is left.
+    """Leave out what another policy may have moved, as long as the comparison survives.
 
+    It survives while at least half of the treated units keep their date and a period
+    before it, and at least half of the others are seen before and after the usual date.
     Returns the policy and the names of others that could not be separated from it.
     """
-    on, mixed = p.on.copy(), []
-    unit = df[p.unit]
+    unit = pd.factorize(df[p.unit])[0]
+    begin = p.dates(unit, t)
+    usual = float(begin[np.isfinite(begin)].median())
 
-    def units_on_each_side(on: np.ndarray) -> np.ndarray:
-        treated = set(unit[on == 1]) & set(unit[on == 0])
-        return np.array([len(treated), unit[on == 0].nunique() - len(treated)])
+    def intact(on: np.ndarray) -> np.ndarray:
+        """Number of treated and of other units that still tell their part of the story."""
+        ok = np.isfinite(on)
+        seen = pd.Series(t[ok]).groupby(unit[ok]).agg(["min", "max"]).reindex(begin.index)
+        start = replace(p, on=on).dates(unit, t).reindex(begin.index)
+        treated = np.isfinite(begin) & (start == begin) & (seen["min"] < begin)
+        other = np.isinf(begin) & (seen["min"] < usual) & (seen["max"] >= usual)
+        return np.array([treated.sum(), other.sum()])
 
-    enough = np.ceil(units_on_each_side(on) / 2)
+    on, mixed = p.on, []
+    enough = np.ceil(intact(on) / 2)
     for q in policies:
         if q is p or q.column == p.column:
             continue
         trial = np.where(q.on == 1, np.nan, on)
-        if np.all(units_on_each_side(trial) >= enough):
+        if np.all(intact(trial) >= enough):
             on = trial
         else:
             mixed.append(q.name)
     return replace(p, on=on), mixed
 
 
-def separated(policies: list[Policy], df: pd.DataFrame) -> tuple[list[Policy], list[str]]:
+def separated(
+    policies: list[Policy], df: pd.DataFrame, t: np.ndarray
+) -> tuple[list[Policy], list[str]]:
     """Every policy without the rows that another one may have moved, and what to beware of."""
     out, caveats = [], []
     for p in policies:
-        clean, mixed = without_other_policies(p, policies, df)
+        clean, mixed = without_other_policies(p, policies, df, t)
         out.append(clean)
+        if p.together:
+            caveats.append(f"{p.name}: {any_of(p.together)} starts in the same units at the same "
+                           "time, so what follows may be the work of either")
         if mixed:
             caveats.append(f"{p.name}: overlaps with {any_of(mixed)}, whose effect may be part "
                            "of it")
@@ -348,6 +363,7 @@ class Pair:
     checks: str = ""
     reason: str | None = None
     test: Test | None = None
+    table: ColumnTable | None = None  # the rows it was estimated from, if not all
     rng: np.random.Generator | None = None
     finding: Finding | None = None
     source: Policy | None = None
@@ -358,7 +374,8 @@ class Pair:
         if self.finding is None:
             return []
         bad = [c for c in self.finding.checks if c.passed is False]
-        serious = [c for c in bad if c.name in ("parallel before", "drift continued")]
+        serious = [c for c in bad
+                   if c.name in ("parallel before", "drift continued", "placebo groups")]
         return serious or (bad if self.finding.grade == "weak" else [])
 
     @property
@@ -366,7 +383,7 @@ class Pair:
         return bool(self.corrected_p <= ALPHA)
 
     def row(self) -> dict:
-        hidden = ("test", "rng", "finding", "source", "reachable_p")
+        hidden = ("test", "table", "rng", "finding", "source", "reachable_p")
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
@@ -408,7 +425,7 @@ def _pairs(
     when = np.unique(first[np.isfinite(first)])
     base = who_and_when(df, p, dates) | dict(dose=_dose(df, s, p, ids), source=p)
     outcomes = [v for v in table.variables if v.source in s.outcomes and v.source != p.column
-                and varies(ids, v.values, p.on)]
+                and moves_by_itself(ids, s, v.values, p)]
     floor = smallest_p(dates)
     few = floor * len(outcomes) > ALPHA or p.follows is not None  # in truth maybe two units
     periods = np.unique(s.t[np.isfinite(p.on)])
@@ -423,10 +440,11 @@ def _pairs(
                      reason=t.reason, judged_by="how much the gap moves in other periods")
                 for t in run_job(table, job, rng)]
     out = []
-    draws = int(np.clip(CELLS / max(first.size * periods.size, 1), 99, 299))
+    draws, known = int(np.clip(CELLS / max(first.size * periods.size, 1), 99, 299)), ids >= 0
     for v in outcomes:
         child = rng.spawn(1)[0]
-        e = adoption_effect(ids[ids >= 0], s.t[ids >= 0], p.on[ids >= 0], v.values[ids >= 0],
+        view = table.blank(p.name, late_entrants(ids, s.t, p.on, v.values))
+        e = adoption_effect(ids[known], s.t[known], view[p.name].values[known], v.values[known],
                             copy.deepcopy(child), permutations=draws)
         nan = float("nan")
         estimate, ci = e.estimate, e.ci
@@ -441,15 +459,28 @@ def _pairs(
                                   if e.reason is None else {}),
                         outcome=v.source, kind="level", judged_by=f"other {p.unit} units",
                         **show_change(v, estimate, ci), p_value=e.p_value, reason=e.reason,
-                        reachable_p=floor, test=test, rng=child))
+                        reachable_p=floor, test=test, rng=child, table=view))
     return out
 
 
-def varies(ids: np.ndarray, y: np.ndarray, on: np.ndarray) -> bool:
-    """Does the outcome change within units at all? (Area or region never can.)"""
-    ok = (ids >= 0) & np.isfinite(y) & np.isfinite(on)
-    spread = pd.Series(y[ok]).groupby(ids[ok]).agg(["min", "max"])
-    return bool((spread["max"] > spread["min"]).any())
+def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bool:
+    """Does the outcome change where no policy is in force, and not by the same amount in all?
+
+    If not, there is nothing to compare with. The area of a state never changes, age grows
+    by one everywhere, and the years since the law are the law itself in other words.
+    """
+    free = np.all([q.on == 0 for q in s.reading.policies], axis=0) & (p.on == 0)
+    for rows in (free, p.on == 0):
+        ok = rows & (ids >= 0) & np.isfinite(y) & np.isfinite(s.t)
+        Y = pd.DataFrame({"u": ids[ok], "t": s.t[ok], "y": y[ok]}).pivot_table(
+            index="u", columns="t", values="y")
+        seen = np.isfinite(Y.to_numpy())
+        if (seen.sum(axis=1) >= 2).sum() >= 2:
+            break
+    else:
+        return True  # too little is left to tell
+    rest, _ = _gaps(np.where(seen, Y, 0.0), seen, np.full(len(Y), np.inf), Y.columns.to_numpy())
+    return bool(np.nanmax(np.abs(rest)) > 1e-8 * float(np.nanmax(np.abs(Y.to_numpy()))))
 
 
 def _dose(df: pd.DataFrame, s: Setting, p: Policy, ids: np.ndarray) -> float:
@@ -507,7 +538,7 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
     tested = sorted((p for p in pairs if np.isfinite(p.p_value)), key=lambda p: p.p_value)
     for p in [q for q in tested if q.moved][:EXAMINED] or tested[:1]:
         if p.finding is None:
-            p.finding = examine(table, p.test, p.rng)
+            p.finding = examine(p.table or table, p.test, p.rng)
             if p.test.design == "policy":
                 p.finding.checks.append(_drift(p.finding))
         if not np.isfinite(p.effect):
@@ -563,15 +594,15 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
         v, g = found.table[t.target], found.table[t.group]
         n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
         f = done.get((t.group, t.target, t.kind))
-        size = _size(s, v, f.test, f.effect) if f is not None else {}
+        test = f.test if f is not None else Test(**{k.name: getattr(t, k.name) for k in fields(Test)})
+        size = _size(s, v, test, f.effect) if f is not None else {}
         pairs.append(Pair(
             policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,
             date=show_time(t.cutoff) if np.isfinite(t.cutoff) else "",
             kind="level" if t.kind == "jump" else "trend",
             judged_by="how much the gap moves at other dates", **size,
             p_value=t.p_value, corrected_p=t.q_value, reason=t.reason,
-            n_treated=n1, n_control=n0, finding=f,
-            test=None if f is None else f.test))
+            n_treated=n1, n_control=n0, finding=f, test=test, rng=rng.spawn(1)[0]))
     return found.table, pairs
 
 
@@ -642,8 +673,9 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
     if best.moved and not best.failed:
         return "credible", f"{best.finding.sentence} ({p})"
     if best.moved:
-        return "null", (f"{best.outcome} moved with {best.policy} in {best.group} ({p}), but "
-                        f"{best.failed[0].detail}")
+        what = f"{best.outcome} moved with {best.policy} in {best.group}" if policies else (
+            f"{best.outcome} of {best.group} left the path of the others in {best.date}")
+        return "null", f"{what} ({p}), but {best.failed[0].detail}"
     if not policies:
         return "null", f"no group's outcome left the path of the others ({p} at best)"
     lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
@@ -684,7 +716,7 @@ def run_did(
     pairs: list[Pair] = []
     guesses = [] if policies or r.everyone else _guesses(df, s)
     if policies or guesses:
-        clean, caveats = separated(policies, df) if policies else (guesses, [])
+        clean, caveats = separated(policies, df, s.t) if policies else (guesses, [])
         diagnostics["caveats"] += caveats
         table = setting_table(df, s, clean)
         for p in clean:
@@ -695,9 +727,10 @@ def run_did(
                 p.group, p.policy = tried[p.policy], UNRECORDED
         for p, q in zip(pairs, benjamini_hochberg(np.array([p.p_value for p in pairs]))):
             p.corrected_p = float(q)
-        _look_closely(table, s, pairs)
     elif not r.everyone:
         table, pairs = _breaks(df, s, fam_rng)
+    if pairs:
+        _look_closely(table, s, pairs)
     best = _best(pairs)
     status, reason = _verdict(s, pairs, best)
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))

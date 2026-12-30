@@ -80,6 +80,26 @@ def test_interviews_with_new_people_every_year():
     assert r.key_numbers["ci_low"] < 3.0 < r.key_numbers["ci_high"]
 
 
+def test_firms_that_enter_late_do_not_make_the_panel_untestable():
+    """A third of 150 firms appears only later. Handing the grant to other firms at random then
+    always hits one that was not there before, and no p-value could be computed."""
+    rng = np.random.default_rng(3)
+    firm, year = np.repeat(np.arange(150), 6), np.tile(np.arange(1990, 1996), 150)
+    start = np.where(np.arange(150) < 45, 1992 + np.arange(150) % 3, 9999)
+    d = pd.DataFrame({"firm": firm, "year": year, "grant": (year >= start[firm]).astype(int)})
+    d["scrap"] = (rng.normal(8, 2, 150)[firm] + 0.4 * (year - 1990) + rng.normal(0, 1, len(d))
+                  - 1.5 * d["grant"])
+    enters = np.where(rng.random(150) < 0.35, rng.integers(1991, 1994, 150), 1990)
+    d = d[year >= enters[firm]]
+    r = run_family(d, "did")
+    assert r.status == "credible", r.reason
+    k = r.key_numbers
+    assert k["ci_low"] < -1.5 < k["ci_high"] and k["ci_high"] - k["ci_low"] < 1.0
+    assert k["n_treated"] >= 25 and k["n_control"] >= 60
+    alone = next(c for c in r.diagnostics["checks"].items() if c[0] == "no single group")
+    assert alone[1]["passed"] is True
+
+
 def test_a_dose_set_by_rule_gives_the_effect_per_unit_of_dose():
     d = panel(effect=-5.0)
     d["min_wage"] = 5 + 0.1 * (d["year"] - 1995) + 2.5 * d["law"]
@@ -88,6 +108,54 @@ def test_a_dose_set_by_rule_gives_the_effect_per_unit_of_dose():
     assert r.key_numbers["policy"] == "higher min_wage"
     assert r.key_numbers["dose"] == pytest.approx(2.5)
     assert r.key_numbers["effect_per_dose"] == pytest.approx(-2.0, abs=0.25)
+
+
+def test_the_helper_columns_of_a_published_panel_do_not_get_in_the_way():
+    """Such tables carry dummies for every year and state, the change and the lag of the
+    policy, logs and trends. All of them used to be crossed and tested as policies."""
+    d = panel()
+    by = d.groupby("state")["law"]
+    d = d.assign(claw=by.diff(), law_1=by.shift(1), t=d["year"] - 1994,
+                 since=(d["year"] - 2003).clip(lower=0) * d["law"], area=d["state"].str[1:],
+                 age=d["year"] - 1950 + d["state"].str[1:].astype(int), code=3 + 4 * d["law"],
+                 **{f"y{y}": (d["year"] == y).astype(int) for y in YEARS[1:]},
+                 **{f"d_{s}": (d["state"] == s).astype(int) for s in STATES})
+    r = run_family(d.drop(columns=["treated", "post"]), "did")
+    assert r.status == "credible", r.reason
+    assert r.diagnostics["searched"]["policies"] == ["law"]
+    assert [p["outcome"] for p in r.diagnostics["pairs"]] == ["wage"]
+    k = r.key_numbers
+    assert (k["date"], k["n_treated"], k["n_control"], k["n_pairs"]) == ("2004", 6, 18, 1)
+
+
+def test_a_second_law_is_kept_apart_only_where_the_comparison_survives():
+    d = panel()
+    late = d["state"].isin(ADOPTERS[:2]) & (d["year"] >= 2008)  # a later law in two adopters
+    d["late"] = late.astype(int)
+    d["wage"] += 9 * late
+    r = run_family(d[["state", "year", "law", "late", "wage"]], "did")
+    k = next(p for p in r.diagnostics["pairs"] if p["policy"] == "law")
+    assert (k["date"], k["n_treated"], k["n_control"]) == ("2004", 6, 18)
+    assert k["ci_low"] < 3.0 < k["ci_high"]
+    assert not any(c.startswith("law:") and "overlaps" in c for c in r.diagnostics["caveats"])
+
+    # nearly every state without the law gets another one instead: nobody is left to compare
+    # with after 2004, so that law stays in the comparison, and the report says so
+    d = panel()
+    other = ~d["state"].isin([*ADOPTERS, "s00", "s02"]) & (d["year"] >= 2000)
+    d["other"] = other.astype(int)
+    r = run_family(d[["state", "year", "law", "other", "wage"]], "did")
+    k = next(p for p in r.diagnostics["pairs"] if p["policy"] == "law")
+    assert (k["n_treated"], k["n_control"]) == (6, 18)
+    assert any("law: overlaps with other" in c for c in r.diagnostics["caveats"])
+
+
+def test_two_laws_on_the_same_day_cannot_be_told_apart_and_that_is_said():
+    d = panel()
+    d["ban"] = d["law"]
+    r = run_family(d[["state", "year", "law", "ban", "wage"]], "did")
+    assert r.key_numbers["n_pairs"] == 1
+    assert any("ban starts in the same units" in c for c in r.diagnostics["caveats"])
 
 
 def test_take_up_without_a_recorded_policy_is_searched():
@@ -156,6 +224,30 @@ def test_a_change_for_everybody_has_nobody_to_compare_with():
     d["wage"] += 3.0 * d["post"]
     r = run_family(d[["state", "year", "post", "wage"]], "did")
     assert r.status == "inconclusive" and "no comparison group" in r.reason
+
+
+def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():
+    """No policy is recorded and no state broke away: that is a result, not a missing test."""
+    kept = {}
+    r = run_family(panel(effect=0.0)[["state", "year", "wage"]], "did", q=None, artifacts=kept)
+    assert r.status == "null" and "no group's outcome left the path" in r.reason
+    assert r.key_numbers["n_pairs"] == 48  # 24 states, a jump or a change of slope
+    assert np.isfinite(r.key_numbers["effect"]) and len(kept["leads"]) == 1
+
+
+@pytest.mark.parametrize("seed", [234, 151, 187])
+def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
+    """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
+    history and still be of a size that many states show."""
+    rng = np.random.default_rng(seed)
+    growth = 0.03 + 0.01 * rng.normal(size=(24, 1)) + np.cumsum(
+        0.004 * rng.normal(size=(24, 16)), axis=1)
+    d = panel()[["state", "year"]].assign(
+        capital=np.exp(np.cumsum(growth, axis=1) + rng.normal(9, 1, (24, 1))).ravel())
+    r = run_family(d, "did", q=None)
+    assert r.status == "null" and r.key_numbers["p_value"] <= 0.05
+    assert r.diagnostics["checks"]["placebo groups"]["passed"] is False
+    assert "left the path of the others in" in r.reason
 
 
 def test_groups_that_drift_apart_are_not_an_effect():
