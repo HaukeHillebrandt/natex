@@ -47,6 +47,7 @@ MIN_SIDE = 10  # rows, and MIN_VALUES distinct values, on both sides of a cutoff
 MIN_VALUES = 4
 MOST_CUTOFFS = 6  # per configuration
 BENDS = (1, 2, 3, 4)  # of the S-curve
+RAMP = 0.2  # share of the range over which a smooth curve may climb from 10% to 90% of its rise
 SHRINK = 1e-6  # of logistic coefficients, in units of standard deviations
 MOST_ROWS = 5000  # the several-variable search looks at a random sample of larger tables
 DIRECTIONS = 12  # per neighbourhood, besides the coordinate axes
@@ -140,13 +141,14 @@ def _s_curve(
 
     A logistic model with bends of low order, chosen by AICc. Selection can be steep: when
     everybody above 60 is likely and everybody below 50 unlikely to be treated, a straight
-    or wavy background leaves a gap that looks like a cutoff, but this curve does not.
+    or wavy background leaves a gap that looks like a cutoff, but this curve does not. It may
+    also climb between two levels, from 20% to 80% say, as steeply as within ``RAMP``.
     None when the curve sorts every row correctly: chance would have made exceptions, so
     this is a rule.
     """
     n, d = z.shape
     steps = np.zeros((n, 0)) if steps is None else steps
-    best, odds = np.inf, np.zeros(n)
+    best, odds, line = np.inf, np.zeros(n), np.zeros(n)
     for df in BENDS:
         for mixed in (False, True)[: 1 + (d > 1)]:
             X = np.sqrt(n) * _surface(z, [df] * d, 2 if mixed else 1, steps)
@@ -154,10 +156,30 @@ def _s_curve(
             if k > n / 5:
                 continue
             loss, fitted = _logistic(X, t)
-            loss += 2 * k + 2 * k * (k + 1) / (n - k - 1)
+            loss += _penalty(k, n)
+            if (df, mixed) == (1, False):
+                line = fitted
             if loss < best:
                 best, odds = loss, fitted
-    return expit(odds) if ((odds > 0) != (t > 0.5)).any() else None
+    if not ((odds > 0) != (t > 0.5)).any():
+        return None
+    share = expit(odds)
+    low, high = np.quantile(line, [0.01, 0.99])
+    for width in RAMP * (high - low) * 1.5 ** np.arange(4):
+        rise = expit(4.4 * (line[:, None] - np.linspace(low, high, 41)) / max(width, 1e-300))
+        rise -= rise.mean(axis=0)
+        height = t @ rise / np.maximum((rise**2).sum(axis=0), 1e-300)
+        curve = np.clip(t.mean() + rise * height, 0.005, 0.995)
+        loss = -2 * np.log(np.where(t[:, None] > 0.5, curve, 1 - curve)).sum(axis=0)
+        loss += _penalty(3 + d, n)
+        i = int(loss.argmin())
+        if loss[i] < best:
+            best, share = loss[i], curve[:, i]
+    return share
+
+
+def _penalty(k: int, n: int) -> float:
+    return 2 * k + 2 * k * (k + 1) / (n - k - 1)
 
 
 def _logistic(X: np.ndarray, t: np.ndarray) -> tuple[float, np.ndarray]:

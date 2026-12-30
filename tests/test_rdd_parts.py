@@ -9,8 +9,9 @@ import pytest
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import _rare_between, place
 from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
-from natex.rdd.search import search_across, search_along
+from natex.rdd.search import corrected, search_across, search_along
 from natex.sweep.columns import Variable, build_table
+from natex.sweep.designs import benjamini_hochberg
 from natex.validate.density import row_jump
 from natex.validate.placebo import covariate_jump, perfect_split
 
@@ -168,8 +169,8 @@ def test_an_outcome_that_pushed_the_arms_of_a_trial_apart_is_recognised():
 
 def test_a_fuzzy_cutoff_is_found_where_it_is():
     found = 0
-    for rng, x in draws(600, 10):
-        t = (rng.random(600) < np.where(x >= 70, 0.8, 0.2)).astype(float)
+    for rng, x in draws(1000, 10):
+        t = (rng.random(1000) < np.where(x >= 70, 0.8, 0.2)).astype(float)
         best = search_along(numeric("score", x), t, None, rng).tests[0]
         found += best.p_value <= 0.01 and abs(best.cutoff - 70) < 3 and best.below < best.above
         assert not best.rule and best.p_sharp <= 0.05
@@ -186,6 +187,20 @@ def test_an_oblique_boundary_needs_the_search_over_pairs():
         assert np.abs(best.normal).min() > 0.5  # it crosses both variables
         where, cutoff, _ = place(best)
         assert np.isnan(cutoff) and where.startswith(("a + ", "b + "))
+
+
+def test_a_steep_climb_between_two_levels_is_no_cutoff():
+    """The chance of treatment climbs from 20% to 80% over a fifth of the range. Compared only
+    with curves that go from 0 to 100%, this was taken for a jump in 13 of 80 tables."""
+    taken = 0
+    for seed in range(80):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 300)
+        t = (rng.random(300) < np.clip(0.2 + 0.6 * (x - 42) / 20, 0.2, 0.8)).astype(float)
+        found = search_along(numeric("score", x), t, None, rng)
+        corrected([found], benjamini_hochberg)
+        taken += any(b.significant and b.p_sharp <= 0.05 for b in found.tests)
+    assert taken <= 8
 
 
 def clinics(seed, noise=0.0):
