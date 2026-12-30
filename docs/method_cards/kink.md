@@ -300,7 +300,8 @@ How often is it wrong? `credible` came out in 0 to 5% of tables without a break 
 point: straight, curved, saturating and exponential relations, wages by experience,
 autocorrelated series, random walks, panels, a jump a few months away, and rows that differ
 between the sides (42 settings, 60 to 100 tables each; before, up to 100%). With 10 to 16
-different values it was 0 to 2%.
+different values it was 0 to 2%. The worst case is a survey of only 12 years in which every
+year has a shock of its own: 6.5% (200 tables; 1.5 to 3.5% with 15 or 18 years).
 
 How often does it find a real change? (60 tables each unless noted)
 
@@ -355,9 +356,11 @@ different? The verdicts:
 - `inconclusive`: fewer than 50 rows, fewer than 15 different values (ratings from 1 to 5), or
   a threshold too close to the edge of the data.
 
-Measured without a pile (200 columns each): `credible` in 0 to 6% for 27 distributions, among
+Measured where nothing happens at the threshold (200 columns each, 27 distributions, among
 them bell curves, incomes, heavy tails, firm sizes, ages, hours, scores and money rounded to
-5,000; before, 23 to 100%. When the number of rows drops for good by 44% at the threshold, the
+5,000): `credible` in 0 to 6%, before 23 to 100%. A mistaken `design` comes on top in 0 to
+6.5%, most often near the peak of skewed distributions. The two together never passed 7.5%,
+which is a little more than the 5% they aim for. When the number of rows drops for good by 44% at the threshold, the
 verdict is `design` in 91% and `credible` in 9%. Measured with a planted pile of 2 to 10% of
 the rows (60 columns of 200 to 5,000 rows each): 83 to 100% `credible`.
 
