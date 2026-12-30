@@ -28,6 +28,15 @@ in tau whose four honest outcomes ("interval", "empty", "disjoint",
 k = 1 is exactly Fieller; the set is bounded iff the homoskedastic
 first-stage F exceeds F_crit.
 
+Rows that share one draw of the instrument (everybody in a county gets the
+county's rainfall) are not independent evidence. ``iv_2sls(..., cluster=)``
+takes the group of every row and rests everything on :func:`grouped_fit`: the
+first stage and the reduced form are fitted together, their joint uncertainty
+is measured by leaving out one group at a time, and the F, the J and the
+Anderson-Rubin test and set all come from that one covariance. The set is then
+found by testing effects along the whole line instead of solving the
+quadratic, with the same four outcomes.
+
 NaN policy (spec section 5 item 8): every underdetermined or degenerate path
 returns NaN estimates, never 0.0.
 """
@@ -57,6 +66,8 @@ class IVEstimate:
     n_used: int  # rows with finite (y, T, instruments, controls)
     ar_ci: tuple[float, float] | None = None  # AR/Fieller interval when kind == "interval"
     ar_kind: str | None = None  # "interval" | "empty" | "disjoint" | "unbounded"
+    ar_p: float = float("nan")  # AR test of no effect: do the instruments move y at all?
+    n_groups: int | None = None  # independent groups of rows (None: rows taken as independent)
     extras: dict = field(default_factory=dict)
 
 
@@ -269,19 +280,214 @@ def ar_confidence_set(
     return _ar_set_partialled(y_t, t_t, z_t if k_eff == k else z_basis, dof, alpha)
 
 
+# From this many groups on, the plain sum of squared group scores (CR1) is as good as the
+# leave-one-out refits and much cheaper.
+_MANY_GROUPS = 2000
+
+
+@dataclass(frozen=True)
+class GroupedFit:
+    """Least-squares coefficients of the instruments for one or more outcomes at once."""
+
+    b: np.ndarray  # (k, m): what one unit of each of the k instruments does to each outcome
+    cov: np.ndarray  # (k, m, k, m): joint covariance of all of them
+    dof: float  # effective number of groups, minus one
+    n_groups: int
+
+    def wald(self, directions: np.ndarray) -> np.ndarray:
+        """Wald statistic that the instruments do not move ``Y @ a``, for every row ``a``."""
+        a = np.atleast_2d(np.asarray(directions, dtype=float))
+        d = a @ self.b.T
+        s = np.einsum("tj,ijkl,tl->tik", a, self.cov, a)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if d.shape[1] == 1:
+                return d[:, 0] ** 2 / s[:, 0, 0]
+            return np.einsum("ti,ti->t", d, np.einsum("tij,tj->ti", np.linalg.pinv(s), d))
+
+    def f(self, wald: float | np.ndarray, k: int | None = None) -> float | np.ndarray:
+        """The statistic per instrument, corrected for a covariance estimated from few groups."""
+        k = self.b.shape[0] if k is None else k
+        left = self.dof - k + 1
+        return wald * left / (k * self.dof) if left > 0 else np.full_like(wald, np.nan)
+
+    def p(self, wald: float | np.ndarray, k: int | None = None) -> float | np.ndarray:
+        k = self.b.shape[0] if k is None else k
+        return stats.f.sf(self.f(wald, k), k, max(self.dof - k + 1, 1e-9))
+
+
+def grouped_fit(w_mat: np.ndarray, y_mat: np.ndarray, group: np.ndarray, k: int) -> GroupedFit | None:
+    """OLS of every column of ``y_mat`` on ``w_mat`` when rows of one group move together.
+
+    The first column of ``w_mat`` is the intercept, the last ``k`` are the
+    instruments, whose coefficients are returned; ``group`` holds the codes
+    0..G-1. None when the coefficients are not determined.
+
+    The covariance is the jackknife over groups: refit without each group in
+    turn and see how far the coefficients move. The usual cluster formula (CR1)
+    is much too small for few or uneven groups: a pure-noise instrument spread
+    over 10 to 50 groups came out "significant at 5%" in up to 24% of simulated
+    tables, and in up to 39% when only two groups had the instrument. The
+    jackknife with ``effective groups - 1`` degrees of freedom stays below 7%
+    everywhere. A group counts by its share of the instruments' variation, so
+    fifty states of which two have the policy count as about two.
+    """
+    n, p = w_mat.shape
+    size = int(group.max()) + 1 if n else 0
+    if size <= p:
+        return None
+    # centred and scaled columns: years and dollars must not decide what is singular
+    centre, spread = w_mat[:, 1:].mean(axis=0), w_mat[:, 1:].std(axis=0)
+    if not np.all(spread > 0):
+        return None
+    w = np.c_[np.ones(n), (w_mat[:, 1:] - centre) / spread]
+    a, c = w.T @ w, w.T @ y_mat
+    if np.linalg.matrix_rank(a) < p:
+        return None
+    beta = np.linalg.solve(a, c)
+
+    def by_group(v: np.ndarray) -> np.ndarray:
+        return np.bincount(group, v, size)
+
+    if size <= _MANY_GROUPS:
+        a_g, c_g = np.empty((size, p, p)), np.empty((size, p, y_mat.shape[1]))
+        for i in range(p):
+            for j in range(i, p):
+                a_g[:, i, j] = a_g[:, j, i] = by_group(w[:, i] * w[:, j])
+            for j in range(y_mat.shape[1]):
+                c_g[:, i, j] = by_group(w[:, i] * y_mat[:, j])
+        try:
+            without = np.linalg.solve(a - a_g, c - c_g)
+        except np.linalg.LinAlgError:  # one group alone determines some coefficient
+            without = np.linalg.pinv(a - a_g) @ (c - c_g)
+        moves, factor = without - beta, (size - 1) / size
+    else:
+        e = y_mat - w @ beta
+        score = np.stack([np.stack([by_group(w[:, i] * e[:, j]) for j in range(e.shape[1])], axis=1)
+                          for i in range(p)], axis=1)
+        moves = np.einsum("ij,gjm->gim", np.linalg.inv(a), score)
+        factor = size / (size - 1) * (n - 1) / (n - p)
+    moves = (moves[:, p - k :] / spread[-k:, None]).reshape(size, -1)
+    m = y_mat.shape[1]
+    basis = np.linalg.qr(_residualize(w[:, p - k :], w[:, : p - k]))[0]
+    share = by_group((basis**2).sum(axis=1))
+    return GroupedFit(
+        b=beta[p - k :] / spread[-k:, None],
+        cov=(factor * moves.T @ moves).reshape(k, m, k, m),
+        dof=max(float(share.sum() ** 2 / (share @ share)) - 1.0, 1.0),
+        n_groups=size,
+    )
+
+
+def _ar_set_grouped(fit: GroupedFit, tau: float, se: float, alpha: float) -> tuple[ARSet, float]:
+    """Every effect the instruments do not reject, and the smallest Wald statistic on the way.
+
+    An effect ``tau`` is rejected when the instruments still move ``y - tau T``.
+    ``tau = scale * tan(theta)`` puts the whole line, infinity included, on a
+    circle; the statistic is read on a grid that is dense around the estimate,
+    and every change between accepted and rejected is then narrowed down.
+    """
+    k = fit.b.shape[0]
+    left = fit.dof - k + 1
+    f_crit = float(stats.f.ppf(1.0 - alpha, k, left)) if left > 0 else float("nan")
+    limit = f_crit * k * fit.dof / left if left > 0 else float("nan")
+    scale = abs(tau) + se
+
+    def wald(theta: np.ndarray) -> np.ndarray:
+        return fit.wald(np.c_[np.cos(theta), -scale * np.sin(theta)])
+
+    theta = np.unique(np.r_[np.linspace(-np.pi / 2, np.pi / 2, 721),
+                            np.arctan((tau + se * np.linspace(-12.0, 12.0, 97)) / scale)])
+    values = wald(theta)
+    at = float(fit.f(fit.wald(np.array([1.0, -tau])))[0])
+    inside = values <= limit
+    edges = []
+    for i in np.flatnonzero(inside[1:] != inside[:-1]):
+        lo, hi = theta[i], theta[i + 1]
+        for _ in range(3):
+            fine = np.linspace(lo, hi, 101)
+            j = int(np.argmax((wald(fine) <= limit) != inside[i]))
+            lo, hi = fine[max(j - 1, 0)], fine[j]
+        edges.append(float(scale * np.tan((lo + hi) / 2)))
+    if not np.isfinite(limit):
+        found = ARSet("unbounded", None, None, at, f_crit)
+    elif not edges:
+        found = ARSet("unbounded" if inside.all() else "empty", None, None, at, f_crit)
+    elif not inside[0]:  # an infinite effect is rejected: the set is bounded
+        found = ARSet("interval", (edges[0], edges[-1]), None, at, f_crit)
+    else:  # everything except the widest rejected stretch
+        lo, hi = max(zip(edges[::2], edges[1::2], strict=True),
+                     key=lambda gap: np.arctan(gap[1] / scale) - np.arctan(gap[0] / scale))
+        found = ARSet("disjoint", None, ((float("-inf"), lo), (hi, float("inf"))), at, f_crit)
+    return found, float(np.nanmin(values)) if np.isfinite(values).any() else float("nan")
+
+
+def _grouped_2sls(
+    y: np.ndarray, t: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray, group: np.ndarray,
+    alpha: float, extras: dict,
+) -> IVEstimate:
+    """2SLS, F, J and Anderson-Rubin from one jointly estimated first stage and reduced form."""
+    k = z_mat.shape[1]
+    fit = grouped_fit(np.c_[cfull, z_mat], np.c_[y, t], group, k)
+    if fit is None:
+        extras["reason"] = "too few groups of rows for this many instruments and controls"
+        return _nan_estimate(k, y.size, extras)
+    z_res = _residualize(z_mat, cfull)
+    b_y, b_t = fit.b.T
+    pull = z_res.T @ (z_res @ b_t)
+    strength = float(b_t @ pull)
+    t_res = _residualize(t, cfull)
+    if not strength > 0:
+        extras["reason"] = "the instruments do not move the treatment at all"
+        return _nan_estimate(k, y.size, extras)
+    tau = float(b_y @ pull) / strength
+    towards = np.array([1.0, -tau])
+    var = np.einsum("i,j,ijkl,k,l->", pull, towards, fit.cov, pull, towards) / strength**2
+    se = float(np.sqrt(max(var, 0.0)))
+    reach = float(stats.t.ppf(1.0 - alpha / 2.0, fit.dof)) * se
+    ar, smallest = _ar_set_grouped(fit, tau, se, alpha)
+    first = float(fit.f(fit.wald(np.array([0.0, 1.0])))[0])
+    extras["ar_at_2sls"] = ar.ar_at_2sls
+    extras["effective_groups"] = fit.dof + 1.0
+    if ar.rays is not None:
+        extras["ar_rays"] = ar.rays
+    return IVEstimate(
+        tau=tau,
+        se=se,
+        ci=(tau - reach, tau + reach),
+        method="2sls",
+        first_stage_F=first,
+        partial_r2=strength / float(t_res @ t_res),
+        weak_instrument=not first >= _WEAK_F_THRESHOLD,
+        # J is the smallest value any effect can reach: what the instruments disagree about
+        j_stat=smallest if k > 1 else None,
+        j_p=float(fit.p(smallest, k - 1)) if k > 1 else None,
+        j_df=k - 1,
+        n_used=y.size,
+        ar_ci=ar.interval,
+        ar_kind=ar.kind,
+        ar_p=float(fit.p(fit.wald(np.array([1.0, 0.0])))[0]),
+        n_groups=fit.n_groups,
+        extras=extras,
+    )
+
+
 def iv_2sls(
     y: np.ndarray,
     T: np.ndarray,
     instruments: np.ndarray,
     controls: np.ndarray | None = None,
     alpha: float = 0.05,
+    cluster: np.ndarray | None = None,
 ) -> IVEstimate:
     """HC1-sandwich 2SLS of ``y`` on ``T`` with ``instruments`` (n, k), k >= 1.
 
     An intercept is added internally; ``controls`` (n, q) enter both the
     structural equation and the instrument set. Rows with any non-finite
     value in (y, T, instruments, controls) are dropped and counted in
-    ``extras["n_dropped"]``.
+    ``extras["n_dropped"]``. ``cluster`` gives the group of every row; the
+    whole inference then counts groups, not rows (:func:`grouped_fit`), also
+    when every row is a group of its own (``np.arange(n)``), which makes the
+    Anderson-Rubin test robust to unequal variances.
     """
     y = np.asarray(y, dtype=float).ravel()
     t_all = np.asarray(T, dtype=float).ravel()
@@ -323,6 +529,9 @@ def iv_2sls(
         extras["k_effective"] = k_eff
         z_mat = z_basis
         z_res = z_basis
+    if cluster is not None:
+        group = np.unique(np.asarray(cluster)[finite], return_inverse=True)[1]
+        return _grouped_2sls(ym, tm, cfull, z_mat, group, alpha, extras)
     zfull = np.c_[cfull, z_mat]
     x_mat = np.c_[cfull, tm]
     if np.linalg.matrix_rank(zfull) < zfull.shape[1] or np.linalg.matrix_rank(x_mat) < p:
@@ -344,11 +553,15 @@ def iv_2sls(
     j_stat, j_p, j_df = _hansen_j(e, z_res, k_eff)
     ar_ci: tuple[float, float] | None = None
     ar_kind: str | None = None
+    ar_p = float("nan")
     dof = n_used - cfull.shape[1] - k_eff
     if dof >= 1:
-        ar = _ar_set_partialled(
-            _residualize(ym, cfull), _residualize(tm, cfull), z_res, dof, alpha
-        )
+        y_t = _residualize(ym, cfull)
+        ar = _ar_set_partialled(y_t, _residualize(tm, cfull), z_res, dof, alpha)
+        moved = float(y_t @ z_res @ np.linalg.lstsq(z_res, y_t, rcond=None)[0])
+        left = float(y_t @ y_t) - moved
+        if left > 0:
+            ar_p = float(stats.f.sf((moved / k_eff) / (left / dof), k_eff, dof))
         ar_kind = ar.kind
         ar_ci = ar.interval
         extras["ar_at_2sls"] = ar.ar_at_2sls
@@ -368,5 +581,6 @@ def iv_2sls(
         n_used=n_used,
         ar_ci=ar_ci,
         ar_kind=ar_kind,
+        ar_p=ar_p,
         extras=extras,
     )

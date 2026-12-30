@@ -1,0 +1,109 @@
+"""Instruments that are handed out by group: counties, judges, states.
+
+Everybody in a county gets the county's rainfall, so a table with 25 counties
+holds 25 draws of the instrument however many people it lists. The rates below
+were measured over 400 draws per setting and are pinned with a margin.
+"""
+
+import numpy as np
+import pytest
+
+from natex.estimate.iv2sls import iv_2sls
+
+
+def _by_group(rng, groups=25, rows=40, pull=0.0, effect=0.0, k=1, direct=0.0):
+    """Take-up and outcome share a group shock; the instrument is one draw per group."""
+    g = np.repeat(np.arange(groups), rows)
+    z = rng.normal(size=(groups, k))
+    shock = rng.normal(0, 0.6, groups)
+    u = rng.normal(size=g.size)
+    t = (pull * z.sum(axis=1)[g] + shock[g] + u + rng.normal(size=g.size) > 0).astype(float)
+    y = effect * t + 1.5 * u + shock[g] + direct * z[g, -1] + rng.normal(size=g.size)
+    return y, t, z[g], g
+
+
+def _covers(est, tau):
+    if est.ar_kind == "interval":
+        return est.ar_ci[0] <= tau <= est.ar_ci[1]
+    if est.ar_kind == "disjoint":
+        (_, left), (right, _) = est.extras["ar_rays"]
+        return tau <= left or tau >= right
+    return est.ar_kind == "unbounded"
+
+
+def test_noise_shared_by_a_group_is_not_mistaken_for_an_instrument():
+    # Counting rows, 0.37 of noise instruments "move" the outcome and 0.14 pass F >= 10.
+    # Counting groups, 0.05 and 0.01.
+    rng = np.random.default_rng(0)
+    rows, groups = [], []
+    for _ in range(120):
+        y, t, z, g = _by_group(rng)
+        a, b = iv_2sls(y, t, z), iv_2sls(y, t, z, cluster=g)
+        rows.append((a.ar_p <= 0.05, a.first_stage_F >= 10))
+        groups.append((b.ar_p <= 0.05, b.first_stage_F >= 10))
+    assert np.mean(rows, axis=0)[0] > 0.25 and np.mean(rows, axis=0)[1] > 0.08
+    assert np.mean(groups, axis=0)[0] <= 0.09
+    assert np.mean(groups, axis=0)[1] <= 0.05
+
+
+def test_interval_by_groups_covers_a_real_effect():
+    rng = np.random.default_rng(1)
+    ests = [iv_2sls(y, t, z, cluster=g)
+            for y, t, z, g in (_by_group(rng, pull=0.8, effect=1.0) for _ in range(120))]
+    assert np.mean([_covers(e, 1.0) for e in ests]) >= 0.91  # 0.95 over 400 draws
+    assert np.mean([e.first_stage_F >= 10 for e in ests]) > 0.85  # 0.96
+    assert all(e.n_groups == 25 for e in ests)
+
+
+def test_two_groups_with_the_policy_count_as_two():
+    # 50 states, two of them with the policy: the plain cluster formula is wrong in 1 of 3 tables.
+    rng = np.random.default_rng(2)
+    moved = []
+    for _ in range(100):
+        y, t, _, g = _by_group(rng, groups=50, rows=20)
+        z = (g < 2).astype(float)
+        est = iv_2sls(y, t, z, cluster=g)
+        moved.append(est.ar_p <= 0.05)
+        assert est.extras["effective_groups"] < 3
+    assert np.mean(moved) <= 0.05
+
+
+def test_every_row_a_group_of_its_own_is_the_usual_robust_answer():
+    rng = np.random.default_rng(3)
+    z = rng.normal(size=(900, 2))
+    u = rng.normal(size=900)
+    t = z.sum(axis=1) + u + rng.normal(size=900)
+    y = 1.0 * t + u + rng.normal(size=900)
+    plain, own = iv_2sls(y, t, z), iv_2sls(y, t, z, cluster=np.arange(900))
+    assert own.tau == pytest.approx(plain.tau, rel=1e-9)
+    assert own.se == pytest.approx(plain.se, rel=0.03)
+    assert own.ar_ci == pytest.approx(plain.ar_ci, abs=0.02)
+    assert own.first_stage_F == pytest.approx(plain.first_stage_F, rel=0.05)
+    assert own.partial_r2 == pytest.approx(plain.partial_r2, rel=1e-6)
+    assert own.j_df == plain.j_df == 1
+
+
+def test_leaving_out_groups_and_summing_scores_agree_for_many_groups(monkeypatch):
+    import natex.estimate.iv2sls as module
+
+    y, t, z, g = _by_group(np.random.default_rng(4), groups=400, rows=5, pull=0.6, effect=1.0)
+    refits = iv_2sls(y, t, z, cluster=g)
+    monkeypatch.setattr(module, "_MANY_GROUPS", 10)
+    scores = iv_2sls(y, t, z, cluster=g)
+    assert scores.tau == pytest.approx(refits.tau, rel=1e-9)
+    assert scores.se == pytest.approx(refits.se, rel=0.03)
+
+
+def test_instruments_that_contradict_each_other_leave_no_effect():
+    # The second instrument also reaches the outcome directly. No single effect fits both.
+    y, t, z, g = _by_group(np.random.default_rng(5), groups=60, rows=40, pull=0.8, k=2, direct=1.0)
+    est = iv_2sls(y, t, z, cluster=g)
+    assert est.j_df == 1 and est.j_p < 0.01
+    assert est.ar_kind == "empty" and est.ar_ci is None
+
+
+def test_too_few_groups_give_nan_not_a_number():
+    y, t, z, g = _by_group(np.random.default_rng(6), groups=2, rows=30, k=2)
+    est = iv_2sls(y, t, z, cluster=g)
+    assert np.isnan(est.tau) and np.isnan(est.ar_p) and est.weak_instrument
+    assert "too few groups" in est.extras["reason"]
