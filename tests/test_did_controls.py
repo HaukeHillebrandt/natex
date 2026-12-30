@@ -149,7 +149,7 @@ def synth_panel():
         0: [8.0, 7.6, 7.2, 6.8, 9.4, 9.0],  # 0.3*u1 + 0.7*u2 (+3 effect post)
         1: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
         2: [11.0, 10.0, 9.0, 8.0, 7.0, 6.0],
-        3: [5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
+        3: [5.0, 7.0, 4.0, 6.0, 5.0, 5.0],  # moves like neither: weight 0
     }
     rows = [(u, tt) for u in range(4) for tt in range(6)]
     codes = np.array([[u] for u, _ in rows], dtype=np.int64)
@@ -179,7 +179,7 @@ def test_synthetic_control_recovers_convex_weights():
     panel, disc = synth_panel()
     res = synthetic_control(panel, disc)
     assert res.method == "synthetic"
-    assert res.alpha is None  # weights absorb levels, no offset
+    np.testing.assert_allclose(res.alpha, 0.0, atol=0.05)  # the levels happen to match too
     assert list(res.extras["control_units"]) == [1, 2, 3]
     np.testing.assert_allclose(res.weights, [0.3, 0.7, 0.0], atol=0.02)
     assert abs(res.weights.sum() - 1.0) <= 1e-6
@@ -187,6 +187,17 @@ def test_synthetic_control_recovers_convex_weights():
     assert res.pre_mse < 1e-6
     # post-period counterfactual: 0.3*[5,6] + 0.7*[7,6] = [6.4, 6.0]
     np.testing.assert_allclose(res.y0_hat[4:], [6.4, 6.0], atol=0.05)
+
+
+def test_synthetic_control_matches_movements_outside_the_range_of_levels():
+    # Shifting the treated unit by 100 puts it outside the donors' convex hull. Its
+    # movements are still a mixture of theirs, and only movements are fitted.
+    panel, disc = synth_panel()
+    panel.y = panel.y + np.where(panel.unit == 0, 100.0, 0.0)
+    res = synthetic_control(panel, disc)
+    np.testing.assert_allclose(res.weights, [0.3, 0.7, 0.0], atol=0.02)
+    np.testing.assert_allclose(res.y0_hat[4:], [106.4, 106.0], atol=0.05)
+    np.testing.assert_allclose(res.alpha, 100.0, atol=0.1)
 
 
 def test_synthetic_control_scale_invariant_optimization():
@@ -298,9 +309,9 @@ def test_synthetic_control_renormalizes_small_missing_weight():
     )
     res = synthetic_control(panel, disc)
     np.testing.assert_allclose(res.weights, [0.05, 0.95, 0.0], atol=0.02)
-    # t=5: u1 missing, missing weight ~0.05 -> renormalized to ~u2's value 6.
-    assert np.isfinite(res.y0_hat[5])
-    np.testing.assert_allclose(res.y0_hat[5], 6.0, atol=0.3)
+    # t=5: u1 missing, missing weight ~0.05 -> the group's own level (2.85) plus the
+    # movement of u2 since its pre-period mean (6 - 2.5).
+    np.testing.assert_allclose(res.y0_hat[5], 6.35, atol=0.05)
 
 
 def test_synthetic_control_no_control_units():
@@ -427,6 +438,38 @@ def test_gess_value_mode_expands_single_values_of_constrained_dims():
     # Value mode: first expansion adds the single value h='y' (control (a,y)).
     assert res.extras["expansions"][0] == {"dim": "h", "value": "y"}
     assert all(e["value"] is not None for e in res.extras["expansions"])
+
+
+def states_panel(n_states: int, seed: int = 0):
+    """State 0 gets a law at t = 6 worth +4; states 1 and 2 move like it, the others do not."""
+    rng = np.random.default_rng(seed)
+    T, names = 10, np.array([f"s{i:03d}" for i in range(n_states)], dtype=object)
+    common, own = np.cumsum(rng.normal(size=T)), np.cumsum(rng.normal(size=(n_states, T)), axis=1)
+    own[:3] = common
+    law = (np.arange(n_states)[:, None] == 0) & (np.arange(T) >= 6)
+    y = rng.normal(20, 5, n_states)[:, None] + own + 0.05 * rng.normal(size=own.shape) + 4.0 * law
+    unit = np.repeat(np.arange(n_states), T)
+    panel = CategoricalPanel(
+        codes=unit[:, None], dim_names=["state"], dim_values=[names],
+        t=np.tile(np.arange(float(T)), n_states), theta=law.ravel().astype(float), y=y.ravel(),
+        unit=unit, unit_values=names, unit_name="state")
+    return panel, DiDDiscovery(subset_values={"state": ["s000"]}, mask=unit == 0, t0=6.0,
+                               window=5.0, llr=1.0, model="normal", method="single_delta")
+
+
+def test_gess_widens_a_list_of_units_by_whole_units():
+    """A group named by its states has no attribute in common; other states can still join."""
+    panel, disc = states_panel(12)
+    res = gess_control(panel, disc)
+    assert [e["value"] for e in res.extras["expansions"][:2]] in (["s001", "s002"],
+                                                                  ["s002", "s001"])
+    after = panel.t[disc.mask] >= 6.0
+    assert (panel.y[disc.mask] - res.y0_hat)[after].mean() == pytest.approx(4.0, abs=0.3)
+    # trying hundreds of units one by one, for every placebo again, would take minutes
+    panel, disc = states_panel(62)
+    res = gess_control(panel, disc)
+    assert np.isnan(res.y0_hat).all() and res.pre_mse == np.inf
+    assert "61 units" in res.extras["failure"]
 
 
 def test_gess_empty_control_edge():

@@ -1,7 +1,7 @@
 """Helper-level tests for the shared simplex-weight fitter (phase 5 task 6).
 
-The fitter is extracted verbatim from ``did/controls.py`` (phase 3); the
-scale-invariance behavior it encodes is regression-tested end to end in
+The fitter is shared by ``did/controls.py`` and ``iv/donors.py``; its
+scale invariance is regression-tested end to end in
 ``test_did_controls.py::test_synthetic_control_scale_invariant_optimization``
 and here at the helper level.
 """
@@ -35,15 +35,29 @@ def test_exact_convex_combination_recovery():
 
 
 def test_scale_invariance():
-    # Phase-3 regression at the helper level: the SSE objective is normalized
-    # by y_target @ y_target, so rescaling target and donors together (unit
-    # change) leaves the optimization path — and the weights — unchanged.
+    # Phase-3 regression at the helper level: rescaling target and donors
+    # together (a change of units) leaves the weights unchanged.
     y, Y, _ = _convex_problem()
     fit_raw = fit_simplex_weights(y, Y)
     fit_big = fit_simplex_weights(y * 1e4, Y * 1e4)
     assert np.max(np.abs(fit_big.weights - fit_raw.weights)) < 1e-6
     # sse is de-normalized to target units: scales by 1e8 (both ~0 here).
     assert fit_big.sse < 1e-10 * 1e8
+
+
+def test_a_common_level_does_not_change_the_weights():
+    """Prices near 10,000 that move by tens: the level is no reason to stop looking.
+
+    The previous objective was divided by the squared level, looked perfect from the
+    start (uniform weights) and left a misfit up to 200 times the best one."""
+    rng = np.random.default_rng(3)
+    walks = np.cumsum(rng.normal(size=(20, 3)), axis=0)
+    Y = walks @ rng.normal(size=(3, 15)) + 0.3 * rng.normal(size=(20, 15))
+    y = Y[:, :3] @ np.array([0.5, 0.3, 0.2]) + 0.1 * rng.normal(size=20)
+    plain, lifted = fit_simplex_weights(y, Y), fit_simplex_weights(y + 1e4, Y + 1e4)
+    np.testing.assert_allclose(lifted.weights, plain.weights, atol=1e-6)
+    assert np.isclose(lifted.sse, plain.sse, rtol=1e-6)
+    assert plain.sse < 0.1 * np.sum((y - Y.mean(axis=1)) ** 2)
 
 
 def test_simplex_constraints_on_random_problem():

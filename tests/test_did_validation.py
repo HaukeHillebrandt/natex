@@ -2,7 +2,7 @@
 
 Covers audit item 1 (+1-rank parametric-bootstrap p-values, per-replica
 background refits), item 2 (direct Bernoulli(p_hat) null draws), and item 18
-(dependence-preserving ar1_unit nulls; composition/anticipation checks
+(dependence-preserving nulls; composition/anticipation checks
 replacing the information-free McCrary on calendar time), plus power/null
 calibration and determinism.
 """
@@ -16,9 +16,12 @@ from natex.data.synthetic_did import make_did_synthetic
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.suddds import DiDDiscovery, SuDDDSResult, suddds_scan
 from natex.validate.panel import (
+    _monte_carlo_p,
+    _own_histories,
     anticipation_test,
     composition_test,
     panel_randomization_test,
+    switches_once_p,
 )
 
 # ---------------------------------------------------------------------------
@@ -155,7 +158,7 @@ def test_power_planted_zeta8():
     rep = panel_randomization_test(
         ds, res, Q=19, rng=np.random.default_rng(7), scan_kwargs=SCAN
     )
-    assert rep.null_kind == "ar1_unit"
+    assert rep.null_kind == "shifted"
     assert rep.q == 19 and rep.null_max_llrs.shape == (19,)
     assert rep.p_value <= 0.10
 
@@ -173,29 +176,80 @@ def test_null_calibration_zeta0():
     assert rep.p_value >= 0.2
 
 
-def test_ar1_null_vs_iid_dependence_regression():
-    # Audit item 18: on an AR(1) phi=0.8 unit-dependent panel with NO jump,
-    # iid replicas break the serial dependence, understate the null max-LLR
-    # distribution and yield a smaller (anti-conservative) p than ar1_unit.
-    # Calibration (Q=19, scan rng 0, test rng 1): data seeds 0-7 give
-    # (p_ar1, p_iid) = (.05,.05), (.35,.05), (.60,.15), (.05,.05),
-    # (.95,.95), (.65,.15), (.40,.05), (.80,.45); ar1 null maxima 9.8-14.8
-    # vs iid 4.4-6.3 on every seed, so p_ar1 >= p_iid always holds (seeds 0
-    # and 3 hit the 1/20 floor for both: their observed drift realization is
-    # extreme, exactly the anti-conservative case). Seed 1 pinned
-    # (p_ar1 = 0.35 vs p_iid = 0.05).
+def test_replicas_stop_when_the_answer_is_clear_and_the_p_value_stays_valid():
+    """Statistics without any effect, 4000 times: p <= a must not come up in more than a."""
+    rng = np.random.default_rng(0)
+    runs = [_monte_carlo_p(rng.random(), rng.random, 199) for _ in range(4000)]
+    p, drawn = np.array([r[0] for r in runs]), np.array([r[1].size for r in runs])
+    for a in (0.01, 0.05, 0.1, 0.2, 0.5, 0.9):
+        assert np.mean(p <= a) <= a + 3 * np.sqrt(a * (1 - a) / 4000)
+    assert np.mean(p <= 0.05) >= 0.04  # and not wasteful
+    assert drawn.mean() < 50 and drawn.max() == 199
+    assert _monte_carlo_p(1.0, rng.random, 399)[0] == 1 / 400  # nothing ever beats it
+
+
+def slow_units(kind: str, rng: np.random.Generator, n_units: int = 16, T: int = 14):
+    """A quantity that wanders or drifts in every unit on its own: nobody changed a policy."""
+    steps = rng.normal(size=(n_units, T))
+    if kind == "walk":
+        x = np.cumsum(steps, axis=1)
+    else:
+        x = steps + 0.3 * rng.normal(size=(n_units, 1)) * np.arange(T)
+    df = pd.DataFrame({"unit": np.repeat(np.arange(n_units), T).astype(str),
+                       "time": np.tile(np.arange(T, dtype=float), n_units), "theta": x.ravel()})
+    return Dataset(df, DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=[],
+                                   time="time", unit="unit"))
+
+
+@pytest.mark.parametrize("kind", ["walk", "drift"])
+def test_units_that_wander_or_drift_are_no_policy_change(kind):
+    """Audit item 18. Out of 10 tables without any policy, the scan may report one or two at
+    p <= .10, not most. One AR(1) process fitted to all units gave 5 (walk) and 9 (drift)."""
+    p = []
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        ds = slow_units(kind, rng)
+        res = suddds_scan(ds, rng=rng)
+        p.append(panel_randomization_test(ds, res, Q=9, rng=rng).p_value)
+    assert np.sum(np.array(p) <= 0.10) <= 2
+
+
+def test_iid_noise_is_the_wrong_yardstick_for_slow_units():
     ds = ar1_dataset(seed=1)
     scan_kw = dict(windows=(5.0,), restarts=3, bins=4, method="single_delta")
     res = suddds_scan(ds, rng=np.random.default_rng(0), **scan_kw)
-    rep_ar1 = panel_randomization_test(
-        ds, res, Q=19, rng=np.random.default_rng(1), scan_kwargs=scan_kw, null="ar1_unit"
-    )
-    rep_iid = panel_randomization_test(
-        ds, res, Q=19, rng=np.random.default_rng(1), scan_kwargs=scan_kw, null="iid"
-    )
-    assert rep_ar1.null_kind == "ar1_unit" and rep_iid.null_kind == "iid"
-    assert rep_ar1.p_value >= 0.1
-    assert rep_ar1.p_value >= rep_iid.p_value
+    shifted, iid = (
+        panel_randomization_test(ds, res, Q=19, rng=np.random.default_rng(1), scan_kwargs=scan_kw,
+                                 null=null)
+        for null in ("shifted", "iid"))
+    assert (shifted.null_kind, iid.null_kind) == ("shifted", "iid")
+    assert iid.p_value == 0.05 < 0.1 <= shifted.p_value
+
+
+def test_a_replica_keeps_levels_trends_and_common_changes_in_place():
+    """Two people per unit and period; lines and shocks for all come back unchanged, and
+    what is moved to other dates is each unit's own remainder."""
+    rng = np.random.default_rng(0)
+    N, T = 6, 12
+    u, t = np.repeat(np.arange(N), 2 * T), np.tile(np.repeat(np.arange(T, dtype=float), 2), N)
+    person = np.tile([-0.5, 0.5], N * T)
+    common = rng.normal(size=T)[t.astype(int)]
+    lines = 3.0 * u + 0.4 * u * t + common + person
+
+    def draw(theta):
+        df = pd.DataFrame({"unit": u, "time": t, "theta": theta})
+        spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=[],
+                           time="time", unit="unit")
+        return _own_histories(build_panel(Dataset(df, spec)), rng)()
+
+    np.testing.assert_allclose(draw(lines), lines, atol=1e-6)
+    size = np.repeat([1.0, 6.0], N // 2)[:, None]
+    own = np.repeat(rng.normal(size=(N, T)) * size, 2, axis=1).ravel()
+    moved = draw(lines + own) - lines
+    np.testing.assert_allclose(moved[::2], moved[1::2], atol=1e-6)  # people stay together
+    sd = moved.reshape(N, -1).std(axis=1)
+    assert sd[:3].max() < sd[3:].min()  # calm units stay calm, volatile ones volatile
+    assert not np.allclose(moved, own)
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +330,8 @@ def test_issue_14_degenerate_bernoulli_replica_scores_empty_supremum():
         ds, res, Q=1, rng=np.random.default_rng(2), scan_kwargs=scan_kw
     )
     assert rep.null_max_llrs.tolist() == [0.0]
-    assert rep.p_value == 0.5  # (1 + 0) / (1 + 1): 0.0 < observed llr
+    # One record explains less than it costs to name a group: finding nothing (0.0) is better.
+    assert res.discoveries[0].llr < 0.0 and rep.p_value == 1.0
 
 
 def test_issue_13_replicas_search_the_observed_scan_config():
@@ -287,9 +342,10 @@ def test_issue_13_replicas_search_the_observed_scan_config():
     # give anti-conservative p-values. Defaults must come from the RESOLVED
     # config recorded on the SuDDDSResult; scan_kwargs stays as an override.
     ds = planted_frame(seed=0)
-    scan_kw = dict(windows=(3.0,), restarts=2, method="greedy", bins=2, degree=0)
+    # (bins=2 would mix treated and untreated values and leave no comparison group)
+    scan_kw = dict(windows=(3.0,), restarts=2, method="greedy", bins=3, degree=0)
     res = suddds_scan(ds, rng=np.random.default_rng(0), **scan_kw)
-    assert (res.bins, res.degree) == (2, 0)
+    assert (res.bins, res.degree) == (3, 0)
     assert res.dims is None
     assert (res.min_side, res.n_rho, res.exhaustive_max_values) == (3, 10, 12)
     implicit = panel_randomization_test(ds, res, Q=9, rng=np.random.default_rng(3))
@@ -323,10 +379,10 @@ def test_randomization_invalid_arguments():
         model="bernoulli", method="greedy", windows=(3.0,), restarts=1,
     )
     with pytest.raises(ValueError):  # dependence-preserving null needs the normal model
-        panel_randomization_test(ds, fake_bern, Q=19, rng=rng, null="ar1_unit")
+        panel_randomization_test(ds, fake_bern, Q=19, rng=rng, null="shifted")
 
 
-def test_ar1_unit_requires_two_units():
+def test_shifted_histories_require_two_units():
     # spec.unit set but constant -> a single unit; unit-level draws undefined.
     rng = np.random.default_rng(0)
     df = pd.DataFrame(
@@ -426,9 +482,9 @@ def test_issue_16_composition_masked_subgroup_attrition_detected():
 
 
 def test_issue_16_composition_single_masked_unit_total_attrition_is_degenerate():
-    # Issue #16: a single masked unit with total post attrition leaves one
-    # usable row (and an empty post column) inside the mask -> NaN, failed —
-    # never a silent pass borrowed from balanced out-of-mask units.
+    # Issue #16: a single masked unit with total post attrition leaves an empty
+    # post column inside the mask: not computable, never a pass borrowed from
+    # balanced out-of-mask units.
     unit_m, t_m = _balanced(n_units=1)
     keep_m = t_m < 5.0
     unit_o, t_o = _balanced(n_units=50)
@@ -441,19 +497,22 @@ def test_issue_16_composition_single_masked_unit_total_attrition_is_degenerate()
     assert not rep.passed
 
 
-def test_composition_degenerate_is_nan_never_ok():
-    # single usable row -> NaN p, failed (never silently ok)
+def test_composition_of_a_single_unit_cannot_shift():
+    # one treated state observed before and after: who is in the group cannot change
     unit, t = _balanced(n_units=1)
     panel = counts_panel(unit, t)
     rep = composition_test(panel, make_discovery(panel.n, t0=5.0, window=3.0))
     assert np.isnan(rep.p_value)
-    assert not rep.passed
-    # empty post column (window beyond the data) -> NaN, failed
+    assert rep.passed is True and "one unit" in rep.note
+
+
+def test_composition_without_a_second_side_is_not_computable():
+    # empty post column (window beyond the data): neither passed nor failed
     unit, t = _balanced(n_units=4)
     panel = counts_panel(unit, t)
     rep = composition_test(panel, make_discovery(panel.n, t0=12.0, window=3.0))
     assert np.isnan(rep.p_value)
-    assert not rep.passed
+    assert rep.passed is None and rep.note
     with pytest.raises(ValueError):
         composition_test(panel, make_discovery(panel.n, 5.0, 3.0), by="bogus")
 
@@ -535,20 +594,38 @@ def test_issue_12_post_jump_cannot_leak_into_anticipation(method):
     assert rep_jump.passed  # smooth pre-period: no anticipation to flag
 
 
-def test_issue_12_single_pre_period_time_is_all_nan_fail():
+def test_issue_12_single_pre_period_time_is_not_computable():
     # Fewer than 2 distinct pre-period times admit no pre-period refit and no
-    # placebo cutoff: all-NaN report, passed=False (all-degenerate-fails rule).
+    # placebo cutoff: all-NaN report, neither passed nor failed.
     panel = post_jump_panel(seed=0, jump=0.0)
     disc = make_discovery(panel.n, t0=1.0, window=2.0)
     rep = anticipation_test(panel, disc)
     assert np.all(np.isnan(rep.estimates))
     assert np.all(np.isnan(rep.p_values)) and np.all(np.isnan(rep.p_holm))
-    assert not rep.passed
+    assert rep.passed is None and rep.note
 
 
-def test_issue_12_one_class_bernoulli_pre_period_is_all_nan_fail():
+@pytest.mark.parametrize("before,after", [(0, 1), (1, 0), (0, 3), (5, 8), (0.1, 0.2), (-1, 0)])
+@pytest.mark.parametrize("model", ["normal", "auto"])
+def test_a_policy_that_is_constant_before_adoption_passes_whatever_its_code(before, after, model):
+    # The textbook policy column: nothing moves before the date, so nobody can have moved
+    # early. A pre-period of zeros used to fail and one of ones to pass.
+    t = np.tile(np.arange(12, dtype=float), 6)
+    unit = np.repeat(np.arange(6), 12)
+    on = (unit < 3) & (t >= 6.0)
+    df = pd.DataFrame({"unit": unit, "time": t, "g": (unit < 3).astype(int),
+                       "theta": np.where(on, after, before).astype(float)})
+    spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=["g"],
+                       time="time", unit="unit")
+    panel = build_panel(Dataset(df, spec))
+    rep = anticipation_test(panel, make_discovery(panel.n, t0=6.0, window=3.0), model=model)
+    assert rep.passed is True and "constant" in rep.note
+    assert np.all(np.isnan(rep.p_holm))
+
+
+def test_issue_12_one_class_bernoulli_pre_period_passes():
     # A binary treatment that is identically 0 before T0 admits no Bernoulli
-    # background refit on the pre period: all-NaN report, passed=False.
+    # background refit, but it answers the question: nothing moved before T0.
     rng = np.random.default_rng(4)
     t = np.tile(np.arange(12, dtype=float), 6)
     df = pd.DataFrame(
@@ -567,16 +644,13 @@ def test_issue_12_one_class_bernoulli_pre_period_is_all_nan_fail():
     disc = make_discovery(panel.n, t0=6.0, window=2.0, model="bernoulli")
     rep = anticipation_test(panel, disc, model="bernoulli")
     assert np.all(np.isnan(rep.p_holm))
-    assert not rep.passed
+    assert rep.passed is True and "constant" in rep.note
 
 
-def test_issue_12_exact_normal_pre_period_fit_is_all_nan_fail():
-    # The normal-model analog of the one-class Bernoulli guard (prop99 shape):
-    # a policy dummy identically 0 before T0 is fit EXACTLY by the pre-period
-    # normal background, so every residual is 0 and the audit-24 data-scaled
-    # variance floor (1e-12 * s2_global) is itself 0 — no noise scale exists
-    # for the placebo z. Degenerate all-NaN report, passed=False; never a
-    # ValueError out of window_stats, never a silent pass.
+def test_issue_12_exact_normal_pre_period_fit_passes():
+    # The normal-model analog (prop99 shape): a policy dummy identically 0
+    # before T0 leaves no residual and no noise scale for the placebo z. There
+    # is nothing to estimate because nothing moved: NaN estimates, passed.
     rng = np.random.default_rng(4)
     t = np.tile(np.arange(12, dtype=float), 6)
     df = pd.DataFrame(
@@ -596,19 +670,18 @@ def test_issue_12_exact_normal_pre_period_fit_is_all_nan_fail():
     rep = anticipation_test(panel, disc, model="normal")
     assert np.all(np.isnan(rep.estimates))
     assert np.all(np.isnan(rep.p_values)) and np.all(np.isnan(rep.p_holm))
-    assert not rep.passed
+    assert rep.passed is True
 
 
 def test_anticipation_insufficient_support_is_nan():
     # shift=6 puts the placebo cutoff at t=0: the pre side is empty -> NaN p,
-    # excluded from Holm; with no usable shift the report fails (never
-    # silently ok).
+    # excluded from Holm; with no usable shift the check could not be run.
     panel = trend_panel(seed=0)
     disc = make_discovery(panel.n, t0=6.0, window=2.0)
     rep = anticipation_test(panel, disc, shifts=(6,))
     assert np.isnan(rep.p_values[0]) and np.isnan(rep.p_holm[0])
     assert np.isnan(rep.estimates[0])
-    assert not rep.passed
+    assert rep.passed is None
 
 
 def test_anticipation_invalid_arguments():
@@ -622,3 +695,36 @@ def test_anticipation_invalid_arguments():
         anticipation_test(panel, disc, alpha=0.0)
     with pytest.raises(ValueError):
         anticipation_test(panel, disc, model="poisson")
+
+
+# ---------------------------------------------------------------------------
+# a policy that switches once per unit: exact, from the order within units
+# ---------------------------------------------------------------------------
+
+
+def policy_table(paths: list[list[int]]) -> Dataset:
+    """One unit per row of 0/1 values, one column per period."""
+    u, t = np.indices(np.shape(paths))
+    df = pd.DataFrame({"unit": u.ravel(), "t": t.ravel().astype(float),
+                       "law": np.ravel(paths).astype(float)})
+    return Dataset(df, DatasetSpec(treatment="law", outcome=None, forcing=[], covariates=[],
+                                   time="t", unit="unit"))
+
+
+def test_the_order_of_a_clean_policy_has_an_exact_p_value():
+    # Two units with two ones among four periods each: 6 x 6 orders, and two of them are
+    # clean roll-outs (all ones last, or all first).
+    assert switches_once_p(build_panel(policy_table([[0, 0, 1, 1]] * 2))) == pytest.approx(2 / 36)
+    assert switches_once_p(build_panel(policy_table([[1, 1, 0, 0]] * 2))) == pytest.approx(2 / 36)
+    assert switches_once_p(build_panel(policy_table([[0, 1, 0, 1]] * 2))) is None  # on and off
+    assert switches_once_p(build_panel(policy_table([[0, 0, 1, 1], [1, 1, 0, 0]]))) is None
+    assert switches_once_p(build_panel(policy_table([[0, 0], [1, 1]]))) is None  # nobody moved
+
+
+def test_one_adopter_is_not_judged_by_gaussian_noise():
+    # A single unit that switched once in 16 years got p = 1.0 from simulated noise.
+    ds = policy_table([[0] * 8 + [1] * 8] + [[0] * 16] * 9)
+    res = suddds_scan(ds, model="normal", degree=0, rng=np.random.default_rng(0))
+    assert res.discoveries[0].subset_values == {"unit": [0]} and res.discoveries[0].t0 == 8.0
+    rep = panel_randomization_test(ds, res, Q=9, rng=np.random.default_rng(1))
+    assert rep.null_kind == "order" and rep.p_value == pytest.approx(2 / 12870)

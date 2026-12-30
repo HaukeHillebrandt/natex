@@ -70,6 +70,28 @@ def test_normal_absorbs_unit_effects_and_trend():
     assert abs(slope) < 0.05
 
 
+@pytest.mark.parametrize("degree", [0, 1, 2])
+@pytest.mark.parametrize("unit_effects", [True, False])
+def test_unit_means_give_the_same_fit_as_one_dummy_per_unit(degree, unit_effects):
+    """Units with 1 to 12 records at different times, one of them seen only once."""
+    rng = np.random.default_rng(degree)
+    unit = np.repeat(np.arange(9), [12, 1, 3, 7, 12, 2, 5, 9, 4])
+    t = np.concatenate([rng.choice(30, n, replace=False) for n in np.bincount(unit)]).astype(float)
+    theta = rng.normal(0, 5, 9)[unit] + 0.4 * t + rng.normal(size=unit.size)
+    z = (t - t.mean()) / t.std()
+    levels = np.eye(9)[unit] if unit_effects else np.ones((unit.size, 1))
+    X = np.column_stack([levels, *(z**k for k in range(1, degree + 1))])
+    bg = fit_did_background(make_panel(unit, t, theta, unit=unit), model="normal", degree=degree,
+                            unit_effects=unit_effects)
+    np.testing.assert_allclose(bg.fitted, X @ np.linalg.lstsq(X, theta, rcond=None)[0], atol=1e-9)
+
+
+def test_units_seen_once_have_no_trend_to_fit():
+    unit = np.arange(20)
+    bg = fit_did_background(make_panel(unit, unit, unit**2.0, unit=unit), model="normal", degree=1)
+    np.testing.assert_allclose(bg.fitted, unit**2.0, atol=1e-9)
+
+
 def test_rank_deficient_design_does_not_raise():
     # Full set of unit dummies + polynomial time: Eq 6.4's rank deficiency is
     # handled by the minimum-norm lstsq/pinv solution, never an error.

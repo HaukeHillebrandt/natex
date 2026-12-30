@@ -264,9 +264,9 @@ def test_kink_family_says_when_a_group_contrast_is_not_expressible(tmp_path):
         assert "group" in kink.reason
 
 
-def test_sc_family_aggregates_a_multi_treated_indicator(tmp_path):
-    """Issue #50: >1 ever-treated unit aggregates into one treated series
-    instead of a refusal."""
+def test_sc_family_handles_a_multi_treated_indicator(tmp_path):
+    """Issue #50: several treated units are no reason to refuse; each gets its own
+    synthetic control, and the placebos are the other pairs of units."""
     rng = np.random.default_rng(7)
     units = [f"u{i}" for i in range(6)]
     periods = np.arange(12)
@@ -291,17 +291,15 @@ def test_sc_family_aggregates_a_multi_treated_indicator(tmp_path):
     )
 
     sc = res.families["sc"]
-    # four donors remain after aggregation: the placebo test refuses (<5),
-    # which is an inconclusive verdict, never a null one
-    assert sc.status in ("credible", "null", "inconclusive"), (sc.status, sc.reason, sc.error)
-    aggregated = sc.diagnostics.get("treated_units_aggregated")
-    assert aggregated == ["u0", "u1"]
-    assert "aggregate" in str(sc.diagnostics.get("treated_unit"))
-    assert any("aggregat" in c for c in sc.diagnostics["caveats"])
+    assert sc.status == "credible", (sc.status, sc.reason, sc.error)
+    assert sc.diagnostics["treated_units"] == ["u0", "u1"]
+    assert sc.key_numbers["n_placebos"] == 14  # 15 pairs of six units
+    assert abs(sc.key_numbers["effect"] - 0.5) < 0.05
 
 
 def test_sc_family_with_numeric_units_and_string_declared_treated_unit(tmp_path):
-    """Declared string treated_unit='1' matches numeric unit column in survey panel."""
+    """Declared string treated_unit='1' matches numeric unit column in survey panel.
+    With seven units no p-value can fall below 1/7, so the verdict is inconclusive."""
     rng = np.random.default_rng(42)
     units = np.arange(1, 8)
     periods = np.arange(10)
@@ -341,8 +339,9 @@ def test_sc_family_with_numeric_units_and_string_declared_treated_unit(tmp_path)
         time="year",
     )
     sc = res.families["sc"]
-    assert sc.status in ("credible", "null"), (sc.status, sc.reason, sc.error)
-    assert sc.diagnostics["treated_unit"] == 1
+    assert sc.status == "inconclusive", (sc.status, sc.reason, sc.error)
+    assert sc.diagnostics["treated_units"] == ["1"]
+    assert sc.key_numbers["n_placebos"] == 6 and "0.14" in sc.reason
 
 
 

@@ -13,9 +13,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Callable
 
-from natex.data.parse import read_value
+from natex.data.parse import name_words, read_value
 from natex.data.spec import DatasetSpec
-from natex.intake.profiler import IntakeProfile
+from natex.intake.profiler import ColumnProfile, IntakeProfile
 
 
 def _declared_value_tuples(
@@ -117,16 +117,18 @@ def _has_numeric_forcing(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInp
     return bool(p.forcing_candidates or d.cutoffs) or bool(s is not None and s.forcing)
 
 
-def _has_panel(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    if p.panel_candidates:
-        return True
-    if d.unit and d.time:
-        return True
-    return bool(s is not None and s.time and s.unit)
+_TWO_PERIODS = {"post", "after", "later", "followup", "endline", "wave", "period", "round"}
+
+
+def tells_time(c: ColumnProfile) -> bool:
+    """Dates and calendar counters, and yes/no columns such as "post" (but not "T")."""
+    if c.is_binary:
+        return bool(name_words(c.name) & _TWO_PERIODS)
+    return c.is_time_like
 
 
 def _has_time(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    return any(c.is_time_like for c in p.columns) or d.time is not None
+    return d.time is not None or bool(s is not None and s.time) or any(map(tells_time, p.columns))
 
 
 def _has_outcome(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
@@ -191,14 +193,14 @@ _REQ_NUMERIC_FORCING = Requirement(
     check=_has_numeric_forcing,
 )
 
-# Not user_suppliable: declaring --unit/--time names an existing panel structure
-# (and then _has_panel is met), but a dataset with no panel structure at all
-# cannot be fixed by declaration -> "inapplicable", never "needs_input".
-_REQ_PANEL = Requirement(
-    key="needs_panel",
-    description="a panel structure: unit and time columns",
+# Not user_suppliable: --time names a column that exists (and then the requirement is
+# met); a table without any cannot be fixed by declaring one. Who is followed over time
+# is no requirement: people interviewed once still belong to states followed for years.
+_REQ_TIME = Requirement(
+    key="needs_time",
+    description="a time column (dates, years, waves, or before/after)",
     user_suppliable=False,
-    check=_has_panel,
+    check=_has_time,
 )
 
 _REQ_OUTCOME = Requirement(
@@ -256,22 +258,25 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
     ),
     MethodFamily(
         name="did",
-        title="Difference-in-differences (SuDDDS scan)",
+        title="Difference-in-differences",
         description=(
-            "Difference-in-differences compares how outcomes change over time between units that "
-            "adopt a policy and units that do not, removing stable unit differences and shared "
-            "time shocks. In a survey run natex applies the SuDDDS scan over subsets and adoption "
-            "windows of the panel, checks composition and anticipation, and reports "
-            "difference-in-differences, synthetic-control-style, and GESS effect estimates for "
-            "the strongest discovery. A credible verdict means a treated subset shows a "
-            "post-adoption break that passes those checks."
+            "Difference-in-differences compares how an outcome changes over time in units that "
+            "take up a policy with how it changes in units that do not, so stable differences "
+            "between units and shocks common to all cancel. In a survey run natex reads every "
+            "policy recorded in the table (who took it up, and when), finds groups whose take-up "
+            "changed with the SuDDDS scan, and tests each of them against every outcome; the "
+            "p-value re-assigns the policy among the units and is corrected for all pairs tried. "
+            "Without any policy column it searches for a group whose outcome left the path of the "
+            "others. A credible verdict means some units changed, others are there to compare "
+            "with, an outcome clearly moved, and the two were not already drifting apart before."
         ),
         caveat=(
-            "Scan p-values are fitted-null Monte Carlo p-values, not exact; validity rests on "
-            "the composition and anticipation checks, and when the placebo battery fails the "
-            "estimate is descriptive only."
+            "The comparison is causal only if the units with the policy would otherwise have moved "
+            "in parallel with the others. Similar paths before make that plausible, but nothing "
+            "in the data can prove it, and other changes in the same units at the same time would "
+            "look the same."
         ),
-        requirements=(_req_min_rows(60), _REQ_BINARY_TREATMENT, _REQ_PANEL),
+        requirements=(_req_min_rows(60), _REQ_TIME),
     ),
     MethodFamily(
         name="kink",
@@ -316,21 +321,22 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
     ),
     MethodFamily(
         name="sc",
-        title="Synthetic control (donor selection + in-space placebos)",
+        title="Synthetic control",
         description=(
-            "Synthetic control builds a weighted combination of untreated units that tracks a "
-            "treated unit's outcome before an intervention, then reads the effect as the "
-            "post-intervention gap between the unit and its synthetic counterpart. In a survey "
-            "run natex selects donor units from the panel, fits simplex weights on pre-period "
-            "fit only, and runs in-space placebo tests over the donor pool. A credible verdict "
-            "means good pre-period fit and a post-period gap that is extreme relative to the "
-            "placebo distribution."
+            "Synthetic control rebuilds each treated unit as a weighted mix of untreated units "
+            "whose outcome moved like its own before the policy, then reads the effect as the gap "
+            "that opens afterwards. In a survey run natex does this for every unit that takes up a "
+            "policy recorded in the table, averages the gaps by time since the policy started, and "
+            "repeats the whole exercise pretending that other units had been treated. A credible "
+            "verdict means the mix followed the treated units well before, and the gap afterwards "
+            "is larger than almost all gaps of the pretended treatments."
         ),
         caveat=(
-            "Placebo inference is an in-space +1-rank RMSPE-ratio test with granularity "
-            "1/(n_used+1); with few usable donors the smallest attainable p-value is large."
+            "The smallest p-value is one over the number of possible assignments: with a single "
+            "treated unit it is one over the number of units, so fewer than ten units can never "
+            "be convincing. A mix that fits before need not fit afterwards."
         ),
-        requirements=(_req_min_rows(40), _REQ_PANEL, _REQ_OUTCOME),
+        requirements=(_req_min_rows(40), _REQ_TIME, _REQ_OUTCOME),
     ),
     MethodFamily(
         name="bunching",

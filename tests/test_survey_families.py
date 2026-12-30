@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_iv import make_iv_synthetic
@@ -110,9 +111,9 @@ def test_panel_shape_end_to_end(tmp_path):
     assert np.isfinite(p)
     # +1-rank granularity: p is an integer multiple of 1/(n_used+1)
     assert abs(p * (n_placebos + 1) - round(p * (n_placebos + 1))) < 1e-9
-    assert sc.diagnostics["treated_unit"] == "u03"  # auto-derived from T
-    assert sc.diagnostics["t0"] == 2000.0
-    assert np.isfinite(sc.key_numbers["att_post"])
+    assert sc.diagnostics["treated_units"] == ["u03"]  # auto-derived from T
+    assert sc.key_numbers["date"] == "2000"
+    assert sc.key_numbers["effect"] == pytest.approx(10.0, abs=1.0)
 
     # 192 rows < 200: dee under its row floor regardless of extras
     assert res.families["dee"].status in {"skipped", "needs_input"}
@@ -235,17 +236,18 @@ def test_bunching_window_threads_through_survey(tmp_path):
 # ---------------------------------------------------------------- sc
 
 
-def test_sc_aggregates_two_ever_treated_units(tmp_path):
-    """Issue #50: TWO ever-treated units aggregate into one treated series
-    (per-time mean) instead of the former needs_input refusal."""
+def test_sc_gives_each_of_two_treated_units_its_own_comparison(tmp_path):
+    """Issue #50: two treated units are no reason to refuse. They are not pooled either:
+    a pooled series has less noise than any single placebo unit and looks special."""
     df = _panel_df(seed=0, treated=("u03", "u07"))
     res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
                  budget=_BUDGET)
     sc = res.families["sc"]
-    assert sc.status in ("credible", "null"), (sc.status, sc.reason)
-    assert sc.diagnostics["treated_units_aggregated"] == ["u03", "u07"]
-    assert "aggregate" in str(sc.diagnostics["treated_unit"])
-    assert any("aggregat" in c for c in sc.diagnostics["caveats"])
+    assert sc.status == "credible", (sc.status, sc.reason)
+    assert sc.diagnostics["treated_units"] == ["u03", "u07"]
+    assert sc.key_numbers["n_treated"] == 2 and sc.key_numbers["n_donors"] == 10
+    assert sc.key_numbers["n_placebos"] == 65  # all other pairs of the twelve units
+    assert sc.key_numbers["effect"] == pytest.approx(10.0, abs=1.0)
 
 
 # ---------------------------------------------------------------- dee

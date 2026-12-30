@@ -9,10 +9,12 @@ normalized by the dose ``delta_hat`` — the SAME DD contrast, with the SAME
 fitted control structure, applied to ``theta`` instead of ``y``.
 
 :func:`tau_randomization_test` is the audit item-5 repair of the thesis's
-one-sided 95th-percentile placebo rule: two-sided STUDENTIZED statistic,
-+1-rank p-value, and placebo subsets matched in shape (same number of
-covariate profiles as ``s_tau``, same T0, drawn from profiles with no
-``s_tau`` records). :func:`placebo_dimension_tests` runs the same test with
+one-sided 95th-percentile placebo rule: two-sided STUDENTIZED statistic and
++1-rank p-value. With a unit column the policy is handed to other sets of as
+many units, treated and untreated alike; without one, placebo subsets are
+matched in shape (same number of covariate profiles as ``s_tau``, same T0,
+drawn from profiles with no ``s_tau`` records).
+:func:`placebo_dimension_tests` runs the same test with
 each free dimension's composition share as the outcome (thesis section
 6.3.1(3)), Holm-corrected across dimensions.
 
@@ -32,10 +34,12 @@ import numpy as np
 from natex.did.controls import (
     ControlResult,
     _counterfactual,
-    _weighted_counterfactual_by_time,
     dd_control,
+    fit_untreated,
     gess_control,
     synthetic_control,
+    synthetic_prediction,
+    theta_is_binary,
 )
 from natex.did.panel import CategoricalPanel
 from natex.did.suddds import DiDDiscovery
@@ -52,17 +56,12 @@ class DiDEffect:
     """Effect estimate for one discovery under one control construction."""
 
     tau: float  # NaN on failure, never 0.0
-    se: float  # CR1 cluster(=post-period)-robust SE of the record-weighted tau
+    se: float  # between units when the table has them, else between post periods
     method: str  # control method name ("dd" | "synthetic" | "gess")
     pre_mse: float  # control fit quality (Eq 6.17, from the ControlResult)
     n_treated_post: int  # s_tau post records USED (finite y and counterfactual)
     dose: float | None  # theta DD contrast used for normalization; None when not applied
     extras: dict = field(default_factory=dict)
-
-
-def _theta_is_binary(theta: np.ndarray) -> bool:
-    vals = np.unique(theta[~np.isnan(theta)])
-    return vals.size <= 2 and set(vals.tolist()) <= {0.0, 1.0}
 
 
 def _resolve_control(
@@ -97,20 +96,8 @@ def _apply_control_to(
     if control.method == "synthetic":
         if control.weights is None:
             return np.full(n_tau, np.nan)
-        w = np.asarray(control.weights, dtype=float)
-        ctrl_units = np.asarray(control.extras["control_units"], dtype=np.int64)
-        finite = np.isfinite(v)
-        _, code = np.unique(panel.t, return_inverse=True)
-        n_t = int(code.max()) + 1 if code.size else 0
-        n_units = int(panel.unit_values.shape[0])
-        key = panel.unit * n_t + code
-        cell_cnt = np.bincount(key[finite], minlength=n_units * n_t).reshape(n_units, n_t)
-        cell_sum = np.bincount(
-            key[finite], weights=v[finite], minlength=n_units * n_t
-        ).reshape(n_units, n_t)
-        unit_mean = np.where(cell_cnt > 0, cell_sum / np.maximum(cell_cnt, 1), np.nan)
-        v0_by_time = _weighted_counterfactual_by_time(unit_mean[ctrl_units], w)
-        return v0_by_time[code[np.flatnonzero(tau_mask)]]
+        code = np.unique(panel.t, return_inverse=True)[1]
+        return synthetic_prediction(panel, v, tau_mask, control)[code[tau_mask]]
 
     if control.control_mask is None:
         return np.full(n_tau, np.nan)
@@ -120,18 +107,48 @@ def _apply_control_to(
     return v0_hat
 
 
+def _between_unit_se(
+    panel: CategoricalPanel, discovery: DiDDiscovery, control: ControlResult, y: np.ndarray
+) -> float:
+    """Standard error from ONE number per unit: its change from before to after ``T0``.
+
+    Periods of a unit resemble each other, so counting them as separate evidence
+    makes intervals far too narrow (a third to a half of the right width was
+    typical). Each unit's change, net of what all untreated units did, enters once;
+    ``se^2 = s^2 (1/k + sum of squared control weights)`` with the spread ``s``
+    pooled over the k treated and the comparison units. NaN with fewer than two
+    units to measure a spread.
+    """
+    mask = np.asarray(discovery.mask, dtype=bool)
+    fit = fit_untreated(panel, y, mask, ~mask, discovery.t0)
+    ok = np.isfinite(fit.change)
+    sides = [fit.change[ok & fit.treated], fit.change[ok & ~fit.treated]]
+    k, df = sides[0].size, sum(max(x.size - 1, 0) for x in sides)
+    if control.weights is not None:
+        spread = float(np.sum(np.asarray(control.weights) ** 2))
+    else:
+        used = np.unique(panel.unit[control.control_mask]).size
+        spread = 1.0 / used if used else float("nan")
+    if k == 0 or df < 1:
+        return float("nan")
+    s2 = sum(float(np.sum((x - x.mean()) ** 2)) for x in sides if x.size) / df
+    return float(np.sqrt(s2 * (1.0 / k + spread)))
+
+
 def _mean_gap(
     panel: CategoricalPanel,
     discovery: DiDDiscovery,
     v: np.ndarray,
     v0_hat: np.ndarray,
+    control: ControlResult | None = None,
 ) -> tuple[float, float, int, int, int]:
     """Mean post-period gap of ``v - v0_hat`` over the ``s_tau`` records.
 
     Returns ``(gap_mean, se, n_used, n_skipped, h)``: the record-level mean
-    over usable post records, its time-cluster-robust standard error, the used
-    and skipped (NaN cell) post-record counts, and the number of usable post
-    periods ``h``. The SE is the CR1 cluster(=period) variance of the SAME
+    over usable post records, its standard error, the used and skipped (NaN
+    cell) post-record counts, and the number of usable post periods ``h``.
+    With a unit column the SE compares units (:func:`_between_unit_se`).
+    Without one it is the CR1 cluster(=period) variance of the SAME
     record-weighted estimator (issue #17): with per-period usable counts
     ``n_g``, period means ``gbar_g`` and ``N = n_used``,
     ``se = sqrt(h/(h-1) * sum_g ((n_g/N) * (gbar_g - tau))^2)`` — reducing
@@ -150,7 +167,9 @@ def _mean_gap(
     tau = float(gaps.mean())
     times, code = np.unique(t_tau[usable], return_inverse=True)
     h = int(times.size)
-    if h >= 2:
+    if panel.unit_name is not None and control is not None:
+        se = _between_unit_se(panel, discovery, control, v)
+    elif h >= 2:
         n_g = np.bincount(code).astype(float)
         gbar = np.bincount(code, weights=gaps) / n_g
         se = float(np.sqrt(h / (h - 1) * np.sum(((n_g / n_used) * (gbar - tau)) ** 2)))
@@ -195,10 +214,12 @@ def did_effect(
     ``extras["n_skipped_nan"]``); all cells NaN gives ``tau = NaN``, never 0.
 
     Dose normalization (audit item 19): with ``dose_normalize=True`` — or
-    ``"auto"`` when ``theta`` is NOT binary in {0, 1} — the raw contrast
+    ``"auto"`` for a dose and for a yes/no policy that only part of the group
+    followed — the raw contrast
     (which estimates ``zeta * tau`` for a continuous treatment) is divided by
     ``delta_hat``, the same DD contrast applied to ``theta`` under the same
-    fitted control structure; ``se`` is scaled by ``1/|delta_hat|`` alongside
+    fitted control structure, so a partly followed policy is reported per
+    treated record and not per record of the group; ``se`` is scaled by ``1/|delta_hat|`` alongside
     (delta-method with ``delta_hat`` treated as fixed), so the studentized
     ``tau/se`` is invariant to normalization. ``|delta_hat| < 1e-10`` gives
     ``tau = se = NaN`` with the near-zero dose still reported.
@@ -215,11 +236,14 @@ def did_effect(
         raise ValueError(f"dose_normalize must be 'auto', True or False, got {dose_normalize!r}")
     ctrl = _resolve_control(panel, discovery, control)
     y = np.asarray(panel.y, dtype=float)
-    tau_rf, se_rf, n_used, n_skipped, h = _mean_gap(panel, discovery, y, ctrl.y0_hat)
+    tau_rf, se_rf, n_used, n_skipped, h = _mean_gap(panel, discovery, y, ctrl.y0_hat, ctrl)
 
-    apply_dose = (
-        not _theta_is_binary(panel.theta) if dose_normalize == "auto" else bool(dose_normalize)
-    )
+    delta = float("nan")
+    if dose_normalize is not False:
+        delta = _dose_contrast(panel, discovery, ctrl)
+    apply_dose = bool(dose_normalize)
+    if dose_normalize == "auto" and theta_is_binary(panel.theta):
+        apply_dose = _DOSE_TOL < abs(delta) < 1.0 - 1e-9  # only partly followed
     extras = {
         "tau_rf": tau_rf,
         "se_rf": se_rf,
@@ -237,7 +261,6 @@ def did_effect(
             extras=extras,
         )
 
-    delta = _dose_contrast(panel, discovery, ctrl)
     if not np.isfinite(delta) or abs(delta) < _DOSE_TOL:
         tau, se = float("nan"), float("nan")
     else:
@@ -325,10 +348,11 @@ def period_gaps(
 class DiDEstimatorBackend(Protocol):
     """Pluggable effect-estimator interface (audit section 3 / spec non-goals).
 
-    Staggered-adoption group-time ATT (Callaway-Sant'Anna) is a FUTURE
-    backend; phase 3 deliberately ships only this protocol plus the default
-    ``"mean_gap"`` backend, keeping the estimator swappable without touching
-    discovery or control identification.
+    A discovery has one date for its whole group, which the default
+    ``"mean_gap"`` backend estimates. Recorded policies that start at different
+    dates do not come through here: the survey estimates them by imputation
+    (``natex.sweep.did.adoption_effect``). Group-time effects after
+    Callaway and Sant'Anna could be added as another backend.
     """
 
     name: str
@@ -376,7 +400,7 @@ def _profiles_to_values(
     profiles: tuple[int, ...],
     constrained_dims: set[str] | None = None,
 ) -> dict[str, list]:
-    """Decoded per-dimension values covering the given full-profile ids.
+    """Decoded per-dimension values covering the given full-profile (or unit) ids.
 
     ``constrained_dims`` (audit 5 matched shapes) restricts the output to the
     dimensions the OBSERVED discovery constrains, so a placebo discovery has
@@ -388,9 +412,11 @@ def _profiles_to_values(
     exact profile set; the placebo MASK stays exact — the cover only seeds
     gess expansion.
     """
-    codes = np.unravel_index(np.asarray(profiles, dtype=np.int64), panel.dim_sizes)
+    ids = panel.profile_id if panel.unit_name is None else panel.unit
+    first = np.unique(ids, return_index=True)[1]  # one record per profile
+    codes = panel.codes[first[np.asarray(profiles, dtype=np.int64)]]
     return {
-        panel.dim_names[j]: np.unique(np.asarray(panel.dim_values[j])[codes[j]]).tolist()
+        panel.dim_names[j]: np.unique(np.asarray(panel.dim_values[j])[codes[:, j]]).tolist()
         for j in range(panel.m)
         if constrained_dims is None or panel.dim_names[j] in constrained_dims
     }
@@ -435,9 +461,15 @@ def tau_randomization_test(
 ) -> TauRandomizationReport:
     """Two-sided studentized placebo test for tau_hat (audit item 5 in full).
 
-    Placebo subsets are MATCHED IN SHAPE: each draws the same number of full
-    covariate profiles as ``s_tau`` from the pool of profiles containing no
-    ``s_tau`` records, keeps the discovery's T0, and constrains the SAME
+    With a unit column the policy is re-assigned among ALL units: the same number
+    of units as in ``s_tau``, drawn from treated and untreated alike. Under "the
+    policy did nothing" every such assignment was equally likely, so the rank of
+    the real one is an exact p-value for any number of treated units; drawing from
+    the untreated only is not, and leaves nothing to draw when most are treated.
+
+    Without a unit column placebo subsets are MATCHED IN SHAPE: each draws the
+    same number of full covariate profiles as ``s_tau`` from the pool of profiles
+    containing no ``s_tau`` records, keeps the discovery's T0, and constrains the SAME
     dimensions the observed discovery constrains (its ``subset_values`` keys)
     so a gess placebo expands in the same space the observed gess did — the
     placebo record mask itself stays the exact full-profile set. The statistic is the
@@ -489,10 +521,11 @@ def tau_randomization_test(
     eff_obs = did_effect(panel, discovery, control=control, dose_normalize=False)
     observed = _studentized(eff_obs)
 
-    pid = panel.profile_id
+    by_unit = panel.unit_name is not None
+    pid = panel.unit if by_unit else panel.profile_id
     tau_profiles = np.unique(pid[mask])
     k = int(tau_profiles.size)
-    pool = np.setdiff1d(np.unique(pid), tau_profiles)
+    pool = np.unique(pid) if by_unit else np.setdiff1d(np.unique(pid), tau_profiles)
 
     n_enum = comb(int(pool.size), k) if pool.size >= k else 0
     if Q == "auto":
@@ -509,11 +542,12 @@ def tau_randomization_test(
 
     # Placebo panel: s_tau records removed so a real effect never leaks into
     # placebo controls; profile ids are unchanged (same dims, same coding).
-    placebo_panel = _without_records(panel, mask)
-    pid_p = placebo_panel.profile_id
+    # Re-assigning the policy among ALL units needs all of them.
+    placebo_panel, pid_p = (panel, pid) if by_unit else (_without_records(panel, mask), pid[~mask])
 
     if mode == "enumerate":
-        draws: list[tuple[int, ...]] = [tuple(c) for c in combinations(pool.tolist(), k)]
+        treated = tuple(tau_profiles.tolist())
+        draws: list[tuple[int, ...]] = [c for c in combinations(pool.tolist(), k) if c != treated]
     else:
         draws = [tuple(sorted(rng.choice(pool, size=k, replace=False).tolist()))
                  for _ in range(n_draws)] if pool.size >= k else []
