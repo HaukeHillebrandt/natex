@@ -15,6 +15,7 @@ from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec
 from natex.discover import discover
 from natex.intake.analyst import study
+from natex.intake.prep import Subsample
 from natex.rdd.evidence import RANK
 from natex.rdd.lord3 import LoRD3Result
 from natex.survey.families.rdd import run_rdd
@@ -208,6 +209,21 @@ def test_a_recoded_column_does_not_hide_the_design_beside_it(tmp_path):
     assert ("is_senior", "age = 65") in designs(found)
 
 
+def test_the_design_with_the_clearest_effect_speaks_first(tmp_path):
+    """Two programmes, both with an effect. The rule moves every row across its cutoff, but
+    what it does to hearing is small; the subsidy reaches fewer rows and changes spending a lot."""
+    rng = np.random.default_rng(6)
+    age, income = rng.uniform(40, 90, 1500), rng.uniform(10, 60, 1500)
+    screened, subsidy = (age >= 65).astype(int), rng.binomial(1, np.where(income < 30, 0.8, 0.2))
+    found = look(pd.DataFrame({
+        "hearing": -0.02 * age + 0.6 * screened + rng.normal(size=1500), "age": age,
+        "spending": 3 * subsidy + rng.normal(size=1500), "income": income,
+        "screened": screened, "subsidy": subsidy}), tmp_path)
+    usable = [d for d in found.diagnostics["designs"] if d["status"] == "credible"]
+    assert [d["treatment"] for d in usable] == ["subsidy", "screened"]
+    assert found.reason.startswith("subsidy drops at income = 30 ")
+
+
 def test_the_treatment_in_other_words_is_no_effect(tmp_path):
     """The amount of a grant (0 for everybody without it), its label and the reversed column
     jump with it. None of them is a result, and none is a second treatment."""
@@ -249,6 +265,18 @@ def test_text_and_gaps_in_other_columns_cost_no_rows(tmp_path):
         found = look(df, tmp_path)
         assert found.status == "credible"
         assert found.key_numbers["cutoff"] == 70 and found.key_numbers["n_rows"] == 300
+
+
+def test_rows_that_the_plan_leaves_out_are_counted(tmp_path):
+    """Large tables are analysed on a sample. Whoever reads the row count has to know."""
+    df, rng = scholarship(2, n=600), np.random.default_rng(0)
+    df.loc[:19, "score"] = np.nan
+    intake = study(df, rng=rng)
+    intake.prep_plan.subsample = Subsample(n=400, seed=1)
+    found = run_rdd(typed_frame(df)[0], intake, DeclaredInputs(), None, None, rng, tmp_path, {})
+    numbers = found.key_numbers
+    assert numbers["n_rows"] + numbers["n_rows_lost"] == 600 and numbers["n_rows"] <= 400
+    assert any("400 of 600 rows" in c for c in found.diagnostics["caveats"])
 
 
 @pytest.mark.parametrize("n", [300, 2000])

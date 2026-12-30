@@ -315,10 +315,11 @@ def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
     def order(d: Design) -> tuple:
         b = d.boundary
         nothing_to_see = not any(o.reason is None for o in d.outcomes)
-        measured = any(o.moved and o.outcome not in shares for o in d.outcomes)
-        size = abs(b.above - b.below) if d.yes_no else 0.0
+        # the clearest effect speaks first, and a yes/no outcome may be the take-up of a rule
+        effect = min(((o.outcome in shares, o.p_value) for o in d.outcomes if o.moved),
+                     default=(True, 1.0))
         # an exact rule that moves nothing is often a mere recoding of its running variable
-        return (RANK[d.status], nothing_to_see, b.rule if d.status == "design" else not measured,
-                -size, b.p_corrected, d.where)
+        size = abs(b.above - b.below) if d.yes_no else 0.0
+        return RANK[d.status], nothing_to_see, effect, b.rule, -size, b.p_corrected, d.where
 
     return sorted(designs, key=order)

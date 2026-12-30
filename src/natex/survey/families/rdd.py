@@ -137,8 +137,10 @@ def run_rdd(
         out=fam_dir, profile=intake.profile, known_outcomes=known, roles=roles,
         outcome_candidates=outcome_columns(intake, df, declared),
     )
+    left_out = len(df) - len(frame)
+    plan_rows = [f"the plan for this table keeps {len(frame)} of {len(df)} rows"]
     diagnostics = {
-        "caveats": [FAMILIES["rdd"].caveat],
+        "caveats": [FAMILIES["rdd"].caveat, *(plan_rows if left_out else [])],
         "searched": rep.searched,
         "designs": [d.to_dict() for d in rep.designs],
         "effects": [
@@ -191,7 +193,8 @@ def run_rdd(
             "cutoff": d.cutoff, "cutoff_low": d.interval[0], "cutoff_high": d.interval[1],
             "treated_below": b.below, "treated_above": b.above, "llr": b.llr,
             "p_value": b.p_value, "p_corrected": b.p_corrected, "density_p": d.sorting.p_value,
-            "density_ratio": d.sorting.ratio, "n_rows": d.n_rows, "n_rows_lost": d.n_rows_lost,
+            "density_ratio": d.sorting.ratio, "n_rows": d.n_rows,
+            "n_rows_lost": d.n_rows_lost + left_out,
         }
         o = _headline(d)
         spec = {"treatment": d.treatment, "outcome": None if o is None else o.outcome,
