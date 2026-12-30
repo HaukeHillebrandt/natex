@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.parse import typed_frame
+from natex.data.parse import read_value, typed_frame
 from natex.intake.analyst import study
 from natex.survey.families.kink import run_kink
 from natex.survey.registry import DeclaredInputs
@@ -376,3 +376,50 @@ def test_unusable_cutoffs_say_why():
     assert res.status == "inconclusive" and "no rows on one side" in res.reason
     res, _ = ask(df[["x"]], {"x": 50.0})
     assert res.status == "needs_input"
+
+
+def short_series(seed, change, months=30):
+    t = np.arange(months)
+    noise = np.random.default_rng(seed).normal(size=months)
+    return table(month=t, y=0.1 * t + change * np.maximum(t - months // 2, 0) + noise)
+
+
+def test_a_bend_that_may_be_a_curve_is_not_called_nothing():
+    """In 30 months a smooth curve can imitate a bend, so the date stays open. But a trend that
+    goes from 0.1 to 1.1 per month has changed, and the figure shows it."""
+    said = [ask(short_series(s, 1.0), {"month": 15.0}, s)[0] for s in range(12)]
+    assert sum(r.status == "null" for r in said) <= 1, [r.status for r in said]
+    open_ones = [r for r in said if r.status == "inconclusive"]
+    assert open_ones and all("smooth curve" in r.reason for r in open_ones)
+    assert "is not the same before and after month = 15" in open_ones[0].reason
+    assert "y per unit of month)" in open_ones[0].reason
+    calm = [ask(short_series(s, 0.0), {"month": 15.0}, s)[0].status for s in range(12)]
+    assert calm.count("null") >= 11, calm
+
+
+def test_a_bend_one_reading_away_is_still_at_the_named_date():
+    """Two bends one month apart differ in a single reading. A jump a month earlier does not."""
+    for months, change, seed in ((40, 1.0, 53), (40, 2.0, 119), (30, 2.0, 22), (30, 2.0, 97)):
+        named = {"month": float(months // 2)}  # in these draws the best fit is one month off
+        res, _ = ask(short_series(seed, change, months), named, seed)
+        assert res.status != "null" and "clearer break" not in res.reason, res.reason
+    t = np.arange(40)
+    for s in range(6):
+        noise = np.random.default_rng(s).normal(size=40)
+        res, _ = ask(table(month=t, y=6.0 * (t >= 18) + noise), {"month": 20.0}, s)
+        assert res.status != "credible", res.reason
+
+
+@pytest.mark.parametrize("change", ["jump", "bend"])
+def test_words_numbers_and_figure_name_the_date_you_named(change):
+    """A policy of August 2019 shows in the quarter that starts in October. The text used to
+    say October, the numbers August."""
+    quarter = pd.date_range("2010-01-01", periods=56, freq="QS")
+    t = np.arange(56)
+    later = 5.0 * (t >= 39) if change == "jump" else np.maximum(t - 38, 0)
+    y = 2 + 0.1 * t + later + np.random.default_rng(1).normal(size=56)
+    named = read_value("2019-08-15")
+    res, art = ask(table(quarter=quarter, chips=y), {"quarter": named}, 1)
+    assert res.status != "null" and "Aug 2019" in res.reason and "Oct" not in res.reason
+    drawn = art["cutoffs"][0]
+    assert res.key_numbers["cutoff"] == drawn["cutoff"] == drawn["finding"].test.cutoff == named

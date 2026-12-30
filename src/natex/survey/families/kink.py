@@ -46,6 +46,7 @@ from natex.sweep.runner import sweep
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
 SORTED = 0.01  # a jump in the number of rows this clear means that rows chose their side
 ABRUPT = 0.10  # a steep but smooth curve must fit worse than a bend, at this level, along time
+SURE = 3.0  # two slopes differ for sure when they are this many standard errors apart
 FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
 STRICT = 0.01  # under a corrected p of 0.05 in up to 10% of tables: then it takes this
 ENOUGH_UNITS = 20  # with fewer repeatedly observed units their differences look like changes
@@ -338,12 +339,17 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
         more = run_job(point.table, point.job(*rising), rng)
         point.tests += more
         point.found |= {(t.target, t.kind): t for t in more if t.p_value <= ALPHA}
+    # words and figures must name this point, not the next reading or a round number beside it
+    here = dict(cutoff=point.c, cutoff_ci=(point.c, point.c), gap=(point.c, point.c))
+    point.tests = [replace(t, **here) for t in point.tests]
+    point.found = {k: replace(t, **here) for k, t in point.found.items()}
     if point.tests and not any(np.isfinite(t.p_value) for t in point.tests):
         point.problem = point.tests[0].reason
 
 
-def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> float | None:
-    """Where the outcome breaks more clearly than at the named point, if that explains the change.
+def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> str | None:
+    """Says where the outcome breaks more clearly than at the named point, if that explains the
+    change.
 
     A level that shifts a year before a date also bends the trend at the date. So the position
     is left free once; when the best one is elsewhere, the named point is tested again, with
@@ -355,13 +361,18 @@ def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> float | None
     best = max(free.values(), key=lambda b: b.gain if np.isfinite(b.gain) else -np.inf)
     if not np.isfinite(best.gain):
         return None
-    slack = NEAR * float(np.nanmax(x) - np.nanmin(x))
+    values = np.unique(x[np.isfinite(x)])
+    slack = NEAR * float(values[-1] - values[0])
+    if best.kind == t.kind == "kink":  # two bends one reading apart look the same
+        slack = max(slack, float(np.median(np.diff(values))))
     here, first = np.nanmin(x[x >= t.cutoff]), np.nanmin(x[x > best.cutoff_ci[0]])
     if first - slack <= here <= best.cutoff_ci[1] + slack:
         return None
     side = (x >= best.cutoff) == (t.cutoff >= best.cutoff)
     again = scan_breaks(np.where(side, x, np.nan), y, rng, at=point.c, **known)[t.kind]
-    return None if again.p_value <= ALPHA else best.cutoff
+    return None if again.p_value <= ALPHA else (
+        f"the clearer break in {t.target} is at {point.running.show(best.cutoff)}, not at the "
+        "named point")
 
 
 def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
@@ -403,27 +414,48 @@ def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng
     return worst
 
 
-def _judge(point: _Point, t: Test, f: Finding, rng: np.random.Generator) -> tuple[str, str]:
+def _trend_differs(point: _Point, t: Test) -> bool:
+    """Is the trend not the same on both sides, although the test of a bend does not pass?
+
+    Then "nothing changes" would be wrong. A bend at the point describes the rows better than
+    every smooth curve (``gain``) and far better than one straight line. But a curve without a
+    bend looks like that too (``p_value`` says how often): with few rows nobody can tell the two
+    apart. When it does so more often than not, the curve is explanation enough.
+    """
+    if t.kind != "kink" or not t.gain > 0 or t.p_value > 0.5:
+        return False
+    x, y = point.running.values, point.values(t.target)
+    two = regression_kink(y, x, policy_kink=1.0, cutoff=point.c, clusters=point.unit,
+                          bandwidth=1.01 * float(np.nanmax(np.abs(x - point.c))))
+    fresh = (1 - t.rho) / (1 + t.rho) if np.isfinite(t.rho) else 1.0  # what a reading adds
+    return bool(abs(two.tau) * np.sqrt(fresh) >= SURE * two.se)
+
+
+def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
     """(verdict, reason) for a change that is there: does it belong to the named point?"""
-    failed = {c.name: c.detail for c in f.checks if c.passed is False}
-    policy = point.policy
+    point, t, f, width, policy = a.point, a.test, a.finding, a.size.bandwidth, a.point.policy
     if policy is not None and policy.kind is None:
         return "null", f"but the policy column {policy.words} there, so this is not its effect"
-    place = None if t.design == "did" else _elsewhere(point, t, rng)
-    if place is not None:
-        return "null", (f"but the clearer break in {t.target} is at {point.running.show(place)}, "
-                        "not at the named point")
-    if _echo(point, t, rng):
+    better = None if t.design == "did" else _elsewhere(point, t, rng)
+    if better is not None:
+        return "null", f"but {better}"
+    if f is not None and _echo(point, t, rng):  # two free lines have taken a jump out already
         return "null", f"but it is gone once the clearer change in {t.target} there is taken out"
     if point.sorting <= SORTED:
         return "null", (f"but the number of rows jumps there too (p = {point.sorting:.2g}): rows "
                         "may have chosen their side")
-    why = _explained_by(point, t, f.effect.bandwidth, point.fixed, rng)
+    why = _explained_by(point, t, width, point.fixed, rng)
     if why is not None:
         return "null", (f"but {why} changes there too, and among rows with the same {why} the "
                         "change is mostly gone: the rows on the two sides differ in it (if it is "
                         "the policy, declare it as the treatment; if it is another result of the "
                         "policy, as an outcome)")
+    if f is None:  # the trend differs, but its bend is not proven
+        return "inconclusive", (
+            f"but a smooth curve without a bend looks like that in {t.p_value:.0%} of cases (p "
+            f"corrected for all questions {a.q:.2g}), so nothing ties the change to that "
+            f"{'date' if point.timed else 'value'}")
+    failed = {c.name: c.detail for c in f.checks if c.passed is False}
     if t.design == "its" and t.kind == "kink" and t.p_sharp > ABRUPT:
         return "inconclusive", ("but a steep but smooth curve describes the data almost as well "
                                 f"(p = {t.p_sharp:.2g}), so nothing ties the bend to that date")
@@ -431,7 +463,7 @@ def _judge(point: _Point, t: Test, f: Finding, rng: np.random.Generator) -> tupl
         return "null", f"but {'; '.join(failed.values())}"
     against = list(failed.values())
     twins = [k for k, kind in point.found if kind == t.kind and k != t.target]
-    other = _explained_by(point, t, f.effect.bandwidth, twins, rng)
+    other = _explained_by(point, t, width, twins, rng)
     if other is not None:
         against.append(f"mostly gone among rows with the same {other}, which is an objection "
                        f"unless {other} is a result of the policy as well")
@@ -466,7 +498,12 @@ class _Answer:
     @property
     def sentence(self) -> str:
         if self.finding is None:
-            return f"{self.test.target} changes at {self.point.words}, but {self.why}."
+            t, p = self.test, self.point
+            what = f"{t.target} changes at {p.words}" if t.kind == "jump" else (
+                f"The trend in {t.target} is not the same "
+                f"{'before and after' if p.timed else 'below and above'} {p.words} "
+                f"({self.size.left:+.2g} and {self.size.right:+.2g} {self.row()['effect_in']})")
+            return f"{what}, {self.why}."
         return (f"{self.finding.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
                 f"corrected for all questions {self.q:.2g}; {self.why}.")
 
@@ -530,30 +567,33 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
         return _Answer(point, t, q, Effect(NAN, NAN, (NAN, NAN), NAN, NAN), "inconclusive",
                        f"could not be tested: {t.reason}")
     if (t.target, t.kind) not in point.found or q > ALPHA:
-        return _Answer(point, t, q, _measure(point, t))
+        a = _Answer(point, t, q, _measure(point, t))
+        if q > ALPHA and _trend_differs(point, t):
+            a.verdict, a.why = _judge(a, rng)
+            a.changed = True
+        return a
     x = point.running.values[np.isfinite(point.values(t.target))]
     rows, values = np.isfinite(x).sum(), np.unique(x[np.isfinite(x)]).size
     if not point.timed and (rows < FEW_ROWS or values < FEW_VALUES) and q > STRICT:
         few = f"{rows} rows" if rows < FEW_ROWS else f"{values} different values of {point.column}"
         return _Answer(point, t, q, _measure(point, t), "inconclusive", (
-            f"with only {few} chance does that too often (corrected p = {q:.2g}, and here it "
+            f"but with only {few} chance does that too often (corrected p = {q:.2g}, and here it "
             f"takes {STRICT:g})"), changed=True)
     clearer = sum(o.p_value < t.p_value for o in point.found.values())
     t = point.found[t.target, t.kind]
     a = _Answer(point, t, q, _measure(point, t), "inconclusive",
-                f"only the {MOST} clearest changes at a point are examined", changed=True)
+                f"but only the {MOST} clearest changes at a point are examined", changed=True)
     if clearer < MOST:
-        here = (point.c, point.c)  # the words must name this point, not a round one next to it
         try:
-            f = examine(point.fair(t), replace(t, cutoff_ci=here, gap=here), rng)
+            f = examine(point.fair(t), t, rng)
             if np.isfinite(f.effect.estimate):
                 a.finding, a.size = f, f.effect
-                a.verdict, a.why = _judge(point, t, f, rng)
+                a.verdict, a.why = _judge(a, rng)
             else:
-                a.why = ("its size cannot be measured: there are too few different values of "
+                a.why = ("but its size cannot be measured: there are too few different values of "
                          f"{point.column} on one side")
         except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
-            a.why = f"it could not be checked: {e}"
+            a.why = f"but it could not be checked: {e}"
     return a
 
 
