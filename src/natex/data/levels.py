@@ -27,7 +27,7 @@ AFTER = {"after", "post", "prepost", "later", "followup", "endline", "posttest",
 # Of two values the one with such a word is the 0: "arm = treated", not "arm = control".
 _REST = {
     "no", "not", "non", "without", "never", "none", "control", "controls", "comparison", "placebo",
-    "untreated", "other",
+    "untreated", "other", "refused", "denied", "rejected", "failed", "lost",
 }
 
 
@@ -37,6 +37,12 @@ def join_follow_up(text: str) -> str:
 
 def _words(value: str) -> set[str]:
     return set(re.findall("[a-z]+", join_follow_up(str(value).lower())))
+
+
+def _says_no(value: str, other: str) -> bool:
+    """Is ``value`` the one without: "control", "no aid", or "uninsured" beside "insured"?"""
+    return bool(_words(value) & _REST) or re.fullmatch(
+        rf"(?:un|in|il|ir|non)[\s-]?{re.escape(other)}", value, re.IGNORECASE) is not None
 
 
 def later(values: Collection[str]) -> str | None:
@@ -85,7 +91,8 @@ class Category:
         if not self.two:
             return self.usable[:MOST_VALUES]
         return sorted(self.usable, key=lambda t: (
-            not _words(t) & _REST, not _words(t) & BEFORE, t.isdigit() and int(t)))[-1:]
+            not any(_says_no(t, u) for u in self.usable), not _words(t) & BEFORE,
+            t.isdigit() and int(t)))[-1:]
 
     def flag(self, value: str) -> np.ndarray:
         out = np.full(self.present.size, np.nan)
@@ -101,6 +108,18 @@ def made_from(name: str, columns: Collection[str]) -> str | None:
     if month and month in columns:
         heads.append(year)
     return next((head for head in heads if head in columns), None)
+
+
+def in_numbers(name: str, df: pd.DataFrame) -> str:
+    """The column to use when somebody names ``name`` in a table that was read: the yes/no
+    column of a category with two values ("arm = treated" for arm), else the column itself."""
+    flags = [c for c in df.columns if c.startswith(f"{name} = ") and made_from(c, df.columns) == name]
+    if len(flags) > 1:
+        raise ValueError(f"{name} has {df[name].nunique()} values: name one, for example {flags[0]!r}")
+    if not flags and name in df.columns and not pd.api.types.is_numeric_dtype(df[name]):
+        raise ValueError(f"{name} holds names or free text: a treatment or an outcome needs numbers "
+                         "or words that repeat")
+    return flags[0] if flags else name
 
 
 def same_category(names: Collection[str], columns: Collection[str]) -> set[str]:

@@ -88,6 +88,31 @@ def test_discover_gives_the_verdict_of_the_survey(extra, tmp_path):
     assert bundle["params"]["treatment"] == "grant"
 
 
+@pytest.mark.parametrize("command", [
+    ["discover"], ["discover", "--design", "lord3", "--q", "9"], ["debias", "--grid", "3"]],
+    ids=["discover", "lord3", "debias"])
+def test_a_treatment_in_words_is_read_like_one_in_numbers(command, tmp_path):
+    """discover found "only 0 complete rows" and said nothing; the others stopped with
+    "could not convert string to float: 'granted'"."""
+    numbers = _exam_csv(tmp_path)
+    df = pd.read_csv(numbers).assign(school=np.array(["north", "south", "west"])[np.arange(300) % 3])
+    df.to_csv(numbers, index=False)
+    words = tmp_path / "words.csv"
+    df.assign(grant=df["grant"].map({1: "granted", 0: "refused"})).to_csv(words, index=False)
+
+    def run(path, treatment="grant", forcing="score"):
+        done = CliRunner().invoke(
+            app, [command[0], str(path), *command[1:], "--treatment", treatment, "--outcome",
+                  "gpa", "--forcing", forcing, "--out", str(tmp_path / "out")])
+        return done.exit_code, " ".join(done.output.split()).replace("grant = granted", "grant")
+
+    assert run(words) == run(numbers) and run(words)[0] == 0
+    for wrong, why in ((["school"], "name one, for example 'school = north'"),
+                       (["label"], "label holds names or free text"), (["grant", "label"], "numeric")):
+        code, said = run(words, *wrong)
+        assert code == 2 and why in said, said
+
+
 def test_discover_names_missing_columns(tmp_path):
     result = CliRunner().invoke(
         app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grand",

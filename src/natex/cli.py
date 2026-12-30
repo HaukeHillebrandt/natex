@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import typer
 
+from natex.data.levels import in_numbers
 from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset, DatasetSpec
@@ -539,6 +540,15 @@ def _discover_plan(
     _finish_discover(rep, out, ds, report, seed)
 
 
+def _dataset(csv: Path, **roles) -> Dataset:
+    """The table with its roles; a column that is missing or cannot be used ends the command."""
+    try:
+        return Dataset.from_csv(csv, **roles)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
+
+
 def _discover_rdd(
     csv: Path, *, treatment: str, outcome: str | None, forcing: list[str],
     covariates: list[str], k: int, q: int, seed: int, out: Path,
@@ -550,16 +560,22 @@ def _discover_rdd(
     named columns.
     """
     frame, _ = typed_frame(pd.read_csv(csv))
-    named = [c for c in (treatment, outcome, *forcing) if c]
-    missing = [c for c in (*named, *covariates) if c not in frame.columns]
+    missing = [c for c in (treatment, outcome, *forcing, *covariates)
+               if c and c not in frame.columns]
     if missing:
         typer.echo(f"columns not in {csv}: {', '.join(missing)}")
         raise typer.Exit(code=2)
-    if covariates:
-        frame = frame[[c for c in frame.columns if c in {*named, *covariates}]]
+    try:
+        treatment, outcome = (c and in_numbers(c, frame) for c in (treatment, outcome))
+        if covariates:
+            frame = frame[[c for c in frame.columns
+                           if c in {treatment, outcome, *forcing, *covariates}]]
+        ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
+                                        covariates=[]))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
     rng = np.random.default_rng(seed)
-    ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
-                                    covariates=[]))
     intake, found = None, {}
     if not forcing:
         intake = run_study(frame, rng=rng)
@@ -736,13 +752,14 @@ def discover(
             fallback_inference=fallback,
         )
         return
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
         # Issue #35: --covariates/--dims restricts the scan space; the spec
         # still auto-unions any explicit forcing back in (issue #39).
         covariates=covariates.split(",") if covariates else "auto",
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
     coarse_block, geometry, search = None, None, None
     if coarse:
@@ -1144,10 +1161,11 @@ def debias(
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
         raise typer.Exit(code=2)
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
     null = None
     if q_null > 0:
@@ -1511,7 +1529,7 @@ def _discover_did(
     if time is None:
         typer.echo("--design did requires --time COLUMN (the panel time variable)")
         raise typer.Exit(code=2)
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else [],
         # Issue #35: --covariates/--dims restricts the panel dims (build_panel
@@ -1520,6 +1538,7 @@ def _discover_did(
         covariates=covariates.split(",") if covariates else "auto",
         time=time, unit=unit,
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     window_grid = tuple(float(w) for w in windows.split(",")) if windows else None
     rng = np.random.default_rng(seed)
     panel = build_panel(ds, bins=bins)

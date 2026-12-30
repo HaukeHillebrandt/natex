@@ -42,7 +42,8 @@ def test_two_groups_in_words_are_a_yes_no_column():
 @pytest.mark.parametrize("zero, one", [
     ("control", "fertilizer"), ("untreated", "treated"), ("no insurance", "insurance"),
     ("non-smoker", "smoker"), ("never married", "married"), ("before 2010", "2010 or later"),
-    ("no prior conviction", "prior conviction")])
+    ("no prior conviction", "prior conviction"), ("refused", "granted"), ("Uninsured", "insured"),
+    ("ineligible", "eligible"), ("non smoker", "smoker"), ("failed", "passed")])
 def test_of_two_values_the_one_that_says_no_is_the_zero(zero, one):
     """Even where it is the rarer one, else the effect of a treatment changes its sign."""
     df = pd.DataFrame({"x": [zero] * 10 + [one] * 30, "y": np.arange(40.0)})
