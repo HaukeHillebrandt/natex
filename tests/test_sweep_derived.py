@@ -54,6 +54,38 @@ def test_copies_of_other_columns_are_skipped_with_the_reason():
     assert "nobelt" in table["beltlaw"].aliases  # the opposite answer, still found by its name
 
 
+def test_logs_of_columns_with_zeros_are_copies_too():
+    """Hours of training: many firms offer none, so people take log(1 + hours)."""
+    rng = np.random.default_rng(3)
+    hours = np.round(np.maximum(0, rng.gamma(1.2, 15, 300) - 6), 1)
+    df = pd.DataFrame({"hours": hours, "lhours": np.log(1 + hours).astype(np.float32),
+                       "spend": np.round(rng.gamma(2, 400, 300) * (rng.random(300) < 0.8), 2)})
+    df["ihs_spend"] = np.arcsinh(df["spend"])
+    table = build_table(df)
+    assert table.skipped["lhours"] == "the logarithm of one plus hours"
+    assert table.skipped["ihs_spend"] == "the inverse hyperbolic sine of spend"
+
+
+def test_logs_with_zeros_left_at_zero_and_signed_copies_are_copies():
+    """``lre74`` is the log of earnings, and 0 for those who earned nothing; ``signed`` is the
+    margin of the incumbent, once from each party's side; ``part`` is known in some years."""
+    rng = np.random.default_rng(3)
+    earned = np.where(rng.random(400) < 0.6, 0.0, rng.gamma(2, 3, 400).round(4) + 0.01)
+    growth = rng.normal(2, 3, 400).round(2)
+    school = rng.integers(3, 18, 400).astype(float)
+    with np.errstate(divide="ignore"):
+        logged = np.where(earned > 0, np.log(earned), 0.0)
+    df = pd.DataFrame({
+        "re74": earned, "lre74": logged, "growth": growth,
+        "signed": growth * np.where(rng.random(400) < 0.5, 1, -1), "educ": school,
+        "part": school * (rng.random(400) < 0.3), "other": rng.normal(size=400)})
+    skipped = build_table(df).skipped
+    assert skipped["lre74"] == "the logarithm (0 where there is none) of re74"
+    assert skipped["signed"] == "growth, with the opposite sign in some rows"
+    assert skipped["part"] == "educ in some rows, 0 in the others"
+    assert not {"re74", "growth", "educ", "other"} & set(skipped)
+
+
 def test_the_shorter_name_is_the_original_wherever_it_stands():
     df = _monthly()[["t", "laccidents", "accidents_1", "accidents"]]
     table = build_table(df)

@@ -58,8 +58,13 @@ def _shapes(x: np.ndarray):
     yield "a rescaled copy of", lambda v: v
     if x.min() > 0:
         yield "the logarithm of", np.log
+    elif x.min() == 0 and (x > 0).any():
+        yield "the logarithm (0 where there is none) of", lambda v: np.where(
+            v > 0, np.log(np.where(v > 0, v, 1.0)), 0.0)
     if x.min() >= 0:
         yield "the square root of", np.sqrt
+        yield "the logarithm of one plus", np.log1p
+    yield "the inverse hyperbolic sine of", np.arcsinh
     yield "the square of", np.square
     yield "the cube of", lambda v: v**3
     if not (x == 0).any() and (x.min() > 0) == (x.max() > 0):
@@ -221,11 +226,26 @@ def _fitted(variables) -> dict[str, str]:
 
 
 def _products(numbers, flags, left) -> dict[str, str]:
-    """Numeric columns among ``left`` that are a yes/no column times another one."""
+    """Numeric columns among ``left`` that are a yes/no column, or a sign, times another one."""
     out = {}
+    place = {v.key: i for i, v in enumerate(numbers)}
     for c in left:
         y = raw(c)
         ok = np.isfinite(y)
+        for z in numbers:  # the same margin, seen from the other side
+            x = raw(z)
+            both = ok & np.isfinite(x)
+            if z is c or z.key in out or both.sum() < max(FEW, 0.95 * ok.sum()) or not np.allclose(
+                    np.abs(y[both]), np.abs(x[both]), rtol=1e-6, atol=0):
+                continue
+            if _base_first(c, z) if place[c.key] < place[z.key] else not _base_first(z, c):
+                continue  # then the other one is the copy
+            turned = both & (x != 0) & (np.sign(x) != np.sign(y))
+            if turned.any() and np.unique(np.abs(x[turned])).size >= 5:
+                out[c.key] = f"{z.key}, with the opposite sign in some rows"
+                break
+        if c.key in out:
+            continue
         on = ok & (y != 0)
         if not (0.02 < on.sum() / max(ok.sum(), 1) < 0.98):
             continue
@@ -238,8 +258,9 @@ def _products(numbers, flags, left) -> dict[str, str]:
                 continue
             b = next((b for b in flags if (b.values[on] == 1).all()
                       and (b.values[ok & ~on & (x != 0)] == 0).all()), None)
-            if b is not None:
-                out[c.key] = f"{b.key} × {z.key}"
+            if b is not None or np.unique(x[on]).size >= 8:
+                out[c.key] = f"{b.key} × {z.key}" if b is not None else (
+                    f"{z.key} in some rows, 0 in the others")
                 break
     return out
 
