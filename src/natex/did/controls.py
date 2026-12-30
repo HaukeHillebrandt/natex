@@ -15,8 +15,8 @@ cutoff ``t0``. Estimation uses the FULL pre/post split at ``discovery.t0``
   a NaN counterfactual — never 0.
 * :func:`synthetic_control` — UNIT-level simplex weights (audit typo: the
   printed Eq 6.19 indexes records; weights live on units) minimizing the
-  pre-period trajectory mismatch, solved deterministically with SLSQP from
-  the uniform start. DOCUMENTED DEVIATION from Abadie et al.: this is an
+  pre-period trajectory mismatch, solved exactly as non-negative least
+  squares. DOCUMENTED DEVIATION from Abadie et al.: this is an
   outcome-only pre-fit — the covariate V-weight nesting of the original
   synthetic-control method is NOT implemented.
 * :func:`gess_control` — Greedy Expansion Subset Search (Algorithm 9) with
@@ -44,6 +44,8 @@ from natex.did.panel import CategoricalPanel
 from natex.did.suddds import DiDDiscovery
 from natex.estimate.simplex import fit_simplex_weights, weighted_counterfactual
 from natex.sweep.did import _gaps as untreated_gaps
+
+MAX_ADDED_UNITS = 60  # units GESS tries at every step when the group is a list of units
 
 
 @dataclass
@@ -268,8 +270,8 @@ def synthetic_control(panel: CategoricalPanel, discovery: DiDDiscovery) -> Contr
     balanced-donor requirement; ``extras["n_donors_dropped"]`` counts the
     exclusions). Each unit is measured from its own pre-period mean, and weights
     ``w >= 0, sum(w) = 1`` minimize the squared distance between the group's
-    path and the weighted donor paths over those times, solved with SLSQP from
-    the uniform start (deterministic).
+    path and the weighted donor paths over those times, solved as
+    non-negative least squares (deterministic).
 
     DOCUMENTED DEVIATION: outcome-only pre-fit; Abadie et al.'s covariate
     V-weights are not implemented. Missing donor cells are renormalized away
@@ -369,19 +371,21 @@ def gess_control(
     (``value=None`` for a whole-dimension relaxation); ``extras["profile"]``
     is the final decoded ``s_sup`` profile (all-True dims omitted).
 
-    GESS widens the attributes that define the group. A group named unit by
-    unit has none to widen: the control is empty and ``extras["failure"]``
-    says so.
+    A group that is a list of units is widened by whole units. With more than
+    ``MAX_ADDED_UNITS`` of them to try at every step the control stays empty and
+    ``extras["failure"]`` says so; synthetic control is the tool for that case.
     """
     y = _require_outcome(panel)
     tau_mask = np.asarray(discovery.mask, dtype=bool)
     included = _profile_from_discovery(panel, discovery)
-    if panel.unit_name in discovery.subset_values:
+    others = len(panel.unit_values) - np.unique(panel.unit[tau_mask]).size
+    if panel.unit_name in discovery.subset_values and others > MAX_ADDED_UNITS:
         return ControlResult(
             method="gess", y0_hat=np.full(int(tau_mask.sum()), np.nan), pre_mse=float("inf"),
             control_mask=np.zeros(panel.n, dtype=bool), weights=None, alpha=float("nan"),
             extras={
-                "failure": "the group is a list of units; no attribute to widen",
+                "failure": f"{others} units could be added one by one, which takes too long; "
+                           "see the synthetic control",
                 "mse_trace": [], "expansions": [], "profile": dict(discovery.subset_values),
                 "n_control": 0, "n_tau": int(tau_mask.sum()),
             },

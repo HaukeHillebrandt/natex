@@ -440,6 +440,38 @@ def test_gess_value_mode_expands_single_values_of_constrained_dims():
     assert all(e["value"] is not None for e in res.extras["expansions"])
 
 
+def states_panel(n_states: int, seed: int = 0):
+    """State 0 gets a law at t = 6 worth +4; states 1 and 2 move like it, the others do not."""
+    rng = np.random.default_rng(seed)
+    T, names = 10, np.array([f"s{i:03d}" for i in range(n_states)], dtype=object)
+    common, own = np.cumsum(rng.normal(size=T)), np.cumsum(rng.normal(size=(n_states, T)), axis=1)
+    own[:3] = common
+    law = (np.arange(n_states)[:, None] == 0) & (np.arange(T) >= 6)
+    y = rng.normal(20, 5, n_states)[:, None] + own + 0.05 * rng.normal(size=own.shape) + 4.0 * law
+    unit = np.repeat(np.arange(n_states), T)
+    panel = CategoricalPanel(
+        codes=unit[:, None], dim_names=["state"], dim_values=[names],
+        t=np.tile(np.arange(float(T)), n_states), theta=law.ravel().astype(float), y=y.ravel(),
+        unit=unit, unit_values=names, unit_name="state")
+    return panel, DiDDiscovery(subset_values={"state": ["s000"]}, mask=unit == 0, t0=6.0,
+                               window=5.0, llr=1.0, model="normal", method="single_delta")
+
+
+def test_gess_widens_a_list_of_units_by_whole_units():
+    """A group named by its states has no attribute in common; other states can still join."""
+    panel, disc = states_panel(12)
+    res = gess_control(panel, disc)
+    assert [e["value"] for e in res.extras["expansions"][:2]] in (["s001", "s002"],
+                                                                  ["s002", "s001"])
+    after = panel.t[disc.mask] >= 6.0
+    assert (panel.y[disc.mask] - res.y0_hat)[after].mean() == pytest.approx(4.0, abs=0.3)
+    # trying hundreds of units one by one, for every placebo again, would take minutes
+    panel, disc = states_panel(62)
+    res = gess_control(panel, disc)
+    assert np.isnan(res.y0_hat).all() and res.pre_mse == np.inf
+    assert "61 units" in res.extras["failure"]
+
+
 def test_gess_empty_control_edge():
     # s_tau = D: no constrained dims -> no candidates -> graceful +inf result.
     panel, _ = toy_panel()
