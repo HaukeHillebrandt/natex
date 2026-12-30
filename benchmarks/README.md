@@ -97,3 +97,21 @@ key and are MANUAL ONLY — never CI. The CI slice
 (`tests/test_guidance_eval.py`, MockBackend only, seeds 0–4 pinned per the
 statistical-test policy) asserts `rank_backend == 0` on every case while
 `rank_null >= 1` on every rdd case.
+
+# Error rates of `natex sweep` on whole tables
+
+`run_sweep_calibration.py` makes ten kinds of tables: a survey, dated records, a panel,
+monthly series and a fast growing field without any break, and five with one planted break
+(a score rule, a new rule for all rows or for one kind, a policy with own dates, a
+threshold people avoid). It sweeps every table without telling the sweep anything and counts
+tables: how many break-free ones have a reported finding, and in how many the planted break
+is found at the right place.
+
+```sh
+uv run python benchmarks/run_sweep_calibration.py --tables 100 --workers 4
+uv run python benchmarks/run_sweep_calibration.py --tables 5 --worlds survey "score rule"
+```
+
+About five seconds per table and CPU. The results are in the
+[method card](../docs/method_cards/sweep.md); `tests/test_sweep_calibration.py` runs three
+tables in the default suite.

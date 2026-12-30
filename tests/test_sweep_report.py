@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ from typer.testing import CliRunner
 
 from natex.cli import app
 from natex.sweep import report as report_module
+from natex.sweep.findings import Check
 from natex.sweep.report import describe_table, write_report
 from natex.sweep.runner import sweep
 from natex.sweep.tables import find_tables, read_table
@@ -66,8 +68,25 @@ def test_the_page_is_self_contained_and_escaped(page):
 
 def test_a_table_without_findings_is_named_with_what_was_asked(page, results):
     html = page[0].read_text(encoding="utf-8")
-    asked = int(results[0].tests["p_value"].notna().sum())
-    assert asked > 0 and re.search(rf"noise \({asked:,} questions\)", html)
+    asked = results[0].asked
+    assert asked == int(results[0].tests["p_value"].notna().sum()) > 0
+    assert re.search(rf"noise \({asked:,} questions\)", html)
+
+
+def test_what_does_not_hold_up_is_listed_briefly_with_the_reason(results, tmp_path):
+    pytest.importorskip("matplotlib", reason="needs natex-discovery[plot]")
+    r = results[1]
+    weak = replace(r.findings[0], grade="weak", headline="A jump that fades", checks=[
+        Check("sharp", True, "abrupt"), Check("window", False, "the size depends on the window")])
+    html = write_report(replace(r, findings=[r.findings[0], weak]), tmp_path).read_text("utf-8")
+    assert html.count("<article") == 1
+    tail = html[html.index("Did not hold up"):]
+    assert "A jump that fades" in tail and "The size depends on the window." in tail
+    assert "<img" not in tail[: tail.index("</ul>")]
+    md = (tmp_path / "report.md").read_text("utf-8")
+    assert md.index("Did not hold up") < md.index("A jump that fades")
+    only = write_report(replace(r, findings=[weak]), tmp_path / "only").read_text("utf-8")
+    assert "<article" not in only and "No break held up" in only
 
 
 def test_markdown_and_data_are_written_next_to_the_page(page, results):
@@ -151,12 +170,29 @@ def test_a_cutoff_known_in_advance_can_be_named_on_the_command_line(tmp_path):
     assert "the point named in advance: the pass mark" in text
 
 
-@pytest.mark.parametrize("args", [["--at", "score"], ["--at", "nothing=3"]])
-def test_a_wrong_cutoff_is_an_error_message(tmp_path, args):
+def test_an_outcome_can_be_named_so_that_fewer_questions_are_asked(tmp_path):
+    df = _students().rename(columns={"pay <gross>": "pay"})
+    df["club"] = np.random.default_rng(1).choice(["chess", "choir", "judo"], len(df))
+    df.to_csv(tmp_path / "s.csv", index=False)
+    asked = {}
+    for args in ([], ["--outcome", "pay"], ["--outcome", "club"]):
+        r = CliRunner().invoke(app, ["sweep", str(tmp_path / "s.csv"), "--out",
+                                     str(tmp_path / "o"), "--replicas", "99", *args])
+        assert r.exit_code == 0, r.output
+        tests = pd.read_csv(tmp_path / "o" / "s" / "tests.csv")
+        asked["".join(args)] = set(tests.target)
+        assert ("A jump in pay" in r.output) == ("club" not in args)
+    assert asked["--outcomepay"] < asked[""] and "pay" in asked["--outcomepay"]
+    assert {"club = chess", "club = choir", "club = judo"} <= asked["--outcomeclub"]
+
+
+@pytest.mark.parametrize("args", [
+    ["--at", "score"], ["--at", "nothing=3"], ["--outcome", "nothing"]])
+def test_a_wrong_name_is_an_error_message(tmp_path, args):
     _students().to_csv(tmp_path / "s.csv", index=False)
     r = CliRunner().invoke(app, ["sweep", str(tmp_path / "s.csv"), "--out",
                                  str(tmp_path / "o"), *args])
-    assert r.exit_code == 2 and "--at" in r.output and "Traceback" not in r.output
+    assert r.exit_code == 2 and args[0] in r.output and "Traceback" not in r.output
 
 
 def test_a_missing_file_is_an_error_message(tmp_path):

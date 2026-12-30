@@ -23,16 +23,16 @@ def test_single_class_treatment_raises_diagnostic_error():
 
 
 def test_issue_1_one_class_error_names_row_loss_offenders():
-    """Issue #1: one-sided covariate missingness listwise-deletes every treated
-    row; the one-class diagnostic must name the offending column with its
-    attributable loss, not leave the user to guess which covariate did it."""
+    """Issue #1: a running variable that is unknown for every treated row leaves one
+    class; the diagnostic must name the offending column with its attributable
+    loss. A control with the same gaps costs no row and is not to blame."""
     rng = np.random.default_rng(0)
     n = 60
     T = np.r_[np.zeros(30), np.ones(30)]
     df = pd.DataFrame(
         {
             "T": T,
-            "z": rng.normal(size=n),
+            "z": np.where(T == 1, np.nan, rng.normal(size=n)),
             "c": np.where(T == 1, np.nan, 1.0),
             "y": rng.normal(size=n),
         }
@@ -40,7 +40,7 @@ def test_issue_1_one_class_error_names_row_loss_offenders():
     ds = Dataset(
         df, DatasetSpec(treatment="T", outcome="y", forcing=["z"], covariates=["z", "c"])
     )
-    with pytest.raises(ValueError, match=r"single class[\s\S]*c: 30/60 rows"):
+    with pytest.raises(ValueError, match=r"single class[\s\S]*columns: z: 30/60 rows$"):
         lord3_scan(ds, k=10, rng=np.random.default_rng(0))
 
 

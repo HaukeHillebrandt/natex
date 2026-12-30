@@ -1,0 +1,132 @@
+"""The textbook difference-in-differences: two groups, before and after."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.report.style import mpl
+from natex.sweep.columns import build_table
+from natex.sweep.designs import plan
+from natex.sweep.figures import lead_figure
+from natex.sweep.runner import sweep
+
+
+def _houses(effect=-14.0, n=1600, seed=0):
+    """Sales in two years; an incinerator is built in between, near some of the houses."""
+    rng = np.random.default_rng(seed)
+    late, near = rng.random(n) < 0.5, rng.random(n) < 0.35
+    rooms = rng.poisson(6, n)
+    return pd.DataFrame({
+        "year": np.where(late, 1981, 1978), "near": np.where(near, "yes", "no"), "rooms": rooms,
+        "price": 80 + 4 * rooms + 18 * late - 9 * near + effect * late * near
+        + rng.normal(0, 15, n),
+        "age": rng.gamma(2, 9, n), "brick": rng.random(n) < 0.4, "baths": rng.poisson(1.8, n)})
+
+
+def test_two_years_and_a_group_are_a_difference_in_differences():
+    df = _houses()
+    jobs = [j for j in plan(build_table(df)) if j.design == "waves"]
+    assert {(j.running, j.group) for j in jobs} == {
+        ("year = 1981", "near"), ("year = 1981", "brick")}
+    out = sweep(df, replicas=199)
+    lead = next(f for f in out.findings if f.test.design == "waves")
+    assert (lead.test.target, lead.test.group) == ("price", "near")
+    assert lead.effect.ci[0] < -14 < lead.effect.ci[1]
+    assert lead.grade == "moderate"  # two periods cannot show that the groups moved in parallel
+    assert "that the change among the others implies" in lead.sentence
+    assert "two periods" in lead.assumption
+
+
+def test_one_interaction_of_two_traits_is_one_finding():
+    """More of the women are married in the later survey: so are more of the married women."""
+    rng = np.random.default_rng(6)
+    n = 3000
+    late, female = rng.random(n) < 0.5, rng.random(n) < 0.5
+    married = rng.random(n) < 0.4 + 0.25 * late * female
+    df = pd.DataFrame({"year": np.where(late, 85, 78), "female": female * 1,
+                       "married": married * 1, "wage": rng.normal(10, 3, n)})
+    out = sweep(df, replicas=199)
+    waves = [f for f in out.findings if f.test.design == "waves"]
+    assert len(waves) == 1 and {waves[0].test.target, waves[0].test.group} == {"female", "married"}
+
+
+def test_without_an_effect_there_is_no_finding():
+    alarms = 0
+    for seed in range(12):
+        out = sweep(_houses(effect=0, n=500, seed=seed), replicas=99, designs=["waves"])
+        alarms += bool(out.findings)
+    assert alarms <= 2
+
+
+def test_a_product_column_declares_the_comparison():
+    """Workers' compensation: ``after``, ``high`` and ``after_high``, but no date."""
+    rng = np.random.default_rng(1)
+    n = 2000
+    after, high = rng.random(n) < 0.5, rng.random(n) < 0.4
+    df = pd.DataFrame({"after": after * 1, "high": high * 1, "after_high": after * high * 1,
+                       "weeks": np.exp(1 + 0.3 * high + 0.35 * after * high
+                                       + rng.normal(0, 0.9, n)),
+                       "male": (rng.random(n) < 0.7) * 1, "age": rng.normal(40, 10, n)})
+    jobs = [j for j in plan(build_table(df)) if j.design == "waves"]
+    assert [(j.running, j.group) for j in jobs] == [("after", "high")]
+    lead = sweep(df, replicas=199).findings[0]
+    assert lead.test.design == "waves" and lead.test.target == "weeks"
+
+
+def test_the_interaction_of_two_traits_is_no_before_and_after():
+    rng = np.random.default_rng(2)
+    black, female = rng.random(900) < 0.5, rng.random(900) < 0.5
+    df = pd.DataFrame({"black": black * 1, "female": female * 1, "blckfem": black * female * 1,
+                       "wage": rng.normal(20, 4, 900)})
+    assert not [j for j in plan(build_table(df)) if j.design == "waves"]
+
+
+def test_the_figure_shows_all_four_groups_of_values(tmp_path):
+    pytest.importorskip("matplotlib")
+    out = sweep(_houses(), replicas=199)
+    lead = next(f for f in out.findings if f.test.design == "waves")
+    paths = lead_figure(out.table, lead, tmp_path)
+    assert paths.png.stat().st_size > 20_000
+    mpl().close("all")
+
+
+def test_one_city_is_compared_with_the_other_cities_not_with_the_noise_of_its_rows():
+    """Every city has a year of its own, shared by all of its shops: 24 shops are not 24 cities."""
+    rng = np.random.default_rng(6)
+    city, year, shop = (g.ravel() for g in np.meshgrid(np.arange(30), [82, 87], np.arange(24)))
+    own = rng.normal(0, 3, (30, 2))
+    df = pd.DataFrame({"town": [f"T{c:02d}" for c in city], "year": year,
+                       "sales": 50 + own[city, (year == 87) * 1] + rng.normal(0, 1, city.size)})
+    quiet = [f for f in sweep(df, replicas=99).findings if f.grade != "weak"]
+    assert quiet == []
+    df.loc[(df.town == "T07") & (df.year == 87), "sales"] += 25
+    lead = sweep(df, replicas=99).findings[0]
+    assert (lead.test.design, lead.test.group, lead.test.target) == ("waves", "town = T07", "sales")
+    placebo = next(c for c in lead.checks if c.name == "placebo groups")
+    assert placebo.passed and "29 other groups" in placebo.detail and lead.grade == "moderate"
+
+
+def test_a_declared_interaction_shows_which_factor_is_the_period():
+    """``chg`` says nothing about time, but its rows are alike in everything; high earners are
+    not. An interaction of two ways in which people differ is no comparison of periods."""
+    rng = np.random.default_rng(3)
+    n = 4000
+    rich, chg = rng.random(n) < 0.4, rng.random(n) < 0.5
+    df = pd.DataFrame({"weeks out": np.exp(1.2 + 0.2 * rich + 0.35 * rich * chg
+                                           + rng.normal(0, 1.2, n)),
+                       "chg": chg * 1, "rich": rich * 1, "chrich": rich * chg * 1,
+                       "male": (rng.random(n) < 0.6 + 0.3 * rich) * 1, "age": rng.normal(
+                           34 + 6 * rich, 10, n), "married": (rng.random(n) < 0.5 + 0.2 * rich) * 1,
+                       "pay": 300 + 400 * rich + rng.normal(0, 90, n), "size": rng.normal(size=n)})
+    lead = sweep(df, replicas=99, designs=["waves"]).findings[0]
+    assert (lead.test.running, lead.test.group, lead.test.target) == ("chg", "rich", "weeks out")
+    assert "chg is taken for the later period" in lead.assumption
+    # the benefit is what the law changed: without it nothing is left, and that is no fault
+    df["benefit"] = 100 + 60 * rich * chg + rng.normal(0, 5, n)
+    df["weeks out"] = np.exp(1.2 + (df.benefit - 100) / 90 + rng.normal(0, 1.2, n))
+    out = sweep(df, replicas=99, designs=["waves"], targets=["weeks out"]).findings
+    check = next(c for c in out[0].checks if c.name == "other variables")
+    assert check.passed is None and "when benefit is held fixed" in check.detail
+    late = df.male * (df.age > 35)
+    df = df.drop(columns=["chg", "chrich"]).assign(old=(df.age > 35) * 1, oldmale=late * 1)
+    assert not [j for j in plan(build_table(df)) if j.design == "waves"]

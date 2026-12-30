@@ -1,0 +1,664 @@
+"""Where does a treatment switch? The search of LoRD3 (Herlands et al. 2018), outcome-blind.
+
+The idea is the paper's: look for a place where the treatment jumps although its smooth
+background does not, and calibrate the best of all places by repeating the whole search
+on treatments drawn from that background. Two searches share it:
+
+:func:`search_along` for one running variable uses the scanner of ``natex.sweep.breaks``:
+all rows, a smooth background of data-driven flexibility, tied values kept together.
+
+:func:`search_across` for several running variables is LoRD3 itself, because only
+neighbourhoods find boundaries that are oblique, curved or merely local. Neighbourhoods
+come in sizes k, 2k, 4k, ... so that power grows with the table; inside each one a step
+in many directions competes with a local quadratic surface, after a flexible background
+has been taken out of the whole table. The statistic is the paper's log-likelihood ratio
+in its Gaussian form, and the maximum over centres, sizes and directions is calibrated
+in the same replicas.
+
+Neither function is given the outcome. Every test, also the unsuccessful ones, is
+returned, so that the caller can correct over all configurations.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+from scipy import sparse
+from scipy.special import comb, expit, gammaln
+from sklearn.neighbors import NearestNeighbors
+
+from natex.rdd.roles import MIN_UNITS, WORTH, between, loss, steady
+from natex.sweep.breaks import (
+    BreakTest,
+    refine_jump,
+    refined,
+    row_scanner,
+    spline_basis,
+    tail_p_value,
+)
+from natex.sweep.columns import Variable
+from natex.sweep.designs import MAX_STEPS, _steps
+from natex.sweep.local import local_fit
+from natex.validate.placebo import perfect_split
+
+ALPHA = 0.05
+MIN_SIDE = 10  # rows, and MIN_VALUES distinct values, on both sides of a cutoff
+MIN_VALUES = 4
+MOST_CUTOFFS = 6  # per configuration
+BENDS = (1, 2, 3, 4)  # of the S-curve
+RAMP = 0.2  # share of the range over which a smooth curve may climb from 10% to 90% of its rise
+SHRINK = 1e-6  # of logistic coefficients, in units of standard deviations
+MOST_ROWS = 5000  # the several-variable search looks at a random sample of larger tables
+DIRECTIONS = 12  # per neighbourhood, besides the coordinate axes
+CENTRES = 10  # neighbourhoods that cover a row, on average and per size
+
+
+@dataclass(frozen=True)
+class Boundary:
+    """A place where the treatment switches (or the best candidate for one)."""
+
+    position: np.ndarray  # every row's place on the axis that crosses it; NaN: takes no part
+    cutoff: float  # rows at or above it are on the upper side
+    interval: tuple[float, float]  # 95% interval of the cutoff
+    gap: tuple[float, float]  # last position below it, first one above
+    llr: float  # log-likelihood gain over the best smooth description
+    p_value: float  # corrected for the search inside this configuration
+    p_sharp: float  # against the steepest smooth curve
+    rule: bool  # the treatment is constant on both sides of it
+    below: float  # treatment just below the cutoff: a share for a yes/no treatment
+    above: float
+    first_stage_t: float  # jump of the treatment over its standard error, near the cutoff
+    running: tuple[Variable, ...]
+    normal: np.ndarray  # unit vector across the boundary, in standard deviations
+    scale: np.ndarray  # the standard deviations
+    center: np.ndarray  # a point on it, one value per running variable
+    decides: bool = False  # a rule for the whole table: no other place can add to it
+    p_corrected: float = float("nan")  # over all configurations, set by the caller
+
+    @property
+    def significant(self) -> bool:
+        return self.p_corrected <= ALPHA
+
+
+@dataclass
+class Search:
+    """What one configuration showed: every test made, the strongest first."""
+
+    tests: list[Boundary] = field(default_factory=list)
+    n_rows: int = 0
+    reason: str | None = None  # why nothing could be tested
+    note: str | None = None  # why nothing was left to test
+    unit: np.ndarray | None = None  # rows with the same label were counted as one observation
+
+
+# ---------------------------------------------------------------------------------------
+# one running variable
+# ---------------------------------------------------------------------------------------
+
+
+def _enough(x: np.ndarray) -> bool:
+    return x.size >= MIN_SIDE and np.unique(x).size >= MIN_VALUES
+
+
+def _spread(x: np.ndarray) -> bool:
+    """Do rows differ in ``x``? A tax that nearly everybody on one side does not pay says
+    nothing about how close they are to the cutoff."""
+    count = np.unique(x, return_counts=True)[1]
+    return count.size >= MIN_VALUES and count.max() <= 2 / 3 * x.size
+
+
+def _rule_steps(x: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """Cutoffs of a treatment that follows a rule in ``x`` without exception, else none."""
+    steps = _steps(x, t)
+    if steps is None or not 1 <= steps.size <= MAX_STEPS:
+        return np.zeros(0)
+    parts = np.split(np.sort(x), np.searchsorted(np.sort(x), steps))
+    return steps if all(_enough(p) for p in parts) else np.zeros(0)
+
+
+def _describe(x, t, c, unit) -> tuple[float, float, float]:
+    """Treatment just below and above the cutoff, and the t-statistic of its jump."""
+    split = perfect_split(x, t, c, unit)
+    if split is not None:
+        return split[0], split[1], float("inf")
+    ok = np.isfinite(x) & np.isfinite(t)
+    lo, hi = ok & (x < c), ok & (x >= c)
+    fit = local_fit(x, t, c, "jump", unit=unit)
+    if not np.isfinite(fit.estimate):
+        near = [side[np.argsort(np.abs(x[side] - c), kind="stable")[:30]]
+                for side in (np.flatnonzero(lo), np.flatnonzero(hi))]
+        return float(t[near[0]].mean()), float(t[near[1]].mean()), float("nan")
+    bottom, top = float(np.min(t[ok])), float(np.max(t[ok]))
+    strength = abs(fit.estimate) / fit.se if fit.se > 0 else float("inf")
+    return float(np.clip(fit.left, bottom, top)), float(np.clip(fit.right, bottom, top)), strength
+
+
+def _s_curve(
+    z: np.ndarray, t: np.ndarray, steps: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """Chance of a yes/no treatment along the S-shaped curve (or surface) that fits it best.
+
+    A logistic model with bends of low order, chosen by AICc. Selection can be steep: when
+    everybody above 60 is likely and everybody below 50 unlikely to be treated, a straight
+    or wavy background leaves a gap that looks like a cutoff, but this curve does not. It may
+    also climb between two levels, from 20% to 80% say, as steeply as within ``RAMP``.
+    None when the curve sorts every row correctly: chance would have made exceptions, so
+    this is a rule.
+    """
+    n, d = z.shape
+    steps = np.zeros((n, 0)) if steps is None else steps
+    best, odds, line = np.inf, np.zeros(n), np.zeros(n)
+    for df in BENDS:
+        for mixed in (False, True)[: 1 + (d > 1)]:
+            X = np.sqrt(n) * _surface(z, [df] * d, 2 if mixed else 1, steps)
+            k = X.shape[1]
+            if k > n / 5:
+                continue
+            loss, fitted = _logistic(X, t)
+            loss += _penalty(k, n)
+            if (df, mixed) == (1, False):
+                line = fitted
+            if loss < best:
+                best, odds = loss, fitted
+    if not ((odds > 0) != (t > 0.5)).any():
+        return None
+    share = expit(odds)
+    low, high = np.quantile(line, [0.01, 0.99])
+    for width in RAMP * (high - low) * 1.5 ** np.arange(4):
+        rise = expit(4.4 * (line[:, None] - np.linspace(low, high, 41)) / max(width, 1e-300))
+        rise -= rise.mean(axis=0)
+        height = t @ rise / np.maximum((rise**2).sum(axis=0), 1e-300)
+        curve = np.clip(t.mean() + rise * height, 0.005, 0.995)
+        loss = -2 * np.log(np.where(t[:, None] > 0.5, curve, 1 - curve)).sum(axis=0)
+        loss += _penalty(3 + d, n)
+        i = int(loss.argmin())
+        if loss[i] < best:
+            best, share = loss[i], curve[:, i]
+    return share
+
+
+def _penalty(k: int, n: int) -> float:
+    return 2 * k + 2 * k * (k + 1) / (n - k - 1)
+
+
+def _logistic(X: np.ndarray, t: np.ndarray) -> tuple[float, np.ndarray]:
+    """Deviance and fitted log-odds of a logistic model on orthogonal columns (Newton steps,
+    halved when they overshoot; a trace of shrinkage keeps separated data finite)."""
+    b = np.zeros(X.shape[1])
+
+    def loss(b: np.ndarray) -> float:
+        eta = X @ b
+        return float(2 * (np.logaddexp(0, eta) - t * eta).sum() + SHRINK * (b @ b))
+
+    now = loss(b)
+    for _ in range(50):
+        p = expit(X @ b)
+        w = np.maximum(p * (1 - p), 1e-10)[:, None]
+        step = np.linalg.solve((X * w).T @ X + SHRINK * np.eye(b.size),
+                               X.T @ (t - p) - SHRINK * b)
+        size = 1.0
+        while (then := loss(b + size * step)) > now and size > 1e-4:
+            size /= 2
+        if not then < now - 1e-7 * (1 + now):
+            break
+        b, now = b + size * step, then
+    return now, X @ b
+
+
+def _draws(
+    share: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator, b: int, alike: float,
+) -> np.ndarray:
+    """``b`` yes/no treatments with the given chances. So many rows of a unit share their luck
+    that two of them correlate by ``alike``: all of them when it is 1."""
+    member = np.arange(share.size) if unit is None else np.unique(unit, return_inverse=True)[1]
+    luck = rng.random((member.max() + 1, b))[member]
+    if unit is not None and alike < 1:
+        luck = np.where(rng.random(luck.shape) < np.sqrt(alike), luck, rng.random(luck.shape))
+    return (luck < share[:, None]).astype(float)
+
+
+def _alike(unit: np.ndarray | None, t: np.ndarray, smooth: np.ndarray) -> float:
+    """How alike the rows of a unit are beyond the smooth background, from 0 to 1. It is 1
+    when the treatment was given to whole units."""
+    if unit is None:
+        return 0.0
+    ids = np.unique(unit, return_inverse=True)[1]
+    whole = np.ptp(t - (np.bincount(ids, t) / np.bincount(ids))[ids]) < 1e-9
+    return 1.0 if whole else between(ids, t - smooth)
+
+
+def _kin(
+    t: np.ndarray, smooth: np.ndarray, groups: list[np.ndarray],
+) -> tuple[int | None, float]:
+    """Do rows belong together, like the patients of a clinic that treats more often than
+    others? The position in ``groups`` of the labels whose rows are most alike, and how alike.
+
+    A neighbourhood along a variable that is the same for all rows of a unit holds a few
+    units, however many rows they have, and their habits would look like a boundary there.
+    """
+    best, most, own = None, WORTH, 0.0
+    for i, labels in enumerate(groups):
+        size = np.unique(labels, return_counts=True)[1]
+        if size.size < MIN_UNITS or np.median(size) < 2:
+            continue
+        alike = _alike(labels, t, smooth)
+        if loss(labels, alike) > most:
+            best, most, own = i, loss(labels, alike), alike
+    return best, own
+
+
+def _scan(
+    x: np.ndarray, t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
+    replicas: int,
+) -> BreakTest:
+    """The strongest jump of ``t`` along ``x``; its ``p_sharp`` also faces the S-curve."""
+    scanner, bins = row_scanner(x, kinds=("jump",), unit=unit)
+    test = scanner.scan(bins.mean(t), rng, replicas=replicas, rows=t)["jump"]
+    if not test.p_value <= ALPHA:
+        return test
+    share = _s_curve(x[:, None], t) if set(np.unique(t)) <= {0.0, 1.0} else None
+    if share is not None:
+        drawn = _draws(share, unit, rng, replicas, _alike(unit, t, share))
+        null = np.stack([bins.mean(y) for y in drawn.T], axis=1)
+        smooth = tail_p_value(scanner.gains(null, "jump"), test.gain)
+        test = replace(test, p_sharp=max(test.p_sharp, smooth))
+    return refined(test, x, t, bins.start, bins.end)
+
+
+def search_along(
+    v: Variable, t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
+    replicas: int = 199,
+) -> Search:
+    """Cutoffs of treatment ``t`` along one running variable.
+
+    After a cutoff is found the rows on either side of it are searched again; when none is
+    found in all rows, each half is searched on its own. A treatment that follows a rule
+    without exception needs no background: its cutoffs are read off, and the p-value is the
+    chance of a perfect separation. Units that stand still along the variable are one
+    observation each, however many rows they have.
+    """
+    still = steady(v.values, unit)
+    x = v.values if still is None else still
+    ok = np.isfinite(x) & np.isfinite(t) & (True if unit is None else unit >= 0)
+    n = int(ok.sum())
+    xs, ts, group = x[ok], t[ok], None if unit is None else unit[ok]
+    if still is not None:
+        _, first, ids = np.unique(group, return_index=True, return_inverse=True)
+        xs, ts, group = xs[first], np.bincount(ids, ts) / np.bincount(ids), None
+    if xs.size < 2 * MIN_SIDE:
+        return Search([], n, f"only {xs.size} complete {'rows' if still is None else 'units'} "
+                             f"(need {2 * MIN_SIDE})")
+    if np.ptp(ts) == 0:
+        return Search([], n, "the treatment is the same in every complete row")
+    found: list[tuple] = []  # (cutoff, interval, gap, llr, p, p_sharp, rule)
+    reason = None
+    steps = _rule_steps(xs, ts)
+    share = np.unique(ts, return_counts=True)[1] / xs.size
+    edges = np.r_[-np.inf, steps, np.inf]
+    for lo, c, hi in zip(edges, steps, edges[2:], strict=False):
+        beside = np.where((xs >= lo) & (xs < hi), xs, np.nan)
+        gap = (float(xs[xs < c].max()), float(c))
+        p = perfect_split(beside, ts, c, group)[2]
+        found.append((float(c), gap, gap, float(-xs.size * (share * np.log(share)).sum()), p, p,
+                      True))
+    todo = [] if steps.size else [np.ones(xs.size, dtype=bool)]
+    while todo and len(found) < 3 * MOST_CUTOFFS:
+        rows = todo.pop(0)
+        if rows.sum() < 2 * MIN_SIDE:
+            continue
+        test = _scan(xs[rows], ts[rows], None if group is None else group[rows], rng, replicas)
+        if not np.isfinite(test.p_value):
+            reason = reason or test.reason
+            continue
+        found.append((test.cutoff, test.cutoff_ci, test.gap, max(test.gain, 0.0) / 2,
+                      test.p_value, test.p_sharp, False))
+        if test.p_value <= ALPHA:
+            at = test.cutoff
+        elif rows.all():  # two steps up look like a slope, a step up and one down like a hump
+            at = np.median(xs)
+        else:
+            continue
+        todo += [rows & (xs < at), rows & (xs >= at)]
+    cuts = np.sort([f[0] for f in found if f[4] <= ALPHA])
+    out = []
+    for c, interval, gap, llr, p, p_sharp, rule in found:
+        lo, hi = cuts[cuts < c], cuts[cuts > c]
+        part = ok & (x >= (lo[-1] if lo.size else -np.inf)) & (x < (hi[0] if hi.size else np.inf))
+        place = np.where(part, x, np.nan)
+        below, above, strength = _describe(place, t, c, unit)
+        out.append(Boundary(place, c, interval, gap, llr, p, p_sharp, rule, below, above,
+                            strength, (v,), np.ones(1), np.ones(1), np.array([c]), rule))
+    return Search(out, n, None if out else reason, unit=unit)
+
+
+# ---------------------------------------------------------------------------------------
+# several running variables
+# ---------------------------------------------------------------------------------------
+
+
+def _surface(z: np.ndarray, df: list[int], mixed: int, steps: np.ndarray) -> np.ndarray:
+    """Orthonormal columns of a smooth surface: a spline with ``df`` columns per variable,
+    products of pairs up to the total degree ``mixed``, and the steps already found along
+    single variables. The first column is constant."""
+    n, d = z.shape
+    u = (z - z.min(axis=0)) / np.where(np.ptp(z, axis=0) > 0, np.ptp(z, axis=0), 1.0)
+    cols = [np.ones(n)]
+    for j in range(d):
+        order = np.argsort(u[:, j], kind="stable")
+        curve = spline_basis(u[order, j], np.ones(n), df[j])
+        back = np.empty_like(curve)
+        back[order] = curve
+        cols += list(back.T)
+    cols += [u[:, i] ** a * u[:, j] ** b for i in range(d) for j in range(i + 1, d)
+             for a in range(1, mixed) for b in range(1, mixed - a + 1)]
+    X = np.stack([*cols, *steps.T], axis=1)
+    q, r = np.linalg.qr(X / np.sqrt((X**2).sum(axis=0)))
+    size = np.abs(np.diag(r))
+    return q[:, size > 1e-8 * size.max()]
+
+
+def _background(z: np.ndarray, t: np.ndarray, steps: np.ndarray, independent: int) -> np.ndarray:
+    """The surface that AICc prefers for the treatment, one step more flexible.
+
+    Every variable has a flexibility of its own, and so have the products of pairs; they
+    are raised in turn while that helps. ``independent`` counts the rows, or the units.
+    """
+    n, d = z.shape
+    menus = [(1, 2, 3, 4, 6, 8, 12)] * d + [(1, 2, 3, 4) if d <= 3 else (1, 2)] * (d > 1)
+
+    def surface(at: list[int]) -> np.ndarray:
+        level = [menu[i] for menu, i in zip(menus, at, strict=True)]
+        return _surface(z, level[:d], level[d] if d > 1 else 1, steps)
+
+    def criterion(at: list[int]) -> float:
+        q = surface(at)
+        k = q.shape[1]
+        if k > independent / 5 and any(at):
+            return np.inf
+        left = t - q @ (q.T @ t)
+        return (independent * np.log(max(float(left @ left) / n, 1e-12)) + 2 * k
+                + 2 * k * (k + 1) / max(independent - k - 1, 1))
+
+    at = [0] * len(menus)
+    best, before = criterion(at), np.inf
+    while best < before:
+        before = best
+        for j, menu in enumerate(menus):
+            for up in range(at[j] + 1, min(at[j] + 4, len(menu))):  # may pass a bad step
+                trial = [*at[:j], up, *at[j + 1:]]
+                value = criterion(trial)
+                if value < best:
+                    best, at = value, trial
+    looser = [min(i + 1, len(menu) - 1) for i, menu in zip(at, menus, strict=True)]
+    return surface(looser if np.isfinite(criterion(looser)) else at)
+
+
+@dataclass
+class _Size:
+    """All neighbourhoods of one size: who is in them, their smooth part, their steps."""
+
+    members: np.ndarray  # (centres, m)
+    smooth: sparse.csr_matrix  # orthonormal local surface, p rows per centre
+    steps: sparse.csr_matrix  # one unit contrast per centre and direction
+    centre: np.ndarray  # of every step
+    where: np.ndarray  # row of the table at every centre
+    normal: np.ndarray  # of every step
+    left_over: int  # degrees of freedom
+
+
+def _neighbourhoods(
+    z: np.ndarray, known: np.ndarray, m: int, rng: np.random.Generator, unit: np.ndarray | None,
+) -> _Size:
+    """Neighbourhoods of ``m`` rows. Steps already ``known`` belong to the smooth part of
+    each, with a size of their own there, so that they are not found a second time."""
+    n, d = z.shape
+    count = min(n, max(int(np.ceil(CENTRES * n / m)), 20))
+    where = np.sort(rng.choice(n, count, replace=False))
+    members = NearestNeighbors().fit(z).kneighbors(z[where], m, return_distance=False)
+    w = z[members] - z[where][:, None, :]
+    w = w / np.maximum(np.sqrt((w**2).sum(axis=2)).max(axis=1), 1e-300)[:, None, None]
+    pairs = [(i, j) for i in range(d) for j in range(i, d) if d <= 4 or i == j]
+    X = np.concatenate([np.ones((count, m, 1)), w, w**3,
+                        np.stack([w[:, :, i] * w[:, :, j] for i, j in pairs], axis=2)], axis=2)
+    q, r = np.linalg.qr(X)
+    size = np.abs(np.diagonal(r, axis1=1, axis2=2))
+    q = q * (size > 1e-8 * size.max(axis=1, keepdims=True))[:, None, :]
+    for step in known.T:
+        new = step[members]
+        for _ in range(2):
+            new = new - np.einsum("cmp,cp->cm", q, np.einsum("cmp,cm->cp", q, new))
+        norm = np.sqrt((new**2).sum(axis=1, keepdims=True))
+        q = np.concatenate([q, np.where(norm > 1e-6, new / np.maximum(norm, 1e-300), 0.0)
+                            [:, :, None]], axis=2)
+    # the paper's splits: across the direction to a neighbour; and across each axis
+    far = w[:, np.linspace(m // 2, m - 1, DIRECTIONS).astype(int), :]
+    far = far / np.maximum(np.sqrt((far**2).sum(axis=2)), 1e-300)[:, :, None]
+    normal = np.concatenate([np.broadcast_to(np.eye(d), (count, d, d)), far], axis=1)
+    s = np.einsum("cmd,ckd->ckm", w, normal)
+    side = (s >= 0).astype(float)
+    a = side - np.einsum("cmp,ckp->ckm", q, np.einsum("cmp,ckm->ckp", q, side))
+    norm = np.sqrt((a**2).sum(axis=2))
+    right = side.sum(axis=2)
+    ok = (np.minimum(right, m - right) >= MIN_SIDE) & (norm > 1e-3 * np.sqrt(m))
+    ordered = np.sort(s, axis=2)
+    values = np.concatenate([np.ones((*ok.shape, 1), dtype=bool), np.diff(ordered) > 1e-9], axis=2)
+    upper = (values & (ordered >= 0)).sum(axis=2)
+    ok &= np.minimum(upper, values.sum(axis=2) - upper) >= MIN_VALUES
+    if unit is not None:  # rows of one unit count once
+        weight = np.stack([1.0 / np.bincount(ids)[ids] for ids in (
+            np.unique(row, return_inverse=True)[1] for row in unit[members])])
+        upper = np.einsum("ckm,cm->ck", side, weight)
+        ok &= np.minimum(upper, weight.sum(axis=1)[:, None] - upper) >= MIN_UNITS / 2
+    c, k = np.nonzero(ok)
+    p = q.shape[2]
+    return _Size(
+        members=members,
+        smooth=sparse.csr_matrix(
+            (q.transpose(0, 2, 1).ravel(), np.repeat(members, p, axis=0).ravel(),
+             np.arange(0, count * p * m + 1, m)), shape=(count * p, n)),
+        steps=sparse.csr_matrix(
+            ((a[c, k] / norm[c, k][:, None]).ravel(), members[c].ravel(),
+             np.arange(0, c.size * m + 1, m)), shape=(c.size, n)),
+        centre=c, where=where, normal=normal[c, k], left_over=m - p - 1)
+
+
+def _gains(sizes: list[_Size], y: np.ndarray, floor: float) -> list[np.ndarray]:
+    """Twice the log-likelihood ratio of every step, for every column of ``y``.
+
+    ``floor`` keeps a perfect fit finite: it adds the weight of a few unexplained rows.
+    """
+    out = []
+    for s in sizes:
+        count, m = s.members.shape
+        inside = sparse.csr_matrix((np.ones(count * m), s.members.ravel(),
+                                    np.arange(0, count * m + 1, m)), shape=(count, y.shape[0]))
+        flat = ((s.smooth @ y) ** 2).reshape(count, -1, y.shape[1]).sum(axis=1)
+        before = np.maximum(inside @ y**2 - flat, 0.0)[s.centre]
+        after = np.maximum(before - (s.steps @ y) ** 2, 0.0)
+        out.append(s.left_over * np.log((before + floor) / (after + floor)))
+    return out
+
+
+def search_across(
+    vs: list[Variable], t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
+    replicas: int = 199, k: int = 50, known: dict[str, list[float]] | None = None,
+    groups: Sequence[np.ndarray] = (),
+) -> Search:
+    """Boundaries of treatment ``t`` in the space of several running variables.
+
+    ``known`` lists the cutoffs already found along single variables; they belong to the
+    background, so that only what they do not explain is reported here. When no ``unit`` is
+    given, the rows that share one of the labels in ``groups`` or a value of a running
+    variable are checked for something in common.
+    """
+    still = [steady(v.values, unit) for v in vs]
+    alone = unit is None or any(x is None for x in still)  # every row is an observation
+    z = np.stack([v.values for v in vs] if alone else still, axis=1)
+    ok = np.isfinite(z).all(axis=1) & np.isfinite(t) & (True if unit is None else unit >= 0)
+    rows, ts = np.flatnonzero(ok), t[ok]
+    if not alone:  # a unit that stands still is one
+        _, first, ids = np.unique(unit[ok], return_index=True, return_inverse=True)
+        rows, ts = rows[first], np.bincount(ids, ts) / np.bincount(ids)
+    n, d = int(ok.sum()), z.shape[1]
+    least = max(k, 3 * (1 + 2 * d + (d * (d + 1) // 2 if d <= 4 else d)))
+    if rows.size < 2 * max(least, 30):
+        return Search([], n, f"only {rows.size} complete {'rows' if alone else 'units'} for a "
+                             f"joint search over {d} variables (need {2 * max(least, 30)} with "
+                             f"k={k})")
+    if np.ptp(ts) == 0:
+        return Search([], n, "the treatment is the same in every complete row")
+    middle, sd = z[ok].mean(axis=0), z[ok].std(axis=0)
+    z = (z - middle) / np.where(sd > 0, sd, 1.0)
+    if rows.size > MOST_ROWS:
+        some = np.sort(rng.choice(rows.size, MOST_ROWS, replace=False))
+        rows, ts = rows[some], ts[some]
+    m, zs = rows.size, z[rows]
+    group = None if unit is None or not alone else unit[rows]
+    yes_no = set(np.unique(ts)) <= {0.0, 1.0}
+
+    def boundary(near, centre, normal, llr, p, decides=False) -> Boundary | None:
+        return _boundary(vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides)
+
+    plane = _plane(zs, ts) if yes_no and group is None else None
+    if plane is not None:
+        normal, offset, llr, p = plane
+        found = boundary(ok, offset * normal, normal, llr, (p, p), decides=True)
+        if found is None:
+            return Search([], n, "a rule decides the treatment, but on one side of it the "
+                                 "running variables hardly vary")
+        if found.rule:
+            return Search([found], n, unit=unit)
+    steps = np.array([(v.values[rows] >= c).astype(float) for v in vs
+                      for c in (known or {}).get(v.key, [])]).reshape(-1, m).T
+    q = _background(zs, ts, steps, m if group is None else np.unique(group).size)
+    fitted = q @ (q.T @ ts)
+    alike = _alike(group, ts, fitted)
+    if alone and unit is None:
+        labels = [np.unique(column, return_inverse=True)[1] for column in z.T]
+        labels += [np.where(g >= 0, g, g.max() + 1 + np.arange(g.size)) for g in groups]
+        i, alike = _kin(ts, fitted, [g[rows] for g in labels])
+        if i is not None:
+            unit, group = labels[i], labels[i][rows]
+    nothing = float(((ts - fitted) ** 2).sum()) <= 1e-9 * max(float((ts**2).sum()), 1e-300)
+    sizes = [] if nothing else [_neighbourhoods(zs, steps, size, rng, group)
+                                for size in least * 2 ** np.arange(12) if size <= m / 2]
+    if not any(s.centre.size for s in sizes):
+        if known and nothing:
+            return Search([], n, note="cutoffs in single variables explain every row, so "
+                                      "nothing is left for several together")
+        return Search([], n, f"no neighbourhood of {least} rows has {MIN_SIDE} rows and "
+                             f"{MIN_VALUES} distinct values on both sides of a split")
+    floor = 4.0 * float(ts.var())
+
+    def null(share: np.ndarray, b: int) -> np.ndarray:
+        """Largest gain in ``b`` treatments drawn from the background, whole units at a time."""
+        if yes_no:
+            y = _draws(share, group, rng, b, alike)
+        else:
+            signs = _draws(np.full(m, 0.5), group, rng, b, 1.0) * 2 - 1
+            y = share[:, None] + (ts - share)[:, None] * signs
+        return np.max([g.max(axis=0) for g in _gains(sizes, y - q @ (q.T @ y), floor)
+                       if g.size], axis=0)
+
+    gains = [g[:, 0] for g in _gains(sizes, (ts - fitted)[:, None], floor)]
+    best = max(float(g.max()) for g in gains if g.size)
+    curve = np.clip(fitted, 0.005, 0.995) if yes_no else fitted
+    sup = null(curve, min(99, replicas))
+    for enough, total in ((0.15, replicas), (0.02, 4 * replicas)):
+        if (1 + int((sup >= best).sum())) / (sup.size + 1) > enough or total <= sup.size:
+            break
+        sup = np.r_[sup, null(curve, total - sup.size)]
+    share = _s_curve(zs, ts, steps) if yes_no and tail_p_value(sup, best) <= ALPHA else None
+    steep = sup if share is None else null(share, replicas)
+    out: list[Boundary] = []
+    seen = np.zeros(m, dtype=bool)
+    sides = list(steps.T > 0)  # of every boundary known so far
+    for g, i, j in sorted(((g, i, j) for i, gain in enumerate(gains)
+                           for j, g in enumerate(gain)), key=lambda r: -r[0]):
+        s, p = sizes[i], tail_p_value(sup, g)
+        if len(out) == MOST_CUTOFFS or (out and p > ALPHA):
+            break
+        inside, normal = s.members[s.centre[j]], s.normal[j]
+        centre = zs[s.where[s.centre[j]]]
+        side = (zs - centre) @ normal >= 0
+        if seen[inside].mean() > 0.2 or any(
+            abs(np.mean(side[inside] == other[inside]) - 0.5) > 0.4 for other in sides
+        ):
+            continue  # the same boundary, seen from another centre or along one variable
+        seen[inside] = True
+        sides.append(side)
+        away = np.sqrt(((z - centre) ** 2).sum(axis=1))
+        near = ok & (away <= away[rows[inside]].max() * (1 + 1e-9))
+        found = boundary(near, centre, normal, g / 2, (p, max(p, tail_p_value(steep, g))))
+        if found is not None:
+            out.append(found)
+    return Search(out, n, unit=unit)
+
+
+def _plane(z: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, float, float, float] | None:
+    """A straight boundary that sorts a yes/no treatment without any exception, or None:
+    (unit vector across it, offset, log-likelihood gain, p).
+
+    The p-value is the share of all ways to hand out as many treatments that a straight
+    boundary could sort (counted by Cover 1965, whatever the smooth background).
+    """
+    n, d = z.shape
+    odds = _logistic(np.sqrt(n) * _surface(z, [1] * d, 1, np.zeros((n, 0))), t)[1]
+    if ((odds > 0) != (t > 0.5)).any():
+        return None
+    weight = np.linalg.lstsq(np.c_[np.ones(n), z], odds, rcond=None)[0]
+    size = float(np.linalg.norm(weight[1:]))
+    share = float(t.mean())
+    sortable = np.log(2 * comb(n - 1, np.arange(d + 1)).sum())
+    ways = gammaln(n + 1) - gammaln(t.sum() + 1) - gammaln(n - t.sum() + 1)
+    return (weight[1:] / size, -float(weight[0]) / size,
+            -n * (share * np.log(share) + (1 - share) * np.log(1 - share)),
+            float(min(1.0, np.exp(sortable - ways))))
+
+
+def _boundary(
+    vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides,
+) -> Boundary | None:
+    """The boundary through ``centre`` as a design: the distance from it is the position.
+
+    The search tries a few directions and splits through a row that happened to be close.
+    Here the direction in which the treatment changes most competes with that one, and
+    the split moves to the place where the treatment jumps most. None when a variable that
+    the boundary crosses hardly varies on one side: then nothing there is comparable.
+    """
+    w = z - centre
+    radius = float(np.sqrt((w[near] ** 2).sum(axis=1)).max())
+    slope = np.linalg.lstsq(np.c_[np.ones(near.sum()), w[near]], t[near], rcond=None)[0][1:]
+    best = None
+    for way in (normal, slope / max(float(np.linalg.norm(slope)), 1e-300)):
+        way = way * np.sign(way[np.abs(way).argmax()])  # above: more of the main variable
+        s = w @ way
+        c, gap, interval = refine_jump(s[near], t[near], 0.0, -0.25 * radius, 0.25 * radius)
+        if np.isnan(c) or not (_enough(s[near & (s < c)]) and _enough(s[near & (s >= c)])):
+            if best is not None or not (near & (s < 0)).any():
+                continue
+            c = float(s[near & (s >= 0)].min())
+            gap = interval = (float(s[near & (s < 0)].max()), c)
+        if not all(_spread(z[side, j]) for j in np.flatnonzero(np.abs(way) > 0.3)
+                   for side in (near & (s < c), near & (s >= c))):
+            continue
+        scatter = sum(float(((t[side] - t[side].mean()) ** 2).sum())
+                      for side in (near & (s < c), near & (s >= c)))
+        if best is None or scatter < best[0]:
+            best = scatter, way, np.where(near, s, np.nan), c, gap, interval
+    if best is None:
+        return None
+    _, way, position, c, gap, interval = best
+    below, above, strength = _describe(position, t, c, unit)
+    return Boundary(position, c, interval, gap, float(llr), *p, strength == np.inf, below, above,
+                    strength, tuple(vs), way, sd, middle + sd * (centre + c * way), decides)
+
+
+def corrected(searches: list[Search], adjust) -> None:
+    """Write the p-value corrected over every test of every configuration."""
+    tests = [(s, i) for s in searches for i in range(len(s.tests))]
+    q = adjust(np.array([s.tests[i].p_value for s, i in tests], dtype=float))
+    for (s, i), value in zip(tests, q, strict=True):
+        s.tests[i] = replace(s.tests[i], p_corrected=float(value))

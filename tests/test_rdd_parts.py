@@ -1,0 +1,265 @@
+"""The parts of the discontinuity search, each on data whose truth is known."""
+
+from math import comb
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.estimate.local2sls import outcome_jump, ratio_interval
+from natex.rdd.evidence import _rare_between, place
+from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
+from natex.rdd.search import corrected, search_across, search_along
+from natex.sweep.breaks import row_scanner
+from natex.sweep.columns import Variable, build_table
+from natex.sweep.designs import benjamini_hochberg
+from natex.validate.density import row_jump
+from natex.validate.placebo import covariate_jump, perfect_split
+
+
+def numeric(name, values):
+    return Variable(name, name, "numeric", np.asarray(values, dtype=float))
+
+
+def draws(n, seeds=40):
+    """(generator, running variable) of ``seeds`` tables; the cutoff is 70."""
+    for seed in range(seeds):
+        rng = np.random.default_rng(seed)
+        yield rng, rng.uniform(40, 100, n)
+
+
+# -- which column may play which part --------------------------------------------------------
+
+
+def test_labels_and_record_numbers_measure_nothing():
+    rng = np.random.default_rng(0)
+    count, mixed = np.arange(200.0), rng.permutation(200).astype(float)
+    assert "identifier" in not_measured("student_id", mixed)
+    assert "identifier" in not_measured("zip", rng.integers(100, 200, 200).astype(float))
+    assert "record number" in not_measured("x", count)
+    for name, values in (("points", mixed), ("age", rng.integers(18, 80, 200).astype(float)),
+                         ("income", np.sort(rng.normal(size=200)))):
+        assert not_measured(name, values) is None
+
+
+def test_only_the_finest_of_several_copies_is_searched():
+    x = np.random.default_rng(0).uniform(0, 100, 400)
+    table = [numeric("rounded", np.round(x / 5) * 5), numeric("celsius", x), numeric("kelvin", x + 273),
+             numeric("other", x[::-1])]
+    assert copies(table) == {"rounded": "celsius", "kelvin": "celsius"}
+
+
+def test_ten_rows_of_one_firm_are_a_unit_and_an_age_band_is_none():
+    rng = np.random.default_rng(0)
+    firm = np.repeat(np.arange(40), 10)
+    size = rng.uniform(0, 100, 40)[firm] + rng.normal(0, 0.1, 400)
+    treated = rng.integers(0, 2, 40)[firm].astype(float)
+    df = pd.DataFrame({"firm": [f"f{i}" for i in firm], "size": size, "treated": treated})
+    ids = units(groupings(build_table(df), df, treated), treated, [size])
+    assert np.unique(ids).size == 40
+    assert steady(size, ids) is not None and steady(rng.uniform(0, 100, 400), ids) is None
+
+    age = rng.uniform(20, 80, 400)
+    band = pd.DataFrame({"age": age, "band": pd.cut(age, 12).astype(str)})
+    old = (age > 50).astype(float)
+    assert units(groupings(build_table(band), band, old), old, [age]) is None
+
+
+@pytest.mark.parametrize("compute", [
+    lambda x: 32 + 1.8 * x, np.log, np.square, lambda x: np.abs(x - 70),
+    lambda x: np.maximum(x - 70, 0), lambda x: np.floor(x / 10) * 10])
+def test_columns_computed_from_the_running_variable_are_recognised(compute):
+    for _, x in draws(300, 20):
+        assert determined(x, compute(x), 70.0)
+        assert determined(np.round(x), compute(np.round(x)), 70.0)
+
+
+def test_a_tax_that_half_of_the_people_do_not_pay_still_tells_their_income_group():
+    """Rows at tax = 0 have many incomes. They hid that the group follows from the tax, so
+    that the group "jumped" where the tax reaches 3."""
+    for _, income in draws(400, 20):
+        tax = np.maximum(income - 70, 0).round(1)
+        assert determined(tax, np.floor(income / 10), 3.0)
+
+
+def test_columns_with_a_life_of_their_own_are_not():
+    for rng, x in draws(300, 20):
+        own = rng.normal(size=300)
+        for y in (own, 0.95 * x + own, (own > 1.5).astype(float), np.sort(own)):
+            assert not determined(np.round(x), y, 70.0)
+        cells = np.linspace(40, 100, 60)  # a precise table with one row per age
+        assert not determined(cells, cells / 60 + 0.1 * (cells >= 70)
+                              + rng.normal(0, 0.005, 60), 70.0)
+
+
+def test_drawn_shares_are_measured_like_the_data_they_are_compared_with():
+    """Forty scores with fifty rows each: the rows also tell how much the shares scatter."""
+    rng = np.random.default_rng(0)
+    score = rng.integers(0, 40, 2000).astype(float)
+    passed = rng.binomial(1, 0.3 + 0.3 * (score >= 20)).astype(float)
+    scanner, bins = row_scanner(score, kinds=("jump",))
+    found = scanner.scan(bins.mean(passed), rng, replicas=99, rows=passed)["jump"]
+    assert scanner.gains(bins.mean(passed)[:, None], "jump")[0] == pytest.approx(found.gain)
+
+
+# -- checks at a frozen cutoff ----------------------------------------------------------------
+
+
+def test_the_chance_of_a_perfect_separation_is_counted():
+    x = np.arange(20.0)
+    y = (x >= 8).astype(float)
+    assert perfect_split(x, y, 8.0) == (0.0, 1.0, pytest.approx(2 / comb(20, 8)))
+    pairs = np.arange(20) // 2  # ten units with two rows each
+    assert perfect_split(x, y, 8.0, pairs)[2] == pytest.approx(2 / comb(10, 4))
+    assert perfect_split(x, np.r_[y[:-1], 0.0], 8.0) is None
+
+
+def test_a_covariate_is_rejected_when_it_jumps_and_seldom_otherwise():
+    p = {name: [] for name in ("smooth", "one sd", "town", "town moves")}
+    for rng, x in draws(500):
+        up, age = x >= 70, 40 + 0.2 * x + rng.normal(0, 10, 500)
+        town = rng.choice(["a", "b", "c", "d"], 500)
+        for name, column in (("smooth", age), ("one sd", age + 10 * up), ("town", town), (
+                "town moves", np.where(up & (rng.random(500) < 0.5), "a", town))):
+            p[name].append(covariate_jump(x, column, 70.0)[0] <= 0.05)
+    share = {name: np.mean(hits) for name, hits in p.items()}
+    assert share["smooth"] <= 0.15 and share["town"] <= 0.15
+    assert share["one sd"] >= 0.7 and share["town moves"] >= 0.6
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_moved_rows_are_noticed_and_honest_rows_seldom_accused(whole):
+    """Half of the rows within 3 points below the cutoff get themselves above it. That leaves
+    a dip and a bump but no lasting change, so a test for a new level saw it in 1 of 3."""
+    accused = noticed = 0
+    for rng, x in draws(1000, 30):
+        x = np.floor(x) if whole else x
+        accused += row_jump(x, 70.0, rng, replicas=99).passed is False
+        x[(x >= 67) & (x < 70) & (rng.random(1000) < 0.5)] += 3
+        jump = row_jump(x, 70.0, rng, replicas=99)
+        noticed += jump.passed is False and jump.ratio > 1.5
+    assert accused <= 4 and noticed >= 26
+
+
+def test_too_few_rows_to_count_are_no_pass():
+    jump = row_jump(np.random.default_rng(0).uniform(40, 100, 45), 70.0, np.random.default_rng(0))
+    assert jump.passed is None and np.isnan(jump.p_value) and "too few rows" in jump.note
+    jump = row_jump(np.random.default_rng(0).uniform(40, 100, 80), 70.0, np.random.default_rng(0))
+    assert jump.passed is None and jump.high / jump.low > 3  # tested, but anything is possible
+
+
+def test_the_effect_and_its_interval_are_right():
+    """The treatment rises by 60 points and moves the outcome by 1. The difference of plain
+    means, which ignores the trend, says 1.8."""
+    inside = ratio = moved = 0
+    plain = []
+    for rng, x in draws(800, 60):
+        t = (rng.random(800) < np.where(x >= 70, 0.8, 0.2)).astype(float)
+        o = outcome_jump("y", x, 0.03 * x + t + rng.normal(size=800), t, 70.0)
+        inside += o.low <= 0.6 <= o.high
+        ratio += o.per_treated_low <= 1 <= o.per_treated_high
+        moved += o.p_value <= 0.05
+        plain.append(o.wald)
+    assert inside >= 52 and ratio >= 52 and moved >= 35
+    assert np.median(plain) > 1.5
+
+
+def test_a_weak_treatment_jump_gives_no_bounded_ratio():
+    V = np.array([[0.04, 0.0], [0.0, 0.04]])
+    assert ratio_interval(np.array([1.0, 0.1]), V, 200) == (-np.inf, np.inf)
+    low, high = ratio_interval(np.array([1.0, 2.0]), V, 200)
+    assert 0 < low < 0.5 < high < 1
+
+
+def test_an_outcome_that_pushed_the_arms_of_a_trial_apart_is_recognised():
+    """Treated and untreated rows of a trial lie apart when the effect is huge; the outcome
+    then looks like a running variable with a perfect rule, but with nobody at the cutoff."""
+    seen = honest = 0
+    for rng, x in draws(300, 40):
+        y = rng.normal(size=300) + 8 * (np.arange(300) % 2)
+        low, high = y[y < 4].max(), y[y >= 4].min()
+        seen += _rare_between(y, high, (low, high))
+        honest += _rare_between(x, 70.0, (x[x < 70].max(), x[x >= 70].min()))
+    assert seen == 40 and honest <= 5
+
+
+# -- the search -------------------------------------------------------------------------------
+
+
+def test_a_fuzzy_cutoff_is_found_where_it_is():
+    found = 0
+    for rng, x in draws(1000, 10):
+        t = (rng.random(1000) < np.where(x >= 70, 0.8, 0.2)).astype(float)
+        best = search_along(numeric("score", x), t, None, rng).tests[0]
+        found += best.p_value <= 0.01 and abs(best.cutoff - 70) < 3 and best.below < best.above
+        assert not best.rule and best.p_sharp <= 0.05
+    assert found == 10
+
+
+def test_an_oblique_boundary_needs_the_search_over_pairs():
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        a, b = rng.uniform(0, 100, (2, 500))
+        t = (rng.random(500) < np.where(a + b >= 100, 0.9, 0.1)).astype(float)
+        best = search_across([numeric("a", a), numeric("b", b)], t, None, rng).tests[0]
+        assert best.p_value <= 0.01
+        assert np.abs(best.normal).min() > 0.5  # it crosses both variables
+        where, cutoff, _ = place(best)
+        assert np.isnan(cutoff) and where.startswith(("a + ", "b + "))
+
+
+def test_a_steep_climb_between_two_levels_is_no_cutoff():
+    """The chance of treatment climbs from 20% to 80% over a fifth of the range. Compared only
+    with curves that go from 0 to 100%, this was taken for a jump in 13 of 80 tables."""
+    taken = 0
+    for seed in range(80):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 300)
+        t = (rng.random(300) < np.clip(0.2 + 0.6 * (x - 42) / 20, 0.2, 0.8)).astype(float)
+        found = search_along(numeric("score", x), t, None, rng)
+        corrected([found], benjamini_hochberg)
+        taken += any(b.significant and b.p_sharp <= 0.05 for b in found.tests)
+    assert taken <= 8
+
+
+def clinics(seed, noise=0.0):
+    """600 patients of 40 clinics. Clinics differ in size and in how often they treat."""
+    rng = np.random.default_rng(seed)
+    clinic = np.repeat(np.arange(40), 15)
+    beds = rng.uniform(20, 200, 40)[clinic] + rng.normal(0, 1, 600) * noise
+    often = 1 / (1 + np.exp(-rng.normal(0, 1.5, 40)))[clinic]
+    return rng, pd.DataFrame({"clinic": [f"c{i}" for i in clinic], "beds": beds,
+                              "age": rng.uniform(20, 90, 600),
+                              "treated": rng.binomial(1, often).astype(float)})
+
+
+def test_habits_of_clinics_are_no_boundary():
+    """A neighbourhood of similar clinics and ages holds three or four clinics. Counting their
+    patients one by one, the habits of clinics looked like a boundary in 46 of 100 tables."""
+    found = 0
+    for seed in range(20):
+        rng, df = clinics(seed)
+        best = search_across([numeric("beds", df["beds"]), numeric("age", df["age"])],
+                             df["treated"].to_numpy(), None, rng).tests[0]
+        found += best.p_value <= 0.05
+    assert found <= 3
+
+
+def test_patients_count_as_clinics_only_where_clinics_differ():
+    _, df = clinics(0, noise=5.0)
+    treated, beds, age = (df[name].to_numpy() for name in ("treated", "beds", "age"))
+    found = groupings(build_table(df), df, treated)
+    assert np.unique(units(found, treated, [beds])).size == 40
+    assert units(found, treated, [age]) is None  # patients of all ages in every clinic
+
+
+def test_a_boundary_needs_different_values_on_both_sides():
+    """Whoever gets the subsidy pays no tax, so along the tax there is nobody to compare.
+    A second column of noise used to hide that."""
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        income = rng.gamma(4, 12, 500) + 5
+        tax, height = 0.2 * np.maximum(income - 45, 0), rng.normal(170, 10, 500)
+        found = search_across([numeric("tax", tax), numeric("height", height)],
+                              (income < 45).astype(float), None, rng)
+        assert not [b for b in found.tests if b.p_value <= 0.05], seed

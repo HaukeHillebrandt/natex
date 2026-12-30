@@ -1,14 +1,15 @@
 # AGENTS.md — using natex from any coding agent
 
 natex is a Python toolkit for automated discovery of natural experiments in
-tabular data: a LoRD3 scan finds regression-discontinuity candidates, SuDDDS finds
-difference-in-differences events, DEE debiases observational predictions with
-the discovered quasi-experiments, and a Belloni-style search selects
-instruments and synthetic-control donors. It also evaluates user-specified sharp/fuzzy
-regression-kink and difference-in-kinks designs at known policy cutoffs. Every discovered
-candidate passes a validation
-battery (randomization, placebo, density tests) before it may be called a
-finding. The implementation follows the corrections in
+tabular data. `natex sweep` searches any table for causal evidence without being
+told a treatment, an outcome or a cutoff, and reports each finding figure first.
+Around it stand the single methods: the LoRD3 scan finds regression-discontinuity
+candidates, SuDDDS finds difference-in-differences events, DEE debiases
+observational predictions with the discovered quasi-experiments, a Belloni-style
+search selects instruments and synthetic-control donors, and user-specified
+sharp/fuzzy regression-kink and difference-in-kinks designs are evaluated at known
+policy cutoffs. Every discovered candidate passes a validation battery before it may
+be called a finding. The implementation follows the corrections in
 `docs/math_audit_final.md`, and three guarantees hold everywhere: discovery
 never reads the outcome variable; every stochastic step is driven by one
 seeded `numpy.random.Generator` (identical seed, identical output); and a
@@ -49,15 +50,52 @@ Run any command as `uv run natex <command> --help` for the full option list.
 | --- | --- | --- | --- |
 | `datasets` | Registry status: one line per benchmark dataset — found/missing, rows, ok, fetch source. Informational only, always exits 0. | `--root` (default: env `NATEX_DATA`) | stdout only |
 | `fetch-data` | Download a dataset with a public direct URL into the data root (atomic rename + verify). Login-gated datasets print instructions and exit 1. | `NAME`, `--root`, `--force` | dataset file under the data root |
+| `sweep` | The exhaustive search: every column against every date and measured variable, for all rows and each group, with every design (regression discontinuity and kink, interrupted time series, difference-in-differences, policies that units adopt or end, comparisons of two periods, bunching, arrivals). Needs no roles. Best first command for any table. | `TABLES...` (files, folders or a plan), `--about`, `--rows`, `--units` (what every column is, in tables like `Year, Ohio, Iowa, ...`), `--ignore COL`, `--outcome COL`, `--at COL=VALUE[=LABEL]`, `--design`, `--fdr`, `--workers`, `--seed`, `--out` (default `out/sweep`) | `OUT/report.html`, `OUT/report.md`, `OUT/<table>/` with `findings.json`, `tests.csv`, `figures/` |
 | `study` | Stage-0 analyst pass: profile -> understand -> prep plan -> search plan. Fully offline with the default `--backend null`. | `CSV`, `--context`, `--backend null\|agent\|anthropic\|gemini`, `--workdir` (default `OUT/guidance`), `--seed`, `--out` | `out/intake_report.json`, `out/prep_plan.json`, `out/guidance_log.jsonl` |
 | `discover` | LoRD3 RDD scan / SuDDDS DiD discovery with the validation battery and honest effect estimates; `--plan` consumes an intake report. | `CSV` + `--treatment` (or `--plan intake_report.json`, optionally `--prep-plan prep_plan.json`), `--design`, `--k`, `--q`, `--seed`, `--out` | `out/results.json` (plan mode also: `out/discover_report.json`) |
-| `survey` | One-command systematic design survey: run the dataset against ALL seven method families (rdd, did, kink, iv, sc, bunching, dee) with a verdict per family (credible / null / inconclusive / skipped / needs_input / failed — `inconclusive` = could not be validly tested, never a negative finding) and one visual report. rdd/did scan the full role space (every binary column x every single non-time forcing column; exclusions recorded); calendar-time kinks are gated on the placebo-calibrated p over >= 19 shifted cutoffs. Failed families are a recorded outcome, not a CLI failure. | `CSV`, `--context`, `--backend null\|agent\|anthropic\|gemini`, `--time`/`--unit`, `--cutoff COL=VALUE`/`--instrument COL`/`--threshold COL=VALUE` (repeatable), `--k`, `--q`, `--seed`, `--out` (default `out/survey`) | `OUT/survey.json`, `OUT/report.md` (always) + `OUT/report.html` (with `[report]`), `OUT/families/`, `OUT/intake/` |
+| `survey` | The search of `sweep` for one CSV, plus a verdict from each of the seven method families (rdd, did, kink, iv, sc, bunching, dee): credible / design / null / inconclusive / skipped / needs_input / failed. `design` = a usable natural experiment without a clear effect; `inconclusive` = could not be tested properly, never a negative finding. Failed families are a recorded outcome, not a CLI failure. | `CSV`, `--context`, `--backend null\|agent\|anthropic\|gemini`, `--time`/`--unit`, `--cutoff COL=VALUE`/`--instrument COL`/`--threshold COL=VALUE` (repeatable), `--treatment`/`--outcome`, `--k`, `--q`, `--workers`, `--seed`, `--out` (default `out/survey`) | `OUT/report.html`, `OUT/report.md`, `OUT/survey.json`, `OUT/families/`, `OUT/figures/`, `OUT/intake/` |
 | `kink` | Known-cutoff sharp/fuzzy RKD or difference-in-kinks local-polynomial estimation with HC1/CR1 and Fieller inference. | `CSV`, `--design rkd\|dik`, `--outcome`, `--running`, `--bandwidth`, plus `--treatment` or a known policy kink | `out/kink.json` |
 | `debias` | DEE debiasing: scan -> VKNN repair -> local 2SLS -> GP debiasing of the observational T-learner. | `CSV`, `--treatment`, `--outcome`, `--forcing`, `--m-prime` | `out/dee_result.json` |
 | `instruments` | Belloni-style instrument selection plus honest 2SLS/J/AR estimation block. | `CSV`, `--treatment`, `--pool`, `--controls`, `--outcome` | `out/instruments.json` |
 | `donors` | Synthetic-control donor selection, ATT and in-space placebo inference. | `CSV`, `--outcome`, `--unit`, `--time`, `--treated-unit`, `--t0` | `out/donors.json` |
 | `paper` | Render the AI-draft paper from a results bundle (markdown always works; latex compiles when tectonic is on PATH). | `--bundle`, `--format md\|latex`, `--out` | `BUNDLE/paper/paper.md` or `.tex`/`.pdf` |
 | `brief` | Write the deep-research handoff brief from a results bundle. | `--bundle`, `--out` | `research-brief.md` |
+
+## Plan files for `natex sweep`
+
+What the data cannot say about themselves goes into a plan: a JSON list with one entry per
+table, run with `uv run natex sweep plan.json`. Only `file` is required.
+
+```json
+[
+ {"file": "pay.csv",
+  "name": "Pay",
+  "about": "Exam scores and later pay of 900 former students of one school.",
+  "rows": "students",
+  "ignore": ["student_id", "pay_rank"],
+  "at": [["hired", "2019-04-01", "the new pay scale starts"], ["score", 60]]}
+]
+```
+
+- `file`: path relative to the plan (CSV, TSV, Parquet, Excel). `name`: title in the report.
+- `about`: one sentence on the data; the first paragraph of the report opens with it.
+- `rows`: what one row is, in the plural; it is used in every sentence.
+- `ignore`: ids, and columns computed from other columns (ranks, sums, copies in other units).
+- `at`: cutoffs and dates known in advance, `[column, value]` or `[column, value, label]`.
+  They are tested as named, which is more sensitive than a search. Name only what was known
+  before anyone looked at the data.
+- `units`: for tables with one column per state, firm or person: what the columns are
+  (`"units": "state"`). Tables with one column per year are recognised without it.
+- `targets`: the outcomes, when they are known (`--outcome` on the command line). Fewer
+  questions are asked then, so weaker effects can be seen.
+- `running`, `groups`, `designs`: restrict the search further; leave them out by default.
+
+Reading the result: `strong` and `moderate` findings are breaks that survived the checks;
+`weak` ones are listed under "Did not hold up". A break at a value that nothing in the table
+explains is `moderate` at best: look for the law, limit or price list that names this value,
+then run again with `at`. Before you tell anyone that a finding is causal, ask what else
+happened at that point, whether the outcome is partly computed from the running variable, and
+whether the way rows enter the table changed there.
 
 ## The AgentBackend file protocol (normative)
 
@@ -163,6 +201,7 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 
 ## Where things live
 
+- `docs/method_cards/sweep.md` — the exhaustive search: what is asked, how p-values are made, checks, grades, error rates.
 - `docs/method_cards/lord3.md` — LoRD3 RDD scan: LLR score, validation battery, honest split.
 - `docs/method_cards/suddds.md` — SuDDDS DiD discovery: GESS control-group expansion, event effects.
 - `docs/method_cards/dee.md` — DEE: VKNN repair, local 2SLS, GP debiasing, BMA mixture.
@@ -170,7 +209,7 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 - `docs/method_cards/kink.md` — known-cutoff sharp/fuzzy RKD and DiK estimands, assumptions, inference, and fuzzy-composition caveat.
 - `docs/method_cards/llm_analyst.md` — the analyst pass and guidance backends (null/agent/API).
 - `docs/math_audit_final.md` — the governing math audit; **it wins any conflict** with other docs or comments.
-- `skills/` — Claude Code agent skills (`discover-natural-experiments`, `natex-survey`, `natex-write-paper`, `natex-lit-review`), symlink-installable into `.claude/skills/`.
+- `skills/` — Claude Code agent skills (`natex-sweep`, `natex-survey`, `discover-natural-experiments`, `natex-write-paper`, `natex-lit-review`), symlink-installable into `.claude/skills/`.
 - `docs/status/` — run-of-record numbers per phase (test counts, backtest results).
 - `docs/plans/` — implementation history (the executed phase plans).
 

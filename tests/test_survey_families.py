@@ -33,7 +33,6 @@ Stochastic calibration (>= 5 seeds each during implementation; one pinned):
 
 from __future__ import annotations
 
-import importlib.util
 
 import numpy as np
 import pandas as pd
@@ -45,7 +44,6 @@ from natex.llm import MockBackend
 from natex.survey import survey
 from natex.survey.registry import FAMILY_ORDER
 from natex.survey.families import RUNNERS
-from natex.survey.families import rdd as rdd_family
 from natex.survey.families.common import ALPHA, FamilyResult
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5 convention)
@@ -112,9 +110,9 @@ def test_panel_shape_end_to_end(tmp_path):
     assert np.isfinite(p)
     # +1-rank granularity: p is an integer multiple of 1/(n_used+1)
     assert abs(p * (n_placebos + 1) - round(p * (n_placebos + 1))) < 1e-9
-    assert sc.diagnostics["treated_unit"] == "u03"  # auto-derived from T
-    assert sc.diagnostics["t0"] == 2000.0
-    assert np.isfinite(sc.key_numbers["att_post"])
+    assert sc.diagnostics["treated_units"] == ["u03"]  # auto-derived from T
+    assert sc.key_numbers["date"] == "2000"
+    assert sc.key_numbers["effect"] == pytest.approx(10.0, abs=1.0)
 
     # 192 rows < 200: dee under its row floor regardless of extras
     assert res.families["dee"].status in {"skipped", "needs_input"}
@@ -146,7 +144,7 @@ def test_kink_declared_cutoff(tmp_path):
 def test_iv_declared_instruments(tmp_path):
     df, pool = _iv_df(seed=100, mu2=180.0)
     res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
-                 instruments=pool)
+                 instruments=pool, treatment="T", outcomes=["y"])
     iv = res.families["iv"]
     assert iv.status == "credible", iv.reason
     assert iv.key_numbers["n_selected"] >= 1
@@ -158,8 +156,9 @@ def test_iv_declared_instruments(tmp_path):
     res0 = survey(df0, rng=np.random.default_rng(0), out_dir=tmp_path / "out0",
                   instruments=pool0)
     iv0 = res0.families["iv"]
-    assert iv0.status == "null"
-    assert "no instrument selected" in iv0.reason
+    # Instruments that move nothing say nothing about effects: not a null result.
+    assert iv0.status == "inconclusive"
+    assert "do not clearly move" in iv0.reason
 
 
 # ---------------------------------------------------------------- bunching
@@ -236,94 +235,40 @@ def test_bunching_window_threads_through_survey(tmp_path):
 # ---------------------------------------------------------------- sc
 
 
-def test_sc_aggregates_two_ever_treated_units(tmp_path):
-    """Issue #50: TWO ever-treated units aggregate into one treated series
-    (per-time mean) instead of the former needs_input refusal."""
+def test_sc_gives_each_of_two_treated_units_its_own_comparison(tmp_path):
+    """Issue #50: two treated units are no reason to refuse. They are not pooled either:
+    a pooled series has less noise than any single placebo unit and looks special."""
     df = _panel_df(seed=0, treated=("u03", "u07"))
     res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
                  budget=_BUDGET)
     sc = res.families["sc"]
-    assert sc.status in ("credible", "null"), (sc.status, sc.reason)
-    assert sc.diagnostics["treated_units_aggregated"] == ["u03", "u07"]
-    assert "aggregate" in str(sc.diagnostics["treated_unit"])
-    assert any("aggregat" in c for c in sc.diagnostics["caveats"])
+    assert sc.status == "credible", (sc.status, sc.reason)
+    assert sc.diagnostics["treated_units"] == ["u03", "u07"]
+    assert sc.key_numbers["n_treated"] == 2 and sc.key_numbers["n_donors"] == 10
+    assert sc.key_numbers["n_placebos"] == 65  # all other pairs of the twelve units
+    assert sc.key_numbers["effect"] == pytest.approx(10.0, abs=1.0)
 
 
 # ---------------------------------------------------------------- dee
 
 
-def test_dee_gate_no_gp_extra(monkeypatch, tmp_path):
-    """find_spec -> None for torch/gpytorch: dee never runs and the reason
-    names the extra. With find_spec real and torch actually absent (core-only
-    CI) the same skip holds through the identical predicate."""
-    real = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util, "find_spec",
-        lambda name, *a: None if name in ("torch", "gpytorch") else real(name, *a),
-    )
-    df = pd.DataFrame(np.random.default_rng(0).normal(size=(250, 4)),
-                      columns=[f"x{i}" for i in range(4)])
-    res = survey(df, rng=np.random.default_rng(1), out_dir=tmp_path / "out")
-    dee = res.families["dee"]
-    assert dee.status == "skipped"
-    assert 'natex-discovery[gp]' in dee.reason
-    assert dee.applicability["heuristic"]["status"] == "inapplicable"
-
-
-def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
-    """Issue #34: ``placebo_passed`` is None (not True) for a vacuous battery;
-    the rdd gate must not misread that null as a FAILED battery — a scan that
-    clears every other gate stays credible, with the vacuity named in the
-    reason instead of the old unconditional 'placebo battery passed'."""
-    from types import SimpleNamespace
-
+def test_issue_34_a_check_that_could_not_be_made_is_no_failed_check(tmp_path):
+    """Issue #34: no column is declared as fixed before the treatment, so the balance of the
+    two sides cannot be tested. The design stays usable and the caveats name the gap."""
     rng = np.random.default_rng(0)
-    n = 120
-    z = rng.normal(size=n)
-    df = pd.DataFrame({"z": z, "T": (z >= 0).astype(float), "y": rng.normal(size=n)})
-    intake = SimpleNamespace(
-        search_plan=SimpleNamespace(ranked=lambda: [], budget={}),
-        prep_plan=SimpleNamespace(apply=lambda frame: (frame, []), column_roles={}),
-        profile=SimpleNamespace(
-            treatment_candidates=["T"], forcing_candidates=["z"], columns=[],
-            panel_candidates=[],
-        ),
-        understanding=SimpleNamespace(
-            outcomes=[SimpleNamespace(column="y")], did_structures=[]
-        ),
-    )
-    summary = {
-        "placebo_passed": None,
-        "placebo_note": "no non-forcing covariate was testable; placebo battery vacuous",
-        "placebo_holm": {},
-        "density_p": 0.5,
-        "effects": {},
-    }
-    best = SimpleNamespace(
-        summary=summary, p_value=0.01, llr=5.0,
-        candidate=SimpleNamespace(
-            model_dump=lambda: {"design": "rdd"}, treatment="T"
-        ),
-    )
-    rep = SimpleNamespace(searched={"n_scanned": 1}, best=lambda: best, configs=[])
-    monkeypatch.setattr(rdd_family, "discover", lambda *a, **k: rep)
-    res = rdd_family.run_rdd(
-        df, intake, None, None, None, np.random.default_rng(0), tmp_path, {},
-    )
-    assert res.status == "credible", res.reason
-    assert "placebo battery failed" not in res.reason
-    assert "vacuous" in res.reason
+    z = rng.normal(size=300)
+    treated = (z >= 0).astype(float)
+    df = pd.DataFrame({"z": z, "T": treated, "y": 2 * treated + rng.normal(size=300)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+                 budget=_BUDGET).families["rdd"]
+    assert rdd.status == "credible", rdd.reason
+    assert any("declared as fixed before the treatment" in c for c in rdd.diagnostics["caveats"])
 
 
 def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     """Runtime gate on top of applicability: rdd forced to 'null' => dee is
     skipped with the exact no-validated-discovery reason (cheap unit — no
-    scan, no GP; runs in every environment via the find_spec stub)."""
-    real = importlib.util.find_spec
-    monkeypatch.setattr(  # make dee applicable even without the gp extra
-        importlib.util, "find_spec",
-        lambda name, *a: object() if name in ("torch", "gpytorch") else real(name, *a),
-    )
+    scan, no GP)."""
     monkeypatch.setitem(
         RUNNERS, "rdd",
         lambda *a, **k: FamilyResult(family="rdd", status="null",
@@ -335,21 +280,18 @@ def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
                  budget=_BUDGET)
     dee = res.families["dee"]
     assert dee.status == "skipped"
-    assert dee.reason == "no validated rdd discovery to debias"
+    assert dee.reason == (
+        "no usable discontinuity with which the plain comparison could be checked")
 
 
-@pytest.mark.skipif(importlib.util.find_spec("torch") is None
-                    or importlib.util.find_spec("gpytorch") is None,
-                    reason="gp extra not installed")
 def test_dee_runs_after_credible_rdd(tmp_path):
-    """When rdd is credible on the synthetic, dee actually executes and lands
-    on credible|null (a degenerate surface is an honest null, never a crash).
+    """When rdd is credible on the synthetic, dee executes in every environment. On 400
+    rows it finds too few places, and says so instead of calling a number credible.
 
     q must be >= 19: the +1-rank scan p has floor 1/(q+1), so q=9 can never
     clear ALPHA=0.05. Calibrated across survey seeds 0-4 on
     make_synthetic(n=400, px=2, pz=2, zeta=8.0, DGP seed 0) with budget
-    q=19/k=30: rdd credible (p=0.05) on 5/5 seeds; dee reached an honest
-    null (2 usable experiments < 3) on 5/5. Survey seed 0 pinned.
+    q=19/k=30: rdd credible (p=0.05) on 5/5 seeds. Survey seed 0 pinned.
     """
     ds, _ = make_synthetic(n=400, px=2, pz=2, zeta=8.0, kind="binary",
                            rng=np.random.default_rng(0))
@@ -357,10 +299,9 @@ def test_dee_runs_after_credible_rdd(tmp_path):
                  budget={"q": 19, "k": 30})
     assert res.families["rdd"].status == "credible", res.families["rdd"].reason
     dee = res.families["dee"]
-    # a degenerate experiment ensemble is "could not fit", never a null
-    assert dee.status in {"credible", "inconclusive"}, dee.reason
-    assert "w_debias" in dee.key_numbers
-    assert dee.key_numbers["n_experiments"] >= 0
+    assert dee.status == "inconclusive", dee.reason
+    assert "at least 3" in dee.reason
+    assert dee.key_numbers["n_places"] < 3 and "effect" not in dee.key_numbers
 
 
 # ---------------------------------------------------------------- guidance

@@ -105,6 +105,9 @@ def randomization_test(
     null_max = np.empty(Q)
     for q_i in range(Q):
         t_star = _draw_null_treatment(kind, fitted, sigma2, rng)
+        if kind == "bernoulli" and np.ptp(t_star) == 0:
+            null_max[q_i] = 0.0  # one class only: no split gains anything
+            continue
         df_star = dataset.df.copy()
         df_star[dataset.spec.treatment] = t_star
         ds_star = Dataset(df_star, dataset.spec)

@@ -374,3 +374,75 @@ def test_invalid_arguments():
         suddds_scan(make_dataset(df), windows=(-1.0,), rng=rng)
     with pytest.raises(ValueError):
         suddds_scan(make_dataset(df), windows=(3.0,), model="bogus", rng=rng)
+
+
+# ---------------------------------------------------------------------------
+# difference in differences: the group against the rest
+# ---------------------------------------------------------------------------
+
+
+def unit_panel(policy, seed: int = 0, n_units: int = 26, periods: int = 16, **attributes):
+    """One row per unit and year; ``policy(unit, year, rng)`` fills the policy column."""
+    rng = np.random.default_rng(seed)
+    unit = np.repeat(np.arange(n_units), periods)
+    year = np.tile(np.arange(2000, 2000 + periods), n_units)
+    df = pd.DataFrame({"unit": unit, "year": year, "theta": policy(unit, year, rng)})
+    for name, values in attributes.items():
+        df[name] = np.asarray(values)[unit]
+    spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], time="year", unit="unit",
+                       covariates=list(attributes))
+    return Dataset(df.astype({"theta": float}), spec)
+
+
+def scan(ds, seed: int = 0, **kwargs):
+    return suddds_scan(ds, model="normal", rng=np.random.default_rng(seed), **kwargs)
+
+
+@pytest.mark.parametrize("degree", [0, 1, 2])
+@pytest.mark.parametrize("n_treated", [1, 3, 7, 13, 18])
+def test_the_scan_names_the_units_that_adopted(n_treated, degree):
+    # A textbook policy column. With a fitted trend (degree 1, the old default) the scan
+    # used to name the units that never changed whenever fewer than 40% were treated.
+    ds = unit_panel(lambda u, y, rng: (u < n_treated) & (y >= 2005))
+    top = scan(ds, degree=degree).discoveries[0]
+    assert top.subset_values == {"unit": list(range(n_treated))} and top.t0 == 2005.0
+    assert top.extras["delta_hat"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("n_treated", [3, 8, 13, 18])
+def test_a_dose_that_jumps_on_top_of_a_common_trend(n_treated):
+    # a minimum wage that creeps up everywhere and jumps by 3 in some states
+    ds = unit_panel(lambda u, y, rng: 5 + 0.05 * (y - 2000) + 3 * ((u < n_treated) & (y >= 2009))
+                    + rng.normal(0, 0.05, u.size))
+    top = scan(ds).discoveries[0]
+    assert top.subset_values == {"unit": list(range(n_treated))} and top.t0 == 2009.0
+    assert top.extras["delta_hat"] == pytest.approx(3.0, abs=0.1)
+
+
+def test_a_change_everybody_got_is_no_discovery():
+    assert scan(unit_panel(lambda u, y, rng: y >= 2008)).discoveries == []
+
+
+def test_an_attribute_names_the_group_when_it_fits():
+    # take-up rises from 20% to 80% in the north; 'odd' says nothing
+    north = np.repeat(["north", "south"], [10, 16])
+
+    def policy(u, y, rng):
+        return rng.random(u.size) < np.where((u < 10) & (y >= 2008), 0.8, 0.2)
+
+    hits = 0
+    for seed in range(10):
+        ds = unit_panel(policy, seed, region=north, odd=np.arange(26) % 2)
+        top = scan(ds, seed).discoveries[0]
+        hits += top.subset_values == {"region": ["north"]} and abs(top.t0 - 2008) <= 1
+    assert hits >= 9
+
+
+def test_the_answer_does_not_depend_on_the_random_seed():
+    def policy(u, y, rng):
+        return rng.random(u.size) < np.where((u % 4 < 2) & (y >= 2008), 0.6, 0.3)
+
+    codes = np.random.default_rng(3).integers(0, 4, size=(2, 26))
+    ds = unit_panel(policy, 1, a=codes[0], b=codes[1], c=np.arange(26) % 4)
+    runs = [fingerprint(scan(ds, seed)) for seed in range(3)]
+    assert runs[0] == runs[1] == runs[2] and len(runs[0]) > 5

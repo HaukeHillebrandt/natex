@@ -1,24 +1,35 @@
-"""Bundle figures under the ``plot`` extra (spec section 7).
+"""Figures of the single methods and of the paper bundle (``plot`` extra).
 
-Everything here RENDERS numbers already computed by discover/validate/estimate
-— no new inference. matplotlib is imported lazily (:func:`_mpl`), so importing
-this module works on a core-only install; calling any figure function without
-the extra raises ImportError naming ``natex-discovery[plot]``.
-
-Style (``_RC``, applied via ``plt.rc_context`` in every function): Okabe–Ito
-colorblind-safe cycle, DejaVu Sans (tabular digits), top/right spines off,
-tight bounding boxes. Each function writes ``<stem>.png`` (150 dpi) +
-``<stem>.pdf`` into ``out_dir``, closes its figure, and returns
-:class:`FigurePaths`. Missing numbers render as an em dash — never "nan".
+Everything here draws numbers that discover, validate and estimate have already
+computed. Where two distributions are compared, before and after or below and
+above, a raincloud shows every value next to the summary. Missing numbers appear
+as a dash, never as "nan" and never as zero.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from natex.report.raincloud import raincloud
+from natex.report.style import (
+    AXIS,
+    INK,
+    MUTED,
+    OKABE_ITO,
+    SIDES,
+    SOFT_INK,
+    STYLE,
+    VERMILLION,
+    FigurePaths,
+    cut_line,
+    dots,
+)
+from natex.report.style import mpl as _mpl
+from natex.report.style import save as _save
+from natex.words import any_of, number_or_dash, tick_text
 
 if TYPE_CHECKING:
     from natex.data.spec import Dataset
@@ -36,69 +47,28 @@ __all__ = [
     "did_figures",
     "discovery_scatter",
     "effect_forest",
+    "instrument_plot",
     "kink_fit_plot",
     "pretrend_plot",
     "rdd_figures",
 ]
 
-OKABE_ITO = (
-    "#0072B2", "#E69F00", "#009E73", "#D55E00",
-    "#CC79A7", "#56B4E9", "#F0E442", "#000000",
-)
 
-# rc_context accepts the matplotlibrc string form for the cycler, which keeps
-# this dict importable without matplotlib.
-_RC = {
-    "axes.prop_cycle": f"cycler('color', {list(OKABE_ITO)})",
-    "font.family": "DejaVu Sans",  # tabular digits
-    "axes.spines.top": False,
-    "axes.spines.right": False,
-    "savefig.bbox": "tight",
-}
-
-_PLOT_EXTRA_MSG = 'figures require the plot extra: pip install "natex-discovery[plot]"'
-_ACCENT = OKABE_ITO[3]  # vermillion: cutoffs, top discoveries, pooled row
-_BASE = OKABE_ITO[0]  # blue: primary marks
+def _title(ax, text: str, pad: float = 10) -> None:
+    ax.set_title(text, loc="left", fontsize=11, fontweight="bold", pad=pad)
 
 
-def _mpl():
-    """Lazy pyplot import; module import itself never touches matplotlib."""
-    try:
-        import matplotlib.pyplot as plt
-    except ImportError as exc:
-        raise ImportError(_PLOT_EXTRA_MSG) from exc
-    return plt
+def _numbers(axis, values: np.ndarray | None = None) -> None:
+    """Ticks a person would write: 2012, 45,000, 1.2 million; whole for whole values."""
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-
-@dataclass(frozen=True)
-class FigurePaths:
-    png: Path
-    pdf: Path
-
-
-def _save(fig, out_dir: str | Path, stem: str) -> FigurePaths:
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    png, pdf = out / f"{stem}.png", out / f"{stem}.pdf"
-    fig.savefig(png, dpi=150)
-    fig.savefig(pdf)
-    return FigurePaths(png=png, pdf=pdf)
-
-
-def _fmt(x, digits: int = 3) -> str:
-    """Title-safe number: em dash for missing/non-finite — never 'nan'."""
-    if x is None:
-        return "—"
-    x = float(x)
-    return f"{x:.{digits}g}" if np.isfinite(x) else "—"
-
-
-def _ptp(a: np.ndarray) -> float:
-    return float(np.ptp(a)) if a.size else 1.0
+    if values is not None and values.size and np.array_equal(values, np.round(values)):
+        axis.set_major_locator(MaxNLocator(nbins=7, integer=True))
+    axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
 
 
 # ---------------------------------------------------------------------------
-# the four figures
+# the figures
 # ---------------------------------------------------------------------------
 
 
@@ -112,13 +82,12 @@ def discovery_scatter(
     out_dir: str | Path,
     stem: str = "discovery_scatter",
 ) -> FigurePaths:
-    """LLR landscape of scored centers in RAW forcing coordinates.
+    """How strong the evidence for a jump in the treatment is at every place looked at.
 
-    ``Z`` is (n, d>=1), ``llr`` (n,). d == 1: llr vs the forcing value with
-    top centers as vertical cutoff lines. d >= 2: first two dims colored by
-    LLR; top discoveries starred, their normals (first two components) drawn
-    as arrows scaled to ~10% of the axis span. Non-finite llr entries are
-    dropped — never zeroed.
+    ``Z`` is (n, d>=1), ``llr`` (n,). With one variable the evidence is the height;
+    with more, the first two are the axes and darker means stronger. The clearest
+    places are marked, with arrows for the direction in which the treatment changes.
+    Places without a finite value are dropped, never set to zero.
     """
     plt = _mpl()
     Z = np.asarray(Z, dtype=float)
@@ -131,26 +100,30 @@ def discovery_scatter(
     Zk, lk = Z[keep], llr[keep]
     tc = None if top_centers is None else np.atleast_2d(np.asarray(top_centers, dtype=float))
     tn = None if top_normals is None else np.atleast_2d(np.asarray(top_normals, dtype=float))
-    with plt.rc_context(_RC):
-        fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    with plt.rc_context(STYLE):
+        fig, ax = plt.subplots(figsize=(6.8, 4.2))
         try:
+            pad = 10.0
             if Z.shape[1] == 1:
-                ax.scatter(Zk[:, 0], lk, s=16, color=_BASE, alpha=0.8)
+                dots(ax, Zk[:, 0], lk, MUTED, 22)
                 if tc is not None and tc.size:
-                    for j, c in enumerate(tc[:, 0]):
-                        ax.axvline(c, color=_ACCENT, linestyle="--", linewidth=1.2,
-                                   label="top center" if j == 0 else None)
-                    ax.legend(frameon=False, fontsize=8)
+                    cut_line(ax, tc[0, 0], number_or_dash(tc[0, 0]))
+                    near = np.isin(Zk[:, 0], tc[:, 0])
+                    dots(ax, Zk[near, 0], lk[near], VERMILLION, 40)
+                    pad = 22.0
+                ax.grid(axis="y")
                 ax.set_xlabel(names[0] if names else "forcing")
-                ax.set_ylabel("LLR")
+                ax.set_ylabel("evidence (log-likelihood ratio)")
             else:
-                sc = ax.scatter(Zk[:, 0], Zk[:, 1], c=lk, cmap="viridis", s=18, alpha=0.9)
+                sc = ax.scatter(Zk[:, 0], Zk[:, 1], c=lk, cmap="Blues", s=26,
+                                edgecolors=AXIS, linewidths=0.4)
                 if lk.size:
-                    fig.colorbar(sc, ax=ax, label="LLR")
+                    bar = fig.colorbar(sc, ax=ax, label="evidence (log-likelihood ratio)")
+                    bar.outline.set_visible(False)
                 if tc is not None and tc.size:
-                    ax.scatter(tc[:, 0], tc[:, 1], marker="*", s=180, color=_ACCENT,
-                               edgecolor="black", linewidths=0.6, zorder=3,
-                               label="top discovery")
+                    ax.scatter(tc[:, 0], tc[:, 1], marker="*", s=190, color=VERMILLION,
+                               edgecolor="white", linewidths=1.0, zorder=3,
+                               label="clearest places")
                     span = max(_ptp(Zk[:, 0]), _ptp(Zk[:, 1]), 1e-12)
                     for c, v in zip(tc, [] if tn is None else tn, strict=False):
                         v2 = np.asarray(v[:2], dtype=float)
@@ -160,12 +133,52 @@ def discovery_scatter(
                         v2 = v2 / norm * 0.1 * span
                         ax.annotate(
                             "", xy=(c[0] + v2[0], c[1] + v2[1]), xytext=(c[0], c[1]),
-                            arrowprops={"arrowstyle": "->", "color": _ACCENT, "lw": 1.4},
+                            arrowprops={"arrowstyle": "->", "color": VERMILLION, "lw": 1.6},
                         )
-                    ax.legend(frameon=False, fontsize=8)
+                    ax.legend(loc="best")
                 ax.set_xlabel(names[0] if names else "z0")
                 ax.set_ylabel(names[1] if names is not None and len(names) > 1 else "z1")
-            ax.set_title("Discovery landscape (LLR over scored centers)", fontsize=10)
+                _numbers(ax.yaxis)
+            _numbers(ax.xaxis)
+            _title(ax, "Where the treatment changes abruptly", pad)
+            return _save(fig, out_dir, stem)
+        finally:
+            plt.close(fig)
+
+
+def _ptp(a: np.ndarray) -> float:
+    return float(np.ptp(a)) if a.size else 1.0
+
+
+def _edges_at(v: np.ndarray, cut: float, n_bins: int) -> np.ndarray:
+    """Equal bins with an edge exactly at ``cut``, so that no bar straddles it."""
+    if not v.size:
+        return cut + np.linspace(-1.0, 1.0, n_bins + 1)
+    lo, hi = min(float(v.min()), cut), max(float(v.max()), cut)
+    width = (hi - lo) / n_bins if hi > lo else 1.0
+    return cut + width * np.arange(-int(np.ceil((cut - lo) / width - 1e-9)),
+                                   int(np.floor((hi - cut) / width + 1e-9)) + 2)
+
+
+def _two_sided_hist(v, cut: float, *, sides: tuple[str, str], where: str, xlabel: str,
+                    title: str, p_value, note: str, n_bins: int, out_dir, stem) -> FigurePaths:
+    plt = _mpl()
+    v = np.asarray(v, dtype=float).ravel()
+    v = v[np.isfinite(v)]
+    edges = _edges_at(v, cut, n_bins)
+    with plt.rc_context(STYLE):
+        fig, ax = plt.subplots(figsize=(6.8, 4.2))
+        try:
+            for part, color, name in zip((v[v < cut], v[v >= cut]), SIDES, sides):
+                ax.hist(part, bins=edges, color=color, alpha=0.6, rwidth=0.86, label=name)
+            cut_line(ax, cut, where)
+            ax.grid(axis="y")
+            _title(ax, title if p_value is None else f"{title} (p = {number_or_dash(p_value)})", 24)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel("number of rows")
+            ax.legend(loc="best")
+            _numbers(ax.xaxis)
+            fig.text(0.02, -0.03, note, fontsize=8, color=SOFT_INK, va="top")
             return _save(fig, out_dir, stem)
         finally:
             plt.close(fig)
@@ -180,44 +193,17 @@ def density_hist(
     p_value=None,
     stem: str = "density_hist",
 ) -> FigurePaths:
-    """Signed-distance histogram split at ``cutoff`` (McCrary-style).
+    """Rows by their distance to the discovered boundary, split at the boundary.
 
-    Audit item 6: the density test is valid ONLY for the FROZEN discovered
-    geometry — it does not account for the search having selected normal and
-    cutoff; that caveat is printed on the axes and in the title. Non-finite
-    distances are dropped.
+    Audit item 6: the density test is valid only for the frozen geometry. It does
+    not account for the search that selected the boundary, and the figure says so.
     """
-    plt = _mpl()
-    s = np.asarray(s, dtype=float).ravel()
-    s = s[np.isfinite(s)]
-    cutoff = float(cutoff)
-    if s.size:
-        edges = np.histogram_bin_edges(s, bins=n_bins)
-    else:
-        edges = np.linspace(-1.0, 1.0, n_bins + 1)
-    with plt.rc_context(_RC):
-        fig, ax = plt.subplots(figsize=(6.4, 4.2))
-        try:
-            ax.hist(s[s < cutoff], bins=edges, color=_BASE, alpha=0.85, label="below cutoff")
-            ax.hist(s[s >= cutoff], bins=edges, color=OKABE_ITO[1], alpha=0.85,
-                    label="at/above cutoff")
-            ax.axvline(cutoff, color="black", linestyle="--", linewidth=1.2)
-            title = "Signed-distance density (McCrary-style, frozen geometry)"
-            if p_value is not None:
-                title += f" — p = {_fmt(p_value)}"
-            ax.set_title(title, fontsize=10)
-            ax.set_xlabel("signed distance to discovered boundary")
-            ax.set_ylabel("count")
-            ax.legend(frameon=False, fontsize=8)
-            ax.text(
-                0.02, 0.98,
-                "Frozen discovered geometry only;\n"
-                "search selection not accounted for (audit 6).",
-                transform=ax.transAxes, va="top", fontsize=7, color="0.35",
-            )
-            return _save(fig, out_dir, stem)
-        finally:
-            plt.close(fig)
+    return _two_sided_hist(
+        s, float(cutoff), sides=("below", "above"), where="boundary",
+        xlabel="distance to the boundary", title="Do rows pile up on one side?",
+        p_value=p_value, n_bins=n_bins, out_dir=out_dir, stem=stem,
+        note="The test takes the boundary as given; the search for it is not accounted for "
+             "(audit item 6).")
 
 
 def bunching_hist(
@@ -230,46 +216,13 @@ def bunching_hist(
     name: str | None = None,
     stem: str = "bunching_hist",
 ) -> FigurePaths:
-    """Raw-value histogram split at a DECLARED threshold.
-
-    Mirrors :func:`density_hist` styling but carries NO audit-item-6 search
-    caveat: the threshold was declared by the user, not searched, and the
-    annotation says exactly that. ``p_value`` (typically
-    :func:`natex.validate.density.binned_poisson_jump` on
-    ``values - threshold``) goes in the title; non-finite values are dropped
-    — never zeroed — and missing numbers render as an em dash, never "nan".
-    """
-    plt = _mpl()
-    v = np.asarray(values, dtype=float).ravel()
-    v = v[np.isfinite(v)]
-    threshold = float(threshold)
-    if v.size:
-        edges = np.histogram_bin_edges(v, bins=n_bins)
-    else:
-        edges = np.linspace(threshold - 1.0, threshold + 1.0, n_bins + 1)
-    with plt.rc_context(_RC):
-        fig, ax = plt.subplots(figsize=(6.4, 4.2))
-        try:
-            ax.hist(v[v < threshold], bins=edges, color=_BASE, alpha=0.85,
-                    label="below threshold")
-            ax.hist(v[v >= threshold], bins=edges, color=OKABE_ITO[1], alpha=0.85,
-                    label="at/above threshold")
-            ax.axvline(threshold, color="black", linestyle="--", linewidth=1.2)
-            title = f"Bunching at declared threshold = {_fmt(threshold)}"
-            if p_value is not None:
-                title += f" — p = {_fmt(p_value)}"
-            ax.set_title(title, fontsize=10)
-            ax.set_xlabel(name if name else "value")
-            ax.set_ylabel("count")
-            ax.legend(frameon=False, fontsize=8)
-            ax.text(
-                0.02, 0.98,
-                "Split at the declared threshold — not searched.",
-                transform=ax.transAxes, va="top", fontsize=7, color="0.35",
-            )
-            return _save(fig, out_dir, stem)
-        finally:
-            plt.close(fig)
+    """Rows by value, split at a threshold that was declared and not searched."""
+    at = number_or_dash(float(threshold))
+    return _two_sided_hist(
+        values, float(threshold), sides=("below", "at or above"), where=at,
+        xlabel=name if name else "value", title=f"Do rows pile up at {at}?", p_value=p_value,
+        n_bins=n_bins, out_dir=out_dir, stem=stem,
+        note="Split at the declared threshold, which was not searched for.")
 
 
 def pretrend_plot(
@@ -282,12 +235,10 @@ def pretrend_plot(
     stem: str = "pretrend",
     ylabel: str | None = None,
 ) -> FigurePaths:
-    """Per-period treated-minus-control gaps around ``t0`` (descriptive).
+    """Gap between treated and comparison per period, and rainclouds of before and after.
 
-    Zero reference line, vertical T0 line, pre/post shading; marker area
-    scales with the per-period usable count ``n`` when given. ``ylabel``
-    overrides the default gap label (e.g. the survey's synthetic-control
-    "treated − synthetic gap").
+    Dots grow with the number of rows ``n`` behind them. A valid design has gaps that
+    scatter around one level before ``t0``.
     """
     plt = _mpl()
     times = np.asarray(times, dtype=float).ravel()
@@ -295,26 +246,31 @@ def pretrend_plot(
     if times.size != gaps.size:
         raise ValueError(f"times has {times.size} entries but gaps has {gaps.size}")
     t0 = float(t0)
-    if n is not None:
+    sizes = np.full(times.size, 34.0)
+    if n is not None and times.size:
         n_arr = np.asarray(n, dtype=float).ravel()
-        top = float(np.nanmax(n_arr)) if n_arr.size else 1.0
-        sizes = 20.0 + 80.0 * n_arr / max(top, 1.0)
-    else:
-        sizes = np.full(times.size, 30.0)
-    with plt.rc_context(_RC):
-        fig, ax = plt.subplots(figsize=(6.4, 4.2))
+        sizes = 18.0 + 60.0 * n_arr / max(float(np.nanmax(n_arr)), 1.0)
+    after = times >= t0
+    with plt.rc_context(STYLE):
+        fig, (ax, side) = plt.subplots(1, 2, figsize=(8.6, 4.2), width_ratios=(2.4, 1),
+                                       sharey=True)
         try:
-            lo, hi = (float(times.min()), float(times.max())) if times.size else (t0 - 1, t0 + 1)
-            pad = 0.02 * max(hi - lo, 1e-12)
-            ax.axvspan(min(lo, t0) - pad, t0, color=_BASE, alpha=0.06)
-            ax.axvspan(t0, max(hi, t0) + pad, color=_ACCENT, alpha=0.06)
-            ax.axhline(0.0, color="0.4", linewidth=1.0)
-            ax.axvline(t0, color="black", linestyle="--", linewidth=1.2)
-            ax.plot(times, gaps, color=_BASE, linewidth=1.2, zorder=2)
-            ax.scatter(times, gaps, s=sizes, color=_BASE, zorder=3)
+            ax.axhline(0.0, color=AXIS, linewidth=1.0)
+            order = np.argsort(times, kind="stable")
+            ax.plot(times[order], gaps[order], color=AXIS, linewidth=1.4, zorder=2)
+            for m, color in ((~after, SIDES[0]), (after, SIDES[1])):
+                dots(ax, times[m], gaps[m], color, sizes[m])
+            cut_line(ax, t0, number_or_dash(t0))
             ax.set_xlabel("period")
-            ax.set_ylabel(ylabel if ylabel is not None else "treated − control gap (raw y)")
-            ax.set_title(f"Per-period gaps around T0 = {_fmt(t0)}", fontsize=10)
+            ax.set_ylabel(ylabel if ylabel is not None else "gap between treated and comparison")
+            ax.grid(axis="y")
+            _numbers(ax.xaxis, times)
+            _numbers(ax.yaxis)
+            _title(ax, "Gap per period", 24)
+            side.axhline(0.0, color=AXIS, linewidth=1.0)
+            raincloud(side, [gaps[~after], gaps[after]], labels=("before", "after"))
+            _title(side, "All periods", 24)
+            fig.subplots_adjust(wspace=0.08)
             return _save(fig, out_dir, stem)
         finally:
             plt.close(fig)
@@ -326,51 +282,87 @@ def effect_forest(
     lo,
     hi,
     *,
-    pooled=None,
     out_dir: str | Path,
     stem: str = "effect_forest",
+    xlabel: str = "effect with 95% interval",
+    title: str = "Estimates",
 ) -> FigurePaths:
-    """Horizontal forest plot with a zero reference line.
+    """Estimates with their intervals and a line at zero.
 
-    Rows with non-finite lo/hi draw the point WITHOUT whiskers — never a
-    fabricated CI. ``pooled = (label, tau, lo, hi)`` is rendered last and
-    visually distinct (diamond, accent color).
+    Without a finite interval the dot stands alone; no interval is made up. There is no
+    pooled row: estimates from the same rows are not independent.
     """
     plt = _mpl()
     labels = [str(x) for x in labels]
-    tau = np.asarray(tau, dtype=float).ravel()
-    lo = np.asarray(lo, dtype=float).ravel()
-    hi = np.asarray(hi, dtype=float).ravel()
+    tau, lo, hi = (np.asarray(a, dtype=float).ravel() for a in (tau, lo, hi))
     if not (len(labels) == tau.size == lo.size == hi.size):
         raise ValueError(
             f"labels/tau/lo/hi lengths differ: "
             f"{len(labels)}/{tau.size}/{lo.size}/{hi.size}"
         )
     rows = list(zip(labels, tau, lo, hi, strict=True))
-    if pooled is not None:
-        plabel, pt, plo, phi = pooled
-        rows.append((str(plabel), float(pt), float(plo), float(phi)))
     k = len(rows)
-    with plt.rc_context(_RC):
-        fig, ax = plt.subplots(figsize=(6.4, 1.2 + 0.5 * max(k, 1)))
+    with plt.rc_context(STYLE):
+        fig, ax = plt.subplots(figsize=(6.8, 1.2 + 0.45 * max(k, 1)))
         try:
-            ax.axvline(0.0, color="0.4", linewidth=1.0)
-            for i, (_lab, t, lo_i, hi_i) in enumerate(rows):
+            ax.axvline(0.0, color=SOFT_INK, linewidth=1.0)
+            for i, (_label, t, lo_i, hi_i) in enumerate(rows):
                 y = k - 1 - i  # first row on top
-                is_pooled = pooled is not None and i == k - 1
-                color = _ACCENT if is_pooled else _BASE
                 if np.isfinite(lo_i) and np.isfinite(hi_i):
-                    ax.plot([lo_i, hi_i], [y, y], color=color, linewidth=1.6, zorder=2)
-                    for xw in (lo_i, hi_i):
-                        ax.plot([xw, xw], [y - 0.12, y + 0.12], color=color, linewidth=1.6)
+                    ax.plot([lo_i, hi_i], [y, y], color=SIDES[0], linewidth=2, zorder=2,
+                            solid_capstyle="round")
                 if np.isfinite(t):
-                    ax.scatter([t], [y], marker="D" if is_pooled else "o",
-                               s=55.0 if is_pooled else 40.0, color=color, zorder=3)
+                    dots(ax, [t], [y], SIDES[0], 60)
             ax.set_yticks([k - 1 - i for i in range(k)], labels=[r[0] for r in rows])
+            ax.tick_params(axis="y", length=0, labelcolor=INK)
             ax.set_ylim(-0.6, k - 0.4)
-            ax.set_xlabel("effect (tau)")
-            ax.set_title("Effect estimates", fontsize=10)
+            ax.spines["left"].set_visible(False)
+            ax.grid(axis="x")
+            ax.set_xlabel(xlabel)
+            _numbers(ax.xaxis)
+            _title(ax, title)
             return _save(fig, out_dir, stem)
+        finally:
+            plt.close(fig)
+
+
+def instrument_plot(
+    first_stage: dict, reduced_form: dict, *, xlabel: str, title: str, out_dir: str | Path,
+    stem: str = "instrument",
+) -> FigurePaths:
+    """The instrument against the treatment and, on the same axis, against the outcome.
+
+    Each panel is a dictionary: dots at ``x``, ``mean`` with 95% limits ``low`` and
+    ``high``, ``label`` for dots with a name, a fitted ``line`` (its two x and y) and a
+    ``ylabel``. The effect of the treatment is the slope on the right over the one on the
+    left, so the instrument must show in both.
+    """
+    plt = _mpl()
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(1, 2, figsize=(10.4, 4.6))
+        try:
+            fig.subplots_adjust(left=0.085, right=0.985, bottom=0.16, top=0.8, wspace=0.22)
+            fig.text(0.012, 0.975, title, fontsize=14, fontweight="bold", va="top", color=INK)
+            for ax, d, color, head in zip(
+                    axes, (first_stage, reduced_form), SIDES,
+                    ("What it does to the treatment", "What it does to the outcome")):
+                x, y, low, high = (np.asarray(d[k], dtype=float) for k in
+                                   ("x", "mean", "low", "high"))
+                ax.plot(*d["line"], color=color, linewidth=2, alpha=0.6, zorder=2)
+                ax.vlines(x, low, high, color=color, linewidth=1.4, alpha=0.6, zorder=2)
+                dots(ax, x, y, color, 40)
+                if x.size <= 12:
+                    for at, level, name in zip(x, y, d["label"]):
+                        ax.annotate(str(name), (at, level), xytext=(6, 5), fontsize=8,
+                                    textcoords="offset points", color=SOFT_INK)
+                ax.set_title(head, loc="left", color=SOFT_INK)
+                ax.set_xlabel(xlabel)
+                ax.set_ylabel(d["ylabel"])
+                ax.grid(axis="y")
+                ax.margins(x=0.06)
+                _numbers(ax.xaxis, x)
+                _numbers(ax.yaxis)
+            return _save(fig, out_dir, stem, bbox=None)
         finally:
             plt.close(fig)
 
@@ -387,19 +379,15 @@ def kink_fit_plot(
     estimate: KinkEstimate | None = None,
     cutoff_label: str | None = None,
     counterfactual: bool = True,
+    names: tuple[str, str] | None = None,
 ) -> FigurePaths:
-    """Scatter + two-sided kernel-weighted local-linear kink fit at ``cutoff``.
+    """The data around ``cutoff`` with the weighted line on either side.
 
-    Presentational only: the overlay re-runs the SAME weighted local-linear
-    fit the kink estimator uses (``natex.kink.estimate`` internals, so kernel
-    and design definitions cannot drift) and draws no confidence bands — the
-    tau/se corner annotation comes from the ``estimate`` you pass in, never a
-    new fit here (non-finite values render as an em dash). The scatter shows
-    the padded window: estimation-sample points dark, bandwidth/donut-excluded
-    context points light. ``counterfactual=True`` continues the below-cutoff
-    fit dashed past the cutoff ("pre-trend continued"). When a side has too
-    few points for a line the scatter still renders — no fabricated fit.
-    Writes ``<out_stem>.png`` (150 dpi) + ``<out_stem>.pdf``.
+    The lines repeat the fit of the kink estimator (``natex.kink.estimate``), so
+    kernel and design cannot drift apart; the slope change and its standard error
+    come from ``estimate``. Rows outside the window are grey. With
+    ``counterfactual`` the line from below is continued past the cutoff. A side with
+    too few rows gets no line. ``names`` are the running variable and the outcome.
     """
     plt = _mpl()
     from natex.kink.estimate import _fit, _kernel_weights, _prepare, _validate_common
@@ -408,17 +396,8 @@ def kink_fit_plot(
     running_arr = np.asarray(running, dtype=float).ravel()
     outcome_arr = np.asarray(outcome, dtype=float).ravel()
     prepared = _prepare(
-        outcome_arr,
-        running_arr,
-        treatment=None,
-        post=None,
-        cutoff=cutoff,
-        bandwidth=bandwidth,
-        degree=1,
-        kernel=kernel,
-        donut=donut,
-        covariates=None,
-        clusters=None,
+        outcome_arr, running_arr, treatment=None, post=None, cutoff=cutoff, bandwidth=bandwidth,
+        degree=1, kernel=kernel, donut=donut, covariates=None, clusters=None,
     )
     beta = None
     if all(count >= 2 for count in prepared.n_by_cell.values()):
@@ -426,7 +405,7 @@ def kink_fit_plot(
             # [a_left, b_left, a_right, b_right] on powers of u = distance/bandwidth
             beta = _fit(prepared, prepared.y).beta
         except (np.linalg.LinAlgError, ValueError):
-            beta = None  # degenerate design: scatter-only figure
+            beta = None  # degenerate design: the data without lines
     distance = running_arr - cutoff
     finite = np.isfinite(distance) & np.isfinite(outcome_arr)
     pad = 1.15 * bandwidth
@@ -434,39 +413,38 @@ def kink_fit_plot(
     weight = np.zeros_like(distance)
     weight[inside] = _kernel_weights(distance[inside] / bandwidth, kernel)
     context = finite & (np.abs(distance) <= pad) & ~(inside & (weight > 0.0))
-    with plt.rc_context(_RC):
-        fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    fade = float(np.clip(14 / np.sqrt(max(prepared.y.size, 1)), 0.2, 0.9))
+    with plt.rc_context(STYLE):
+        fig, ax = plt.subplots(figsize=(6.8, 4.2))
         try:
-            ax.scatter(running_arr[context], outcome_arr[context], s=12,
-                       color="0.8", zorder=1)
-            ax.scatter(cutoff + prepared.x, prepared.y, s=14, color="0.45",
-                       alpha=0.8, zorder=2)
-            ax.axvline(cutoff, color="black", linestyle="--", linewidth=1.2,
-                       label=cutoff_label)
+            ax.scatter(running_arr[context], outcome_arr[context], s=12, color=MUTED, alpha=0.3,
+                       linewidths=0, zorder=1)
+            for m, color in ((prepared.x < 0, SIDES[0]), (prepared.x >= 0, SIDES[1])):
+                ax.scatter(cutoff + prepared.x[m], prepared.y[m], s=16, color=color, alpha=fade,
+                           linewidths=0, zorder=2)
+            cut_line(ax, cutoff, cutoff_label or number_or_dash(cutoff))
             if beta is not None:
-                left_grid = np.linspace(-bandwidth, 0.0, 64)
-                right_grid = np.linspace(0.0, bandwidth, 64)
+                left, right = (np.linspace(*q, 64) for q in ((-bandwidth, 0.0), (0.0, bandwidth)))
                 a_left, b_left, a_right, b_right = (float(b) for b in beta[:4])
-                ax.plot(cutoff + left_grid, a_left + b_left * left_grid / bandwidth,
-                        color=_BASE, linewidth=1.8, zorder=3, label="fit below cutoff")
-                ax.plot(cutoff + right_grid, a_right + b_right * right_grid / bandwidth,
-                        color=OKABE_ITO[1], linewidth=1.8, zorder=3,
-                        label="fit at/above cutoff")
+                ax.plot(cutoff + left, a_left + b_left * left / bandwidth, color=SIDES[0],
+                        linewidth=2.4, zorder=3, label="below the cutoff")
+                ax.plot(cutoff + right, a_right + b_right * right / bandwidth, color=SIDES[1],
+                        linewidth=2.4, zorder=3, label="above the cutoff")
                 if counterfactual:
-                    ax.plot(cutoff + right_grid, a_left + b_left * right_grid / bandwidth,
-                            color=_BASE, linewidth=1.4, linestyle="--", zorder=3,
-                            label="pre-trend continued")
+                    ax.plot(cutoff + right, a_left + b_left * right / bandwidth, color=SIDES[0],
+                            linewidth=1.8, dashes=(3, 2), zorder=3, label="without a bend")
+                ax.legend(loc="best")
             if estimate is not None:
-                ax.text(0.98, 0.02,
-                        f"tau = {_fmt(estimate.tau)}\nse = {_fmt(estimate.se)}",
-                        transform=ax.transAxes, ha="right", va="bottom",
-                        fontsize=8, color="0.25")
-            if any(ax.get_legend_handles_labels()[1]):
-                ax.legend(frameon=False, fontsize=8)
+                fig.text(0.02, -0.02, f"estimate {number_or_dash(estimate.tau)}, standard error "
+                         f"{number_or_dash(estimate.se)}", fontsize=9, color=SOFT_INK, va="top")
             ax.set_xlim(cutoff - pad, cutoff + pad)
-            ax.set_xlabel("running")
-            ax.set_ylabel("outcome")
-            ax.set_title(f"Local-linear kink fit at cutoff = {_fmt(cutoff)}", fontsize=10)
+            ax.grid(axis="y")
+            x_name, y_name = names if names is not None else ("running variable", "outcome")
+            ax.set_xlabel(x_name)
+            ax.set_ylabel(y_name)
+            _numbers(ax.xaxis)
+            _numbers(ax.yaxis)
+            _title(ax, "Does the slope change at the cutoff?", 24)
             stem = Path(out_stem)
             return _save(fig, stem.parent, stem.name)
         finally:
@@ -502,63 +480,56 @@ def rdd_figures(
     *,
     top_m: int = 5,
 ) -> dict[str, FigurePaths]:
-    """Standard rdd figures; registers each in the manifest and saves once.
+    """All places that were tried, and what happens at the best one; registered in the bundle.
 
-    Needs the live dataset/scan (raw coordinates and memberships are not in
-    results.json); the density p-value and the effect rows come from the
-    bundle's best config so figures always match the reported numbers. The
-    pooled forest row is :func:`natex.report.bundle.ivw_pooled`, labeled
-    indicative — the 2SLS and Wald inputs share the same neighborhood.
+    ``outcome_jump`` and ``treatment_jump`` show the rows on both sides of the boundary, the
+    fitted lines and a raincloud of either side. Needs the live dataset and scan: raw
+    coordinates and memberships are not in results.json.
     """
-    from natex.report.bundle import ivw_pooled
-    from natex.validate.placebo import signed_distance
+    from natex.sweep.figures import break_figure, column
+    from natex.sweep.local import local_fit
+    from natex.validate.placebo import across, signed_distance
 
     if not result.discoveries:
         raise ValueError("rdd_figures needs at least one discovery")
-    out = bundle.figures_dir
-    idx = np.array([d.center_index for d in result.discoveries], dtype=int)
-    llr = np.array([d.llr for d in result.discoveries], dtype=float)
+    out, best, spec = bundle.figures_dir, result.discoveries[0], dataset.spec
     top = result.top(top_m)
-    summary = _best_summary(bundle)
     figs: dict[str, FigurePaths] = {}
     figs["discovery_scatter"] = discovery_scatter(
-        dataset.Z[idx],
-        llr,
+        dataset.Z[[d.center_index for d in result.discoveries]],
+        np.array([d.llr for d in result.discoveries], dtype=float),
         top_centers=dataset.Z[[d.center_index for d in top]],
         top_normals=np.array([d.normal for d in top], dtype=float),
-        names=list(dataset.spec.forcing),
+        names=list(spec.forcing),
         out_dir=out,
     )
     figs["density_hist"] = density_hist(
-        signed_distance(dataset, result.discoveries[0]),
+        signed_distance(dataset, best),
         out_dir=out,
-        p_value=summary.get("density_p"),
+        p_value=_best_summary(bundle).get("density_p"),
     )
-    effects = summary.get("effects") or {}
-    labels: list[str] = []
-    tau: list[float] = []
-    se: list[float] = []
-    lo: list[float] = []
-    hi: list[float] = []
-    for name in ("2sls", "wald"):
-        block = effects.get(name)
-        if not isinstance(block, dict):
+    if len(spec.forcing) == 1:
+        name, x = spec.forcing[0], dataset.Z[:, 0]
+        upper = best.group1 if best.normal[0] > 0 else ~best.group1
+        cutoff = float(x[best.members[upper]].min())
+        where = f"{name} = {number_or_dash(cutoff)}"
+    else:
+        name, where = f"distance to the boundary in {any_of(list(spec.forcing))}", "the boundary"
+        x, cutoff = across(dataset, best)
+    for role, target in (("outcome_jump", spec.outcome), ("treatment_jump", spec.treatment)):
+        if target is None:
             continue
-        ci = block.get("ci") or [None, None]
-        labels.append(name)
-        tau.append(_num(block.get("tau")))
-        se.append(_num(block.get("se")))
-        lo.append(_num(ci[0]))
-        hi.append(_num(ci[1]))
-    if labels:
-        pooled = ivw_pooled(tau, se)
-        figs["effect_forest"] = effect_forest(
-            labels, tau, lo, hi,
-            pooled=("IVW pooled (indicative)", pooled.tau, pooled.ci[0], pooled.ci[1]),
-            out_dir=out,
-        )
-    for name, paths in figs.items():
-        bundle.add_figure(name, paths.png, paths.pdf)
+        y = dataset.df[target].to_numpy(dtype=float, na_value=np.nan)
+        fit = local_fit(x, y, cutoff, "jump")
+        if fit.lines is None:
+            continue
+        figs[role] = break_figure(
+            column(name, x, "distance" if len(spec.forcing) > 1 else "linear"),
+            column(target, y), out, role, cutoff=cutoff, width=fit.bandwidth, lines=fit.lines,
+            title=f"How {target} changes at {where}", method="Regression discontinuity",
+            cut=where.split(" = ")[-1].replace("the ", ""))
+    for key, paths in figs.items():
+        bundle.add_figure(key, paths.png, paths.pdf)
     bundle.save()
     return figs
 
@@ -573,8 +544,7 @@ def did_figures(
     """Standard did figures (pretrend + forest); same manifest contract.
 
     Forest rows come from the bundle's best config (ci = tau ± 1.96 se; NaN
-    se -> point without whiskers). NO pooled row: dd/synthetic/gess share the
-    treated cells, so pooling them would fabricate precision.
+    se -> point without whiskers).
     """
     from natex.did.effects import period_gaps
 

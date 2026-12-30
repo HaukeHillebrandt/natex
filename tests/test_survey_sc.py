@@ -1,0 +1,215 @@
+"""The synthetic-control family of the survey, on tables as people have them."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+from survey_helpers import run_family
+
+
+def _table(seed=0, starts=(2000,), n=20, periods=16, effect=5.0, noise=0.5, trend=0.0):
+    """States by year from 1990; the first ones pass a law. Every state has its own level
+    and reacts in its own way to two common shocks."""
+    rng, t = np.random.default_rng(seed), np.arange(1990, 1990 + periods)
+    first = np.full(n, 9999)
+    first[: len(starts)] = starts
+    law = (t >= first[:, None]).astype(int)
+    shocks = np.cumsum(rng.normal(scale=0.5, size=(2, periods)), axis=1)
+    y = rng.normal(50, 8, n)[:, None] + 0.4 * (t - 1990) + rng.normal(size=(n, 2)) @ shocks
+    y += rng.normal(scale=noise, size=y.shape) + effect * law
+    y[: len(starts)] += trend * (t - 1990)
+    return pd.DataFrame({"state": np.repeat([f"s{i:02d}" for i in range(n)], periods),
+                         "year": np.tile(t, n), "law": law.ravel(), "sales": y.ravel()})
+
+
+def test_one_treated_state():
+    art: dict = {}
+    r = run_family(_table(), "sc", artifacts=art)
+    k = r.key_numbers
+    assert r.status == "credible", r.reason
+    assert (k["policy"], k["group"], k["date"], k["outcome"]) == (
+        "law", "state = s00", "2000", "sales")
+    assert k["effect"] == pytest.approx(5.0, abs=1.0) and k["ci_low"] < 5.0 < k["ci_high"]
+    assert k["p_value"] == pytest.approx(1 / 20)
+    assert (k["n_control"], k["n_donors"], k["n_placebos"]) == (19, 19, 19)
+    assert "law switches on in state = s00 (2000)" in r.reason.lower()
+    assert all(c["passed"] for c in r.diagnostics["checks"].values())
+    lead = art["leads"][0]
+    assert lead["row"]["outcome"] == "sales" and list(lead["dates"]) == [2000]
+    np.testing.assert_allclose(lead["treated"], _table().query("state == 's00'").sales)
+    assert len(lead["expected"]) == len(lead["times"]) == 16
+    assert lead["placebo_gaps"].shape == (19, len(lead["event_time"]))
+    assert sum(lead["unit_effects"]["treated"]) == 1 and len(lead["unit_effects"]["unit"]) == 20
+    assert "s00" not in lead["donors"] and sum(lead["donors"].values()) > 0.9
+
+
+def test_every_treated_state_gets_its_own_mix_and_date():
+    """They used to be averaged into one series that started with the first of them."""
+    r = run_family(_table(starts=(1997, 2000, 2003), noise=0.2), "sc")
+    assert r.status == "credible", r.reason
+    assert r.key_numbers["effect"] == pytest.approx(5.0, abs=0.6)
+    assert r.key_numbers["n_treated"] == 3 and r.key_numbers["date"] == "1997 to 2003"
+    assert r.diagnostics["treated_units"] == ["s00", "s01", "s02"]
+
+
+def test_a_law_without_consequence_is_a_design_without_effect():
+    found = [run_family(_table(i, effect=0.0), "sc") for i in range(40)]
+    status = [r.status for r in found]
+    assert status.count("credible") <= 8  # 4 expected at the 10% level, more than 8 in 1.5%
+    assert status.count("design") >= 25
+    r = found[status.index("design")]
+    assert r.key_numbers["p_value"] > 0.10 and "no outcome clearly left that path" in r.reason
+
+
+def test_states_seen_too_briefly_before_the_law_are_left_out_and_counted():
+    """Three of five states start after three years, too little to fit a mix to. The report
+    said "the law starts in 2 of 17 states" and nothing about the other three."""
+    r = run_family(_table(starts=(2000, 2000, 1993, 1993, 1993), effect=0.0), "sc")
+    assert r.status == "design" and r.key_numbers["n_treated"] == 2
+    assert r.reason.startswith("law starts in 5 of 20 units (state, 1993 to 2000) and a mix of "
+                               "other units follows 2 of them before")
+    assert any(c.startswith("law: no synthetic control for 3 of its 5 treated units, with fewer "
+                            "than 5 periods before the start") for c in r.diagnostics["caveats"])
+
+
+def test_without_an_effect_the_verdict_rests_on_states_that_can_be_followed():
+    """Three laws without effect. The people of the first law's states come and go in a rhythm
+    of their own, which no mix of other states has: that comparison is the closest to an
+    effect, but it is no design. The second closest is one."""
+    rng = np.random.default_rng(5)
+    states, years = [f"s{i:02d}" for i in range(24)], np.arange(1995, 2011)
+    d = pd.DataFrame({"state": np.repeat(states, 16), "year": np.tile(years, 24)})
+    order = rng.permutation(states)
+    for k, name in enumerate(("law", "ban", "tax")):
+        d[name] = (d["state"].isin(order[3 * k: 3 * k + 3]) & (d["year"] >= 2004)).astype(int)
+    rhythm = np.isin(states, order[:3])[:, None] * np.sin(np.arange(16) * 1.1) * 3
+    d["wage"] = (rng.normal(20, 2, (24, 1)) + np.cumsum(rng.normal(0.2, 0.4, 16))
+                 + rng.normal(size=(24, 16))).ravel()
+    d["people"] = (rng.normal(50, 2, (24, 1)) + rhythm + rng.normal(size=(24, 16))).ravel()
+    r = run_family(d, "sc")
+    assert r.status == "design", r.reason
+    closest = r.diagnostics["pairs"][0]
+    assert (closest["policy"], closest["outcome"]) == ("law", "people")
+    assert "followed before: FAILED" in closest["checks"]
+    assert (r.key_numbers["policy"], r.key_numbers["outcome"]) == ("ban", "wage")
+    assert r.diagnostics["checks"]["followed before"]["passed"] is True
+
+
+@pytest.mark.parametrize("starts", [(2000,), (1998, 2000, 2002)])
+def test_states_that_drift_away_all_along_are_not_an_effect(starts):
+    """Nothing asked what the gap did before the law: 13 of 24 such tables passed."""
+    found = [run_family(_table(i, starts, effect=0.0, trend=0.5), "sc") for i in range(12)]
+    assert sum(r.status == "credible" for r in found) <= 2
+    assert sum(r.key_numbers["p_value"] <= 0.10 for r in found) >= 6  # the test alone is fooled
+    checks = [r.diagnostics["checks"] for r in found]
+    assert sum(c["drift continued"]["passed"] is False for c in checks) >= 8
+
+
+def test_few_states_say_nothing_either_way():
+    """With seven units the p-value cannot fall below 1/7, however large the effect."""
+    r = run_family(_table(n=7, effect=50.0), "sc")
+    assert r.status == "inconclusive"
+    assert r.key_numbers["effect"] == pytest.approx(50.0, abs=3.0)
+    assert "0.14" in r.reason and "placebo" in r.reason
+
+
+def test_every_outcome_and_every_policy_is_tried():
+    """The first outcome and the first yes/no column used to be the only ones."""
+    d = _table(starts=(1998, 2000, 2002))
+    other = _table(1, starts=(9999, 9999, 9999, 1999, 2001), effect=0.0)
+    d.insert(2, "aid", other.law)
+    d.insert(3, "jobs", other.sales)
+    d["age"] = d.year - 1950
+    r = run_family(d, "sc", outcomes=("jobs", "sales", "age"))
+    skipped = r.diagnostics["searched"]["not_compared"]
+    assert {p: list(why) for p, why in skipped.items()} == {"aid": ["age"], "law": ["age"]}
+    pairs = pd.DataFrame(r.diagnostics["pairs"]).set_index(["policy", "outcome"])
+    assert set(pairs.index) == {(p, y) for p in ("aid", "law") for y in ("jobs", "sales")}
+    assert (r.key_numbers["policy"], r.key_numbers["outcome"]) == ("law", "sales")
+    assert r.status == "credible" and r.key_numbers["n_pairs"] == 4
+    assert (pairs["corrected_p"] >= pairs["p_value"] - 1e-12).all()
+    assert pairs["corrected_p"].drop(("law", "sales")).min() > 0.10
+
+
+def test_states_with_another_policy_are_no_donors():
+    d = _table(starts=(2000, 2000))
+    d["tax"] = ((d.state >= "s16") & (d.year >= 1995)).astype(int)
+    d.loc[d.tax == 1, "sales"] += 30
+    r = run_family(d, "sc")
+    law = next(p for p in r.diagnostics["pairs"] if p["policy"] == "law")
+    assert law["n_donors"] == 14 and law["n_control"] == 18
+    assert law["effect"] == pytest.approx(5.0, abs=1.0)
+
+
+def test_a_few_holes_in_the_table_do_not_cost_the_donors():
+    d = _table()
+    years = np.random.default_rng(1).integers(0, 16, 20)
+    d.loc[np.arange(20) * 16 + years, "sales"] = np.nan  # one hole in every state
+    r = run_family(d, "sc")
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["n_control"], r.key_numbers["n_donors"]) == (19, 19)
+    r = run_family(d[~((d.state == "s07") & (d.year < 1996))], "sc")
+    assert r.key_numbers["n_donors"] == 18  # a third of its history is missing
+
+
+def test_a_law_that_ends_and_one_that_was_always_there():
+    d = _table(starts=(2000, 2000, 2000))
+    d["law"] = 1 - d["law"]
+    r = run_family(d, "sc")
+    assert r.status == "credible" and r.key_numbers["policy"] == "end of law"
+    d = _table(starts=(2000, 2000, 2000))
+    d.loc[d.state == "s19", "law"] = 1
+    r = run_family(d, "sc")
+    assert r.status == "credible" and r.key_numbers["n_donors"] == 16
+    assert any("1 of the state values left out" in c for c in r.diagnostics["caveats"])
+
+
+@pytest.mark.parametrize("family", ["did", "sc"])
+@pytest.mark.parametrize("state, year", [("s11", 1990), ("s11", 1998), ("s00", 2003)])
+def test_one_wrong_cell_in_the_policy_column_changes_nothing(family, state, year):
+    """It moved the date, halved the effect, or let the search name another state."""
+    d = _table()
+    clean = run_family(d, family).key_numbers
+    wrong = (d.state == state) & (d.year == year)
+    d.loc[wrong, "law"] = 1 - d.loc[wrong, "law"]
+    r = run_family(d, family)
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["policy"], r.key_numbers["group"]) == ("law", "state = s00")
+    assert r.key_numbers["date"] == "2000"
+    assert r.key_numbers["effect"] == pytest.approx(clean["effect"], abs=0.5)
+
+
+def test_a_declared_state_and_date_need_no_policy_column():
+    d = _table().drop(columns="law")
+    assert run_family(d, "sc").status == "needs_input"
+    r = run_family(d, "sc", treated_unit="s00", t0=2000.0)
+    assert r.status == "credible" and r.key_numbers["group"] == "state = s00"
+
+
+def test_a_law_for_everybody_leaves_nobody_to_compare_with():
+    r = run_family(_table(starts=(2000,) * 20), "sc")
+    assert r.status == "inconclusive" and "everybody" in r.reason
+
+
+def test_of_many_treated_states_a_sample_is_used():
+    """It is drawn from those that can have a synthetic control: 20 states start too early."""
+    r = run_family(_table(starts=(2000,) * 40 + (1992,) * 20, n=90), "sc")
+    assert r.status == "credible" and r.key_numbers["n_treated"] == 30
+    assert r.key_numbers["effect"] == pytest.approx(5.0, abs=0.5)
+    notes = [c for c in r.diagnostics["caveats"] if c.startswith("law: ")]
+    assert "no synthetic control for 20 of its 60 treated units" in notes[0]
+    assert "for 30 of the other 40, drawn at random" in notes[1]
+
+
+def test_an_outcome_on_a_ratio_scale_is_reported_in_percent():
+    d = _table(effect=0.0)
+    d["revenue"] = np.exp(d.pop("sales") / 5) * np.where(d.law == 1, 3.0, 1.0)
+    r = run_family(d, "sc")
+    assert r.key_numbers["effect_in"] == "percent of revenue"
+    assert r.key_numbers["effect"] == pytest.approx(200, abs=60)
+
+
+def test_the_same_seed_gives_the_same_numbers():
+    a, b = (run_family(_table(starts=(1999, 2001, 2001)), "sc", seed=3) for _ in range(2))
+    assert a.key_numbers == b.key_numbers

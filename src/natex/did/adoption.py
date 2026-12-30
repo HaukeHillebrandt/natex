@@ -1,0 +1,857 @@
+"""Who took up a policy, and when: every common way a table records it.
+
+A difference-in-differences needs units, a date and a comparison group. Tables
+say this in different ways, and :func:`read_policies` understands all of these
+without ever looking at an outcome:
+
+* a yes/no column that switches once in some units, on or off (``law``);
+* a number set by rule that steps up or down in some units (``min_wage``);
+* a fixed group column plus an "after" column (``treated``, ``post``), or plus
+  nothing at all when the table has just two waves: the later one is "after".
+
+Every other yes/no column gets a role in words, because the reason matters: what
+changed for everybody at once has no comparison group, a fixed group has no date,
+and what differs among the rows of one unit and period is take-up, which only a
+search (SuDDDS) can turn into a group and a date. Dummies for years, units and regions
+in a year, and lags, leads and changes of a policy column, repeat what other columns say.
+
+Policies are read at the coarsest level at which units decide together, whether it is
+given by names or by numbers. People in a state all get its law at once, so there are as
+many experiments as states, not as people, and that number decides how sure anybody can be.
+
+Tables contain slips. A single cell that contradicts the periods around it is left
+out, and one unit that behaves oddly is set aside; neither hides the policy.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+import pandas as pd
+
+from natex.data.parse import decimal_year_to_date, name_words
+from natex.sweep.did import _gaps, _one_in
+
+ODD = 0.02  # tolerated share of odd rows in a cell, and of odd cells in a table
+MOSTLY = 0.8  # share of the changing units (all but one, if few) that must change alike, once
+STRAY = 0.05  # share of units that may start apart from the group that decides for them
+MAX_PERIODS = 60
+_CALENDAR = set("""january february march april may june july august september october november
+    december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday
+    friday saturday sunday mon tue tues wed thu thur thurs fri sat sun""".split())
+_BOOKKEEPING = {"error", "errors", "imputed", "interpolated", "outlier", "outliers"}
+
+
+@dataclass(frozen=True)
+class Policy:
+    """Something that starts at some date in some units and not (yet) in others."""
+
+    name: str  # "law", "end of tax", "higher min_wage", "treated (2005)"
+    column: str  # the column it was read from
+    unit: str  # the column whose values take it up
+    on: np.ndarray  # per row: 1 in force, 0 not (yet), NaN leave this row out
+    left_out: int = 0  # units with it from the start, or going back and forth
+    slips: int = 0  # single cells that contradict the periods around them, left out as well
+    follows: str | None = None  # a column with only two values that says the same
+    together: tuple[str, ...] = ()  # other policies that start in the same units on the same dates
+    guessed: bool = False  # nothing in the table says that anything happened to this group then
+    shared: tuple[str, int] | None = None  # (column, n): its values decided, n times in all
+
+    def dates(self, unit: np.ndarray, time: np.ndarray) -> pd.Series:
+        """First period with the policy per unit (inf: never), units left out excluded."""
+        ok = np.isfinite(self.on)
+        d = pd.DataFrame({"u": unit[ok], "t": np.where(self.on[ok] == 1, time[ok], np.inf)})
+        return d.groupby("u")["t"].min()
+
+
+@dataclass
+class Reading:
+    """The policies of a table, and what every other candidate column turned out to be."""
+
+    policies: list[Policy] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)  # fixed yes/no columns: who, but not when
+    everyone: dict[str, float] = field(default_factory=dict)  # changed for all at that date
+    take_up: list[str] = field(default_factory=list)  # differs within units, or on and off
+    one_of: dict[str, set[str]] = field(default_factory=dict)  # yes/no column -> its alternatives
+    roles: dict[str, str] = field(default_factory=dict)  # column -> what it was read as
+    combined: dict[str, np.ndarray] = field(default_factory=dict)  # units made of two columns
+
+
+def smallest_p(dates: pd.Series) -> float:
+    """The smallest p-value that re-assigning the policy among the units can reach."""
+    first = dates.to_numpy(dtype=float)
+    return 1.0 / first.size if np.isfinite(first).sum() == 1 else _one_in(first)
+
+
+def late_entrants(ids: np.ndarray, t: np.ndarray, on: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Rows of units first seen after the policy had started somewhere, if they are in the way.
+
+    A p-value hands the policy's dates to other units, and a unit can only be given a
+    date before which it was seen. A few units that enter late make nearly every such
+    assignment impossible. They are left out unless that costs half of the treated.
+    """
+    ok = (ids >= 0) & np.isfinite(t) & np.isfinite(on) & np.isfinite(y)
+    none, size = np.zeros(ids.size, dtype=bool), int(ids.max(initial=-1)) + 1
+    entry = _first(size, ids[ok], t[ok])
+    start = _first(size, ids[ok & (on == 1)], t[ok & (on == 1)])
+    usable = np.isfinite(entry) & (entry < start)
+    dates = np.sort(start[usable])
+    treated = np.isfinite(start) & usable
+    if not treated.any():
+        return none
+    chance = np.prod(1 - np.searchsorted(dates, entry[usable], side="right") / dates.size)
+    late = usable & (entry >= dates[0])
+    if chance >= 0.8 or (treated & ~late).sum() < treated.sum() / 2:
+        return none
+    return (ids >= 0) & late[ids]
+
+
+def unit_changes(Y: np.ndarray, first: np.ndarray, periods: np.ndarray) -> np.ndarray:
+    """Each unit's change from before to after, net of how the untreated units moved.
+
+    ``Y`` has one row per unit and one column per period (NaN: not observed), and
+    ``first`` the period in which each unit's policy starts (inf: never). For a unit
+    with the policy the change is its own effect. For one without, it is the change
+    around the typical date, which shows what happens to a unit by chance alone.
+    """
+    seen = np.isfinite(Y)
+    gap, _ = _gaps(np.where(seen, Y, 0.0), seen, first, periods)
+    treated = np.isfinite(first)
+    typical = np.median(first[treated]) if treated.any() else np.nan
+    after = periods >= np.where(treated, first, typical)[:, None]
+    ok = np.isfinite(gap)
+    total = [np.where(ok & side, gap, 0.0).sum(axis=1) for side in (after, ~after)]
+    count = [(ok & side).sum(axis=1) for side in (after, ~after)]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return total[0] / count[0] - total[1] / count[1]
+
+
+def show_time(x: float) -> str:
+    """2005, or Mar 2005 for a decimal year."""
+    return f"{x:.0f}" if x == round(x) else decimal_year_to_date(x).strftime("%b %Y")
+
+
+def plain(v: object) -> str:
+    """The value of a unit column as people write it: 12, not 12.0."""
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def periods_of(t: np.ndarray) -> np.ndarray:
+    """Dates grouped into months, quarters or years (counters into equal steps) when there
+    are too many different ones to see several units in each."""
+    known = t[np.isfinite(t)]
+    if np.unique(known).size <= MAX_PERIODS:
+        return t
+    span = float(np.ptp(known))
+    if np.all(known == np.round(known)):
+        width = np.ceil(span / MAX_PERIODS)
+    else:
+        width = next((w for w in (1 / 12, 0.25) if span / w <= MAX_PERIODS), 1.0)
+    return np.floor(t / width + 1e-9) * width
+
+
+def _seasons(columns: Collection[str]) -> list[str]:
+    """Yes/no columns for months or weekdays, if there are at least three of them."""
+    found = [c for c in columns if c.lower() in _CALENDAR]
+    return found if len(found) >= 3 else []
+
+
+def unit_columns(df: pd.DataFrame, t: np.ndarray, candidates: Sequence[str]) -> list[str]:
+    """Columns whose values are followed over time side by side, fewest values first.
+
+    Columns with only two values come last: they often name the arms of the
+    comparison ("treated", "control") and not the units that were treated. A column
+    that has one value for everybody at a time (a law for all) names no units, nor
+    does the name of the month or of the weekday.
+    """
+    size, seasons = {}, _seasons(candidates)
+    for c in dict.fromkeys(c for c in candidates if c not in seasons):
+        if {str(v).lower() for v in df[c].dropna().unique()[:32]} <= _CALENDAR:
+            continue
+        d = pd.DataFrame({"u": df[c].to_numpy(), "t": t}).dropna().drop_duplicates()
+        seen, at_once = d.groupby("u").size(), d.groupby("t").size()
+        if 2 <= seen.size <= len(df) / 2 and seen.median() >= 2 and at_once.median() >= 2:
+            size[c] = int(seen.size)
+    return sorted(size, key=lambda c: (size[c] == 2, size[c]))
+
+
+def _cells(ids: np.ndarray, t: np.ndarray, x: np.ndarray) -> pd.DataFrame:
+    """One line per unit and period, sorted, with the values found there."""
+    ok = (ids >= 0) & np.isfinite(t) & np.isfinite(x)
+    d = pd.DataFrame({"u": ids[ok], "t": t[ok], "x": x[ok]})
+    return d.groupby(["u", "t"], sort=True)["x"].agg(["mean", "min", "max"]).reset_index()
+
+
+def _first(size: int, who: np.ndarray, when: np.ndarray) -> np.ndarray:
+    out = np.full(size, np.inf)
+    np.minimum.at(out, who, when)
+    return out
+
+
+def _slips(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """Rows of cells that contradict the unit's previous and next period, which agree.
+
+    They count as slips while they are rare and the column still says something without
+    them, a date or a group. A flood that lasts one year in one state is no slip.
+    """
+    c = _cells(ids, t, p)
+    u, v = c["u"].to_numpy(), c["mean"].to_numpy()
+    odd = np.zeros(len(c), dtype=bool)
+    odd[1:-1] = (u[2:] == u[:-2]) & (v[2:] == v[:-2]) & (np.abs(v[1:-1] - v[:-2]) == 1)
+    rare = 0 < odd.sum() <= max(1, ODD * len(c))
+    if not rare or c["mean"][~odd].nunique() == 1:
+        return np.zeros(t.size, dtype=bool)
+    cells = pd.MultiIndex.from_arrays([u[odd], c["t"].to_numpy()[odd]])
+    return pd.MultiIndex.from_arrays([ids, t]).isin(cells)
+
+
+def _only_dates(values: pd.Series, ids: np.ndarray, t: np.ndarray, on: np.ndarray) -> bool:
+    """Is a column just the start of the policy in other words, such as the year of adoption?
+
+    Then a whole group starts together by construction, which says nothing about who decided.
+    Such a column has one value per date, or numbers that are the date or a fixed time off it.
+    """
+    known = (ids >= 0) & np.isfinite(on) & np.isfinite(t)
+    first = _first(int(ids.max()) + 1, ids[known & (on == 1)], t[known & (on == 1)])
+    first = first[seen := np.unique(ids[known])]
+    if first.size <= np.unique(first).size:
+        return True
+    named = pd.Series(pd.to_numeric(values, errors="coerce").to_numpy(dtype=float))
+    away = (first - named.groupby(ids).first().reindex(seen).to_numpy())[np.isfinite(first)]
+    if away.size == 1:
+        return bool(np.abs(away[0]) <= 2)
+    return pd.Series(np.round(away)).value_counts().max() >= 0.75 * away.size
+
+
+def _all_at_once(x: pd.Series, ids: np.ndarray, t: np.ndarray, on: np.ndarray,
+                 followed: bool) -> bool:
+    """Did the date decide about a policy, and not the groups in ``x``?
+
+    Then the last of them has it a period after the first. A law of July 1987 holds in half
+    of the months in that year, and in all of them a year later. Units that are ``followed``
+    may do so by their own choice, unless the later ones of them start first, as months do.
+    """
+    known, place = (ids >= 0) & np.isfinite(on) & np.isfinite(t), np.unique(t, return_inverse=True)[1]
+    first = _first(int(ids.max()) + 1, ids[known & (on == 1)], place[known & (on == 1)])
+    seen = first[np.unique(ids[known])]
+    if not np.isfinite(seen).all() or np.ptp(seen) > 1:
+        return False
+    late = np.where(known, first[ids] > seen.min(), np.nan)
+    return not followed or bool(np.ptp(seen) and _is_cut(x, late) and
+                                x[late == 1].max() < x[late == 0].min())
+
+
+def _is_multiple(x: np.ndarray, y: np.ndarray) -> bool:
+    """Is x just y times a constant wherever it is not zero: education in 1984, else 0?"""
+    both = np.isfinite(x) & np.isfinite(y) & (x != 0) & (y != 0)
+    ratio = x[both] / y[both]
+    return bool(np.unique(y[both]).size > 1 and np.ptp(ratio) <= 1e-9 * np.abs(ratio[0]))
+
+
+def _together(fine: np.ndarray, coarse: np.ndarray, t: np.ndarray, own: np.ndarray,
+              group: np.ndarray) -> bool:
+    """Did the coarser groups decide, and not the finer units one by one?
+
+    ``own`` is a policy as read for the units and ``group`` as read for the groups. Nearly
+    all units need a group and have to start with it (or a period apart), nearly none may be
+    left without the policy in a group that has it, and some must share a group: a town that
+    is the only one of its region in the table says nothing about regions.
+    """
+    if np.mean(coarse[(fine >= 0) & np.isfinite(own)] >= 0) < 1 - STRAY:
+        return False
+    ok, place = (fine >= 0) & (coarse >= 0) & np.isfinite(t), np.unique(t, return_inverse=True)[1]
+    size, rows = int(fine.max()) + 1, ok & (own == 1) & (group == 1)
+    a, b = (_first(size, fine[ok & (x == 1)], place[ok & (x == 1)]) for x in (own, group))
+    with np.errstate(invalid="ignore"):
+        agree = np.abs(a - b) <= 1
+    without = np.bincount(fine[ok & (own == 0) & (group == 1)], minlength=size) > 0
+    return bool((np.isfinite(a) & ~agree).sum() <= STRAY * np.isfinite(a).sum()
+                and (without & ~agree).sum() <= STRAY * np.isfinite(b).sum()
+                and np.unique(coarse[rows]).size < np.unique(fine[rows]).size)
+
+
+def _decisions(fine: np.ndarray, coarse: np.ndarray, t: np.ndarray, own: np.ndarray) -> int:
+    """How often it was decided, if treated units of the same group always start together
+    although dates differ between groups; else 0. A state's law may cover its young only."""
+    rows = (fine >= 0) & (coarse >= 0) & np.isfinite(t) & (own == 1)
+    d = pd.DataFrame({"u": fine[rows], "g": coarse[rows], "t": t[rows]}).sort_values("t")
+    d = d.groupby("u").first()
+    dates, n = d.groupby("g")["t"].nunique(), d["t"].nunique()
+    alike = (dates == 1).mean() >= 1 - STRAY if len(dates) else False
+    return len(dates) if alike and 3 <= n < len(dates) <= len(d) / 2 else 0
+
+
+def _oddballs(changed: np.ndarray, clean: np.ndarray) -> bool:
+    """Do too many of the units that changed do so in another way than the clean ones?"""
+    return not clean.any() or (changed & ~clean).sum() > max(1, (1 - MOSTLY) * changed.sum())
+
+
+def _for_everybody(
+    t: np.ndarray, p: np.ndarray, within: bool = False
+) -> tuple[float | None, np.ndarray] | None:
+    """(date, 1 while it lasts) of a yes/no column that is the same in all rows of a period.
+
+    The date is None when it comes and goes. None when it differs between rows. With ``within``
+    it may do so in one period, in which it starts or ends: the next one is the first full one.
+    """
+    d = _cells(np.zeros(t.size, dtype=int), t, p)
+    pure = (d["min"] == d["max"]).to_numpy()
+    when, v = d["t"].to_numpy()[pure], d["min"].to_numpy()[pure]
+    turn, odd = np.flatnonzero(np.diff(v) != 0) + 1, d["t"].to_numpy()[~pure]
+    if odd.size and not (within and odd.size == turn.size == 1
+                         and when[turn[0] - 1] < odd[0] < when[turn[0]]):
+        return None
+    if turn.size > 2:
+        return None, p
+    date = float(when[turn[0]]) if turn.size else None
+    return date, np.where(np.isfinite(p) & ~np.isin(t, odd), p != v[:1], np.nan)
+
+
+def _dummies(
+    flags: dict[str, np.ndarray], t: np.ndarray, units: dict[str, np.ndarray], df: pd.DataFrame,
+    named: Collection[str],
+) -> dict[str, str]:
+    """Yes/no columns that only repeat the time or a unit column, one for each of its values.
+
+    A single one may be a design: the year of a reform, the treated state. Two for
+    different periods, or three for different units, are a way to write down years and units.
+    So are three for the same units, each in one period: a region in 2003, in 2004, ...
+    """
+    out = {c: "marks a month or a day of the week" for c in _seasons(flags)}
+    out |= {c: "says how a value was recorded" for c in flags
+            if _BOOKKEEPING & name_words(c) and c not in named}
+    for name, key, enough in [("period", t, 2), *((u, ids, 3) for u, ids in units.items())]:
+        ok, marks = np.isfinite(key) & (key >= 0) if name != "period" else np.isfinite(t), {}
+        for c, p in flags.items():
+            if name != "period" and (c in named or _names_a_treatment(c)):
+                continue  # the treated state, next to a column for every other state
+            rows = np.flatnonzero(ok & (p == 1))
+            if c != name and rows.size and np.all(key[rows] == key[rows[0]]) and not np.any(
+                    p[ok & (key == key[rows[0]])] == 0):
+                marks[c] = rows[0]
+        if len({key[r] for r in marks.values()}) >= enough:
+            for c, r in marks.items():
+                out.setdefault(c, f"marks the period {show_time(t[r])}" if name == "period"
+                               else f"marks one {name}: {plain(df[name].iloc[r])}")
+    single = {c: rows for c, p in flags.items()
+              if (rows := np.flatnonzero((p == 1) & np.isfinite(t))).size and np.ptp(t[rows]) == 0}
+    when = np.unique([t[rows[0]] for rows in single.values()])
+    for name, ids in units.items() if when.size >= 3 else ():
+        cells = pd.DataFrame({"u": ids, "t": t})[(ids >= 0) & np.isin(t, when)].drop_duplicates()
+        always = cells.groupby("u").size().loc[lambda n: n == when.size].index
+        sets: dict[frozenset, list[str]] = {}
+        for c, rows in single.items():
+            sets.setdefault(frozenset(np.unique(ids[rows])) & frozenset(always), []).append(c)
+        for who, alike in sets.items():
+            if who and len({t[single[c][0]] for c in alike}) >= 3:
+                for c in alike:
+                    out.setdefault(c, f"marks {show_time(t[single[c][0]])} in some {name} values, "
+                                      "one of a set")
+    return out
+
+
+def _event_study(
+    flags: dict[str, np.ndarray], policies: list[Policy], units: dict[str, np.ndarray],
+    t: np.ndarray,
+) -> dict[str, str]:
+    """Yes/no columns that together mark the periods around the start of a policy.
+
+    "Two years before the law", "the year after": at least three columns close to each other,
+    each at the same distance from one start in nearly all of its rows. The last one may stand
+    for all later periods, the first for all earlier ones. The policy itself lasts, and the
+    columns are told from it, not the other way round.
+    """
+    place, out = np.unique(t, return_inverse=True)[1], {}
+    for r in policies:
+        ids = units[r.unit]
+        begin = _first(int(ids.max()) + 1, ids[r.on == 1], place[r.on == 1])
+        since = np.where((ids >= 0) & np.isfinite(t), place - begin[ids], -np.inf)
+        within, marks = np.isfinite(since), {}
+        for c, x in flags.items():
+            distance, n = np.unique(since[x == 1], return_counts=True)
+            if n.size and n.max() >= 0.9 * n.sum() and np.isfinite(distance[n.argmax()]):
+                marks[c] = distance[n.argmax()]
+        near = np.unique(list(marks.values()))
+        if near.size < 3 or near.size <= np.ptp(near) / 2:
+            continue
+        lasting = [p for p in policies if p.column not in marks
+                   and within[p.on == 1].mean() >= MOSTLY
+                   and np.isin(np.unique(ids[r.on == 1]), ids[p.on == 1]).mean() >= MOSTLY]
+        if not lasting:
+            continue
+        law = max(lasting, key=lambda p: (p.on == 1).sum())
+        for c, x in flags.items():
+            if c != law.column and any(np.mean((x == 1) == side) > 0.99 for side in (
+                    since > near[-1], within & (since < near[0]))):
+                marks[c] = np.nan
+        for c in marks:
+            out.setdefault(c, f"marks a time before or after {law.name} starts, one of a set")
+    return out
+
+
+def one_of(flags: dict[str, np.ndarray]) -> dict[str, set[str]]:
+    """Yes/no columns that are answers to one question, each with the other answers.
+
+    A branch of industry or a region is often spread over such columns. Whoever changes to
+    one of them leaves another, so a rise in one is not an effect on the others. Either
+    exactly one is 1 in every row, or (one category is often left out) three or more never
+    occur together although chance alone would make each two of them meet three times.
+    Missing answers do not count, and columns that are mostly empty are not looked at.
+    """
+    names = [c for c, x in flags.items() if np.isfinite(x).mean() >= 0.5]
+    if len(names) < 2:
+        return {}
+    X = np.column_stack([np.where(np.isfinite(flags[c]), flags[c], 2) for c in names])
+    known, ones = (X < 2).astype(int), (X == 1).astype(int)
+    ones_if_known = ones.T @ known  # of one column, in the rows where the other is known
+    by_chance = ones_if_known * ones_if_known.T / np.maximum(known.T @ known, 1)
+    X = np.unique(X, axis=0)
+    yes, no, out = X == 1, X == 0, {}
+    together = yes.T.astype(int) @ yes.astype(int) > 0
+    apart = (~together & (by_chance >= 3)).astype(int)
+    trio = (apart == 1) & (apart @ apart > 0)
+
+    def complete(chosen: list[int], unanswered: np.ndarray, tries: list[int]) -> list[int]:
+        """Add columns that never overlap until every row has its answer; [] if none fit."""
+        if not unanswered.any():
+            return chosen
+        for k in np.flatnonzero(yes[np.argmax(unanswered)]):
+            tries[0] -= 1
+            if tries[0] < 0:
+                break
+            if not together[k, chosen].any() and (
+                    found := complete([*chosen, k], unanswered & no[:, k], tries)):
+                return found
+        return []
+
+    for j, name in enumerate(names):
+        found = [] if name in out else complete([j], no[:, j], [1000])
+        if len(found) > 1:
+            out |= {names[k]: {names[i] for i in found if i != k} for k in found}
+        if trio[j].any():
+            out[name] = out.get(name, set()) | {names[i] for i in np.flatnonzero(trio[j])}
+    return out
+
+
+def switched_off_copies(
+    df: pd.DataFrame, t: np.ndarray, columns: Collection[str]
+) -> dict[str, str]:
+    """Products of another column and a dummy for some periods, with their role in words.
+
+    Tables made for regressions carry them (log distance times "sold in 1981"). In the other
+    periods they are zero for everybody, so they would "jump" wherever the original is large.
+    """
+    out, period = {}, pd.factorize(t)[0]
+    numbers = {c: df[c].to_numpy(dtype=float) for c in df.select_dtypes("number").columns}
+    for c in columns:
+        x = numbers[c]
+        on = pd.Series(x != 0).groupby(period).transform("any").to_numpy()
+        if on.all() or not on.any() or np.unique(x[on]).size == 1:
+            continue
+        for other, y in numbers.items():
+            if other != c and (y[~on] != 0).any() and np.array_equal(y[on], x[on], equal_nan=True):
+                out[c] = f"{other}, set to zero in other periods"
+                break
+    return out
+
+
+def made_for_regressions(
+    df: pd.DataFrame, t: np.ndarray, unit: str, columns: Collection[str]
+) -> dict[str, str]:
+    """Columns that only combine units and time (a trend for one state), with their role in words.
+
+    They follow a straight line in every unit, or one and the same path of three or more values
+    in all units in which they change at all. Nothing that was measured does that, and as an
+    outcome a trend for one state "breaks away" from all others.
+    """
+    ids, out = pd.factorize(df[unit])[0], {}
+    for c in columns:
+        cells = _cells(ids, t, pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float))
+        Y = cells.pivot(index="u", columns="t", values="mean")
+        periods, Y = Y.columns.to_numpy(dtype=float), Y.to_numpy()
+        tiny = 1e-9 * float(np.nanmax(np.abs(Y), initial=0.0))
+        Y = Y[np.nanmax(Y, axis=1) - np.nanmin(Y, axis=1) > tiny] if tiny else Y[:0]
+        seen = np.isfinite(Y)
+        if not len(Y) or np.median(seen.sum(axis=1)) < 4:
+            continue
+        x = np.where(seen, periods, np.nan)
+        x -= np.nanmean(x, axis=1, keepdims=True)
+        y = Y - np.nanmean(Y, axis=1, keepdims=True)
+        slope = np.nansum(x * y, axis=1, keepdims=True) / np.nansum(x**2, axis=1, keepdims=True)
+        if np.nanmax(np.abs(y - slope * x)) <= tiny:
+            out[c] = f"a straight line over time in every {unit}"
+            continue
+        rest, _ = _gaps(np.where(seen, Y, 0.0), seen, np.full(len(Y), np.inf), periods)
+        path = Y[np.argmax(seen.sum(axis=1))]
+        if np.nanmax(np.abs(rest)) <= tiny and np.unique(path[np.isfinite(path)]).size >= 3:
+            out[c] = f"made of {unit} and time: where it changes, it always changes in the same way"
+    return out
+
+
+def _is_fixed(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> bool:
+    by_unit = _cells(ids, t, p).groupby("u")
+    return bool(by_unit.size().max() > 1 and
+                (by_unit["min"].min() == by_unit["max"].max()).all())
+
+
+def _is_cut(x: pd.Series, p: np.ndarray) -> bool:
+    """Is a yes/no column "more (or less) than so many" of a number? Then nobody chose the group."""
+    if not pd.api.types.is_numeric_dtype(x):
+        return False
+    sides = [x[p == side].dropna() for side in (0, 1)]
+    return sides[0].max() < sides[1].min() or sides[1].max() < sides[0].min()
+
+
+def _switch(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> tuple[bool, np.ndarray, int] | None:
+    """(ends, on, units left out) when units switch a yes/no column once.
+
+    A unit that later switches back counts until then. In a period of a switch
+    some rows, or some months, may still be without the policy; it is skipped.
+    """
+    c, size = _cells(ids, t, p), int(ids.max()) + 1
+    value = np.where(c["mean"] >= 1 - ODD, 1, np.where(c["mean"] <= ODD, 0, -1))
+    pure = value >= 0
+    u, when, v = c["u"].to_numpy()[pure], c["t"].to_numpy()[pure], value[pure]
+    if u.size < 2:
+        return None
+    same = u[1:] == u[:-1]
+    ups = np.bincount(u[1:][same & (v[1:] > v[:-1])], minlength=size)
+    downs = np.bincount(u[1:][same & (v[1:] < v[:-1])], minlength=size)
+    start = np.full(size, -1)
+    start[u[::-1]] = v[::-1]
+    moved, row = ups + downs > 0, np.where(ids >= 0, ids, 0)
+    ways = []
+    for old, to in ((0, ups), (1, downs)):
+        once = moved & (start == old) & (to == 1)
+        if not _oddballs(moved, once):
+            ways.append((once | (~moved & (start == old)), once, old))
+    if not ways:
+        return None
+    used, once, old = max(ways, key=lambda way: way[0].sum())  # keeps the most units
+    begin = _first(size, u, np.where(v != old, when, np.inf))
+    back = _first(size, u, np.where((v == old) & (when > begin[u]), when, np.inf))
+    before = -_first(size, u, np.where(when < begin[u], -when, np.inf))
+    last = -_first(size, u, np.where((v != old) & (when < back[u]), -when, np.inf))
+    odd_u, odd_t = c["u"].to_numpy()[~pure], c["t"].to_numpy()[~pure]
+    turning = once[odd_u] & (((odd_t > before[odd_u]) & (odd_t < begin[odd_u]))
+                             | ((odd_t > last[odd_u]) & (odd_t < back[odd_u])))
+    if (~turning).sum() > ODD * len(c):
+        return None  # rows of one unit and period differ: take-up, not a policy
+    on = np.where(once[row] & (t >= begin[row]), 1.0, 0.0)
+    skip = once[row] & (((t > before[row]) & (t < begin[row]))
+                        | ((t > last[row]) & np.isfinite(back[row])))
+    on[(ids < 0) | ~used[row] | skip] = np.nan
+    return bool(old), on, int(np.unique(u).size - used.sum())
+
+
+def _by_parts_of_periods(ids: np.ndarray, t: np.ndarray, x: np.ndarray) -> bool:
+    """Is this share really a yes/no state, 0.25 when it began in October?
+
+    Then nearly all values are 0 or 1, and what lies between is a single period.
+    """
+    c = _cells(ids, t, x)
+    u, part = c["u"].to_numpy(), ((c["mean"] > 0) & (c["mean"] < 1)).to_numpy()
+    in_a_row = part[1:] & part[:-1] & (u[1:] == u[:-1])
+    return bool(0 < part.mean() <= 1 - MOSTLY and in_a_row.sum() <= ODD * part.sum()
+                and (c["max"] - c["min"]).max() == 0)
+
+
+def _steps(
+    ids: np.ndarray, t: np.ndarray, x: np.ndarray, declared: bool
+) -> list[tuple[str, np.ndarray, int]]:
+    """("higher" or "lower", on, units left out) when a number set by rule steps in some units.
+
+    Set by rule means that apart from the step it changes by exactly the same
+    amount everywhere (often by nothing), which measured quantities never do. In
+    fewer than five periods the two cannot be told apart, so the column must then be
+    ``declared`` as the treatment; such a column may also step more than once.
+    """
+    c, size, unit = _cells(ids, t, x), int(ids.max()) + 1, 1e-6 * float(np.nanmax(np.abs(x)))
+    if unit == 0 or np.mean(c["max"] - c["min"] <= unit) < 1 - ODD:
+        return []
+    u, when, v = (c[k].to_numpy() for k in ("u", "t", "mean"))
+    same = u[1:] == u[:-1]
+    d = pd.DataFrame({"u": u[1:][same], "a": when[:-1][same], "b": when[1:][same],
+                      "step": np.round((v[1:] - v[:-1])[same] / unit)})
+    long = d.groupby("u").size().median() >= 4 if len(d) else False
+    if not (long or declared) or d.empty:
+        return []
+    if long:  # a steady trend is no step
+        d["step"] -= d.groupby("u")["step"].transform("median")
+    usual = d.groupby(["a", "b"])["step"].transform(
+        lambda s: 0.0 if (s.abs() <= 1).any() else s.mode().iloc[0])
+    dev = (d["step"] - usual).to_numpy()
+    moves = np.abs(dev) > 1
+    who, sign = d["u"].to_numpy()[moves], np.sign(dev[moves])
+    n = np.bincount(who, minlength=size)
+    net = np.bincount(who, weights=sign, minlength=size)
+    tidy = (n > 0) & (np.abs(net) == n) & (declared | (n == 1))
+    if _oddballs(n > 0, tidy):
+        return []
+    begin = _first(size, who, d["b"].to_numpy()[moves])
+    row, out = np.where(ids >= 0, ids, 0), []
+    for word, way in (("higher", 1), ("lower", -1)):
+        mine = tidy & (np.sign(net) == way)
+        if mine.any():
+            on = np.where(mine[row] & (t >= begin[row]), 1.0, 0.0)
+            on[(ids < 0) | ((n > 0) & ~mine)[row]] = np.nan
+            out.append((word, on, int(((n > 0) & ~mine).sum())))
+    return out
+
+
+def _one_of_each(
+    policies: list[Policy], units: dict[str, np.ndarray], t: np.ndarray
+) -> tuple[list[Policy], dict[str, str]]:
+    """The policies that say something of their own, and what the other columns repeat.
+
+    A column whose name contains that of a policy and that starts with it in every
+    unit, or the same few periods later or earlier, is its copy, lag, lead or change.
+    Under another name it may be a second policy, but no data can tell the two apart:
+    the one that lasts longer is kept and names the other (``together``).
+    """
+    periods, roles = np.unique(t[np.isfinite(t)]), {}
+    starts = {p.name: p.dates(units[p.unit], t) for p in policies}
+
+    def delay(p: Policy, q: Policy) -> int | None:
+        """By how many periods q follows p, if by the same number in every unit."""
+        a, b = starts[p.name].align(starts[q.name], join="inner")
+        if p.unit != q.unit or not np.isfinite(a).any() or not np.isfinite(b).any():
+            return None
+        a, b = (np.where(np.isfinite(x), np.searchsorted(periods, x), 10**6) for x in (a, b))
+        for k in range(-4, 5):
+            due = np.where((a + k < 0) | (a + k >= periods.size), 10**6, a + k)
+            if np.array_equal(due, b):
+                return k
+        return None
+
+    kept: list[Policy] = []
+    for q in sorted(policies, key=lambda q: len(q.column)):
+        for p in kept:
+            k = delay(p, q) if p.column.lower() in q.column.lower() else None
+            if k or (k == 0 and (q.on == 1).sum() <= (p.on == 1).sum()):
+                roles[q.column] = f"repeats {p.name}" + (
+                    f", {abs(k)} period{'s' * (abs(k) > 1)} {'later' if k > 0 else 'earlier'}"
+                    if k else "")
+                break
+        else:
+            kept.append(q)
+    own: list[Policy] = []
+    for q in sorted(kept, key=lambda q: (-(q.on == 1).sum(), policies.index(q))):
+        i = next((i for i, p in enumerate(own) if delay(p, q) == 0), None)
+        if i is None:
+            own.append(q)
+        else:
+            own[i] = replace(own[i], together=(*own[i].together, q.name))
+            roles[q.column] = f"starts in the same units at the same time as {own[i].name}"
+    order = [p.name for p in policies]
+    return sorted(own, key=lambda p: order.index(p.name)), roles
+
+
+def _names_a_treatment(column: str) -> bool:
+    return any(w.startswith(("treat", "expos", "interven", "reform", "program"))
+               or w in ("policy", "law") for w in name_words(column))
+
+
+def read_policies(
+    df: pd.DataFrame, t: np.ndarray, units: Sequence[str], wanted: Collection[str], *,
+    flags: Collection[str] = (), numbers: Collection[str] = (), named: Collection[str] = (),
+    levels: Collection[str] = (), keep_units: bool = False,
+) -> Reading:
+    """Read every policy recorded in the ``wanted`` columns of ``df``.
+
+    ``t`` holds the period of each row and ``units`` the columns that may take a
+    policy up, coarsest first (:func:`unit_columns`). ``flags`` are further yes/no
+    columns that may name the group or the date of a wanted one. ``numbers`` are
+    measured columns, read as policies only if they step once and are set by rule.
+    ``named`` are columns that somebody called a treatment. ``levels`` are columns that
+    become a unit only if a policy turns out to be decided by their values, such as the
+    number of a state. With ``keep_units`` such a policy stays with its unit and only
+    names the column (``Policy.shared``).
+    """
+    out = Reading()
+    order = [*units, *(c for c in levels if c not in units)]
+    ids = {u: pd.factorize(df[u])[0] for u in order}
+    dates: dict[str, tuple[float, np.ndarray]] = {}  # column -> its date, 1 while it lasts
+    full: set[str] = set()  # those that start or end in the middle of a period
+    fixed: dict[str, np.ndarray] = {}
+    slips: dict[str, np.ndarray] = {}  # column -> rows whose value contradicts its neighbours
+
+    def decided_by(
+        read: Callable[[np.ndarray], list], skip: Collection[str] = ()
+    ) -> tuple[str | None, list, tuple[str, int] | None]:
+        """(unit, what ``read`` finds at its level, the column that decided if it is another).
+
+        From the finest units to the coarsest groups, as long as units decide together.
+        """
+        unit, found, shared = None, [], None
+        finest_first = sorted((u for u in reversed(order) if u not in skip),
+                              key=lambda u: -ids[u].max())
+        followed = any(ids[u].max() > 1 for u in units if u not in skip)
+        for u in finest_first:
+            if (unit is None and followed and u not in units) or not (now := read(ids[u])):
+                continue
+            if _all_at_once(df[u], ids[u], t, now[0][1], unit is not None or u in units):
+                return None, [], None
+            if unit is None:
+                rows = _cells(ids[u], t, np.ones(t.size)) if u in units else pd.Series(
+                    t).groupby([ids[u], t]).size()
+                if u in units or (rows.median() >= 3
+                                  and not _only_dates(df[u], ids[u], t, now[0][1])):
+                    unit, found = u, now
+                continue
+            pairs = np.unique(np.c_[ids[unit], ids[u]], axis=0)
+            if len(pairs) == ids[unit].max() + 1 == ids[u].max() + 1:  # another name for them
+                unit, found = (unit, found) if keep_units else (u, now)
+            elif len(now) == len(found) and all(
+                    _together(ids[unit], ids[u], t, a[1], b[1])
+                    and not _only_dates(df[u], ids[u], t, b[1])
+                    for a, b in zip(found, now, strict=True)):
+                if keep_units:
+                    shared = u, int(np.unique(ids[u][now[0][1] == 1]).size)
+                else:
+                    unit, found = u, now
+        if unit is None or shared is not None:
+            return unit, found, shared
+        own = ids[unit]
+        on = np.where(np.isin(own, own[found[0][1] == 1]), found[0][1], np.nan)  # treated units
+        for u in reversed(finest_first):
+            if ids[u].max() < own.max() and (n := _decisions(own, ids[u], t, on)) and (
+                    not _only_dates(df[u], ids[u], t, on)):
+                break
+        else:
+            return unit, found, None
+        for part in () if keep_units else (*reversed(finest_first), *yes_no):
+            if part in (u, unit, *skip) or (part in yes_no and part in out.roles):
+                continue
+            i = ids[part] if part in ids else np.nan_to_num(yes_no[part], nan=-1).astype(int)
+            both = np.where((ids[u] >= 0) & (i >= 0), ids[u] * (i.max() + 1) + i, -1)
+            both[both >= 0] = np.unique(both[both >= 0], return_inverse=True)[1]
+            if both.max() < own.max() and (now := read(both)) and _together(
+                    own, both, t, found[0][1], now[0][1]):
+                name = f"{u} and {part}"
+                ids[name] = both
+                out.combined[name] = np.array(
+                    [None if k < 0 else f"{plain(a)} and {plain(b)}"
+                     for k, a, b in zip(both, df[u], df[part], strict=True)], dtype=object)
+                return name, now, None
+        return unit, found, (u, n)
+
+    def switches(p: np.ndarray) -> Callable[[np.ndarray], list]:
+        """Reads a yes/no column: [("end of" or "", on, units left out)]."""
+        return lambda i: [] if (f := _switch(i, t, p)) is None else [("end of" * f[0], *f[1:])]
+
+    def add(name: str, column: str, unit: str, on: np.ndarray, left_out: int,
+            shared: tuple[str, int] | None = None, guessed: bool = False) -> bool:
+        pairs = [u for u in units if u != unit and ids[u].max() == 1]
+        wrong = slips.get(column, np.zeros(t.size, dtype=bool))
+        on = np.where(wrong, np.nan, on)
+        p = Policy(name, column, unit, on, left_out,
+                   len(np.unique(np.c_[ids[unit], t][wrong], axis=0)),
+                   next((u for u in pairs if _switch(ids[u], t, on) is not None), None),
+                   guessed=guessed, shared=shared)
+        first = p.dates(ids[unit], t)
+        n1 = int(np.isfinite(first).sum())
+        if n1 == first.size and first.nunique() == 1:
+            return False  # all at once: nobody to compare with
+        out.policies.append(p)
+        when = np.unique(first[np.isfinite(first)])
+        span = show_time(when[0]) + (f" to {show_time(when[-1])}" if when.size > 1 else "")
+        if not guessed:
+            out.roles[column] = f"policy: starts in {n1} of {first.size} values of {unit} ({span})"
+        return True
+
+    def number(c: str) -> np.ndarray:
+        return pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+
+    yes_no = {c: p for c in dict.fromkeys((*wanted, *flags))
+              if set(np.unique((p := number(c))[np.isfinite(p)])) == {0.0, 1.0}}
+    out.roles |= _dummies(yes_no, t, ids, df, named)
+    out.one_of = one_of({c: x for c, x in yes_no.items() if c not in out.roles})
+    for c, p in yes_no.items():
+        if c in out.roles:
+            continue
+        wrong = [_slips(ids[u], t, p) for u in units if u != c]
+        slips[c] = np.any(wrong, axis=0) & np.isfinite(p) if wrong else np.zeros(t.size, dtype=bool)
+        p = np.where(slips[c], np.nan, p)
+        if (everybody := _for_everybody(t, p)) is not None:
+            if everybody[0] is None:
+                out.roles[c] = "comes and goes for everybody: nobody to compare with"
+            else:
+                dates[c] = everybody
+        elif any(_is_fixed(ids[u], t, p) for u in order if u != c and (
+                u in units or c in named or _names_a_treatment(c) or not _is_cut(df[u], p))):
+            fixed[c] = p
+        elif c in wanted:
+            unit, found, shared = decided_by(switches(p), skip=(c,))
+            if found:
+                ((label, on, left),) = found
+                if not add(f"{label} {c}".strip(), c, unit, on, left, shared):
+                    dates[c] = float(np.min(t[on == 1])), on
+            elif (everybody := _for_everybody(t, p, within=True)) is not None:
+                dates[c] = everybody
+                full.add(c)
+            elif c in units:  # no ids in this table: the column is the only group there is
+                fixed[c] = p
+            else:
+                out.take_up.append(c)
+                out.roles[c] = "take-up: differs within units and periods, or comes and goes"
+    for c in dict.fromkeys((*[w for w in wanted if w not in {*out.roles, *dates, *fixed}],
+                            *numbers)):
+        x = number(c)
+        if np.unique(x[np.isfinite(x)]).size < 2:
+            out.roles[c] = "the same in every row"
+            continue
+        # a share is a law when it lies between 0 and 1 only while units switch
+        share = np.nanmin(x) == 0 and np.nanmax(x) == 1
+        copied = [u for u in order if _is_multiple(x, number(u))]
+        unit, found, shared = decided_by(switches(x), copied) if share else (None, [], None)
+        if not found:
+            unit, found, shared = decided_by(
+                lambda i, x=x, c=c: _steps(i, t, x, c in wanted), copied)
+        for label, on, left in found:
+            add(f"{label} {c}".strip(), c, unit, on, left, shared)
+        if not found:
+            if share and any(_by_parts_of_periods(ids[u], t, x) for u in units):
+                out.roles[c] = "a law by parts of years that starts and ends more than once"
+            elif c in wanted:
+                out.take_up.append(c)
+                out.roles[c] = "take-up: a quantity without one clear step per unit"
+    marks = _event_study(yes_no, out.policies, ids, t)
+    out.roles |= marks
+    out.policies = [p for p in out.policies if p.column not in marks]
+    out.take_up = [c for c in out.take_up if c not in marks]
+    dates = {c: d for c, d in dates.items() if c not in marks}
+    out.policies, repeated = _one_of_each(out.policies, ids, t)
+    out.roles |= repeated
+
+    # a fixed group and a date make a policy, unless a policy column already says so
+    for c, (d, _) in dates.items():
+        out.roles[c] = (f"changes for everybody in {show_time(d)}"
+                        + ", the first full period" * (c in full) + ": nobody to compare with")
+    for c in fixed:
+        out.roles[c] = "a fixed group: says who, but not when"
+    known = {float(d) for p in out.policies for d in p.dates(ids[p.unit], t)}
+    open_dates = {c: when for c, when in dates.items() if when[0] not in known}
+    periods = np.unique(t[np.isfinite(t)])
+    treated = [c for c in fixed if c in named or _names_a_treatment(c)]
+    two_waves = not dates and periods.size == 2 and not out.policies
+    if two_waves:  # then "after" is the later one, for a group known to be treated
+        open_dates["the later wave"] = float(periods[1]), (t == periods[1]).astype(float)
+    before = len(out.policies)
+    for c, p in fixed.items():
+        if two_waves and treated and c not in treated:
+            continue
+        for s, (date, lasts) in open_dates.items():
+            if c not in wanted and s not in wanted:
+                continue
+            unit, found, shared = decided_by(switches(p * lasts))
+            if found and add(f"{c} ({show_time(date)})", c, unit, *found[0][1:], shared,
+                             guessed=two_waves and c not in treated) and s in dates:
+                out.roles[s] = f"gives the date for {c}"
+    if not out.policies:
+        out.groups = [c for c in fixed if c in wanted]
+    if len(out.policies) == before:
+        out.everyone = {c: d for c, (d, _) in open_dates.items() if c in dates}
+    return out

@@ -99,6 +99,16 @@ def test_wide_ranging_positive_columns_are_scanned_on_a_log_scale():
     assert build_table(_models())["Training time (hours)"].transform in ("identity", "log10")
 
 
+def test_skewed_positive_columns_are_scanned_on_a_log_scale_and_others_are_not():
+    rng = np.random.default_rng(0)
+    t = build_table(pd.DataFrame({"price": np.exp(rng.normal(4, 0.6, 800)).round(2),
+                                  "age": rng.uniform(18, 90, 800).round(),
+                                  "score": rng.normal(500, 100, 800).round(),
+                                  "balance": rng.normal(0, 500, 800).round()}))
+    assert t["price"].transform == "log10"
+    assert {t[c].transform for c in ("age", "score", "balance")} == {"identity"}
+
+
 def test_every_column_is_used_or_explained():
     df = _models()
     t = build_table(df)

@@ -10,6 +10,15 @@ per-point noise, and back-transform the latent posterior by the log-normal
 mean ``exp(m + v/2)``, floored at ``floor_frac * median(finite SE^2)`` --
 data-scaled, never an absolute constant (audit 24 lineage).
 
+A local effect is the ratio of two jumps, outcome over treatment, and most of
+the luck in its SE sits in the second one: ``log SE^2`` moves by ``-2 log jump``,
+which adds the variance ``4 / t^2`` for a jump with the t statistic ``t`` (delta
+method). It matters because the same luck moves the effect. Where an unseen
+trait drives treatment and outcome, a jump that is large by chance pulls the
+effect to the plain comparison and makes its SE small, so weights by the plain
+SE^2 favor the wrong places; about half of the error that was left after
+measuring in fresh rows came from this.
+
 Conventions that bind here (docs/math_audit_final.md + house rules):
 
 - the SE^2 are estimated (HC1 upstream), never treated as known independent
@@ -52,6 +61,7 @@ def smooth_noise(
     df: np.ndarray | None,
     rng: np.random.Generator,
     floor_frac: float = 1e-3,
+    first_stage_t: np.ndarray | None = None,
 ) -> np.ndarray:
     """Smooth per-experiment SE^2 via the chi-square measurement-model GP.
 
@@ -63,6 +73,10 @@ def smooth_noise(
         2SLS); ``None`` selects the pooled-variance fallback (docstring above).
     rng : explicit numpy Generator (GP restart draws).
     floor_frac : floor = ``floor_frac * median(finite se2)`` -- data-scaled.
+    first_stage_t : (u,) t statistics of the treatment jumps when the effects are
+        ratios of jumps (module docstring). Places with ``t^2 < 10`` take no part
+        and keep their own SE^2: the approximation fails there, and the large SE
+        is the only sign that the ratio is wild.
 
     Returns
     -------
@@ -103,14 +117,19 @@ def smooth_noise(
     floor = float(floor_frac) * float(np.median(se2[finite_se2])) if finite_se2.any() else np.nan
 
     train = np.isfinite(v) & np.isfinite(meas_var) & np.all(np.isfinite(X), axis=1)
-    if int(train.sum()) < 2:
-        # degenerate: nothing to smooth from -- NaN, never 0.0
-        return np.full(u, np.nan)
-
-    gp = HeteroskedasticGP.fit(X[train], v[train], meas_var[train], rng=rng)
-    post = gp.posterior(X)  # non-finite X rows propagate NaN at those indices only
-    post_var = np.maximum(np.diag(post.cov), 0.0)  # clip roundoff negatives
-    out = np.exp(post.mean + 0.5 * post_var)  # log-normal mean back-transform
+    own = np.zeros(u, dtype=bool)  # places that keep their own SE^2
+    if first_stage_t is not None:
+        t2 = np.asarray(first_stage_t, dtype=float).ravel() ** 2
+        own = ~(t2 >= 10.0)
+        if np.count_nonzero(train & ~own) < 2:
+            own[:] = True  # nothing to compare a clear place with
+        meas_var = meas_var + np.divide(4.0, t2, out=np.zeros(u), where=~own)
+        train &= ~own
+    out = np.where(own, se2, np.nan)  # NaN, never 0.0, when there is nothing to smooth from
+    if np.count_nonzero(train) >= 2:
+        gp = HeteroskedasticGP.fit(X[train], v[train], meas_var[train], rng=rng)
+        post = gp.posterior(X, full_cov=False)  # non-finite X rows propagate NaN, only there
+        out[~own] = np.exp(post.mean + 0.5 * post.var)[~own]  # log-normal mean
     out = np.maximum(out, floor)  # NaN propagates through maximum
     out[~finite_se2] = np.nan
     return out

@@ -1,8 +1,8 @@
 """CLI ``natex survey`` + seeded determinism (phase survey task 9).
 
-Contract under test: one command runs the full seven-family survey and prints
-a fixed-width verdict table (FAMILY 9 / STATUS 12 / REASON truncated to 70)
-followed by the report path and ``survey: <out>/survey.json``; exit 0 whenever
+Contract under test: one command runs the search and all seven families. It prints
+what the search found, best first, then the verdict of every family with its whole
+reason, then the paths of the report and of ``survey.json``; exit 0 whenever
 survey.json was written (failed families are a recorded outcome, not a CLI
 failure). ``--cutoff/--threshold COL=VALUE`` and ``--instrument COL`` parse in
 the CLI (malformed pair -> exit 2 naming the offending item) and reach the
@@ -17,15 +17,18 @@ different-seed check needs a statistic that actually moves with the seed: with
 the plain synthetic CSV every executed number happens to be seed-pinned (the
 scan llr is deterministic, rdd p sits at the replica ceiling, and the plugin
 lasso refuses the weak x1 instrument, leaving only split-size constants), so
-the determinism fixture adds a strong constructed instrument column iv1 —
-then the iv family's F/tau/partial_r2 ride on the honest split drawn from the
-family sub-generator (calibrated through the CLI across seeds 0-3: iv tau
-0.221/0.222/0.272/0.240, first-stage F 579/696/607/610 — all distinct).
+the determinism fixture adds two strong constructed instruments, iv1 and iv2 —
+then the iv family's F/tau/partial_r2 ride on the honest split, drawn from the
+family sub-generator, that picks among them. One instrument alone would not
+do: it is not picked from anything, so the family uses all rows and gives the
+same answer for every seed.
 """
 
 import json
 
 import numpy as np
+import pandas as pd
+import typer
 from typer.testing import CliRunner
 
 from natex.cli import app
@@ -34,7 +37,7 @@ from natex.survey.registry import FAMILY_ORDER
 
 runner = CliRunner()
 
-_FAST = ["--q", "9", "--k", "25"]  # small explicit test budget (plan task 5)
+_FAST = ["--q", "9", "--k", "25", "--replicas", "19", "--workers", "1"]  # small test budget
 
 
 def _write_synthetic_csv(root):
@@ -59,13 +62,18 @@ def test_cli_survey_smoke(tmp_path):
     )
     assert result.exit_code == 0, result.output
 
-    # 7 fixed-width family lines: FAMILY padded to 9, STATUS padded to 12.
+    # one verdict per family with its whole reason, which used to stop after 70 characters
     lines = result.output.splitlines()
+    survey = json.loads((out / "survey.json").read_text("utf-8"))
+    said = " ".join(result.output.split())
     for name in FAMILY_ORDER:
-        fam_lines = [ln for ln in lines if ln.startswith(f"{name:<9}")]
+        fam_lines = [ln for ln in lines if ln.startswith(f"{name:<10}")]
         assert len(fam_lines) == 1, f"expected one {name} verdict line:\n{result.output}"
-        assert len(fam_lines[0]) <= 9 + 12 + 70  # reason truncated terminal-safe
-    assert "report: " in result.output
+        fam = survey["families"][name]
+        assert f"{name} {fam['status']} {' '.join(fam['reason'].split())}" in said
+    assert max(map(len, lines[1:-2])) <= 110
+    assert "questions asked" in lines[0]  # the search comes first
+    assert f"report: {out / 'report.html'}" in result.output
     assert f"survey: {out / 'survey.json'}" in result.output
 
     assert (out / "survey.json").exists()
@@ -127,18 +135,17 @@ def _key_numbers(payload):
 
 
 def test_cli_survey_deterministic(tmp_path):
-    # Strong constructed instrument for T: selected at every seed, and its
-    # estimates ride on the rng-drawn honest split (module docstring
-    # calibration). NO decoy column here — the intake ranks the decoy as the
-    # treatment, which would starve iv1 of its first stage.
+    # Two strong constructed instruments for T: picked at every seed, and their
+    # estimates ride on the rng-drawn honest split (module docstring).
     ds, _ = make_synthetic(
         n=300, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
     )
     df = ds.df.copy()
     df["iv1"] = 2.0 * df["T"] + np.random.default_rng(2).normal(0, 0.5, len(df))
+    df["iv2"] = df["T"] + np.random.default_rng(3).normal(0, 0.5, len(df))
     csv = tmp_path / "synthetic_iv.csv"
     df.to_csv(csv, index=False)
-    flags = [*_FAST, "--instrument", "iv1"]
+    flags = [*_FAST, "--instrument", "iv1", "--instrument", "iv2"]
     outs = {}
     for label, seed in (("a", 0), ("b", 0), ("c", 1)):
         out = tmp_path / label
@@ -163,6 +170,34 @@ def test_cli_survey_unknown_backend(tmp_path):
     assert result.exit_code == 2
     assert "bogus" in result.output
     assert not (tmp_path / "out" / "survey.json").exists()
+
+
+def test_cli_survey_takes_one_value_of_a_category_as_the_treatment(tmp_path, monkeypatch):
+    """The file has a column tier; "tier = gold" is made when it is read."""
+    rng = np.random.default_rng(0)
+    csv, asked = tmp_path / "customers.csv", []
+    pd.DataFrame({"points": rng.normal(size=90), "tier": rng.choice(["basic", "silver", "gold"], 90)}
+                 ).to_csv(csv, index=False)
+
+    def stop(*args, treatment, **kwargs):
+        asked.append(treatment)
+        raise typer.Exit
+
+    monkeypatch.setattr("natex.cli.run_survey", stop)
+    assert runner.invoke(app, ["survey", str(csv), "--treatment", "tier = gold"]).exit_code == 0
+    refused = runner.invoke(app, ["survey", str(csv), "--treatment", "tier = bronze"])
+    assert refused.exit_code == 2 and "no column 'tier = bronze'" in refused.output
+    assert asked == ["tier = gold"]
+
+
+def test_cli_survey_says_which_value_of_a_category_to_name(tmp_path):
+    csv = tmp_path / "customers.csv"
+    pd.DataFrame({"points": np.arange(90.0), "tier": np.tile(["basic", "silver", "gold"], 30)}
+                 ).to_csv(csv, index=False)
+    refused = runner.invoke(app, ["survey", str(csv), "--treatment", "tier", "--out",
+                                  str(tmp_path / "out")])
+    assert refused.exit_code == 2 and "Traceback" not in refused.output
+    assert "the treatment tier has 3 values" in refused.output and "tier = " in refused.output
 
 
 def test_cli_survey_repeated_cutoffs_on_one_column_all_run(tmp_path):

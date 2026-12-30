@@ -139,30 +139,15 @@ def test_rdd_auto_single_config(tmp_path):
     assert payload["guidance_log_path"] is None
 
 
-def test_issue_21_coarse_budget_uses_procedure_matched_replicas(monkeypatch):
-    """Issue #21: with budget['coarse'] on, the observed statistic is a
-    coarse-to-fine max (treatment-adaptively localized center subset), so
-    every null replica must rerun the same coarse-to-fine search on its own
-    T* — a full-resolution replica rescan has a stochastically larger max
-    and inflates the p-value."""
-    captured = {}
-    real = discover_mod.randomization_test
+def test_coarse_budget_changes_nothing_for_discontinuities():
+    """Issue #21 matched the replicas of a coarse-to-fine scan to the coarse-to-fine
+    statistic. The search now always uses all rows, so there is nothing left to match:
+    the budget keys of ``lord3_scan`` must not change what is found."""
+    def run(budget) -> dict:
+        rep = discover(_rdd_dataset(), rng=np.random.default_rng(1), budget=budget)
+        return [rec.to_dict() for rec in rep.configs]
 
-    def spy(ds, res, **kw):
-        captured["search"] = kw.get("search")
-        return real(ds, res, **kw)
-
-    monkeypatch.setattr(discover_mod, "randomization_test", spy)
-    rep = discover(_rdd_dataset(), rng=np.random.default_rng(1),
-                   budget={**SMALL, "coarse": True, "n_coarse": 100})
-    assert callable(captured["search"])
-    rec = rep.configs[0]
-    assert rec.status == "scanned"
-    assert rec.p_value is not None and 0.0 < rec.p_value <= 1.0
-
-    # Without coarse, the default full-resolution rescan path is unchanged.
-    discover(_rdd_dataset(), rng=np.random.default_rng(1), budget=SMALL)
-    assert captured["search"] is None
+    assert str(run({**SMALL, "coarse": True, "n_coarse": 100})) == str(run(SMALL))
 
 
 def test_no_phantom_guidance_log_path_without_backend(tmp_path):
@@ -308,18 +293,23 @@ def test_invalid_plan_candidate_recorded_not_dropped():
     assert rep.searched["n_total"] == 2
 
 
+def _fail_for_treatment(monkeypatch, names, t):
+    """Make the named search functions raise when they are asked about treatment ``t``."""
+    for name in names:
+        real = getattr(discover_mod, name)
+
+        def flaky(vs, treatment, *args, real=real, **kwargs):
+            if np.array_equal(treatment, t):
+                raise ValueError("synthetic scan failure")
+            return real(vs, treatment, *args, **kwargs)
+
+        monkeypatch.setattr(discover_mod, name, flaky)
+
+
 def test_failed_config_isolated_and_llr_p_null_in_json(monkeypatch):
-    real = discover_mod.lord3_scan
-    calls = {"n": 0}
-
-    def flaky(ds, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise ValueError("synthetic scan failure")
-        return real(ds, **kwargs)
-
-    monkeypatch.setattr(discover_mod, "lord3_scan", flaky)
-    rep = discover(_rdd_dataset_with_decoy(), search_plan=_two_candidate_plan(),
+    ds = _rdd_dataset_with_decoy()
+    _fail_for_treatment(monkeypatch, ["search_along", "search_across"], ds.T)
+    rep = discover(ds, search_plan=_two_candidate_plan(),
                    rng=np.random.default_rng(4), budget=SMALL)
     first, second = rep.configs
     assert first.status == "failed"
@@ -332,98 +322,62 @@ def test_failed_config_isolated_and_llr_p_null_in_json(monkeypatch):
     assert rep.best() is second
 
 
-def test_issue_19_default_k_exceeding_n_fails_config_not_sweep():
-    """Issue #19: on a tiny dataset the default budget k=50 exceeds n;
-    cKDTree.query pads with the sentinel index n and the sweep died with an
-    uncaught IndexError. The config must instead fail with a diagnostic
-    ValueError naming k and n, and the sweep must complete."""
+def test_a_failing_step_never_discards_what_other_steps_found(monkeypatch):
+    ds = _rdd_dataset()
+    _fail_for_treatment(monkeypatch, ["search_across"], ds.T)
+    rep = discover(ds, rng=np.random.default_rng(1), budget=SMALL)
+    rec = rep.configs[0]
+    assert rec.status == "scanned" and "synthetic scan failure" in rec.error
+    # both edges of the treated corner, each found along one variable alone
+    assert {d.where for d in rep.designs} == {"x0 = 0.5", "x1 = 0.5"}
+
+
+def test_issue_19_tiny_table_fails_config_not_sweep():
+    """Issue #19: on a tiny dataset the default budget k=50 exceeds n and the sweep died
+    with an uncaught IndexError. The configuration must fail with a reason that names the
+    number of rows and what is needed, and the sweep must complete."""
     rng = np.random.default_rng(0)
     n = 10
     df = pd.DataFrame({
         "x": np.linspace(-1.0, 1.0, n),
+        "z": rng.normal(size=n),
         "T": rng.normal(size=n),  # continuous treatment
         "y": rng.normal(size=n),
     })
-    ds = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["x"], covariates=["x"]))
-    rep = discover(ds, rng=np.random.default_rng(1))  # default budget: k=50
-    assert all(r.status != "scanned" for r in rep.configs)
-    failed = [r for r in rep.configs if r.status == "failed"]
-    assert failed and all("k=50" in r.error and "10" in r.error for r in failed)
-    assert rep.best_index is None
+    for forcing, needed in ((["x"], "need 20"), (["x", "z"], "need 100 with k=50")):
+        ds = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=forcing,
+                                     covariates=forcing))
+        rep = discover(ds, rng=np.random.default_rng(1))  # default budget: k=50
+        assert [r.status for r in rep.configs] == ["failed"]
+        assert "10 complete rows" in rep.configs[0].error and needed in rep.configs[0].error
+        assert rep.best_index is None
+        assert rep.status == "inconclusive"  # nothing was tested, so nothing is ruled out
 
 
-def test_issue_7_rebuilt_dataset_reserves_every_candidate_outcome(monkeypatch):
-    """Issue #7: a per-candidate rebuilt Dataset put every OTHER candidate's
-    outcome into the covariates, where it fed the background treatment model
-    and its NaNs listwise-deleted scan rows."""
+def test_issue_7_the_search_is_given_treatment_and_running_variables_only():
+    """Issue #7: every column that was no outcome of the candidate entered its background
+    model and listwise deletion. Now no column can enter that the question does not name."""
     df = _rdd_dataset().df.copy()
     rng = np.random.default_rng(5)
     y2 = rng.normal(0.0, 1.0, len(df))
     y2[df["x0"].to_numpy() > np.median(df["x0"])] = np.nan  # poison half the rows
     df["y2"] = y2
+    df["note"] = [f"free text {i}" for i in range(len(df))]
     data = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["x0", "x1"],
-                                   covariates=["x0", "x1"]))
+                                   covariates=["x0", "x1", "y2", "note"]))
     plan = SearchPlan(candidates=[
         DesignCandidate(design="rdd", treatment="T", outcome="y2",
                         forcing=["x0", "x1"], priority=0),
         DesignCandidate(design="rdd", treatment="T", outcome="y",
                         forcing=["x0"], priority=1),
     ])
-    captured = []
-    real = discover_mod.lord3_scan
-
-    def spy(ds, **kw):
-        captured.append(ds)
-        return real(ds, **kw)
-
-    monkeypatch.setattr(discover_mod, "lord3_scan", spy)
     rep = discover(data, search_plan=plan, rng=np.random.default_rng(2), budget=SMALL)
-    # issue #31: the y2 plan candidate no longer absorbs the bound (y, x0, x1)
-    # execution record, so the exhaustive config is scanned as well.
+    # issue #31: the y2 plan candidate does not absorb the bound (y, x0, x1) record
     assert [r.status for r in rep.configs] == ["scanned"] * 3
-    ds0, ds1, ds2 = captured
-    assert "y" not in ds0.spec.covariates  # the other candidate's outcome
-    assert "y2" not in ds0.spec.covariates  # its own outcome, as before
-    assert "y2" not in ds1.spec.covariates
-    assert ds1.n == data.n  # y2's NaNs no longer listwise-delete scan rows
-    assert "y2" not in ds2.spec.covariates
-    assert ds2.n == data.n
-
-
-def test_issue_7_bound_dataset_covariate_outcome_leak_repaired(monkeypatch):
-    """Issue #7: even the candidate that matches the bound spec must not scan
-    with another candidate's outcome sitting in ``spec.covariates``; without a
-    leak the bound dataset still passes through untouched."""
-    df = _rdd_dataset().df.copy()
-    df["y2"] = np.linspace(0.0, 1.0, len(df))
-    data = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["x0", "x1"],
-                                   covariates=["x0", "x1", "y2"]))
-    plan = SearchPlan(candidates=[
-        DesignCandidate(design="rdd", treatment="T", outcome="y",
-                        forcing=["x0", "x1"], priority=0),
-        DesignCandidate(design="rdd", treatment="T", outcome="y2",
-                        forcing=["x0"], priority=1),
-    ])
-    captured = []
-    real = discover_mod.lord3_scan
-
-    def spy(ds, **kw):
-        captured.append(ds)
-        return real(ds, **kw)
-
-    monkeypatch.setattr(discover_mod, "lord3_scan", spy)
-    rep = discover(data, search_plan=plan, rng=np.random.default_rng(2), budget=SMALL)
-    assert [r.status for r in rep.configs] == ["scanned", "scanned"]
-    assert captured[0].spec.covariates == ["x0", "x1"]  # y2 repaired away
-    assert "y" not in captured[1].spec.covariates
-
-    # no cross-candidate outcome, no leak: the bound Dataset passes through
-    clean = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["x0", "x1"],
-                                    covariates=["x0", "x1"]))
-    captured.clear()
-    discover(clean, search_plan=SearchPlan(candidates=[plan.candidates[0]]),
-             rng=np.random.default_rng(2), budget=SMALL)
-    assert captured[0] is clean
+    assert all(r.n_rows_used == len(df) and r.row_loss == {} for r in rep.configs)
+    for rec in rep.configs:
+        ds = discover_mod._dataset_for(data, rec.candidate, {"y", "y2"})
+        assert ds.y is None and ds.spec.covariates == rec.candidate.forcing
 
 
 def test_issue_30_foreign_outcome_missingness_never_truncates_scan_rows():
@@ -487,7 +441,7 @@ def test_did_path_summary_and_effects():
         assert {"tau", "se", "p", "pre_mse", "dose"} <= set(block)
     assert s["searched_windows"] == [4.0]
     assert s["restarts"] == 2
-    assert s["null_kind"] in ("ar1_unit", "iid", "bernoulli")
+    assert s["null_kind"] == "shifted"
     json.loads(rep.to_json())  # serializable (NaN -> null, never 0)
 
 
@@ -507,13 +461,13 @@ def test_issue_36_rdd_summary_records_per_discovery_table():
     assert rec.status == "scanned"
     assert rep.searched["budget"]["report_top_m"] == 20  # default matches res.top(20)
     table = rec.summary["top_discoveries"]
-    assert len(table) == min(rec.n_discoveries, 20)
+    # one row per edge of the treated corner, not one per neighbourhood
+    assert len(table) == rec.n_discoveries == 2
     for row in table:
-        assert set(row) == {"center_z", "llr", "normal", "forcing_influence"}
+        assert {"center_z", "llr", "normal", "forcing_influence"} <= set(row)
         assert set(row["forcing_influence"]) == {"x0", "x1"}
-    # LLR-ranked, and row 0 IS the summary's top discovery
-    llrs = [row["llr"] for row in table]
-    assert llrs == sorted(llrs, reverse=True)
+        assert row["p_corrected"] <= 0.05
+    # row 0 IS the summary's top discovery
     assert table[0]["center_z"] == rec.summary["center_z"]
     assert table[0]["normal"] == rec.summary["normal"]
     assert table[0]["llr"] == rec.summary["llr"]
@@ -521,12 +475,14 @@ def test_issue_36_rdd_summary_records_per_discovery_table():
 
 
 def test_issue_36_report_top_m_budget_key_configures_table_length():
-    rep = discover(_rdd_dataset(), rng=np.random.default_rng(1),
-                   budget={**SMALL, "report_top_m": 2})
+    ds, _ = make_synthetic(n=1000, zeta=6.0, kind="binary", rng=np.random.default_rng(0))
+    rep = discover(ds, rng=np.random.default_rng(1), budget={**SMALL, "report_top_m": 1})
     rec = rep.configs[0]
-    assert rec.n_discoveries > 2  # the cap really binds
-    assert len(rec.summary["top_discoveries"]) == 2
-    assert rep.searched["budget"]["report_top_m"] == 2
+    assert rec.n_discoveries == 2  # the two edges of the treated corner, x0 = 0.5 and x1 = 0.5
+    assert sorted(d.running for d in rep.designs) == [["x0"], ["x1"]]
+    assert all(abs(d.cutoff - 0.5) < 0.02 for d in rep.designs)
+    assert len(rec.summary["top_discoveries"]) == 1
+    assert rep.searched["budget"]["report_top_m"] == 1
 
 
 def test_issue_36_did_summary_records_per_discovery_table():
@@ -734,32 +690,32 @@ def test_guidance_log_one_line_per_hook(rdd_hook_run):
 
 
 def test_issue_1_failed_config_record_carries_row_counts():
-    """Issue #1: a rebuilt config poisoned by a one-sided-missing covariate
-    fails with no trace of the listwise deletion that caused it. The row
-    bookkeeping is stamped at Dataset construction — before the runner — so
-    FAILED records carry it too (they need it most)."""
+    """Issue #1: a configuration without enough complete rows must say what missing values
+    did to its rows. Only the columns it uses can cost rows: ``bad`` costs the configuration
+    along x0 nothing."""
     df = _rdd_dataset().df.copy()
-    df["bad"] = np.where(df["T"].to_numpy() == 1.0, np.nan, 1.0)
+    df["bad"] = np.where(df["T"].to_numpy() == 1.0, np.nan, df["x0"])
     n, n_lost = len(df), int((df["T"] == 1.0).sum())
     data = Dataset(df, DatasetSpec(treatment="T", outcome="y",
                                    forcing=["x0", "x1"], covariates=["x0", "x1"]))
     plan = SearchPlan(candidates=[
-        DesignCandidate(design="rdd", treatment="T", outcome="y",
-                        forcing=["x0"], priority=0),  # unbound: rebuilt covs pull in "bad"
+        DesignCandidate(design="rdd", treatment="T", outcome="y", forcing=["bad"], priority=0),
+        DesignCandidate(design="rdd", treatment="T", outcome="y", forcing=["x0"], priority=1),
     ])
     rep = discover(data, search_plan=plan, rng=np.random.default_rng(0), budget=SMALL)
-    failed, scanned = rep.configs
+    failed, along_x0, bound = rep.configs
     assert failed.status == "failed"
     assert failed.n_rows_input == n
     assert failed.n_rows_used == n - n_lost
     assert failed.row_loss == {"bad": n_lost}
-    assert "bad" in failed.error  # the one-class diagnostic names the offender
-    assert scanned.status == "scanned"
-    assert scanned.n_rows_input == scanned.n_rows_used == n
-    assert scanned.row_loss == {}
+    assert "the same in every complete row" in failed.error
     d = failed.to_dict()
     assert d["n_rows_input"] == n and d["n_rows_used"] == n - n_lost
     assert d["row_loss"] == {"bad": n_lost}
+    for rec in (along_x0, bound):
+        assert rec.status == "scanned"
+        assert rec.n_rows_input == rec.n_rows_used == n
+        assert rec.row_loss == {}
 
 
 def test_issue_1_row_loss_reports_top3_columns():
@@ -767,13 +723,13 @@ def test_issue_1_row_loss_reports_top3_columns():
     a wide dataset cannot flood the report."""
     df = _rdd_dataset().df.copy()
     n = len(df)
-    for name, lost in [("c1", 4), ("c2", 3), ("c3", 2), ("c4", 1)]:
-        col = np.ones(n)
+    names = ["c1", "c2", "c3", "c4"]
+    for name, lost in zip(names, (4, 3, 2, 1), strict=True):
+        col = df["x0"].to_numpy(dtype=float) + np.random.default_rng(lost).normal(size=n)
         col[:lost] = np.nan  # overlapping rows: 4 rows dropped in total
         df[name] = col
     data = Dataset(df, DatasetSpec(
-        treatment="T", outcome="y", forcing=["x0", "x1"],
-        covariates=["x0", "x1", "c1", "c2", "c3", "c4"]))
+        treatment="T", outcome="y", forcing=names, covariates=names))
     rep = discover(data, rng=np.random.default_rng(0), budget=SMALL, design="rdd")
     rec = rep.configs[0]
     assert rec.status == "scanned"
@@ -809,17 +765,20 @@ def test_profile_enumerates_every_treatment_by_forcing_pair_and_every_outcome():
     assert all(r.status == "scanned" for r in rep.configs)
     assert rep.best().candidate.treatment == "T"  # planted jump still wins on LLR
 
-    # per-outcome effects at the discovered boundary: every candidate outcome
-    # that is not one of the config's own roles, each with both estimators
-    single = next(r for r in rep.configs if r.candidate.forcing == ["x0"]
+    # per-outcome effects at the discovered boundary: every candidate outcome that is
+    # neither treatment nor running variable there
+    single = next(r for r in rep.configs if r.candidate.forcing == ["x1"]
                   and r.candidate.treatment == "T")
     by_outcome = single.summary["effects_by_outcome"]
-    assert set(by_outcome) == {"x1", "y"}
+    assert set(by_outcome) == {"x0", "y"}
     for block in by_outcome.values():
-        assert set(block) == {"2sls", "wald"}
+        assert set(block) == {"jump", "2sls", "wald"}
         assert "tau" in block["2sls"] and "weak_instrument" in block["2sls"]
-    bound = rep.configs[0]
-    assert set(bound.summary["effects_by_outcome"]) == {"y"}
+        # the plain ratio of means is a diagnostic: without an error it cannot be pooled
+        assert np.isfinite(block["wald"]["tau"]) and np.isnan(block["wald"]["se"])
+    # and none where no treatment switches
+    decoy = next(r for r in rep.configs if r.candidate.treatment == "holiday")
+    assert decoy.n_discoveries == 0 and decoy.summary["effects_by_outcome"] == {}
 
 
 def test_profile_enumeration_excludes_mechanical_time_steps_and_time_like_forcing():
@@ -886,3 +845,36 @@ def test_best_ranks_calibrated_p_before_raw_llr():
     # the same ranking discover() applies
     rep.best_index = min(range(3), key=lambda i: (records[i].p_value, -records[i].llr))
     assert rep.best().candidate.treatment == "T"
+
+
+# ---------------------------------------------------------------------------
+# did: the textbook case under the default budget
+# ---------------------------------------------------------------------------
+
+
+def _states(effect: float = 4.0) -> pd.DataFrame:
+    """26 states, 16 years; six pass a law in year 10. ``survey`` is measured late."""
+    rng = np.random.default_rng(3)
+    s, y = np.repeat(np.arange(26), 16), np.tile(np.arange(16), 26)
+    law = ((s < 6) & (y >= 10)).astype(int)
+    wage = rng.normal(0, 3, 26)[s] + 0.2 * y + rng.normal(0, 0.8, s.size) + effect * law
+    survey = np.where(y >= 6, rng.normal(size=s.size), np.nan)
+    return pd.DataFrame({"state": [f"s{i:02d}" for i in s], "year": y, "law": law,
+                         "wage": wage, "survey": survey})
+
+
+def test_did_names_the_adopters_and_their_effect_under_the_default_budget():
+    # The linear background of degree 1 used to name the 20 states without the law, and
+    # effects had no p-value because no untreated state was left to draw from.
+    df = _states()
+    ds = Dataset(df, DatasetSpec(treatment="law", outcome="wage", forcing=[],
+                                 covariates=["survey"], time="year", unit="state"))
+    rec = discover(ds, design="did", rng=np.random.default_rng(0)).best()
+    assert rec.summary["subset_values"] == {"state": [f"s{i:02d}" for i in range(6)]}
+    assert rec.summary["t0"] == 10.0 and rec.summary["null_kind"] == "order"
+    assert rec.summary["composition_passed"] and rec.summary["anticipation_passed"]
+    for control in ("dd", "synthetic"):
+        effect = rec.summary["effects"][control]
+        assert effect["tau"] == pytest.approx(4.0, abs=0.7) and effect["p"] <= 0.01
+    # years without the unrelated survey count too
+    assert rec.n_rows_used == len(df)

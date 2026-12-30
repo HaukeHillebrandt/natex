@@ -7,9 +7,10 @@ regression), and the per-dimension placebo tests with Holm correction.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 
-from natex.data.spec import Dataset
+from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic_did import make_did_synthetic
 from natex.did import PeriodGaps, period_gaps
 from natex.did.controls import dd_control
@@ -282,16 +283,27 @@ def test_dose_normalization_recovers_tau_from_real_theta():
     assert abs(eff.tau - 2.0) <= 0.6
 
 
-def test_binary_theta_auto_skips_dose_normalization():
-    ds, truth = make_did_synthetic(
-        n=2000, d=3, V=4, zeta=10.0, tau=10.0, theta_kind="binary",
-        rng=np.random.default_rng(0),
-    )
-    panel, disc = truth_discovery(ds, truth, bins=4)
-    eff = did_effect(panel, disc, control="dd")
-    assert eff.dose is None
-    forced = did_effect(panel, disc, control="dd", dose_normalize=True)
-    assert forced.dose is not None
+def test_a_partly_followed_yes_no_policy_is_reported_per_treated_record():
+    # The effect of 10 reaches only the records that took the policy up. The raw contrast
+    # is diluted by everybody who did not, and used to be printed without saying so.
+    rng = np.random.default_rng(0)
+    group, t = rng.integers(0, 2, 6000), rng.integers(0, 10, 6000).astype(float)
+    took = (rng.random(6000) < np.where((group == 1) & (t >= 5), 0.8, 0.2)).astype(float)
+    df = pd.DataFrame({"g": group, "t": t, "theta": took, "y": 10 * took + rng.normal(size=6000)})
+    ds = Dataset(df, DatasetSpec(treatment="theta", outcome="y", forcing=[], covariates=["g"],
+                                 time="t"))
+    panel = build_panel(ds)
+    disc = DiDDiscovery(subset_values={"g": [1]}, mask=group == 1, t0=5.0, window=5.0, llr=1.0,
+                        model="normal", method="single_delta")
+    eff = did_effect(panel, disc)
+    assert eff.dose == pytest.approx(0.6, abs=0.05) and eff.tau == pytest.approx(10.0, abs=0.3)
+    raw = did_effect(panel, disc, dose_normalize=False)
+    assert raw.dose is None and raw.tau == pytest.approx(6.0, abs=0.5)
+
+
+def test_a_policy_that_switched_for_the_whole_group_needs_no_dose():
+    panel, disc = toy_panel()
+    assert did_effect(panel, disc).dose is None
 
 
 def test_near_zero_dose_gives_nan_never_zero():
@@ -772,3 +784,76 @@ def test_fallback_argument_is_validated():
     panel, disc = profile_panel(6, effect=6.0, seed=3)
     with pytest.raises(ValueError, match="fallback"):
         tau_randomization_test(panel, disc, control="dd", fallback="bootstrap")
+
+
+# ---------------------------------------------------------------------------
+# panels with a unit column: imputation, one number per unit
+# ---------------------------------------------------------------------------
+
+
+def unit_discovery(df: pd.DataFrame, treated, t0: float):
+    """The true group and date of a unit-by-time table (columns unit, t, theta, y)."""
+    ds = Dataset(df, DatasetSpec(treatment="theta", outcome="y", forcing=[], covariates=[],
+                                 time="t", unit="unit"))
+    panel = build_panel(ds)
+    group = sorted(treated)
+    return panel, DiDDiscovery(
+        subset_values={"unit": group}, mask=ds.df["unit"].isin(group).to_numpy(), t0=t0,
+        window=5.0, llr=1.0, model="normal", method="single_delta",
+    )
+
+
+def staircase(n_units=20, periods=16, treated=6, t0=8, effect=3.0):
+    """No noise: a level per unit plus a level per period plus the effect."""
+    u, t = np.repeat(np.arange(n_units), periods), np.tile(np.arange(periods), n_units)
+    on = (u < treated) & (t >= t0)
+    y = 1.7 * u + np.array([0, 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9])[t] + effect * on
+    return pd.DataFrame({"unit": u, "t": t.astype(float), "theta": on.astype(float), "y": y})
+
+
+@pytest.mark.parametrize("gone", [
+    lambda d: (d["unit"] < 3) & (d["t"] < 5),  # half of the group enters late
+    lambda d: (d["unit"] >= 6) & (d["t"] < 5),  # the comparison group is recorded late
+    lambda d: (d["unit"] >= 14) & (d["t"] < 8),  # high-level comparison units enter at T0
+    lambda d: (d["unit"] < 3) & (d["t"] >= 11),  # half of the group leaves early
+])
+def test_who_is_observed_when_does_not_move_the_estimate(gone):
+    # The old counterfactual compared raw means: 1.50, 4.50, -5.57 instead of 3.
+    df = staircase()
+    df = df[~gone(df)]
+    panel, disc = unit_discovery(df, range(6), 8.0)
+    assert did_effect(panel, disc).tau == pytest.approx(3.0, abs=1e-6)
+
+
+def test_a_later_adopter_is_a_comparison_only_until_it_adopts():
+    df = staircase()
+    late = df["unit"].between(6, 9) & (df["t"] >= 11)
+    df.loc[late, "theta"] = 1.0
+    df.loc[late, "y"] += 20.0
+    panel, disc = unit_discovery(df, range(6), 8.0)
+    for control in ("dd", "synthetic"):
+        assert did_effect(panel, disc, control=control).tau == pytest.approx(3.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("rho", [0.0, 0.7])
+def test_the_interval_covers_the_truth_with_autocorrelated_noise(rho):
+    # Clustering by period gave 77% coverage for independent noise and 40% at rho = 0.7.
+    rng = np.random.default_rng(5)
+    hits, n = 0, 120
+    for _ in range(n):
+        df = staircase(effect=0.0)
+        e = rng.normal(size=(20, 16))
+        for j in range(1, 16):
+            e[:, j] = rho * e[:, j - 1] + np.sqrt(1 - rho**2) * e[:, j]
+        df["y"] += e.ravel()
+        eff = did_effect(*unit_discovery(df, range(6), 8.0))
+        hits += abs(eff.tau) <= 1.96 * eff.se
+    assert 0.88 <= hits / n <= 0.99
+
+
+def test_two_periods_are_enough_for_a_standard_error():
+    df = staircase()
+    df = df[df["t"].isin([7, 8])].copy()
+    df["y"] += np.random.default_rng(0).normal(0, 0.5, len(df))
+    eff = did_effect(*unit_discovery(df, range(6), 8.0))
+    assert eff.tau == pytest.approx(3.0, abs=1.0) and 0.1 < eff.se < 0.6

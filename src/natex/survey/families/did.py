@@ -1,73 +1,904 @@
-"""Difference-in-differences family: the SuDDDS scan and its checks, via ``natex.discover``."""
+"""Difference-in-differences family: every policy in the table against every outcome.
+
+1. Who took up what, and when? :mod:`natex.did.adoption` reads it from the columns,
+   without looking at an outcome. A policy written in a column needs no search.
+2. For columns that only show take-up (some rows more, some less), the SuDDDS scan
+   looks for the group and the date at which it changed, and tests that find.
+3. Every policy meets every outcome: what would the treated units have done without
+   it, judging by the others? The p-value re-assigns the policy among the units.
+   With too few units for that, the gap between the two groups has to jump by more
+   than it usually moves from one period to the next.
+4. Only when no column records a policy: did the outcome of one group leave the
+   path of all others at some date? Long tables get the sweep's search; in short
+   ones (under ten periods) every group is tried from every date on.
+
+All p-values are corrected for the number of pairs tried. The verdict needs both a
+design (a change in some units, others to compare with, no drift before) and an
+outcome that moved.
+"""
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Collection
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from natex.data.parse import decimal_year_to_date
 from natex.data.spec import Dataset, DatasetSpec
-from natex.discover import _effective_budget, discover
+from natex.did.adoption import (
+    Policy,
+    Reading,
+    late_entrants,
+    made_for_regressions,
+    periods_of,
+    plain,
+    read_policies,
+    show_time,
+    smallest_p,
+    switched_off_copies,
+    unit_changes,
+    unit_columns,
+)
+from natex.did.panel import fixed_attributes
+from natex.discover import discover
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
     ALPHA,
+    NO_OUTCOME_REASON,
     FamilyResult,
-    declared_outcomes,
-    is_finite,
-    outcome_role_columns,
-    scanless_result,
+    holm,
+    numeric_columns,
+    outcome_columns,
+    treatment_columns,
 )
-from natex.survey.registry import DeclaredInputs, FAMILIES
+from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
+from natex.sweep.columns import ColumnTable, Variable, any_of, build_table
+from natex.sweep.designs import Job, Test, benjamini_hochberg, run_job
+from natex.sweep.did import AdoptionEffect, _gaps, adoption_effect
+from natex.sweep.findings import Check, Effect, Finding, _average, _change, _the, examine
+from natex.sweep.runner import sweep
+
+UNRECORDED = "(none recorded)"
+LONG = 10  # periods the sweep needs to tell a break from ordinary movement
+MAX_GROUPS = 25  # values of a column that are tried as groups
+MAX_SCANS = 20  # take-up columns searched for a group and a date
+MAX_LISTED = 60  # units with one row per period that a treated group may be made of by name
+EXAMINED = 12  # pairs that get the full set of checks
+CLOSEST = 4  # pairs that are looked at for a usable comparison when nothing moved
+SHOWN = 200  # pairs listed in the diagnostics
+CELLS = 1e7  # units x periods x re-assignments per estimate
 
 
-def _did_dataset(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> Dataset:
-    """First ranked did candidate CONSISTENT with the declared inputs via
-    ``intake.prepare``; else a constructed spec with unit/time from the
-    declared inputs or the first profiled panel candidate (the unit column may
-    be non-numeric: it stays out of forcing).
+# ---------------------------------------------------------------------------------------
+# reading the table (shared with the synthetic-control family)
+# ---------------------------------------------------------------------------------------
 
-    Issue #49: declared inputs bind every family runner — a ranked did
-    candidate whose time (or unit) contradicts an explicit ``--time``/
-    ``--unit`` declaration must not shadow it (the null backend's own
-    candidate can pick a string date column and crash the family with
-    'time column must be numeric' despite a declared numeric time).
+
+@dataclass
+class Setting:
+    """The parts of a difference-in-differences found in a table."""
+
+    time: str
+    t: np.ndarray  # period of every row
+    units: list[str]  # columns that can take a policy up, coarsest first
+    reading: Reading
+    outcomes: list[str]
+
+    @property
+    def dated(self) -> bool:
+        """Periods are dates (as decimal years), not whole years or a counter."""
+        t = self.t[np.isfinite(self.t)]
+        return not np.all(t == np.round(t))
+
+    @property
+    def step(self) -> str:
+        """The unit of time in which a change of slope is told."""
+        return "year" if self.dated or "year" in self.time.lower() else self.time
+
+    def when(self, x: float) -> str:
+        """A date in words. Of a counter or a column for before and after it tells the name."""
+        if set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}:
+            return self.time if " = " in self.time and x == 1 else f"{self.time} = {x:.0f}"
+        return show_time(x) if x >= 1000 else f"{self.time} {x:.0f}"
+
+
+def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> list[str]:
+    if declared.time is not None:
+        return [declared.time]
+    known = [t for _, t in intake.profile.panel_candidates]
+    known += [s.time for s in intake.understanding.did_structures]
+    known += [c.name for c in sorted(intake.profile.columns, key=lambda c: c.is_binary)
+              if tells_time(c)]
+    return [c for c in dict.fromkeys(known)
+            if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+
+
+def _names(
+    df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs, time: str
+) -> list[str]:
+    """Columns that name units: the declared one, else ids, names and categories."""
+    if declared.unit is not None:
+        return [declared.unit]
+    known = [u for u, _ in intake.profile.panel_candidates]
+    known += [s.unit for s in intake.understanding.did_structures]
+
+    def is_id(c: str) -> bool:
+        """Whole numbers that occur once in every period: shop 17 in both waves."""
+        x = df[c].dropna()
+        if len(x) < 10 or not np.all(x == np.round(x)):
+            return False
+        pairs = df[[c, time]].dropna()
+        seen = pairs.groupby(c).size()
+        return not pairs.duplicated().any() and seen.size >= 5 and bool(
+            (seen >= 0.8 * pairs[time].nunique()).mean() >= 0.8)
+
+    for c in df.columns:
+        if c != time and (not pd.api.types.is_numeric_dtype(df[c]) or is_id(c)):
+            known.append(c)
+    return [c for c in dict.fromkeys(known) if c in df.columns and c != time]
+
+
+def _levels(
+    df: pd.DataFrame, t: np.ndarray, units: list[str], keep: bool, taken: set[str]
+) -> list[str]:
+    """Columns whose values may have decided about a policy, although they are not followed as
+    units: the number of a state or a village. With a declared unit, names count as well.
+
+    They must not change within the units, so that no outcome can be among them. Without
+    units to follow, every whole number with several rows per value and period qualifies.
     """
-    idx = next(
-        (
-            i
-            for i, c in enumerate(intake.search_plan.ranked())
-            if c.design == "did"
-            and (declared.time is None or c.time == declared.time)
-            and (declared.unit is None or c.unit == declared.unit)
-        ),
-        None,
-    )
-    if idx is not None:
-        return intake.prepare(df, candidate=idx)
-    df2, _ = intake.prep_plan.apply(df)
-    profile = intake.profile
-    panel = profile.panel_candidates[0] if profile.panel_candidates else (None, None)
-    unit = declared.unit or panel[0]
-    time = declared.time or panel[1]
-    if unit is None or time is None:
-        raise ValueError("no panel structure (unit, time) declared or profiled for did")
-    if not profile.treatment_candidates:
-        raise ValueError("no treatment candidate available for a constructed did spec")
-    treatment = profile.treatment_candidates[0]
-    outcome = next(
-        (g.column for g in intake.understanding.outcomes
-         if g.column not in (treatment, unit, time) and g.column in df2.columns),
-        None,
-    )
-    reserved = {treatment, outcome, unit, time} | outcome_role_columns(intake)
-    covariates = [c for c in df2.columns if c not in reserved]
-    spec = DatasetSpec(
-        treatment=treatment, outcome=outcome, forcing=[], covariates=covariates,
-        time=time, unit=unit,
-    )
-    return Dataset(df2, spec)
+    found = []
+    for c in df.columns:
+        if c in taken or c in units:
+            continue
+        x = df[c].dropna()
+        if pd.api.types.is_bool_dtype(x) or not pd.api.types.is_numeric_dtype(x):
+            whole = keep and not pd.api.types.is_bool_dtype(x)
+        else:
+            whole = bool(np.all(x == np.round(x)))
+        if whole and x.nunique() >= 3:
+            found.append(c)
+    found = unit_columns(df, t, found)
+    finest = max(units, key=lambda u: df[u].nunique(), default=None)
+    if finest is None or df[finest].nunique() == 2 or not found:
+        return found
+    steady = df.groupby(finest)[found].nunique().le(1).mean() >= 0.95
+    return [c for c in found if steady[c]]
+
+
+def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) -> list[Policy]:
+    """The policies of the table, narrowed to a treated unit or a date the user declared."""
+    if d.treated_unit is None and d.t0 is None:
+        return r.policies
+    out = []
+    for u in s.units if d.treated_unit is not None else []:
+        same = df[u].astype(str) == str(d.treated_unit)
+        if not same.any() and pd.api.types.is_numeric_dtype(df[u]):
+            same = df[u] == pd.to_numeric(d.treated_unit, errors="coerce")
+        if same.any() and d.t0 is not None:
+            on = np.where(df[u].notna(), (same & (s.t >= d.t0)).astype(float), np.nan)
+            mine = Policy("declared treatment", u, u, on)
+            others = [replace(p, on=np.where(same, 0.0, p.on)) for p in r.policies]
+            return [without_other_policies(mine, others, df, s.t)[0]]
+        for p in r.policies if same.any() else []:
+            treated = _treated_rows(p, df)
+            if p.unit == u and (treated & same).any():
+                out.append(replace(p, on=np.where(treated & ~same, np.nan, p.on)))
+    if d.treated_unit is not None:
+        return out
+    return [replace(p, on=np.where(np.isnan(p.on) & ~_treated_rows(p, df), np.nan,
+                                   (_treated_rows(p, df) & (s.t >= d.t0)).astype(float)))
+            for p in r.policies]
+
+
+def _treated_rows(p: Policy, df: pd.DataFrame) -> np.ndarray:
+    """Rows, at any time, of the units that take the policy up."""
+    return df[p.unit].isin(df[p.unit][p.on == 1]).to_numpy()
+
+
+def read_setting(
+    df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs
+) -> Setting | None:
+    """Time, units, policies and outcomes; None when no column tells the time."""
+    best = None
+    flags = [c for c in intake.profile.treatment_candidates if c in df.columns]
+    for time in _clocks(df, intake, declared):
+        t = periods_of(df[time].to_numpy(dtype=float))
+        units = unit_columns(df, t, _names(df, intake, declared, time))
+        # a table without ids still has its yes/no groups
+        units = units or unit_columns(df, t, [c for c in flags if c != time])
+        if best is None or (units and not best.units):
+            best = Setting(time, t, units, Reading(), [])
+    if best is None:
+        return None
+    taken = {best.time, *best.units} - set(flags) | set(declared.outcomes) | {best.time}
+    of = {c.name: c.made_from for c in intake.profile.columns}  # "village = v07" names a unit
+    wanted = [c for c in treatment_columns(intake, df, declared)
+              if c not in taken and of.get(c) not in best.units]
+    numbers = [] if declared.treatment is not None else [
+        c for c in df.columns if c in numeric_columns(intake) and c not in {*taken, *flags}]
+    r = read_policies(
+        df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
+        numbers=numbers, named=(declared.treatment,), keep_units=declared.unit is not None,
+        levels=_levels(df, best.t, best.units, declared.unit is not None,
+                       {best.time, *flags, *declared.outcomes}))
+    df = df.assign(**r.combined)
+    best.units += [u for u in dict.fromkeys(p.unit for p in r.policies) if u not in best.units]
+    best.units.sort(key=lambda u: (df[u].nunique() == 2, df[u].nunique()))
+    r.policies = _named_by_user(r, df, best, declared)
+    best.reading = r
+    roles = {c for c in r.roles if c not in r.take_up} | {p.column for p in r.policies}
+    best.outcomes = [
+        c for c in outcome_columns(intake, df, declared, exclude={best.time, *best.units, *roles})
+        if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 1]
+    if not declared.outcomes:
+        made = switched_off_copies(df, best.t, best.outcomes)
+        if best.units:
+            finest = max(best.units, key=lambda u: df[u].nunique())
+            made |= made_for_regressions(df, best.t, finest, best.outcomes)
+        best.outcomes = [c for c in best.outcomes if c not in made]
+        r.roles |= made
+    return best
+
+
+def without_other_policies(
+    p: Policy, policies: list[Policy], df: pd.DataFrame, t: np.ndarray
+) -> tuple[Policy, list[str]]:
+    """Leave out what another policy may have moved, as long as the comparison survives.
+
+    It survives while at least half of the treated units keep their date and a period
+    before it, and at least half of the others are seen before and after the usual date.
+    Returns the policy and the names of others that could not be separated from it.
+    """
+    unit = pd.factorize(df[p.unit])[0]
+    begin = p.dates(unit, t)
+    usual = float(begin[np.isfinite(begin)].median())
+
+    def intact(on: np.ndarray) -> np.ndarray:
+        """Number of treated and of other units that still tell their part of the story."""
+        ok = np.isfinite(on)
+        seen = pd.Series(t[ok]).groupby(unit[ok]).agg(["min", "max"]).reindex(begin.index)
+        start = replace(p, on=on).dates(unit, t).reindex(begin.index)
+        treated = np.isfinite(begin) & (start == begin) & (seen["min"] < begin)
+        other = np.isinf(begin) & (seen["min"] < usual) & (seen["max"] >= usual)
+        return np.array([treated.sum(), other.sum()])
+
+    on, mixed = p.on, []
+    enough = np.ceil(intact(on) / 2)
+    for q in policies:
+        if q is p or q.column == p.column:
+            continue
+        trial = np.where(q.on == 1, np.nan, on)
+        if np.all(intact(trial) >= enough):
+            on = trial
+        else:
+            mixed.append(q.name)
+    return replace(p, on=on), mixed
+
+
+def separated(
+    policies: list[Policy], df: pd.DataFrame, t: np.ndarray
+) -> tuple[list[Policy], list[str]]:
+    """Every policy without the rows that another one may have moved, and what to beware of."""
+    out, caveats = [], []
+    for p in policies:
+        clean, mixed = without_other_policies(p, policies, df, t)
+        out.append(clean)
+        if p.together:
+            caveats.append(f"{p.name}: {any_of(p.together)} starts in the same units at the same "
+                           "time, so what follows may be the work of either")
+        if mixed:
+            caveats.append(f"{p.name}: overlaps with {any_of(mixed)}, whose effect may be part "
+                           "of it")
+        if p.follows is not None:
+            caveats.append(f"{p.name} follows {p.follows}, which has only two values: anything "
+                           "else that changed in one of them at the same time would look the same")
+        if p.shared is not None:
+            column, n = p.shared
+            own = int(np.isfinite(p.dates(pd.factorize(df[p.unit])[0], t)).sum())
+            caveats.append(
+                f"{p.name} starts at the same time in all treated {p.unit} values that share a "
+                f"value of {column}. These are {n} decisions, not {own}, and p-values that count "
+                f"every {p.unit} by itself may be too small")
+        if p.left_out:
+            caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
+                           "from the start, or on and off)")
+        if p.slips:
+            cells = "1 cell" if p.slips == 1 else f"{p.slips} cells"
+            caveats.append(f"{p.name}: left out {cells} ({p.unit} and period) at odds with the "
+                           "periods just before and after")
+    return out, caveats
+
+
+def unit_names(df: pd.DataFrame, unit: str) -> np.ndarray:
+    """The name behind every number that ``pd.factorize`` gives to a unit."""
+    return np.array([plain(v) for v in pd.factorize(df[unit])[1]], dtype=object)
+
+
+def who_and_when(df: pd.DataFrame, s: Setting, p: Policy, dates: pd.Series) -> dict:
+    """The treated group and its dates in words, and the number of units on each side."""
+    first = dates.to_numpy(dtype=float)
+    treated = np.isfinite(first)
+    when = np.unique(first[treated])
+    group = f"{p.unit} = {any_of(list(unit_names(df, p.unit)[dates.index[treated]]))}"
+    if p.follows is not None:  # shorter, and the reason to be careful
+        group = f"{p.follows} = {df[p.follows][p.on == 1].iloc[0]}"
+    return dict(policy=p.name, group=group, unit=p.unit,
+                date=" to ".join(s.when(x) for x in dict.fromkeys((when[0], when[-1]))),
+                n_treated=int(treated.sum()), n_control=int((~treated).sum()))
+
+
+# ---------------------------------------------------------------------------------------
+# take-up: SuDDDS names the group and the date
+# ---------------------------------------------------------------------------------------
+
+
+def _unit_to_search(df: pd.DataFrame, s: Setting) -> str | None:
+    """The finest unit that somebody else can have treated, for a column that goes on and off.
+
+    A list of the people who changed their job is no group: they chose it themselves. A unit
+    qualifies when it holds several rows per period (a state and its people) or when there
+    are few enough of it to be listed by name.
+    """
+    for u in sorted(s.units, key=lambda u: -df[u].nunique()):
+        if (df[u].nunique() <= MAX_LISTED
+                or (df.groupby([df[u], s.t]).size() > 1).mean() > 0.5):
+            return u
+    return None
+
+
+def _searched_policies(
+    df: pd.DataFrame, s: Setting, declared: DeclaredInputs, budget: dict | None,
+    rng: np.random.Generator, out: Path,
+) -> tuple[list[Policy], list[dict], list[str]]:
+    """Groups whose take-up of some column changed at some date, unlike everybody else's.
+
+    Returns (policies found, one row per column, caveats). The scan never sees an
+    outcome. Its p-value counts all groups, dates and columns searched, and a find is
+    used only if it holds and its checks do not fail. The more columns, the smaller the
+    p-value has to be, so the more repetitions a scan gets unless the user fixed them.
+    """
+    columns, caveats = s.reading.take_up if s.units else [], []
+    unit = _unit_to_search(df, s) if columns else None
+    if columns and unit is None:
+        unit = max(s.units, key=lambda u: df[u].nunique())
+        if declared.treatment not in columns:
+            caveats.append(f"{any_of(columns)} goes on and off in single values of {unit}: their "
+                           "own decision, so no treated group was searched for")
+            columns = []
+    not_scanned, columns = columns[MAX_SCANS:], columns[:MAX_SCANS]
+    if not columns:
+        return [], [], caveats
+    enough = int(np.ceil(len(columns) / ALPHA))
+    budget = {"q": max(99, enough)} | (budget or {})
+    if budget["q"] < enough - 1:
+        caveats.append(f"{len(columns)} columns were searched for a change of take-up with only "
+                       f"{budget['q']} repetitions each, so no change could be significant; it "
+                       f"takes at least {enough} repetitions")
+    if not_scanned:
+        caveats.append(f"take-up was searched in the first {MAX_SCANS} columns only, not in "
+                       f"{', '.join(not_scanned)}")
+    attributes = fixed_attributes(df, unit, [c for c in s.units if c != unit])
+    scans, found = [], {}
+    for column in columns:
+        frame = df[[*attributes, unit, column]].assign(**{s.time: s.t})
+        spec = DatasetSpec(treatment=column, outcome=None, forcing=[], covariates=attributes,
+                           time=s.time, unit=unit)
+        rep = discover(Dataset(frame, spec), design="did", rng=rng, budget=budget,
+                       out=out / f"take_up_{column}")
+        best = rep.best()
+        if best is None:
+            scans.append({"column": column, "found": None, "reason": rep.configs[0].error})
+            continue
+        b = best.summary
+        where = " and ".join(f"{k} = {any_of([plain(v) for v in vs])}"
+                             for k, vs in b["subset_values"].items())
+        scans.append({"column": column, "group": where, "date": b["t0"],
+                      "p_value": best.p_value, "composition": b["composition_passed"],
+                      "quiet_before": b["anticipation_passed"]})
+        inside = np.ones(len(df), dtype=bool)
+        for k, vs in b["subset_values"].items():
+            inside &= df[k].isin(vs).to_numpy()
+        on = np.where(df[unit].notna(), (inside & (s.t >= b["t0"])).astype(float), np.nan)
+        found[column] = Policy(f"change in {column}", column, unit, on)
+    corrected, _ = holm({r["column"]: r["p_value"] for r in scans if "p_value" in r})
+    for r in scans:
+        r["corrected_p"] = corrected.get(r["column"])
+    keep = [found[r["column"]] for r in scans if r.get("corrected_p") is not None
+            and r["corrected_p"] <= ALPHA and r["composition"] is not False
+            and r["quiet_before"] is not False]
+    return keep, scans, caveats
+
+
+# ---------------------------------------------------------------------------------------
+# policies x outcomes
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass
+class Pair:
+    """One policy (or one group) and one outcome."""
+
+    policy: str
+    group: str
+    unit: str
+    date: str
+    outcome: str
+    kind: str  # "level" or "trend"
+    judged_by: str  # what the p-value compares with
+    effect: float = float("nan")
+    ci_low: float = float("nan")
+    ci_high: float = float("nan")
+    effect_in: str = ""  # percent for outcomes on a ratio scale
+    dose: float = float("nan")  # how far the policy moved its own column
+    p_value: float = float("nan")
+    corrected_p: float = float("nan")
+    n_treated: int = 0
+    n_control: int = 0
+    reachable_p: float = 0.0  # no evidence can push the p-value below this
+    checks: str = ""
+    reason: str | None = None
+    test: Test | None = None
+    table: ColumnTable | None = None  # the rows it was estimated from, if not all
+    rng: np.random.Generator | None = None
+    finding: Finding | None = None
+    source: Policy | None = None
+
+    @property
+    def failed(self) -> list[Check]:
+        """Checks that speak against a causal reading by themselves."""
+        if self.finding is None:
+            return []
+        bad = [c for c in self.finding.checks if c.passed is False]
+        if not self.moved:  # nothing to explain away: only the comparison itself matters
+            return [c for c in bad if c.name == "parallel before"]
+        serious = [c for c in bad
+                   if c.name in ("parallel before", "drift continued", "placebo groups")]
+        return serious or (bad if self.finding.grade == "weak" else [])
+
+    @property
+    def moved(self) -> bool:
+        return bool(self.corrected_p <= ALPHA)
+
+    def row(self) -> dict:
+        hidden = ("test", "table", "rng", "finding", "source", "reachable_p")
+        return {k: v for k, v in vars(self).items() if k not in hidden}
+
+
+def setting_table(df: pd.DataFrame, s: Setting, policies: list[Policy]) -> ColumnTable:
+    """The sweep's view of this setting: outcomes as it scales them, policies as read here."""
+    table = build_table(df[s.outcomes])
+    table.variables = [v for v in table.variables
+                       if v.kind != "time" and v.transform != "reported"]
+    table.variables.append(
+        Variable(s.time, s.time, "time", s.t, "date" if s.dated else "identity"))
+    for p in policies:
+        ends = p.name == f"end of {p.column}"
+        table.variables.append(Variable(p.name, p.column, "binary", p.on,
+                                        "ended" if ends else "flag", level=p.column))
+        table.units[p.unit] = pd.factorize(df[p.unit])[0]
+        table.categories[p.unit] = np.array(
+            [None if pd.isna(v) else plain(v) for v in df[p.unit]], dtype=object)
+    return table
+
+
+def _shown(v: Variable, x: float) -> float:
+    return 100.0 * (10.0**x - 1.0) if v.transform == "log10" else float(x)
+
+
+def show_change(v: Variable, estimate: float, ci: tuple[float, float]) -> dict:
+    return {"effect": _shown(v, estimate), "ci_low": _shown(v, ci[0]),
+            "ci_high": _shown(v, ci[1]),
+            "effect_in": f"percent of {v.source}" if v.transform == "log10" else (
+                f"share with {v.source}" if v.kind == "binary" else v.source)}
+
+
+def _pairs(
+    table: ColumnTable, df: pd.DataFrame, s: Setting, p: Policy, rng: np.random.Generator
+) -> list[Pair]:
+    """One policy against every outcome."""
+    ids, own = table.units[p.unit], table[p.name]
+    dates = p.dates(ids, s.t)
+    first = dates.to_numpy(dtype=float)
+    when = np.unique(first[np.isfinite(first)])
+    base = who_and_when(df, s, p, dates) | dict(dose=_dose(df, s, p, ids), source=p)
+    outcomes = outcomes_for(table, s, p)
+    floor = smallest_p(dates)
+    few = floor * len(outcomes) > ALPHA or p.follows is not None  # in truth maybe two units
+    periods = np.unique(s.t[np.isfinite(p.on)])
+    if (few and when.size == 1 and base["n_control"] and periods.size >= LONG
+            and min((periods < when[0]).sum(), (periods >= when[0]).sum()) >= 3):
+        names = unit_names(df, p.unit)[dates.index]
+        group = table.group(p.unit, list(names[np.isfinite(first)]), list(names[np.isinf(first)]))
+        job = Job("did", s.time, tuple(v.key for v in outcomes), group.key, at=float(when[0]),
+                  label=p.name)
+        return [Pair(**base, outcome=table[t.target].source, test=t, rng=rng.spawn(1)[0],
+                     kind="level" if t.kind == "jump" else "trend", p_value=t.p_value,
+                     reason=t.reason, judged_by="how much the gap moves in other periods")
+                for t in run_job(table, job, rng)]
+    out = []
+    draws, known = int(np.clip(CELLS / max(first.size * periods.size, 1), 99, 299)), ids >= 0
+    for v in outcomes:
+        child = rng.spawn(1)[0]
+        view = table.blank(p.name, late_entrants(ids, s.t, p.on, v.values))
+        e = adoption_effect(ids[known], s.t[known], view[p.name].values[known], v.values[known],
+                            copy.deepcopy(child), permutations=draws)
+        nan = float("nan")
+        estimate, ci = e.estimate, e.ci
+        if e.reason is not None:  # no p-value, but the size of the change can still be told
+            changes, own_change, _ = _changes(ids, s.t, p.on, v.values)
+            estimate, ci = _mean(changes[own_change]), (nan, nan)
+        span_t = (float(when[0]), float(when[-1]))
+        test = Test("policy", s.time, v.key, "jump", own.key, p.unit, float(np.median(when)),
+                    span_t, span_t, nan, e.p_value, e.p_value, nan, 0, int(np.isfinite(p.on).sum()),
+                    e.n_control, e.n_treated, None, e.reason)
+        told = None
+        if e.reason is not None and first.size < 5:
+            told = _at_face_value(table, s, p, test, base)
+            estimate, ci = (estimate, ci) if told is None else (told.effect.estimate, told.effect.ci)
+        out.append(Pair(**base | (dict(n_treated=e.n_treated, n_control=e.n_control)
+                                  if e.reason is None else {}),
+                        outcome=v.source, kind="level", judged_by=f"other {p.unit} units",
+                        **show_change(v, estimate, ci), p_value=e.p_value, reason=e.reason,
+                        reachable_p=floor, test=test, rng=child, table=view, finding=told))
+    return out
+
+
+def _told_by_date(
+    table: ColumnTable, v: Variable, e: Effect, group: str, date: str
+) -> tuple[str, str]:
+    """Headline and sentence for a group that did not switch anything on."""
+    size, interval = _change(v, e)
+    return (f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, table.rows_are)} in {group} "
+            f"from {date} on",
+            f"From {date} on, {_average(v, table.rows_are)} is {size} in {group} than the change "
+            f"elsewhere implies (95% interval {interval}).")
+
+
+def _at_face_value(
+    table: ColumnTable, s: Setting, p: Policy, test: Test, who: dict
+) -> Finding | None:
+    """The textbook number for two to four groups, with the interval that single rows give.
+
+    So few groups cannot show how much a group moves without any policy, so there is no
+    p-value. The interval is right only if nothing else happened to any of the groups.
+    """
+    v, ids = table[test.target], table.units[p.unit]
+    ok = (ids >= 0) & np.isfinite(s.t) & np.isfinite(p.on) & np.isfinite(v.values)
+    cells = pd.DataFrame({"u": ids[ok], "t": s.t[ok], "y": v.values[ok]}).groupby(
+        ["u", "t"])["y"].agg(["mean", "var", "size"])
+    mean, var, n = (cells[k].unstack() for k in ("mean", "var", "size"))
+    periods, Y, seen = mean.columns.to_numpy(dtype=float), mean.to_numpy(), mean.notna().to_numpy()
+    first = p.dates(ids, s.t).reindex(mean.index).to_numpy(dtype=float)
+    treated = np.isfinite(first)
+
+    def change(Y: np.ndarray) -> float:
+        return _mean(unit_changes(Y, first, periods)[treated])
+
+    estimate, several = change(Y), n.to_numpy() > 1
+    if not np.isfinite(estimate) or not several.any():
+        return None
+    weight = np.zeros(Y.shape)  # how much each group and period counts in the estimate
+    for cell in zip(*np.nonzero(seen), strict=True):
+        moved = Y.copy()
+        moved[cell] += 1.0
+        weight[cell] = change(moved) - estimate
+    usual = np.average(var.to_numpy()[several], weights=n.to_numpy()[several] - 1)
+    noise = np.where(several, var, usual)[seen] / n.to_numpy()[seen]
+    se = float(np.sqrt((weight[seen] ** 2 * noise).sum()))
+    ci = (estimate - 1.96 * se, estimate + 1.96 * se)
+
+    gap, _ = _gaps(np.where(seen, Y, 0.0), seen, first, periods)
+    since = np.arange(periods.size) - np.searchsorted(periods, first[treated])[:, None]
+    path = pd.DataFrame({"k": since.ravel(), "gap": gap[treated].ravel()}).dropna().groupby("k")["gap"]
+    own, other = (np.nanmean(np.where(seen, Y, np.nan)[side], axis=0) for side in (treated, ~treated))
+    e = AdoptionEffect(
+        estimate, se, ci, float("nan"), float("nan"), float("nan"), int(treated.sum()),
+        int((~treated).sum()), periods.size,
+        path={"event_time": path.mean().index.to_numpy(), "gap": path.mean().to_numpy(),
+              "n": path.size().to_numpy()},
+        trajectories={"time": periods, "treated": own, "control": other,
+                      "counterfactual": own - np.nanmean(gap[treated], axis=0),
+                      "adoption": np.sort(first[treated]), "treated_units": mean.index[treated]})
+    effect = Effect(estimate, se, ci, float("nan"), float("nan"))
+    headline, sentence = _told_by_date(table, v, effect, who["group"], who["date"])
+    few = f"only {('two', 'three', 'four')[first.size - 2]} groups are compared"
+    return Finding(
+        test, effect,
+        [Check("other groups", None, f"{few}: whatever else changed in one of them at the same "
+                                     "time would look the same")],
+        "weak", headline, f"{sentence[:-2]}, counting every row as independent).",
+        "This is causal only if nothing else changed in one of the groups.",
+        evidence={"placebo": e.placebo, "adoption": e})
+
+
+def outcomes_for(table: ColumnTable, s: Setting, p: Policy) -> list[Variable]:
+    """Every outcome this policy could have moved: neither its own column nor another answer
+    to the same question (leaving a farm job and taking one in trade), and not constant."""
+    ids, same = table.units[p.unit], {p.column, *s.reading.one_of.get(p.column, ())}
+    return [v for v in table.variables if v.source in s.outcomes and v.source not in same
+            and moves_by_itself(ids, s, v.values, p)]
+
+
+def left_out(table: ColumnTable, s: Setting, p: Policy, pairs: list[Pair]) -> list[str]:
+    """What to say about units that no outcome could be judged with."""
+    dates, parts = p.dates(table.units[p.unit], s.t), []
+    for key, all_of_them, who in (
+            ("n_treated", int(np.isfinite(dates).sum()), "of its {} treated {} values"),
+            ("n_control", int(np.isinf(dates).sum()), "of the {} others")):
+        used = max((getattr(q, key) for q in pairs if np.isfinite(q.p_value)), default=all_of_them)
+        if used < all_of_them:
+            parts.append(f"{all_of_them - used} {who.format(all_of_them, p.unit)}")
+    return [f"{p.name}: left out {' and '.join(parts)}, not observed before it had started "
+            "somewhere"] if parts else []
+
+
+def not_compared(
+    s: Setting, policies: list[Policy], tried: Collection[tuple[str, str]]
+) -> dict[str, dict[str, str]]:
+    """Per policy the outcomes that :func:`outcomes_for` left out, and why."""
+    out = {}
+    for p in policies:
+        same = s.reading.one_of.get(p.column, ())
+        left = {y: "another answer to the same question" if y in same else
+                "changes nowhere by itself, so there is nothing to compare with"
+                for y in s.outcomes if y != p.column and (p.name, y) not in tried}
+        if left:
+            out[p.name] = left
+    return out
+
+
+def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bool:
+    """Does the outcome change where no policy starts, and not by the same amount in all?
+
+    If not, there is nothing to compare with. The area of a state never changes, age grows
+    by one everywhere, and the years since the law are the law itself in other words.
+    """
+    free = np.all([q.on != 1 for q in s.reading.policies], axis=0) & (p.on == 0)
+    for rows in (free, p.on == 0):
+        ok = rows & (ids >= 0) & np.isfinite(y) & np.isfinite(s.t)
+        Y = pd.DataFrame({"u": ids[ok], "t": s.t[ok], "y": y[ok]}).pivot_table(
+            index="u", columns="t", values="y")
+        seen = np.isfinite(Y.to_numpy())
+        if (seen.sum(axis=1) >= 2).sum() >= 2:
+            break
+    else:
+        return True  # too little is left to tell
+    rest, _ = _gaps(np.where(seen, Y, 0.0), seen, np.full(len(Y), np.inf), Y.columns.to_numpy())
+    return bool(np.nanmax(np.abs(rest)) > 1e-8 * float(np.nanmax(np.abs(Y.to_numpy()))))
+
+
+def _dose(df: pd.DataFrame, s: Setting, p: Policy, ids: np.ndarray) -> float:
+    """How far the policy moved its own column: 1 for a law, less for partial take-up."""
+    if p.column not in df:
+        return 1.0  # a group that was tried, not a policy
+    x = pd.to_numeric(df[p.column], errors="coerce").to_numpy(dtype=float)
+    if p.column not in s.reading.take_up and set(np.unique(x[np.isfinite(x)])) <= {0.0, 1.0}:
+        return 1.0
+    changes, treated, _ = _changes(ids, s.t, p.on, x)
+    return _mean(changes[treated])
+
+
+def _mean(x: np.ndarray) -> float:
+    return float(np.nanmean(x)) if np.isfinite(x).any() else float("nan")
+
+
+def _changes(ids: np.ndarray, t: np.ndarray, on: np.ndarray, y: np.ndarray):
+    """(change per unit, treated?, unit ids) for one outcome."""
+    ok = (ids >= 0) & np.isfinite(t) & np.isfinite(on) & np.isfinite(y)
+    d = pd.DataFrame({"u": ids[ok], "t": t[ok], "on": on[ok], "y": y[ok]})
+    Y = d.pivot_table(index="u", columns="t", values="y", aggfunc="mean")
+    first = d["t"].where(d["on"] == 1, np.inf).groupby(d["u"]).min().reindex(Y.index)
+    first = first.to_numpy(dtype=float)
+    has_before = (Y.notna().to_numpy() & (Y.columns.to_numpy() < first[:, None])).any(axis=1)
+    keep = has_before | ~np.isfinite(first)
+    changes = unit_changes(Y.to_numpy()[keep], first[keep], Y.columns.to_numpy(dtype=float))
+    return changes, np.isfinite(first[keep]), Y.index.to_numpy()[keep]
+
+
+def _drift(f: Finding) -> Check:
+    """Would the drift before the policy, had it gone on, explain the effect?"""
+    e = f.evidence["adoption"]
+    k, n = e.path["event_time"], e.path["n"].astype(float)
+    if not np.isfinite(e.pretrend_slope) or not (k < 0).any() or not (k >= 0).any():
+        return Check("drift continued", None, "too few earlier periods to extend their trend")
+    ahead = np.average(k[k >= 0], weights=n[k >= 0]) - np.average(k[k < 0], weights=n[k < 0])
+    share = e.pretrend_slope * ahead / e.estimate
+    if share < 0.5:
+        return Check("drift continued", True, "the trend before, continued, does not explain it")
+    return Check("drift continued", False, f"the trend before, continued, would explain "
+                 f"{min(share, 9.99):.0%} of it")
+
+
+def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
+    """The change in the words of its outcome; a change of slope counts per unit of time."""
+    size = show_change(v, e.estimate, e.ci)
+    if t.kind == "kink":
+        size["effect_in"] += f" per {s.step}"
+    return size
+
+
+def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
+    """All checks for the pairs that moved; if none did, for the closest with a usable comparison."""
+    tested = sorted((p for p in pairs if np.isfinite(p.p_value)), key=lambda p: p.p_value)
+    moved = [p for p in tested if p.moved][:EXAMINED]
+    for p in moved or tested[:CLOSEST]:
+        if p.finding is None:
+            p.finding = examine(p.table or table, p.test, p.rng)
+            if p.test.design == "policy":
+                p.finding.checks.append(_drift(p.finding))
+                if p.policy == UNRECORDED:
+                    p.finding.headline, p.finding.sentence = _told_by_date(
+                        table, table[p.test.target], p.finding.effect, p.group, p.date)
+        if not np.isfinite(p.effect):
+            for k, v in _size(s, table[p.test.target], p.test, p.finding.effect).items():
+                setattr(p, k, v)
+        words = {True: "passed", False: "FAILED", None: "not computable"}
+        p.checks = "; ".join(f"{c.name}: {words[c.passed]}" for c in p.finding.checks)
+        if not (moved or p.failed):
+            break
+
+
+# ---------------------------------------------------------------------------------------
+# no policy column: which group left the common path?
+# ---------------------------------------------------------------------------------------
+
+
+def _guesses(df: pd.DataFrame, s: Setting) -> list[Policy]:
+    """Every group from every date on: the search for tables with few periods."""
+    periods = np.unique(s.t[np.isfinite(s.t)])
+    unit = max(s.units, key=lambda u: df[u].nunique(), default=None)
+    if unit is None or df[unit].nunique() < 6 or periods.size >= LONG:
+        return []  # one of five units: chance alone reaches p = 0.1
+    groups = {f"{c} = 1": df[c] == 1 for c in s.reading.groups}
+    for c in fixed_attributes(df, unit, [c for c in s.units if c != unit]) if not groups else []:
+        sizes = df.groupby(c)[unit].nunique().sort_values(kind="stable")
+        if sizes.size <= MAX_GROUPS:  # with two groups, either one shows the same gap
+            tried = sizes.index[: 1 if sizes.size == 2 else None]
+            groups |= {f"{c} = {v}": df[c] == v for v in tried}
+    return [Policy(f"{g} ({show_time(d)})", g, unit,
+                   np.where(df[unit].notna(), (inside & (s.t >= d)).astype(float), np.nan))
+            for g, inside in groups.items() for d in periods[1:]]
+
+
+def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[ColumnTable, list]:
+    """The sweep's search over all groups and dates, for the outcomes of this setting."""
+    time = pd.Series(s.t) if not s.dated else pd.Series(
+        [decimal_year_to_date(x) if np.isfinite(x) else pd.NaT for x in s.t])
+    groups = list(dict.fromkeys((*s.reading.groups, *[c for c in s.units if c != "year"])))
+    frame = pd.concat([time.rename("year"), df[groups].reset_index(drop=True).astype(str).where(
+        df[groups].reset_index(drop=True).notna()), df[s.outcomes].reset_index(drop=True)], axis=1)
+    for g in s.reading.groups:
+        frame[g] = pd.to_numeric(df[g], errors="coerce").to_numpy()
+    seen = build_table(frame)
+    targets = [v.key for v in seen.variables if v.source in s.outcomes
+               and v.kind != "time" and v.transform != "reported"]
+    found = sweep(frame, rng=rng, designs=("did",), running=["year"], targets=targets,
+                  groups=s.reading.groups or None, fdr=ALPHA, max_findings=EXAMINED)
+    who = pd.Series(np.arange(len(df))) if not s.units else df[
+        max(s.units, key=lambda u: df[u].nunique())].reset_index(drop=True)
+    pairs = []
+    done = {(f.test.group, f.test.target, f.test.kind): f for f in found.findings}
+    for t in found.tests.itertuples():
+        if not isinstance(t.group, str) or getattr(t, "stage", "search") != "search":
+            continue
+        v, g = found.table[t.target], found.table[t.group]
+        n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
+        f = done.get((t.group, t.target, t.kind))
+        test = f.test if f is not None else Test(**{k.name: getattr(t, k.name) for k in fields(Test)})
+        size = _size(s, v, test, f.effect) if f is not None else {}
+        pairs.append(Pair(
+            policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,
+            date=s.when(t.cutoff) if np.isfinite(t.cutoff) else "",
+            kind="level" if t.kind == "jump" else "trend",
+            judged_by="how much the gap moves at other dates", **size,
+            p_value=t.p_value, corrected_p=t.q_value, reason=t.reason,
+            n_treated=n1, n_control=n0, finding=f, test=test, rng=rng.spawn(1)[0]))
+    return found.table, pairs
+
+
+# ---------------------------------------------------------------------------------------
+# verdict
+# ---------------------------------------------------------------------------------------
+
+
+def _figure_data(table: ColumnTable, df: pd.DataFrame, s: Setting, p: Pair) -> dict:
+    """Everything a figure of one pair needs, as plain arrays."""
+    f, v = p.finding, table[p.test.target]
+    out = {"table": table, "finding": f, "row": p.row(),
+           "headline": f.headline, "sentence": f.sentence,
+           "outcome": v.source, "outcome_scale": v.transform, "time": s.time, "unit": p.unit,
+           "effect": f.effect.estimate, "ci": f.effect.ci,
+           "checks": [(c.name, c.passed, c.detail) for c in f.checks]}
+    e = f.evidence.get("adoption")
+    if e is not None:
+        tr = e.trajectories
+        out |= {"times": tr["time"], "treated": tr["treated"], "expected": tr["counterfactual"],
+                "comparison": tr["control"], "dates": tr["adoption"],
+                "event_time": e.path["event_time"], "gap": e.path["gap"], "gap_n": e.path["n"],
+                "reassigned_effects": e.placebo}
+    else:
+        g = f.evidence["series"]
+        level = f.evidence["gap_line"][0]
+        out |= {"times": g.center, "treated": g.treated, "expected": g.control + level,
+                "comparison": g.control, "dates": np.array([p.test.cutoff]),
+                "event_time": g.center - p.test.cutoff, "gap": g.difference - level,
+                "gap_n": g.n_treated, "reassigned_effects": f.evidence["placebo"]}
+    if p.source is not None:
+        ids = pd.factorize(df[p.source.unit])
+        changes, treated, who = _changes(ids[0], s.t, p.source.on, v.values)
+        out["unit_effects"] = {"unit": [str(ids[1][i]) for i in who], "treated": treated,
+                               "effect": changes}
+    return out
+
+
+def _key_numbers(p: Pair, n_pairs: int) -> dict:
+    keys = ("policy", "group", "date", "outcome", "effect", "ci_low", "ci_high", "effect_in",
+            "n_treated", "n_control")
+    out = {k: getattr(p, k) for k in keys}
+    if np.isfinite(p.dose) and p.dose != 1.0:
+        out |= {"dose": p.dose, "effect_per_dose": p.effect / p.dose}
+    return out | {"p_value": p.corrected_p, "n_pairs": n_pairs}
+
+
+def _best(pairs: list[Pair]) -> Pair | None:
+    """The pair to show: one that moved and stands, then one that moved, then the closest with
+    a usable comparison."""
+    shown = [p for p in pairs if p.finding is not None]
+    tested = [p for p in shown if np.isfinite(p.p_value)]
+    if tested or not shown:
+        return min(tested, key=lambda p: (not p.moved, bool(p.failed), p.p_value), default=None)
+    return max(shown, key=lambda p: abs(p.finding.effect.estimate) / p.finding.effect.se)
+
+
+def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str]:
+    r = s.reading
+    policies = [p for p in pairs if p.policy != UNRECORDED]
+    if best is None:
+        why = next((p.reason for p in pairs if p.reason), None)
+        if not policies and r.everyone:
+            c, d = next(iter(r.everyone.items()))
+            return "inconclusive", (f"{c} changes for everybody at once in {s.when(d)}, so there "
+                                    "is no comparison group")
+        if policies and why is not None:
+            return "inconclusive", f"no pair of policy and outcome could be tested: {why}"
+        return "inconclusive", ("no column records a policy that some units took up, and the table "
+                                "is too short or too small to search for a group that broke away")
+    tried = "1 pair tried" if len(pairs) == 1 else f"{len(pairs)} pairs tried"
+    if not np.isfinite(best.p_value):
+        return "inconclusive", f"{best.finding.sentence} But {best.finding.checks[0].detail}."
+    p = f"corrected p = {best.corrected_p:.2g}, {tried}"
+    if best.moved and not best.failed:
+        found = f"{best.finding.sentence} ({p})"
+        alike = next((c for c in best.finding.checks if c.name == "parallel before"), None)
+        if alike is None or alike.passed is not None:
+            return "credible", found
+        if policies:
+            return "credible", f"{found}, but {alike.detail}"
+        return "inconclusive", (
+            f"{found}. But nothing in the table says that anything happened to {best.group} then, "
+            f"and there are {alike.detail}. If it is the treated group, declare it as the "
+            "treatment.")
+    if best.moved:
+        what = f"{best.outcome} moved with {best.policy} in {best.group}" if policies else (
+            f"{best.outcome} of {best.group} left the path of the others in {best.date}")
+        return "null", f"{what} ({p}), but {best.failed[0].detail}"
+    if not policies:
+        return "null", f"no group's outcome left the path of the others ({p} at best)"
+    lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
+    lead += f" ({best.unit}, {best.date})"
+    if all(q.reachable_p * len(pairs) > ALPHA for q in policies if np.isfinite(q.p_value)):
+        return "inconclusive", (
+            f"{lead}: with so few units and {tried}, chance alone reaches "
+            f"p = {min(1.0, best.reachable_p * len(pairs)):.2g}, whatever the policy did")
+    if best.failed:
+        return "null", f"{lead}, but {best.failed[0].detail} ({p} at best)"
+    return "design", f"{lead}, but no outcome clearly moved ({p} at best)"
 
 
 def run_did(
@@ -80,56 +911,65 @@ def run_did(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
-    ds = _did_dataset(df, intake, declared)
-    rep = discover(
-        ds, design="did", search_plan=intake.search_plan, rng=fam_rng,
-        budget=budget, out=fam_dir, profile=intake.profile,
-        known_outcomes=declared_outcomes(intake),
-    )
-    diagnostics = {"caveats": [FAMILIES["did"].caveat], "searched": rep.searched}
-    best = rep.best()
-    if best is None:
-        return scanless_result("did", rep, diagnostics)
-    s = best.summary
-    # Figure payload (task 7): the glue rebuilds the panel and re-runs the
-    # scan at the same effective budget to recover the pretrend discovery.
-    artifacts.update(
-        ds=ds, budget=_effective_budget(intake.search_plan, budget),
-        rng=fam_rng, summary=s,
-    )
-    p = best.p_value
-    if not is_finite(p):
-        status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
-    elif not s.get("composition_passed"):
-        status, reason = (
-            "null", "composition check failed — the treated subset's makeup shifts at adoption"
-        )
-    elif not s.get("anticipation_passed"):
-        status, reason = (
-            "null", "anticipation check failed — pre-adoption trend break in the treated subset"
-        )
-    else:
-        status = "credible"
-        reason = f"scan p={p:.3f} at or below {ALPHA}, composition and anticipation checks passed"
-    key_numbers = {
-        "llr": best.llr,
-        "p_value": p,
-        "t0": s.get("t0"),
-        "window": s.get("window"),
-        "n_configs_scanned": rep.searched["n_scanned"],
+    s = read_setting(df, intake, declared)
+    diagnostics: dict = {"caveats": [FAMILIES["did"].caveat]}
+    if s is None:
+        return FamilyResult("did", "inconclusive", "no column tells the time",
+                            diagnostics=diagnostics)
+    df = df.assign(**s.reading.combined)
+    found, scans, notes = _searched_policies(df, s, declared, budget, fam_rng, fam_dir)
+    diagnostics["caveats"] += notes
+    r, policies = s.reading, [*s.reading.policies, *found]
+    diagnostics |= {
+        "time": s.time, "units": s.units, "columns": r.roles,
+        "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
+                     "changed_for_everybody": list(r.everyone), "take_up_scans": scans,
+                     "not_scanned": [c for c in r.take_up
+                                     if c not in {x["column"] for x in scans}]},
     }
-    for name in ("dd", "synthetic", "gess"):
-        eff = (s.get("effects") or {}).get(name)
-        if eff:
-            key_numbers[f"tau_{name}"] = eff.get("tau")
-            key_numbers[f"se_{name}"] = eff.get("se")
-            key_numbers[f"p_{name}"] = eff.get("p")
-            key_numbers[f"dose_{name}"] = eff.get("dose")  # audit 19: dose shown
-    diagnostics["best_candidate"] = best.candidate.model_dump()
-    diagnostics["subset_values"] = s.get("subset_values")
-    return FamilyResult(
-        family="did", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
+    if not s.outcomes:
+        return FamilyResult("did", "needs_input", NO_OUTCOME_REASON, diagnostics=diagnostics)
+    pairs: list[Pair] = []
+    guesses = [p for p in policies if p.guessed]
+    if guesses:
+        policies = []
+    elif not policies and not r.everyone:
+        guesses = _guesses(df, s)
+    if policies or guesses:
+        clean, caveats = separated(policies, df, s.t) if policies else (guesses, [])
+        diagnostics["caveats"] += caveats
+        table = setting_table(df, s, clean)
+        for p in clean:
+            mine = _pairs(table, df, s, p, fam_rng)
+            pairs += mine
+            diagnostics["caveats"] += left_out(table, s, p, mine) if policies else []
+        diagnostics["searched"]["not_compared"] = not_compared(
+            s, policies, {(p.policy, p.outcome) for p in pairs})
+        if guesses:
+            tried = {p.name: f"{p.column} = 1" if p.guessed else p.column for p in guesses}
+            for p in pairs:
+                p.group, p.policy = tried[p.policy], UNRECORDED
+        for p, q in zip(pairs, benjamini_hochberg(np.array([p.p_value for p in pairs]))):
+            p.corrected_p = float(q)
+    elif not r.everyone:
+        table, pairs = _breaks(df, s, fam_rng)
+    if pairs:
+        _look_closely(table, s, pairs)
+    best = _best(pairs)
+    status, reason = _verdict(s, pairs, best)
+    pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))
+    diagnostics["searched"]["n_pairs"] = len(pairs)
+    diagnostics["pairs"] = [p.row() for p in pairs[:SHOWN]]
+    if best is None:
+        told = next((p for p in pairs if np.isfinite(p.effect)), None)
+        return FamilyResult("did", status, reason, diagnostics=diagnostics,
+                            key_numbers={} if told is None else _key_numbers(told, len(pairs)))
+    diagnostics["checks"] = {c.name: {"passed": c.passed, "detail": c.detail}
+                             for c in best.finding.checks}
+    shown = sorted((p for p in pairs if p.finding is not None),
+                   key=lambda p: (p is not best, not p.moved, bool(p.failed),
+                                  np.nan_to_num(p.p_value, nan=1.0)))[:EXAMINED]
+    artifacts.update(leads=[_figure_data(table, df, s, p) for p in shown],
+                     pairs=diagnostics["pairs"])
+    return FamilyResult("did", status, reason, key_numbers=_key_numbers(best, len(pairs)),
+                        diagnostics=diagnostics)

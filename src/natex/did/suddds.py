@@ -14,6 +14,18 @@ times per window width W. Audit repairs (docs/math_audit_final.md):
   side inside the window; :func:`optimize_t0` returns ``None`` when no
   candidate qualifies (the caller keeps its incumbent — never a silent
   empty-side score).
+* **Difference in differences** — the single-Delta statistic compares the
+  group's jump with the jump of everybody else at the same date
+  (:func:`natex.did.statistics.split_llr`), so a change that all units share
+  is no discovery and a group without a comparison group cannot win. Group and
+  complement score the same; the reported group is the one whose policy moved
+  more (:func:`_own_moves`).
+* **How a group may be named** — by attributes that never change (region =
+  north) or unit by unit. Both are searched; a group pays the logarithm of the
+  number of groups of its size (``llr`` is net of it), so naming ten units
+  needs more evidence than naming one region. Sets of units, and grids of at
+  most ``_MAX_SETS`` attribute sets, are searched exhaustively at every date
+  and window: the answer does not depend on random restarts.
 * **Item 19** — the observation model matches the treatment's type:
   ``model="auto"`` selects Bernoulli iff theta is binary in {0, 1};
   ``model="normal"`` remains forceable (thesis parity). The Bernoulli model
@@ -35,17 +47,25 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy.special import gammaln
 
 from natex.data.spec import Dataset
 from natex.did.background import DiDBackground, fit_did_background
-from natex.did.mdss import Evaluator, SingleDeltaPriority, SubsetState, mdss_optimize
+from natex.did.mdss import (
+    Evaluator,
+    SingleDeltaPriority,
+    SubsetState,
+    _nonempty_value_subsets,
+    mdss_optimize,
+)
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.statistics import (
     WindowStats,
     bernoulli_window_llr_masks,
     double_beta_llr_masks,
     double_beta_q,
-    single_delta_llr,
+    single_delta_stats,
+    split_llr,
     window_stats,
     working_residuals,
 )
@@ -75,9 +95,12 @@ def resolve_default_model(model: str, method: str) -> str:
     if method == "single_delta" and model == "auto":
         return "normal"
     return model
+
+
 _MAX_ALTERNATIONS = 20
 _TOL = 1e-12
 _MAX_INIT_REDRAWS = 100
+_MAX_SETS = 4096  # attribute grids with at most this many groups are enumerated
 
 
 @dataclass
@@ -88,7 +111,7 @@ class DiDDiscovery:
     mask: np.ndarray  # (n,) record membership of s_tau
     t0: float
     window: float
-    llr: float
+    llr: float  # log-likelihood ratio minus the cost of naming the group
     model: str  # "normal" | "bernoulli"
     method: str  # "greedy" | "wcc" | "single_delta"
     p_value: float | None = None
@@ -192,7 +215,7 @@ def _evaluator_factory(
     else:
         assert background.r is not None and background.sigma2 is not None
         r, sigma2 = background.r, background.sigma2
-    n_profiles = int(np.prod(panel.dim_sizes)) if panel.m else 1
+    n_profiles = int(panel.profile_id.max()) + 1
 
     def make(T0: float) -> tuple[Evaluator, WindowStats, object]:
         ws = window_stats(panel.t, r, sigma2, T0, W)
@@ -201,9 +224,11 @@ def _evaluator_factory(
                 ws, panel.profile_id, n_profiles=n_profiles
             )
 
+            C_all, B_all = float(prio.C_tilde.sum()), float(prio.B_tilde.sum())
+
             def ev_sd(M: np.ndarray) -> np.ndarray:
                 Mt = np.asarray(M, dtype=bool).T.astype(float)
-                return np.asarray(single_delta_llr(Mt @ prio.c_rec, Mt @ prio.b_rec), dtype=float)
+                return split_llr(Mt @ prio.c_rec, Mt @ prio.b_rec, C_all, B_all)
 
             return ev_sd, ws, prio
         if model == "bernoulli":
@@ -282,14 +307,139 @@ def _discovery_extras(
     extras: dict = {}
     if method == "single_delta":
         assert isinstance(prio, SingleDeltaPriority)
-        m = mask.astype(float)
-        b = float(m @ prio.b_rec)
-        extras["delta_hat"] = float(m @ prio.c_rec) / b if b > 0.0 else float("nan")
+        c, b = float(prio.c_rec[mask].sum()), float(prio.b_rec[mask].sum())
+        c_rest, b_rest = float(prio.C_tilde.sum()) - c, float(prio.B_tilde.sum()) - b
+        # the sides are coded +1 / -1, so a jump is twice its coefficient
+        extras["delta_hat"] = (
+            2.0 * (c / b - c_rest / b_rest) if b > 0.0 and b_rest > 0.0 else float("nan")
+        )
     elif model == "normal":
         q1, q2 = double_beta_q(ws, mask[:, None])
         extras["q1"] = float(q1[0])
         extras["q2"] = float(q2[0])
     return extras
+
+
+def _log_choose(n: np.ndarray | int, k: np.ndarray | int) -> np.ndarray:
+    n, k = np.asarray(n, dtype=float), np.asarray(k, dtype=float)
+    return gammaln(n + 1.0) - gammaln(k + 1.0) - gammaln(n - k + 1.0)
+
+
+def _naming_cost(included: list[np.ndarray]) -> float:
+    """Log of how many groups of this size the constrained dimensions could form."""
+    return float(sum(_log_choose(inc.size, inc.sum()) for inc in included))
+
+
+def _levels(panel: CategoricalPanel) -> list[CategoricalPanel]:
+    """The two ways to name a group: by lasting attributes, or unit by unit."""
+    if panel.unit_name not in panel.dim_names or panel.m < 2:
+        return [panel]
+    unit = panel.dim_names.index(panel.unit_name)
+    return [panel.select([j for j in range(panel.m) if j != unit]), panel.select([unit])]
+
+
+def _own_policy(panel: CategoricalPanel) -> np.ndarray:
+    """The policy without the drift it has everywhere (the typical step per time unit).
+
+    A jump is one step among many, so the median step does not see it, whatever
+    share of the units has one. A fitted trend would absorb part of the jump.
+    """
+    order = np.lexsort((panel.t, panel.unit))
+    dt = np.diff(panel.t[order])
+    ok = (np.diff(panel.unit[order]) == 0) & (dt > 0)
+    if not ok.any():
+        return panel.theta
+    return panel.theta - float(np.median(np.diff(panel.theta[order])[ok] / dt[ok])) * panel.t
+
+
+@dataclass
+class _Groups:
+    """Every group that one level can name, as sets of profiles (exact search)."""
+
+    included: list[list[np.ndarray]]  # per group: the value masks
+    member: np.ndarray  # (S, P) bool
+    cost: np.ndarray  # (S,)
+
+    @classmethod
+    def enumerate(cls, panel: CategoricalPanel) -> _Groups | None:
+        """All conjunctions of value sets, or None when there are too many."""
+        if panel.m == 0 or np.prod([2.0**k - 1.0 for k in panel.dim_sizes]) > _MAX_SETS:
+            return None
+        first = np.unique(panel.profile_id, return_index=True)[1]
+        sets = [_nonempty_value_subsets(k) for k in panel.dim_sizes]
+        picks = np.stack([g.ravel() for g in np.meshgrid(
+            *(np.arange(len(v)) for v in sets), indexing="ij")], axis=1)
+        member = np.ones((picks.shape[0], first.size), dtype=bool)
+        for j, v in enumerate(sets):
+            member &= v[picks[:, j]][:, panel.codes[first, j]]
+        included = [[v[i] for v, i in zip(sets, row, strict=True)] for row in picks]
+        return cls(included, member, np.array([_naming_cost(inc) for inc in included]))
+
+
+def _exact_search(
+    panel: CategoricalPanel, factory: MakeEvaluator, own: np.ndarray, sigma2: np.ndarray,
+    W: float, min_side: int, groups: _Groups | None,
+) -> list[tuple[float, SubsetState, float]]:
+    """The best group at every date: ``(net llr, state, t0)``, no random restarts.
+
+    ``groups=None`` stands for all sets of values of a single dimension. The best
+    one is then a prefix of the values ordered by their own jump, because splitting
+    numbers into two clusters never takes one out of the middle.
+    """
+    pid = panel.profile_id
+    out = []
+    for T0 in np.unique(panel.t)[1:]:
+        _ev, ws, prio = factory(float(T0))
+        C, B = prio.C_tilde, prio.B_tilde
+        seen = np.flatnonzero(B > 0.0)
+        if seen.size < 2:
+            continue
+        move = single_delta_stats(window_stats(panel.t, own, sigma2, T0, W), pid, C.size)[0]
+        rows = [np.bincount(pid[g], minlength=C.size) for g in (ws.g0, ws.g1)]
+        if groups is None:
+            order = seen[np.argsort(C[seen] / B[seen], kind="stable")]
+            total = [x[order].sum() for x in (C, B, move, *rows)]
+            c, b, mv, n0, n1 = (np.cumsum(x[order])[:-1] for x in (C, B, move, *rows))
+            cost = _log_choose(panel.dim_sizes[0], np.arange(1, order.size))
+        else:
+            total = [x[seen].sum() for x in (C, B, move, *rows)]
+            c, b, mv, n0, n1 = (groups.member[:, seen] @ x[seen] for x in (C, B, move, *rows))
+            cost = groups.cost
+        llr = split_llr(c, b, total[0], total[1])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            moved, rest = np.abs(mv / b), np.abs((total[2] - mv) / (total[1] - b))
+        fits = (np.minimum(n0, n1) >= min_side) & (llr > 0.0)
+        if groups is None:  # either end of the order may be the treated one
+            flip = rest > moved
+            fits = (llr > 0.0) & np.where(
+                flip, np.minimum(total[3] - n0, total[4] - n1) >= min_side, fits)
+        else:
+            fits &= moved >= rest
+        if not fits.any():
+            continue
+        best = int(np.argmax(np.where(fits, llr - cost, -np.inf)))
+        if groups is None:
+            inc = np.zeros(panel.dim_sizes[0], dtype=bool)
+            named = order[best + 1:] if flip[best] else order[: best + 1]
+            inc[panel.codes[np.unique(pid, return_index=True)[1][named], 0]] = True
+            state = SubsetState(included=[inc])
+        else:
+            state = SubsetState(included=groups.included[best])
+        out.append((float(llr[best] - cost[best]), state, float(T0)))
+    return out
+
+
+def _own_moves(
+    panel: CategoricalPanel, own: np.ndarray, mask: np.ndarray, T0: float, W: float
+) -> tuple[float, float]:
+    """How far the policy moved at ``T0`` in the group and in everybody else."""
+    out = []
+    for side in (mask, ~mask):
+        pre = side & (panel.t >= T0 - W) & (panel.t < T0)
+        post = side & (panel.t >= T0) & (panel.t < T0 + W)
+        both = pre.any() and post.any()
+        out.append(abs(float(own[post].mean() - own[pre].mean())) if both else float("nan"))
+    return out[0], out[1]
 
 
 def suddds_scan(
@@ -310,16 +460,20 @@ def suddds_scan(
 ) -> SuDDDSResult:
     """Repaired Algorithm 6: heterogeneous RDiT search over (s, T0, W).
 
-    Outer loop over ``windows`` (``None`` -> :func:`default_windows`); per
-    window, ``restarts`` restarts — restart 0 initializes ``s = D`` (thesis
-    practice), later restarts draw each dimension's value mask i.i.d.
-    Bernoulli(1/2) from ``rng``, redrawing until the record mask is nonempty.
-    Each restart alternates :func:`optimize_t0` (Alg 7) and
-    :func:`natex.did.mdss.mdss_optimize` (Alg 8) until the LLR stops
-    improving (> 1e-12) or 20 alternations. A global incumbent is kept across
-    ALL windows and restarts (audit 11); every converged local optimum is
+    Outer loop over ``windows`` (``None`` -> :func:`default_windows`) and over
+    the ways to name a group (:func:`_levels`). With ``method="single_delta"``
+    sets of units and small attribute grids are searched exhaustively at every
+    date. Larger grids and the other methods use ``restarts`` restarts —
+    restart 0 initializes ``s = D`` (thesis practice), later restarts draw each
+    dimension's value mask i.i.d. Bernoulli(1/2) from ``rng``, redrawing until
+    the record mask is nonempty — and each restart alternates
+    :func:`optimize_t0` (Alg 7) and :func:`natex.did.mdss.mdss_optimize`
+    (Alg 8) until the LLR stops improving (> 1e-12) or 20 alternations.
+
+    Every optimum with a comparison group whose own policy moved less is
     recorded, deduped on ``(mask bytes, t0)`` keeping the max LLR, and ranked
-    by LLR descending — ``discoveries[0]`` is the global incumbent.
+    by LLR descending — ``discoveries[0]`` is the global incumbent across all
+    windows, levels and restarts (audit 11). No discovery is a possible answer.
 
     ``method="single_delta"`` requires the normal model (the profile GLR is a
     Gaussian statistic); ``model="auto"`` follows audit 19 (Bernoulli iff
@@ -368,44 +522,49 @@ def suddds_scan(
         if not np.isfinite(W) or W <= 0.0:
             raise ValueError(f"every window must be a finite positive width, got {W}")
 
-    # Audit item 11: one global incumbent across ALL windows and restarts, and
-    # every restart's converged local optimum recorded.
-    incumbent_llr = -np.inf
-    records: list[tuple[float, SubsetState, float, float, dict]] = []
-    for W in windows:
-        factory = _evaluator_factory(panel, background, resolved_model, method, W)
-        for restart in range(restarts):
-            if restart == 0:
-                state = SubsetState(included=[np.ones(k, dtype=bool) for k in panel.dim_sizes])
-            else:
-                state = _random_init(panel, rng)
-            local = _alternate(
-                panel, factory, method, state, W, rng, min_side, n_rho, exhaustive_max_values
-            )
-            if local is None:
-                continue  # no qualifying cutoff in this restart (audit 12)
-            state, t0, llr = local
-            extras = {"restart": restart}
-            extras.update(
-                _discovery_extras(factory, method, resolved_model, state.mask(panel), t0)
-            )
-            records.append((llr, state, t0, W, extras))
-            incumbent_llr = max(incumbent_llr, llr)
+    own = _own_policy(panel)
+    sigma2 = background.sigma2 if background.sigma2 is not None else np.ones(panel.n)
+    # (net llr, mask, state, level, t0, W, extras) of every optimum (audit item 11)
+    records: list[tuple[float, np.ndarray, SubsetState, CategoricalPanel, float, float, dict]] = []
+    for level in _levels(panel):
+        groups = _Groups.enumerate(level) if method == "single_delta" and level.m > 1 else None
+        exact = method == "single_delta" and (level.m == 1 or groups is not None)
+        for W in windows:
+            factory = _evaluator_factory(level, background, resolved_model, method, W)
+            found: list[tuple[float, SubsetState, float, dict]] = []
+            if exact:
+                found = [(llr, state, t0, {}) for llr, state, t0 in _exact_search(
+                    level, factory, own, sigma2, W, min_side, groups)]
+            for restart in range(0 if exact else restarts):
+                state = (
+                    SubsetState(included=[np.ones(k, dtype=bool) for k in level.dim_sizes])
+                    if restart == 0 else _random_init(level, rng)
+                )
+                local = _alternate(
+                    level, factory, method, state, W, rng, min_side, n_rho, exhaustive_max_values
+                )
+                if local is None:
+                    continue  # no qualifying cutoff in this restart (audit 12)
+                state, t0, llr = local
+                moved, rest = _own_moves(level, own, state.mask(level), t0, W)
+                if moved >= rest and llr > 0.0:  # False without a comparison group (NaN)
+                    cost = _naming_cost(state.included)
+                    found.append((llr - cost, state, t0, {"restart": restart}))
+            for llr, state, t0, extras in found:
+                mask = state.mask(level)
+                extras |= _discovery_extras(factory, method, resolved_model, mask, t0)
+                records.append((llr, mask, state, level, t0, W, extras))
 
     # Dedup identical (mask bytes, t0) keeping the max LLR, then rank.
-    Rec = tuple[float, np.ndarray, SubsetState, float, float, dict]
-    best_by_key: dict[tuple[bytes, float], Rec] = {}
-    for llr, state, t0, W, extras in records:
-        mask = state.mask(panel)
-        key = (mask.tobytes(), t0)
-        if key not in best_by_key or llr > best_by_key[key][0]:
-            best_by_key[key] = (llr, mask, state, t0, W, extras)
-    ranked = sorted(
-        best_by_key.values(), key=lambda rec: (-rec[0], rec[3], rec[1].tobytes())
-    )
+    best_by_key: dict[tuple[bytes, float], tuple] = {}
+    for rec in records:
+        key = (rec[1].tobytes(), rec[4])
+        if key not in best_by_key or rec[0] > best_by_key[key][0]:
+            best_by_key[key] = rec
+    ranked = sorted(best_by_key.values(), key=lambda rec: (-rec[0], rec[4], rec[1].tobytes()))
     discoveries = [
         DiDDiscovery(
-            subset_values=state.values(panel),
+            subset_values=state.values(level),
             mask=mask,
             t0=t0,
             window=W,
@@ -414,9 +573,8 @@ def suddds_scan(
             method=method,
             extras=extras,
         )
-        for llr, mask, state, t0, W, extras in ranked
+        for llr, mask, state, level, t0, W, extras in ranked
     ]
-    assert not discoveries or discoveries[0].llr == incumbent_llr  # audit 11 invariant
     return SuDDDSResult(
         discoveries=discoveries,
         model=resolved_model,

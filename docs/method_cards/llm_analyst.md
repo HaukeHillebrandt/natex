@@ -6,8 +6,9 @@ spec §10 risk "LLM guidance could bias discovery" governs every guarantee below
 **Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — this layer adds NO
 new inference code; all statistics are reused verbatim from the scan/validate/estimate
 modules (audit item 1 lineage: +1-rank Monte-Carlo p-values, honest framing).
-**Modules:** `natex.llm.*` (backends, agent, api, log), `natex.intake.*` (profiler, prep,
-plans, analyst), `natex.discover`, `natex.guidance_eval`.
+**Modules:** `natex.data.*` (parse, levels, units, spec: how a table is read),
+`natex.intake.*` (profiler, prep, plans, analyst), `natex.llm.*` (backends, agent, api, log),
+`natex.discover`, `natex.guidance_eval`.
 **Eval scaffold:** `benchmarks/guidance_eval.py` (blind-vs-informed rank of the true design;
 CI slice in `tests/test_guidance_eval.py`). **Run of record:**
 [docs/status/phase-llm-analyst.md](../status/phase-llm-analyst.md).
@@ -16,13 +17,15 @@ CI slice in `tests/test_guidance_eval.py`). **Run of record:**
 
 An optional LLM sits BESIDE the pipeline as an analyst, never inside the statistics:
 
-1. **Stage 0 — `natex.study(csv_or_df, context, guidance, rng, out)`**: profile the raw
-   dataframe (`natex.intake.profiler`), ask the backend to **understand** it (column roles,
-   dataset shape, quirks), propose a declarative **PrepPlan** (drops, filters, encodings,
-   discretization, optional seeded subsample — executed ONLY by natex code; the LLM never
-   emits code), and rank design candidates into a **SearchPlan** (RDD forcing variables, DiD
-   unit x time panels, budget hints). Returns a serializable `IntakeReport`;
-   `report.prepare()` yields a `Dataset` ready for discovery.
+1. **Stage 0 — `natex.study(csv_or_df, context, guidance, rng, out)`**: read and profile the
+   table (next section), ask the backend to **understand** it (column roles, dataset shape,
+   quirks), propose a declarative **PrepPlan** (drops, filters, encodings, discretization,
+   optional seeded subsample — executed ONLY by natex code; the LLM never emits code), and
+   rank design candidates into a **SearchPlan** (RDD running variables, DiD unit x time
+   panels). Filters name values as the file writes them (`"2010-01-01"`, `"Yes"`); the saved
+   plan shows them as natex reads them (2010.0, 1). A plan that leaves no row is refused.
+   Returns a serializable `IntakeReport`; `report.prepare()` yields a `Dataset` ready for
+   discovery.
 2. **`natex.discover(data, design, guidance, search_plan, rng, budget, out)`**: scans
    ranked plan candidates first at full resolution, then the exhaustive remainder derived
    from the bound dataset spec, within budget — and ALWAYS reports what was and wasn't
@@ -32,15 +35,54 @@ An optional LLM sits BESIDE the pipeline as an analyst, never inside the statist
    `review_control_group`. All ADVISORY — responses land in `ConfigRecord.advisory` and the
    guidance log, never in a statistic.
 
-Everything works with no LLM at all: the default `NullBackend` degrades to deterministic
-profile-only heuristics, so `natex study` / `natex discover` run offline with no API key.
+Everything works with no LLM at all: the default `NullBackend` applies fixed rules to the
+profile, so `natex study` / `natex discover` run offline with no API key. Only a language
+model can read the free text of `context`. Without one, `guidance_errors` notes that it was
+not used and which options of `natex survey` say the same (`--treatment`, `--outcome`,
+`--time`, `--unit`, `--cutoff`, `--threshold`, `--instrument`).
+
+## How a table is read
+
+All commands read a table the same way (`natex.data.parse.typed_frame`), and the profile
+says what each column could be used for (`natex.intake.profiler.profile`). Nothing here looks
+at how a column goes together with a possible outcome.
+
+| what | rule |
+|---|---|
+| dates | Every ordinary spelling (`2020-01-31`, `31.01.2020`, `Jan 2020`, `2020Q1`, `202001`, `20200131`) becomes a decimal year, 2020.5 being July 2020. A season (`2010/11`) or a period (`2001-2003`) counts as its first year. One column has one order of day and month. |
+| numbers | `$1,200`, `45%`, `1.234,5`, `1 200`, `(1,200)` for minus 1,200, `36 months` and `€1.2M` next to `€500K` are numbers. `<5` and `85+` count as 5 and 85. |
+| no value | Empty cells, marks (`..`, `:`, `-`, `*`), `n.a.` and `missing`. In a column of numbers or dates also up to five words such as `unknown`. `read_as` names them. Signs that are the answers stay, such as `+` and `-`. |
+| yes/no | Yes/No, true/false and two different numbers (1/2, or 4.25/5.05) become 1/0. `read_as` keeps what counts as 1. |
+| clocks | Name and values must agree. The name is read as whole words (`week`, `survey_wave`, `days_since_launch`), and the values must count on or lie in the calendar. So `benefit_days`, `hours_last_week`, `income_last_year` and `sentiment` are measurements, and `sales_month` is one unless it runs from 1 to 12. Years from 1900 to 2035 that come up again and again are a clock under any name. A year and a month column also give one clock, `year + month`. |
+| periods in words | `Wave 2`, `T1`, `Week 12` and `6 months` are numbers in a column that is named after time, and `baseline` is 0. Two values that say before and after (`pre` and `post`, `baseline` and `endline`) become the clock `period = after`, 0 and then 1. The order of other words is not known, so `--time` refuses them. |
+| codes | Whole numbers named after things or kinds (`person_id`, `zip`, `state`, `occupation`) and row numbers name rows. They are categories: no running variable and no outcome. What is measured comes first in `income_household` or `beds_hospital`, so these are numbers, and `period_id` is a clock. |
+| categories | Frequent values become yes/no columns, `tier = gold`: one for a column with two values (the rarer one, unless it says no, control or before), else the 5 most frequent ones that have at least 5% of the rows (and 20) on each side, at most 20 per table. |
+| cut from a number | An age group only spells the age: each of its three or more values covers a stretch of its own (too neatly for chance, 1 in 1,000). It changes at 65 by definition, so its values are no treatments unless somebody declares one (`--treatment "tier = gold"` when points decide the tier). `cut_from` in the profile names the number. |
+| running variables | Numbers with at least 6 different values. The numbers of a panel's units (plot 1 to 24) are none, since plot 7 is no more than plot 6; an age is one even where each row is an age in a year. |
+| treatments and outcomes | Yes/no columns are candidates for both. Values of longer categories are tried as treatments after them. Every measured number is an outcome too, except one that numbers the rows (1, 2, 3 from the first row to the last). A category named as the outcome is set aside with all its values, since they would explain each other. |
+| panels | A unit seen at several times, whatever it is called and also when it is a number. People in states over years are a panel once each state and year is averaged: such pairs are in `cells_to_average`, and their rows are not independent. |
+| not used | `not_scanned` names every column that is not used, or only in part, with the reason. |
+
+**Rows.** No column and no row is dropped because of gaps. A search uses the rows that are
+complete for its treatment, its running variables, time and unit. A search for a treated group
+in a panel also needs the covariates that define groups. `Dataset.nan_dropped_by_column`
+counts the rows lost to each column. The background model (`Dataset.X`) fills gaps of the
+other covariates with the average of the column. It leaves out names, ids, free text and
+categories with many values, since one column per row would explain any treatment, and
+columns that only one treatment group reports (the dose of a drug). `Dataset.excluded` lists
+them with the reason.
+
+**Nothing to search.** A table without a yes/no column, or without a number to jump along and
+without a panel, gives a sentence in `guidance_errors` that names the closest column.
+`natex sweep` needs no treatment.
 
 ## Task vocabulary
 
 Seven task literals in `natex.llm.backends.TASKS`: `understand`, `prepare`, `search_plan`
 (Stage 0, in this fixed order — the MockBackend contract), `interpret_discovery`,
 `audit_assumptions`, `review_control_group` (in-scan, in this order per scanned config),
-`method_applicability` (`natex survey`).
+`method_applicability` (`natex survey`; a cutoff or threshold may be written like a cell of the
+table, `"2005-03"` or `"$3,000"`).
 The spec's mid-run `propose_forcing_variables` / `propose_candidate_events` hooks (6c rows
 1–2) are satisfied by the Stage-0 SearchPlan in this phase; the two extra task literals are
 NOT in `TASKS` until a phase needs mid-run refinement.
@@ -54,9 +96,9 @@ Identical payload ⇒ identical content and bitwise-identical `raw_text`
 
 | task | payload contract | heuristic content |
 |---|---|---|
-| `understand` | `{"profile": <IntakeProfile dict>, "context": str\|None}` | `shape`: `"panel"` if `panel_candidates` else `"aggregated-cells"` if `n_rows < _AGG_MAX_ROWS (5000)` and some column name matches `^(n\|count\|n_obs\|weight\|wt\|pop\|population\|cells?)$` (case-insensitive) else `"time-series"` if some time-like column has `n_unique == n_rows` else `"cross-section"`. `unit_of_observation`: first panel candidate's unit column else `"row"`. `treatments` = profile `treatment_candidates` (reason "binary 0/1 column"). `outcomes` = numeric, non-binary, non-time-like columns (reason "numeric, non-binary"). `forcing` = profile `forcing_candidates` minus time-like columns (reason "numeric with >= 20 distinct values"). `did_structures` from `panel_candidates` (reason "unit x time grid covers >= 95% of rows"). `quirks`: `"<col>: constant column"` for `n_unique <= 1`; `"<col>: {pct}% missing"` for `missing_frac > _QUIRK_MISSING (0.2)`. `notes` names the backend: `"NullBackend heuristics (no LLM)"`. |
-| `prepare` | `{"profile": ..., "understanding": ..., "seed": int, "context": ...}` | PrepPlan dict: `drop_cols` = constant columns + columns with `missing_frac > _DROP_MISSING (0.5)`; `subsample = {"n": _SUB_N (20000), "seed": payload["seed"]}` iff `n_rows > _SUB_MAX (50000)`; everything else empty (profile-only degradation, spec 6a). |
-| `search_plan` | `{"profile": <post-prep profile dict>, "understanding": ..., "context": ...}` | For each treatment guess `t` (profile order): one `rdd` candidate — outcome = first outcome guess ≠ t (else None), forcing = all forcing guesses ∉ {t, outcome}; skipped if forcing empty. Then for each (t × did_structure): one `did` candidate (unit/time from the structure, outcome as above). `priority` = running index. `rationale` states the rule that fired. `budget` = `{"k": 50, "q": 99, "coarse": n_rows > _COARSE_MIN (10000), "n_coarse": 2000}`. |
+| `understand` | `{"profile": <IntakeProfile dict>, "context": str\|None}` | `shape`: `"panel"` if `panel_candidates` else `"aggregated-cells"` if `n_rows < _AGG_MAX_ROWS (5000)` and some column name matches `^(n\|count\|n_obs\|weight\|wt\|pop\|population\|cells?)$` (case-insensitive) else `"time-series"` if some time-like column has `n_unique == n_rows` else `"cross-section"`. `unit_of_observation`: first panel candidate's unit column else `"row"`. `treatments`: columns with two values, then values of longer categories. `outcomes`: numbers (no clocks, codes or row numbers), then the columns with two values. `forcing`: numbers with 6 different values or more, except clocks. `did_structures`: the panels with one row per unit and time, only without any of these the groups in `cells_to_average`. `quirks`: `"<col>: constant column"` for `n_unique <= 1`; `"<col>: {pct}% missing"` for `missing_frac > _QUIRK_MISSING (0.2)`. `notes` names the backend: `"NullBackend heuristics (no LLM)"`. |
+| `prepare` | `{"profile": ..., "understanding": ..., "seed": int, "context": ...}` | PrepPlan dict: `drop_cols` = empty and constant columns; `subsample = {"n": _SUB_N (200,000), "seed": payload["seed"]}` only for a table with more than `_SUB_MAX (500,000)` rows that is no panel; everything else empty. |
+| `search_plan` | `{"profile": <post-prep profile dict>, "understanding": ..., "context": ...}` | One `rdd` candidate per treatment: outcome = the first outcome guess that leaves a number to jump along, forcing = all other running variables. Then one `did` candidate per two-valued treatment and panel. `priority` = running index. The plan only sets the order: `discover` tries every combination. `budget` stays empty. After any backend, `study()` adds what nobody thought of: each value of a longer category (`tier = gold`) as a treatment along all running variables, in last place. |
 | `interpret_discovery` | `{"candidate": ..., "summary": <summary block WITHOUT effects>, "context": None}` | `{"summary": "<deterministic sentence naming design, dominant forcing column (max abs influence) and location>", "matched_policies": [], "confounded_risk": "unknown", "note": "NullBackend: no domain knowledge applied"}` |
 | `audit_assumptions` | `{"candidate": ..., "validation": {p_value, placebo/composition fields}}` | `{"excludability": "unreviewed", "monotonicity": "unreviewed", "sutva": "unreviewed", "veto": false, "caveats": ["NullBackend: assumption audit requires a human or LLM reviewer"]}` |
 | `review_control_group` | GESS expansion dict (profile, expansions, mse_trace, subset_values, n_control, n_tau) | `{"face_valid": null, "veto": false, "reason": "NullBackend performs no substantive review; n_expansions=<len(expansions)>"}` — NullBackend NEVER vetoes. |
@@ -118,9 +160,9 @@ Example request (`out/guidance/requests/0000_understand.json`, abridged):
     {"name": "T", "dtype": "float64", "n_unique": 2, "missing_frac": 0.0,
      "is_numeric": true, "is_binary": true, "is_time_like": false}
    ],
-   "panel_candidates": [],
+   "panel_candidates": [], "cells_to_average": [],
    "forcing_candidates": ["x0", "x1", "x2", "y"],
-   "treatment_candidates": ["T"]
+   "treatment_candidates": ["T"], "level_candidates": [], "not_scanned": {}
   },
   "context": null
  },
@@ -155,7 +197,14 @@ Example hand-written response (`out/guidance/responses/0000_understand.json`):
   dict, and the plan-vs-exhaustive candidate split. Budget cuts are listed as
   `skipped_budget`, never dropped; invalid plan candidates are recorded with the reason,
   never silently discarded.
-- **Guidance never gates statistics (6c).** Hooks fire only when a backend was passed, are
+- **Guidance decides what is looked at, never how it is tested.** A backend can change the
+  roles of columns, the order of the search, the preparation (dropped columns and rows,
+  encodings, a subsample), the cutoffs, thresholds and instruments to test, and which
+  families run. So a run with guidance can give other results than one without. It cannot
+  change `k`, `q`, the coarse grid or any limit of a verdict: these are natex's own
+  (`plans.own_settings`), and `study()` notes a suggestion in `guidance_errors` without
+  using it. Settings given by the user (`budget=`, `--k`, `--q`) always win.
+- **Hooks never gate statistics (6c).** Hooks fire only when a backend was passed, are
   advisory-only, and are mutation-tested: the same data + seed with `guidance=None` and
   with an always-vetoing MockBackend produce bitwise-identical statistical output once the
   `advisory` / `advisory_veto` / `vetoed_by_guidance` keys are stripped
@@ -170,7 +219,7 @@ Example hand-written response (`out/guidance/responses/0000_understand.json`):
 - **Failures never fabricate numbers.** A failed config gets `status="failed"` with
   `llr`/`p_value` = `None` (NaN serializes to null, never 0.0); a failed hook becomes
   `advisory[<hook>] = {"error": ...}` with the config's statistics untouched; a failed
-  Stage-0 guidance step falls back to NullBackend heuristics, recorded by name in
+  Stage-0 guidance step falls back to the NullBackend rules, recorded by name in
   `guidance_errors` (or re-raised under `study(strict=True)`).
 - **One rng.** `study()` and `discover()` require an explicit `numpy.random.Generator`;
   hooks consume no randomness; identical seed ⇒ identical report JSON.

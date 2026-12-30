@@ -113,11 +113,7 @@ def test_bunching_hist(tmp_path, monkeypatch):
     orig_save = figmod._save
 
     def spy(fig, out_dir, stem):
-        captured["texts"] = [
-            t.get_text()
-            for ax in fig.axes
-            for t in (ax.title, ax.xaxis.label, ax.yaxis.label, *ax.texts)
-        ]
+        captured["texts"] = [t.get_text() for t in fig.findobj(matplotlib.text.Text)]
         return orig_save(fig, out_dir, stem)
 
     monkeypatch.setattr(figmod, "_save", spy)
@@ -138,6 +134,19 @@ def test_bunching_hist(tmp_path, monkeypatch):
     assert p2 == p
     _assert_saved(p2)
     assert not any("nan" in t.lower() for t in captured["texts"] if t)
+
+
+def test_no_bar_straddles_the_cutoff():
+    """A bar with rows from both sides hides exactly the step the figure is about."""
+    from natex.report.figures import _edges_at
+
+    rng = np.random.default_rng(0)
+    for v, cut in ((rng.normal(size=300), 0.0), (rng.normal(size=300), 0.37),
+                   (rng.uniform(5, 9, 100), 9.5), (np.zeros(0), 2.0)):
+        edges = _edges_at(v, cut, 20)
+        assert np.min(np.abs(edges - cut)) < 1e-9
+        assert np.ptp(np.diff(edges)) < 1e-9
+        assert v.size == 0 or (edges[0] <= v.min() and v.max() <= edges[-1])
 
 
 # ---------------------------------------------------------------------------
@@ -162,18 +171,15 @@ def test_pretrend_plot(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_effect_forest_nan_ci_and_pooled(tmp_path):
+def test_effect_forest_without_an_interval(tmp_path):
     args = (
         ["2sls", "wald", "no-ci"],
         [1.2, 1.0, 0.8],
         [0.8, 0.5, float("nan")],
         [1.6, 1.5, float("nan")],
     )
-    pooled = ("IVW pooled (indicative)", 1.1, 0.9, 1.3)
-    p = effect_forest(*args, pooled=pooled, out_dir=tmp_path)
-    _assert_saved(p)
-    _assert_saved(effect_forest(*args, pooled=pooled, out_dir=tmp_path))  # idempotent
-    _assert_saved(effect_forest(*args, out_dir=tmp_path, stem="forest_nopool"))
+    _assert_saved(effect_forest(*args, out_dir=tmp_path))
+    _assert_saved(effect_forest(*args, out_dir=tmp_path))  # idempotent
 
 
 # ---------------------------------------------------------------------------
@@ -185,11 +191,12 @@ def test_rdd_figures_end_to_end(tmp_path):
     bundle, _report, ds = make_rdd_bundle(tmp_path)
     res = lord3_scan(ds, k=25, rng=np.random.default_rng(0))
     figs = rdd_figures(bundle, ds, res)
-    assert set(figs) == {"discovery_scatter", "density_hist", "effect_forest"}
+    # the jump itself with its raincloud, not a "pooled" estimate from two that share all rows
+    assert set(figs) == {"discovery_scatter", "density_hist", "outcome_jump", "treatment_jump"}
     for paths in figs.values():
         _assert_saved(paths)
     manifest = bundle.results["figures"]
-    assert len(manifest) == 3
+    assert len(manifest) == 4
     for entry in manifest:
         for key in ("png", "pdf"):
             rel = entry[key]

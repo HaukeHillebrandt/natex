@@ -48,8 +48,7 @@ source & {{ data.source | texesc }} \\
 No dataset metadata was recorded in this results bundle.
 {% endif %}
 
-Discovery never reads the outcome column: the scan sees only covariates, forcing
-columns, and the treatment; the outcome enters solely at the effect-estimation stage.
+{{ outcome_note | texesc }}
 {% if intake %}
 
 Intake understanding: shape = {{ intake.shape | texesc }}; unit of observation =

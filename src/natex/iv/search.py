@@ -89,9 +89,13 @@ def _empty_result(
     )
 
 
-def _loadings(z_partial: np.ndarray, eps: np.ndarray) -> np.ndarray:
-    """Heteroskedastic penalty loadings psi_j = sqrt((1/n) sum_i z_ij^2 eps_i^2)."""
-    return np.sqrt(np.mean(z_partial**2 * (eps**2)[:, None], axis=0))
+def _loadings(z_partial: np.ndarray, eps: np.ndarray, group: np.ndarray | None) -> np.ndarray:
+    """Penalty loadings psi_j = sqrt((1/n) sum_g (sum_{i in g} z_ij eps_i)^2), every row its own
+    group by default: how large the correlation of a useless instrument can get by chance."""
+    score = z_partial * eps[:, None]
+    if group is not None:
+        score = np.stack([np.bincount(group, column) for column in score.T], axis=1)
+    return np.sqrt((score**2).sum(axis=0) / eps.size)
 
 
 def _post_lasso_residual(d: np.ndarray, z_partial: np.ndarray, support: np.ndarray) -> np.ndarray:
@@ -111,11 +115,14 @@ def select_instruments(
     gamma: float | None = None,
     max_iter: int = 15,
     rng: np.random.Generator | None = None,
+    cluster: np.ndarray | None = None,
 ) -> InstrumentSearchResult:
     """Belloni plug-in Lasso first-stage selection over a candidate pool.
 
     ``lam`` is ``"plugin"`` (default, RNG-free), ``"cv"`` (LassoCV lambda,
     requires ``rng`` for fold shuffling), or an explicit positive float.
+    ``cluster`` names the group of every row when rows share one draw of the
+    instruments; penalty loadings and the first-stage F then count groups.
     See the module docstring for the pinned formulas and honesty policy.
     """
     t_all = np.asarray(T, dtype=float).ravel()
@@ -164,6 +171,9 @@ def select_instruments(
 
     t_used = t_all[finite]
     cfull = np.c_[np.ones(n), c_all[finite]]
+    group = None
+    if cluster is not None:
+        group = np.unique(np.asarray(cluster)[finite], return_inverse=True)[1]
     d = _residualize(t_used, cfull)
     z_partial_all = _residualize(z_all[finite], cfull)
 
@@ -210,7 +220,7 @@ def select_instruments(
         # lambda voids the plug-in sparsity guarantee.
         if n < 5:
             raise ValueError(f"lam='cv' needs n >= 5 finite rows for 5-fold CV, got {n}")
-        psi0 = _loadings(z_partial, eps)
+        psi0 = _loadings(z_partial, eps, group)
         folds = KFold(n_splits=5, shuffle=True, random_state=int(rng.integers(0, 2**32 - 1)))
         cv_fit = LassoCV(cv=folds, fit_intercept=False, max_iter=_SKLEARN_MAX_ITER)
         cv_fit.fit(z_partial / psi0, d)
@@ -229,7 +239,7 @@ def select_instruments(
     b = np.zeros(p_kept)
     trace: list[list[int]] = []
     for it in range(1, max_iter + 1):
-        psi_new = _loadings(z_partial, eps)
+        psi_new = _loadings(z_partial, eps, group)
         if not np.all(psi_new > 0):
             # eps has hit exact zeros everywhere a column lives (perfect
             # post-Lasso fit): loadings degenerate, keep the last valid fit.
@@ -259,7 +269,9 @@ def select_instruments(
     pi_post = np.zeros(p)
     orig_idx = kept[support]
     pi_post[orig_idx] = coef
-    f_stat, partial_r2 = _first_stage_diagnostics(t_used, cfull, z_all[finite][:, orig_idx])
+    f_stat, partial_r2 = _first_stage_diagnostics(
+        t_used, cfull, z_all[finite][:, orig_idx], group
+    )
     return InstrumentSearchResult(
         selected=[pool_names[j] for j in orig_idx],
         pi_lasso=pi_lasso,
@@ -271,4 +283,38 @@ def select_instruments(
         weak=bool(f_stat < _WEAK_F_THRESHOLD) if np.isfinite(f_stat) else True,
         n_iter=n_iter,
         extras=extras,
+    )
+
+
+def take_instruments(
+    T: np.ndarray,
+    columns: np.ndarray,
+    names: list[str],
+    controls: np.ndarray | None = None,
+    cluster: np.ndarray | None = None,
+) -> InstrumentSearchResult:
+    """First stage of instruments that were named, not selected: no penalty, no refusal.
+
+    A weak named instrument is reported as weak; it is the reader who learns
+    that, not a Lasso that silently drops it.
+    """
+    t_all = np.asarray(T, dtype=float).ravel()
+    c_all = np.empty((t_all.size, 0)) if controls is None else np.asarray(controls, dtype=float)
+    finite = np.isfinite(np.c_[t_all, columns, c_all]).all(axis=1)
+    extras = {"n_dropped": int((~finite).sum()), "dropped_zero_variance": [],
+              "lam_source": "none, the instrument was named"}
+    p = len(names)
+    cfull = np.c_[np.ones(int(finite.sum())), c_all[finite]]
+    if p == 0 or finite.sum() < cfull.shape[1] + p + 2:
+        extras["reason"] = "too few complete rows, or no usable instrument column"
+        return _empty_result(p, float("nan"), np.zeros(p), 0, extras)
+    t, z = t_all[finite], columns[finite]
+    group = None if cluster is None else np.unique(np.asarray(cluster)[finite],
+                                                   return_inverse=True)[1]
+    pi = np.linalg.lstsq(np.c_[cfull, z], t, rcond=None)[0][-p:]
+    f_stat, partial_r2 = _first_stage_diagnostics(t, cfull, z, group)
+    return InstrumentSearchResult(
+        selected=list(names), pi_lasso=pi, pi_post=pi, lam=float("nan"), loadings=np.zeros(p),
+        first_stage_F=f_stat, partial_r2=partial_r2, weak=not f_stat >= _WEAK_F_THRESHOLD,
+        n_iter=0, extras=extras,
     )
