@@ -205,6 +205,8 @@ def relations(table: ColumnTable) -> Relations:
             if steps is None:
                 continue
             if steps.size <= MAX_STEPS and b.kind != "time":
+                if b.transform == "level" and not (b.outcome or b.law):
+                    continue  # where the schools of district 82010 lie is no rule
                 if table.series in (None, a.key) or _recurring(table, b):
                     rel.rules[(a.key, b.key)] = [float(s) for s in steps]
             elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
@@ -313,11 +315,36 @@ def _tells_time(v: Variable) -> bool:
         words & (CALENDAR if v.level is not None or " = " in v.key else BEFORE | AFTER))
 
 
+def _period_and_group(table: ColumnTable, a: Variable, g: Variable, product: str) -> bool:
+    """Is ``a`` a period and ``g`` a group of people, by what the rows look like?
+
+    The same kind of people is asked before and after, so nearly all other columns are alike
+    (a quarter of them, or two, may be effects). Groups of people differ in most of them.
+    """
+    ours = {table[k].source for k in (a.key, g.key, product)}
+    size, clear = {a.key: [], g.key: []}, {a.key: [], g.key: []}
+    for v in table.of_kind("numeric", "binary"):
+        for f in (a, g) if v.source not in ours else ():
+            ok = np.isfinite(v.values) & np.isfinite(f.values)
+            y, on = v.values[ok], f.values[ok] == 1
+            least = min(on.sum(), (~on).sum())
+            if least >= 20 and y.std() > 0:
+                size[f.key].append(abs(y[on].mean() - y[~on].mean()) / y.std())
+                clear[f.key].append(size[f.key][-1] * np.sqrt(on.mean() * (~on).mean() * y.size))
+    k = len(size[a.key])
+    if k < 5:
+        return False
+    alike = k - max(2, k // 4)
+    return bool(np.sort(size[a.key])[alike - 1] <= 0.1 and np.sort(clear[a.key])[alike - 1] <= 3
+                and np.median(clear[g.key]) > 3)
+
+
 def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]]:
     """(after, group) pairs that make a two-by-two comparison.
 
-    A column ``treated × after`` declares one. In a table with just two periods every other
-    yes/no column is a group that may have changed differently.
+    A column ``treated × after`` declares one; when the names do not say which of the two is
+    the period, it is the one whose rows are alike in everything else. In a table with just two
+    periods every other yes/no column is a group that may have changed differently.
     """
     timed = {k for a, k in rel.rules if table[a].kind == "time"}
 
@@ -330,11 +357,14 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
         return v if words & AFTER or v.key in timed else None
 
     out = []
-    for p, q in table.products.values():
-        for a, g in ((table[p], table[q]), (table[q], table[p])):
+    for key, (p, q) in table.products.items():
+        pair = ((table[p], table[q]), (table[q], table[p]))
+        for a, g in pair:
             if (late := after(a)) is not None and after(g) is None:
                 out.append((late, g))
                 break
+        else:  # the names do not say: people differ between groups, but not between periods
+            out += [ag for ag in pair if _period_and_group(table, *ag, key)]
     if not table.of_kind("time"):
         late = [w for v in table.of_kind("binary") if name_words(v.source) & AFTER
                 and (w := after(v)) is not None]
@@ -412,9 +442,11 @@ def plan(
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
             # rows are events, unless there is one per period, or one per unit and period
-            if not timed and not one_series:
+            if one_series or targets is not None:
+                pass
+            elif not timed:
                 add("density", r, [ROWS])
-            elif timed and not one_series:
+            else:
                 add("arrivals", r, [ROWS, *[
                     f"{ROWS}: {g.key}" for g in flags
                     if table.panel is None and g.source != r.source and g.key not in policies

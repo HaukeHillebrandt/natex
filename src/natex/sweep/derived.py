@@ -305,22 +305,36 @@ def _unit_marks(flags, ids: np.ndarray) -> dict[str, np.ndarray]:
 
 
 def _switch_marks(flags, numbers, order: np.ndarray, group: np.ndarray) -> dict[str, str]:
-    """1 only in the period in which a policy starts, and -1 where it ends: the change of
-    another yes/no column."""
+    """Yes/no columns that repeat another one with a delay, or only mark where it changes: 1 in
+    the period in which a policy starts, and -1 where it ends."""
     out = {}
-    same = group[1:] == group[:-1]
     signs = [v for v in numbers if v.kind == "numeric" and v.transform == "identity"
              and set(np.unique(v.values[np.isfinite(v.values)])) == {-1.0, 0.0, 1.0}]
-    past = {b.key: b.values[order] for b in (*flags, *signs)}
+
+    def before(x: np.ndarray) -> np.ndarray:
+        return np.r_[np.nan, np.where(group[1:] == group[:-1], x[:-1], np.nan)]
+
+    here = {v.key: v.values[order] for v in (*flags, *signs)}
     for c in (*flags, *signs):
-        now = past[c.key][1:]
         for b in flags:
-            if b is c or b.key in out:
+            if b is c or {b.key, c.key} & set(out):
                 continue
-            change = np.where(same, past[b.key][1:] - past[b.key][:-1], np.nan)
-            ok = np.isfinite(now) & np.isfinite(change)
-            if (change[ok] == 1).sum() >= 3 and (now[ok] == change[ok]).all():
-                out[c.key] = f"the change in {b.key}"
+            x = here[b.key]
+            change = x - before(x)
+            for words, y in (("the change in {}", change), ("{}, 1 period {}", before(x)),
+                             ("the change in {}, 1 period {}", before(change))):
+                delay = words.startswith("{}")
+                z = here[c.key]
+                ok = np.isfinite(y) & np.isfinite(z)
+                if (y[ok] == 1).sum() < 3 or (y[ok] != z[ok]).any() or (
+                        2 * ok.sum() < np.isfinite(z).sum()):
+                    continue
+                if delay and (x[ok] != y[ok]).sum() < 3:
+                    continue  # one that rarely changes equals its own past
+                if delay and not _base_first(b, c):
+                    out[b.key] = words.format(c.key, "later")
+                else:
+                    out[c.key] = words.format(b.key, "earlier")
                 break
     return out
 

@@ -78,6 +78,7 @@ class Event:
     members: list[Test]
     rule: tuple[str, ...] = ()  # columns that switch exactly here
     parts: list[Test] = field(default_factory=list)  # the same break in a part of the group
+    given: str = ""  # what happened there, for a cutoff that somebody named in advance
 
 
 @dataclass
@@ -341,9 +342,9 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
             continue
         if named:
             named.sort(key=lambda m: m.p_value)
-            out.append(Event(named[0], named, e.rule))
+            out.append(Event(named[0], named, e.rule, given=e.given))
         if rest:
-            out.append(Event(rest[0], rest, e.rule))
+            out.append(Event(rest[0], rest, e.rule, given=e.given))
     merged: list[Event] = []
     for e in sorted(out, key=lambda e: e.lead.p_value):
         t = e.lead
@@ -356,6 +357,7 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
             merged.append(e)
         else:
             home.members += e.members
+            home.given = home.given or e.given
     return merged
 
 
@@ -460,7 +462,9 @@ def sweep(
     ----------
     rng : one generator for every random draw (default: seed 0, so runs repeat).
     ignore : columns to leave out, e.g. ids or columns computed from others.
-    running, targets, groups, designs : restrict the search (default: everything).
+    running, targets, groups, designs : restrict the search (default: everything). With
+        ``targets`` only breaks in these columns are looked for; what else changes at the same
+        place is still looked up, because it may be the reason.
     at : cutoffs known in advance as (column, value, label), e.g.
         ``("published", "2022-11-30", "ChatGPT is released")``.
     search : False tests only the cutoffs of ``at``, and nothing else.
@@ -483,6 +487,7 @@ def sweep(
                         keep=[*(running or ()), *(targets or ()), *(groups or ())])
     rel = relations(table)
     known = _cutoffs(df, table, at)
+    running, targets, groups = (_keys(table, names) for names in (running, targets, groups))
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, **limits) if search else []
     notes = [*([turned] if turned else []), *table.notes]
@@ -515,7 +520,9 @@ def sweep(
     for e in events:
         mine = [k for k in points if k[0] == e.lead.running]
         e.rule = points[min(mine, key=lambda k: abs(k[1] - e.lead.cutoff))]
-    events += _events(held(named))
+    for e in _events(held(named)):
+        e.given = e.lead.label
+        events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
     hits, shadows = _one_break_per_series([t for t in searched if t.q_value <= fdr],
@@ -532,10 +539,12 @@ def sweep(
     # what else changes at a cutoff that was found from one column?
     follow, owner = [], []
     for e in events:
-        if e.lead.design not in ("rd", "its", "did") or e.lead.label is not None:
+        if e.lead.design not in ("rd", "its", "did") or (
+                e.lead.label is not None and targets is None):  # tested for all columns before
             continue
         taken = {table[t.target].source for t in e.members}
-        for j in plan(table, at=[(e.lead.running, e.lead.cutoff, e.lead.target)], **limits):
+        for j in plan(table, at=[(e.lead.running, e.lead.cutoff, e.lead.label or e.lead.target)],
+                      **{**limits, "targets": None}):
             if j.design == e.lead.design and j.group == e.lead.group:
                 rest = tuple(k for k in j.targets if table[k].source not in taken)
                 if rest:
@@ -557,7 +566,7 @@ def sweep(
         notes.append(f"{shadowed} breaks are a finding seen from the other side (the remaining "
                      "groups, a part of the group, or the total) and are only listed in tests.csv")
     findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
-                               max_findings, notes)
+                               max_findings, notes, targets)
     tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
                            ("search", searched),
@@ -566,16 +575,37 @@ def sweep(
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
 
 
-def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> list[Finding]:
+def _keys(table: ColumnTable, names: Sequence[str] | None) -> list[str] | None:
+    """Variables for the names of columns; a category stands for all of its levels."""
+    if names is None:
+        return None
+    out = []
+    for name in names:
+        try:
+            out.append(table[name].key)
+        except KeyError:
+            levels = [v.key for v in table.variables if v.source == name]
+            if not levels:
+                raise ValueError(f"no usable column named {name!r}") from None
+            out += levels
+    return list(dict.fromkeys(out))
+
+
+def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked) -> list[Finding]:
     """Examine the best few variables of every event; one finding leads each event.
 
-    ``tests`` are those made at cutoffs that were fixed before."""
+    ``tests`` are those made at cutoffs that were fixed before. ``asked`` are the only columns
+    that may lead (None: all of them); a yes/no column that switches there can be the reason."""
     picks: list[tuple[Event, Test]] = []
     for e in events:
         best: dict[str, Test] = {}
         for t in sorted(e.members, key=lambda t: t.p_value):
             best.setdefault(t.target, t)
-        picks += [(e, t) for t in _on_firm_ground(list(best.values())[:3])]
+        some = list(best.values())
+        if asked is not None:
+            some = [t for t in some if t.target in asked][:3] + [
+                t for t in some if t.target not in asked and table[t.target].kind == "binary"][:2]
+        picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
     tasks = [("examine", t, g, 0) for (_, t), g in zip(picks, rng.spawn(len(picks)))]
     done = []
     for (e, t), result in zip(picks, _map(table, tasks, workers)):
@@ -609,6 +639,9 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> lis
         if switch is not None and moved:  # the outcome is the story, the switch its reason
             mine = [*moved, *(f for f in mine if f is not switch and f.grade == "weak")]
             mine[0].sentence = f"{mine[0].sentence} {switch_words(table, switch)}"
+        mine = [f for f in mine if asked is None or f.test.target in asked]
+        if not mine:
+            continue
         lead = mine[0]
         if e.rule:
             why = _why_there(table, rel, e).removesuffix(" exactly there")
@@ -617,8 +650,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> lis
             axis = lead.test.running
             lead.sentence += (f" That is where {axis} changes its sign."
                               if lead.test.label == "zero" else f" That is one half of {axis}.")
-        elif lead.test.label and e.lead.label:  # a cutoff somebody named in advance
-            lead.sentence = f"{lead.sentence} That is the point named in advance: {lead.test.label}."
+        elif e.given:
+            lead.sentence = f"{lead.sentence} That is the point named in advance: {e.given}."
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     return sorted(findings, key=lambda f: (GRADES.index(f.grade), f.test.p_value))[:most]
@@ -637,7 +670,7 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event) -> str | None:
         return f"it is where {t.running} changes its sign"
     if t.label == "one half":
         return f"it is one half of {t.running}"
-    return f"named in advance: {t.label}" if t.label else None
+    return f"named in advance: {e.given}" if e.given else None
 
 
 def _on_firm_ground(tests: list[Test]) -> list[Test]:

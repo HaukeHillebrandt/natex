@@ -307,3 +307,36 @@ def test_monthly_series_that_drift_are_not_findings_about_each_other():
         out = sweep(df, rng=rng, replicas=99, designs=["rd", "density"])
         reported += any(f.grade != "weak" for f in out.findings)
     assert reported <= 2
+
+
+def test_the_reason_is_looked_up_even_when_only_the_outcome_is_asked_for():
+    rng = np.random.default_rng(8)
+    n = 3000
+    score = rng.uniform(0, 100, n)
+    grant = (score >= 55) & (rng.random(n) < 0.7)
+    df = pd.DataFrame({"score": score, "grant": grant * 1, "age": rng.normal(40, 9, n),
+                       "income": rng.normal(30, 5, n), "height": rng.normal(170, 9, n),
+                       "weight": rng.normal(70, 9, n), "saved": 5.0 * grant + rng.normal(0, 4, n)})
+    out = sweep(df, targets=["saved"], replicas=199)
+    assert set(out.tests[out.tests.stage == "search"].target) == {"saved"}
+    (lead,) = out.findings
+    assert lead.test.target == "saved" and "grant goes from 0%" in lead.sentence
+    assert next(c for c in lead.checks if c.name == "other columns").passed
+    assert sweep(df, targets=["age"], replicas=199).findings == []
+    with pytest.raises(ValueError, match="no usable column named 'wealth'"):
+        sweep(df, targets=["wealth"])
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_only_a_date_that_somebody_named_is_called_named(seed):
+    """Several columns break in the same states; any of them may lead the finding."""
+    rng = np.random.default_rng(seed)
+    unit, year = (g.ravel() for g in np.meshgrid(np.arange(20), np.arange(1970, 2005)))
+    hit = np.isin(unit, (3, 7)) & (year >= 1987)
+    df = pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": year,
+                       **{k: 10 + unit / 5 + s * hit + rng.normal(0, 1, unit.size)
+                          for k, s in (("a", 4), ("b", 3), ("c", 3.5))}})
+    (lead,) = sweep(df, replicas=99, designs=["did"]).findings
+    assert lead.test.group == "state = S03 or S07" and "named in advance" not in lead.sentence
+    named = sweep(df, replicas=99, designs=["did"], search=False, at=[("year", 1987, "a law")])
+    assert "That is the point named in advance: a law." in named.findings[0].sentence

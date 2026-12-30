@@ -227,13 +227,15 @@ def test_strong_needs_a_replication_and_every_needed_answer():
     assert grade_of(fine, comparison=False) == "moderate"
     unknown = Check("known rule", None, "", needed=True)
     assert grade_of([*fine, unknown], comparison=True) == "moderate"  # an open question, no fault
-    assert grade_of([*fine, Check("sharp", False, ""), unknown], comparison=True) == "moderate"
     lucky = Check("clear after the search", None, "", needed=True)  # one of many questions
     assert grade_of([*fine, lucky], comparison=True) == "moderate"
     assert grade_of([*fine, Check("sharp", False, ""), lucky], comparison=True) == "weak"
-    # a curve that may be steep, at a value that nothing explains
-    assert grade_of([*fine[:-1], Check("sharp", False, ""), unknown], comparison=True) == "weak"
-    assert grade_of([*fine[:-1], Check("window", False, ""), unknown], comparison=True) == "moderate"
+    # at a value that nothing explains no check may fail: it may be a steep curve, or a place
+    # where two kinds of rows meet
+    known = Check("known rule", True, "", needed=True)
+    for name in ("sharp", "window", "other columns", "sorting"):
+        assert grade_of([*fine, Check(name, False, ""), unknown], comparison=True) == "weak"
+        assert grade_of([*fine, Check(name, False, ""), known], comparison=True) == "moderate"
 
 
 def test_an_outcome_that_follows_from_the_rule_by_definition_says_so():

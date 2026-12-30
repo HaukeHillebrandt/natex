@@ -24,10 +24,13 @@ paying that price honestly.
 
 `columns` turns every column into variables that can be compared: dates into decimal years,
 "$1,200" into numbers, skewed positive numbers into logarithms, categories and lists in cells
-into one yes/no variable per frequent level, and gaps into "is reported". A table with one
-column per year is turned into one row per year first; with `--units state` so is a table with
-one column per state. Columns that cannot be used (free text, constants, row numbers) are listed
-with the reason. `designs.plan` then writes down every question:
+into one yes/no variable per frequent level, and gaps into "is reported". Dates are read as
+spreadsheets and statistics packages write them (2023Q2, 2010/11, May-23, 196407, days since
+1960), in one column or in several (`year`, `month`). Numbers that only name things, such as a
+district code or a brand number, become categories. A table with one column per year is turned
+into one row per year first; with `--units state` so is a table with one column per state.
+Columns that cannot be used (free text, constants, row numbers) are listed with the reason.
+`designs.plan` then writes down every question:
 
 | Design | Question | Compared with |
 |---|---|---|
@@ -36,13 +39,14 @@ with the reason. `designs.plan` then writes down every question:
 | `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date? Three periods are enough. | units that never switch or switch later |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
-| `density` | Does the number of rows jump at some value of x? | the neighbouring values |
+| `density` | Does the number of rows jump at some value of x? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
 
 **Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
 measurement. A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the
 yes/no column that it stands for. A limit that moves, such as a drinking age of 18, then 21,
-becomes "minage rises". Both are treatments for the `policy` design and never outcomes.
+becomes "minage rises". Both are treatments for the `policy` design and never outcomes, and
+they are no groups for `did`: a group is made of units that belong to it all the time.
 
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.
@@ -50,7 +54,11 @@ ask every question again: a war is a jump in time, so it is a jump along the squ
 the zeros left at zero), squares, lags, changes, products with a yes/no column or a sign, marks
 for months, years or single units. They are set aside with the reason, as are pairs that are the
 same quantity, a group against the column that defines it, a policy as its own effect, and the
-date of a row as the effect of anything. A single series (one row per month, or per year of age)
+date of a row as the effect of anything. Units and codes are compared with each other but are
+never an outcome: every state has one row per year, whatever happens. Two yes/no columns that
+are never both yes, though chance would make it happen often, are alternatives (a primary and a
+secondary seat belt law, one column per brand): where one begins the other ends by definition.
+A single series (one row per month, or per year of age)
 has one axis, the series itself: prices that rise together "jump" along each other wherever one
 of them jumps in time.
 
@@ -102,7 +110,8 @@ group and all other rows, period by period. For `policy` the effect is an averag
 units that switch, each compared with units that had not switched, and the p-value counts how
 often a random assignment of the same dates to units gives an effect as large. For `waves` it is
 the difference of two differences with a Welch test, within units when the same ones are seen
-twice.
+twice. Shops of one town share its good and bad years, so where a group is made of towns, or is
+one town, towns are compared with towns and not rows with rows.
 
 **Seasons** are taken out before any of this. Accidents peak every December, and a season that
 is not modelled hides a law and invents others. A pattern that repeats every year (or every
@@ -131,11 +140,12 @@ policies are corrected as families of their own.
 
 | Check | Fails when | Applies to |
 |---|---|---|
-| known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table switches there, it is not where a margin changes its sign, and nobody named it with `--at` | `rd` |
+| known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap | `rd` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01) | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02) | all but `policy` |
 | window | the size or sign depends on how much data around the break is used | all but `policy` |
 | placebo cutoffs, dates, groups, assignments | the change is common at places, or for groups, where nothing happened | all |
+| others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting | `did` |
 | held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there | `rd` |
@@ -149,8 +159,9 @@ policies are corrected as families of their own.
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
-after the search, or one failed that decides on its own; weak findings appear only in the list
-"Did not hold up".
+after the search, or it lies at a value that nothing explains and may be a steep curve or a
+place where kinds of rows meet, or one failed that decides on its own; weak findings appear
+only in the list "Did not hold up".
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree
@@ -158,10 +169,11 @@ takes two years), not an effect. So the best a blind search can say there is *mo
 a law, a limit or a rule at that value, name it with `--at`, and run it again. A group that
 drifts away from the others at a steady pace has no real comparison (the drift is taken out, but
 the others do not show what would have happened), and neither have the months of a single series,
-nor two periods: they are moderate at best. Two checks decide on their own. Along a measured
+nor two periods: they are moderate at best. Three checks decide on their own. Along a measured
 variable a break must be sharp, unless the cutoff was known from another column, because steep
-curves are far more common than jumps. And a break along another variable must remain when the
-date is held fixed: above a price of 98,000 often only means "sold later".
+curves are far more common than jumps. A break along another variable must remain when the
+date is held fixed: above a price of 98,000 often only means "sold later". And a break in one
+group must be larger than the breaks of the other groups at the same date.
 
 Sizes and intervals come from local linear fits next to the cutoff with a triangular kernel
 and robust standard errors (HC3, binomial for shares), for `did` from the gap between the

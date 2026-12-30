@@ -108,12 +108,18 @@ def test_marks_for_single_units_and_the_change_of_a_policy_repeat_the_panel():
     df["czone"] = df.groupby("city")["zone"].diff()
     df["grant"] = (df["year"] == 1984 + df["city"] % 3).astype(int)  # for one year only
     df["cgrant"] = df.groupby("city")["grant"].diff().fillna(0)  # 1, then -1
+    df["cgrant_1"] = df.groupby("city")["cgrant"].shift()
+    df["zone_1"] = df.groupby("city")["zone"].shift()
+    df["next_zone"] = df.groupby("city")["zone"].shift(-1)
     for k in (1, 2, 20):
         df[f"c{k}"] = (df["city"] == k).astype(int)
     table = build_table(df)
     assert table.skipped["c2"] == "a mark for city = 2"
     assert table.skipped["czone"] == "the change in zone"
     assert table.skipped["cgrant"] == "the change in grant"
+    assert table.skipped["cgrant_1"] == "the change in grant, 1 period earlier"
+    assert table.skipped["zone_1"] == "zone, 1 period earlier"
+    assert table.skipped["next_zone"] == "zone, 1 period later"
     assert "zone" in table and "claims" in table
 
 
