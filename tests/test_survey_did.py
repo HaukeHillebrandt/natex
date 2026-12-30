@@ -406,7 +406,7 @@ def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():
     assert np.isfinite(r.key_numbers["effect"]) and len(kept["leads"]) == 1
 
 
-@pytest.mark.parametrize("seed", [234, 151, 187])
+@pytest.mark.parametrize("seed", [234, 151, 55, 94])
 def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
     """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
     history and still be of a size that many states show."""
@@ -524,5 +524,6 @@ def test_figures_are_drawn_from_the_reported_pair(tmp_path):
     art: dict = {}
     run_family(panel()[["state", "year", "law", "wage"]], "did", artifacts=art)
     figures, reason = render_family_figures("did", art, tmp_path)
-    assert reason is None and set(figures) == {"pretrend", "effect_forest"}
+    assert reason is None and list(figures) == [
+        "A rise in wage once law switches on", "The change in wage of every single state"]
     assert all((tmp_path / f).exists() for f in figures.values())
