@@ -133,6 +133,46 @@ def test_a_gap_that_changed_between_two_waves_is_no_experiment_by_itself():
         assert {p["policy"] for p in r.diagnostics["pairs"]} == {r.key_numbers["policy"]}
 
 
+def _workers(rng: np.random.Generator) -> pd.DataFrame:
+    """150 people over 8 years. Everybody works in one of three branches and sometimes changes;
+    nothing ever happens to the wages."""
+    branch = rng.integers(0, 3, (150, 1)) * np.ones((1, 8), dtype=int)
+    for j in range(1, 8):
+        move = rng.random(150) < (0.25 if j == 3 else 0.05)  # many leave in 1983
+        branch[:, j] = np.where(move, (branch[:, j - 1] + rng.integers(1, 3, 150)) % 3,
+                                branch[:, j - 1])
+    d = pd.DataFrame({"person": np.repeat(np.arange(150), 8), "year": np.tile(range(1980, 1988), 150)})
+    for i, name in enumerate(("farm", "public", "trade")):
+        d[name] = (branch.ravel() == i).astype(int)
+    return d.assign(wage=(rng.normal(20, 3, (150, 1)) + rng.normal(size=(150, 8))).ravel())
+
+
+def test_a_change_of_job_has_no_effect_on_the_job():
+    """Who starts to work in trade stops working on a farm. That was "credible" once."""
+    r = run_family(_workers(np.random.default_rng(0)), "did")
+    assert r.status in ("design", "null", "inconclusive"), r.reason
+    assert not any({p["policy"].removeprefix("change in "), p["outcome"]} <= {"farm", "public", "trade"}
+                   for p in r.diagnostics.get("pairs", []))
+
+
+def test_people_who_switch_by_themselves_are_no_group_to_search_for():
+    """The scan would list exactly those who left the farms: nobody chose them but themselves.
+    With their villages in the table, a village where take-up changed is a group."""
+    rng = np.random.default_rng(1)
+    d = _workers(rng)
+    r = run_family(d, "did")
+    assert r.diagnostics["searched"]["take_up_scans"] == []
+    assert any("farm" in c and "own decision" in c for c in r.diagnostics["caveats"])
+    d["village"] = "v" + (d["person"] % 15).astype(str).str.zfill(2)
+    hit = (d["village"] < "v03") & (d["year"] >= 1984)
+    d["farm"] = np.where(hit, 1, d["farm"])  # everybody there has to work on the farm
+    r = run_family(d[["person", "village", "year", "farm", "wage"]], "did", q=39)
+    scan, = r.diagnostics["searched"]["take_up_scans"]
+    assert (scan["group"], scan["date"]) == ("village = v00, v01 or v02", 1984)
+    r = run_family(d[["person", "year", "farm", "wage"]], "did", treatment="farm")
+    assert len(r.diagnostics["searched"]["take_up_scans"]) == 1  # because the user asks for it
+
+
 def test_a_short_table_without_a_policy_says_what_is_missing():
     """Ten districts, seven years, no column about any policy: nothing to test."""
     d = panel()[lambda x: x["state"].isin(STATES[:10]) & (x["year"] < 2002)][["state", "year"]]

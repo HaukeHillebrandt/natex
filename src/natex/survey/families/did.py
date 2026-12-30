@@ -64,6 +64,7 @@ UNRECORDED = "(none recorded)"
 LONG = 10  # periods the sweep needs to tell a break from ordinary movement
 MAX_GROUPS = 25  # values of a column that are tried as groups
 MAX_SCANS = 20  # take-up columns searched for a group and a date
+MAX_LISTED = 60  # units with one row per period that a treated group may be made of by name
 EXAMINED = 12  # pairs that get the full set of checks
 CLOSEST = 4  # pairs that are looked at for a usable comparison when nothing moved
 SHOWN = 200  # pairs listed in the diagnostics
@@ -290,8 +291,23 @@ def who_and_when(df: pd.DataFrame, s: Setting, p: Policy, dates: pd.Series) -> d
 # ---------------------------------------------------------------------------------------
 
 
+def _unit_to_search(df: pd.DataFrame, s: Setting) -> str | None:
+    """The finest unit that somebody else can have treated, for a column that goes on and off.
+
+    A list of the people who changed their job is no group: they chose it themselves. A unit
+    qualifies when it holds several rows per period (a state and its people) or when there
+    are few enough of it to be listed by name.
+    """
+    for u in sorted(s.units, key=lambda u: -df[u].nunique()):
+        if (df[u].nunique() <= MAX_LISTED
+                or (df.groupby([df[u], s.t]).size() > 1).mean() > 0.5):
+            return u
+    return None
+
+
 def _searched_policies(
-    df: pd.DataFrame, s: Setting, budget: dict | None, rng: np.random.Generator, out: Path
+    df: pd.DataFrame, s: Setting, declared: DeclaredInputs, budget: dict | None,
+    rng: np.random.Generator, out: Path,
 ) -> tuple[list[Policy], list[dict], list[str]]:
     """Groups whose take-up of some column changed at some date, unlike everybody else's.
 
@@ -300,19 +316,26 @@ def _searched_policies(
     used only if it holds and its checks do not fail. The more columns, the smaller the
     p-value has to be, so the more repetitions a scan gets unless the user fixed them.
     """
-    columns = s.reading.take_up[:MAX_SCANS] if s.units else []
+    columns, caveats = s.reading.take_up if s.units else [], []
+    finest, unit = max(s.units, key=lambda u: df[u].nunique(), default=None), None
+    if declared.treatment in columns:
+        unit = finest
+    elif columns and (unit := _unit_to_search(df, s)) is None:
+        caveats.append(f"{any_of(columns)} goes on and off in single values of {finest}: their "
+                       "own decision, so no treated group was searched for")
+        columns = []
+    not_scanned, columns = columns[MAX_SCANS:], columns[:MAX_SCANS]
     if not columns:
-        return [], [], []
-    enough, caveats = int(np.ceil(len(columns) / ALPHA)), []
+        return [], [], caveats
+    enough = int(np.ceil(len(columns) / ALPHA))
     budget = {"q": max(99, enough)} | (budget or {})
     if budget["q"] < enough - 1:
         caveats.append(f"{len(columns)} columns were searched for a change of take-up with only "
                        f"{budget['q']} repetitions each, so no change could be significant; it "
                        f"takes at least {enough} repetitions")
-    if left := s.reading.take_up[MAX_SCANS:]:
+    if not_scanned:
         caveats.append(f"take-up was searched in the first {MAX_SCANS} columns only, not in "
-                       f"{', '.join(left)}")
-    unit = max(s.units, key=lambda u: df[u].nunique())
+                       f"{', '.join(not_scanned)}")
     attributes = fixed_attributes(df, unit, [c for c in s.units if c != unit])
     scans, found = [], {}
     for column in columns:
@@ -437,8 +460,7 @@ def _pairs(
     first = dates.to_numpy(dtype=float)
     when = np.unique(first[np.isfinite(first)])
     base = who_and_when(df, s, p, dates) | dict(dose=_dose(df, s, p, ids), source=p)
-    outcomes = [v for v in table.variables if v.source in s.outcomes and v.source != p.column
-                and moves_by_itself(ids, s, v.values, p)]
+    outcomes = outcomes_for(table, s, p)
     floor = smallest_p(dates)
     few = floor * len(outcomes) > ALPHA or p.follows is not None  # in truth maybe two units
     periods = np.unique(s.t[np.isfinite(p.on)])
@@ -546,6 +568,14 @@ def _at_face_value(
         "weak", headline, f"{sentence[:-2]}, counting every row as independent).",
         "This is causal only if nothing else changed in one of the groups.",
         evidence={"placebo": e.placebo, "adoption": e})
+
+
+def outcomes_for(table: ColumnTable, s: Setting, p: Policy) -> list[Variable]:
+    """Every outcome this policy could have moved: neither its own column nor another answer
+    to the same question (leaving a farm job and taking one in trade), and not constant."""
+    ids, same = table.units[p.unit], {p.column, *s.reading.one_of.get(p.column, ())}
+    return [v for v in table.variables if v.source in s.outcomes and v.source not in same
+            and moves_by_itself(ids, s, v.values, p)]
 
 
 def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bool:
@@ -810,14 +840,15 @@ def run_did(
     if s is None:
         return FamilyResult("did", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
-    found, scans, notes = _searched_policies(df, s, budget, fam_rng, fam_dir)
+    found, scans, notes = _searched_policies(df, s, declared, budget, fam_rng, fam_dir)
     diagnostics["caveats"] += notes
     r, policies = s.reading, [*s.reading.policies, *found]
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
                      "changed_for_everybody": list(r.everyone), "take_up_scans": scans,
-                     "not_scanned": r.take_up[MAX_SCANS:]},
+                     "not_scanned": [c for c in r.take_up
+                                     if c not in {x["column"] for x in scans}]},
     }
     if not s.outcomes:
         return FamilyResult("did", "needs_input", NO_OUTCOME_REASON, diagnostics=diagnostics)

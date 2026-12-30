@@ -68,6 +68,7 @@ class Reading:
     groups: list[str] = field(default_factory=list)  # fixed yes/no columns: who, but not when
     everyone: dict[str, float] = field(default_factory=dict)  # changed for all at that date
     take_up: list[str] = field(default_factory=list)  # differs within units, or on and off
+    one_of: dict[str, set[str]] = field(default_factory=dict)  # yes/no column -> its alternatives
     roles: dict[str, str] = field(default_factory=dict)  # column -> what it was read as
 
 
@@ -225,6 +226,38 @@ def _dummies(
             for c, r in marks.items():
                 out.setdefault(c, f"marks the period {show_time(t[r])}" if name == "period"
                                else f"marks one {name}: {df[name].iloc[r]}")
+    return out
+
+
+def one_of(flags: dict[str, np.ndarray]) -> dict[str, set[str]]:
+    """Yes/no columns of which exactly one is 1 in every row, each with the other answers.
+
+    A branch of industry or a region is often spread over such columns. Whoever changes to
+    one of them leaves another, so a rise in one is not an effect on the others.
+    """
+    names = [c for c, x in flags.items() if np.isfinite(x).all()]
+    if len(names) < 2:
+        return {}
+    rows = np.unique(np.column_stack([flags[c] for c in names]), axis=0) == 1
+    together, out = rows.T.astype(int) @ rows.astype(int) > 0, {}
+
+    def complete(chosen: list[int], unanswered: np.ndarray, tries: list[int]) -> list[int]:
+        """Add columns that never overlap until every row has its answer; [] if none fit."""
+        if not unanswered.any():
+            return chosen
+        for k in np.flatnonzero(rows[np.argmax(unanswered)]):
+            tries[0] -= 1
+            if tries[0] < 0:
+                break
+            if not together[k, chosen].any() and (
+                    found := complete([*chosen, k], unanswered & ~rows[:, k], tries)):
+                return found
+        return []
+
+    for j, name in enumerate(names):
+        found = [] if name in out else complete([j], ~rows[:, j], [1000])
+        if len(found) > 1:
+            out |= {names[k]: {names[i] for i in found if i != k} for k in found}
     return out
 
 
@@ -450,6 +483,7 @@ def read_policies(
     yes_no = {c: p for c in dict.fromkeys((*wanted, *flags))
               if set(np.unique((p := number(c))[np.isfinite(p)])) == {0.0, 1.0}}
     out.roles |= _dummies(yes_no, t, ids, df)
+    out.one_of = one_of(yes_no)
     for c, p in yes_no.items():
         if c in out.roles:
             continue

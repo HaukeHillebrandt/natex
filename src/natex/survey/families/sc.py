@@ -28,7 +28,7 @@ from natex.survey.families.common import NO_OUTCOME_REASON, SC_ALPHA, FamilyResu
 from natex.survey.families.did import (
     SHOWN,
     Setting,
-    moves_by_itself,
+    outcomes_for,
     read_setting,
     separated,
     setting_table,
@@ -115,8 +115,7 @@ def _results(
                        "random, were given a synthetic control")
     ok = np.isfinite(p.on) & np.isfinite(s.t) & np.isin(ids, dates.index)
     periods = np.unique(s.t[ok])
-    outcomes = {v.key: v for v in table.variables if v.source in s.outcomes
-                and v.source != p.column and moves_by_itself(ids, s, v.values, p)}
+    outcomes = {v.key: v for v in outcomes_for(table, s, p)}
     rows = pd.DataFrame({"unit": ids, "time": s.t} | {k: v.values for k, v in outcomes.items()})
     cells = rows[ok].groupby(["unit", "time"])[list(outcomes)].mean()
     grids = {k: cells[k].unstack().reindex(index=dates.index, columns=periods).to_numpy()

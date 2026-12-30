@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from natex.did.adoption import (
+    one_of,
     periods_of,
     read_policies,
     show_time,
@@ -185,6 +186,21 @@ def test_a_law_by_parts_of_years_that_comes_and_goes_is_neither_policy_nor_outco
     r = read(d, [], numbers=["limit10"])
     assert not (r.policies or r.take_up)
     assert r.roles["limit10"] == "a law by parts of years that starts and ends more than once"
+
+
+def test_columns_of_which_one_is_always_true_answer_one_question():
+    """Region and industry, each spread over yes/no columns: whoever moves to one region leaves
+    another. A union card or a law says nothing about either."""
+    rng = np.random.default_rng(0)
+    region, job = rng.integers(0, 3, 400), rng.integers(0, 4, 400)
+    flags = {f"r{i}": (region == i).astype(float) for i in range(3)}
+    flags |= {f"j{i}": (job == i).astype(float) for i in range(4)}
+    flags |= {"union": rng.integers(0, 2, 400).astype(float),
+              "urban": np.where(region == 0, 0.0, rng.integers(0, 2, 400))}  # never with r0
+    order = sorted(flags, key=lambda c: c[::-1])  # as in tables sorted by name
+    found = one_of({c: flags[c] for c in order})
+    assert found == {**{f"r{i}": {f"r{j}" for j in range(3)} - {f"r{i}"} for i in range(3)},
+                     **{f"j{i}": {f"j{j}" for j in range(4)} - {f"j{i}"} for i in range(4)}}
 
 
 def test_two_waves_and_a_group_are_a_policy():
