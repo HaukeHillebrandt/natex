@@ -1,0 +1,319 @@
+"""What natex says about discontinuities, on tables whose truth is known.
+
+Every table is one that somebody could upload: unless a test says so, nothing is declared,
+and treatment, running variable and outcome have to be found.
+"""
+
+import re
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.data.parse import typed_frame
+from natex.data.spec import Dataset, DatasetSpec
+from natex.discover import discover
+from natex.intake.analyst import study
+from natex.rdd.evidence import RANK
+from natex.rdd.lord3 import LoRD3Result
+from natex.survey.families.rdd import run_rdd
+from natex.survey.registry import DeclaredInputs
+
+USABLE = {"credible", "design"}
+
+
+def look(df, tmp_path, seed=0, roles=None, artifacts=None, budget=None, **declared):
+    """The survey's answer on discontinuities, without the other families and the figures."""
+    rng = np.random.default_rng(seed)
+    intake = study(df, rng=rng)
+    intake.prep_plan.column_roles.update(roles or {})
+    return run_rdd(typed_frame(df)[0], intake, DeclaredInputs(**declared), None, budget, rng,
+                   tmp_path, {} if artifacts is None else artifacts)
+
+
+def designs(found):
+    return {(d["treatment"], d["where"]): d for d in found.diagnostics["designs"]}
+
+
+def scholarship(effect, n=300, seed=0):
+    """A grant from 70 points on; ``effect`` is in standard deviations of the grades."""
+    rng = np.random.default_rng(seed)
+    score = rng.uniform(40, 100, n).round(2)
+    grant = (score >= 70).astype(int)
+    return pd.DataFrame({
+        "student_id": np.arange(1, n + 1), "age": rng.normal(18.5, 1, n).round(2),
+        "female": rng.binomial(1, 0.5, n), "score": score, "scholarship": grant,
+        "gpa": 2 + 0.012 * (score - 70) + 0.5 * effect * grant + rng.normal(0, 0.5, n),
+        "graduated": rng.binomial(1, np.clip(0.3 + 0.2 * effect * grant, 0, 0.98)),
+    })
+
+
+# -- the outcome plays no part in the discovery ---------------------------------------------
+
+
+def test_a_larger_effect_never_makes_a_design_less_credible(tmp_path):
+    found = [look(scholarship(effect), tmp_path) for effect in (0, 1, 2, 3)]
+    ranks = [RANK[f.status] for f in found]
+    assert ranks == sorted(ranks, reverse=True) and found[-1].status == "credible"
+    for f in found:
+        assert designs(f)["scholarship", "score = 70"]["rule"]
+
+
+def test_shuffling_or_deleting_the_outcomes_leaves_the_discovery_unchanged():
+    rng = np.random.default_rng(3)
+    df = scholarship(2)
+    df["scholarship"] = rng.binomial(1, np.where(df["score"] >= 70, 0.9, 0.1))
+    outcomes = ["gpa", "graduated"]
+    mixed = df.assign(**{c: rng.permutation(df[c]) for c in outcomes})
+
+    def places(table):
+        roles = dict.fromkeys([c for c in outcomes if c in table], "outcome")
+        report = discover(
+            Dataset(table, DatasetSpec(treatment="scholarship", outcome=None, forcing=["score"],
+                                       covariates=["score"])),
+            design="rdd", rng=np.random.default_rng(0), profile=study(
+                table, rng=np.random.default_rng(0)).profile, known_outcomes=set(), roles=roles)
+        return [(d.where, d.cutoff, d.boundary.p_value, d.boundary.p_corrected)
+                for d in report.designs if d.treatment == "scholarship"]
+
+    first = places(df)
+    assert first and first[0][0] == "score = 70"
+    assert places(mixed) == first == places(df.drop(columns=outcomes))
+
+
+# -- no design where there is none ----------------------------------------------------------
+
+
+def test_coin_flips_and_noise_are_no_design(tmp_path):
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        table = pd.DataFrame({f"flip{i}": rng.integers(0, 2, 150) for i in range(3)}
+                             | {f"x{i}": rng.normal(size=150) for i in range(3)})
+        assert look(table, tmp_path).status == "null"
+
+
+@pytest.mark.parametrize("share", [
+    lambda z: 0.1 + 0.8 * np.exp(-((z - 0.4) ** 2) / 0.02),
+    lambda z: 0.5 + 0.4 * np.sin(18 * z),
+    lambda z: 1 / (1 + np.exp(-36 * (z - 0.5))),
+], ids=["hump", "wave", "steep"])
+def test_smooth_selection_is_no_cutoff(share, tmp_path):
+    usable = 0
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        z = rng.uniform(0, 1, 500)
+        usable += look(pd.DataFrame({
+            "wage": z + rng.normal(size=500), "trained": rng.binomial(1, share(z)), "age": z,
+        }), tmp_path).status in USABLE
+    assert usable <= 1
+
+
+@pytest.mark.parametrize("outcome", [
+    lambda t, rng: rng.lognormal(3, 1, t.size) * (1 + 1.5 * t),
+    lambda t, rng: 10 + t + rng.uniform(0, 1.5, t.size),
+    lambda t, rng: rng.lognormal(3, 0.5, t.size) + 200 * t,
+    lambda t, rng: t * rng.uniform(5, 40, t.size),
+    lambda t, rng: 8 * t + rng.normal(size=t.size),
+], ids=["lognormal", "bounded", "far apart", "dose", "eight sd"])
+def test_a_trial_is_not_certified_by_its_own_outcome(outcome, tmp_path):
+    """A coin decided the treatment. The outcome then predicts the treatment, sometimes
+    perfectly, but it was not what decided it."""
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        t = rng.integers(0, 2, 300)
+        found = look(pd.DataFrame({
+            "trained": t, "baseline": rng.normal(size=300), "result": outcome(t, rng),
+        }), tmp_path)
+        assert found.status not in USABLE, found.reason
+
+
+def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
+    rng = np.random.default_rng(0)
+    arm = np.repeat([1, 0], 150)
+    found = look(pd.DataFrame({
+        "participant": np.arange(1001, 1301), "result": 0.3 * arm + rng.normal(size=300),
+        "treated": arm}), tmp_path)
+    assert found.status == "null"
+    left_out = {e["column"]: e["reason"] for e in found.diagnostics["searched"]["excluded"]}
+    assert "record number" in left_out["participant"]
+
+
+@pytest.mark.parametrize("ids", ["text", "code", "none"])
+def test_ten_rows_of_one_firm_are_one_firm(ids, tmp_path):
+    """A coin decided for each of 40 firms; every firm has ten rows and hardly changes size."""
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        firm = np.repeat(rng.choice(np.arange(1001, 9999), 40, replace=False), 10)
+        df = pd.DataFrame({
+            "size": np.repeat(rng.normal(size=40), 10) + rng.normal(0, 0.05, 400),
+            "policy": np.repeat(rng.integers(0, 2, 40), 10), "profit": rng.normal(size=400)})
+        if ids != "none":
+            df.insert(0, "firm", [f"f{i}" for i in firm] if ids == "text" else firm)
+        assert look(df, tmp_path).status not in USABLE
+
+
+# -- real designs are found and named -------------------------------------------------------
+
+
+def test_the_reason_names_place_shares_outcome_and_effect(tmp_path):
+    found = look(scholarship(2), tmp_path)
+    assert re.fullmatch(
+        r"scholarship jumps at score = 70 \(0% just below, 100% just above\); gpa is [\d.]+ "
+        r"higher just above \(95% interval [\d.]+ to [\d.]+\); graduated also moved",
+        found.reason)
+    k = found.key_numbers
+    assert k["cutoff"] == 70 and k["cutoff_low"] <= 70 <= k["cutoff_high"]
+    assert k["treated_below"] == 0 and k["treated_above"] == 1
+    assert k["effect_low"] < 1 < k["effect_high"]
+    assert k["p_value"] <= k["p_corrected"] < 0.05
+    row = next(r for r in found.diagnostics["effects"] if r["outcome"] == "graduated")
+    assert row["moved"] and row["low"] < 0.4 < row["high"]
+
+
+def test_every_yes_no_outcome_is_measured(tmp_path):
+    rng = np.random.default_rng(0)
+    score = rng.uniform(0, 100, 400)
+    training = (score >= 50).astype(int)
+    found = look(pd.DataFrame({
+        "baseline": rng.normal(size=400), "training": training, "score": score,
+        "employed": rng.binomial(1, 0.2 + 0.6 * training)}), tmp_path)
+    assert found.status == "credible"
+    assert "employed is" in found.reason and "percentage points higher" in found.reason
+
+
+def test_a_rule_and_its_take_up_are_both_designs(tmp_path):
+    rng = np.random.default_rng(1)
+    score = rng.uniform(0, 100, 600)
+    eligible = (score >= 60).astype(int)
+    enrolled = rng.binomial(1, 0.1 + 0.7 * eligible)
+    found = look(pd.DataFrame({
+        "earnings": 0.02 * score + 2 * enrolled + rng.normal(size=600),
+        "eligible": eligible, "enrolled": enrolled, "score": score}), tmp_path)
+    assert found.status == "credible"
+    assert {d["treatment"] for d in found.diagnostics["designs"] if d["status"] in USABLE
+            } == {"eligible", "enrolled"}
+
+
+def test_a_recoded_column_does_not_hide_the_design_beside_it(tmp_path):
+    rng = np.random.default_rng(1)
+    age, income = rng.uniform(18, 90, 600), rng.uniform(10, 60, 600)
+    subsidy = rng.binomial(1, np.where(income < 30, 0.9, 0.1))
+    found = look(pd.DataFrame({
+        "health": 0.01 * age + 1.5 * subsidy + rng.normal(size=600),
+        "is_senior": (age >= 65).astype(int), "subsidy": subsidy, "age": age, "income": income,
+    }), tmp_path)
+    assert found.status == "credible"
+    assert found.reason.startswith("subsidy drops at income = 30 ")
+    assert ("is_senior", "age = 65") in designs(found)
+
+
+def test_text_and_gaps_in_other_columns_cost_no_rows(tmp_path):
+    clean = scholarship(2)
+    rng = np.random.default_rng(5)
+    messy = clean.assign(comment=[f"note {i} {rng.integers(1e9)}" for i in range(300)])
+    for i in range(4):
+        messy[f"gappy{i}"] = np.where(rng.random(300) < 0.45, np.nan, rng.integers(0, 9, 300))
+    for df in (clean, messy):
+        found = look(df, tmp_path)
+        assert found.status == "credible"
+        assert found.key_numbers["cutoff"] == 70 and found.key_numbers["n_rows"] == 300
+
+
+@pytest.mark.parametrize("n", [300, 2000])
+def test_whole_number_scores_are_ordinary_running_variables(n, tmp_path):
+    rng = np.random.default_rng(n)
+    score = rng.integers(0, 41, n)
+    passed = (score >= 20).astype(int)
+    found = look(pd.DataFrame({
+        "earnings": 0.05 * score + 2 * passed + rng.normal(size=n), "passed": passed,
+        "exam_score": score}), tmp_path)
+    assert found.status == "credible" and found.key_numbers["cutoff"] == 20
+
+
+def test_the_search_gains_from_more_rows(tmp_path):
+    """The treated share moves from 35% to 65%: too little for 300 rows, enough for 2000."""
+    def share_found(n):
+        found = 0
+        for seed in range(6):
+            rng = np.random.default_rng(seed)
+            z = rng.uniform(0, 100, n)
+            f = look(pd.DataFrame({"y": rng.normal(size=n), "z": z,
+                                   "t": rng.binomial(1, np.where(z >= 60, 0.65, 0.35))}),
+                     tmp_path, outcomes=("y",))
+            found += f.status in USABLE and abs(f.key_numbers["cutoff"] - 60) < 5
+        return found
+
+    assert share_found(300) < share_found(2000) >= 4
+
+
+@pytest.mark.parametrize("rule, where", [
+    (lambda a, b: (a >= 30) & (a < 70), r"\ba = 30\b"),
+    (lambda a, b: a + b >= 100, r"\b[ab] \+ ((0\.9|1\.0)\d x )?[ab] = (99|100|101)"),
+], ids=["treated band", "sum of two scores"])
+def test_rules_with_two_edges_or_two_variables(rule, where, tmp_path):
+    rng = np.random.default_rng(2)
+    a, b = rng.uniform(0, 100, (2, 500))
+    t = rule(a, b).astype(int)
+    found = look(pd.DataFrame({"y": 2 * t + rng.normal(size=500), "t": t, "a": a, "b": b}),
+                 tmp_path)
+    assert found.status == "credible"
+    names = " ".join(d["where"] for d in found.diagnostics["designs"] if d["status"] in USABLE)
+    assert re.search(where, names), names
+
+
+# -- what decides the verdict ---------------------------------------------------------------
+
+
+def test_only_a_declared_covariate_can_reject_a_design(tmp_path):
+    df = scholarship(0)
+    df["family_income"] = 50 + 20 * df["scholarship"] + np.random.default_rng(1).normal(0, 5, 300)
+    guessed = look(df, tmp_path)
+    assert guessed.status in USABLE  # an effect, or a rival explanation: nobody said which
+    declared = look(df, tmp_path, roles={"family_income": "covariate"})
+    assert declared.status == "null"
+    assert "family_income, fixed before the treatment, jumps there, too" in declared.reason
+
+
+def test_rows_that_chose_their_side_reject_the_design(tmp_path):
+    rng = np.random.default_rng(0)
+    df = scholarship(1, n=1500)
+    pushed = df["score"].between(64, 69.99) & (rng.random(1500) < 0.7)
+    df.loc[pushed, "score"] = rng.uniform(70, 76, int(pushed.sum())).round(2)
+    df["scholarship"] = (df["score"] >= 70).astype(int)
+    found = look(df, tmp_path)
+    assert found.status == "null" and "rows may have chosen their side" in found.reason
+    assert found.key_numbers["density_ratio"] > 1.5
+
+
+def test_declared_outcomes_are_measured_and_never_searched_along(tmp_path):
+    found = look(scholarship(2), tmp_path, outcomes=("gpa",))
+    searched = {z for c in found.diagnostics["searched"]["role_space"]["forcing"] for z in [c]}
+    assert "gpa" not in searched
+    assert {r["outcome"] for r in found.diagnostics["effects"]} == {"gpa"}
+
+
+def test_the_interval_of_the_effect_narrows_with_the_table(tmp_path):
+    width = {}
+    for n in (400, 6400):
+        k = look(scholarship(1, n=n, seed=4), tmp_path, outcomes=("gpa",)).key_numbers
+        assert k["effect_low"] < 0.5 < k["effect_high"]
+        width[n] = k["effect_high"] - k["effect_low"]
+    assert width[6400] < width[400] / 2.5  # four times the precision would be the ideal
+
+
+# -- what figures and DEE are given ---------------------------------------------------------
+
+
+def test_artifacts_describe_the_best_design(tmp_path):
+    art = {}
+    found = look(scholarship(2), tmp_path, artifacts=art, budget={"q": 5})
+    best = art["designs"][0]
+    assert (best["treatment"], best["running"], best["cutoff"]) == ("scholarship", ["score"], 70)
+    assert best["running_values"].shape == best["treatment_values"].shape == (300,)
+    gpa = next(o for o in best["outcomes"] if o["name"] == "gpa")
+    (below, _), (above, _) = gpa["lines"]
+    assert above - below == pytest.approx(1, abs=0.4) and gpa["bandwidth"] > 0
+    assert art["ds"].spec.forcing == ["score"]
+    assert art["ds"].spec.outcome == found.diagnostics["headline_outcome"] == "gpa"
+    assert isinstance(art["scan"](), LoRD3Result) and art["scan"]() is art["scan"]()
+    assert art["null_max"]().ndim == 1

@@ -1,79 +1,119 @@
-"""Discontinuity family: the LoRD3 scan with its validation battery, via ``natex.discover``."""
+"""Discontinuity family: where a treatment switches along a running variable, and what moved
+there. The search and the verdict are those of :func:`natex.discover.discover`."""
 
 from __future__ import annotations
 
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from natex.data.spec import Dataset, DatasetSpec
-from natex.discover import _effective_budget, discover, DiscoverReport
+from natex.discover import _effective_budget, discover
 from natex.intake.analyst import IntakeReport
+from natex.rdd.evidence import Design
+from natex.rdd.lord3 import lord3_scan
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
-    ALPHA,
     FamilyResult,
     declared_outcomes,
-    is_finite,
     first_candidate_index,
     mechanical_step,
     outcome_columns,
-    outcome_role_columns,
-    scanless_result,
+    treatment_columns,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
+from natex.sweep.local import local_fit
+from natex.validate.randomization import randomization_test
 
 
 def rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
-    """First ranked rdd candidate via ``intake.prepare``; else a constructed spec
-    mirroring ``Dataset.from_csv`` defaults (covariates = all minus outcome-role
-    columns; forcing = profiled forcing candidates minus {treatment, outcome})."""
-    idx = first_candidate_index(intake, "rdd")
-    if idx is not None:
-        return intake.prepare(df, candidate=idx)
-    df2, _ = intake.prep_plan.apply(df)
-    profile = intake.profile
-    if not profile.treatment_candidates:
-        raise ValueError("no treatment candidate available for a constructed rdd spec")
-    treatment = profile.treatment_candidates[0]
-    outcome = next(
-        (g.column for g in intake.understanding.outcomes
-         if g.column != treatment and g.column in df2.columns),
-        None,
-    )
-    reserved = {treatment, outcome} | outcome_role_columns(intake)
-    covariates = [c for c in df2.columns if c not in reserved]
-    forcing = [c for c in profile.forcing_candidates if c in covariates]
-    spec = DatasetSpec(
-        treatment=treatment, outcome=outcome, forcing=forcing, covariates=covariates
-    )
-    return Dataset(df2, spec)
+    """The prepared table, bound to the roles of the first ranked rdd candidate, else to
+    the first treatment, the first outcome guess and every running variable."""
+    frame, _ = intake.prep_plan.apply(df)
+    index = first_candidate_index(intake, "rdd")
+    if index is not None:
+        c = intake.search_plan.ranked()[index]
+        treatment, outcome, forcing = c.treatment, c.outcome, list(c.forcing)
+    else:
+        treatments = treatment_columns(intake, frame)
+        if not treatments:
+            raise ValueError("no treatment candidate available for a constructed rdd spec")
+        treatment = treatments[0]
+        outcome = next((g.column for g in intake.understanding.outcomes
+                        if g.column != treatment and g.column in frame.columns), None)
+        forcing = [c for c in intake.profile.forcing_candidates
+                   if c in frame.columns and c not in (treatment, outcome)]
+    return Dataset(frame, DatasetSpec(
+        treatment=treatment, outcome=outcome, forcing=forcing, covariates=forcing))
 
 
-def _best_effects_by_outcome(rep: DiscoverReport) -> dict:
-    """Per candidate outcome, the effects at the highest-LLR scanned boundary
-    that could estimate it (an outcome used as a forcing column in one
-    configuration is estimable in another) — the "which outcome jumps where"
-    table an exhaustive scan exists to answer."""
-    table: dict = {}
-    for rec in rep.configs:
-        if rec.status != "scanned" or rec.llr is None or not np.isfinite(rec.llr):
-            continue
-        for col, block in (rec.summary.get("effects_by_outcome") or {}).items():
-            if "error" in block:
-                continue
-            current = table.get(col)
-            if current is not None and current["llr"] >= rec.llr:
-                continue
-            table[col] = {
-                "treatment": rec.candidate.treatment,
-                "forcing": list(rec.candidate.forcing),
-                "llr": rec.llr,
-                "p_value": rec.p_value,
-                **block,
-            }
-    return table
+def declared_roles(intake: IntakeReport, declared: DeclaredInputs | None) -> dict[str, str]:
+    """Column -> role, as far as somebody stated it: the survey's arguments, then the plan."""
+    roles = dict(intake.prep_plan.column_roles)
+    if declared is None:
+        return roles
+    if declared.treatment is not None:
+        roles = {c: role for c, role in roles.items() if role != "treatment"}
+        roles[declared.treatment] = "treatment"
+    if declared.outcomes:
+        roles = {c: role for c, role in roles.items() if role != "outcome"}
+        roles |= dict.fromkeys(declared.outcomes, "outcome")
+    roles |= dict.fromkeys(declared.cutoffs, "forcing")  # a cutoff is one of a running variable
+    roles |= {c: role for c, role in ((declared.time, "time"), (declared.unit, "unit")) if c}
+    return roles
+
+
+def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
+    """Everything a figure of one design needs, with nothing left to compute.
+
+    ``running_values`` are in the units of the fit (``running_scale``: "linear", "log10",
+    or "distance" from a boundary in several variables); NaN marks rows that take no part.
+    Every pair of lines is ((level at the cutoff, slope) below, (level, slope) above).
+    """
+    def values(name: str) -> np.ndarray:
+        return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+
+    b, t = d.boundary, values(d.treatment)
+    one = len(b.running) == 1
+    fit = local_fit(b.position, t, b.cutoff, "jump")
+    return {
+        "treatment": d.treatment, "treatment_values": t, "treatment_lines": fit.lines,
+        "treatment_bandwidth": fit.bandwidth, "treated_below": b.below, "treated_above": b.above,
+        "running": d.running, "running_values": b.position,
+        "running_scale": "distance" if not one else
+        "log10" if b.running[0].transform == "log10" else "linear",
+        "cutoff": b.cutoff, "cutoff_interval": b.interval, "where": d.where,
+        "outcomes": [{
+            "name": o.outcome, "values": values(o.outcome), "lines": o.lines,
+            "bandwidth": o.bandwidth, "effect": o.estimate, "low": o.low, "high": o.high,
+            "p_corrected": o.p_corrected, "moved": o.moved,
+        } for o in d.outcomes if o.reason is None],
+        "status": d.status, "reason": d.reason,
+    }
+
+
+def _headline(d: Design):
+    """The outcome that speaks for a design: the clearest one that moved, else the clearest."""
+    measured = [o for o in d.outcomes if o.reason is None]
+    return min(measured, key=lambda o: (not o.moved, o.p_value), default=None)
+
+
+def _open_questions(d: Design) -> list[str]:
+    """What a usable design leaves unanswered."""
+    out = []
+    if d.sorting.passed is None:
+        why = d.sorting.note or "too few rows to notice if their number doubled at the cutoff"
+        out.append(f"whether rows chose their side cannot be judged: {why}")
+    if not any(np.isfinite(v["p_value"]) for v in d.balance.values()):
+        out.append("no testable column is declared as fixed before the treatment, so nothing "
+                   "shows that the two sides are otherwise alike")
+    if d.also_changes:
+        names = ", ".join(c["column"] for c in d.also_changes)
+        out.append(f"also changes at {d.where}: {names} (an effect of the treatment, or a rival "
+                   "explanation)")
+    return out
 
 
 def run_rdd(
@@ -86,95 +126,95 @@ def run_rdd(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
-    ds = rdd_dataset(df, intake)
-    # The bound outcome is a search-plan GUESS, not a declared fact, so it
-    # stays in the forcing space and is estimated as an outcome wherever it
-    # is not a role; only prep-plan-declared outcomes are reserved.
+    data = rdd_dataset(df, intake)
+    frame, roles = data.df_input, declared_roles(intake, declared)
+    known = declared_outcomes(intake) if declared is None or not declared.outcomes else set(
+        declared.outcomes)
     rep = discover(
-        ds, design="rdd", search_plan=intake.search_plan, rng=fam_rng,
-        budget=budget, out=fam_dir, profile=intake.profile,
+        data, design="rdd", search_plan=intake.search_plan, rng=fam_rng, budget=budget,
+        out=fam_dir, profile=intake.profile, known_outcomes=known, roles=roles,
         outcome_candidates=outcome_columns(intake, df, declared),
-        known_outcomes=declared_outcomes(intake),
     )
-    diagnostics = {"caveats": [FAMILIES["rdd"].caveat], "searched": rep.searched}
-    best = rep.best()
-    if best is None:
-        return scanless_result("rdd", rep, diagnostics)
-    s = best.summary
-    diagnostics["effects_by_outcome"] = _best_effects_by_outcome(rep)
-    mechanical = mechanical_step(df, best.candidate.treatment, declared, intake)
-    if mechanical is not None:
-        diagnostics["mechanical_step"] = {
-            "treatment": best.candidate.treatment, "column": mechanical,
-        }
-        diagnostics["caveats"].append(
-            f"treatment {best.candidate.treatment!r} is a global deterministic step in the "
-            f"time column {mechanical!r}: the scan re-finds the design's own adoption "
-            "boundary (issue #52) — a deterministic step in time is not scan evidence of "
-            "a natural experiment"
-        )
-    # Figure payload (task 7): the glue re-scans ds at the same effective
-    # k/degree — presentational only, the randomization test is NOT re-run.
-    eff_budget = _effective_budget(intake.search_plan, budget)
-    artifacts.update(
-        ds=ds, k=int(eff_budget["k"]), degree=int(eff_budget["degree"]),
-        rng=fam_rng, summary=s,
-    )
-    p, density_p = best.p_value, s.get("density_p")
-    if mechanical is not None:
-        # The configuration is vacuous, whatever its p: nothing was tested.
-        status, reason = "inconclusive", (
-            f"mechanical rediscovery — treatment {best.candidate.treatment!r} is a "
-            f"deterministic step in the time column {mechanical!r}, not a natural experiment"
-        )
-    elif not is_finite(p):
-        status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
-    elif s.get("placebo_passed") is False:
-        # audit 3 phrasing: a failed placebo battery demotes the discovery.
-        # Issue #34: None means the battery was VACUOUS (nothing testable) —
-        # only an actual False is a failure.
-        status, reason = "null", "descriptive only — placebo battery failed"
-    elif not is_finite(density_p):
-        status, reason = (
-            "inconclusive", "density diagnostic unavailable — manipulation check not run"
-        )
-    elif density_p <= ALPHA:
-        status, reason = "null", f"density test rejects (p={density_p:.3f}) — manipulation risk"
-    else:
-        status = "credible"
-        placebo_txt = (
-            "placebo battery vacuous (no covariate was testable)"
-            if s.get("placebo_passed") is None
-            else "placebo battery passed"
-        )
-        reason = (
-            f"scan p={p:.3f} at or below {ALPHA}, {placebo_txt}, "
-            f"density p={density_p:.2f}"
-        )
-    # placebo_holm in the scan summary is a per-covariate dict; key_numbers is
-    # FLAT, so report the battery's decisive number — the min Holm-adjusted p
-    # over usable entries (plain min over the reported vector, no new math) —
-    # and keep the full dict in diagnostics. None when nothing is usable.
-    holm = s.get("placebo_holm") or {}
-    usable = [v for v in holm.values() if is_finite(v)]
-    key_numbers = {
-        "llr": best.llr,
-        "p_value": p,
-        "density_p": density_p,
-        "placebo_holm": min(usable) if usable else None,
-        "n_configs_scanned": rep.searched["n_scanned"],
+    diagnostics = {
+        "caveats": [FAMILIES["rdd"].caveat],
+        "searched": rep.searched,
+        "designs": [d.to_dict() for d in rep.designs],
+        "effects": [
+            {"treatment": d.treatment, "running": d.running, "where": d.where,
+             "design_status": d.status, "outcome": o.outcome, "effect": o.estimate,
+             "low": o.low, "high": o.high, "p_value": o.p_value, "p_corrected": o.p_corrected,
+             "moved": o.moved, "reason": o.reason}
+            for d in rep.designs for o in d.outcomes],
+        "not_tested": [{"treatment": r.candidate.treatment, "running": r.candidate.forcing,
+                        "reason": r.error} for r in rep.configs if r.error],
+        # the best usable design at which each outcome could be measured
+        "effects_by_outcome": {},
     }
-    diagnostics["placebo_holm_by_covariate"] = holm
-    eff = (s.get("effects") or {}).get("2sls")
-    if eff:
-        key_numbers.update(
-            tau_2sls=eff["tau"], se_2sls=eff["se"],
-            ci_low_2sls=eff["ci"][0], ci_high_2sls=eff["ci"][1],
-        )
+    for r in sorted((r for r in rep.configs if r.status == "scanned"),
+                    key=lambda r: (r is not rep.best(), r.p_corrected, -r.llr)):
+        for outcome, block in r.summary.get("effects_by_outcome", {}).items():
+            if "error" not in block:
+                diagnostics["effects_by_outcome"].setdefault(outcome, {
+                    "treatment": r.candidate.treatment, "forcing": r.candidate.forcing,
+                    "llr": r.llr, "p_value": r.p_corrected, **block})
+    status, reason = rep.status, rep.reason
+    steps = [e["column"] for e in rep.searched["excluded"]
+             if e["role"] == "treatment" and "deterministic step" in e["reason"]]
+    if steps:
+        column = mechanical_step(frame, steps[0], declared, intake)
+        diagnostics["mechanical_step"] = {"treatment": steps[0], "column": column}
+        words = (f"{steps[0]} is a deterministic step in the time column {column}: before and "
+                 "after are the only groups to compare, which the search over time (natex "
+                 "sweep) covers")
+        diagnostics["caveats"].append(words)
+        if not rep.searched["role_space"]["treatments"]:
+            status, reason = "inconclusive", words
+    best = rep.best()
+    key_numbers = {
+        "n_configs_scanned": rep.searched["n_scanned"],
+        "n_places_tested": rep.searched["n_places_tested"], "n_designs": len(rep.designs),
+    }
+    if best is None:
+        return FamilyResult(
+            family="rdd", status=status, reason=reason, key_numbers=key_numbers,
+            diagnostics=diagnostics, no_figure_reason="no figure: nothing could be tested")
     diagnostics["best_candidate"] = best.candidate.model_dump()
-    return FamilyResult(
-        family="rdd", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
+    key_numbers |= {"llr": best.llr, "p_value": best.p_value, "p_corrected": best.p_corrected}
+    spec = {"treatment": best.candidate.treatment, "outcome": best.candidate.outcome,
+            "forcing": best.candidate.forcing}
+    if rep.designs:
+        d, b = rep.designs[0], rep.designs[0].boundary
+        diagnostics["caveats"] += _open_questions(d) if d.status in ("credible", "design") else []
+        key_numbers |= {
+            "cutoff": d.cutoff, "cutoff_low": d.interval[0], "cutoff_high": d.interval[1],
+            "treated_below": b.below, "treated_above": b.above, "llr": b.llr,
+            "p_value": b.p_value, "p_corrected": b.p_corrected, "density_p": d.sorting.p_value,
+            "density_ratio": d.sorting.ratio, "n_rows": d.n_rows, "n_rows_lost": d.n_rows_lost,
+        }
+        o = _headline(d)
+        spec = {"treatment": d.treatment, "outcome": None if o is None else o.outcome,
+                "forcing": d.running}
+        if o is not None:
+            diagnostics["headline_outcome"] = o.outcome
+            key_numbers |= {
+                "effect": o.estimate, "effect_low": o.low, "effect_high": o.high,
+                "effect_p": o.p_value, "effect_p_corrected": o.p_corrected,
+                "effect_per_treated": o.per_treated,
+                "effect_per_treated_low": o.per_treated_low,
+                "effect_per_treated_high": o.per_treated_high,
+            }
+    # For DEE and the figures: the columns of the best design in LoRD3's own terms. The scan
+    # with fixed neighbourhoods and its null distribution are only computed when asked for.
+    eff = _effective_budget(intake.search_plan, budget)
+    ds = Dataset(frame, DatasetSpec(**spec, covariates=spec["forcing"]))
+    k = min(int(eff["k"]), max(ds.n // 2, 1))
+    scan = cache(lambda: lord3_scan(ds, k=k, degree=1, rng=fam_rng))
+    artifacts.update(
+        ds=ds, k=k, degree=1, rng=fam_rng, summary=best.summary, scan=scan,
+        null_max=cache(lambda: randomization_test(
+            ds, scan(), Q=int(eff["q"]), rng=fam_rng,
+            scan_kwargs={"k": k, "degree": 1}).null_max_llrs),
+        designs=[_figure_data(d, frame) for d in rep.designs],
     )
+    return FamilyResult(family="rdd", status=status, reason=reason, key_numbers=key_numbers,
+                        diagnostics=diagnostics)

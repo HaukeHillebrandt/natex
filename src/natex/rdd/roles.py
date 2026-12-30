@@ -1,0 +1,181 @@
+"""Which column may play which part in a discontinuity search, and which rows belong together.
+
+A cutoff can only be found along something that was measured before the treatment was
+given. Three kinds of columns look like such a running variable and are none: labels
+(ids, codes), the number of the record in the file, and calendar time, where everything
+before a date is compared with everything after it. They are named here, with the reason,
+so that a report can list what was not searched.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from natex.data.parse import ID_WORDS, name_words
+from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.designs import relations
+
+ALWAYS_LABELS = {"id", "ids", "uuid", "idx", "code", "codes", "zip", "fips"}
+MIN_UNITS = 10  # fewer groups than this cannot stand in for independent observations
+STEADY = 0.5  # share of the treatment's variation that lies between units
+
+
+def is_whole(v: np.ndarray) -> bool:
+    return v.size > 0 and bool(np.all(v == np.round(v)))
+
+
+def not_measured(name: str, values: np.ndarray) -> str | None:
+    """Why a numeric column only labels its rows, or None when it measures something."""
+    known = np.isfinite(values)
+    v = values[known]
+    if v.size < 3 or not is_whole(v):
+        return None
+    unique = np.unique(v).size == v.size
+    words = name_words(name)
+    if words & ALWAYS_LABELS or (unique and words & ID_WORDS):
+        return "an identifier: it names the rows and measures nothing"
+    row = np.flatnonzero(known).astype(float)
+    if unique and np.all(np.diff(v) > 0) and np.corrcoef(row, v)[0, 1] > 0.985:
+        return "a record number: whole numbers that count the rows of the file"
+    return None
+
+
+def variable(table: ColumnTable, frame: pd.DataFrame, name: str) -> Variable:
+    """The scannable form of a numeric column, also when the table reader skipped it."""
+    if name in table:
+        found = table[name]
+        if found.kind != "time":
+            return found
+    values = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    return Variable(name, name, "numeric", np.where(np.isfinite(values), values, np.nan))
+
+
+def copies(variables: list[Variable]) -> dict[str, str]:
+    """Rounded or rescaled copies: name of the copy -> name of the variable that is kept."""
+    table = ColumnTable(variables[0].values.size, variables, {}, []) if variables else None
+    same = set() if table is None else relations(table).same
+    kept: list[Variable] = []
+    out: dict[str, str] = {}
+    for v in variables:
+        finer = next((o for o in variables if o is not v and (o.key, v.key) in same
+                      and ((v.key, o.key) not in same or o in kept)), None)
+        if finer is None:
+            kept.append(v)
+        else:
+            out[v.key] = out.get(finer.key, finer.key)
+    return out
+
+
+def _between(ids: np.ndarray, t: np.ndarray) -> float:
+    """Share of the variance of ``t`` between groups, corrected for small groups."""
+    count = np.bincount(ids)
+    mean = np.bincount(ids, t) / count
+    groups, n = count.size, t.size
+    if n <= groups:
+        return 0.0
+    within = float(((t - mean[ids]) ** 2).sum()) / (n - groups)
+    between = float((count * (mean - t.mean()) ** 2).sum()) / (groups - 1)
+    size = (n - (count**2).sum() / n) / (groups - 1)
+    spread = max(between - within, 0.0) / size
+    return spread / (spread + within) if spread + within > 0 else 0.0
+
+
+def _blocks(t: np.ndarray, x: np.ndarray) -> np.ndarray | None:
+    """Units of a file that lost their ids: neighbouring rows with one treatment and nearly one x."""
+    ok = np.isfinite(t) & np.isfinite(x)
+    a, b = x[ok], t[ok]
+    if a.size < 40 or not np.ptp(a) > 0 or not np.ptp(b) > 0:
+        return None
+    step = np.abs(np.diff(a))
+    if np.all(np.diff(a) >= 0) or np.all(np.diff(a) <= 0):  # sorted along x: neighbours are close
+        return None
+    order = np.argsort(np.argsort(a, kind="stable"), kind="stable").astype(float)
+    if min(np.corrcoef(order[1:], order[:-1])[0, 1], np.corrcoef(b[1:], b[:-1])[0, 1]) < STEADY:
+        return None
+    new = (np.diff(b) != 0) | (step > 0.25 * float(np.subtract(*np.quantile(a, [0.75, 0.25]))))
+    ids = np.full(t.size, -1)
+    ids[ok] = np.r_[0, np.cumsum(new)]
+    return ids
+
+
+def groupings(
+    table: ColumnTable, frame: pd.DataFrame, t: np.ndarray, declared: str | None = None,
+) -> list[np.ndarray]:
+    """Groups of rows that are repeated observations of one unit, the likeliest first.
+
+    Ten rows of one school are one school, not ten. The groups are those of the declared
+    unit; else the unit of a panel and every column of names or codes within which the
+    treatment hardly varies.
+    """
+    if declared is not None and declared in frame.columns:
+        return [_codes(frame[declared])]
+    known = np.isfinite(t)
+    found = [] if table.cluster is None else [table.cluster]
+    for name in frame.columns:
+        s = frame[name]
+        if pd.api.types.is_float_dtype(s) and not is_whole(s.dropna().to_numpy(dtype=float)):
+            continue
+        ids = _codes(s)
+        ok = known & (ids >= 0)
+        size = np.bincount(ids[ok]) if ok.any() else np.zeros(1)
+        size = size[size > 0]
+        if size.size < MIN_UNITS or np.median(size) < 2 or ok.sum() < 0.5 * known.sum():
+            continue
+        if not pd.api.types.is_numeric_dtype(s) or _irregular(ids[ok], t[ok]):
+            found.append(ids)
+    shares = []
+    for ids in found:
+        ok = known & (ids >= 0)
+        shares.append(_between(np.unique(ids[ok], return_inverse=True)[1], t[ok]))
+    order = np.argsort(-np.array(shares), kind="stable") if shares else []
+    return [found[i] for i in order if shares[i] > STEADY]
+
+
+def units(groups: list[np.ndarray], t: np.ndarray, xs: list[np.ndarray]) -> np.ndarray | None:
+    """The groups to use along the running variables ``xs``, or None for independent rows.
+
+    A column that merely groups the values of a running variable (an age band) is no unit.
+    In a file that lost its ids, blocks of neighbouring rows that share treatment and
+    position stand in for the units.
+    """
+    for ids in groups:
+        if not any(_groups_values(ids, x) for x in xs):
+            return ids
+    return next((ids for ids in (_blocks(t, x) for x in xs) if ids is not None), None)
+
+
+def steady(x: np.ndarray, unit: np.ndarray | None) -> np.ndarray | None:
+    """``x`` with every unit at its mean, when units hardly move along it, else None."""
+    if unit is None:
+        return None
+    ok = np.isfinite(x) & (unit >= 0)
+    ids = np.unique(unit[ok], return_inverse=True)[1]
+    mean = np.bincount(ids, x[ok]) / np.bincount(ids)
+    if not np.var(x[ok] - mean[ids]) < 0.05 * np.var(x[ok]):
+        return None
+    out = np.full(x.size, np.nan)
+    out[ok] = mean[ids]
+    return out
+
+
+def _codes(s: pd.Series) -> np.ndarray:
+    return pd.factorize(s, sort=True)[0]
+
+
+def _irregular(ids: np.ndarray, t: np.ndarray) -> bool:
+    """Codes, unlike measurements, say nothing about their neighbours: is the treatment
+    constant within a number but unrelated between one number and the next?"""
+    dense = np.unique(ids, return_inverse=True)[1]
+    mean = np.bincount(dense, t) / np.bincount(dense)
+    if np.mean(np.isin(mean, np.unique(t))) < 0.95 or not np.ptp(mean) > 0:
+        return False
+    return abs(np.corrcoef(mean[1:], mean[:-1])[0, 1]) < 3 / np.sqrt(mean.size)
+
+
+def _groups_values(ids: np.ndarray, x: np.ndarray) -> bool:
+    """Do the groups occupy separate stretches of ``x``?"""
+    ok = np.isfinite(x) & (ids >= 0)
+    order = np.lexsort((ids[ok], x[ok]))
+    changes = int((np.diff(ids[ok][order]) != 0).sum())
+    return changes < 1.1 * np.unique(ids[ok]).size

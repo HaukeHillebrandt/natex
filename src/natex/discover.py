@@ -1,23 +1,26 @@
-"""``natex.discover()``: budget-aware discovery orchestration (spec 6b).
+"""``natex.discover()``: every design configuration of a table, searched and corrected together.
 
-A :class:`~natex.intake.plans.SearchPlan` ORDERS the scan, it never truncates
-it: ranked plan candidates run first at full resolution, the exhaustive
-remainder (derived from the bound dataset spec) still runs within budget, and
-the report ALWAYS records what was and wasn't searched — every enumerated
-configuration becomes a :class:`ConfigRecord` with status ``scanned``,
-``skipped_budget``, ``failed`` or ``invalid``. Budget cuts and per-config
-failures are recorded, never dropped, and never fabricate numbers
+A :class:`~natex.intake.plans.SearchPlan` ORDERS the search, it never truncates it: ranked
+plan candidates come first, the exhaustive remainder still runs within budget, and the
+report ALWAYS records what was and was not searched: every enumerated configuration
+becomes a :class:`ConfigRecord` with status ``scanned``, ``skipped_budget``, ``failed`` or
+``invalid``. Failures are recorded, never dropped, and never fabricate numbers
 (``llr``/``p_value`` stay ``None``; NaN serializes to null, never 0).
 
-Statistics are reused verbatim from the scan/validate/estimate modules —
-this module adds NO new inference code (audit 1 lineage). Discovery never
-reads the outcome; effects are estimated only when the candidate names one.
+Discontinuities are found in two passes. First every configuration (treatment times
+running variables) is searched by ``natex.rdd.search``, which is never given an outcome,
+and the p-values of all places tested are corrected together. Then ``natex.rdd.evidence``
+examines each place that survives and measures the outcomes there. A treatment, a place
+and its evidence form one :class:`~natex.rdd.evidence.Design`; the verdict of the report
+is that of the best design, and all others are listed.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from functools import cached_property
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -28,27 +31,26 @@ from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
 from natex.did.suddds import resolve_default_model, suddds_scan
-from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
-from natex.rdd.lord3 import lord3_scan
-from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
-from natex.scan.geometry import build_geometry
-from natex.validate.density import density_test
+from natex.rdd.evidence import Design, conclude, examine
+from natex.rdd.roles import copies, groupings, not_measured, units, variable
+from natex.rdd.search import ALPHA, Boundary, Search, corrected, search_across, search_along
+from natex.sweep.columns import ColumnTable, Variable, build_table
+from natex.sweep.designs import benjamini_hochberg
 from natex.validate.panel import (
     anticipation_test,
     composition_test,
     panel_randomization_test,
 )
-from natex.validate.placebo import placebo_tests
-from natex.validate.randomization import randomization_test
 
 # report_top_m (issue #36): length of the per-discovery localization table in
-# every scanned config's summary; the default matches the single-scan CLI's
-# res.top(20). Named report_top_m, NOT top_m — the coarse-to-fine stage already
-# records an internal top_m in ctf.params/coarse_block.
+# every scanned config's summary. For discontinuities k is the smallest neighbourhood of
+# the several-variable search and q the least number of null replicas (never below 199,
+# which the tail of small p-values needs); degree, coarse and n_coarse belong to
+# lord3_scan and do not matter here.
 _BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse": False,
                     "n_coarse": 2000, "bins": 4, "restarts": 8, "method": "single_delta",
                     "model": "auto", "windows": None, "report_top_m": 20,
@@ -57,6 +59,10 @@ _BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse"
                     "fallback_inference": None}
 
 _DESIGNS = ("auto", "rdd", "did")
+
+# With more running variables than this, pairs are searched among the first ones only;
+# every variable is still searched alone and in the joint search over all of them.
+MOST_PAIRED = 4
 
 # Per-config failures that are isolated (status="failed", sweep continues);
 # never a bare except — programming errors still propagate.
@@ -132,8 +138,9 @@ class ConfigRecord:
     source: str  # "plan" | "exhaustive"
     status: str  # "scanned" | "skipped_budget" | "failed" | "invalid"
     llr: float | None = None  # observed max LLR; None unless scanned — never 0.0
-    p_value: float | None = None  # randomization-test p; None unless scanned
-    n_discoveries: int = 0
+    p_value: float | None = None  # corrected for the search inside this configuration
+    p_corrected: float | None = None  # rdd: over every place tested in every configuration
+    n_discoveries: int = 0  # rdd: distinct places with p_corrected <= 0.05
     summary: dict = field(default_factory=dict)  # design-specific block; {} unless scanned
     advisory: dict = field(default_factory=dict)  # guidance hooks (spec 6c); ALWAYS advisory
     error: str | None = None
@@ -152,6 +159,7 @@ class ConfigRecord:
             "status": self.status,
             "llr": self.llr,
             "p_value": self.p_value,
+            "p_corrected": self.p_corrected,
             "n_discoveries": self.n_discoveries,
             "n_rows_input": self.n_rows_input,
             "n_rows_used": self.n_rows_used,
@@ -168,18 +176,23 @@ class DiscoverReport:
 
     configs: list[ConfigRecord]
     searched: dict  # spec 6b coverage: counts, effective budget, candidate split
-    best_index: int | None  # argmax llr over scanned configs; None if none scanned
+    best_index: int | None  # config of the best design, else the one with the smallest p
     guidance_log_path: str | None
+    designs: list[Design] = field(default_factory=list)  # discontinuities, the best first
+    status: str | None = None  # verdict on discontinuities; None when none were asked for
+    reason: str | None = None
 
     def best(self) -> ConfigRecord | None:
-        """The scanned config with the smallest fitted-null p, ties broken by
-        LLR. Raw LLRs are not comparable across configurations with different
-        forcing dimensions (a random decoy in one dimension can out-score a
-        real jump in three), so the calibrated p ranks first."""
+        """The configuration that holds the best design. Without a design: the smallest
+        corrected p-value, ties broken by LLR (raw LLRs of configurations with different
+        running variables are not comparable)."""
         return None if self.best_index is None else self.configs[self.best_index]
 
     def to_json(self) -> str:
         payload = {
+            "status": self.status,
+            "reason": self.reason,
+            "designs": [d.to_dict() for d in self.designs],
             "configs": [rec.to_dict() for rec in self.configs],
             "searched": self.searched,
             "best_index": self.best_index,
@@ -187,11 +200,42 @@ class DiscoverReport:
         }
         return json.dumps(jsonable(payload), indent=1)
 
+    def to_markdown(self) -> str:
+        """The same report for a reader: the verdict, one paragraph per design, the coverage."""
+        out = ["# Discontinuities", "", f"**{self.status or 'not searched'}**: "
+               f"{self.reason or 'only other designs were requested'}.", ""]
+        for d in self.designs:
+            b = d.boundary
+            out += [f"## {d.treatment} at {d.where} ({d.status})", "", f"{d.reason}.", "",
+                    f"Place: p = {b.p_value:.2g}, {b.p_corrected:.2g} after correction over all "
+                    f"places tested; {d.n_rows} rows used, {d.n_rows_lost} without a value.", ""]
+            if d.also_changes:
+                out += ["Also changes there: "
+                        + ", ".join(c["column"] for c in d.also_changes) + ".", ""]
+            if d.outcomes:
+                out += ["| outcome | below | above | jump | 95% interval | corrected p |",
+                        "|---|---|---|---|---|---|"]
+                out += [f"| {o.outcome} | {o.below:.3g} | {o.above:.3g} | {o.estimate:.3g} | "
+                        f"{o.low:.3g} to {o.high:.3g} | {o.p_corrected:.2g} |"
+                        if o.reason is None else f"| {o.outcome} | | | {o.reason} | | |"
+                        for o in d.outcomes]
+                out.append("")
+        s = self.searched
+        out += ["## What was searched", "",
+                f"{s['n_scanned']} of {s['n_total']} configurations "
+                f"({s['n_failed']} could not be tested, {s['n_invalid']} invalid, "
+                f"{s['n_skipped_budget']} beyond the budget).", ""]
+        out += [f"- {r.candidate.treatment} along {', '.join(r.candidate.forcing) or 'time'}: "
+                f"{r.error}" for r in self.configs if r.error]
+        out += [f"- not used as {e['role']}: {e['column']} ({e['reason']})" for e in s["excluded"]]
+        return "\n".join(out).rstrip() + "\n"
+
     def save(self, out: str | Path) -> Path:
         out = Path(out)
         out.mkdir(parents=True, exist_ok=True)
         path = out / "discover_report.json"
         path.write_text(self.to_json(), encoding="utf-8")
+        (out / "discover_report.md").write_text(self.to_markdown(), encoding="utf-8")
         return path
 
 
@@ -223,99 +267,92 @@ def enumerate_role_configs(
     profile: IntakeProfile,
     design: str = "auto",
     known_outcomes: set[str] | None = None,
+    roles: dict[str, str] | None = None,
 ) -> tuple[list[DesignCandidate], dict]:
-    """Exhaustive role enumeration from the intake profile (spec 6b made literal).
+    """Every configuration that the roles of the columns allow (spec 6b made literal).
 
-    rdd: every profiled binary treatment candidate (the bound treatment first)
-    x every single non-time-like forcing candidate, plus the joint all-forcing
-    candidate per treatment when more than one forcing column survives. did:
-    every treatment x every profiled ``(unit, time)`` panel candidate. The
-    outcome is the bound spec's outcome unless the candidate uses that column
-    in another role.
+    rdd: every treatment (the declared ones, else the bound one and every 0/1 column) x
+    every running variable alone, x pairs of the first ``MOST_PAIRED`` of them, x all of
+    them together. did: every treatment x every profiled ``(unit, time)`` panel. The
+    outcome is the bound spec's unless the candidate uses that column in another role.
 
-    ``known_outcomes`` (default: the bound spec's outcome) are never recycled
-    as forcing columns (issue #7). Pass an empty set when the bound outcome is
-    only a heuristic guess — the survey's automatic role assignment — so the
-    guess is still scanned as a running variable and estimated as an outcome
-    wherever it is not a role (``effects_by_outcome``).
+    ``roles`` maps columns to their declared role (a prep plan's ``column_roles``);
+    ``known_outcomes`` are further declared outcomes (default: the bound spec's). A
+    declared outcome is neither a treatment nor a running variable (issue #7). Pass an
+    empty set when the bound outcome is only a guess, so that it is searched as well.
 
-    Also excluded, with the reason recorded in the returned role-space dict:
-    time-like forcing columns (calendar time is a before/after contrast, not
-    a scannable running variable) and treatments that are a global
-    deterministic step in a time column (:func:`mechanical_step_column`: the
-    scan would re-find the design's own adoption boundary, issue #52). The
-    bound configuration from :func:`enumerate_configs` is always scanned
-    regardless; this function only widens the search beyond it.
+    What cannot be a running variable or a treatment is listed with the reason in the
+    returned role-space dict: calendar time and treatments that are a global step in it
+    (:func:`mechanical_step_column`, issue #52: everything before is compared with
+    everything after), ids and record numbers, and rescaled copies of another column. The
+    bound configuration from :func:`enumerate_configs` is not filtered here.
     """
     if design not in _DESIGNS:
         raise ValueError(f"design must be one of {_DESIGNS}, got {design!r}")
-    spec = data.spec
-    df = data.df_input
+    spec, df, roles = data.spec, data.df_input, roles or {}
     if known_outcomes is None:
         known_outcomes = {spec.outcome} if spec.outcome is not None else set()
+    outcomes = known_outcomes | {c for c, role in roles.items() if role == "outcome"}
+    declared = [c for c, role in roles.items() if role == "treatment"]
     time_cols = {c.name for c in profile.columns if c.is_time_like}
     excluded: list[dict] = []
 
+    def leave_out(column: str, role: str, reason: str) -> None:
+        excluded.append({"column": column, "role": role, "reason": reason})
+
     treatments: list[str] = []
-    for t in dict.fromkeys([spec.treatment, *profile.treatment_candidates]):
+    for t in declared or dict.fromkeys([spec.treatment, *profile.treatment_candidates]):
         if t not in df.columns:
             continue
         step_col = mechanical_step_column(df, t, time_cols)
         if step_col is not None:
-            excluded.append({
-                "column": t, "role": "treatment",
-                "reason": (
-                    f"global deterministic step in the time column {step_col!r}: the scan "
-                    "would re-find the design's own adoption boundary (issue #52)"
-                ),
-            })
-            continue
-        treatments.append(t)
+            leave_out(t, "treatment",
+                      f"global deterministic step in the time column {step_col!r}: before and "
+                      "after are the only groups to compare (issue #52); the search over time "
+                      "(natex sweep) covers this")
+        elif t in outcomes or roles.get(t, "treatment") != "treatment":
+            leave_out(t, "treatment", f"declared as {roles.get(t, 'outcome')}")
+        else:
+            treatments.append(t)
 
     forcing: list[str] = []
-    for z in dict.fromkeys(profile.forcing_candidates):
-        if z not in df.columns or z in treatments:
+    for z in dict.fromkeys([*(c for c, role in roles.items() if role == "forcing"),
+                            *profile.forcing_candidates]):
+        if z not in df.columns or z in treatments or not pd.api.types.is_numeric_dtype(df[z]):
             continue
+        label = not_measured(z, df[z].to_numpy(dtype=float, na_value=np.nan))
         if z in time_cols:
-            excluded.append({
-                "column": z, "role": "forcing",
-                "reason": (
-                    "time-like column: calendar time is a before/after contrast, "
-                    "not a scannable running variable"
-                ),
-            })
-            continue
-        if z in known_outcomes:
-            excluded.append({
-                "column": z, "role": "forcing",
-                "reason": "known outcome column is never a forcing variable (issue #7)",
-            })
-            continue
-        if not pd.api.types.is_numeric_dtype(df[z]):
-            continue
-        forcing.append(z)
+            leave_out(z, "forcing", "time-like column: calendar time is a before/after "
+                      "contrast, not a scannable running variable")
+        elif z in outcomes:
+            leave_out(z, "forcing",
+                      "known outcome column is never a forcing variable (issue #7)")
+        elif roles.get(z) in ("unit", "time", "ignore"):
+            leave_out(z, "forcing", f"declared as {roles[z]}")
+        elif label is not None and roles.get(z) != "forcing":
+            leave_out(z, "forcing", label)
+        else:
+            forcing.append(z)
+    if design in ("auto", "rdd") and forcing:
+        table = build_table(df[forcing])
+        for z, kept in copies([variable(table, df, z) for z in forcing]).items():
+            forcing.remove(z)
+            leave_out(z, "forcing", f"the same variable as {kept!r}, rounded or rescaled")
 
-    def outcome_for(roles: set[str]) -> str | None:
-        return spec.outcome if spec.outcome not in roles else None
+    def outcome_for(taken: set[str]) -> str | None:
+        return spec.outcome if spec.outcome not in taken else None
 
     out: list[DesignCandidate] = []
-    if design in ("auto", "rdd"):
-        for t in treatments:
-            singles = [z for z in forcing if z != t]
-            for z in singles:
-                out.append(DesignCandidate(
-                    design="rdd", treatment=t, outcome=outcome_for({t, z}), forcing=[z],
-                    rationale=f"exhaustive role enumeration: treatment {t!r} x forcing {z!r}",
-                ))
-            if len(singles) > 1:
-                out.append(DesignCandidate(
-                    design="rdd", treatment=t, outcome=outcome_for({t, *singles}),
-                    forcing=list(singles),
-                    rationale=(
-                        f"exhaustive role enumeration: treatment {t!r} x all "
-                        "non-time forcing columns"
-                    ),
-                ))
+    for t in treatments if design in ("auto", "rdd") else []:
+        singles = [z for z in forcing if z != t]
+        sets = [[z] for z in singles]
+        sets += [list(pair) for pair in combinations(singles[:MOST_PAIRED], 2)]
+        if len(singles) > 2:
+            sets.append(singles)
+        out += [DesignCandidate(
+            design="rdd", treatment=t, outcome=outcome_for({t, *zs}), forcing=zs,
+            rationale=f"exhaustive role enumeration: {t!r} along {', '.join(map(repr, zs))}",
+        ) for zs in sets]
     panels = [tuple(p) for p in profile.panel_candidates]
     if design in ("auto", "did"):
         for t in treatments:
@@ -377,151 +414,215 @@ def _candidate_error(candidate: DesignCandidate, df: pd.DataFrame) -> str | None
 
 
 def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) -> Dataset:
-    """The bound Dataset when the candidate equals its spec, else a rebuilt one.
+    """The rows and columns one configuration needs.
 
-    The rebuilt spec mirrors ``Dataset.from_csv`` defaults: covariates = all
-    columns minus {treatment, outcome} — and minus every OTHER candidate's
-    outcome (issue #7): a foreign outcome in the covariates feeds the
-    background treatment model and its NaNs listwise-delete scan rows. A
-    column the candidate itself uses as forcing/time/unit keeps that role.
-    The bound dataset is repaired the same way when its ``spec.covariates``
-    smuggle a foreign outcome in; otherwise it passes through untouched.
+    rdd: treatment and running variables only, so that no other column can enter the
+    search or cost rows. did: the bound Dataset when the candidate equals its spec, else a
+    rebuilt one with every other column as covariate, minus every OTHER candidate's outcome
+    (issue #7), which would feed the background model and delete rows.
 
-    Both rebuilds start from ``data.df_input`` (issue #30): the bound Dataset
-    already listwise-deleted on ITS covariates at construction, so rebuilding
-    from ``data.df`` would keep rows deleted for a foreign outcome the new
-    spec no longer declares — truncating the scan sample and defeating the
-    issue-#1 row bookkeeping (``n_rows_input`` counted the truncated frame).
+    Rebuilds start from ``data.df_input`` (issue #30): the bound Dataset already dropped
+    rows for ITS covariates at construction.
     """
-    spec = data.spec
-    same_roles = c.treatment == spec.treatment and c.outcome == spec.outcome
     if c.design == "rdd":
-        bound = same_roles and sorted(c.forcing) == sorted(spec.forcing)
-    else:
-        bound = same_roles and c.time == spec.time and c.unit == spec.unit
-    own_roles = {col for col in (*c.forcing, c.time, c.unit) if col is not None}
-    foreign_outcomes = known_outcomes - own_roles - {c.outcome}
-    if bound:
+        return Dataset(data.df_input, DatasetSpec(
+            treatment=c.treatment, outcome=None, forcing=list(c.forcing),
+            covariates=list(c.forcing)))
+    spec = data.spec
+    foreign_outcomes = known_outcomes - {c.time, c.unit, c.outcome}
+    if (c.treatment, c.outcome, c.time, c.unit) == (
+        spec.treatment, spec.outcome, spec.time, spec.unit,
+    ):
         leaked = foreign_outcomes & set(spec.covariates)
         if not leaked:
             return data
         kept = [col for col in spec.covariates if col not in leaked]
         return Dataset(data.df_input, spec.model_copy(update={"covariates": kept}))
-    reserved = {c.treatment} | ({c.outcome} if c.outcome else set()) | foreign_outcomes
+    reserved = {c.treatment, c.outcome} | foreign_outcomes
     covariates = [col for col in data.df_input.columns if col not in reserved]
-    if c.design == "rdd":
-        new_spec = DatasetSpec(treatment=c.treatment, outcome=c.outcome,
-                               forcing=list(c.forcing), covariates=covariates)
-    else:
-        new_spec = DatasetSpec(treatment=c.treatment, outcome=c.outcome, forcing=[],
-                               covariates=covariates, time=c.time, unit=c.unit)
-    return Dataset(data.df_input, new_spec)
+    return Dataset(data.df_input, DatasetSpec(
+        treatment=c.treatment, outcome=c.outcome, forcing=[], covariates=covariates,
+        time=c.time, unit=c.unit))
 
 
-def _effects_for(ds: Dataset, top) -> dict:
-    """``{method: {tau, se, ci, first_stage_t, weak_instrument}}`` at ``top``."""
-    effects: dict = {}
-    for est in (local_2sls(ds, top), wald_estimate(ds, top)):
-        effects[est.method] = {
-            "tau": est.tau, "se": est.se, "ci": list(est.ci),
-            "first_stage_t": est.first_stage_t,
-            "weak_instrument": est.weak_instrument,
+class _Discontinuities:
+    """All rdd configurations of one run: searched without outcomes, corrected together,
+    then examined where a treatment switches."""
+
+    def __init__(self, frame: pd.DataFrame, budget: dict, rng: np.random.Generator,
+                 roles: dict[str, str], first: set[str], declared: set[str],
+                 guesses: set[str], unit: str | None):
+        self.frame, self.rng, self.roles, self.unit = frame, rng, roles, unit
+        self.k, self.replicas = int(budget["k"]), max(int(budget["q"]), 199)
+        self.first = first  # known to be older than the treatment
+        self.declared, self.guesses = declared, guesses  # outcomes to measure
+        self.variables: dict[str, Variable] = {}
+        self.groups: dict[str, list[np.ndarray]] = {}
+        self.searches: dict[tuple[str, frozenset], Search] = {}
+        self.designs: dict[int, Design] = {}  # by the identity of the boundary
+
+    @cached_property
+    def table(self) -> ColumnTable:
+        return build_table(self.frame)
+
+    def _column(self, name: str) -> np.ndarray:
+        return pd.to_numeric(self.frame[name], errors="coerce").to_numpy(
+            dtype=float, na_value=np.nan)
+
+    def _variable(self, name: str) -> Variable:
+        if name not in self.variables:
+            self.variables[name] = variable(self.table, self.frame, name)
+        return self.variables[name]
+
+    def _unit(self, treatment: str, forcing) -> np.ndarray | None:
+        t = self._column(treatment)
+        if treatment not in self.groups:
+            self.groups[treatment] = groupings(self.table, self.frame, t, self.unit)
+        if self.unit is not None:
+            return next(iter(self.groups[treatment]), None)
+        return units(self.groups[treatment], t, [self._variable(z).values for z in forcing])
+
+    def search(self, treatment: str, forcing: list[str]) -> Search:
+        """Pass 1: where does the treatment switch? Every question is asked once."""
+        key = (treatment, frozenset(forcing))
+        if key not in self.searches:
+            try:
+                self.searches[key] = self._search(treatment, list(dict.fromkeys(forcing)))
+            except _CONFIG_EXCEPTIONS as exc:
+                self.searches[key] = Search(reason=str(exc))
+        return self.searches[key]
+
+    def _search(self, treatment: str, forcing: list[str]) -> Search:
+        t, unit = self._column(treatment), self._unit(treatment, forcing)
+        vs = [self._variable(z) for z in forcing]
+        if len(vs) == 1:
+            return search_along(vs[0], t, unit, self.rng, self.replicas)
+        known = {z: [b.cutoff for b in self.search(treatment, [z]).tests if b.p_value <= ALPHA]
+                 for z in forcing}
+        for (other, fewer), done in self.searches.items():
+            if other == treatment and fewer < frozenset(forcing) and any(
+                b.decides and b.p_value <= ALPHA for b in done.tests
+            ):
+                return Search([], done.n_rows)  # a rule leaves nothing to explain
+        return search_across(vs, t, unit, self.rng, self.replicas, self.k, known)
+
+    def examine(self) -> list[Design]:
+        """Pass 2: correct over every place tested, then examine the places that survive.
+
+        Rules come first: where one cutoff decides a treatment without exception, no other
+        place can hold a second experiment with it.
+        """
+        corrected(list(self.searches.values()), benjamini_hochberg)
+        places = [(treatment, forcing, b) for (treatment, forcing), search in self.searches.items()
+                  for b in search.tests if b.significant]
+        rules: dict[str, str] = {}
+        for treatment, forcing, b in sorted(places, key=lambda p: not p[2].decides):
+            d = self._examine(treatment, b, self._unit(treatment, sorted(forcing)),
+                              None if b.decides else rules.get(treatment))
+            self.designs[id(b)] = d
+            if b.decides and d.doubt is None:
+                rules.setdefault(treatment, d.where)
+        return conclude(list(self.designs.values()), self.frame)
+
+    def _examine(self, treatment: str, b: Boundary, unit: np.ndarray | None,
+                 rule: str | None) -> Design:
+        running = {v.key for v in b.running}
+        fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
+        outcomes, others = [], []
+        for name in self.frame.columns:
+            if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
+                continue
+            if name in self.declared:
+                outcomes.append(name)  # measured whatever it looks like
+            elif pd.api.types.is_numeric_dtype(self.frame[name]):
+                y = self._column(name)
+                if not_measured(name, y) or self._same(y, b, self._column(treatment)):
+                    continue
+                (outcomes if name in self.guesses and not _follows_rule(y, b) else others
+                 ).append(name)
+            else:
+                others.append(name)
+        return examine(self.frame, treatment, b, self.rng, outcomes=outcomes, fixed=fixed,
+                       others=others, first=running <= self.first, unit=unit, rule=rule)
+
+    def _same(self, y: np.ndarray, b: Boundary, t: np.ndarray) -> bool:
+        """Is a column the treatment or a running variable under another name?"""
+        for other in (t, *(v.values for v in b.running)):
+            ok = np.isfinite(y) & np.isfinite(other)
+            if ok.sum() > 2 and np.ptp(y[ok]) > 0 and np.ptp(other[ok]) > 0:
+                ranks = [np.unique(v[ok], return_inverse=True)[1] for v in (y, other)]
+                if np.corrcoef(*ranks)[0, 1] ** 2 > 0.99999:
+                    return True
+        return False
+
+
+def _follows_rule(y: np.ndarray, b: Boundary) -> bool:
+    """Is a column constant on both sides of the cutoff, like a rule for the same threshold?"""
+    ok = np.isfinite(y) & np.isfinite(b.position)
+    below, above = y[ok & (b.position < b.cutoff)], y[ok & (b.position >= b.cutoff)]
+    return below.size > 0 and above.size > 0 and np.ptp(below) == 0 and np.ptp(above) == 0
+
+
+def _effects(d: Design) -> dict:
+    """Every outcome at one place: its jump, and the same per treated row."""
+    b, out = d.boundary, {}
+    for o in d.outcomes:
+        out[o.outcome] = {"error": o.reason} if o.reason is not None else {
+            "jump": {"estimate": o.estimate, "se": o.se, "ci": [o.low, o.high], "p": o.p_value,
+                     "p_corrected": o.p_corrected, "below": o.below, "above": o.above,
+                     "moved": o.moved},
+            "2sls": {"tau": o.per_treated, "se": o.per_treated_se,
+                     "ci": [o.per_treated_low, o.per_treated_high],
+                     "first_stage_t": b.first_stage_t, "weak_instrument": False},
+            # ignores every trend: a diagnostic without an error, not a second estimate
+            "wald": {"tau": o.wald, "se": float("nan"), "ci": [float("nan")] * 2},
         }
-    return effects
+    return out
 
 
-def _effects_by_outcome(ds: Dataset, top, outcome_candidates) -> dict:
-    """Effects at ONE discovered boundary for every candidate outcome that is
-    not one of the configuration's own roles — the scan is outcome-blind, so
-    one boundary can be estimated against every outcome without rescanning.
-    A failing outcome records its error; it never aborts the config."""
-    roles = {ds.spec.treatment, *ds.spec.forcing}
-    by_outcome: dict = {}
-    for col in dict.fromkeys(outcome_candidates or ()):
-        if col in roles or col not in ds.df.columns:
-            continue
-        try:
-            by_outcome[col] = _effects_for(ds.with_outcome(col), top)
-        except _CONFIG_EXCEPTIONS as exc:
-            by_outcome[col] = {"error": str(exc)}
-    return by_outcome
+def _rdd_summary(c: DesignCandidate, tests: list[Boundary], designs: dict[int, Design],
+                 frame: pd.DataFrame, hooks: _GuidanceHooks, top_m: int) -> dict:
+    """The block of one configuration: its strongest place, the checks, all places, effects."""
 
+    def row(b: Boundary) -> dict:
+        at = {v.key: 10.0**z if v.transform == "log10" else z
+              for v, z in zip(b.running, b.center, strict=True)}
+        weight = dict(zip((v.key for v in b.running), b.normal, strict=True))
+        return {
+            "center_z": [float(at.get(z, np.nanmedian(frame[z]))) for z in c.forcing],
+            "llr": b.llr,
+            "normal": [float(weight.get(z, 0.0)) for z in c.forcing],
+            "forcing_influence": {z: abs(float(weight.get(z, 0.0))) for z in c.forcing},
+            "p_value": b.p_value, "p_corrected": b.p_corrected, "p_sharp": b.p_sharp,
+        }
 
-def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
-             hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
-    """LoRD3 scan + randomization/placebo/density + local 2SLS effects."""
-    k, q, degree = int(budget["k"]), int(budget["q"]), int(budget["degree"])
-    coarse_block, geometry, search = None, None, None
-    if budget["coarse"]:
-        # Geometry depends only on Z_std (identical across null replicas):
-        # build once, share with both stages and the calibration below.
-        geometry = build_geometry(ds.Z_std, k)
-        ctf = coarse_to_fine_scan(ds, k=k, n_coarse=int(budget["n_coarse"]),
-                                  degree=degree, rng=rng, geometry=geometry)
-        res = ctf.result  # fine-stage, full-resolution discoveries
-        coarse_block = {"frac_centers_scanned": ctf.frac_centers_scanned, **ctf.params}
-        # Issue #21: the observed statistic is a coarse-to-fine max, so each
-        # null replica reruns the same coarse-to-fine search on its own T*
-        # (frozen treatment-independent coarse subsample, replica's own
-        # localization) — a full-scan replica max is stochastically larger
-        # and would inflate the p-value.
-        search = coarse_to_fine_search(
-            ds, ctf.coarse_result.centers, k=k, top_m=int(ctf.params["top_m"]),
-            radius_mult=float(ctf.params["radius_mult"]), model=res.model,
-            degree=degree, geometry=geometry,
-        )
-    else:
-        res = lord3_scan(ds, k=k, degree=degree, rng=rng)
-    if not res.discoveries:
-        raise ValueError("no scoreable neighborhood")
-    rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
-                              geometry=geometry, search=search)
-    top = res.discoveries[0]
-    placebo = placebo_tests(ds, top)
-    dens = density_test(ds, top)
-    summary = {
-        "design": "rdd",
-        "center_z": ds.Z[top.center_index].tolist(),
-        "normal": top.normal.tolist(),
-        "forcing_influence": dict(
-            zip(ds.spec.forcing, np.abs(top.normal).tolist(), strict=True)
-        ),
-        "llr": top.llr,
-        "p_value": rand.p_value,
-        # Issue #34: passed is None (JSON null) for a vacuous battery, with
-        # the note saying why — never a bare True a consumer could read as a
-        # real pass.
-        "placebo_passed": placebo.passed,
-        "placebo_note": placebo.note,
-        "placebo_holm": placebo.p_holm,
-        "density_p": dens.p_value,
-        "density_se": dens.se,
-        "coarse": coarse_block,
+    top = tests[0]
+    d = designs.get(id(top))
+    balance = {} if d is None else {k: v["p_corrected"] for k, v in d.balance.items()}
+    tested = [p for p in balance.values() if np.isfinite(p)]
+    validation = {
+        "p_value": top.p_value, "p_corrected": top.p_corrected,
+        "placebo_passed": min(tested) > ALPHA if tested else None,
+        "placebo_note": None if tested else "no column is declared as fixed before the treatment",
+        "placebo_holm": balance,
+        "density_p": float("nan") if d is None else d.sorting.p_value,
+        "density_se": float("nan") if d is None else d.sorting.se,
+        "density_passed": None if d is None else d.sorting.passed,
     }
-    # Advisory hooks after validation, before effects (spec 6c); the audit
-    # fires even when outcome is None — it is about the design, and a veto is
-    # a flag only: effects below are computed regardless.
+    summary = {"design": "rdd", **row(top), **validation}
+    if d is not None:
+        summary |= {"where": d.where, "cutoff": d.cutoff, "treated_below": top.below,
+                    "treated_above": top.above, "status": d.status, "reason": d.reason}
+    # Advisory hooks before the effects (spec 6c): a veto is a flag only.
     hooks.interpret(summary)
-    hooks.audit({"p_value": rand.p_value, "placebo_passed": placebo.passed,
-                 "placebo_note": placebo.note, "placebo_holm": placebo.p_holm,
-                 "density_p": dens.p_value, "density_se": dens.se}, summary)
-    # Issue #36: per-discovery localization table (top report_top_m, LLR-
-    # ranked), mirroring the single-scan CLI's `discoveries` block — appended
-    # AFTER the hooks so their payloads stay byte-stable across the feature.
-    summary["top_discoveries"] = [
-        {
-            "center_z": ds.Z[d.center_index].tolist(),
-            "llr": d.llr,
-            "normal": d.normal.tolist(),
-            "forcing_influence": dict(
-                zip(ds.spec.forcing, np.abs(d.normal).tolist(), strict=True)
-            ),
-        }
-        for d in res.top(int(budget["report_top_m"]))
-    ]
-    summary["effects"] = _effects_for(ds, top) if ds.y is not None else {}
-    summary["effects_by_outcome"] = _effects_by_outcome(ds, top, outcome_candidates)
-    return float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary
+    hooks.audit(validation, summary)
+    # every distinct place that survives, or the strongest one when none does
+    summary["top_discoveries"] = [row(b) for b in ([b for b in tests if b.significant]
+                                                   or [top])[:top_m]]
+    effects = {} if d is None else _effects(d)
+    summary["effects"] = effects.get(c.outcome, {})
+    summary["effects_by_outcome"] = effects
+    return summary
 
 
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
@@ -611,6 +712,22 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     return float(rand.observed_max_llr), float(rand.p_value), len(res.discoveries), summary
 
 
+def _verdict(designs: list[Design], records: list[ConfigRecord]) -> tuple[str, str]:
+    """What the whole search for discontinuities says: the best design speaks."""
+    if designs:
+        return designs[0].status, designs[0].reason
+    scanned = [r for r in records if r.status == "scanned"]
+    if scanned:
+        r = min(scanned, key=lambda r: (r.p_corrected, r.p_value))
+        return "null", (
+            f"no treatment switches at a value of a running variable: {len(scanned)} "
+            f"configurations searched, the closest is {r.candidate.treatment} along "
+            f"{' and '.join(r.candidate.forcing)} (corrected p = {r.p_corrected:.2g})")
+    errors = [r.error for r in records if r.error]
+    return "inconclusive", (f"nothing could be tested: {errors[0]}" if errors else
+                            "there is no treatment together with a running variable to search")
+
+
 def discover(
     data: Dataset,
     design: str = "auto",
@@ -623,50 +740,40 @@ def discover(
     profile: IntakeProfile | None = None,
     outcome_candidates: list[str] | None = None,
     known_outcomes: set[str] | None = None,
+    roles: dict[str, str] | None = None,
 ) -> DiscoverReport:
-    """Scan every enumerated configuration: plan-ranked first, exhaustive still.
+    """Search every configuration: plan-ranked first, exhaustive still.
 
-    With ``profile`` (the intake profile of the same frame) the exhaustive
-    remainder is the full role space of :func:`enumerate_role_configs` —
-    every binary treatment x every single non-time forcing column (and the
-    joint), every treatment x panel for did — not just the one configuration
-    the bound spec names; excluded columns are listed with reasons in
-    ``searched["excluded"]`` and the enumerated roles in
-    ``searched["role_space"]``. With ``outcome_candidates`` every scanned rdd
-    boundary is additionally estimated against each candidate outcome that
-    is not one of the configuration's roles (``summary["effects_by_outcome"]``);
-    the scan itself never reads any of them.
+    Which columns. ``roles`` maps columns to the role somebody DECLARED (the
+    ``column_roles`` of a prep plan: treatment, outcome, forcing, covariate, unit,
+    ignore). Declared treatments and outcomes replace the guesses; columns declared as
+    running variable ("forcing") or as fixed before the treatment ("covariate") are known
+    to be older than the treatment, and only the latter can reject a design as placebo.
+    ``known_outcomes`` are further declared outcomes. With the default None the bound
+    dataset spec itself is the declaration (somebody named its columns); pass a set, even
+    an empty one, when it was filled in by a guess: then its columns must pass the same
+    rules as all others. ``outcome_candidates`` are measured at every design when no
+    outcome is declared, together with every 0/1 column of the ``profile``.
 
-    Effective budget = ``_BUDGET_DEFAULTS`` <- ``search_plan.budget`` (hints;
-    unknown keys ignored per the open schema_hint) <- ``budget`` arg (explicit
-    wins; unknown keys raise ValueError naming them). Plan candidates run in
-    ranked order (invalid ones are recorded as
-    ``status="invalid"``, not dropped), then the exhaustive remainder from
-    :func:`enumerate_configs`, deduped on ``DesignCandidate.key()``. Once
-    ``max_configs`` scan attempts have happened, the rest are listed with
-    ``status="skipped_budget"`` — the report always states full coverage
-    (spec 6b). A failing config is isolated (``status="failed"``, llr/p stay
-    None) and never kills the sweep. Every scanned config's summary carries a
-    ``top_discoveries`` table — the ``budget["report_top_m"]`` (default 20)
-    LLR-ranked discoveries with their locations (issue #36: localization work
-    needs more than the single best ``center_z``).
+    What is searched. With ``profile`` the full role space of
+    :func:`enumerate_role_configs`; otherwise the bound configuration. Plan candidates run
+    first, in ranked order; candidates that name columns which cannot play their role are
+    trimmed or recorded as ``invalid``, and duplicates are removed on
+    ``(DesignCandidate.key(), outcome)``. Once ``max_configs`` configurations have been
+    attempted the rest are listed as ``skipped_budget``. A failing configuration is
+    isolated (``status="failed"``, llr/p stay None).
 
-    With ``guidance``, three ADVISORY hooks fire per scanned config, in this
-    order (the contract MockBackend response lists rely on):
-    ``interpret_discovery`` (candidate + summary WITHOUT effects) ->
-    ``audit_assumptions`` (candidate + validation block; a truthy ``veto``
-    sets ``advisory["vetoed"]`` and ``summary["advisory_veto"]`` — flags
-    only) -> on the did GESS path ``review_control_group`` (over the
-    ``gess_control`` extras; a veto sets
-    ``effects["gess"]["vetoed_by_guidance"]``). Statistics are NEVER gated or
-    altered and hooks consume no rng: stripping the advisory keys from the
-    report JSON yields output identical to a ``guidance=None`` run. A hook
-    failure (``TimeoutError``/``ValueError``/``RuntimeError``) is recorded as
-    ``advisory[<hook>] = {"error": ...}`` and the config stays ``scanned``.
-    Payloads carry only summary statistics — never raw outcome values. When
-    ``out`` is given the backend is wrapped in :class:`LoggedBackend`
-    (exactly as ``study()`` does): one ``guidance_log.jsonl`` line per hook
-    call.
+    Budget = ``_BUDGET_DEFAULTS`` <- ``search_plan.budget`` (hints; unknown keys ignored)
+    <- ``budget`` (unknown keys raise ValueError).
+
+    With ``guidance``, ADVISORY hooks fire per scanned configuration, in this order (the
+    contract MockBackend response lists rely on): ``interpret_discovery`` (candidate +
+    summary WITHOUT effects) -> ``audit_assumptions`` (candidate + validation block; a
+    truthy ``veto`` sets ``advisory["vetoed"]`` and ``summary["advisory_veto"]``) -> on the
+    did GESS path ``review_control_group``. Statistics are never gated or altered and
+    hooks consume no rng. A hook failure is recorded as ``advisory[<hook>] = {"error":
+    ...}``. Payloads carry only summary statistics, never raw outcome values. With ``out``
+    every hook call is logged in ``guidance_log.jsonl``.
     """
     if rng is None:
         raise ValueError("pass an explicit numpy Generator (reproducibility contract)")
@@ -682,120 +789,173 @@ def discover(
         guidance_log_path = str(log.path)
         guidance = LoggedBackend(guidance, log)  # one JSONL line per hook call
 
-    # -- config list (spec 6b: plan orders, never truncates) ------------------
-    # Dedup identity is (scan key, outcome) — issue #31: DesignCandidate.key()
-    # stays outcome-blind because the SCAN never reads the outcome, but an
-    # execution record is outcome-specific (effects are estimated against
-    # ``c.outcome``). Keying on the blind key alone let a plan candidate for
-    # y2 (or with no outcome at all) absorb the bound dataset's y record, so
-    # y was never estimated — a plan must order the search, never truncate it.
-    records: list[ConfigRecord] = []
-    seen: set[tuple] = set()
-    n_plan = 0
-    if search_plan is not None:
-        for c in search_plan.ranked():
-            if design != "auto" and c.design != design:
-                continue
-            n_plan += 1
-            seen.add((c.key(), c.outcome))
-            err = _candidate_error(c, data.df)
-            records.append(ConfigRecord(
-                candidate=c, source="plan",
-                status="invalid" if err else "pending", error=err,
-            ))
-    n_exhaustive = 0
-    role_space: dict | None = None
-    exhaustive: list[DesignCandidate] = enumerate_configs(data, design)
+    # -- roles ----------------------------------------------------------------
+    spec, frame = data.spec, data.df_input
+    roles = {c: role for c, role in (roles or {}).items() if c in frame.columns}
+    named = known_outcomes is None  # somebody named the columns of the bound spec
+    declared = {c for c, role in roles.items() if role == "outcome"} | (
+        {spec.outcome} - {None} if named else set(known_outcomes))
+    guesses = set() if declared and not named else set(outcome_candidates or ())
+    if profile is not None and not named and not declared:
+        guesses |= set(profile.treatment_candidates)  # employment is an outcome, too
+    first = {c for c, role in roles.items() if role in ("forcing", "covariate")} | (
+        set(spec.forcing) if named else set())
+    role_configs, role_space = [], None
     if profile is not None:
         role_configs, role_space = enumerate_role_configs(
-            data, profile, design, known_outcomes=known_outcomes
-        )
-        exhaustive = [*exhaustive, *role_configs]
-    for c in exhaustive:
+            data, profile, design, known_outcomes=declared, roles=roles)
+    barred = {(e["column"], e["role"]): e["reason"]
+              for e in (role_space["excluded"] if role_space else ())}
+    treatments = [c for c, role in roles.items() if role == "treatment"]
+
+    def admit(c: DesignCandidate, bound: bool) -> tuple[DesignCandidate, str | None]:
+        """A guessed candidate without the columns that cannot be running variables, and
+        why it cannot be searched, if it cannot."""
+        error = _candidate_error(c, frame)
+        if error is not None or c.design != "rdd" or (bound and named):
+            return c, error
+        if treatments and c.treatment not in treatments:
+            return c, f"the declared treatment is {' and '.join(treatments)}"
+        if (c.treatment, "treatment") in barred:
+            return c, f"{c.treatment}: {barred[c.treatment, 'treatment']}"
+        why = {}
+        for z in c.forcing:
+            reason = barred.get((z, "forcing")) or (
+                "a declared outcome" if z in declared else None) or not_measured(
+                    z, frame[z].to_numpy(dtype=float, na_value=np.nan))
+            if reason is not None and roles.get(z) != "forcing":
+                why[z] = reason
+        kept = [z for z in c.forcing if z not in why]
+        if not kept:
+            return c, "no running variable left: " + "; ".join(f"{z}: {w}" for z, w in why.items())
+        return c.model_copy(update={"forcing": kept}), None
+
+    # -- config list (spec 6b: plan orders, never truncates) ------------------
+    # Dedup identity is (search key, outcome), issue #31: the SEARCH never reads the
+    # outcome, but a record is outcome-specific (its effects are those on ``c.outcome``).
+    records: list[ConfigRecord] = []
+    seen: set[tuple] = set()
+
+    def enlist(c: DesignCandidate, source: str, bound: bool = False) -> bool:
+        c, error = admit(c, bound)
         if (c.key(), c.outcome) in seen:
-            continue  # absorbed by an identical plan candidate (same outcome)
-        n_exhaustive += 1
+            return False
         seen.add((c.key(), c.outcome))
-        err = _candidate_error(c, data.df)
-        records.append(ConfigRecord(
-            candidate=c, source="exhaustive",
-            status="invalid" if err else "pending", error=err,
-        ))
+        records.append(ConfigRecord(candidate=c, source=source, error=error,
+                                    status="invalid" if error else "pending"))
+        return True
 
-    # Issue #7: every candidate's outcome (plus the bound spec's) is reserved
-    # from every scan's covariates — an outcome named by ONE candidate must
-    # never feed another candidate's background model or listwise deletion.
-    known_outcomes = {r.candidate.outcome for r in records if r.candidate.outcome is not None}
-    if data.spec.outcome is not None:
-        known_outcomes.add(data.spec.outcome)
+    ranked = [] if search_plan is None else [
+        c for c in search_plan.ranked() if design in ("auto", c.design)]
+    for c in ranked:
+        enlist(c, "plan")
+    n_exhaustive = sum(enlist(c, "exhaustive", bound=True)
+                       for c in enumerate_configs(data, design))
+    n_exhaustive += sum(enlist(c, "exhaustive") for c in role_configs)
 
-    # -- sequential execution within budget ------------------------------------
+    if named or not declared:
+        guesses |= {r.candidate.outcome for r in records if r.candidate.outcome is not None}
+
+    # -- pass 1: search, within budget -----------------------------------------
+    rdd = _Discontinuities(frame, eff_budget, rng, roles, first, declared, guesses,
+                           next((c for c, role in roles.items() if role == "unit"), spec.unit))
+    all_outcomes = {r.candidate.outcome for r in records} | {spec.outcome} | declared
     max_configs = eff_budget["max_configs"]
-    n_attempted = 0
-    for rec in records:
-        if rec.status == "invalid":
-            continue
-        if max_configs is not None and n_attempted >= int(max_configs):
+    datasets: dict[int, Dataset] = {}
+    for i, rec in enumerate(r for r in records if r.status == "pending"):
+        if max_configs is not None and i >= int(max_configs):
             rec.status = "skipped_budget"  # still listed, spec 6b
             continue
-        n_attempted += 1
-        hooks = _GuidanceHooks(guidance, rec.candidate, rec.advisory)
+        c = rec.candidate
         try:
-            ds = _dataset_for(data, rec.candidate, known_outcomes)
-            # Stamped BEFORE the runner (issue #1): a config that fails
-            # downstream still records what listwise deletion did to its rows
-            # — failed designs need the bookkeeping most.
-            rec.n_rows_input = ds.n_rows_input
-            rec.n_rows_used = ds.n_rows_used
+            ds = datasets[id(rec)] = _dataset_for(data, c, all_outcomes - {None})
+            # Stamped BEFORE anything can fail (issue #1): a failed configuration needs
+            # to know what missing values did to its rows most.
+            rec.n_rows_input, rec.n_rows_used = ds.n_rows_input, ds.n_rows_used
             rec.row_loss = ds.top_row_loss()
-            runner = _run_rdd if rec.candidate.design == "rdd" else _run_did
-            llr, p_value, n_disc, summary = runner(
-                ds, eff_budget, rng, hooks, outcome_candidates or ()
-            )
+            if c.design == "rdd":
+                rdd.search(c.treatment, c.forcing)
         except _CONFIG_EXCEPTIONS as exc:
-            rec.status = "failed"
-            rec.error = str(exc)  # llr/p stay None — never fabricated
-            continue
-        rec.status = "scanned"
-        rec.llr = llr
-        rec.p_value = p_value
-        rec.n_discoveries = n_disc
-        rec.summary = summary
+            rec.status, rec.error = "failed", str(exc)  # llr/p stay None, never fabricated
 
+    # -- pass 2: examine what survives the correction ----------------------------
+    designs = rdd.examine()
+    asked = {(r.candidate.treatment, frozenset(r.candidate.forcing)) for r in records
+             if r.status == "pending" and r.candidate.design == "rdd"}
+    home: dict[int, int] = {}  # design -> the first configuration that holds it
+    for i, rec in enumerate(records):
+        if rec.status != "pending":
+            continue
+        c = rec.candidate
+        hooks = _GuidanceHooks(guidance, c, rec.advisory)
+        if c.design == "did":
+            try:
+                rec.llr, rec.p_value, rec.n_discoveries, rec.summary = _run_did(
+                    datasets[id(rec)], eff_budget, rng, hooks, outcome_candidates or ())
+                rec.status = "scanned"
+            except _CONFIG_EXCEPTIONS as exc:
+                rec.status, rec.error = "failed", str(exc)
+            continue
+        search = rdd.search(c.treatment, c.forcing)
+        tests = list(search.tests)
+        if len(c.forcing) > 1:  # a joint search includes every variable alone
+            tests += [b for z in c.forcing if (c.treatment, frozenset([z])) not in asked
+                      for b in rdd.search(c.treatment, [z]).tests]
+        rec.error = search.reason  # a joint search can fail where single variables succeed
+        rec.status = "failed" if not tests and rec.error is not None else "scanned"
+        if rec.status == "failed":
+            continue
+        tests.sort(key=lambda b: (b.p_value, -b.llr))
+        if not tests:  # single cutoffs leave a joint search nothing to explain
+            rec.llr, rec.p_value, rec.p_corrected = 0.0, 1.0, 1.0
+            rec.summary = {"design": "rdd", "top_discoveries": [], "effects": {},
+                           "effects_by_outcome": {}}
+            continue
+        rec.llr, rec.p_value, rec.p_corrected = (
+            tests[0].llr, tests[0].p_value, tests[0].p_corrected)
+        rec.n_discoveries = sum(b.significant for b in tests)
+        rec.summary = _rdd_summary(c, tests, rdd.designs, frame, hooks,
+                                   int(eff_budget["report_top_m"]))
+        for b in tests:
+            home.setdefault(id(rdd.designs.get(id(b))), i)
+
+    def rank(i: int) -> tuple[float, float]:
+        r = records[i]
+        p = r.p_value if r.p_corrected is None else r.p_corrected
+        return (p if np.isfinite(p) else float("inf"), -r.llr if np.isfinite(r.llr) else 0.0)
+
+    scanned = [i for i, r in enumerate(records) if r.status == "scanned"]
+    usable = designs and designs[0].status in ("credible", "design")
+    best_index = home[id(designs[0])] if usable else min(scanned, key=rank, default=None)
     searched = {
         "n_total": len(records),
-        "n_scanned": sum(r.status == "scanned" for r in records),
+        "n_scanned": len(scanned),
         "n_skipped_budget": sum(r.status == "skipped_budget" for r in records),
         "n_failed": sum(r.status == "failed" for r in records),
         "n_invalid": sum(r.status == "invalid" for r in records),
         "budget": eff_budget,
-        "plan_candidates": n_plan,
+        "plan_candidates": len(ranked),
         "exhaustive_candidates": n_exhaustive,
+        "n_places_tested": sum(len(s.tests) for s in rdd.searches.values()),
+        "pairs_of_first": MOST_PAIRED,  # running variables that are also searched in pairs
         # Role-space coverage (always present): what was enumerated beyond the
-        # bound spec and what was excluded, with reasons — never silent.
+        # bound spec and what was excluded, with reasons, never silent.
         "role_space": (
             {k: v for k, v in role_space.items() if k != "excluded"}
             if role_space is not None else None
         ),
         "excluded": list(role_space["excluded"]) if role_space is not None else [],
     }
-
-    scanned_idx = [i for i, r in enumerate(records) if r.status == "scanned"]
-    best_index = None
-    if scanned_idx:
-        def _rank_key(i: int) -> tuple[float, float]:
-            p, v = records[i].p_value, records[i].llr
-            p = p if p is not None and np.isfinite(p) else float("inf")
-            v = v if v is not None and np.isfinite(v) else float("-inf")
-            return (p, -v)
-
-        best_index = min(scanned_idx, key=_rank_key)
-
+    rdd_records = [r for r in records if r.candidate.design == "rdd"]
+    status, reason = _verdict(designs, rdd_records) if design != "did" else (None, None)
     report = DiscoverReport(
         configs=records,
         searched=searched,
         best_index=best_index,
         guidance_log_path=guidance_log_path,
+        designs=designs,
+        status=status,
+        reason=reason,
     )
     if out is not None:
         report.save(out)

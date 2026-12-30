@@ -1,6 +1,10 @@
-"""Intercept-continuity placebo tests (audit item 3).
+"""Placebo tests: what was fixed before the treatment must not jump at the cutoff.
 
-The printed side-mean placebo mechanically rejects valid designs (the running
+:func:`covariate_jump` is the check used by the discontinuity search: all rows, a
+data-driven window, categories tested jointly. :func:`placebo_tests` tests the members of
+one LoRD3 neighbourhood (audit item 3) and serves the replications and DEE.
+
+There the printed side-mean placebo mechanically rejects valid designs (the running
 variable itself has different side means by construction). We instead test the
 INTERCEPT jump at the boundary after allowing side-specific linear trends in
 the signed distance, with HC1 errors and Holm correction.
@@ -12,9 +16,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy import stats
+from scipy.special import gammaln
 
 from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
+from natex.sweep.local import local_fit, pick_bandwidth
+
+MOST_LEVELS = 10  # of a text column; the rest are counted together
+EXACT = 1e-10  # share of the variation left over by a copy of the running variable
 
 
 def hc1_ols(Xmat: np.ndarray, yvec: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -25,6 +34,74 @@ def hc1_ols(Xmat: np.ndarray, yvec: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     meat = Xmat.T @ (Xmat * (e**2)[:, None])
     cov = XtX_inv @ meat @ XtX_inv * (n / max(n - p, 1))
     return beta, np.sqrt(np.maximum(np.diag(cov), 0.0))
+
+
+def perfect_split(
+    x: np.ndarray, y: np.ndarray, c: float, unit: np.ndarray | None = None,
+) -> tuple[float, float, float] | None:
+    """(value below, value above, p) of a column that is constant on both sides of ``c``
+    but not the same, else None. There is no scatter to compare such a jump with; p is the
+    chance that two kinds of rows, or of units, in random order separate this cleanly."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    left, right = ok & (x < c), ok & (x >= c)
+    if not left.any() or not right.any() or np.ptp(y[left]) or np.ptp(y[right]):
+        return None
+    below, above = float(y[left][0]), float(y[right][0])
+    if below == above:
+        return None
+    a, b = (int(side.sum()) if unit is None else np.unique(unit[side]).size
+            for side in (left, right))
+    return below, above, float(min(1.0, 2 * np.exp(gammaln(a + 1) + gammaln(b + 1)
+                                                   - gammaln(a + b + 1))))
+
+
+def covariate_jump(
+    x: np.ndarray, covariate, c: float, unit: np.ndarray | None = None,
+) -> tuple[float, str | None]:
+    """p-value that a column jumps at the frozen cutoff ``c``, or NaN and the reason.
+
+    For text the share of every level is followed and all shares are tested together.
+    """
+    import pandas as pd
+
+    from natex.estimate.local2sls import jumps  # that module imports this one
+
+    nan = float("nan")
+    s = pd.Series(covariate).reset_index(drop=True)
+    number = pd.api.types.is_numeric_dtype(s)
+    y = s.to_numpy(dtype=float, na_value=np.nan) if number else np.where(
+        s.isna(), np.nan, pd.factorize(s)[0])
+    split = perfect_split(x, y, c, unit)
+    if split is not None:
+        return split[2], None
+    if number:
+        fit = local_fit(x, y, c, "jump", unit=unit)
+        near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
+        if near.sum() < 10:
+            return nan, fit.reason or "too few rows around the cutoff"
+        line = np.polyfit(x[near] - c, y[near], 1)
+        left = float(((y[near] - np.polyval(line, x[near] - c)) ** 2).sum())
+        if left <= EXACT * float(((y[near] - y[near].mean()) ** 2).sum()):
+            return nan, "it is constant or a copy of the running variable around the cutoff"
+        return fit.robust_p, fit.reason
+    known = s.notna().to_numpy()
+    top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
+    if s.nunique() > 0.5 * known.sum() or len(top) < 2:
+        return nan, "a text with hardly any repeated values"
+    dummies = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top[:-1]],
+                       axis=1)
+    widths = [pick_bandwidth(x, column, c, "jump") for column in dummies.T]
+    fit = jumps(x, dummies, c, float(np.median(widths)), 2, unit)
+    if fit is None:
+        return nan, "too few rows around the cutoff"
+    d, V, dof = fit
+    keep = np.diag(V) > 0
+    d, V = d[keep], V[np.ix_(keep, keep)]
+    k = np.linalg.matrix_rank(V) if keep.any() else 0
+    if k == 0 or dof <= k:
+        return nan, "too few rows per category around the cutoff"
+    wald = float(d @ np.linalg.pinv(V) @ d)  # Hotelling: the covariance is estimated, too
+    return float(stats.f.sf(wald * (dof - k + 1) / (dof * k), k, dof - k + 1)), None
 
 
 def signed_distance(dataset: Dataset, d: Discovery) -> np.ndarray:

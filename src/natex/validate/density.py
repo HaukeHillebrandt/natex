@@ -1,9 +1,14 @@
-"""Signed-distance density falsification test (McCrary-style, binned Poisson).
+"""Could rows have chosen their side of a cutoff? Then their number jumps there.
 
-:func:`density_test` is valid only for the FROZEN discovered geometry; it does
-not account for the search having selected normal and cutoff (audit item 6).
-Use with honest splitting. :func:`binned_poisson_jump` exposes the identical
-statistic for DECLARED thresholds (bunching), where no search took place.
+:func:`row_jump` is the check used by the discontinuity search: all rows, counted on the
+lattice of the data, with the calibrated jump test of ``natex.sweep`` at the frozen
+cutoff, and the ratio of rows on the two sides with an interval, so that "no jump seen"
+can be told from "could not have seen one".
+
+:func:`density_test` applies a binned Poisson regression to one LoRD3 neighbourhood
+(McCrary-style, audit item 6: valid for the frozen geometry only) and
+:func:`binned_poisson_jump` exposes the identical statistic for DECLARED thresholds
+(bunching), where no search took place.
 """
 
 from __future__ import annotations
@@ -15,7 +20,120 @@ from scipy import stats
 
 from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
+from natex.rdd.roles import steady
+from natex.sweep.breaks import BreakScanner, smooth_bases
+from natex.sweep.designs import _align, count_grid, counts
 from natex.validate.placebo import signed_distance
+
+ALPHA = 0.05
+MATERIAL = 1.25  # a smaller imbalance than this does not disqualify a cutoff
+SIZEABLE = 2.0  # a check that cannot rule out this imbalance has not shown anything
+
+
+@dataclass(frozen=True)
+class RowJump:
+    """Rows just above a cutoff for every row just below it."""
+
+    p_value: float
+    ratio: float
+    low: float  # 95% interval of the ratio
+    high: float
+    note: str | None = None  # why nothing could be said
+
+    @property
+    def se(self) -> float:
+        """Standard error of the logarithm of the ratio."""
+        return float(np.log(self.high / self.low) / (2 * stats.norm.ppf(0.975)))
+
+    @property
+    def passed(self) -> bool | None:
+        """False: rows sorted themselves. None: a sizeable jump would have been missed."""
+        if self.p_value <= ALPHA and not (1 / MATERIAL < self.low and self.high < MATERIAL):
+            return False
+        seen = np.isfinite(self.p_value) and 1 / SIZEABLE < self.low and self.high < SIZEABLE
+        return True if seen else None
+
+
+def lattice_step(x: np.ndarray) -> float | None:
+    """The measuring unit of values that are whole multiples of one, else None."""
+    v = np.unique(x)
+    if v.size < 2:
+        return None
+    step = float(np.min(np.diff(v)))
+    k = (v - v[0]) / step
+    return step if k[-1] < 1e5 and np.allclose(k, np.round(k), atol=1e-6) else None
+
+
+def heaps(x: np.ndarray) -> float | None:
+    """Distance between the round numbers that attract rows (10 for guessed ages), else None."""
+    step = lattice_step(x)
+    if step is None:
+        return None
+    k = np.round(x / step).astype(np.int64)
+    best = 1
+    for period in (2, 5, 10, 20, 25, 50, 100, 1000):
+        if np.ptp(k) < 8 * period:
+            break
+        expected = np.mean(k % best == 0) * best / period if period % best == 0 else 1 / period
+        share = np.mean(k % period == 0)
+        spread = np.sqrt(max(expected * (1 - expected) / k.size, 1e-12))
+        if share > 1.2 * expected and share - expected > 4 * spread:
+            best = period
+    return best * step if best > 1 else None
+
+
+def countable(x: np.ndarray, c: float, unit: np.ndarray | None = None) -> np.ndarray:
+    """The positions to count around a cutoff.
+
+    Repeated rows of a unit that hardly moves count once. Guessed values pile up at round
+    numbers; they are counted per stretch between two round numbers, from the cutoff on.
+    """
+    still = steady(x, unit)
+    if still is not None:
+        x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
+    x = x[np.isfinite(x)]
+    heap = heaps(x)
+    return x if heap is None else c + np.floor((x - c) / heap + 1e-6) * heap
+
+
+def row_jump(
+    x: np.ndarray, c: float, rng: np.random.Generator, unit: np.ndarray | None = None,
+    replicas: int = 199,
+) -> RowJump:
+    """Test whether the number of rows jumps at the frozen cutoff ``c``."""
+    nan = float("nan")
+    x = countable(x, c, unit)
+    if x.size < 50 or np.unique(x).size < 8:
+        return RowJump(nan, nan, nan, nan, "too few rows or distinct values to count them")
+    edges = _align(count_grid(x, False), c)
+    v, middle, m = counts(x, edges), (edges[1:] + edges[:-1]) / 2, edges.size - 1
+    above = (edges[:-1] >= c - 1e-9 * (edges[1] - edges[0])).astype(float)
+    if min(above.sum(), m - above.sum()) < 4 or m < 10:
+        return RowJump(nan, nan, nan, nan, "too few distinct or round values beside the cutoff")
+    scanner = BreakScanner(middle, edges[:-1], np.ones(m), end=edges[1:], kinds=("jump",),
+                           min_side=5, min_bins=5, per_df=3, at=c)
+    p = scanner.scan(v, rng, replicas=replicas)["jump"].p_value
+    fits = []
+    for _, B in smooth_bases((middle - middle[0]) / np.ptp(middle), np.ones(m), max(2, m // 3)):
+        X = np.c_[np.ones(m), B, above]
+        if X.shape[1] <= m - 3 and np.linalg.matrix_rank(X) == X.shape[1]:
+            b = np.linalg.lstsq(X, v, rcond=None)[0]
+            rss = float(((v - X @ b) ** 2).sum())
+            fits.append((m * np.log(rss / m + 1e-12) + X.shape[1] * np.log(m), X, b, rss))
+    if not fits:
+        return RowJump(p, nan, nan, nan, "too few distinct or round values beside the cutoff")
+    best = int(np.argmin([f[0] for f in fits]))  # one step looser than the best smooth curve
+    _, X, b, rss = fits[min(best + 1, len(fits) - 1)]
+    cov = np.linalg.inv(X.T @ X) * max(1.0, rss / (m - X.shape[1]))
+    first = int(np.argmax(above > 0))
+    at = np.r_[(X[first, :-1] + X[first - 1, :-1]) / 2, 0.0]
+    floor = 2 * np.sqrt(3 / 8)  # the transformed count of an empty bin
+    left, right = max(float(at @ b), floor), max(float(at @ b + b[-1]), floor)
+    slope = -2 / left * at + 2 / right * np.r_[at[:-1], 1.0]
+    middle_log, width = 2 * np.log(right / left), float(np.sqrt(slope @ cov @ slope))
+    q = stats.t.ppf(0.975, m - X.shape[1])
+    return RowJump(float(p), float(np.exp(middle_log)), float(np.exp(middle_log - q * width)),
+                   float(np.exp(middle_log + q * width)))
 
 
 @dataclass

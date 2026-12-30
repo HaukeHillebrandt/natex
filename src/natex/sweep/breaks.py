@@ -360,12 +360,20 @@ class BreakScanner:
         margin = min(1.0, RHO_MARGIN / m) ** 2
         return float(min(rho + margin * np.sqrt((1.0 - rho**2) / room), 0.97))
 
-    def _null_gain(self, y, kind: str, i: int, rng, b: int, step_at: int | None = None,
-                   use: np.ndarray | None = None):
-        use = self._easy if use is None else use
-        smooth, broken, _, total = self._ssr(self._replicas(y, i, rng, b, step_at), (kind,))
+    def _gain(self, y: np.ndarray, kind: str, use: np.ndarray) -> np.ndarray:
+        smooth, broken, _, total = self._ssr(y, (kind,))
         best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
+
+    def gains(self, ybar: np.ndarray, kind: str) -> np.ndarray:
+        """The gain that ``scan`` reports, for every column of binned means: to compare a
+        break with null data that the caller draws from a model of its own."""
+        return self._gain((ybar - ybar.mean(axis=0)) * self.root_w[:, None], kind, self._easy)
+
+    def _null_gain(self, y, kind: str, i: int, rng, b: int, step_at: int | None = None,
+                   use: np.ndarray | None = None):
+        return self._gain(self._replicas(y, i, rng, b, step_at), kind,
+                          self._easy if use is None else use)
 
     def _looser(self, i: int) -> int:
         """The background for null data: model ``i`` with one step more flexibility."""

@@ -1,6 +1,14 @@
-"""Local effect estimation at a discovered discontinuity.
+"""By how much does an outcome jump at a cutoff, and how much is that per treated row?
 
-Primary estimator (audit item 4): ordinary 2SLS with the FROZEN discovered side
+:func:`outcome_jump` is what the discontinuity search reports: two straight lines around
+the frozen cutoff, all rows, a data-driven window, an interval and a p-value corrected
+for the bend that straight lines miss (``natex.sweep.local``), and for a treatment that
+only becomes more likely at the cutoff also the ratio of the two jumps with the
+Anderson-Rubin interval, which stays correct when the treatment jump is imprecise.
+
+:func:`local_2sls` and :func:`wald_estimate` measure inside one LoRD3 neighbourhood of
+fixed size; they serve the replications of the paper and DEE. Primary estimator there
+(audit item 4): ordinary 2SLS with the FROZEN discovered side
 indicator as the excluded instrument, side-specific linear controls in the
 signed distance, HC1 sandwich errors, and always-on first-stage diagnostics
 (audit item 10). The papers' 'group instrument' (Eq 5.14) is deliberately not
@@ -16,7 +24,7 @@ columns) and makes the reported first-stage jump nonnegative; relevance
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import stats
@@ -24,7 +32,125 @@ from scipy import stats
 from natex.data.spec import Dataset
 from natex.estimate.iv2sls import ar_confidence_set
 from natex.rdd.lord3 import Discovery
-from natex.validate.placebo import hc1_ols, signed_distance
+from natex.sweep.local import _clusters, _design, local_fit
+from natex.validate.placebo import hc1_ols, perfect_split, signed_distance
+
+
+@dataclass(frozen=True)
+class OutcomeJump:
+    """What one outcome does at a cutoff."""
+
+    outcome: str
+    estimate: float  # just above minus just below: the gap between the two fitted lines
+    se: float
+    low: float  # 95% interval and p-value, corrected for bending curves
+    high: float
+    p_value: float
+    below: float  # fitted level on either side
+    above: float
+    bandwidth: float
+    n: int
+    per_treated: float  # jump of the outcome over jump of the treatment
+    per_treated_se: float
+    per_treated_low: float  # Anderson-Rubin interval; infinite when the treatment jump is weak
+    per_treated_high: float
+    wald: float  # ratio of plain mean differences: ignores every trend, a diagnostic only
+    lines: tuple[tuple[float, float], tuple[float, float]]  # (level at the cutoff, slope)
+    reason: str | None = None  # why it could not be measured
+    p_corrected: float = float("nan")  # over all outcomes and designs, set by the caller
+
+    @property
+    def moved(self) -> bool:
+        """Clearly, and in the direction that the two fitted lines show."""
+        return self.p_corrected <= 0.05 and self.estimate * self.low > 0
+
+
+def jumps(
+    x: np.ndarray, Y: np.ndarray, c: float, h: float, degree: int,
+    unit: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, int] | None:
+    """Jumps of several columns at ``c`` in one window, with their joint covariance.
+
+    The same weighted regression as ``natex.sweep.local`` (triangular weights, HC1 or
+    clustered errors); returns (jumps, covariance, degrees of freedom), or None when the
+    window holds too few rows.
+    """
+    u = (x - c) / h
+    m = np.isfinite(Y).all(axis=1) & np.isfinite(u) & (np.abs(u) < 1)
+    u, Y = u[m], Y[m]
+    if u.size == 0:
+        return None
+    X, j = _design(u, "jump", degree)
+    n, p = X.shape
+    Xw = X * (1.0 - np.abs(u))[:, None]
+    gram = X.T @ Xw
+    if n <= p + 1 or np.linalg.matrix_rank(gram, tol=1e-10 * np.abs(np.diag(gram)).max()) < p:
+        return None
+    inverse = np.linalg.inv(gram)
+    beta = inverse @ (Xw.T @ Y)
+    score = (Xw @ inverse[j])[:, None] * (Y - X @ beta)
+    cluster = _clusters(u, None if unit is None else unit[m])
+    if cluster is None:
+        return beta[j], score.T @ score * n / (n - p), n - p
+    g = int(cluster.max()) + 1
+    if g <= p + 1:
+        return None
+    sums = np.stack([np.bincount(cluster, column, g) for column in score.T], axis=1)
+    return beta[j], sums.T @ sums * g / (g - 1) * (n - 1) / (n - p), g - p
+
+
+def ratio_interval(d: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float]:
+    """Anderson-Rubin (Fieller) 95% interval of ``d[0] / d[1]``: every ratio r for which
+    ``d[0] - r * d[1]`` is not clearly different from zero. Unbounded when ``d[1]`` may be 0."""
+    q2 = stats.t.ppf(0.975, dof) ** 2
+    a = d[1] ** 2 - q2 * V[1, 1]
+    b = d[0] * d[1] - q2 * V[0, 1]
+    root = b**2 - a * (d[0] ** 2 - q2 * V[0, 0])
+    if not a > 0:
+        return float("-inf"), float("inf")
+    spread = float(np.sqrt(max(root, 0.0)))
+    return float((b - spread) / a), float((b + spread) / a)
+
+
+def outcome_jump(
+    name: str, x: np.ndarray, y: np.ndarray, t: np.ndarray, c: float,
+    unit: np.ndarray | None = None,
+) -> OutcomeJump:
+    """Jump of outcome ``y`` at the frozen cutoff ``c`` of treatment ``t``.
+
+    Never raises for data reasons: what cannot be computed is NaN, with the reason.
+    """
+    nan = float("nan")
+    x = np.where(np.isfinite(t), x, np.nan)
+    fit = local_fit(x, y, c, "jump", unit=unit)
+    split = perfect_split(x, y, c, unit)
+    if split is not None:  # nothing scatters, so the jump is exact
+        below, above, p = split
+        size = above - below
+        fit = replace(fit, estimate=size, se=0.0, robust_ci=(size, size), robust_p=p, left=below,
+                      right=above, reason=None, lines=((below, 0.0), (above, 0.0)))
+    reason = fit.reason
+    if reason is None and not np.isfinite(fit.robust_p):
+        reason = "too few distinct values around the cutoff to correct for a bend"
+    if reason is not None:
+        return OutcomeJump(name, nan, nan, nan, nan, nan, nan, nan, fit.bandwidth,
+                           fit.n_left + fit.n_right, nan, nan, nan, nan, nan, fit.lines, reason)
+    per, per_se, low, high, wald = nan, nan, nan, nan, nan
+    straight = jumps(x, np.c_[y, t], c, fit.bandwidth, 1, unit)
+    bent = jumps(x, np.c_[y, t], c, fit.bandwidth, 2, unit)
+    if straight is not None and bent is not None and abs(straight[0][1]) > 1e-9:
+        (dy, dt), V = straight[:2]
+        per = float(dy / dt)
+        per_se = float(np.sqrt(max(V[0, 0] - 2 * per * V[0, 1] + per**2 * V[1, 1], 0)) / abs(dt))
+        low, high = ratio_interval(*bent)
+        near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
+        up = near & (x >= c)
+        down = near & (x < c)
+        step = float(t[up].mean() - t[down].mean())
+        wald = float((y[up].mean() - y[down].mean()) / step) if step else nan
+    return OutcomeJump(
+        name, fit.estimate, fit.se, *fit.robust_ci, fit.robust_p, fit.left, fit.right,
+        fit.bandwidth, fit.n_left + fit.n_right, per, per_se, low, high, wald, fit.lines)
 
 
 @dataclass
