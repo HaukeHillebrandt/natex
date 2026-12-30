@@ -129,9 +129,12 @@ def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
     """
     names: dict[str, None] = {}
     for c in df.columns:
-        base = " ".join(map(str, c)) if isinstance(c, tuple) else str(c)
-        names[next(n for n in (base, *(f"{base}.{k}" for k in range(1, df.shape[1] + 1)))
-                   if n not in names)] = None
+        base = name = " ".join(map(str, c)) if isinstance(c, tuple) else str(c)
+        again = 0
+        while name in names:
+            again += 1
+            name = f"{base}.{again}"
+        names[name] = None
     out = df.set_axis(list(names), axis=1)
     for name in names:
         s = out[name]
@@ -141,8 +144,9 @@ def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
             out[name] = (s / pd.Timedelta(days=1)).array
         elif isinstance(s.dtype, pd.CategoricalDtype) or s.dtype == object:
             cells = pd.Series(np.asarray(s, dtype=object), index=s.index)
-            first = next(iter(cells.dropna()), None)
-            if not isinstance(first, (str, Number, datetime.date, type(None))):
+            plain = [issubclass(k, (str, Number, datetime.date))
+                     for k in cells.dropna().map(type).unique()]
+            if not all(plain):
                 cells = cells.map(str, na_action="ignore")
             out[name] = cells.infer_objects() if isinstance(s.dtype, pd.CategoricalDtype) else cells
     return out
@@ -243,10 +247,10 @@ def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
     v = np.unique(x[np.isfinite(x)])
     if v.size < 12:
         return None
-    month = np.round(100 * x)
-    if 1800 < v[0] and v[-1] < 2201 and np.nanmax(np.abs(100 * x - month)) < 0.02 and np.all(
-            (np.unique(month[np.isfinite(x)]) % 100 >= 1) & (np.unique(month[np.isfinite(x)]) % 100 <= 12)):
-        return _coded_dates(month)
+    month = np.round(100 * v)
+    if 1800 < v[0] and v[-1] < 2201 and np.abs(100 * v - month).max() < 0.02 and np.all(
+            (month % 100 >= 1) & (month % 100 <= 12)):
+        return _coded_dates(np.round(100 * x))
     if np.any(v != np.round(v)):
         return None
     nat = np.where(np.isfinite(x), x, 0)

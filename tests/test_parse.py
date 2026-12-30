@@ -412,13 +412,13 @@ def test_columns_of_every_kind_are_read():
     df = pd.DataFrame({
         0: pd.Categorical(np.tile([1, 2, 3], 20)), "size": pd.cut(np.arange(n) % 9, [-1, 2, 5, 8]),
         "month": day.to_period("M"), "stay": pd.to_timedelta(np.arange(n) % 14, unit="D"),
-        "born": [d.date() for d in day], "tags": [[i % 2] for i in range(n)],
+        "born": [d.date() for d in day], "tags": ["", *([i % 2] for i in range(1, n))],
         "paid": [Decimal("12.50") + i for i in range(n)], "none": [None] * n,
         "flag": pd.array([True, False, None] * 20, dtype="boolean")}, index=[7] * n)
     df.insert(1, "x", np.arange(n) / 7)
     df.insert(2, "x", np.arange(n) * 7 % 11 / 9, allow_duplicates=True)
     out, read_as = typed_frame(df)
-    assert {"0", "x", "x.1", "size = (2, 5]", "tags = [1]"} <= set(out)
+    assert {"0", "x", "x.1", "size = (2, 5]", "tags = [0]"} <= set(out)
     assert read_as | {"month": "date", "born": "date", "paid": "number", "flag": "yes/no"} == read_as
     assert out["stay"].tolist()[:3] == [0, 1, 2] and out["month"].iloc[12] == 2002
     kinds = {v.key: v.kind for v in build_table(df).variables}
