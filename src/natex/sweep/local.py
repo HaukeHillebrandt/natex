@@ -43,6 +43,8 @@ class LocalFit:
     n_left: int
     n_right: int
     reason: str | None = None
+    lines: tuple[tuple[float, float], tuple[float, float]] = ((np.nan, np.nan), (np.nan, np.nan))
+    # (level at the cutoff, slope) of the fitted line on each side
 
 
 def _nan_fit(kind: str, c: float, h: float, nl: int, nr: int, reason: str) -> LocalFit:
@@ -190,6 +192,10 @@ def local_fit(
         return _nan_fit(kind, c, h, 0, 0, "too few distinct values around the cutoff")
     est, se, dof, left, right, nl, nr = main
     robust = _estimate(x, y, c, kind, h, 2, unit, weight, rho)
+    beta = _fit(x, y, c, kind, h, 1, unit, weight, rho)[2]
+    level, slope = float(beta[0]), float(beta[1]) / h
+    lines = ((level, slope), (level + est, slope + float(beta[3]) / h)) if kind == "jump" else (
+        (level, slope), (level, slope + est))
 
     def interval(b, s, d):
         q = stats.t.ppf(1 - alpha / 2, d)
@@ -206,7 +212,7 @@ def local_fit(
         robust_ci=(nan, nan) if robust is None else interval(*r),
         robust_p=nan if robust is None else p(*r),
         left=float(left), right=float(right), bandwidth=float(h), n_left=nl, n_right=nr,
-        reason=None if se > 0 else "the outcome does not vary around the cutoff",
+        reason=None if se > 0 else "the outcome does not vary around the cutoff", lines=lines,
     )
 
 

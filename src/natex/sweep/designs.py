@@ -65,6 +65,7 @@ class Test:
     p_value: float
     p_sharp: float
     rho: float
+    df: int  # flexibility of the background: 0 flat, 1 straight, 2+ curved
     n: int
     n_left: int
     n_right: int
@@ -293,8 +294,8 @@ def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None) -> 
 
 def _record(job: Job, target: str, t: BreakTest) -> Test:
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
-                t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.n, t.n_left,
-                t.n_right, job.label, t.reason)
+                t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
+                t.n_left, t.n_right, job.label, t.reason)
 
 
 def run_job(
@@ -379,5 +380,5 @@ def _policy_test(table, job, key, rng, replicas) -> Test:
     when = e.trajectories["adoption"] if e.trajectories else np.array([nan])
     first, last = float(when[0]), float(when[-1])
     return Test("policy", job.running, key, "jump", job.group, job.unit, float(np.median(when)),
-                (first, last), (first, last), nan, e.p_value, e.p_value, nan,
+                (first, last), (first, last), nan, e.p_value, e.p_value, nan, 0,
                 int(use.sum()), e.n_control, e.n_treated, job.label, e.reason)

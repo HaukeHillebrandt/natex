@@ -61,9 +61,12 @@ def test_binary_outcome_jump_is_found():
     assert out.p_value < 0.001 and abs(out.cutoff - 0.4) < 0.1
 
 
-@pytest.mark.parametrize("curve", ["flat", "quadratic", "exponential", "s-curve"])
+@pytest.mark.parametrize(
+    "curve", ["flat", "quadratic", "exponential", "s-curve", "logarithm", "saturation"])
 def test_smooth_curves_are_not_breaks(curve):
     f = {
+        "logarithm": lambda x: np.log(x + 0.02),
+        "saturation": lambda x: 3 * x / (x + 0.1),
         "flat": lambda x: 0 * x,
         "quadratic": lambda x: 6 * (x - 0.3) ** 2,
         "exponential": lambda x: np.exp(3 * x) / 3,

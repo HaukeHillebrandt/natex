@@ -8,10 +8,10 @@ answer wrong, and this module pays for both:
 2. **Curvature.** A curved but smooth relation looks like a break to any model
    that is too stiff (the plain LoRD3 mean-shift scan flags smooth curves).
 
-Statistic. For every smooth background (natural cubic splines with 1..12
-degrees of freedom; for data ordered in time also AR(1) errors with several
-autocorrelations) fit y with and without one break at every admissible
-position. The statistic is the information gain
+Statistic. For every smooth background (flat, straight, steep at one edge like a
+logarithm, or cubic splines with up to 12 degrees of freedom; for data ordered in
+time also AR(1) errors with several autocorrelations) fit y with and without one
+break at every admissible position. The statistic is the information gain
 
     G = min_{smooth} BIC(smooth)  -  min_{smooth, c} BIC(smooth + break at c),
 
@@ -45,8 +45,10 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-DF_GRID = (1, 2, 3, 4, 5, 6, 8, 10, 12)
+DF_GRID = (0, 1, 2, 3, 4, 5, 6, 8, 10, 12)
 RHO_GRID = (0.0, 0.3, 0.6, 0.8, 0.95)
+EDGE = 0.02  # how close to an edge the steep shapes bend, as a share of the range
+RHO_MARGIN = 30.0  # below this many positions the autocorrelation is rounded up, see below
 MAX_BINS = 120
 _LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
 
@@ -114,37 +116,45 @@ def bin_series(x: np.ndarray, max_bins: int = MAX_BINS, split: float | None = No
 
 
 def spline_basis(u: np.ndarray, w: np.ndarray, df: int) -> np.ndarray:
-    """``df`` natural cubic spline columns (no intercept), knots at weighted quantiles."""
-    if df == 1:
-        return u[:, None]
+    """``df`` smooth columns on [0, 1] without intercept: a polynomial up to the
+    cubic, then a cubic spline with knots at weighted quantiles.
+
+    The ends are free. Natural splines, straight beyond the outer knots, cannot
+    follow exponential growth to the edge of the data and turn it into a kink.
+    """
+    powers = np.c_[u, u**2, u**3][:, : max(df, 0)]
+    if df <= 3:
+        return powers
     mass = (np.cumsum(w) - 0.5 * w) / w.sum()
-    knots = np.interp(np.linspace(0, 1, df + 1), mass, u)
-    knots[0], knots[-1] = u[0], u[-1]
-    knots = np.unique(knots)
-    if knots.size < 3:
-        return u[:, None]
-    last = knots[-1]
-
-    def d(k: int) -> np.ndarray:
-        cubes = np.clip(u - knots[k], 0, None) ** 3 - np.clip(u - last, 0, None) ** 3
-        return cubes / (last - knots[k])
-
-    tail = d(knots.size - 2)
-    return np.c_[u, np.stack([d(k) - tail for k in range(knots.size - 2)], axis=1)]
+    knots = np.unique(np.interp(np.linspace(0, 1, df - 1)[1:-1], mass, u))
+    return np.c_[powers, np.clip(u[:, None] - knots[None, :], 0, None) ** 3]
 
 
-def tail_p_value(null: np.ndarray, stat: float) -> float:
-    """Bootstrap p-value, extrapolated below the replica grid with an exponential tail."""
+def smooth_bases(u: np.ndarray, w: np.ndarray, most: int) -> list[tuple[int, np.ndarray]]:
+    """The menu of smooth backgrounds on [0, 1]: (degrees of freedom, columns).
+
+    Curves that rise steeply from an edge (logarithms, roots, saturation) would
+    need a high-order spline, so they get two shapes of their own.
+    """
+    menu = [(df, spline_basis(u, w, df)) for df in DF_GRID if df <= most]
+    return menu + [(2, np.c_[u, np.log(v + EDGE)]) for v in (u, 1.0 - u)]
+
+
+def tail_p_value(null: np.ndarray, stat: float, stretch: float = 1.0) -> float:
+    """Bootstrap p-value, extrapolated below the replica grid with an exponential tail.
+
+    The supremum of a one-parameter likelihood-ratio process has the tail
+    exp(-s/2) (Davies 1987); ``stretch`` = m / (m - k) is its small-sample
+    correction. The largest replicas can make the tail heavier, never lighter.
+    """
     b = null.size
     exceed = int((null >= stat).sum())
     if exceed > 10:
         return (1 + exceed) / (b + 1)
-    m = max(20, b // 10)
+    m = int(np.clip(b // 10, 20, 60))
     top = np.sort(null)[-m:]
     u = float(top[0])
-    # A likelihood-ratio statistic decays like exp(-s/2); the 15% margin keeps the
-    # extrapolation on the conservative side of the fitted mean excess.
-    scale = max(2.0, 1.15 * float((top - u).mean()))
+    scale = max(2.0 * stretch, float((top - u).mean()))
     p = m / b * np.exp(-max(stat - u, 0.0) / scale)
     return float(min(p, 11 / (b + 1)))
 
@@ -236,9 +246,10 @@ class BreakScanner:
         if "kink" in kinds:
             regressors["kink"] = np.clip(u[None, :] - at[:, None], 0, None)
         rw = self.root_w[:, None]
+        menu = smooth_bases(u, w, max(2, m // 6))
         for rho in RHO_GRID if serial else (0.0,):
-            for df in [k for k in DF_GRID if k <= max(1, m // 6)]:
-                design = np.c_[np.ones(m), spline_basis(u, w, df)] * rw
+            for df, basis in menu:
+                design = np.c_[np.ones(m), basis] * rw
                 q, r = np.linalg.qr(_lag(design, rho))
                 diag = np.abs(np.diag(r))
                 keep = diag > 1e-9 * diag.max()
@@ -306,6 +317,7 @@ class BreakScanner:
         lagged, v = _lag(design, mod.rho), _lag(y, mod.rho)
         q, r = np.linalg.qr(lagged)
         beta = np.linalg.lstsq(r, q.T @ v, rcond=None)[0]
+        curve = mod.design @ beta[: mod.design.shape[1]]
         inflate = 1.0 / np.sqrt(np.clip(1.0 - (q**2).sum(axis=1), 0.05, None))
         if self._rows is not None:
             at, unit = self.cluster
@@ -314,16 +326,36 @@ class BreakScanner:
             np.add.at(parts, (at, unit), self._rows - fitted[at])
             parts *= (self.root_w * inflate / self.count)[:, None]
             signs = rng.integers(0, 2, size=(parts.shape[1], b)) * 2.0 - 1.0
-            return mod.design @ beta[: mod.design.shape[1]] + parts @ signs
-        e = (v - lagged @ beta)[:, 0] * inflate
-        shocks = e[:, None] * (rng.integers(0, 2, size=(self.m, b)) * 2.0 - 1.0)
-        if mod.rho > 0:
-            noise = np.empty_like(shocks)
-            noise[0] = shocks[0] / np.sqrt(1.0 - mod.rho**2)
-            for t in range(1, self.m):
-                noise[t] = mod.rho * noise[t - 1] + shocks[t]
-            shocks = noise
-        return mod.design @ beta[: mod.design.shape[1]] + shocks
+            return curve + parts @ signs
+        flips = rng.integers(0, 2, size=(self.m, b)) * 2.0 - 1.0
+        if not self.serial:
+            return curve + (v - lagged @ beta) * inflate[:, None] * flips
+        left = y - design @ beta
+        rho = self._autocorrelation(left[:, 0], design.shape[1] + (step_at is not None))
+        shocks = _lag(left, rho) * inflate[:, None] * flips
+        noise = np.empty_like(shocks)
+        noise[0] = shocks[0] / np.sqrt(1.0 - rho**2)
+        for t in range(1, self.m):
+            noise[t] = rho * noise[t - 1] + shocks[t]
+        return curve + noise
+
+    def _autocorrelation(self, e: np.ndarray, k: int) -> float:
+        """Lag-one autocorrelation of residuals from ``k`` fitted terms, corrected for bias.
+
+        Fitting a mean, a trend and a break pulls the raw estimate down by about
+        (k + (k + 2) rho) / m. An underestimate makes breaks look too good while an
+        overestimate only costs power, so short series get up to one standard
+        error on top, fading out as the series gets longer.
+        """
+        m = self.m
+        total = float(e @ e)
+        if total <= 0:
+            return 0.0
+        room = max(m - k - 2.0, 0.25 * m)
+        rho = (float(e[1:] @ e[:-1]) / total * m + k) / room
+        rho = float(np.clip(rho, 0.0, 0.97))
+        margin = min(1.0, RHO_MARGIN / m) ** 2
+        return float(min(rho + margin * np.sqrt((1.0 - rho**2) / room), 0.97))
 
     def _null_gain(self, y, kind: str, i: int, rng, b: int, step_at: int | None = None,
                    use: np.ndarray | None = None):
@@ -333,18 +365,11 @@ class BreakScanner:
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
 
     def _looser(self, i: int) -> int:
-        """The null model for ``i``: one step more flexible, bias-corrected autocorrelation.
-
-        Autocorrelation is underestimated in short series (about (1 + 3 rho) / m,
-        more once a trend and a break were fitted), so below 60 positions the
-        next larger value on the grid is used.
-        """
-        rho = self.models[i].rho
-        if self.serial and self.m < 60:
-            rho = RHO_GRID[min(RHO_GRID.index(rho) + 1, len(RHO_GRID) - 1)]
-        same = [j for j, mod in enumerate(self.models) if mod.rho == rho and self._easy[j]]
-        dfs = [self.models[j].df for j in same]
-        return same[min(dfs.index(self.models[i].df) + 1, len(same) - 1)]
+        """The background for null data: model ``i`` with one step more flexibility."""
+        mod = self.models[i]
+        same = [j for j, o in enumerate(self.models) if o.rho == mod.rho and self._easy[j]]
+        more = [j for j in same if self.models[j].df > mod.df]
+        return min(more, key=lambda j: self.models[j].df, default=i)
 
     # -- the test --------------------------------------------------------------------
     def scan(
@@ -376,16 +401,21 @@ class BreakScanner:
                 step_at = int(self.position[where[kind][i, 0]]) if kind == "jump" else None
                 background = self._looser(i)
                 sup = self._null_gain(y, kind, background, rng, first, step_at)
-                p = (1 + int((sup >= gain).sum())) / (sup.size + 1)
-                if p <= 0.15 and replicas > first:
-                    more = self._null_gain(y, kind, background, rng, replicas - first, step_at)
+                # more replicas for promising breaks, so that the tail is anchored far out
+                for enough, total_b in ((0.15, replicas), (0.02, 4 * replicas)):
+                    p = (1 + int((sup >= gain).sum())) / (sup.size + 1)
+                    if p > enough or total_b <= sup.size:
+                        break
+                    more = self._null_gain(y, kind, background, rng, total_b - sup.size, step_at)
                     sup = np.r_[sup, more]
-                p = p_sharp = tail_p_value(sup, gain)
+                used = self._k[best] + 2
+                stretch = self.m / max(self.m - used, 1.0)
+                p = p_sharp = tail_p_value(sup, gain, stretch)
                 if p <= 0.05:
                     every = np.ones_like(self._easy)
                     hard = self._null_gain(y, kind, int(aic0.argmin()), rng, max(199, first),
                                            use=every)
-                    p_sharp = max(p, tail_p_value(hard, float(bic0.min() - bic1.min())))
+                    p_sharp = max(p, tail_p_value(hard, float(bic0.min() - bic1.min()), stretch))
             out[kind] = self._result(kind, best, y, where[kind][best, 0], gain, p, p_sharp)
         return out
 

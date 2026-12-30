@@ -74,6 +74,7 @@ class GroupEffect:
     parallel: float  # plain difference-in-differences: mean gap after minus before
     pretrend_slope: float  # slope of the gap before the cutoff
     pretrend_p: float
+    line: tuple[float, float] = (float("nan"), float("nan"))  # gap at the cutoff, its drift
 
 
 @dataclass(frozen=True)
@@ -82,8 +83,9 @@ class GroupBreak:
     tests: dict[str, BreakTest]
 
     def effect(self, kind: str, cutoff: float | None = None) -> GroupEffect:
-        c = self.tests[kind].cutoff if cutoff is None else cutoff
-        return gap_effect(self.series, c, kind, rho=self.tests[kind].rho)
+        t = self.tests[kind]
+        return gap_effect(self.series, t.cutoff if cutoff is None else cutoff, kind, rho=t.rho,
+                          drift=t.df_smooth > 0)
 
 
 def group_series(
@@ -170,12 +172,15 @@ def group_break(
     return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas))
 
 
-def gap_effect(s: GroupSeries, c: float, kind: str, *, rho: float = 0.0) -> GroupEffect:
+def gap_effect(
+    s: GroupSeries, c: float, kind: str, *, rho: float = 0.0, drift: bool = True
+) -> GroupEffect:
     """Size of the break in the gap at a frozen date, with the parallel-trends diagnostics.
 
-    Difference-in-differences in the strict sense: the pre-existing trend of the
-    gap is extended over the whole period, and only the level (jump) or the
-    slope (kink) may change at ``c``.
+    Difference-in-differences in the strict sense: only the level (jump) or the
+    slope (kink) of the gap may change at ``c``. With ``drift`` a trend the gap
+    had anyway is extended over the whole period; without it the gap is assumed
+    flat, the classical parallel-trends model.
     """
     nan = float("nan")
     d, w = s.difference, s.weights
@@ -184,11 +189,13 @@ def gap_effect(s: GroupSeries, c: float, kind: str, *, rho: float = 0.0) -> Grou
         return GroupEffect(kind, nan, nan, (nan, nan), nan, nan, nan, nan)
     u = s.center - c
     post = after.astype(float) if kind == "jump" else np.clip(u, 0, None)
-    est, se, p, ci = _gls(np.c_[np.ones(u.size), u, post], d, w, rho, 2)
+    X = np.c_[np.ones(u.size), u, post] if drift else np.c_[np.ones(u.size), post]
+    est, se, p, ci = _gls(X, d, w, rho, X.shape[1] - 1)
+    line = (_gls(X, d, w, rho, 0)[0], _gls(X, d, w, rho, 1)[0] if drift else 0.0)
     pre = ~after
     slope, _, pre_p, _ = _gls(np.c_[np.ones(pre.sum()), u[pre]], d[pre], w[pre], rho, 1)
     parallel = float(np.average(d[after], weights=w[after]) - np.average(d[pre], weights=w[pre]))
-    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p)
+    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, line)
 
 
 def _gls(X, y, w, rho, j):
@@ -219,7 +226,8 @@ class SpacePlacebo:
 
 
 def in_space_placebo(
-    t: np.ndarray, y: np.ndarray, category: np.ndarray, level: str, c: float, kind: str
+    t: np.ndarray, y: np.ndarray, category: np.ndarray, level: str, c: float, kind: str, *,
+    drift: bool = True,
 ) -> SpacePlacebo:
     """Is this group's break unusual among all groups at the same date?
 
@@ -231,7 +239,7 @@ def in_space_placebo(
 
     def one(lv: str, pool: np.ndarray) -> float:
         s = group_series(t[pool], y[pool], (cat[pool] == lv).astype(float))
-        return float("nan") if s is None else gap_effect(s, c, kind).estimate
+        return float("nan") if s is None else gap_effect(s, c, kind, drift=drift).estimate
 
     own = one(level, known)
     others = {}

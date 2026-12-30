@@ -335,7 +335,8 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     return Finding(t, e, checks, grade_of(checks, comparison=not timed), headline,
                    " ".join(sentence.split()), assumption,
                    evidence={"placebo": fake.effects, "widths": width.estimates,
-                             "held_out": held.cutoffs, "held_out_effect": held.effect})
+                             "held_out": held.cutoffs, "held_out_effect": held.effect,
+                             "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 
 def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Check:
@@ -354,12 +355,13 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     v, g = table[t.target], table[t.group]
     x, y, flag, c = r.values, v.values, g.values, t.cutoff
     s = group_series(x, y, flag, split=c)
-    gap = gap_effect(s, c, t.kind, rho=t.rho)
+    drift = t.df > 0
+    gap = gap_effect(s, c, t.kind, rho=t.rho, drift=drift)
     reach = float(max(c - s.center[0], s.center[-1] - c))
     estimates = {1.0: gap.estimate}
     for m in (0.4, 0.6, 0.8):
         near = np.abs(s.center - c) <= m * reach
-        estimates[m] = gap_effect(_subset(s, near), c, t.kind).estimate
+        estimates[m] = gap_effect(_subset(s, near), c, t.kind, drift=drift).estimate
     ratio = np.array([e / gap.estimate for m, e in estimates.items() if m != 1.0
                       and np.isfinite(e)])
     held = held_out_group(x, y, flag, t.kind, rng)
@@ -371,14 +373,15 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     else:
         level = g.level
     if own is not None and level is not None:
-        space = in_space_placebo(x, y, own, level, c, t.kind)
+        space = in_space_placebo(x, y, own, level, c, t.kind, drift=drift)
         rivals, p_space = np.array(list(space.effects.values())), space.p_value
     else:
         rivals, p_space = np.zeros(0), float("nan")
 
     def effect(keep: np.ndarray) -> float:
         part = group_series(x[keep], y[keep], flag[keep], split=c)
-        return float("nan") if part is None else gap_effect(part, c, t.kind).estimate
+        return float("nan") if part is None else gap_effect(
+            part, c, t.kind, drift=drift).estimate
 
     everyone = np.isfinite(x) & np.isfinite(y) & np.isfinite(flag)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source, g.source)}
@@ -417,7 +420,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                    "the other rows.",
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
-                             "parallel": gap.parallel})
+                             "parallel": gap.parallel, "gap_line": gap.line})
 
 
 def _subset(s: GroupSeries, m: np.ndarray) -> GroupSeries:
@@ -471,7 +474,8 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     )
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
                    assumption, evidence={"placebo": fake.effects, "widths": width.estimates,
-                                         "edges": edges, "counts": z})
+                                         "edges": edges, "counts": z,
+                                         "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
