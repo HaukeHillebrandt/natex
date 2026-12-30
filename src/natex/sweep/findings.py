@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from natex.sweep.breaks import bin_series
-from natex.sweep.columns import ColumnTable, Variable, format_number
+from natex.sweep.columns import ColumnTable, Variable, any_of, format_number
 from natex.sweep.designs import ROWS, Job, Test, _align, count_grid, counts, run_job
 from natex.sweep.did import (
     AdoptionEffect,
@@ -29,6 +29,7 @@ from natex.sweep.did import (
     group_series,
     held_out_group,
     in_space_placebo,
+    movers,
 )
 from natex.sweep.local import (
     drop_groups,
@@ -144,7 +145,9 @@ def cut_words(r: Variable, t: Test) -> str:
     hi = max(min(t.cutoff_ci[1], t.cutoff + near), t.gap[1])
     if r.transform == "log10":
         lo, hi = 10.0**lo, 10.0**hi
-    return format_number(round_number_in(lo + 1e-12 * abs(lo), hi))
+    if t.design != "density":  # the last value on the left side is not the threshold itself,
+        lo += 1e-12 * abs(lo)  # except where rows pile up exactly at a limit
+    return format_number(round_number_in(lo, hi))
 
 
 def step_name(width: float, r: Variable) -> str:
@@ -361,6 +364,8 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         headline = f"The trend in {_the(v, rows)} bends {_bend(e)} {where}"
         sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left)} to "
                     f"{_slope(v, r, e.right)}.")
+    if not timed:
+        sentence += _for_whom(table, t, r, v, h, rng)
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
@@ -372,6 +377,22 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                              "widths": width.estimates,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+
+
+def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: float,
+              rng: np.random.Generator) -> str:
+    """Categories in which nothing happens at the cutoff are a comparison group: name them."""
+    columns = [k for k in table.categories if k not in (r.source, v.source)]
+    best = None
+    for k in columns:
+        m = movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, serial=False)
+        if m is not None and m.p_value <= 0.01 / len(columns) and (
+                best is None or m.p_value < best[1].p_value):
+            best = k, m
+    if best is None:
+        return ""
+    k, m = best
+    return f" It is there only for {k} = {any_of(m.moved)}, not for {k} = {any_of(m.still)}."
 
 
 def _jump(e: Effect) -> str:
@@ -408,15 +429,12 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     ratio = np.array([_over(e, gap.estimate) for m, e in estimates.items() if m != 1.0])
     ratio = ratio[np.isfinite(ratio)]
     held = held_out_group(x, y, flag, t.kind, rng)
-    own = table.categories.get(g.source)
-    if own is None and table.panel is not None and g.source == table.panel.unit:
-        own = table.units[g.source]
-        own = np.array([None if i < 0 else f"{i}" for i in own], dtype=object)
-        level = own[np.flatnonzero(flag == 1)[0]]
-    else:
-        level = g.level
-    if own is not None and level is not None:
-        space = in_space_placebo(x, y, own, level, c, t.kind, drift=drift)
+    own = None
+    if g.source in table.categories or (table.panel is not None and g.source == table.panel.unit):
+        own = table.labels(g.source).copy()  # the group itself counts as one, however many joined
+        own[np.isnan(flag)] = None
+        own[flag == 1] = "(the group itself)"
+        space = in_space_placebo(x, y, own, "(the group itself)", c, t.kind, drift=drift)
         rivals, p_space = np.array(list(space.effects.values())), space.p_value
     else:
         rivals, p_space = np.zeros(0), float("nan")
@@ -429,7 +447,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     everyone = np.isfinite(x) & np.isfinite(y) & np.isfinite(flag)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source, g.source)}
     if own is not None:
-        others[g.source] = np.where(flag == 1, "(the group itself)", own)
+        others[g.source] = own
     drop = drop_groups(effect, everyone, {k: a for k, a in others.items()})
     checks = [
         _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,

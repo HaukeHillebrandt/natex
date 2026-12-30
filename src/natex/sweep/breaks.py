@@ -50,7 +50,7 @@ RHO_GRID = (0.0, 0.3, 0.6, 0.8, 0.95)
 EDGE = 0.02  # how close to an edge the steep shapes bend, as a share of the range
 RHO_MARGIN = 30.0  # below this many positions the autocorrelation is rounded up, see below
 MAX_BINS = 120
-_LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
+LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
 
 
 @dataclass(frozen=True)
@@ -381,11 +381,11 @@ class BreakScanner:
     ) -> dict[str, BreakTest]:
         """Best jump and best kink in the binned means ``ybar`` with adjusted p-values."""
         if self.reason is not None:
-            return {k: _untestable(k, self.reason, int(self.n)) for k in self.kinds}
+            return {k: untestable(k, self.reason, int(self.n)) for k in self.kinds}
         y = np.asarray(ybar, dtype=float)
         spread = float(np.ptp(y))
         if not spread > 1e-12 * max(float(np.abs(y).max()), 1e-300):
-            return {k: _untestable(k, "constant outcome", int(self.n)) for k in self.kinds}
+            return {k: untestable(k, "constant outcome", int(self.n)) for k in self.kinds}
         use_rows = self.cluster is not None and rows is not None
         self._rows = (np.asarray(rows, dtype=float) - y.mean()) / spread if use_rows else None
         y = ((y - y.mean()) / spread * self.root_w)[:, None]
@@ -441,7 +441,7 @@ class BreakScanner:
         res = v - mod.q @ (mod.q.T @ v)
         profile = (res**2).sum() - (mod.breaks[kind] @ v) ** 2
         s2 = max(float(profile[j]) / max(self.m - mod.q.shape[1] - 1, 1), 1e-300)
-        inside = np.flatnonzero((profile - profile[j]) / s2 <= _LR_CRIT_95)
+        inside = np.flatnonzero((profile - profile[j]) / s2 <= LR_CRIT_95)
         at = self.position[j]
         left = int(self.count[:at].sum())
         return BreakTest(
@@ -485,7 +485,7 @@ def refine_jump(
     gain = left**2 * n / (k * (n - k))  # between-side sum of squares
     best = int(gain.argmax())
     s2 = max((float((r**2).sum()) - float(gain[best])) / max(n - 2, 1), 1e-300)
-    inside = np.flatnonzero((gain[best] - gain) / s2 <= _LR_CRIT_95)
+    inside = np.flatnonzero((gain[best] - gain) / s2 <= LR_CRIT_95)
     return (float(xs[k[best]]), (float(xs[k[best] - 1]), float(xs[k[best]])),
             (float(xs[k[inside[0]] - 1]), float(xs[k[inside[-1]]])))
 
@@ -504,7 +504,7 @@ def refined(t: BreakTest, x: np.ndarray, y: np.ndarray, start: np.ndarray, end: 
                    n_left=left, n_right=int(ok.sum()) - left)
 
 
-def _untestable(kind: str, reason: str, n: int) -> BreakTest:
+def untestable(kind: str, reason: str, n: int) -> BreakTest:
     nan = float("nan")
     return BreakTest(
         kind=kind, cutoff=nan, cutoff_ci=(nan, nan), gap=(nan, nan), gain=nan, p_value=nan,
@@ -534,7 +534,7 @@ def scan_breaks(
     y = np.asarray(y, dtype=float)
     ok = np.isfinite(x) & np.isfinite(y)
     if ok.sum() < 20:
-        return {k: _untestable(k, f"only {int(ok.sum())} complete rows (need 20)", int(ok.sum()))
+        return {k: untestable(k, f"only {int(ok.sum())} complete rows (need 20)", int(ok.sum()))
                 for k in kinds}
     scanner, b = row_scanner(x[ok], serial=serial, kinds=kinds, max_bins=max_bins,
                              unit=None if unit is None else np.asarray(unit)[ok], at=at)

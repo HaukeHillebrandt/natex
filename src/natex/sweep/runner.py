@@ -9,7 +9,10 @@
 4. *Follow up.* The cutoff of an event was found from one column. All other
    columns are now tested at exactly that point — their values played no part in
    choosing it — again with a false-discovery-rate correction.
-5. *Check.* Effect size, robustness checks, grade, words.
+5. *Compare.* Which groups moved at an event in time, and which did not? The
+   latter are the comparison group. A break that is only the finding of another
+   group seen from elsewhere is dropped.
+6. *Check.* Effect size, robustness checks, grade, words.
 
 Cutoffs known in advance (``at=``) form their own family, like those of the rules.
 """
@@ -28,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 from natex.jsonutil import jsonable
+from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, build_table, dates_to_decimal_years
 from natex.sweep.designs import (
     Job,
@@ -39,7 +43,9 @@ from natex.sweep.designs import (
     relations,
     run_job,
 )
+from natex.sweep.did import movers
 from natex.sweep.findings import GRADES, Finding, examine, name_of
+from natex.sweep.local import pick_bandwidth
 
 CHUNK = 12  # targets per unit of work
 
@@ -51,6 +57,7 @@ class Event:
     lead: Test
     members: list[Test]
     rule: tuple[str, ...] = ()  # columns that switch exactly here
+    parts: list[Test] = field(default_factory=list)  # the same break in a part of the group
 
 
 @dataclass
@@ -230,6 +237,131 @@ def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Even
     return keep, len(events) - len(keep)
 
 
+def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
+    """Name the groups that moved, with those that did not as their comparison.
+
+    A break in the total may come from some groups only. The others are then
+    exactly the comparison an interrupted time series lacks, so the event
+    becomes a difference-in-differences. The same step merges groups that were
+    found one by one but moved together, and exposes "jumps" of a group that
+    stayed where it was while the average around it dropped.
+    """
+    out: list[Event] = []
+    for e in events:
+        t = e.lead
+        if t.design not in ("its", "did"):
+            out.append(e)
+            continue
+        r, v = table[t.running], table[t.target]
+        if t.group is None:
+            columns = [k for k in table.units if k not in (r.source, v.source)]
+        else:
+            columns = [k for k in (table[t.group].source,) if k in table.units]
+        mine = np.ones(table.n, dtype=bool) if t.group is None else table[t.group].values == 1
+        ok = mine & np.isfinite(r.values) & np.isfinite(v.values)
+        b = bin_series(r.values[ok], split=t.cutoff)
+        width = pick_bandwidth(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count,
+                               rho=t.rho)
+        best = None
+        for k in columns if np.isfinite(width) else []:
+            m = movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng,
+                       rho=t.rho)
+            if m is not None and m.p_value <= 0.01 / len(columns) and (
+                    best is None or m.p_value < best[1].p_value):
+                best = k, m
+        group = None if best is None else table.group(best[0], best[1].moved, best[1].still)
+        if group is None or group.key == t.group:
+            out.append(e)
+            continue
+        named: list[Test] = []
+        for m in e.members:
+            job = Job("did", m.running, (m.target,), group.key, at=t.cutoff, label=m.label)
+            again = next(a for a in run_job(table, job, rng.spawn(1)[0], replicas=199)
+                         if a.kind == m.kind)
+            if again.p_value <= 0.05:  # the date and its evidence are those of the search
+                named.append(replace(again, cutoff_ci=m.cutoff_ci, gap=m.gap, p_value=m.p_value,
+                                     q_value=m.q_value))
+        kept = {m.target for m in named}
+        rest = [m for m in e.members if m.target not in kept]
+        if t.target not in kept:
+            out.append(e)
+            continue
+        if named:
+            named.sort(key=lambda m: m.p_value)
+            out.append(Event(named[0], named, e.rule))
+        if rest:
+            out.append(Event(rest[0], rest, e.rule))
+    merged: list[Event] = []
+    for e in sorted(out, key=lambda e: e.lead.p_value):
+        t = e.lead
+        home = next((o for o in merged if o.lead.label == t.label and (
+            _same_place(o.lead, t) or (  # renamed to a group whose break is already known
+                t.group is not None and t.design == "did" == o.lead.design
+                and (o.lead.running, o.lead.group) == (t.running, t.group)
+                and t.target in {m.target for m in o.members}))), None)
+        if home is None:
+            merged.append(e)
+        else:
+            home.members += e.members
+    return merged
+
+
+def _leavers(table: ColumnTable, t: Test) -> np.ndarray:
+    """Rows of the group, or of the adopting units, that left the common path."""
+    on = table[t.group].values == 1
+    if t.design == "policy":
+        ids = table.units[t.unit]
+        on = np.isin(ids, np.unique(ids[on & (ids >= 0)]))
+    return on
+
+
+def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
+    """Report the break of a group once, not again from every other point of view.
+
+    When one group leaves the common path, all other groups move the opposite
+    way relative to an average that contains it, its own subgroups move with it,
+    and so does the total. So each break in time is tested once more at its own
+    date, without the rows of the group whose break in the same variable is
+    clearer, and it is kept only if it is still there. Of a group and its
+    subgroup the larger one is reported, unless its break lives in the subgroup.
+    """
+    kept: list[Event] = []
+    gone = 0
+    for e in sorted(events, key=lambda e: e.lead.p_value):
+        t, drop = e.lead, False
+        if t.design in ("its", "did", "policy"):
+            mine = np.ones(table.n, dtype=bool) if t.group is None else _leavers(table, t)
+            for o in [o for o in kept if o.lead.design in ("did", "policy")
+                      and o.lead.running == t.running
+                      and t.target in {m.target for m in o.members}]:
+                theirs = _leavers(table, o.lead)
+                inside = (mine & theirs).sum()
+                same_time = (t.cutoff_ci[0] <= o.lead.cutoff_ci[1]
+                             and o.lead.cutoff_ci[0] <= t.cutoff_ci[1])
+                if t.group is not None and inside >= 0.95 * mine.sum():  # a part of their group
+                    drop = same_time
+                    if drop:
+                        o.parts.append(t)
+                else:
+                    job = Job(t.design, t.running, (t.target,), t.group, t.unit, t.cutoff)
+                    again = run_job(table.blank(t.target, theirs), job, rng.spawn(1)[0],
+                                    replicas=99)
+                    p = next(a.p_value for a in again if a.kind == t.kind)
+                    drop = not p <= 0.05
+                    if not drop and same_time and t.group is not None and \
+                            inside >= 0.95 * theirs.sum():  # they are only a part of this group
+                        e.parts += [o.lead, *o.parts]
+                        kept.remove(o)
+                        gone += 1
+                if drop:
+                    break
+        if drop:
+            gone += 1
+        else:
+            kept.append(e)
+    return kept, gone
+
+
 def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float, str | None]]:
     """Known cutoffs, translated to the scale each variable is scanned on."""
     out = []
@@ -338,10 +470,15 @@ def sweep(
         if t.q_value <= fdr:
             by_place[(t.design, t.running, t.group, t.label)].members.append(t)
 
+    events = _who_moved(table, events, rng)
     events, mirrored = _without_mirrors(table, events)
     if mirrored:
         notes.append(f"{mirrored} breaks are mirror images of the findings (the variable that "
                      "changed, used as the axis) and are only listed in tests.csv")
+    events, shadowed = _without_shadows(table, events, rng)
+    if shadowed:
+        notes.append(f"{shadowed} breaks are a finding seen from the other side (the remaining "
+                     "groups, a part of the group, or the total) and are only listed in tests.csv")
     findings = _examine_events(table, events, rng, workers, max_findings, notes)
     tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
                           (("rule", ruled), ("known", named), ("search", searched),
@@ -383,6 +520,10 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
 
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding]) -> list[str]:
     out = [f.headline for f in rest]
+    if e.parts:
+        names = list(dict.fromkeys(t.group for t in e.parts))
+        out.append(f"the same break within {', '.join(names[:4])}"
+                   + (f" and {len(names) - 4} more" if len(names) > 4 else ""))
     told = {lead.test.target, *(f.test.target for f in rest)}
     more = [t.target for t in e.members if t.target not in told]
     names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k

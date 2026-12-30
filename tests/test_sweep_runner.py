@@ -75,6 +75,71 @@ def test_one_series_gives_one_break():
     assert len(out.findings) == 1 and out.findings[0].test.kind == "jump"
 
 
+def _houses(seed=0, n=3000, regions=("North", "South", "East", "West")):
+    rng = np.random.default_rng(seed)
+    day, region = rng.integers(0, 3650, n), rng.choice(list(regions), n)
+    drop = (region == "East") & (day >= 2100)
+    return pd.DataFrame({
+        "sold": pd.to_datetime("2012-01-01") + pd.to_timedelta(day, "D"), "region": region,
+        "city": np.where(region == "East", rng.choice(["Oststadt", "Seebad"], n), region),
+        "price": 200 + 0.01 * day - 60 * drop + rng.normal(0, 50, n)})
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_other_groups_do_not_jump_when_one_group_drops(seed):
+    # every other group rises relative to an average that contains the group that fell
+    out = sweep(_houses(seed), rng=np.random.default_rng(1), replicas=199)
+    leads = [(f.test.group, f.test.target, f.effect.estimate > 0) for f in out.findings]
+    assert leads == [("region = East", "price", False)], [f.headline for f in out.findings]
+    assert any("other side" in n for n in out.notes)
+
+
+def test_a_policy_effect_is_reported_once():
+    rng = np.random.default_rng(0)
+    rows = [(f"D{i:02d}", 2000 + t, int(i < 8 and t >= 6), 50 + i % 5 + 0.35 * t
+             - 4 * (i < 8 and t >= 6) + rng.normal(0, 1.2)) for i in range(30) for t in range(18)]
+    df = pd.DataFrame(rows, columns=["district", "year", "ban", "admissions"])
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199)
+    assert [(f.test.design, f.test.target) for f in out.findings] == [("policy", "admissions")]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_groups_that_move_together_are_compared_with_those_that_do_not(seed):
+    # half of the regions drop at the same time: the total drops, and relative to the
+    # total the two others seem to jump
+    df = _houses(seed)
+    late = (df["region"] == "West") & (df["sold"] >= "2017-10-01")
+    df.loc[late, "price"] -= 60
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199)
+    (f,) = out.findings
+    assert f.test.group == "region = East or West" and f.test.design == "did"
+    assert f.effect.estimate == pytest.approx(-60, abs=15) and f.grade == "strong"
+    assert "but not for the others" in f.headline
+
+
+def test_two_groups_with_effects_at_different_times_are_both_reported():
+    regions = ["North", "South", "East", "West", "Coast", "Hills", "Lakes"]
+    both = 0
+    for seed in (1, 2, 3):
+        df = _houses(seed, n=5000, regions=regions)
+        late = (df["region"] == "West") & (df["sold"] >= "2014-06-01")
+        df.loc[late, "price"] += 60
+        out = sweep(df, rng=np.random.default_rng(1), replicas=199)
+        found = {(f.test.group, f.effect.estimate > 0) for f in out.findings}
+        both += found == {("region = East", False), ("region = West", True)}
+    assert both >= 2
+
+
+def test_a_threshold_that_only_counts_for_some_says_so():
+    rng = np.random.default_rng(0)
+    x, state = rng.uniform(0, 100, 3000), rng.choice(["Ohio", "Iowa", "Utah"], 3000)
+    df = pd.DataFrame({"score": x, "state": state,
+                       "pay": 0.1 * x + 5 * ((x >= 60) & (state == "Ohio")) + rng.normal(0, 3, 3000)})
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199, designs=["rd"])
+    (f,) = [f for f in out.findings if f.test.target == "pay"]
+    assert "only for state = Ohio, not for state = Iowa or Utah" in f.sentence
+
+
 def test_every_question_is_logged_with_its_answer_or_the_reason_it_has_none(planted):
     t = planted.tests
     assert {"design", "running", "target", "kind", "cutoff", "p_value", "q_value", "reason",

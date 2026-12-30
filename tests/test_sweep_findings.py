@@ -128,7 +128,7 @@ def test_the_label_of_a_cutoff_is_where_the_line_is_drawn():
     table, t, f = _find(pd.DataFrame({"turnover": x, "z": rng.normal(size=x.size)}),
                         design="density", target="number of rows", running="turnover")
     shown = float(cut_words(table["turnover"], t).replace(",", ""))
-    assert abs(shown - 50000) < 1500 and abs(shown - t.cutoff) < 0.02 * np.ptp(x)
+    assert shown == 50000
     assert "drops" in f.headline
 
 

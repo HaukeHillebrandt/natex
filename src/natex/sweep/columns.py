@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import warnings
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -108,6 +108,7 @@ class ColumnTable:
     categories: dict[str, np.ndarray] = field(default_factory=dict)
     units: dict[str, np.ndarray] = field(default_factory=dict)  # column -> level id (-1 missing)
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
+    combined: list[Variable] = field(default_factory=list)  # groups found to move together
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
 
     @property
@@ -117,7 +118,7 @@ class ColumnTable:
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
-        for v in (*self.variables, *self.unit_flags):
+        for v in (*self.variables, *self.unit_flags, *self.combined):
             if v.key == key or key in v.aliases:
                 return v
         raise KeyError(key)
@@ -127,6 +128,45 @@ class ColumnTable:
 
     def of_kind(self, *kinds: str) -> list[Variable]:
         return [v for v in self.variables if v.kind in kinds]
+
+    def labels(self, column: str) -> np.ndarray:
+        """The category (or panel unit) of every row, None when missing."""
+        if column in self.categories:
+            return self.categories[column]
+        out = np.full(self.n, None, dtype=object)
+        for v in self.unit_flags:
+            if v.source == column:
+                out[v.values == 1] = v.level
+        return out
+
+    def group(self, column: str, inside: list[str], outside: list[str]) -> Variable:
+        """The rows of some categories against those of others; everything else is missing."""
+        one = f"{column} = {inside[0]}"
+        if len(inside) == 1 and any(v.key == one for v in (*self.variables, *self.unit_flags)):
+            return self[one]
+        named = f"{column} = {any_of(inside)}"
+        labels = self.labels(column)
+        known = np.isin(labels.astype(str), [*inside, *outside])
+        flag = np.where(known, np.isin(labels.astype(str), inside).astype(float), np.nan)
+        for v in self.combined:
+            if v.key == named and np.array_equal(v.values, flag, equal_nan=True):
+                return v
+        v = Variable(named, column, "binary", flag, "level")
+        self.combined.append(v)
+        return v
+
+    def blank(self, key: str, rows: np.ndarray) -> ColumnTable:
+        """The same table with variable ``key`` missing in ``rows``."""
+        old = self[key]
+        new = replace(old, values=np.where(rows, np.nan, old.values))
+        return replace(self, variables=[new if v is old else v for v in self.variables])
+
+
+def any_of(names: list[str], most: int = 4) -> str:
+    """A, B or C"""
+    if len(names) > most:
+        names = [*names[: most - 1], f"{len(names) - most + 1} more"]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
 def format_number(x: float) -> str:

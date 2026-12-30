@@ -9,7 +9,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.did import adoption_effect, group_break, group_series, in_space_placebo
+from natex.sweep.did import (
+    adoption_effect,
+    group_break,
+    group_series,
+    in_space_placebo,
+    movers,
+)
 
 
 def _groups(n=2400, effect=1.0, seed=0, trend=0.0):
@@ -166,3 +172,34 @@ def test_unbalanced_panels_and_policies_that_switch_off():
     df["policy"] = (np.arange(len(df)) % 3 == 0).astype(int)
     off = adoption_effect(df["unit"], df["year"], df["policy"], df["y"], np.random.default_rng(0))
     assert np.isnan(off.estimate) and "switches" in off.reason
+
+
+def _regions(moves: dict[str, float], seed=0, n=2400):
+    """A common curve; each region in ``moves`` shifts by its own amount at t = 6."""
+    rng = np.random.default_rng(seed)
+    t, g = rng.uniform(0, 10, n), rng.choice(["East", "North", "South", "West"], n)
+    shift = np.array([moves.get(k, 0.0) for k in g])
+    return t, 0.3 * t + shift * (t >= 6) + rng.normal(size=n), g.astype(object)
+
+
+@pytest.mark.parametrize("moves,moved,still", [
+    ({"East": -1.5, "West": -1.5}, ["East", "West"], ["North", "South"]),
+    ({"East": -1.5, "West": -1.4, "North": -1.6}, ["East", "North", "West"], ["South"]),
+    ({"South": 1.5}, ["South"], ["East", "North", "West"]),
+])
+def test_the_groups_that_moved_are_told_from_those_that_did_not(moves, moved, still):
+    t, y, g = _regions(moves)
+    out = movers(t, y, g, 6.0, "jump", 3.0, np.random.default_rng(0))
+    assert (out.moved, out.still) == (moved, still) and out.p_value < 0.01
+
+
+def test_a_break_shared_by_all_groups_has_no_comparison_group():
+    wrong = 0
+    for seed in range(40):
+        t, y, g = _regions(dict.fromkeys(["East", "North", "South", "West"], -1.5), seed)
+        out = movers(t, y, g, 6.0, "jump", 3.0, np.random.default_rng(seed))
+        wrong += out is not None and out.p_value < 0.01
+    assert wrong <= 2
+    # all move, but one of them more: no group stayed put
+    t, y, g = _regions({"East": -3.0, "North": -1.8, "South": -1.8, "West": -1.8})
+    assert movers(t, y, g, 6.0, "jump", 3.0, np.random.default_rng(0)) is None

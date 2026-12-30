@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import benjamini_hochberg, plan, relations, run_job
@@ -153,3 +154,39 @@ def test_a_single_unit_is_not_tested_against_yes_no_columns():
     table = build_table(pd.DataFrame(rows, columns=["state", "year", "ban", "sales"]))
     single = [j for j in plan(table, designs=["did"]) if j.group.startswith("state = ")]
     assert single and all(j.targets == ("sales",) for j in single)
+
+
+def _districts(seed=0, ban=None):
+    rng = np.random.default_rng(seed)
+    rows = [(f"D{i:02d}", 2000 + t, int(i < 8 and t >= 6), 50 + i % 5 + 0.35 * t
+             - 4 * (i < 8 and t >= 6) + rng.normal(0, 1.2)) for i in range(30) for t in range(18)]
+    df = pd.DataFrame(rows, columns=["district", "year", "ban", "admissions"])
+    return df if ban is None else df.assign(ban=ban(rng, len(df)))
+
+
+def test_the_introduction_of_a_policy_is_not_an_outcome():
+    jobs = plan(build_table(_districts()))
+    assert any(j.design == "policy" and j.group == "ban" for j in jobs)
+    assert not any("ban" in t for j in jobs if j.running == "year" for t in j.targets)
+
+
+def test_an_attribute_that_comes_and_goes_is_not_a_policy():
+    # one row per district and year, so every cell is all-0 or all-1 whatever the column means
+    jobs = plan(build_table(_districts(ban=lambda rng, n: rng.integers(0, 2, n))))
+    assert not any(j.design == "policy" for j in jobs)
+    assert any("ban" in j.targets for j in jobs if j.design == "its")
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_notch_is_placed_where_the_rows_stop(seed):
+    rng = np.random.default_rng(seed)
+    x = rng.lognormal(10.2, 0.6, 5000)
+    m = (x > 50000) & (x < 62000) & (rng.random(5000) < 0.8)
+    x[m] = 50000 - rng.exponential(1500, m.sum())
+    table = build_table(pd.DataFrame({"turnover": x.round(0), "z": rng.normal(size=5000)}))
+    t = _best(_run(table, [j for j in plan(table, designs=["density"])
+                           if j.running == "turnover"]), kind="jump")
+    assert t.p_value < 1e-3
+    assert t.cutoff == pytest.approx(50000, abs=400)
+    assert t.gap[0] <= 50000 <= t.gap[1]
+    assert t.cutoff_ci[0] <= t.gap[0] and t.gap[1] <= t.cutoff_ci[1]

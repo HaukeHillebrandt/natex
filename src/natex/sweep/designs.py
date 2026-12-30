@@ -16,17 +16,18 @@ eligibility limit — is tested without any search penalty.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from natex.sweep.breaks import (
+    LR_CRIT_95,
     MAX_BINS,
     BreakScanner,
     BreakTest,
-    _untestable,
     refined,
     row_scanner,
+    untestable,
 )
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.did import adoption_effect, group_break
@@ -166,7 +167,12 @@ def _axes(table: ColumnTable, rel: Relations) -> list[Variable]:
 
 
 def _policy_units(table: ColumnTable, t: Variable, policy: Variable) -> str | None:
-    """The column whose levels adopt ``policy`` over time ``t`` (None when there is none)."""
+    """The column whose levels adopt ``policy`` over time ``t`` (None when there is none).
+
+    A policy is a property of a unit and a period, and it switches on once: with
+    one row per unit and period every yes/no column has the first property, so
+    the second one tells a policy from an attribute that comes and goes.
+    """
     ok = np.isfinite(t.values) & np.isfinite(policy.values)
     if np.unique(t.values[ok]).size > 200:
         return None
@@ -175,12 +181,17 @@ def _policy_units(table: ColumnTable, t: Variable, policy: Variable) -> str | No
         use = ok & (ids >= 0)
         if use.sum() < 40:
             continue
-        cell = np.unique(np.c_[ids[use], t.values[use]], axis=0, return_inverse=True)[1].ravel()
-        mean = np.bincount(cell, policy.values[use]) / np.bincount(cell)
+        pairs, cell = np.unique(np.c_[ids[use], t.values[use]], axis=0, return_inverse=True)
+        mean = np.bincount(cell.ravel(), policy.values[use]) / np.bincount(cell.ravel())
         if np.mean((mean == 0) | (mean == 1)) < 0.98:
             continue
-        on = np.bincount(ids[use], policy.values[use]) / np.maximum(np.bincount(ids[use]), 1)
-        if np.any((on > 0) & (on < 1)):
+        unit, on = pairs[:, 0].astype(int), (mean >= 0.5).astype(int)  # sorted by unit, then time
+        same = unit[1:] == unit[:-1]
+        turned_on = np.bincount(unit[1:][same & (np.diff(on) > 0)], minlength=unit.max() + 1)
+        turned_off = np.bincount(unit[1:][same & (np.diff(on) < 0)], minlength=unit.max() + 1)
+        switchers = turned_on + turned_off > 0
+        if switchers.any() and np.mean((turned_on == 1)[switchers] &
+                                       (turned_off == 0)[switchers]) >= 0.8:
             return name
     return None
 
@@ -227,23 +238,27 @@ def plan(
 
     for r in axes:
         timed = r.kind == "time"
-        # a column that follows a rule along r is the treatment, not an outcome
-        ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules]
+        policies = {v.key: u for v in table.of_kind("binary")
+                    if (u := _policy_units(table, r, v)) is not None} if timed else {}
+        # a column that follows a rule along r, or that units adopt, is a treatment: its own
+        # introduction is no effect of anything
+        ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
+              and v.key not in policies]
         add("its" if timed else "rd", r, [v.key for v in ys])
         if not timed:
             add("density", r, [ROWS])
             continue
-        add("arrivals", r, [ROWS, *[f"{ROWS}: {g.key}" for g in flags if g.source != r.source]])
-        policies = {v.key: _policy_units(table, r, v) for v in table.of_kind("binary")}
+        add("arrivals", r, [ROWS, *[f"{ROWS}: {g.key}" for g in flags
+                                    if g.source != r.source and g.key not in policies]])
         single = None if table.panel is None else table.panel.unit
 
         def is_rate(v: Variable, g: Variable) -> bool:
-            """One unit's yes/no column switches once; that is not a share that jumps."""
-            return v.kind != "binary" or g.source not in (single, policies.get(v.key))
+            """One unit's yes/no column switches; that is not a share that jumps."""
+            return v.kind != "binary" or g.source != single
 
         for g in flags:
             keys = [v.key for v in ys if eligible(v, g)]
-            if at is None and policies.get(g.key) is not None:
+            if at is None and g.key in policies:
                 add("policy", r, keys, group=g.key, unit=policies[g.key])
             else:
                 add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
@@ -294,6 +309,37 @@ def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None) -> 
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
 
 
+def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
+    """Move a jump in the density from the bin edge to the exact place between two values.
+
+    Likelihood of a constant rate of rows on either side, for every gap between
+    neighbouring values within a bin and a half of the edge.
+    """
+    lo, hi = t.cutoff - 2.5 * width, t.cutoff + 2.5 * width
+    xs = np.sort(x[(x >= lo) & (x < hi)])
+    values = np.unique(xs)
+    if values.size < 4:
+        return t
+    before, after = values[:-1], values[1:]
+    left = np.searchsorted(xs, after).astype(float)
+    right = xs.size - left
+
+    def fit(c: np.ndarray) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return left * np.log(left / (c - lo)) + right * np.log(right / (hi - c))
+
+    ll = np.fmax(fit(before), fit(after))  # the dense side ends exactly at its last value
+    ll[(after < t.cutoff - 1.5 * width) | (before > t.cutoff + 1.5 * width)] = -np.inf
+    ll[~np.isfinite(ll)] = -np.inf
+    best = int(ll.argmax())
+    if not np.isfinite(ll[best]):
+        return t
+    inside = np.flatnonzero(2 * (ll[best] - ll) <= LR_CRIT_95)
+    gap = (float(before[best]), float(after[best]))
+    return replace(t, cutoff=gap[1], gap=gap,
+                   cutoff_ci=(float(before[inside[0]]), float(after[inside[-1]])))
+
+
 def _record(job: Job, target: str, t: BreakTest) -> Test:
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
@@ -303,7 +349,7 @@ def _record(job: Job, target: str, t: BreakTest) -> Test:
 def failed_tests(job: Job, reason: str) -> list[Test]:
     """The job's questions, marked as not answered."""
     kinds = ("jump",) if job.design in ("policy", "density") else KINDS
-    return [_record(job, key, _untestable(k, reason, 0)) for key in job.targets for k in kinds]
+    return [_record(job, key, untestable(k, reason, 0)) for key in job.targets for k in kinds]
 
 
 def run_job(
@@ -344,7 +390,7 @@ def run_job(
                             at=job.at))
         ready = cache[sig]
         if isinstance(ready, str):
-            tests = {k: _untestable(k, ready, int(ok.sum())) for k in KINDS}
+            tests = {k: untestable(k, ready, int(ok.sum())) for k in KINDS}
         else:
             scanner, b = ready
             tests = scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
@@ -361,7 +407,7 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
     kinds = KINDS if timed else ("jump",)
     if x.size < 50 or np.unique(x).size < 15:
         why = "fewer than 50 rows or 15 distinct values"
-        return [_record(job, key, _untestable(k, why, x.size)) for key in job.targets
+        return [_record(job, key, untestable(k, why, x.size)) for key in job.targets
                 for k in kinds]
     edges = _align(count_grid(x, timed), job.at)
     if timed and edges.size > 12:
@@ -379,7 +425,9 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
             g = table[key.removeprefix(f"{ROWS}: ")].values[np.isfinite(table[job.running].values)]
             c, total = counts(x, edges, g == 1), int((g == 1).sum())
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
-            k: _untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
+            k: untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
+        if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:
+            tests["jump"] = _refine_density(tests["jump"], x, float(edges[1] - edges[0]))
         out += [_record(job, key, t) for t in tests.values()]
     return out
 

@@ -8,6 +8,9 @@
                      one slow bend) with autocorrelated noise, so steadily
                      diverging trends are not mistaken for an effect.
 
+``movers``           Which categories break at a given date, and which do not? The
+                     latter are the comparison group of the former.
+
 ``adoption_effect``  A panel with a policy column that switches on: compares
                      each treated unit with what its own fixed effect and the
                      untreated units' time effects imply (the imputation
@@ -32,11 +35,11 @@ from scipy.special import gammaln
 from natex.sweep.breaks import (
     BreakScanner,
     BreakTest,
-    _untestable,
     bin_series,
     tail_p_value,
+    untestable,
 )
-from natex.sweep.local import HeldOut, _wls, halves, summarise_halves
+from natex.sweep.local import HeldOut, _wls, halves, local_fit, summarise_halves
 
 MIN_GROUP = 16
 DID_BINS = 60
@@ -167,7 +170,7 @@ def group_break(
     n = int(np.isfinite(g).sum())
     if s is None:
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
-        return GroupBreak(None, {k: _untestable(k, why, n) for k in kinds})
+        return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
     scanner = _gap_scanner(s, kinds, at)
     return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas))
 
@@ -252,6 +255,72 @@ def in_space_placebo(
     if np.isfinite(own) and len(others) >= 3:
         p = (1 + sum(abs(e) >= abs(own) for e in others.values())) / (len(others) + 1)
     return SpacePlacebo(others, own, p)
+
+
+@dataclass(frozen=True)
+class Movers:
+    """Categories that break at one point, and those that do not."""
+
+    moved: list[str]
+    still: list[str]
+    p_value: float  # of "all categories break alike"
+
+
+def movers(
+    t: np.ndarray, y: np.ndarray, labels: np.ndarray, c: float, kind: str, width: float,
+    rng: np.random.Generator, *, rho: float = 0.0, serial: bool = True, draws: int = 999,
+) -> Movers | None:
+    """Split the categories into those that break at ``c`` and those that do not.
+
+    Each category's own break is measured within ``width`` of the cutoff. Sorted
+    by size, the best split into two sets is among the splits along that order
+    (the linear-time subset property that LoRD3 and SuDDDS build on), and its
+    p-value accounts for having tried all of them. None when the categories
+    cannot be told apart, or when no set stayed put: the smaller of the two
+    average breaks must be less than half of the larger one.
+    """
+    ok = np.isfinite(t) & np.isfinite(y)
+    names, est, err = [], [], []
+    for level in sorted({str(v) for v in labels[ok] if v is not None}):
+        m = ok & (labels.astype(str) == level)
+        if np.unique(t[m]).size < 6:
+            continue
+        if serial:
+            s = bin_series(t[m], DID_BINS, split=c)
+            f = local_fit(s.center, s.mean(y[m]), c, kind, bandwidth=width, weight=s.count, rho=rho)
+        else:
+            f = local_fit(t[m], y[m], c, kind, bandwidth=width)
+        if np.isfinite(f.se) and f.se > 0:
+            small = stats.t.ppf(0.975, max(f.n_left + f.n_right - 4, 1)) / stats.norm.ppf(0.975)
+            names.append(level)
+            est.append(f.estimate)
+            err.append(f.se * small)
+    if len(names) < 2:
+        return None
+    b, w = np.array(est), 1.0 / np.array(err) ** 2
+
+    def split(b: np.ndarray):
+        """(largest between-set statistic, order, size of the first set) per row of ``b``."""
+        order = np.argsort(-b, axis=1, kind="stable")
+        wo = w[order]
+        cw, cwb = np.cumsum(wo, axis=1), np.cumsum(wo * np.take_along_axis(b, order, 1), axis=1)
+        w1, m1 = cw[:, :-1], cwb[:, :-1] / cw[:, :-1]
+        w0 = cw[:, -1:] - w1
+        m0 = (cwb[:, -1:] - cwb[:, :-1]) / w0
+        q = (m1 - m0) ** 2 * w1 * w0 / (w1 + w0)
+        k = q.argmax(axis=1)
+        rows = np.arange(b.shape[0])
+        return q[rows, k], order, k + 1, m1[rows, k], m0[rows, k]
+
+    q, order, k, high, low = split(b[None])
+    null = split(rng.normal(size=(draws, b.size)) / np.sqrt(w))[0]
+    p = float((1 + (null >= q[0]).sum()) / (draws + 1))
+    upper = sorted(names[i] for i in order[0, : k[0]])
+    lower = sorted(names[i] for i in order[0, k[0]:])
+    big, small = (high[0], low[0]) if abs(high[0]) >= abs(low[0]) else (low[0], high[0])
+    if abs(small) >= 0.5 * abs(big):
+        return None
+    return Movers(upper, lower, p) if big == high[0] else Movers(lower, upper, p)
 
 
 # ---------------------------------------------------------------------------------------

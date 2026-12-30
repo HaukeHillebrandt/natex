@@ -38,6 +38,9 @@ from natex.report.research_brief import research_brief
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
 from natex.survey import survey as run_survey
+from natex.sweep.report import write_report
+from natex.sweep.runner import sweep as run_sweep
+from natex.sweep.tables import find_tables, read_table
 from natex.validate.density import density_test
 from natex.validate.panel import (
     anticipation_test,
@@ -315,6 +318,85 @@ def survey(
         typer.echo(f"note: {note}")
     typer.echo(f"report: {out / (res.report_html or res.report_md)}")
     typer.echo(f"survey: {out / 'survey.json'}")
+
+
+def _parse_known_cutoffs(items: list[str] | None) -> list[tuple[str, str, str | None]]:
+    """``COL=VALUE`` or ``COL=VALUE=LABEL`` -> (column, value, label)."""
+    out = []
+    for item in items or []:
+        col, sep, rest = item.partition("=")
+        value, _, label = rest.partition("=")
+        if not col or not sep or not value:
+            typer.echo(f"--at expects COL=VALUE or COL=VALUE=LABEL, got {item!r}")
+            raise typer.Exit(code=2)
+        out.append((col, value, label or None))
+    return out
+
+
+@app.command()
+def sweep(
+    tables: list[Path] = typer.Argument(
+        ..., help="CSV/TSV/Parquet/Excel files, folders of them, or a plan (.json, see AGENTS.md)"
+    ),
+    out: Path = typer.Option(Path("out/sweep"), help="output directory"),
+    about: str = typer.Option("", help="one sentence describing the data, for the report"),
+    rows: str = typer.Option("rows", help="what one row is, in the plural: patients, models"),
+    ignore: list[str] = typer.Option(None, "--ignore", help="column to leave out (repeatable)"),
+    at: list[str] = typer.Option(
+        None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
+    ),
+    design: list[str] = typer.Option(
+        None, "--design", help="only these: rd, its, did, policy, density, arrivals (repeatable)"
+    ),
+    fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
+    max_findings: int = typer.Option(40, help="most findings per table"),
+    replicas: int = typer.Option(499, help="bootstrap replicas behind each p-value"),
+    workers: int = typer.Option(0, help="processes; 0 uses every CPU (results do not depend on it)"),
+    seed: int = typer.Option(0, help="RNG seed (one numpy Generator per table)"),
+):
+    """Look for causal evidence everywhere: every column, every running variable, every design.
+
+    Needs no treatment, outcome or cutoff. Searches jumps and bends at unknown
+    points along dates and measured variables (regression discontinuity and
+    kink, interrupted time series), for all rows and for each group against the
+    others (difference-in-differences), policy columns that switch on, and jumps
+    in the number of rows. Writes OUT/report.html, which opens with the figures.
+    """
+    known = _parse_known_cutoffs(at)
+    try:
+        files = find_tables(tables)
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
+    if not files:
+        typer.echo("no tables found")
+        raise typer.Exit(code=2)
+    workers = workers if workers > 0 else (os.cpu_count() or 1)
+    results, failed = [], {}
+    for f in files:
+        options = {"about": about, "rows": rows, "ignore": list(ignore or []), "at": known,
+                   "designs": list(design) if design else None, **f.options}
+        try:
+            df = read_table(f.path)
+        except (OSError, ValueError, ImportError) as exc:  # pandas parser errors are ValueErrors
+            failed[f.name] = " ".join(str(exc).split()) or type(exc).__name__
+            typer.echo(f"{f.name}: could not be read ({failed[f.name]})")
+            continue
+        try:
+            res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
+                            max_findings=max_findings, workers=workers, name=f.name, **options)
+        except ValueError as exc:  # a cutoff in a column that does not exist
+            typer.echo(f"{f.name}: --at: {exc}")
+            raise typer.Exit(code=2) from None
+        results.append(res)
+        typer.echo(f"{f.name}: {len(df):,} rows, {len(res.tests):,} questions, "
+                   f"{len(res.findings)} findings")
+        for found in res.findings:
+            typer.echo(f"  [{found.grade}] {found.headline}")
+    if not results:
+        raise typer.Exit(code=2)
+    page = write_report(results, out, failed=failed, workers=workers)
+    typer.echo(f"report: {page}")
 
 
 def _discover_plan(
