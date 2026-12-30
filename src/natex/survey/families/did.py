@@ -93,7 +93,7 @@ class Setting:
     def dated(self) -> bool:
         """Periods are dates (as decimal years), not whole years or a counter."""
         t = self.t[np.isfinite(self.t)]
-        return not np.all(t == np.round(t))
+        return bool(t.min() >= 1000 and np.any(t != np.round(t)))
 
     @property
     def step(self) -> str:
@@ -104,7 +104,7 @@ class Setting:
         """A date in words. Of a counter or a column for before and after it tells the name."""
         if set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}:
             return self.time if " = " in self.time and x == 1 else f"{self.time} = {x:.0f}"
-        return show_time(x) if x >= 1000 else f"{self.time} {x:.0f}"
+        return show_time(x) if x >= 1000 else f"{self.time} {show_time(x)}"
 
 
 def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> list[str]:

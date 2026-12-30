@@ -139,7 +139,7 @@ def between(ids: np.ndarray, t: np.ndarray) -> float:
     count = np.bincount(ids)
     mean = np.bincount(ids, t) / count
     groups, n = count.size, t.size
-    if n <= groups:
+    if groups < 2 or n <= groups:
         return 0.0
     within = float(((t - mean[ids]) ** 2).sum()) / (n - groups)
     across = float((count * (mean - t.mean()) ** 2).sum()) / (groups - 1)

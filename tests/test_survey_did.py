@@ -56,6 +56,19 @@ def test_the_same_law_is_found_in_every_layout(columns, policy):
     assert k["ci_low"] < 3.0 < k["ci_high"] and k["p_value"] < 0.01
 
 
+@pytest.mark.parametrize("clock, first", [
+    (lambda year: (year - 1995) / 2, "clock 4.5"), (lambda year: year - 2004.0, "clock 0"),
+    (lambda year: (year - 1995) / 20, "clock 0.45"), (lambda year: year + 0.5, "Jul 2004")],
+    ids=["half hours", "years since", "shares of a day", "dates"])
+def test_time_is_told_in_its_own_units(clock, first):
+    """4.5 hours were read as a date in the year 4, and the family stopped with an error."""
+    d = panel().assign(clock=lambda x: clock(x["year"]))
+    for who in ("law", "treated"):  # recorded, and searched for
+        r = run_family(d[["state", "clock", who, "wage"]], "did", time="clock")
+        assert r.status == "credible" and r.key_numbers["date"] == first, r.reason
+        assert who == "treated" or f"first in {first}. Afterwards" in r.reason
+
+
 def test_two_waves_of_shops():
     """The textbook table: 60 shops, one state raises the minimum wage between two visits."""
     rng = np.random.default_rng(1)

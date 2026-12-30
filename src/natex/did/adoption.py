@@ -129,8 +129,10 @@ def unit_changes(Y: np.ndarray, first: np.ndarray, periods: np.ndarray) -> np.nd
 
 
 def show_time(x: float) -> str:
-    """2005, or Mar 2005 for a decimal year."""
-    return f"{x:.0f}" if x == round(x) else decimal_year_to_date(x).strftime("%b %Y")
+    """2005, Mar 2005 for a decimal year, and 4.5 for a count of hours."""
+    if x == round(x):
+        return f"{x:.0f}"
+    return decimal_year_to_date(x).strftime("%b %Y") if x >= 1000 else f"{x:g}"
 
 
 def plain(v: object) -> str:
