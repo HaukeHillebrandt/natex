@@ -234,13 +234,38 @@ def _with_everything(df, treatment="group = treated"):
     return Dataset(df, DatasetSpec(treatment=treatment, forcing=["score"], covariates=others))
 
 
-def test_a_gap_in_a_control_costs_no_row_and_is_marked():
+def test_a_gap_in_a_control_costs_no_row():
     df = typed_frame(_mixed())[0]
     ds = _with_everything(df)
     assert ds.n == 400 and ds.nan_dropped_by_column == {}
     table = ds.covariate_table()[0]
     assert table["age"].isna().sum() == 180  # known only where it was measured
-    assert np.isfinite(ds.X).all() and ds.X.shape[1] == table.shape[1] + 1  # one column says "missing"
+    assert np.isfinite(ds.X).all() and ds.X.shape == table.shape
+
+
+@pytest.mark.parametrize("in_words", [False, True])
+@pytest.mark.parametrize("reported_by_others", [0.0, 0.05])
+def test_what_only_treated_people_report_hides_no_cutoff(reported_by_others, in_words):
+    """Months paid, date of the grant, dose: the gap itself tells who was treated. A column
+    that marked the gaps explained the treatment, and LLR 14 became 0.3 (4 when a few others
+    report it as well)."""
+    rng = np.random.default_rng(100)
+    score = rng.uniform(0, 100, 300)
+    grant = (rng.random(300) < np.where(score >= 60, 0.9, 0.1)).astype(int)
+    gap = rng.random(300) > np.where(grant == 1, 1.0 - reported_by_others, reported_by_others)
+    paid = pd.Series(rng.integers(1, 4, 300)).where(~gap)
+    if in_words:
+        paid = paid.map({1.0: "state", 2.0: "church", 3.0: "firm"})
+    df = pd.DataFrame({"score": score, "grant": grant, "paid": paid})
+
+    def llr(covariates):
+        ds = Dataset(df, DatasetSpec(treatment="grant", forcing=["score"], covariates=covariates))
+        assert ds.n == 300
+        return lord3_scan(ds, k=50, rng=np.random.default_rng(0)).discoveries[0].llr, ds.excluded
+
+    alone, with_paid = llr([]), llr(["paid"])
+    assert with_paid[0] > 0.9 * alone[0] > 9
+    assert with_paid[1] == ({} if reported_by_others else {"paid": "reported only where grant = 1"})
 
 
 def test_a_group_search_needs_every_covariate_it_searches():

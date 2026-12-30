@@ -237,17 +237,22 @@ class Dataset:
         A category becomes one yes/no column per value; missing cells stay missing.
         Left out are names, ids and free text (one column per row would explain any
         treatment), categories with too many values for the number of rows, columns
-        made from another covariate, and the column the treatment was made from.
+        made from another covariate, the column the treatment was made from, and columns
+        reported for one treatment group only (the dose of a drug follows from taking it).
         """
         excluded = dict(self._left_out)
+        T = self.T if self.treatment_is_binary else np.zeros(self.n)
         numbers: dict[str, np.ndarray] = {}
         dummies: list[pd.DataFrame] = []
         for c in self.spec.covariates:
             s = self.df[c]
             x = (s.to_numpy(dtype=float, na_value=np.nan)
                  if pd.api.types.is_numeric_dtype(s) else None)
-            if s.notna().sum() == 0:
+            reported = np.unique(T[s.notna().to_numpy()])
+            if reported.size == 0:
                 excluded[c] = "empty"
+            elif reported.size < np.unique(T).size:
+                excluded[c] = f"reported only where {self.spec.treatment} = {reported[0]:g}"
             elif x is not None and (c in self.spec.forcing or not is_code(c, x)):
                 numbers[c] = np.where(np.isfinite(x), x, np.nan)
             else:
@@ -270,12 +275,10 @@ class Dataset:
 
     @property
     def X(self) -> np.ndarray:
-        """Covariates of the background model: gaps in a number are filled with its median,
-        and one more column says where they were."""
+        """Covariates of the background model. A gap is filled with the average of its column,
+        which says nothing about the row: a mark for gaps would often tell who was treated."""
         table = self.covariate_table()[0]
-        gaps = table[[c for c in table if c in self.spec.covariates and table[c].isna().any()]]
-        filled = table.fillna(gaps.median()).fillna(0.0)
-        return pd.concat([filled, gaps.isna().astype(float)], axis=1).to_numpy(dtype=float)
+        return table.fillna(table.mean()).to_numpy(dtype=float)
 
     @property
     def treatment_is_binary(self) -> bool:
