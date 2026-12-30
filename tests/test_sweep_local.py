@@ -139,3 +139,17 @@ def test_placebo_kinks_use_the_same_window_and_stay_away_from_the_edges():
     assert np.abs(p.effects).max() < 0.7 * f.estimate  # an edge window gave 6 times the effect
     assert p.own == pytest.approx(100, rel=0.25)
     assert np.all((p.cutoffs > 0.05) & (p.cutoffs < 0.95))
+
+
+def test_whole_numbers_leave_enough_different_values_in_the_window():
+    """Many rows share each school grade. The window counted rows, shrank to one grade per side,
+    and the size of a jump could not be measured in half of the tables."""
+    found = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        grade = rng.integers(0, 15, 2000).astype(float)
+        score = 0.05 * grade + (grade >= 9) + rng.normal(size=2000)
+        fit = local_fit(grade, score, 9.0, "jump")
+        assert np.isfinite([fit.estimate, fit.se]).all(), fit.reason
+        found.append(fit.estimate)
+    assert np.mean(found) == pytest.approx(1.0, abs=0.1)
