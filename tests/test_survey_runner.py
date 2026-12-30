@@ -26,18 +26,17 @@ from natex.llm import MockBackend
 from natex.survey import SurveyResult, survey
 from natex.survey.registry import FAMILY_ORDER
 from natex.survey.families import RUNNERS
-from natex.survey.families.common import ALPHA, scanless_result
+from natex.survey.families.common import ALPHA, STATUSES, scanless_result
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5)
 
-_STATUSES = {"credible", "null", "inconclusive", "skipped", "needs_input", "failed"}
 
 
-def _write_synthetic_csv(root):
-    """make_synthetic(n=300) binary-treatment CSV with a decoy binary column
+def _write_synthetic_csv(root, n=300):
+    """make_synthetic binary-treatment CSV with a decoy binary column
     'holiday' inserted BEFORE T (recipe from tests/test_cli_study.py)."""
     ds, _ = make_synthetic(
-        n=300, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
+        n=n, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
     )
     df = ds.df.copy()
     df.insert(df.columns.get_loc("T"), "holiday",
@@ -60,7 +59,7 @@ def test_survey_requires_rng(tmp_path):
 
 
 def test_rdd_shape_end_to_end(tmp_path):
-    csv = _write_synthetic_csv(tmp_path)
+    csv = _write_synthetic_csv(tmp_path, n=1000)
     out = tmp_path / "out"
     res = survey(str(csv), rng=np.random.default_rng(0), out_dir=out, budget=_BUDGET)
 
@@ -68,7 +67,7 @@ def test_rdd_shape_end_to_end(tmp_path):
     assert list(res.families) == list(FAMILY_ORDER)
 
     rdd = res.families["rdd"]
-    assert rdd.status in {"credible", "null"}, rdd.reason
+    assert rdd.status == "credible", rdd.reason
     assert np.isfinite(rdd.key_numbers["p_value"])
     # key_numbers is FLAT name->number: no nested dicts/lists (report contract)
     assert all(not isinstance(v, (dict, list)) for v in rdd.key_numbers.values())
@@ -136,10 +135,10 @@ def test_spawn_stability(tmp_path):
 def test_status_vocabulary(tmp_path):
     res = survey(_plain_cross_section(seed=3), rng=np.random.default_rng(4),
                  out_dir=tmp_path / "out")
-    assert {f.status for f in res.families.values()} <= _STATUSES
+    assert {f.status for f in res.families.values()} <= set(STATUSES)
     # survey.json statuses match too
     saved = json.loads((tmp_path / "out" / "survey.json").read_text())
-    assert {f["status"] for f in saved["families"].values()} <= _STATUSES
+    assert {f["status"] for f in saved["families"].values()} <= set(STATUSES)
 
 
 def _mixed_time_panel(root):
@@ -351,7 +350,7 @@ def test_rdd_family_scans_the_full_role_space_and_reports_every_outcome(tmp_path
     candidates: every binary column x every single non-time forcing column
     is scanned (coverage recorded), and the best boundary is estimated against
     every candidate outcome so the report says which outcome jumps there."""
-    csv = _write_synthetic_csv(tmp_path)  # binary T + decoy 'holiday'; x0..x2, y
+    csv = _write_synthetic_csv(tmp_path, n=1000)  # binary T + decoy 'holiday'; x0..x2, y
     res = survey(str(csv), rng=np.random.default_rng(0), out_dir=tmp_path / "out",
                  budget=_BUDGET)
     rdd = res.families["rdd"]

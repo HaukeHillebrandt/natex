@@ -39,12 +39,12 @@ def _write_fake_test_score(root, n=60):
     return path
 
 
-def _write_synthetic_csv(root):
+def _write_synthetic_csv(root, n=300):
     """make_synthetic(n=300) binary-treatment CSV with a decoy binary column
     'holiday' inserted BEFORE T, so the Null search plan has >= 2 candidates
     and ranks the decoy first (as tests/test_study.py)."""
     ds, _ = make_synthetic(
-        n=300, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
+        n=n, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
     )
     df = ds.df.copy()
     df.insert(df.columns.get_loc("T"), "holiday",
@@ -286,7 +286,7 @@ def test_discover_plan_scans_the_full_role_space_and_reports_effects_by_outcome(
     """Plan mode must not stop at the plan's candidates: the intake profile
     drives exhaustive role enumeration and every scanned rdd boundary is
     estimated against every candidate outcome."""
-    csv = _write_synthetic_csv(tmp_path)
+    csv = _write_synthetic_csv(tmp_path, n=1000)
     out1, out2 = tmp_path / "out1", tmp_path / "out2"
     res1 = runner.invoke(app, ["study", str(csv), "--seed", "0", "--out", str(out1)])
     assert res1.exit_code == 0, res1.output
@@ -316,3 +316,28 @@ def test_plan_mode_says_what_a_table_without_a_treatment_lacks(tmp_path):
                               "--out", str(tmp_path / "d")])
     assert res.exit_code == 2
     assert "no column has exactly two values" in res.output and "natex sweep" in res.output
+
+
+def test_discover_plan_uses_the_roles_of_the_prep_plan(tmp_path):
+    """family_income jumps together with the grant. As long as nobody says that it was fixed
+    before, it may be an effect; declared as a covariate it rejects the design."""
+    rng = np.random.default_rng(0)
+    score = rng.uniform(40, 100, 300)
+    grant = (score >= 70).astype(int)
+    csv, out = tmp_path / "exam.csv", tmp_path / "study"
+    pd.DataFrame({"score": score, "grant": grant, "gpa": grant + rng.normal(0, 0.5, 300),
+                  "family_income": 20 * grant + rng.normal(50, 5, 300)}).to_csv(csv, index=False)
+    assert runner.invoke(app, ["study", str(csv), "--out", str(out)]).exit_code == 0
+    plan = json.loads((out / "prep_plan.json").read_text())
+    plan["column_roles"] = {"family_income": "covariate"}
+    edited = tmp_path / "edited.json"
+    edited.write_text(json.dumps(plan))
+    verdicts = []
+    for extra in ([], ["--prep-plan", str(edited)]):
+        res = runner.invoke(app, ["discover", "--plan", str(out / "intake_report.json"), str(csv),
+                                  "--design", "rdd", "--out", str(tmp_path / "out"), *extra])
+        assert res.exit_code == 0, res.output
+        verdicts.append(json.loads((tmp_path / "out" / "discover_report.json").read_text()))
+    assert verdicts[0]["status"] == "credible"
+    assert verdicts[1]["status"] == "null"
+    assert "family_income, fixed before the treatment, jumps there, too" in verdicts[1]["reason"]
