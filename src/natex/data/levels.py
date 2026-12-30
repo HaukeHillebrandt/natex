@@ -80,11 +80,12 @@ class Category:
         self.usable = [t for t in order if self.support <= self.count[t] <= n - self.support]
 
     def tried(self) -> list[str]:
-        """Of two values the rarer one, unless it says "control" or "before"; else the first few."""
+        """Of two values the rarer one, unless it says "control" or "before", and group 2 of 1
+        and 2; else the first few."""
         if not self.two:
             return self.usable[:MOST_VALUES]
         return sorted(self.usable, key=lambda t: (
-            not _words(t) & _REST, not _words(t) & BEFORE))[-1:]
+            not _words(t) & _REST, not _words(t) & BEFORE, t.isdigit() and int(t)))[-1:]
 
     def flag(self, value: str) -> np.ndarray:
         out = np.full(self.present.size, np.nan)
