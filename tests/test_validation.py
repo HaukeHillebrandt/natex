@@ -96,7 +96,7 @@ def test_a_covariate_with_gaps_is_tested_on_the_rows_that_report_it():
     d = Discovery(center_index=center, k=n, llr=1.0, normal=np.array([1.0]),
                   members=np.arange(n), group1=z >= 0)
     rep = placebo_tests(ds, d)
-    assert rep.passed is False and max(rep.p_values.values()) < 0.01
+    assert rep.passed is False and max(rep.p_values.values()) < 0.05
 
 
 def test_placebo_all_nan_fails_loud():

@@ -135,7 +135,7 @@ def treatment_columns(
 def declared_outcomes(intake: IntakeReport) -> set[str]:
     """Prep-plan-declared outcome columns: the only outcomes reserved from
     the forcing space (a search-plan candidate's outcome is a guess)."""
-    return {col for col, role in intake.prep_plan.column_roles.items() if role == "outcome"}
+    return intake.known_outcomes()
 
 
 NO_OUTCOME_REASON = "no numeric outcome column identified"
