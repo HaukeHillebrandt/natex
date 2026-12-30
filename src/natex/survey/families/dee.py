@@ -55,7 +55,7 @@ _CAVEAT = (
 def _from_table(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> Dataset:
     """The first discontinuity candidate; declared columns get their declared roles, and
     every other running column takes part, since the search plan guessed without knowing them."""
-    ds = rdd_dataset(df, intake)
+    ds = rdd_dataset(df, intake, declared)
     if declared.treatment is None and not declared.outcomes:
         return ds
     treatment = declared.treatment or ds.spec.treatment

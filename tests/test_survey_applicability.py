@@ -160,7 +160,7 @@ def test_every_reason_says_what_is_missing_what_comes_closest_and_what_to_do():
     df = _no_answers()
     assert _reasons(df)["rdd"] == (
         "needs a yes/no treatment, but no column has exactly two values and no category has a "
-        "frequent one (dose comes closest with 3: a yes/no column made from it would do). natex "
+        "frequent one (dose comes closest with 3: name it with --treatment if it is one). natex "
         "sweep needs no treatment. Needs a running variable (a number that a rule could cut), but "
         "apart from the time (year) no number has 6 different values (grade comes closest with 5)")
     timeless = _reasons(df.drop(columns="year"))

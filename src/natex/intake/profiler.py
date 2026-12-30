@@ -90,7 +90,7 @@ def no_treatment(p: IntakeProfile) -> str:
     few = [c for c in p.columns if 2 < c.n_unique <= 12 and not c.is_time_like]
     if few:
         c = min(few, key=lambda c: c.n_unique)
-        text += f" ({c.name} comes closest with {c.n_unique}: a yes/no column made from it would do)"
+        text += f" ({c.name} comes closest with {c.n_unique}: name it with --treatment if it is one)"
     return text
 
 
