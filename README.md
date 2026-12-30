@@ -1,19 +1,44 @@
 # natex
 
-natex finds, validates and estimates natural experiments in tabular data: regression
-discontinuities, difference-in-differences designs, known-cutoff regression kinks and
-difference-in-kinks, instrumental variables, and synthetic-control donor pools. It
-reimplements the LoRD3 lineage (Herlands, Moraffah, McFowland and Neill, KDD 2018;
-Herlands, PhD thesis, CMU 2019; Jakubowski et al., JMLR 2023): a log-likelihood-ratio scan
-over local neighbourhoods for treatment-assignment discontinuities, a validation battery
-for every candidate, and a local 2SLS effect at the boundary.
+Point natex at any table and it looks everywhere for causal evidence. You name no
+treatment, no outcome and no cutoff. The report opens with the figure of the clearest
+finding, followed by one short paragraph: what the data are, what changed, by how much, and
+what has to be true for the change to be causal.
+
+```bash
+uv run natex sweep data/              # every table in a folder, or just data.csv
+open out/sweep/report.html
+```
+
+| Question asked of every pair of columns | Design |
+|---|---|
+| Does a column jump or bend at some value of another one? | regression discontinuity, regression kink |
+| Does it jump or bend at some date? | interrupted time series |
+| Does one group leave the path of the others at some date? | difference-in-differences |
+| Does an outcome move when units adopt or end a policy, each at its own date? | difference-in-differences with staggered adoption |
+| Do rows pile up at a value, or start to arrive at a date? | bunching and arrival breaks |
+
+Every p-value accounts for having tried every position, and the share of false alarms among
+all reported breaks is held at 5%. Each break is then attacked: against a steep but smooth
+curve, with other windows, at places where nothing should happen, in held-out halves of the
+data, without any single group, and for rows that could choose their side. What does not
+survive this is listed under "Did not hold up". No test can prove the last step, so every
+paragraph ends with the assumption that makes the finding causal. How it works and how often
+it errs: [docs/method_cards/sweep.md](docs/method_cards/sweep.md).
+
+`natex survey` adds to this search a verdict from seven method families for one table, among
+them the methods natex started from (Herlands, McFowland, Wilson and Neill, KDD 2018;
+Herlands, PhD thesis, CMU 2019; Jakubowski et al., JMLR 2023): the LoRD3 scan for places where
+a treatment jumps, the SuDDDS scan for difference-in-differences, and DEE.
 
 It is not a port. A mathematical audit of the source papers and their released code
 ([docs/math_audit_final.md](docs/math_audit_final.md)) found design-level errors, and natex
 implements the corrected versions throughout (see
-[Corrections vs the papers](#corrections-vs-the-papers)). Three rules hold everywhere:
-discovery never reads the outcome, every stochastic step consumes one explicit
-`numpy.random.Generator`, and a failed computation returns `NaN`, never `0.0`.
+[Corrections vs the papers](#corrections-vs-the-papers)). Three rules hold everywhere: where
+a treatment is named, the search for its cutoff never reads an outcome (without one, the
+column that located a break is never the evidence for what else changed there), every
+stochastic step consumes one explicit `numpy.random.Generator`, and a failed computation
+returns `NaN`, never `0.0`.
 
 ## What changed in v0.3.0
 
@@ -97,11 +122,37 @@ yet). Optional extras, all of which degrade gracefully when missing:
 
 ## Quickstart
 
+### Search tables
+
+```bash
+uv run natex sweep pay.csv --rows employees \
+  --about "Exam scores and later pay of 900 former students." \
+  --at hired=2019-04-01="new pay scale" --ignore employee_id
+```
+
+Nothing after the file name is required. `--rows` and `--about` are used in the sentences,
+`--at` names a cutoff or date you know in advance (tested as such, without the price of a
+search), `--ignore` leaves out ids and columns computed from others. CSV, TSV, Parquet and
+Excel files are read; dates, "$1,200", Yes/No and lists in a cell are understood. For several
+tables with different settings, write a plan ([format](AGENTS.md#plan-files-for-natex-sweep)).
+`out/sweep/` holds `report.html` (one self-contained file), `report.md`, and per table the
+figures, `findings.json` and `tests.csv` with every question that was asked and its answer.
+
+```python
+import numpy as np, pandas as pd
+from natex import sweep
+from natex.sweep.report import write_report
+
+result = sweep(pd.read_csv("pay.csv"), rng=np.random.default_rng(0), rows="employees")
+for f in result.findings:
+    print(f.grade, f.headline, f.effect.estimate, f.effect.ci)
+write_report(result, "out/")
+```
+
 ### One-command survey
 
-`natex survey` runs one dataset against all seven method families (rdd, did, kink, iv,
-sc, bunching, dee) and writes one report with a verdict per family, including reasoned
-skips:
+`natex survey` takes one table, runs the same search, and adds a verdict from each of seven
+method families (rdd, did, kink, iv, sc, bunching, dee), including reasoned skips:
 
 ```bash
 uv run natex survey mydata.csv --seed 0
@@ -110,14 +161,13 @@ uv run natex survey mydata.csv --seed 0 --context "state-year panel of cigarette
 open out/survey/report.html    # report.md is always written alongside
 ```
 
-The report opens with the banner "AI-generated — verify before citing", then a verdict
-table (credible / null / inconclusive / skipped / needs_input / failed, one row per family
-with a one-sentence reason), then a section per family with key numbers, the per-outcome
-effects table for rdd, figures and caveats. `null` means the design was tested and nothing
-credible surfaced. `inconclusive` means it could not be validly tested and is never a
-negative finding. Families whose inputs you did not declare (kink cutoffs, instruments,
-bunching thresholds) are reported as `needs_input`. The rdd and did families scan the full
-role space and record what they excluded. Details:
+The report opens with the findings of the search, figure first, under the line "Automated
+search — verify before citing". A table with one verdict and one reason per family follows,
+with figures, numbers and caveats one click away. `credible` means a usable natural
+experiment and an outcome that clearly moved; `design` a usable natural experiment in which
+no measured outcome clearly moved; `null` tested, and nothing usable found; `inconclusive`
+could not be tested properly, so it says nothing either way. Families that have to be told
+where to look (kink cutoffs, instruments, bunching thresholds) say `needs_input`. Details:
 [docs/method_cards/survey.md](docs/method_cards/survey.md) and the
 [natex-survey skill](skills/natex-survey/SKILL.md).
 
@@ -348,8 +398,10 @@ findings nor nulls, caveats are stated once, and titles describe rather than sel
 
 ## Agent skills
 
-Four Claude Code skills ship in [skills/](skills/):
+Five Claude Code skills ship in [skills/](skills/):
 
+- [natex-sweep](skills/natex-sweep/SKILL.md): search any table or folder for causal evidence,
+  try to refute every finding, and present what is left figure first.
 - [discover-natural-experiments](skills/discover-natural-experiments/SKILL.md): find and
   validate natural experiments in a CSV, serving natex's file-based guidance protocol as the
   analyst.

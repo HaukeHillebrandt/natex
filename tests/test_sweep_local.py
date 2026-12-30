@@ -64,6 +64,20 @@ def test_tied_running_values_are_clusters():
     assert f.se > 5 * naive  # 30 independent values, not 1200 rows
 
 
+@pytest.mark.parametrize("draw, jump", [
+    (lambda x, rng: 0.02 * x + 0.4 * (x >= 6) + rng.normal(0, 1, x.size), 0.4),
+    (lambda x, rng: (rng.random(x.size) < 0.02 + 0.10 * (x >= 6)) * 1.0, 0.10)],
+    ids=["a number", "a rare answer"])
+def test_intervals_hold_when_the_running_variable_has_a_dozen_values(draw, jump):
+    """School years, ages, a score of 12 points: errors clustered on the score miss the truth
+    in half of all cases, because a dozen averages can lie on two lines by luck."""
+    rng = np.random.default_rng(5)
+    x = np.repeat(np.arange(12.0), 15)
+    fits = [local_fit(x, draw(x, rng), 6.0, "jump") for _ in range(300)]
+    covered = np.mean([f.ci[0] <= jump <= f.ci[1] for f in fits])
+    assert covered >= 0.90
+
+
 def test_placebo_cutoffs_rank_a_real_jump_first():
     x, y = _rd(tau=1.5)
     f = local_fit(x, y, 0.5, "jump")

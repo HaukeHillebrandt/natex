@@ -21,11 +21,14 @@
                      of "no effect on anyone"), which needs no asymptotics, keeps
                      each unit's autocorrelation intact and works with a single
                      treated unit.
+
+``two_periods``      Two groups, before and after: the textbook case. Did one group
+                     change by more than the other?
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -77,6 +80,7 @@ class GroupEffect:
     parallel: float  # plain difference-in-differences: mean gap after minus before
     pretrend_slope: float  # slope of the gap before the cutoff
     pretrend_p: float
+    course_p: float = float("nan")  # did the gap change course before the cutoff?
     line: tuple[float, float] = (float("nan"), float("nan"))  # gap at the cutoff, its drift
 
 
@@ -197,8 +201,9 @@ def gap_effect(
     line = (_gls(X, d, w, rho, 0)[0], _gls(X, d, w, rho, 1)[0] if drift else 0.0)
     pre = ~after
     slope, _, pre_p, _ = _gls(np.c_[np.ones(pre.sum()), u[pre]], d[pre], w[pre], rho, 1)
+    course_p = _gls(np.c_[np.ones(pre.sum()), u[pre], u[pre] ** 2], d[pre], w[pre], rho, 2)[2]
     parallel = float(np.average(d[after], weights=w[after]) - np.average(d[pre], weights=w[pre]))
-    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, line)
+    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, course_p, line)
 
 
 def _gls(X, y, w, rho, j):
@@ -264,6 +269,7 @@ class Movers:
     moved: list[str]
     still: list[str]
     p_value: float  # of "all categories break alike"
+    rest: float = float("nan")  # what the others may still have done, as a share of the break
 
 
 def movers(
@@ -310,9 +316,9 @@ def movers(
         q = (m1 - m0) ** 2 * w1 * w0 / (w1 + w0)
         k = q.argmax(axis=1)
         rows = np.arange(b.shape[0])
-        return q[rows, k], order, k + 1, m1[rows, k], m0[rows, k]
+        return q[rows, k], order, k + 1, m1[rows, k], m0[rows, k], w1[rows, k], w0[rows, k]
 
-    q, order, k, high, low = split(b[None])
+    q, order, k, high, low, w_high, w_low = split(b[None])
     null = split(rng.normal(size=(draws, b.size)) / np.sqrt(w))[0]
     p = float((1 + (null >= q[0]).sum()) / (draws + 1))
     upper = sorted(names[i] for i in order[0, : k[0]])
@@ -320,7 +326,111 @@ def movers(
     big, small = (high[0], low[0]) if abs(high[0]) >= abs(low[0]) else (low[0], high[0])
     if abs(small) >= 0.5 * abs(big):
         return None
-    return Movers(upper, lower, p) if big == high[0] else Movers(lower, upper, p)
+    error = 1.96 / np.sqrt(w_low[0] if big == high[0] else w_high[0])
+    rest = float((abs(small) + error) / abs(big))
+    return Movers(upper, lower, p, rest) if big == high[0] else Movers(lower, upper, p, rest)
+
+
+@dataclass(frozen=True)
+class TwoPeriods:
+    """How much more one group changed than the other."""
+
+    estimate: float
+    se: float
+    ci: tuple[float, float]
+    p_value: float
+    means: np.ndarray  # rows: the others, the group; columns: before, after
+    counts: np.ndarray
+    reason: str | None = None
+    others: np.ndarray = field(default_factory=lambda: np.zeros(0))  # changes of the other towns
+
+
+def _by_cluster(y, after, group, cluster) -> tuple[float, float, float, np.ndarray] | None:
+    """(estimate, se, degrees of freedom, the others) from the changes of whole towns."""
+    ok = np.isfinite(y) & np.isfinite(after) & np.isfinite(group) & (cluster >= 0)
+    if not ok.any():
+        return None
+    k, late = cluster[ok].astype(int), after[ok] == 1
+    n = np.stack([np.bincount(k[late == a], minlength=k.max() + 1) for a in (False, True)])
+    total = np.stack([np.bincount(k[late == a], y[ok][late == a], minlength=k.max() + 1)
+                      for a in (False, True)])
+    both = n.min(axis=0) > 0
+    change = total[1, both] / n[1, both] - total[0, both] / n[0, both]
+    on = (np.bincount(k, group[ok], minlength=k.max() + 1) / np.maximum(n.sum(axis=0), 1))[both]
+    parts = [change[on < 0.5], change[on >= 0.5]]
+    size = np.array([p.size for p in parts])
+    if size.min() < 1 or size.max() < 2:
+        return None
+    var = np.array([p.var(ddof=1) if p.size > 1 else np.nan for p in parts])
+    alone = np.isnan(var)
+    var[alone] = var[~alone]  # a single town varies as the others do
+    share = var / size
+    df = float(size.max() - 1) if alone.any() else float(
+        share.sum() ** 2 / max((share**2 / (size - 1)).sum(), 1e-300))
+    others = parts[0] - parts[0].mean() if size[1] == 1 else np.zeros(0)
+    return float(parts[1].mean() - parts[0].mean()), float(np.sqrt(share.sum())), df, others
+
+
+def two_periods(
+    y: np.ndarray, after: np.ndarray, group: np.ndarray, unit: np.ndarray | None = None,
+    cluster: np.ndarray | None = None, least: int = 8,
+) -> TwoPeriods:
+    """(after - before) in the group minus (after - before) among the others.
+
+    Variances may differ between the four cells (Welch). With ``unit`` (an id per row, -1
+    unknown) of units seen in both periods only their own changes are compared, which
+    removes everything that is fixed about them.
+
+    ``cluster`` numbers what the groups are made of, such as towns when the group is one
+    town or the towns with a law. A town has good and bad years that all of its shops share,
+    so the group is compared with the towns, and the less certain answer of the two counts.
+    """
+    rows = _rows_twice(y, after, group, unit, least)
+    if cluster is None or not np.isfinite(rows.p_value):
+        return rows
+    towns = _by_cluster(*(np.asarray(v, dtype=float) for v in (y, after, group)), cluster)
+    if towns is None or towns[1] <= 0:
+        return rows
+    estimate, se, df, others = towns
+    p, q = float(2 * stats.t.sf(abs(estimate / se), df)), float(stats.t.ppf(0.975, df))
+    if p < rows.p_value:
+        return replace(rows, others=others)
+    return replace(rows, estimate=estimate, se=se, ci=(estimate - q * se, estimate + q * se),
+                   p_value=p, others=others)
+
+
+def _rows_twice(y, after, group, unit, least: int) -> TwoPeriods:
+    nan = float("nan")
+    y, after, group = (np.asarray(v, dtype=float) for v in (y, after, group))
+    ok = np.isfinite(y) & np.isfinite(after) & np.isfinite(group)
+    if unit is not None:
+        ok &= unit >= 0
+    cells = [[y[ok & (group == g) & (after == a)] for a in (0, 1)] for g in (0, 1)]
+    n = np.array([[c.size for c in row] for row in cells])
+    if n.min() < least:
+        why = f"fewer than {least} rows in one group before or after"
+        return TwoPeriods(nan, nan, (nan, nan), nan, np.full((2, 2), nan), n, why)
+    means = np.array([[c.mean() for c in row] for row in cells])
+    parts = [c for row in cells for c in row]
+    estimate = float(means[1, 1] - means[1, 0] - means[0, 1] + means[0, 0])
+    if unit is not None:
+        d = pd.DataFrame({"u": unit[ok], "g": group[ok], "a": after[ok], "y": y[ok]})
+        wide = d.pivot_table(index="u", columns="a", values=["y", "g"], aggfunc="mean").dropna()
+        change = (wide["y"][1.0] - wide["y"][0.0]).to_numpy()
+        same = (wide["g"][1.0] == wide["g"][0.0]).to_numpy()
+        g = wide["g"][0.0].to_numpy()
+        parts = [change[same & (g == k)] for k in (0, 1)]
+        if min(p.size for p in parts) < least:
+            return _rows_twice(y, after, group, None, least)
+        estimate = float(parts[1].mean() - parts[0].mean())
+    share = np.array([p.var(ddof=1) / p.size for p in parts])
+    se = float(np.sqrt(share.sum()))
+    if se <= 0:
+        return TwoPeriods(estimate, nan, (nan, nan), nan, means, n, "the outcome does not vary")
+    df = share.sum() ** 2 / float((share**2 / [p.size - 1 for p in parts]).sum())
+    q = float(stats.t.ppf(0.975, df))
+    return TwoPeriods(estimate, se, (estimate - q * se, estimate + q * se),
+                      float(2 * stats.t.sf(abs(estimate / se), df)), means, n)
 
 
 # ---------------------------------------------------------------------------------------
@@ -404,15 +514,17 @@ def adoption_effect(
     Pt = d.pivot_table(index="u", columns="t", values="p", aggfunc="max")
     Y, P, periods = Yt.to_numpy(), Pt.to_numpy(), Yt.columns.to_numpy(dtype=float)
     seen = np.isfinite(Y)
-    first = np.full(Y.shape[0], np.inf)
+    first, back = np.full(Y.shape[0], np.inf), np.zeros(Y.shape[0], dtype=bool)
     for i in range(Y.shape[0]):
         on = np.flatnonzero(P[i] == 1)
         if on.size:
             first[i] = periods[on[0]]
-            if np.any(P[i, on[0]:] == 0):
-                return _no_adoption("the policy switches off again for some units")
+            back[i] = np.any(P[i, on[0]:] == 0)
     has_pre = np.array([np.any(seen[i] & (periods < first[i])) for i in range(Y.shape[0])])
-    drop = np.isfinite(first) & ~has_pre  # always treated: no before-period to compare with
+    # no before-period to compare with (always treated), or an on-off history of its own
+    drop = (np.isfinite(first) & ~has_pre) | back
+    if back.any() and not np.isfinite(first[~drop]).any():
+        return _no_adoption("the policy switches off again wherever it was adopted")
     Y, seen, first, names = Y[~drop], seen[~drop], first[~drop], Yt.index.to_numpy()[~drop]
     treated = np.isfinite(first)
     n1, n0 = int(treated.sum()), int((~treated).sum())

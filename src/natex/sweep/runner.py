@@ -1,10 +1,13 @@
 """Run the whole sweep: every design, every column, one table.
 
 1. *Rules.* A column that switches exactly at a value of another one (a grant
-   from score 70 on) is a treatment assigned by a cutoff. No outcome was needed
+   from score 70 on), or that is made of a few straight lines along it (a benefit
+   with a cap), is a treatment assigned by a rule. No outcome was needed
    to find that point, so everything else is tested there without a search penalty.
+   The same holds for zero (the sign of a margin) and for one half of a share.
 2. *Search.* Every planned test at unknown positions, each p-value already
-   adjusted for having tried all of them; Benjamini-Hochberg over all tests.
+   adjusted for having tried all of them; Benjamini-Hochberg over all tests,
+   with an equal share for every design.
 3. *Group.* Breaks at the same place of the same running variable are one event.
 4. *Follow up.* The cutoff of an event was found from one column. All other
    columns are now tested at exactly that point — their values played no part in
@@ -31,24 +34,40 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import read_value
+from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
-from natex.sweep.breaks import bin_series
+from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, build_table
 from natex.sweep.designs import (
+    NATURAL,
     Job,
     Relations,
     Test,
     benjamini_hochberg,
     failed_tests,
+    natural_points,
     plan,
     relations,
     run_job,
 )
 from natex.sweep.did import movers
-from natex.sweep.findings import GRADES, Finding, examine, name_of
+from natex.sweep.findings import (
+    RULE,
+    GRADES,
+    Finding,
+    after_search,
+    examine,
+    known_rule,
+    name_of,
+    one_sided,
+    other_columns,
+    switch_words,
+    switches,
+)
 from natex.sweep.local import pick_bandwidth
 
 CHUNK = 12  # targets per unit of work
+CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
 
 
 @dataclass
@@ -71,6 +90,11 @@ class SweepResult:
     notes: list[str] = field(default_factory=list)
     name: str = "table"
     about: str = ""
+
+    @property
+    def asked(self) -> int:
+        """How many questions the data could answer."""
+        return int(self.tests["p_value"].notna().sum()) if len(self.tests) else 0
 
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``."""
@@ -157,13 +181,14 @@ def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]
 
 
 def _with_q(tests: list[Test], family) -> list[Test]:
-    """Attach q-values, corrected within each family of questions."""
+    """Attach q-values, corrected within each family of questions, designs sharing equally."""
     names = np.array([family(t) for t in tests], dtype=object)
+    designs = np.array([t.design for t in tests], dtype=str)
     p = np.array([t.p_value for t in tests], dtype=float)
     q = np.full(p.size, np.nan)
     for f in set(names.tolist()):
         m = names == f
-        q[m] = benjamini_hochberg(p[m])
+        q[m] = benjamini_hochberg(p[m], designs[m])
     return [replace(t, q_value=float(v)) for t, v in zip(tests, q)]
 
 
@@ -188,6 +213,29 @@ def _same_place(a: Test, b: Test) -> bool:
     near = (a.cutoff_ci[0] <= b.cutoff <= a.cutoff_ci[1]
             or b.cutoff_ci[0] <= a.cutoff <= b.cutoff_ci[1])
     return near and (a.design, a.running, a.group) == (b.design, b.running, b.group)
+
+
+def _same_break(a: Test, b: Test) -> bool:
+    return a.target == b.target and _same_place(a, b)
+
+
+def _elsewhere(tests: list[Test], searched: list[Test]) -> set[int]:
+    """Which tests at a point fixed in advance only feel a clearer break somewhere else?
+
+    Next to a jump at 70 no smooth curve fits, so a bend at 50 helps too. The free search
+    says where the break of that series really is.
+    """
+    best: dict[tuple, Test] = {}
+    for t in searched:
+        k = t.design, t.running, t.group, t.target
+        if np.isfinite(t.gain) and (k not in best or t.gain > best[k].gain):
+            best[k] = t
+    out = set()
+    for i, t in enumerate(tests):
+        o = best.get((t.design, t.running, t.group, t.target))
+        if o is not None and o.gain > t.gain + CLEARER and not _same_place(o, t):
+            out.add(i)
+    return out
 
 
 def _events(hits: list[Test]) -> list[Event]:
@@ -226,8 +274,12 @@ def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Even
         axes = {table[k].source for k in (e.lead.running, e.lead.group) if k is not None}
         return axes | moved(e)
 
-    keep = []
+    keep: list[Event] = []
     for e in events:
+        pair = {e.lead.target, e.lead.group}
+        if e.lead.design == "waves" and any(
+                o.lead.design == "waves" and {o.lead.target, o.lead.group} == pair for o in keep):
+            continue  # more women among the married, more married among the women
         if e.lead.design == "rd" and e.lead.label is None:
             axis, seen = table[e.lead.running].source, moved(e)
             clearer = [o for o in events if o is not e and axis in moved(o) and (
@@ -253,7 +305,7 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
         if t.design not in ("its", "did"):
             out.append(e)
             continue
-        r, v = table[t.running], table[t.target]
+        r, v = table[t.running], table.along(t.running, t.target)
         if t.group is None:
             columns = [k for k in table.units if k not in (r.source, v.source)]
         else:
@@ -367,6 +419,13 @@ def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float,
     """Known cutoffs, translated to the scale each variable is scanned on."""
     out = []
     for key, value, label in at:
+        label = label or f"{key} = {value}"
+        if key in table.copies:  # a cutoff in log income is one in income
+            c, (original, own, other) = read_value(value), table.copies[key]
+            ok = np.isfinite(own) & np.isfinite(other)
+            order = np.argsort(own[ok], kind="stable")
+            out.append((original, float(np.interp(c, own[ok][order], other[ok][order])), label))
+            continue
         if key not in table or table[key].kind == "binary":
             raise ValueError(f"no column to look for a cutoff in: {key!r}")
         v = table[key]
@@ -390,6 +449,7 @@ def sweep(
     max_findings: int = 40,
     replicas: int = 499,
     workers: int = 1,
+    units: str | None = None,
     rows: str = "rows",
     name: str = "table",
     about: str = "",
@@ -406,6 +466,8 @@ def sweep(
     search : False tests only the cutoffs of ``at``, and nothing else.
     fdr : expected share of false alarms among the reported breaks.
     workers : processes; the result does not depend on it.
+    units : what the numeric columns are when each of them is one unit ("state"), as in
+        "Year, Ohio, Iowa, Utah, ..."; every unit is then compared with the others.
     rows : what one row is, in the plural, for the sentences ("models", "patients").
     name, about : title and a one-sentence description of the data for the report.
 
@@ -415,13 +477,18 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
+    df, turned = longer(df) if units is None else (stacked(df, units), None)
     workers = max(1, min(int(workers), os.cpu_count() or 1))
-    table = build_table(df, ignore=list(ignore), rows=rows)
+    table = build_table(df, ignore=list(ignore), rows=rows,
+                        keep=[*(running or ()), *(targets or ()), *(groups or ())])
     rel = relations(table)
     known = _cutoffs(df, table, at)
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, **limits) if search else []
-    notes = list(table.notes)
+    notes = [*([turned] if turned else []), *table.notes]
+    if table.series is not None and len(table.of_kind("numeric")) >= 8 and not table.categories:
+        notes.append("every row is one period; if the columns are units of the same kind (states, "
+                     "firms), say so with --units, and they are compared with each other")
     if not jobs and not known:
         notes.append("nothing to test: a sweep needs a date or a measured variable with at least "
                      "10 distinct values, and a second column")
@@ -434,13 +501,23 @@ def sweep(
                          rng, replicas, workers), lambda t: "rule")
     named = _with_q(_run(table, plan(table, at=known, **limits), rng, replicas, workers),
                     lambda t: "known") if known else []
+    natural = [p for p in natural_points(table, rel) if running is None or p[0] in running] \
+        if search else []
+    signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
+                    lambda t: "natural") if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
                        lambda t: "policy" if t.design == "policy" else "search")
-    events = _events([t for t in ruled if t.q_value <= fdr])
+    def held(tests: list[Test]) -> list[Test]:
+        off = _elsewhere(tests, searched)
+        return [t for i, t in enumerate(tests) if t.q_value <= fdr and i not in off]
+
+    events = _events(held(ruled))
     for e in events:
         mine = [k for k in points if k[0] == e.lead.running]
         e.rule = points[min(mine, key=lambda k: abs(k[1] - e.lead.cutoff))]
-    events += _events([t for t in named if t.q_value <= fdr])
+    events += _events(held(named))
+    events += _events([t for t in held(signs)
+                       if not any(_same_break(t, o) for e in events for o in e.members)])
     hits, shadows = _one_break_per_series([t for t in searched if t.q_value <= fdr],
                                           [t for e in events for t in e.members])
     events += _events(hits)
@@ -479,28 +556,40 @@ def sweep(
     if shadowed:
         notes.append(f"{shadowed} breaks are a finding seen from the other side (the remaining "
                      "groups, a part of the group, or the total) and are only listed in tests.csv")
-    findings = _examine_events(table, events, rng, workers, max_findings, notes)
+    findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
+                               max_findings, notes)
     tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
-                          (("rule", ruled), ("known", named), ("search", searched),
+                          (("rule", ruled), ("known", named), ("natural", signs),
+                           ("search", searched),
                            ("linked", linked))
                           for t in group])
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
 
 
-def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
-    """Examine the best few variables of every event; one finding leads each event."""
+def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> list[Finding]:
+    """Examine the best few variables of every event; one finding leads each event.
+
+    ``tests`` are those made at cutoffs that were fixed before."""
     picks: list[tuple[Event, Test]] = []
     for e in events:
         best: dict[str, Test] = {}
         for t in sorted(e.members, key=lambda t: t.p_value):
             best.setdefault(t.target, t)
-        picks += [(e, t) for t in list(best.values())[:3]]
+        picks += [(e, t) for t in _on_firm_ground(list(best.values())[:3])]
     tasks = [("examine", t, g, 0) for (_, t), g in zip(picks, rng.spawn(len(picks)))]
     done = []
     for (e, t), result in zip(picks, _map(table, tasks, workers)):
         if isinstance(result, str):
             notes.append(f"could not check {t.target} along {t.running}: {result}")
         else:
+            result.add(after_search(t))
+            if t.design == "rd":
+                result.add(known_rule(_why_there(table, rel, e)), first=True)
+            if t.design == "rd" and table.series is None:
+                there = [o for o in tests if (o.design, o.running) == ("rd", t.running)
+                         and o.cutoff == e.lead.cutoff]
+                changed = dict.fromkeys(table[m.target].source for m in e.members)
+                result.add(other_columns(table, t, there, changed))
             done.append(((e, t), result))
     findings = []
     for e in events:
@@ -508,23 +597,68 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
         if not mine:
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
+        switch = next((f for f in mine if switches(table, f)), None)
+        if switch is not None and one_sided(table, switch):
+            words = switch_words(table, switch).removeprefix("That is ").removesuffix(".")
+            for f in mine:  # perhaps a rule that some rows do not follow
+                if f is not switch and _why_there(table, rel, e) is None and (
+                        f.test.design == "rd"):
+                    f.checks = [c for c in f.checks if c.name != RULE]
+                    f.add(known_rule(None, words), first=True)
+        moved = [f for f in mine if f is not switch and f.grade != "weak"]
+        if switch is not None and moved:  # the outcome is the story, the switch its reason
+            mine = [*moved, *(f for f in mine if f is not switch and f.grade == "weak")]
+            mine[0].sentence = f"{mine[0].sentence} {switch_words(table, switch)}"
         lead = mine[0]
         if e.rule:
-            lead.sentence = f"{lead.sentence} That is exactly where {lead.test.label} switches."
+            why = _why_there(table, rel, e).removesuffix(" exactly there")
+            lead.sentence += f" That is exactly where {why}."
+        elif lead.test.label in NATURAL:
+            axis = lead.test.running
+            lead.sentence += (f" That is where {axis} changes its sign."
+                              if lead.test.label == "zero" else f" That is one half of {axis}.")
         elif lead.test.label and e.lead.label:  # a cutoff somebody named in advance
             lead.sentence = f"{lead.sentence} That is the point named in advance: {lead.test.label}."
-        lead.also = _also(table, e, lead, mine[1:])
+        lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     return sorted(findings, key=lambda f: (GRADES.index(f.grade), f.test.p_value))[:most]
 
 
-def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding]) -> list[str]:
+def _why_there(table: ColumnTable, rel: Relations, e: Event) -> str | None:
+    """What says that something should happen at this point, in words; None if nothing does."""
+    t = e.lead
+    if e.rule:
+        bends = all((t.running, k) in rel.schedules for k in e.rule)
+        one = len(e.rule) == 1
+        return " and ".join(e.rule[:3]) + (
+            (" changes its slope" if one else " change their slope") if bends else
+            (" switches" if one else " switch")) + " exactly there"
+    if t.label == "zero":
+        return f"it is where {t.running} changes its sign"
+    if t.label == "one half":
+        return f"it is one half of {t.running}"
+    return f"named in advance: {t.label}" if t.label else None
+
+
+def _on_firm_ground(tests: list[Test]) -> list[Test]:
+    """One break that cannot be a steep curve settles where the cutoff is; the others at the
+    same place need not prove that again from their own data."""
+    firm = [t for t in tests if t.p_sharp <= SHARP]
+    if not firm:
+        return tests
+    anchor = min(firm, key=lambda t: t.p_sharp)
+    return [t if t is anchor or t.label is not None else replace(t, label=anchor.target)
+            for t in tests]
+
+
+def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
+          switch: Finding | None) -> list[str]:
     out = [f.headline for f in rest]
     if e.parts:
         names = list(dict.fromkeys(t.group for t in e.parts))
         out.append(f"the same break within {', '.join(names[:4])}"
                    + (f" and {len(names) - 4} more" if len(names) > 4 else ""))
-    told = {lead.test.target, *(f.test.target for f in rest)}
+    told = {f.test.target for f in (lead, *rest, switch) if f is not None}
     more = [t.target for t in e.members if t.target not in told]
     names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k
                                for k in more))

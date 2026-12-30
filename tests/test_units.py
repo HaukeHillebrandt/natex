@@ -14,7 +14,8 @@ _WHOLE = np.repeat(np.arange(1001.0, 1301.0, 3), 4)
 
 @pytest.mark.parametrize("name", [
     "firm_id", "id_person", "PatientID", "state", "County", "zip code", "industry_code",
-    "home_zip", "store", "judge", "participant 1", "permno"])
+    "home_zip", "store", "judge", "participant 1", "permno", "studyid", "distid", "hhid", "pid",
+    "countyfips", "bcode", "puma", "geoid"])
 def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
     assert is_code(name, _WHOLE)
 
@@ -22,7 +23,8 @@ def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
 @pytest.mark.parametrize("name", [
     "patient_age", "class_size", "state_tax", "households", "users", "lines of code", "citations",
     "distance to school", "sales per store", "zip_median_income", "stock_index", "key figures",
-    "number of patients", "grid", "covid"])
+    "number of patients", "grid", "covid", "paid", "unpaid", "medicaid", "aid", "bid", "kid",
+    "acid", "humid", "opioid", "valid", "number", "num"])
 def test_measurements_are_not_codes(name):
     assert not is_code(name, _WHOLE)
     assert not is_code("firm_id", _WHOLE + 0.5)
@@ -36,6 +38,11 @@ def test_row_numbers_are_codes_and_index_values_are_not():
     assert is_code("index", points)  # rows left over from a longer table
     assert not is_code("stock_index", points) and not is_code("price_index", points / 7)
     assert not is_code("index", np.repeat(points, 2))
+    assert is_code("case", np.arange(n) + 1.0) and not is_code("case", points)
+    # person 13 in every year: a number of people would not come up equally often
+    assert is_code("nr", np.repeat(points[np.append(True, np.diff(points) > 0)], 8))
+    counts = np.random.default_rng(1).poisson(3, 400).astype(float)
+    assert not is_code("nr", counts) and not is_code("youngkid", counts)
 
 
 def _panel(unit, name="unit", units=24, years=20, keep=1.0):

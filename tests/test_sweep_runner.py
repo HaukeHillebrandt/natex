@@ -45,6 +45,30 @@ def test_nobody_names_a_treatment_and_both_planted_effects_come_back(planted):
     assert rd.test.cutoff == pytest.approx(70, abs=0.1)
 
 
+def _checks(f):
+    return {c.name: c for c in f.checks}
+
+
+def test_a_cutoff_that_nothing_explains_is_moderate_until_somebody_names_the_rule():
+    rng = np.random.default_rng(5)
+    age = rng.uniform(17, 25, 3000)
+    df = pd.DataFrame({"age": age, "deaths": 20 + 0.3 * age + 5 * (age >= 21)
+                       + rng.normal(0, 4, 3000)})
+    blind = sweep(df, rng=np.random.default_rng(0), replicas=199).findings[0]
+    assert blind.headline == "A jump in deaths at age = 21" and blind.grade == "moderate"
+    assert _checks(blind)["known rule"].passed is None
+    assert "nothing in this table says why" in _checks(blind)["known rule"].detail
+    told = sweep(df, rng=np.random.default_rng(0), replicas=199,
+                 at=[("age", 21, "alcohol is legal")]).findings[0]
+    assert told.grade == "strong" and "alcohol is legal" in _checks(told)["known rule"].detail
+
+
+def test_what_is_known_about_the_place_is_said(planted):
+    rd = next(f for f in planted.findings if f.test.target == "earnings")
+    assert "scholarship switches" in _checks(rd)["known rule"].detail
+    assert _checks(rd)["clear after the search"].passed
+
+
 def test_an_assignment_rule_is_not_sold_as_an_effect(planted):
     assert not any(f.test.target == "scholarship" and f.test.running == "score"
                    for f in planted.findings)
@@ -113,7 +137,8 @@ def test_groups_that_move_together_are_compared_with_those_that_do_not(seed):
     out = sweep(df, rng=np.random.default_rng(1), replicas=199)
     (f,) = out.findings
     assert f.test.group == "region = East or West" and f.test.design == "did"
-    assert f.effect.estimate == pytest.approx(-60, abs=15) and f.grade == "strong"
+    assert f.effect.estimate == pytest.approx(-60, abs=15)
+    assert all(c.passed is not False for c in f.checks)
     assert "but not for the others" in f.headline
 
 
@@ -156,7 +181,7 @@ def test_distractors_stay_out(planted):
 def test_the_changed_variable_as_the_axis_is_a_mirror_image_not_a_finding(planted):
     assert not any(f.test.running == "earnings" for f in planted.findings)
     mirrored = planted.tests.query("running == 'earnings' and target == 'score'")
-    assert len(mirrored) and mirrored.q_value.min() < 0.05  # logged, but not sold
+    assert len(mirrored) and mirrored.p_value.min() < 0.05  # logged, but not sold
     assert any("mirror" in n for n in planted.notes)
 
 
@@ -243,3 +268,42 @@ def test_only_the_named_cutoffs_when_not_searching():
     assert set(res.tests["label"]) == {"the pass mark"}
     assert [f.test.target for f in res.findings] == ["pay"]
     assert res.findings[0].headline == "A jump in pay at score = 60"
+
+
+def _aid(n=1500, seed=0, gain=0.45):
+    """Aid is mostly, but not only, given from 60 points on; it raises later pay."""
+    rng = np.random.default_rng(seed)
+    test = np.round(np.clip(rng.normal(58, 14, n), 0, 100))
+    aid = rng.random(n) < np.where(test >= 60, 0.85, 0.05)
+    return pd.DataFrame({"test": test, "aid": aid, "age": rng.uniform(18, 60, n),
+                         "pay": np.exp(3 + 0.006 * test + gain * aid + rng.normal(0, 0.45, n))})
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_where_a_yes_no_column_switches_the_outcome_leads_and_the_switch_explains_it(seed):
+    out = sweep(_aid(seed=seed), rng=np.random.default_rng(1), replicas=199)
+    f = out.findings[0]
+    assert (f.test.running, f.test.target, f.test.kind) == ("test", "pay", "jump")
+    assert f.test.cutoff == 60 and f.grade in ("strong", "moderate")
+    assert "That is exactly where the share of rows with aid goes from" in f.sentence
+    assert not any(g.test.target == "aid" for g in out.findings)  # told once, not twice
+
+
+def test_a_switch_without_an_effect_is_reported_as_the_switch_it_is():
+    out = sweep(_aid(gain=0.0), rng=np.random.default_rng(1), replicas=199)
+    assert [f.test.target for f in out.findings if f.grade != "weak"] == ["aid"]
+
+
+def test_monthly_series_that_drift_are_not_findings_about_each_other():
+    """Before blocks of months and a fixed calendar, 22% of such tables reported one."""
+    reported = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        t = np.arange(96)
+        df = pd.DataFrame({"month": pd.date_range("2013-01-01", periods=96, freq="MS"),
+                           "sales": 200 + 1.2 * t + 15 * rng.normal(size=96),
+                           "rate": 50 + np.cumsum(rng.normal(size=96)),
+                           "staff": 40 + 6 / (1 + np.exp(-(t - 50) / 12)) + rng.normal(size=96)})
+        out = sweep(df, rng=rng, replicas=99, designs=["rd", "density"])
+        reported += any(f.grade != "weak" for f in out.findings)
+    assert reported <= 2

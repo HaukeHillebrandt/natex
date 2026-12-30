@@ -4,14 +4,26 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table
-from natex.sweep.designs import plan, run_job
-from natex.sweep.findings import _over, cut_words, examine, round_number_in
+from natex.sweep.columns import Variable, build_table
+from natex.sweep.designs import Job, plan, run_job
+from natex.sweep.findings import (
+    Check,
+    Effect,
+    _change,
+    _over,
+    _slope,
+    cut_words,
+    examine,
+    grade_of,
+    round_number_in,
+)
+from natex.sweep.runner import sweep
+from natex.words import format_number
 
 
 def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):
     table = build_table(df, **kw)
-    jobs = [j for j in plan(table, designs=[design])
+    jobs = [j for j in plan(table, designs=[design], running=running and [running])
             if target in j.targets and running in (None, j.running) and group in (None, j.group)]
     rng = np.random.default_rng(seed)
     tests = [t for j in jobs for t in run_job(table, j, rng, replicas=199)
@@ -36,7 +48,7 @@ def test_a_clean_discontinuity_is_graded_strong_and_described_in_plain_words():
     assert f.grade == "strong"
     assert {c.name for c in f.checks} == {
         "sharp", "window", "placebo cutoffs", "held-out halves", "sorting", "no single group",
-        "other variables",
+        "other variables", "clear size",
     }
     assert all(c.passed in (True, None) for c in f.checks) and all(c.detail for c in f.checks)
     assert f.effect.ci[0] <= 8.0 <= f.effect.ci[1]
@@ -93,6 +105,44 @@ def test_group_divergence_reports_parallel_trends_and_placebo_groups():
     assert f.effect.ci[0] <= 2.5 <= f.effect.ci[1]
 
 
+def test_two_columns_of_one_series_never_make_a_strong_finding():
+    """Months above and below a value of another series are not two comparable groups."""
+    rng = np.random.default_rng(2)
+    level = 50 + 20 * np.sin(np.arange(240) / 9) + rng.normal(0, 3, 240)
+    df = pd.DataFrame({"month": pd.date_range("2000-01-01", periods=240, freq="MS"),
+                       "level": level, "other": 10 + 6 * (level >= 55) + rng.normal(0, 1, 240)})
+    _, test, f = _find(df, design="rd", target="other", running="level")
+    assert test.p_value < 0.001 and abs(test.cutoff - 55) < 1
+    assert not any(c.passed is False for c in f.checks) and f.grade == "moderate"
+
+
+def _two_kinds(gap, jump=6.0, n=2400, seed=0):
+    """Two kinds of things over ten years; ``gap(t)`` is what B has more than A anyway."""
+    rng = np.random.default_rng(seed)
+    t, b = rng.uniform(0, 10, n), rng.random(n) < 0.5
+    return pd.DataFrame({
+        "day": pd.Timestamp("2010-01-01") + pd.to_timedelta(t * 365.25, "D"),
+        "kind": np.where(b, "B", "A"),
+        "price": 50 + 0.5 * t + b * (gap(t) + jump * (t >= 6)) + rng.normal(0, 3, n)})
+
+
+def test_a_steady_drift_of_the_gap_is_taken_out_but_is_not_a_parallel_path():
+    _, test, f = _find(_two_kinds(lambda t: 1.0 * t), design="did", target="price",
+                       group="kind = B")
+    before = {c.name: c for c in f.checks}["parallel before"]
+    assert before.passed and "steadily" in before.detail
+    assert f.effect.ci[0] < 6 < f.effect.ci[1]
+    assert f.grade == "moderate"  # the others do not show what would have happened
+    assert "same pace" in f.assumption
+
+
+def test_a_gap_that_changed_course_before_counts_against_the_finding():
+    _, test, f = _find(_two_kinds(lambda t: 8 * np.clip(3 - t, 0, None)), design="did",
+                       target="price", group="kind = B")
+    before = {c.name: c for c in f.checks}["parallel before"]
+    assert before.passed is False and "before" in before.detail
+
+
 def test_policy_panels_and_row_counts_are_described_too():
     rng = np.random.default_rng(4)
     rows = [(f"d{i}", 2000 + t, int(i < 6 and t >= 9),
@@ -132,6 +182,26 @@ def test_the_label_of_a_cutoff_is_where_the_line_is_drawn():
     assert "drops" in f.headline
 
 
+def test_the_first_value_above_a_gap_is_the_threshold_of_whole_numbers():
+    """School years: everything changes between 11 and 12, so the rule says 12, not 11."""
+    rng = np.random.default_rng(4)
+    educ = rng.integers(4, 18, 3000).astype(float)
+    df = pd.DataFrame({"educ": educ, "wage": 5 + 0.2 * educ + 3 * (educ >= 12)
+                       + rng.normal(0, 2, 3000)})
+    _, t, f = _find(df, design="rd", target="wage", running="educ")
+    assert t.gap == (11, 12) and f.headline == "A jump in wage at educ = 12"
+
+
+def test_rows_that_pile_up_at_one_value_name_that_value():
+    """An acre has 43,560 square feet; nobody would look for a rule at 43,000."""
+    rng = np.random.default_rng(5)
+    land = np.r_[rng.uniform(2000, 90000, 500), np.full(60, 43560.0),
+                 rng.uniform(43560, 60000, 150)].round()
+    df = pd.DataFrame({"land": land, "noise": rng.normal(size=land.size)})
+    _, _, f = _find(df, design="density", target="number of rows", running="land")
+    assert f.headline == "The number of rows jumps at land = 43,560"
+
+
 def test_rows_can_be_called_by_their_name():
     rng = np.random.default_rng(5)
     x = rng.uniform(0, 10, 3000)
@@ -149,8 +219,146 @@ def test_a_column_that_follows_the_rule_exactly_does_not_break_the_checks():
     assert np.isnan(_over(1.0, 0.0)) and np.isnan(_over(float("nan"), 1.0))
 
 
+def test_strong_needs_a_replication_and_every_needed_answer():
+    fine = [Check(k, True, "") for k in ("sharp", "window", "clear size", "sorting")]
+    assert grade_of(fine, comparison=True) == "moderate"  # nothing repeated the result
+    fine.append(Check("held-out halves", True, ""))
+    assert grade_of(fine, comparison=True) == "strong"
+    assert grade_of(fine, comparison=False) == "moderate"
+    unknown = Check("known rule", None, "", needed=True)
+    assert grade_of([*fine, unknown], comparison=True) == "moderate"  # an open question, no fault
+    assert grade_of([*fine, Check("sharp", False, ""), unknown], comparison=True) == "moderate"
+    lucky = Check("clear after the search", None, "", needed=True)  # one of many questions
+    assert grade_of([*fine, lucky], comparison=True) == "moderate"
+    assert grade_of([*fine, Check("sharp", False, ""), lucky], comparison=True) == "weak"
+    # a curve that may be steep, at a value that nothing explains
+    assert grade_of([*fine[:-1], Check("sharp", False, ""), unknown], comparison=True) == "weak"
+    assert grade_of([*fine[:-1], Check("window", False, ""), unknown], comparison=True) == "moderate"
+
+
+def test_an_outcome_that_follows_from_the_rule_by_definition_says_so():
+    """People of 65 and older in a household, against the age of the person who answered."""
+    rng = np.random.default_rng(0)
+    age = rng.integers(25, 90, 2500).astype(float)
+    df = pd.DataFrame({"age": age, "seniors": (age >= 65) + (rng.random(2500) < 0.2) * 1.0
+                       + (rng.random(2500) < 0.1), "income": rng.normal(50, 9, 2500)})
+    _, t, f = _find(df, design="rd", target="seniors", running="age")
+    check = {c.name: c for c in f.checks}["not by definition"]
+    assert t.cutoff == 65 and check.passed is False and f.grade != "strong"
+    assert "no row just above that point has less than 1" in check.detail
+    _, _, f = _find(_grants(), design="rd", target="income", running="score")
+    assert "not by definition" not in {c.name for c in f.checks}
+
+
+def test_an_interval_that_includes_no_change_is_no_clear_change_in_the_sentence():
+    from natex.sweep.findings import Effect, _change
+    from natex.sweep.columns import Variable
+    v = Variable("y", "y", "numeric", np.zeros(1), "identity")
+    assert _change(v, Effect(3.0, 1, (1.0, 5.0), 1, 4))[1] == "1 to 5"
+    assert _change(v, Effect(3.0, 2, (-1.0, 7.0), 1, 4))[1].endswith("7, so maybe no change")
+
+
+def test_slopes_and_shares_of_a_value_are_written_so_that_they_can_be_read():
+    worth = Variable("worth", "worth", "numeric", np.linspace(-50, 850, 200))
+    year = Variable("year", "year", "time", np.arange(200.0))
+    margin = Variable("margin", "margin", "numeric", np.linspace(-0.4, 0.4, 200))
+    sales = Variable("sales", "sales", "numeric", np.ones(200), "log10")
+    owns = Variable("owns", "owns", "binary", np.ones(200), "flag")
+    assert _slope(owns, worth, 0.0004) == "+4.0 points per 100 units of worth"
+    assert _slope(sales, year, np.log10(1.034)) == "+3.4% per year"
+    assert _slope(sales, year, np.log10(2.5)) == "2.5x per year"
+    assert _slope(sales, worth, np.log10(0.9) / 100) == "−10% per 100 units of worth"
+    assert _slope(worth, margin, 40.0) == "+4 per 0.1 of margin"
+    assert _slope(worth, worth, 0.5, window=30.0) == "+5 per 10 units of worth"
+
+    def told(low, mid, high):
+        return _change(sales, Effect(np.log10(mid), 0.1, (np.log10(low), np.log10(high)), 0, 0))
+    assert told(1.112, 1.18, 1.25) == ("18% higher", "+11% to +25%")
+    assert told(0.9, 1.034, 1.2) == ("3.4% higher", "−10% to +20%, so maybe no change")
+    assert told(1.8, 2.3, 3.0) == ("2.3 times higher", "1.8x to 3x")
+
+
+def test_what_other_groups_do_as_well_is_not_special_to_one():
+    """A finding about one state must beat the other states, not only the noise of its own."""
+    rng = np.random.default_rng(4)
+    walk = np.cumsum(rng.normal(0, 1.0, (12, 30)), axis=1)  # every state wanders
+    df = pd.DataFrame({"state": np.repeat([f"S{i:02d}" for i in range(12)], 30),
+                       "year": np.tile(np.arange(1980, 2010), 12), "rate": walk.ravel()})
+    table = build_table(df)
+    grades = {}
+    for g in [v.key for v in table.variables if v.source == "state"][:6]:
+        job = Job("did", "year", ("rate",), g, at=1995.0)
+        test = next(t for t in run_job(table, job, rng, replicas=99) if t.kind == "jump")
+        found = examine(table, test, np.random.default_rng(0))
+        placebo = next(c for c in found.checks if c.name == "placebo groups")
+        assert placebo.decisive
+        grades[placebo.passed] = grades.get(placebo.passed, []) + [found.grade]
+    assert set(grades[False]) == {"weak"}
+
+
 def test_round_numbers_inside_the_interval_are_preferred():
     assert round_number_in(59.7, 60.4) == 60
     assert round_number_in(9.6e24, 1.3e25) == 1e25
     assert round_number_in(0.0123, 0.0124) == pytest.approx(0.0123)
     assert round_number_in(-3.2, 4.0) == 0
+
+
+def test_numbers_and_sentences_are_typeset():
+    assert format_number(-3.21) == "\u22123.2"
+    assert format_number(-12000) == "\u221212,000"
+    df = pd.DataFrame({"district": np.repeat([f"d{i}" for i in range(24)], 12),
+                       "year": np.tile(np.arange(2000, 2012), 24)})
+    treated = df["district"].isin([f"d{i}" for i in range(8)])
+    df["indoor ban"] = (treated & (df["year"] >= 2006)).astype(int)
+    df["cases"] = -3.0 * df["indoor ban"] + np.random.default_rng(0).normal(0, 1, len(df))
+    res = sweep(df, rng=np.random.default_rng(1), replicas=99, designs=["policy"])
+    sentence = res.findings[0].sentence
+    assert sentence.startswith("Indoor ban switches on in 8 of 24 units (district), first in 2006.")
+    assert "\u2212" in sentence and "-" not in sentence.replace("2006-", "")
+
+
+def test_a_policy_that_ends_is_a_policy_too():
+    """Repeals and expiring programmes: the switch from 1 to 0 is the event."""
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"state": np.repeat([f"s{i}" for i in range(24)], 12),
+                       "year": np.tile(np.arange(2000, 2012), 24)})
+    ends = df["state"].isin([f"s{i}" for i in range(9)]) & (df["year"] >= 2005)
+    df["fuel subsidy"] = (~ends).astype(int)
+    df["price"] = 4.0 * ends + rng.normal(0, 1, len(df))
+    res = sweep(df, rng=np.random.default_rng(1), replicas=99, designs=["policy"])
+    f = res.findings[0]
+    assert f.headline == "A rise in price once fuel subsidy ends"
+    assert f.sentence.startswith("Fuel subsidy ends in 9 of 24 units (state), first in 2005.")
+    assert 3 < f.effect.estimate < 5
+    assert set(res.tests["target"]) == {"price"}
+
+
+@pytest.mark.parametrize("kind", ["jump", "kink"])
+def test_a_break_close_to_the_end_still_has_a_level_to_tell(kind):
+    """Four years are enough to see a group leave the others, though not for a local line."""
+    rng = np.random.default_rng(3)
+    town, year = (g.ravel() for g in np.meshgrid(np.arange(60), np.arange(1980, 1997)))
+    state = town // 5
+    moved = (state == 4) * ((year >= 1993) * 9.0 if kind == "jump" else 6.0 * (year - 1992).clip(0))
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "town": town, "year": year,
+                       "rate": 40 + state + 0.2 * (year - 1980) + moved + rng.normal(0, 0.4, 1020)})
+    out = sweep(df, replicas=99, designs=["did"]).findings
+    lead = next(f for f in out if f.test.kind == kind)
+    assert lead.test.group == "state = S04" and abs(lead.test.cutoff - 1993) <= 1
+    assert not any("n/a" in f.sentence for f in out)
+    assert lead.effect.right - lead.effect.left == pytest.approx(9 if kind == "jump" else 6, abs=1.5)
+
+
+def test_a_group_that_only_follows_the_others_less_is_no_finding():
+    """Men are counted in another way from 1993 on. One state gains 7 points, the others 9."""
+    rng = np.random.default_rng(5)
+    state, year = (g.ravel() for g in np.meshgrid(np.arange(20), np.arange(1970, 2010)))
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": year,
+                       "men": 41 + state / 9 + (year >= 1993) * np.where(state == 4, 7.0, 9.0)
+                       + rng.normal(0, 0.1, 800)})
+    out = sweep(df, replicas=99).findings
+    assert out[0].test.group is None and out[0].test.cutoff == 1993  # it happens to everybody
+    mine = [f for f in out if f.test.group == "state = S04"]
+    assert mine and "but not for the others" not in mine[0].headline
+    check = next(c for c in mine[0].checks if c.name == "others stay calm")
+    assert check.passed is False and "9" in check.detail

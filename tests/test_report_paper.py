@@ -22,7 +22,7 @@ from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_b
 CONTEXT_KEYS = {
     "banner", "title", "version", "seed", "created", "data", "intake",
     "designs", "method_cards", "discovery_rows", "best", "validation",
-    "effects_rows", "coverage", "figures", "references", "corrections_note",
+    "effects_rows", "coverage", "figures", "references", "corrections_note", "outcome_note",
 }
 
 
@@ -41,7 +41,24 @@ def did(tmp_path_factory):
 # ---------------------------------------------------------------------------
 
 
+def test_the_paper_says_what_the_scans_read_of_the_outcome():
+    """'Discovery never reads the outcome column' was printed above a table with the scan of
+    that very column as a treatment."""
+    from natex.report.paper import _outcome_note
+
+    def config(treatment, outcome, forcing):
+        return {"candidate": {"treatment": treatment, "outcome": outcome, "forcing": forcing}}
+
+    best = config("aid", "pay", ["score"])
+    alone = _outcome_note(best, [best, config("aid", "pay", ["age"])])
+    assert "never its outcome" in alone and "itself scanned" not in alone
+    also = _outcome_note(best, [best, config("pay", "aid", ["age"]), config("x", "y", ["pay"])])
+    assert "In 2 other configurations of the same run pay was itself scanned" in also
+    assert "itself scanned" not in _outcome_note(None, [])
+
+
 def test_fmt_helper():
+    assert _fmt(2012.0) == "2012" and _fmt(12345.6) == "12,346"
     assert _fmt(None) == "—"
     assert _fmt(float("nan")) == "—"
     assert _fmt(float("inf")) == "—"

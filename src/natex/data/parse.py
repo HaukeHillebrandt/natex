@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import warnings
+from collections.abc import Collection
 
 import numpy as np
 import pandas as pd
@@ -41,7 +42,7 @@ ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", 
 _ID = {"id", "ids", "uuid"}
 _CODE = {
     "code", "codes", "url", "link", "links", "doi", "isbn", "fips", "zip", "zipcode", "postcode",
-    "msa", "sic", "naics", "permno", "gvkey", "cusip",
+    "msa", "sic", "naics", "permno", "gvkey", "cusip", "puma", "cbsa", "geoid", "cik", "isin",
 }
 _THING = {
     "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
@@ -52,6 +53,13 @@ _THING = {
     "brand", "sku", "unit", "entity",
 }
 _ROW = ID_WORDS | {"row", "no", "nr", "num", "number"}
+_RECORD = {"case", "obs", "observation", "record", "seq", "sequence", "serial"}
+# Written as one word: studyid, countyfips, bcode. But grid, paid and opioid are no ids.
+_JOINED = re.compile(r"(?!.*(?:aid|oid)$)[a-z]+id|[a-z]+(?:fips|code)")
+_NO_ID = {
+    "acid", "amid", "arid", "bid", "covid", "did", "fluid", "grid", "humid", "hybrid", "invalid",
+    "kid", "lid", "lipid", "liquid", "mid", "morbid", "pyramid", "rapid", "skid", "solid", "valid",
+}
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
 _CLOCK_TIME = r"(?:[T ]\d{1,2}:\d{2}.*)?"
 _DATE_TEXT = re.compile(
@@ -62,12 +70,20 @@ _DATE_TEXT = re.compile(
     rf"|{_MONTH}\.?,?[-/\s]+\d{{4}}"  # May 2023, May-2023
     rf"|{_MONTH}\.?\s+\d{{1,2}},?\s+\d{{4}}"  # May 4, 2023
     rf"|\d{{1,2}}\.?[-\s]{_MONTH}\.?,?[-\s]\d{{2,4}}"  # 4 May 2023
-    r"|\d{4}[-\s]?(?:q[1-4]|m\d{1,2})|q[1-4][-/\s]*\d{4}"  # 2023Q2, 2023M05, Q2 2023
     r")\s*$",
     re.IGNORECASE,
 )
-_QUARTER = re.compile(r"^\s*(?:(\d{4})[-\s]?q([1-4])|q([1-4])[-/\s]*(\d{4}))\s*$", re.IGNORECASE)
-_YEAR_M_MONTH = re.compile(r"^\s*(\d{4})[-\s]?m(\d{1,2})\s*$", re.IGNORECASE)
+# Spellings that pandas does not know. A period is read as its first day.
+_Y = r"(?P<y>\d{4}|\d{2})"
+_PERIODS = [re.compile(rf"\s*(?:{p})\s*", re.IGNORECASE) for p in (
+    r"(?P<y>\d{4})[-\s/]?(?:q(?P<q>[1-4])|h(?P<h>[12])|m(?P<m>\d{1,2})|w(?P<w>\d{1,2}))",  # 2023Q2
+    rf"(?:q(?P<q>[1-4])|h(?P<h>[12])|w(?P<w>\d{{1,2}}))[-/\s']*{_Y}",  # Q2 2023, H1'23
+    rf"(?:(?P<q>[1-4])q|(?P<h>[12])h)[-/\s']*{_Y}",  # 2Q23
+    rf"(?P<b>{_MONTH})\.?\s*[-']\s*(?P<y>\d{{2}})",  # May-23
+    rf"fy[-\s']*{_Y}(?:[-/]\d{{2,4}})?",  # FY2023
+)]
+_SPAN = r"^\s*(\d{4})\s*[-/–]\s*(\d{4}|\d{2})\s*$"  # the season 2023/24
+_DAY_ONE = ("1960-01-01", "1970-01-01", "1899-12-30")  # of Stata and SAS, of R, of Excel
 _TWO_THEN_YEAR = r"^\s*(?:[a-z]+\.?,?\s+)?(\d{1,2})([-/.])(\d{1,2})[-/.]\d{2,4}"
 _SIGN = r"^\s*[-+]?[$€£]?\s*[-+]?"
 _END = r"(?:[eE][-+]?\d+)?\s*%?\s*$"
@@ -127,18 +143,92 @@ def _day_first(text: pd.Series) -> bool:
     return bool((parts[1] == ".").mean() > 0.5)
 
 
-def _coded_dates(x: np.ndarray) -> np.ndarray | None:
-    """202305 and 20230504 as decimal years, if every number is such a date; else None."""
+def _coded_dates(x: np.ndarray, words: set[str] = frozenset()) -> np.ndarray | None:
+    """202305 and 20230504 as decimal years, if every number is such a date; else None.
+
+    111597 (15 November 1997) only where the ``words`` of the column name say that it is a
+    date: many zip codes in New York look like that too.
+    """
     v = x[np.isfinite(x)]
     if v.size == 0 or np.any(v != np.round(v)):
         return None
-    for low, high, form in ((180001, 220012, "%Y%m"), (18000101, 22001231, "%Y%m%d")):
+    forms = [(180001, 220012, "%Y%m"), (18000101, 22001231, "%Y%m%d")]
+    if words & _STAMP:
+        forms += [(10100, 123199, "%m%d%y"), (10100, 311299, "%d%m%y")]
+    for low, high, form in forms:
         if low <= v.min() and v.max() <= high:
-            text = pd.Series(x).map("{:.0f}".format, na_action="ignore")
+            digits = "{:06.0f}" if form.endswith("%y") else "{:.0f}"
+            text = pd.Series(x).map(digits.format, na_action="ignore")
             when = pd.to_datetime(text, format=form, errors="coerce")
-            if when.notna().sum() == v.size:
-                return dates_to_decimal_years(when)
+            span = when.dt.year.max() - when.dt.year.min()
+            if when.notna().sum() == v.size and (span <= 50 or "y" not in form):
+                return dates_to_decimal_years(when)  # else 10775, 10776, ... only count days
     return None
+
+
+def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
+    """1997.11 for November 1997, and dates counted in days or seconds from some day one.
+
+    That a dozen different numbers of days all lead to the first (or the last) day of a
+    month is no accident. Seconds need a name that speaks of a date or a time.
+    """
+    v = np.unique(x[np.isfinite(x)])
+    if v.size < 12:
+        return None
+    month = np.round(100 * x)
+    if 1800 < v[0] and v[-1] < 2201 and np.nanmax(np.abs(100 * x - month)) < 0.02 and np.all(
+            (np.unique(month[np.isfinite(x)]) % 100 >= 1) & (np.unique(month[np.isfinite(x)]) % 100 <= 12)):
+        return _coded_dates(month)
+    if np.any(v != np.round(v)):
+        return None
+    nat = np.where(np.isfinite(x), x, 0)
+    if words & (_STAMP | {"time", "created", "updated", "utc", "unix"}):
+        for unit, per in (("s", 1.0), ("ms", 1e3)):
+            if 3e8 * per <= v[0] and v[-1] <= 4e9 * per:  # 1979 to 2096
+                when = pd.Series(np.datetime64("1970-01-01") + nat.astype(f"timedelta64[{unit}]"))
+                return dates_to_decimal_years(when.where(np.isfinite(x)))
+    if 3650 <= v[0] and v[-1] < 80_000:
+        for first in _DAY_ONE:
+            day = np.datetime64(first) + v.astype("timedelta64[D]")
+            if any(np.all((day + k).astype("datetime64[M]").astype("datetime64[D]") == day + k)
+                   for k in (np.timedelta64(0, "D"), np.timedelta64(1, "D"))):
+                when = pd.Series(np.datetime64(first, "s") + nat.astype("timedelta64[D]"))
+                return dates_to_decimal_years(when.where(np.isfinite(x)))
+    return None
+
+
+def _first_day(cell: str) -> str:
+    """The first day of "Q2 2023", "1H23", "May-23", "2023-W12" or "FY2023"; else as it was.
+
+    Two digits of a year mean 1969 to 2068, as in spreadsheets.
+    """
+    found = next((m for p in _PERIODS if (m := p.fullmatch(cell))), None)
+    if found is None:
+        return cell
+    part = {k: v for k, v in found.groupdict().items() if v}
+    year = int(part["y"])
+    if len(part["y"]) == 2:
+        year += 2000 if year < 69 else 1900
+    if "w" in part:
+        try:
+            return str(pd.Timestamp.fromisocalendar(year, int(part["w"]), 1).date())
+        except ValueError:  # there is no week 60
+            return cell
+    month = 3 * int(part["q"]) - 2 if "q" in part else 6 * int(part["h"]) - 5 if "h" in part \
+        else int(part.get("m", 1))
+    return f"{part['b'][:3]} 1 {year}" if "b" in part else f"{year}-{month:02d}-01"
+
+
+def _seasons(text: pd.Series) -> bool:
+    """Whether 2010/11, 2010-11 and 2010-2011 are seasons that end in the next year.
+
+    2010-11 may also be November 2010, but then other months of the same year come up too.
+    """
+    ends = text.str.extract(_SPAN)
+    if ends.isna().any(axis=None):
+        return False
+    first, last = ends[0].astype(int), ends[1].astype(int)
+    return bool(first.nunique() >= 2 and np.all((first + 1) % 10 ** ends[1].str.len() == last))
 
 
 def parse_dates(s: pd.Series) -> np.ndarray | None:
@@ -148,13 +238,19 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
     are no accident.
     """
     numeric = pd.api.types.is_numeric_dtype(s)
-    text = s.dropna().astype(str)
+    clean = s if numeric else s.where(s.isna(), s.astype(str))
+    if not numeric:
+        clean = clean.map({c: _first_day(c) for c in clean.dropna().unique()})
+        if _seasons(clean.dropna()):
+            clean = clean.str.strip().str[:4] + "-01-01"
+    text = clean.dropna().astype(str)
     if numeric or text.empty or text.str.match(_DATE_TEXT).mean() < 0.85:
         x = s.to_numpy(dtype=float, na_value=np.nan) if numeric else parse_numbers(s)
-        return None if x is None or np.unique(x[np.isfinite(x)]).size < 3 else _coded_dates(x)
-    clean = s.astype("string").str.replace(
-        _QUARTER, lambda m: f"{m[1] or m[4]}-{3 * int(m[2] or m[3]) - 2:02d}-01", regex=True
-    ).str.replace(_YEAR_M_MONTH, lambda m: f"{m[1]}-{int(m[2]):02d}", regex=True)
+        if x is None or np.unique(x[np.isfinite(x)]).size < 3:
+            return None
+        words = name_words(s.name)
+        when = _coded_dates(x, words)
+        return _counted_dates(x, words) if when is None else when
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True,
@@ -200,7 +296,9 @@ def _time_words(name: str) -> str | None:
         return None
     if head[-1] in _STRETCH:
         others = set(head) - _TIME - {"event", "relative", "calendar"}
-        return None if others or rest or numbered and head[-1].endswith("s") else "count"
+        if others or rest or numbered and head[-1].endswith("s"):
+            return None
+        return "count" if head[-1] in {"time", "t", "period"} else "several"
     if head[-1] in _MOMENT:
         return "stamp" if head[-1] in _STAMP else "year" if head[-1] in _YEAR else "count"
     return "part" if set(head) & _YEAR else None
@@ -224,6 +322,12 @@ def _counts(v: np.ndarray) -> bool:
         return False
     steps = np.diff(u) / np.diff(u).min()
     return bool(np.all(np.abs(steps - np.round(steps)) < 0.05) and u.size > 0.5 * steps.sum())
+
+
+def _evenly(v: np.ndarray) -> bool:
+    """Every value about as often as the others, as periods in which the same units are seen."""
+    n = np.unique(v, return_counts=True)[1]
+    return bool(n.max() <= 4 * np.median(n))
 
 
 def _in_order(v: np.ndarray) -> bool:
@@ -257,6 +361,8 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
         return whole or said != "part"
     if said in ("since", "stamp") and whole:
         return True
+    if said == "several" and not _evenly(v):  # weeks worked, years in office: lengths of time
+        return False
     return said != "part" and (_counts(v) or _in_order(v))
 
 
@@ -274,8 +380,14 @@ def is_code(name: str, x: np.ndarray) -> bool:
         return False
     if _ID & set(words) or words[-1] in _CODE | _THING:
         return True
-    if rest or not _ROW & set(words) or np.unique(v).size < v.size:
-        return False  # the number of patients is a number, and row numbers never repeat
+    if _JOINED.fullmatch(words[-1]) and words[-1] not in _NO_ID:
+        return v.min() >= 0 and np.unique(v).size > 12  # and not a number of young kids
+    if rest or not (_ROW | _RECORD) & set(words):
+        return False  # the number of patients is a number
+    values, count = np.unique(v, return_counts=True)
+    if values.size < v.size:  # row numbers never repeat; person 13 comes up once per year
+        return set(words) <= {"no", "nr"} and values.size >= 10 and np.mean(
+            count == np.median(count)) >= 0.9
     return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
 
 
@@ -317,7 +429,8 @@ def _part_of_year(s: pd.Series) -> np.ndarray:
 
 
 def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
-    """A year column and its month or quarter column as one clock, "year + month".
+    """A year column and its month or quarter column as one clock, "year + month", or
+    "year + month + day" if there is a column for the day of the month.
 
     They belong together when the rest of their names agrees (sale_year, sale_month).
     Nothing is made when a column of dates, already in decimal years, has the same years.
@@ -341,9 +454,22 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
             if any(np.mean(np.floor(x)[ok] == y[ok]) > 0.95 for x in dates):
                 continue
             first = pd.DataFrame({"year": y[ok], "month": (m[ok] - 1) * 12 / most + 1, "day": 1})
+            when = pd.to_datetime(first)
+            for day in [c for c, w in words.items() if w and w[-1] == "day" and most == 12
+                        and w[:-1] == words[year][:-1] and f"{name} + {c}" not in df.columns]:
+                d = pd.to_numeric(df[day], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+                exact = pd.to_datetime(first.assign(day=d[ok]), errors="coerce")
+                if np.unique(d[ok]).size > 7 and exact.notna().all():  # and no day of the week
+                    name, when = f"{name} + {day}", exact
+                    break
             made[name] = np.full(len(df), np.nan)
-            made[name][ok] = dates_to_decimal_years(pd.to_datetime(first))
+            made[name][ok] = dates_to_decimal_years(when)
     return made
+
+
+def clock_parts(names: Collection[str]) -> set[str]:
+    """The columns that make up joined clocks: a month of the year is no unit and no group."""
+    return {part for name in names for part in str(name).split(" + ") if " + " in str(name)}
 
 
 def measured(df: pd.DataFrame) -> dict[str, np.ndarray]:

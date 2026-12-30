@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -285,16 +286,20 @@ def survey(
         help="scan-attempt budget across configurations; the remainder is "
              "listed as skipped_budget, never dropped",
     ),
+    replicas: int = typer.Option(499, help="bootstrap replicas behind each p-value of the search"),
+    workers: int = typer.Option(
+        0, help="processes of the search; 0 uses every CPU (results do not depend on it)"
+    ),
 ):
-    """One-command systematic design survey: run the dataset against ALL seven
-    method families (rdd, did, kink, iv, sc, bunching, dee) and write one
-    visual report with an applicability verdict per family.
+    """One table, everything natex can do: the exhaustive search of `natex sweep`,
+    then a verdict from each of the seven method families (rdd, did, kink, iv,
+    sc, bunching, dee) with what you declare here.
 
-    Writes OUT/survey.json, OUT/report.md (always) and OUT/report.html (with
-    the [report] extra), per-family details under OUT/families/ and the
-    stage-0 analyst artifacts under OUT/intake/. Failed families are a
-    recorded outcome, not a CLI failure — exit 0 whenever survey.json was
-    written.
+    Writes OUT/report.html and OUT/report.md, which open with the figure of the
+    clearest finding, OUT/survey.json with everything on the page, details per
+    family under OUT/families/ and what the analyst step understood under
+    OUT/intake/. A family that stops with an error is recorded as such; the exit
+    code is 0 whenever survey.json was written.
     """
     cutoffs = _parse_col_value_pairs(cutoff, "--cutoff")
     thresholds = _parse_col_value_pairs(threshold, "--threshold")
@@ -326,13 +331,26 @@ def survey(
         out_dir=out, budget=budget or None, time=time, unit=unit,
         cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
         thresholds=thresholds or None, treatment=treatment, outcomes=outcome or None, seed=seed,
+        replicas=replicas, workers=_cpus(workers),
     )
+    if res.search is not None:
+        typer.echo(res.search["summary"])
+        _echo_findings((f["grade"], f["headline"]) for f in res.search["findings"])
     for name, fam in res.families.items():
         typer.echo(f"{name:<9}{fam.status:<12}{fam.reason[:70]}")
     for note in res.coverage.get("notes", []):
         typer.echo(f"note: {note}")
     typer.echo(f"report: {out / (res.report_html or res.report_md)}")
     typer.echo(f"survey: {out / 'survey.json'}")
+
+
+def _cpus(workers: int) -> int:
+    return workers if workers > 0 else (os.cpu_count() or 1)
+
+
+def _echo_findings(findings: Iterable[tuple[str, str]]) -> None:
+    for grade, headline in findings:
+        typer.echo(f"  [{grade}] {headline}")
 
 
 def _parse_known_cutoffs(items: list[str] | None) -> list[tuple[str, str, str | None]]:
@@ -356,12 +374,16 @@ def sweep(
     out: Path = typer.Option(Path("out/sweep"), help="output directory"),
     about: str = typer.Option("", help="one sentence describing the data, for the report"),
     rows: str = typer.Option("rows", help="what one row is, in the plural: patients, models"),
+    units: str = typer.Option(
+        None, help="what every numeric column is, in tables like 'Year, Ohio, Iowa, ...': state"
+    ),
     ignore: list[str] = typer.Option(None, "--ignore", help="column to leave out (repeatable)"),
     at: list[str] = typer.Option(
         None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
     ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, its, did, policy, density, arrivals (repeatable)"
+        None, "--design", help="only these: rd, its, did, policy, waves, density, arrivals "
+        "(repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),
@@ -386,10 +408,11 @@ def sweep(
     if not files:
         typer.echo("no tables found")
         raise typer.Exit(code=2)
-    workers = workers if workers > 0 else (os.cpu_count() or 1)
+    workers = _cpus(workers)
     results, failed = [], {}
     for f in files:
-        options = {"about": about, "rows": rows, "ignore": list(ignore or []), "at": known,
+        options = {"about": about, "rows": rows, "units": units, "ignore": list(ignore or []),
+                   "at": known,
                    "designs": list(design) if design else None, **f.options}
         try:
             df = read_table(f.path)
@@ -400,14 +423,13 @@ def sweep(
         try:
             res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
                             max_findings=max_findings, workers=workers, name=f.name, **options)
-        except ValueError as exc:  # a cutoff in a column that does not exist
-            typer.echo(f"{f.name}: --at: {exc}")
+        except ValueError as exc:  # a cutoff in a column that does not exist, no dates
+            typer.echo(f"{f.name}: {'--units' if 'dates' in str(exc) else '--at'}: {exc}")
             raise typer.Exit(code=2) from None
         results.append(res)
-        typer.echo(f"{f.name}: {len(df):,} rows, {len(res.tests):,} questions, "
+        typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
                    f"{len(res.findings)} findings")
-        for found in res.findings:
-            typer.echo(f"  [{found.grade}] {found.headline}")
+        _echo_findings((found.grade, found.headline) for found in res.findings)
     if not results:
         raise typer.Exit(code=2)
     page = write_report(results, out, failed=failed, workers=workers)

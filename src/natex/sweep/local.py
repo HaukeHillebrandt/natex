@@ -1,14 +1,18 @@
 """Effect at a frozen cutoff, and the robustness checks a break must survive.
 
-Estimation is standard regression-discontinuity / regression-kink practice:
-two lines around the cutoff, triangular weights, heteroskedasticity-robust
-errors (clustered on the unit, or on the running variable when its values
-repeat), and a bias-corrected interval from the same window with one more polynomial degree
-(the b = h case of Calonico, Cattaneo and Titiunik 2014). The window is the
-widest one in which both sides still look straight, so the estimate is the gap
-between the two lines a reader sees in the figure. Series ordered in time use the
-same code on their binned means (``weight`` = rows per bin, ``rho`` = residual
-autocorrelation from the scan).
+Estimation is standard regression-discontinuity / regression-kink practice: two lines
+around the cutoff, triangular weights, heteroskedasticity-robust errors (HC3, binomial for
+shares, clustered on the unit of a panel), and a bias-corrected interval from the same
+window with one more polynomial degree (the b = h case of Calonico, Cattaneo and Titiunik
+2014). The window is the widest one in which both sides still look straight, so the
+estimate is the gap between the two lines a reader sees in the figure. Series ordered in
+time use the same code on their binned means (``weight`` = rows per bin, ``rho`` =
+residual autocorrelation from the scan).
+
+Where many rows share a running value (ages, an integer score) the errors are not clustered
+on that value: with a dozen values that gives intervals which miss the truth in half of all
+cases (Kolesár and Rothe 2018). They are those of independent rows, as long as the averages
+at the values scatter no more than those rows can explain, and those of the averages otherwise.
 
 Every check returns numbers, not just a verdict, and NaN when it cannot run.
 """
@@ -64,8 +68,13 @@ def _design(u: np.ndarray, kind: str, degree: int) -> tuple[np.ndarray, int]:
     return np.stack(cols, axis=1), degree + 1
 
 
-def _wls(X: np.ndarray, y: np.ndarray, w: np.ndarray, cluster: np.ndarray | None):
-    """Weighted least squares with HC1 or CR1 covariance; None when rank-deficient."""
+def _wls(X: np.ndarray, y: np.ndarray, w: np.ndarray, cluster: np.ndarray | None = None,
+         rows: bool = False):
+    """Weighted least squares with HC1 or CR1 covariance; None when rank-deficient.
+
+    ``rows`` are independent observations in a small window: HC3, and for a yes/no outcome
+    the binomial variance, which is not zero on a side where everybody says no.
+    """
     n, p = X.shape
     if n <= p:
         return None
@@ -75,7 +84,18 @@ def _wls(X: np.ndarray, y: np.ndarray, w: np.ndarray, cluster: np.ndarray | None
         return None
     inv = np.linalg.inv(bread)
     beta = inv @ (Xw.T @ y)
-    score = Xw * (y - X @ beta)[:, None]
+    left = y - X @ beta
+    if rows:
+        spare = np.clip(1.0 - ((X @ inv) * Xw).sum(axis=1), 0.05, None)
+        left = left / spare
+        if ((y == 0) | (y == 1)).all():
+            size = w.sum() ** 2 / (w**2).sum() / 2  # rows on one side, about
+            edge = min(0.5, 2.0 / (size + 4.0))
+            share = np.clip(X @ beta, edge, 1.0 - edge)
+            left = np.sqrt(share * (1.0 - share) / spare)
+        score = Xw * left[:, None]
+        return beta, inv @ (score.T @ score) @ inv, n - p
+    score = Xw * left[:, None]
     if cluster is None:
         meat, factor, dof = score.T @ score, n / (n - p), n - p
     else:
@@ -92,10 +112,24 @@ def _take(v: np.ndarray | None, mask: np.ndarray) -> np.ndarray | None:
     return None if v is None else np.asarray(v)[mask]
 
 
-def _clusters(u: np.ndarray, unit: np.ndarray | None) -> np.ndarray | None:
-    """Cluster by unit, or by running value when values repeat (Lee and Card 2008)."""
-    values, ids = np.unique(u if unit is None else unit, return_inverse=True)
-    return ids if values.size < 0.8 * u.size else None
+def _independent(X, y, u, w, kind, degree):
+    """Fit rows next to the cutoff; only the averages count where running values share a shock."""
+    fit = _wls(X, y, w, rows=True)
+    values, at = np.unique(u, return_inverse=True)
+    (n, p), g = X.shape, values.size
+    if fit is None or g >= 0.8 * n:
+        return fit
+    beta, cov, dof = fit
+    size = np.bincount(at).astype(float)
+    left = y - X @ beta
+    mean = np.bincount(at, left) / size
+    within = float(((left - mean[at]) ** 2).sum()) / (n - g)
+    between = float((size * mean**2).sum()) / (g - p) if g > p else float("nan")
+    if within <= 1e-12 * float((y**2).mean()) or between > within * (
+            1 + 2 * np.sqrt(2 / max(g - p, 1))):
+        return _wls(_design(values, kind, degree)[0], np.bincount(at, y) / size,
+                    size * (1.0 - np.abs(values)), rows=True)
+    return beta, cov * (max(1.0, between / within) if g > p else 1.0), dof
 
 
 def _fit(x, y, c, kind, h, degree, unit, weight, rho):
@@ -107,7 +141,10 @@ def _fit(x, y, c, kind, h, degree, unit, weight, rho):
         return None
     X, j = _design(u, kind, degree)
     if weight is None:
-        fit = _wls(X, v, 1.0 - np.abs(u), _clusters(u, _take(unit, m)))
+        ids = None if unit is None else np.unique(unit[m], return_inverse=True)[1]
+        repeated = ids is not None and ids.max() + 1 < 0.8 * u.size
+        w = 1.0 - np.abs(u)
+        fit = _wls(X, v, w, ids) if repeated else _independent(X, v, u, w, kind, degree)
     else:  # an ordered series: flat kernel, AR(1) errors
         r = np.sqrt(weight[m] / weight[m].mean())
         A, v = _ar(X * r[:, None], rho), _ar(v * r, rho)
