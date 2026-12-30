@@ -244,8 +244,8 @@ def outcome_candidates(
         for c in profile.columns
         if c.is_monotone and str(c.dtype).lower().startswith(("int", "uint"))
     }
-    guessed = [g.column for g in understanding.outcomes
-               if g.column not in banned and g.column in numeric]
+    guessed = [c for g in understanding.outcomes for c in profile.stands_for(g.column)
+               if c not in banned and c in numeric]
     return [c for c in dict.fromkeys([*declared, *guessed]) if c in df.columns]
 
 
@@ -371,19 +371,27 @@ def study(
     search_plan: SearchPlan = ask(search_request, SearchPlan.model_validate)
 
     known = set(df2.columns)
+    numbers = {c.name for c in prof2.columns if c.is_numeric}
 
     def keep_known(plan: SearchPlan, origin: str = "") -> SearchPlan:
-        """Drop candidates naming columns absent from the PREPARED frame."""
+        """Drop candidates that the PREPARED frame cannot serve. A category named as treatment
+        or outcome stands for the yes/no columns made from it, one candidate each."""
         surviving: list[DesignCandidate] = []
         for i, c in enumerate(plan.candidates):
+            treatments = prof2.stands_for(c.treatment)
+            outcomes = [None] if c.outcome is None else prof2.stands_for(c.outcome)
             unknown = sorted({col for col in _candidate_columns(c) if col not in known})
-            if unknown:
+            text = {*treatments, *outcomes, *c.forcing, c.time} - {None} - numbers
+            if unknown or text:
                 errors.append(
                     f"search_plan{origin}: dropped candidate {i} ({c.design}, "
-                    f"treatment='{c.treatment}'): unknown columns {unknown}"
+                    f"treatment='{c.treatment}'): " + (
+                        f"unknown columns {unknown}" if unknown else
+                        f"{', '.join(sorted(text))}: text without values to compare")
                 )
-            else:
-                surviving.append(c)
+                continue
+            surviving += [c.model_copy(update={"treatment": t, "outcome": y})
+                          for t in treatments for y in outcomes]
         return SearchPlan(candidates=surviving, budget=plan.budget)
 
     search_plan = keep_known(search_plan)
@@ -398,6 +406,20 @@ def study(
             SearchPlan.model_validate(fallback.complete(search_request).content),
             " (fallback)",
         )
+    # No column of the table is called "tier = gold", so an analyst may not think of it, and
+    # natex.discover searches columns only. What nobody named comes last.
+    roles = {c.name: prep_plan.column_roles.get(c.name, prep_plan.column_roles.get(c.made_from))
+             for c in prof2.columns}
+    clocks = {c.name for c in prof2.columns if c.is_time_like}
+    along = [c for c in prof2.forcing_candidates
+             if c not in clocks and roles[c] in (None, "forcing", "covariate")]
+    wanted = "treatment" if "treatment" in roles.values() else None
+    last = max((c.priority for c in search_plan.candidates), default=-1)
+    search_plan.candidates += [
+        DesignCandidate(design="rdd", treatment=level, forcing=along, priority=last + i,
+                        rationale=f"does '{level}' jump along {' or '.join(along)}?")
+        for i, level in enumerate(prof2.level_candidates, start=1)
+        if along and roles[level] == wanted]
     if not search_plan.candidates and (nothing := nothing_to_search(prof2)):
         errors.append(nothing)
 

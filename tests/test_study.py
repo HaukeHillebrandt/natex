@@ -300,6 +300,49 @@ def test_the_other_values_of_an_outcome_explain_no_treatment():
     assert report.known_outcomes() == declared == declared_outcomes(report)
 
 
+def _tiers(n: int = 120) -> pd.DataFrame:
+    """A tier that starts at 60 points, a trial arm in words, and an ordinary yes/no column."""
+    rng = np.random.default_rng(0)
+    points = rng.uniform(0, 100, n)
+    return pd.DataFrame({
+        "points": points, "wage": rng.normal(size=n), "member": rng.integers(0, 2, n),
+        "tier": np.where(points > 60, "gold", rng.choice(["tin", "zinc"], n)),
+        "arm": rng.choice(["drug", "placebo"], n)})
+
+
+def test_a_value_of_a_category_is_tried_along_every_number():
+    """The rules took the first number for the outcome, so nobody asked whether "tier = gold"
+    starts at 60 points; and what a language model did not think of was never tried."""
+    df = _tiers().drop(columns="arm")
+    forgot = MockBackend([{"shape": "cross-section"}, {}, {"candidates": [
+        {"design": "rdd", "treatment": "member", "outcome": "wage", "forcing": ["points"]}]}])
+    for guidance in (None, forgot):
+        first, *plan = study(df, guidance=guidance, rng=np.random.default_rng(0)).search_plan.ranked()
+        assert first.treatment == "member"
+        assert {c.treatment for c in plan} == {"tier = gold", "tier = tin", "tier = zinc"}
+        assert all(c.forcing == ["points", "wage"] and c.outcome is None for c in plan)
+
+
+def test_an_analyst_can_name_a_category_by_its_own_name():
+    """A treatment called arm, with the words drug and placebo, ended in "could not convert
+    string to float"."""
+    ask = [{"design": "rdd", "treatment": "arm", "outcome": "wage", "forcing": ["points"]},
+           {"design": "rdd", "treatment": "member", "outcome": "arm", "forcing": ["points"]},
+           {"design": "rdd", "treatment": "note", "outcome": "wage", "forcing": ["points"]},
+           {"design": "rdd", "treatment": "member", "outcome": "wage", "forcing": ["tier"]}]
+    df = _tiers().assign(note=[f"text {i}" for i in range(120)])
+    mock = MockBackend([{"shape": "cross-section", "outcomes": [{"column": "arm"}]}, {},
+                        {"candidates": ask}])
+    report = study(df, guidance=mock, rng=np.random.default_rng(0))
+    named = [(c.treatment, c.outcome) for c in report.search_plan.ranked()]
+    assert named[:2] == [("arm = drug", "wage"), ("member", "arm = drug")]
+    assert set(report.prepare(candidate=0).T) == set(report.prepare(candidate=1).y) == {0.0, 1.0}
+    assert report.outcome_candidates(typed_frame(df)[0]) == ["arm = drug"]
+    dropped = [e for e in report.guidance_errors if "dropped candidate" in e]
+    assert len(dropped) == 2 and "note" in dropped[0] and "tier" in dropped[1]
+    assert all("text" in e for e in dropped)
+
+
 def test_a_table_without_a_treatment_says_what_is_missing():
     df = pd.DataFrame({"x": np.arange(50.0), "dose": np.arange(50) % 3 * 1.5,
                        "y": np.random.default_rng(0).normal(size=50)})

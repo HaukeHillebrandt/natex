@@ -66,8 +66,10 @@ def test_values_are_read_like_columns():
     assert read_value("2022") == 2022.0 and read_value(3) == 3.0
     assert read_value("2020-07-02") == pytest.approx(2020.5)
     assert read_value("2023Q2") == pytest.approx(2023.0 + 90 / 365)
-    with pytest.raises(ValueError, match="neither a number nor a date"):
-        read_value("soon")
+    assert read_value("$1,200") == 1200.0 and read_value("12%") == 12.0  # as in the tables
+    for nothing in ("soon", "nan", float("nan"), "inf", ""):
+        with pytest.raises(ValueError, match="neither a number nor a date"):
+            read_value(nothing)
     assert read_value("202007") == 202007.0  # a sum of money, unless the column holds dates
     assert read_value("202007", date=True) == read_value("2020-07-01")
     assert read_value(20200702, date=True) == pytest.approx(2020.5)
@@ -137,6 +139,10 @@ def test_a_table_with_real_dates_can_be_surveyed_and_saved(tmp_path):
 
 _YEARS = np.repeat(np.arange(1990, 2010), 10)
 _RNG = np.random.default_rng(0)
+_HOURS = np.r_[np.zeros(60), np.full(150, 40), _RNG.integers(1, 61, 190)]
+_INCOME = np.random.default_rng(1).lognormal(3, 0.6, 400).round()  # in thousands
+_GPA = np.random.default_rng(2).normal(2.9, 0.6, 400).clip(0, 4).round(2)
+_GOALS = np.random.default_rng(3).poisson(np.random.default_rng(4).gamma(1.5, 5, 400))
 
 
 @pytest.mark.parametrize("name,values", [
@@ -156,6 +162,16 @@ _RNG = np.random.default_rng(0)
     ("model year", 70 + _RNG.integers(0, 13, 300)), ("YrSold", _RNG.integers(2006, 2011, 300)),
     ("time (hours)", np.repeat(np.arange(24), 5)), ("year", 1950 + np.round(np.arange(120) / 12, 3)),
     ("weeks", np.tile(np.arange(20), 10)), ("days", np.arange(120)),
+    # numbered periods, places in the calendar, and the visits of a patient
+    ("period_id", np.tile(np.arange(1, 9), 9)), ("time_id", np.tile(np.arange(1, 9), 9)),
+    ("birth_month", _RNG.integers(1, 13, 200)), ("sales_month", np.tile(np.arange(1, 13), 9)),
+    ("admission_day", _RNG.integers(1, 32, 300)), ("epi_week", _RNG.integers(40, 53, 200)),
+    ("study_day", np.tile(np.arange(29), 5)), ("follow_up_month", np.tile([0, 3, 6, 12, 24], 40)),
+    ("last_year", _RNG.integers(1990, 2011, 200)), ("births_year", _RNG.integers(1990, 2011, 200)),
+    ("visit", np.tile(np.arange(1, 7), 20)), ("visit_number", np.tile(np.arange(1, 7), 20)),
+    ("survey_round", _RNG.integers(5, 10, 300)), ("interview wave", _RNG.integers(3, 9, 300)),
+    # two waves of a survey under any name
+    ("interview", np.tile([1992, 1993], 50)), ("sample", np.tile([1990, 2000, 2010], 50)),
 ])
 def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     assert is_calendar_counter(name, np.asarray(values, dtype=float))
@@ -189,6 +205,21 @@ def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     # weeks worked in a year and years in a league: some lengths are common, others rare
     ("weeks", np.r_[np.zeros(300), np.full(200, 52), np.arange(53)]),
     ("years", _RNG.geometric(0.2, 300)),
+    # something measured over a stretch of time, whatever the order of the words
+    ("hours_last_week", _HOURS), ("hours_worked_last_week", _HOURS), ("hours_week", _HOURS),
+    ("drinks_last_week", _RNG.poisson(3, 400)), ("visits_month", 1 + _RNG.poisson(2, 400)),
+    ("smoked_past_month", _RNG.integers(0, 31, 400)), ("gpa_first_year", _GPA),
+    ("income_last_year", _INCOME), ("income_month", _INCOME), ("salary_year", _INCOME),
+    ("sales_month", _INCOME), ("cases_week", _RNG.poisson(9, 400)), ("goals_season", _GOALS),
+    ("deaths_year", _RNG.poisson(40, 400)), ("rainfall_month", _RNG.gamma(2, 20, 400).round()),
+    ("price_day", _RNG.normal(50, 9, 400).round()), ("age_month", np.tile(np.arange(72), 5)),
+    ("energy_day", _RNG.normal(50, 9, 400).round()), ("patients_day", _RNG.poisson(30, 400)),
+    ("score_after_week", _GOALS), ("pain_after_6_weeks", _RNG.integers(0, 11, 400)),
+    ("weight_after_3_months", _RNG.normal(70, 9, 400).round()), ("sales_before_2000", _INCOME),
+    ("earnings_year_before_training", _INCOME), ("num_week", _RNG.poisson(4, 400)),
+    ("person_id", np.repeat(np.arange(1901, 2001), 4)), ("visit_id", np.arange(400)),
+    ("visit", np.arange(200) % 2), ("calories", _RNG.integers(1900, 2036, 400)),
+    ("calories", np.tile([1950, 2000], 50)),
 ])
 def test_a_measurement_is_not_a_clock_because_of_its_name_or_range(name, values):
     assert not is_calendar_counter(name, np.asarray(values, dtype=float))

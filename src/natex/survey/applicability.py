@@ -19,7 +19,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from natex.data.parse import read_value
 from natex.data.spec import DatasetSpec
@@ -130,17 +130,19 @@ class ConfigValueHint(BaseModel):
     """One column=value proposal; cutoffs and thresholds share this shape."""
 
     column: str
-    value: float
+    value: float | str  # a number, or a date such as "2022-11-30"
 
 
 class ConfigHints(BaseModel):
     """Analyst config proposals — feed configuration ONLY, never statistics."""
 
+    model_config = ConfigDict(coerce_numbers_to_str=True)  # units can have numbers for names
+
     cutoffs: list[ConfigValueHint] = Field(default_factory=list)
     instruments: list[str] = Field(default_factory=list)
     thresholds: list[ConfigValueHint] = Field(default_factory=list)
     treated_unit: str | None = None
-    t0: float | None = None
+    t0: float | str | None = None
 
 
 class FamilyDecision(BaseModel):
@@ -188,7 +190,8 @@ def _clean_hints(
 ) -> tuple[ConfigHints, list[str]]:
     """Drop hints that name unknown columns, or text where a number is needed, with notes.
 
-    An instrument may have names: which judge or office somebody drew by lot.
+    An instrument may have names: which judge or office somebody drew by lot. Dates are
+    read as in the tables.
     """
     notes: list[str] = []
 
@@ -201,13 +204,24 @@ def _clean_hints(
             return True
         return False
 
+    def _read(kind: str, value: float | str | None) -> float | None:
+        try:
+            return None if value is None else read_value(value)
+        except ValueError as exc:
+            notes.append(f"{kind} hint dropped: {exc}")
+            return None
+
+    def _values(kind: str, hints: list[ConfigValueHint]) -> list[ConfigValueHint]:
+        read = [(h.column, _read(kind, h.value)) for h in hints if not _bad(kind, h.column)]
+        return [ConfigValueHint(column=c, value=v) for c, v in read if v is not None]
+
     return (
         ConfigHints(
-            cutoffs=[h for h in hints.cutoffs if not _bad("cutoff", h.column)],
+            cutoffs=_values("cutoff", hints.cutoffs),
             instruments=[c for c in hints.instruments if not _bad("instrument", c)],
-            thresholds=[h for h in hints.thresholds if not _bad("threshold", h.column)],
+            thresholds=_values("threshold", hints.thresholds),
             treated_unit=hints.treated_unit,
-            t0=hints.t0,
+            t0=_read("t0", hints.t0),
         ),
         notes,
     )
@@ -295,8 +309,8 @@ def resolve_applicability(
     (recorded); families the reply omits keep their heuristic decision.
 
     Hint hygiene: cutoff/threshold/instrument columns must exist in the
-    profile, the first two as numbers; ``treated_unit`` must be a string (model-
-    enforced); invalid hints are DROPPED and recorded in the family's
+    profile, the first two as numbers; values are numbers or dates; invalid
+    hints are DROPPED and recorded in the family's
     ``guidance_error`` — never a crash, and hints never overwrite an
     explicitly declared value (CLI/user declarations win). Returns the merged
     :class:`DeclaredInputs` used by the runner. Hints feed config ONLY — no

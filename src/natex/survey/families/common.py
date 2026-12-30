@@ -124,11 +124,13 @@ def treatment_columns(
     declared: DeclaredInputs | None = None,
     exclude: Collection[str] = (),
 ) -> list[str]:
-    """Every treatment to try: the declared one, else the guesses, then all 0/1 columns."""
+    """Every treatment to try: the declared one, else the guesses, then all 0/1 columns and
+    the single values of categories, whether or not an analyst thought of them."""
     if declared is not None and declared.treatment is not None:
         return [declared.treatment]
-    guesses = [g.column for g in intake.understanding.treatments]
-    both = dict.fromkeys((*guesses, *intake.profile.treatment_candidates))
+    p = intake.profile
+    guesses = [c for g in intake.understanding.treatments for c in p.stands_for(g.column)]
+    both = dict.fromkeys((*guesses, *p.treatment_candidates, *p.level_candidates))
     return [c for c in both if c in df.columns and c not in exclude]
 
 

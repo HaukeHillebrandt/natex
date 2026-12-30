@@ -26,14 +26,19 @@ _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 # days"), and words that make a stretch count from an event ("days since launch").
 _YEAR = {"year", "yr", "fy", "decade", "season"}
 _STAMP = {"date", "datetime", "timestamp"}
-_MOMENT = _YEAR | _STAMP | {"semester", "quarter", "qtr", "month", "week", "day", "wave", "round"}
+_MOMENT = _YEAR | _STAMP | {
+    "semester", "quarter", "qtr", "month", "week", "day", "wave", "round", "visit"}
 _STRETCH = {
     "time", "t", "period", "periods", "years", "yrs", "quarters", "months", "weeks", "days",
     "waves", "rounds",
 }
 _TIME = _MOMENT | _STRETCH
 _SINCE = {"since", "after", "before", "until"}
+_OVER = {  # hours worked last week, grade in the first year
+    "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third", "final",
+}
 _PARTS = {"month": 12, "mon": 12, "quarter": 4, "qtr": 4}
+_CYCLE = _PARTS | {"semester": 2, "week": 52, "day": 31}  # the last one, counted from 1
 _SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
 _PREPOSITIONS = {"of", "to", "in", "per", "for", "by", "from", "on", "at"}
 _NUMBERED = {"id", "index", "idx", "no", "nr", "num", "number"}
@@ -52,10 +57,25 @@ _THING = {
     "officer", "user", "customer", "client", "worker", "employee", "player", "team", "product",
     "brand", "sku", "unit", "entity",
 }
-_ROW = ID_WORDS | {"row", "no", "nr", "num", "number"}
+_KIND = {
+    "group", "category", "cat", "type", "kind", "race", "ethnicity", "religion", "nationality",
+    "occupation", "occ", "industry", "ind", "sector", "department", "dept", "ward", "division",
+    "classroom", "neighborhood", "neighbourhood", "cluster", "stratum",
+}
+# What is measured stays a number when a thing or a time follows: income household, age month.
+_HOW_MANY = {"n", "num", "number", "count"}
+_AMOUNT = _HOW_MANY | {
+    "age", "income", "wage", "salary", "price", "cost", "value", "revenue", "profit", "spend",
+    "spending", "budget", "debt", "gdp", "population", "pop", "size", "distance", "dist", "km",
+    "length", "height", "weight", "score", "grade", "gpa", "rank", "rating", "rate", "ratio",
+    "share", "pct", "percent", "total", "sum", "mean", "avg", "average", "median", "max", "min",
+    "amount", "volume", "density", "temperature", "temp", "rainfall", "enrollment", "experience",
+    "tenure",
+}
+_ROW = ID_WORDS | {"row", "rownames", "no", "nr", "num", "number"}
 _RECORD = {"case", "obs", "observation", "record", "seq", "sequence", "serial"}
 # Written as one word: studyid, countyfips, bcode. But grid, paid and opioid are no ids.
-_JOINED = re.compile(r"(?!.*(?:aid|oid)$)[a-z]+id|[a-z]+(?:fips|code)")
+_JOINED = re.compile(r"(?!.*(?:aid|oid)$)[a-z]+id|[a-z]+(?:fips?|code|nr)")
 _NO_ID = {
     "acid", "amid", "arid", "bid", "covid", "did", "fluid", "grid", "humid", "hybrid", "invalid",
     "kid", "lid", "lipid", "liquid", "mid", "morbid", "pyramid", "rapid", "skid", "solid", "valid",
@@ -127,6 +147,18 @@ def name_parts(name: str) -> tuple[list[str], list[str]]:
     words = [w.lower() for w in _WORD.findall(str(name))]
     cut = next((i for i, w in enumerate(words) if w in _PREPOSITIONS), len(words))
     return words[:cut], words[cut:]
+
+
+def _amounts(words: Collection[str]) -> bool:
+    """Do these words say how much or how many: an age, a price, hours, visits?"""
+    return any(w in _AMOUNT | _SHORT or len(w) > 3 and w[-1] == "s" and w[-2] not in "siu"
+               for w in words)
+
+
+def _others(words: Collection[str]) -> set[str]:
+    """The words that neither speak of time nor number something."""
+    return {w for w in words if not w.isdigit()} - _TIME - _NUMBERED - {
+        "n", "event", "relative", "calendar"}
 
 
 def _day_first(text: pd.Series) -> bool:
@@ -312,29 +344,34 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
 def _time_words(name: str) -> str | None:
     """How a column name speaks of time, read as whole words; None when it does not.
 
-    "stamp" (start date), "year" (birth year), "count" (week, survey wave, time), "since"
-    (days since launch) or "part" (year built: a year among other words). The last word
-    before a preposition says what is measured: a sales month is a month, but month sales
-    are sales; and the time to failure, benefit days, years of education or the time
-    since one's own last visit are lengths of time, which are measurements.
+    "stamp" (start date), "year" (birth year), "count" (week, survey wave, time), "several"
+    (weeks), "since" (days since launch), "part" (year built: a year among other words),
+    "place" (birth month) or "amount" (sales month). The last word before a preposition says
+    what is measured: a birth month is a month, but month sales are sales; and the time to
+    failure, benefit days, years of education, hours worked last week or the time since one's
+    own last visit are lengths of time or amounts, which are measurements.
     """
     words, rest = name_parts(name)
     said = name_words(name)
     if _SINCE & said and said & (_TIME | _SHORT):
-        return None if said & {"birth", "last"} else "since"
+        lead = words[:next(i for i, w in enumerate([*words, *rest]) if w in _SINCE)]
+        return None if _others(lead) - _SHORT or said & {"birth", "last"} else "since"
     if len(words) > 1 and words[-1] in _SHORT and words[-2] in {"time", "t"}:
         words.pop()  # time (hours)
     rest, numbered = set(rest), set(words) & _NUMBERED
     head = [w for w in words if w not in _NUMBERED]
-    if not head or rest & _TIME:  # day of week, year to date
+    if not head or rest & _TIME or {"visit", "id"} <= said:  # day of week, year to date
         return None
     if head[-1] in _STRETCH:
-        others = set(head) - _TIME - {"event", "relative", "calendar"}
-        if others or rest or numbered and head[-1].endswith("s"):
+        if _others(head) or rest or numbered and head[-1].endswith("s"):
             return None
         return "count" if head[-1] in {"time", "t", "period"} else "several"
     if head[-1] in _MOMENT:
-        return "stamp" if head[-1] in _STAMP else "year" if head[-1] in _YEAR else "count"
+        if head[-1] in _STAMP:
+            return "stamp"
+        if _amounts(words[:-1]) or len(head) > 2 and head[-2] in _OVER:
+            return "amount"
+        return "year" if head[-1] in _YEAR else "place" if _others(head) else "count"
     return "part" if set(head) & _YEAR else None
 
 
@@ -375,9 +412,9 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
 
     Name and values must agree. The name is read as whole words (:func:`_time_words`), so
     "candidate" and "sentiment" say nothing about time; the values have to count on or
-    lie in the calendar, so a score called t_1 or weeks_z stays a score. Two kinds of values
-    need no name: decimal years that are whole days, and years of the 20th and 21st
-    century that follow each other and repeat.
+    lie in the calendar, so a score called t_1 or weeks_z stays a score, and a sales month is
+    a month only if it runs from 1 to 12. Two kinds of values need no name: decimal years that
+    are whole days, and years of the 20th and 21st century that follow each other and repeat.
     """
     v = x[np.isfinite(x)]
     if v.size == 0:
@@ -387,15 +424,25 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
     said, words, u = _time_words(name), name_words(name), np.unique(v)
     whole = bool(np.all(v == np.round(v)))
     if said is None:
-        return bool(whole and u.size >= 5 and u[0] >= 1900 and u[-1] <= 2035 and _counts(v)
-                    and (v.size >= 2 * u.size or _in_order(v)))
-    if set(u) <= {0.0, 1.0}:  # before and after; "T" and "first year" are answers instead
-        return not words - _TIME - _NUMBERED and words != {"t"}
+        if not whole or u[0] < 1900 or u[-1] > 2035 or _amounts(words) or is_code(name, v):
+            return False
+        if u.size < 5:  # two waves of a survey, in 1992 and 1993
+            return bool(u.size > 1 and v.size >= 10 * u.size and np.diff(u).max() <= 10)
+        return _counts(v) and (v.size >= 2 * u.size or _in_order(v))
+    if set(u) <= {0.0, 1.0}:  # before and after; "T", "visit" and "first year" are answers
+        return words <= _TIME | _NUMBERED and not words <= {"t", "visit"}
+    cycle = next((_CYCLE[w] for w in reversed(name_parts(name)[0]) if w in _CYCLE), 0)
+    if said == "amount":
+        return whole and bool(
+            u[0] == 1 and cycle <= u[-1] <= 1.02 * cycle and u.size >= 0.9 * cycle if cycle
+            else u[0] >= 1800 and u[-1] <= 2100)
     if said in ("year", "stamp", "part") and u[0] >= 1000 and u[-1] <= 2300:
         return whole or said != "part"
     if said in ("since", "stamp") and whole:
         return True
     if said == "several" and not _evenly(v):  # weeks worked, years in office: lengths of time
+        return False
+    if said == "place" and cycle and u[0] > 1 and u[-1] > 1.02 * cycle:  # power (per) day: 20 to 45
         return False
     return said != "part" and (_counts(v) or _in_order(v))
 
@@ -404,16 +451,26 @@ def is_code(name: str, x: np.ndarray) -> bool:
     """Whether a column of numbers names things: person_id 1007, state 36, numbered rows.
 
     A code measures nothing, so nothing can jump along it and it is no outcome either.
-    The last word of the name decides, so patient_age and class_size are measured. An
-    "index" is a code only where it numbers the rows; a price index is not.
+    The last word of the name decides, so patient_age and class_size are measured, and so is
+    age_patient, since an age comes first. An "index" is a code only where it numbers the
+    rows; a price index is not. A period is a clock even if it is called time_id, and a column
+    of 0 and 1 is an answer.
     """
     v = x[np.isfinite(x)]
+    if np.any(v != np.round(v)) or set(np.unique(v)) <= {0.0, 1.0}:
+        return False
+    if re.fullmatch(r"X?[.\d]*", str(name)):  # R calls the numbers of the rows X, X1 or ...1
+        return np.array_equal(v, np.arange(1.0, v.size + 1))
     words, rest = name_parts(name)
     words = [w for w in words if not w.isdigit()]
-    if v.size == 0 or not words or np.any(v != np.round(v)):
+    if not words or words[0] in _HOW_MANY and len(words) > 1:
         return False
-    if _ID & set(words) or words[-1] in _CODE | _THING:
+    if _time_words(name) is not None and is_calendar_counter(name, v):
+        return False
+    if _ID & set(words) or words[-1] in _CODE | _KIND:
         return True
+    if words[-1] in _THING:
+        return not _amounts([w for w in words[:-1] if w != "sales"])  # a sales region is a region
     if _JOINED.fullmatch(words[-1]) and words[-1] not in _NO_ID:
         return v.min() >= 0 and np.unique(v).size > 12  # and not a number of young kids
     if rest or not (_ROW | _RECORD) & set(words):
@@ -423,6 +480,18 @@ def is_code(name: str, x: np.ndarray) -> bool:
         return set(words) <= {"no", "nr"} and values.size >= 10 and np.mean(
             count == np.median(count)) >= 0.9
     return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
+
+
+def is_unit_number(name: str, x: np.ndarray) -> bool:
+    """Whether the numbers of a panel's unit only tell the units apart.
+
+    City 7 is no more than city 6, so nothing can jump along such numbers. They start at 0
+    or 1 or have uneven gaps. Ages or distances, which can also be the units of a panel, are
+    named after what they measure or come in even steps from elsewhere.
+    """
+    words, u = name_words(name), np.unique(x[np.isfinite(x)])
+    counted = u[0] in (0, 1) and u.size >= 0.6 * (u[-1] - u[0] + 1)
+    return bool(words & ID_WORDS or (counted or not _counts(u)) and not _amounts(words))
 
 
 def code_text(x: np.ndarray) -> pd.Series:
@@ -566,16 +635,17 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
 
 
 def read_value(raw: object, date: bool = False) -> float:
-    """A number or a date ("2022-11-30", "May 2023", "2023Q2") on the scale of the tables.
+    """A number or a date ("$1,200", "2022-11-30", "2023Q2") on the scale of the tables.
 
     ``date`` says that the column holds dates, so that 202305 is May 2023 there as well.
     """
     try:
         value = float(raw)  # type: ignore[arg-type]
-        when = _coded_dates(np.array([value])) if date else None
-        return value if when is None else float(when[0])
+        read = [_coded_dates(np.array([value]))] if date else []
     except (TypeError, ValueError):
-        when = parse_dates(pd.Series([str(raw)]))
-    if when is None or not np.isfinite(when[0]):
+        value, cell = np.nan, pd.Series([str(raw)])
+        read = [parse_dates(cell), parse_numbers(cell)]
+    value = next((float(x[0]) for x in read if x is not None), value)
+    if not np.isfinite(value):
         raise ValueError(f"neither a number nor a date: {raw!r}")
-    return float(when[0])
+    return value
