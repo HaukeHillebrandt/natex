@@ -397,6 +397,18 @@ def test_a_bend_that_may_be_a_curve_is_not_called_nothing():
     assert calm.count("null") >= 11, calm
 
 
+def test_the_figure_gets_a_title_that_agrees_with_the_verdict():
+    titles = {}
+    for seed, change in ((0, 1.0), (1, 6.0), (0, 0.0)):
+        res, art = ask(short_series(seed, change), {"month": 15.0}, seed)
+        titles[res.status] = art["cutoffs"][0]["headline"]
+        assert res.status == "null" or res.reason.startswith(titles[res.status])
+    assert titles == {
+        "inconclusive": "The trend in y is not the same before and after month = 15",
+        "credible": "The trend in y bends upward in month 15",
+        "null": "No clear change in y at month = 15"}
+
+
 def test_a_bend_one_reading_away_is_still_at_the_named_date():
     """Two bends one month apart differ in a single reading. A jump a month earlier does not."""
     for months, change, seed in ((40, 1.0, 53), (40, 2.0, 119), (30, 2.0, 22), (30, 2.0, 97)):

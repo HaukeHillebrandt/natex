@@ -115,6 +115,17 @@ def _rare_between(x: np.ndarray, c: float, gap: tuple[float, float]) -> bool:
     return False
 
 
+def _rare_along_the_line(b: Boundary, unit: np.ndarray | None) -> bool:
+    """The same for a boundary in several variables, continued through the whole table: the
+    neighbourhood in which it was found is too narrow to show two separate clouds."""
+    z = np.stack([v.values for v in b.running], axis=1)
+    x = countable(((z - b.center) / np.where(b.scale > 0, b.scale, 1.0)) @ b.normal + b.cutoff,
+                  b.cutoff, unit)
+    below, above = x[x < b.cutoff], x[x >= b.cutoff]
+    return (min(below.size, above.size) > 0
+            and _rare_between(x, b.cutoff, (float(below.max()), float(above.min()))))
+
+
 def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
@@ -126,7 +137,7 @@ def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str 
     rule without exceptions, shows that the variable came first.
     """
     x = countable(b.position, b.cutoff, unit)
-    if _rare_between(x, b.cutoff, b.gap):
+    if _rare_between(x, b.cutoff, b.gap) or len(b.running) > 1 and _rare_along_the_line(b, unit):
         return "hardly any row lies near the cutoff although many lie on both sides of it"
     if b.rule:
         return None  # a result would overlap between treated and untreated rows
@@ -184,8 +195,10 @@ def examine(
 def _no_jump(d: Design) -> str | None:
     """Why the treatment does not clearly jump at this place."""
     b = d.boundary
-    if b.rule:
+    if b.decides:
         return None
+    # no exception among a hundred neighbours is no rule: two groups that lie apart, like the
+    # treated and the others along a result of the treatment, do that as well
     if not b.p_sharp <= ALPHA:
         return (f"but a steep smooth curve describes this as well as a cutoff "
                 f"(p = {b.p_sharp:.2g})")

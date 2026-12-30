@@ -150,6 +150,25 @@ def fit_untreated(
     return UntreatedFit(y0, change, treated)
 
 
+def _mean_by(key: np.ndarray, size: int, v: np.ndarray, use: np.ndarray) -> np.ndarray:
+    """Mean of ``v`` over the records in use, per value of ``key``; NaN where there are none."""
+    n = np.bincount(key[use], minlength=size)
+    total = np.bincount(key[use], weights=v[use], minlength=size)
+    return np.where(n > 0, total / np.maximum(n, 1), np.nan)
+
+
+def _own_level(
+    panel: CategoricalPanel, v: np.ndarray, path: np.ndarray, before: np.ndarray
+) -> np.ndarray:
+    """(n,) how far each record's unit lies above ``path``, on average over the records ``before``.
+
+    With a level of its own for every unit of a group, a unit that enters late or leaves
+    early does not look like a movement of the group. NaN for a unit without such a record.
+    """
+    use = before & np.isfinite(v) & np.isfinite(path)
+    return _mean_by(panel.unit, len(panel.unit_values), v - path, use)[panel.unit]
+
+
 def _counterfactual(
     panel: CategoricalPanel,
     y: np.ndarray,
@@ -161,10 +180,11 @@ def _counterfactual(
     """Eqs 6.18/6.20 counterfactual ``(y0_hat, alpha, pre_mse, n_undefined_times)``.
 
     ``y0_hat`` aligns with the ``s_tau`` records in panel order. It is imputed from
-    unit and period levels when the table has a unit column (``impute=False`` skips
-    that, for ranking many candidate controls), else ``alpha`` plus the control mean
-    at each time. All denominators are counts of records actually summed; a time
-    with zero control records yields NaN — never 0.
+    unit and period levels when the table has a unit column. ``impute=False``, for
+    ranking many candidate controls, takes the control mean at each time plus the
+    unit's own distance from it. Without a unit column it is ``alpha`` plus the control
+    mean. All denominators are counts of records actually summed; a time with zero
+    control records yields NaN — never 0.
     """
     finite = np.isfinite(y)
     _, code = np.unique(panel.t, return_inverse=True)
@@ -184,10 +204,13 @@ def _counterfactual(
         alpha = float("nan")
 
     tau_idx = np.flatnonzero(tau_mask)
-    if impute and panel.unit_name is not None:
+    if panel.unit_name is None:
+        y0_hat = alpha + c_mean[code[tau_idx]]
+    elif impute:
         y0_hat = fit_untreated(panel, y, tau_mask, ctrl_mask, t0).y0[tau_idx]
     else:
-        y0_hat = alpha + c_mean[code[tau_idx]]
+        path = c_mean[code]
+        y0_hat = (path + _own_level(panel, y, path, tau_pre))[tau_idx]
 
     tau_t_present = np.bincount(code[tau_mask], minlength=n_t) > 0
     n_undefined = int(np.count_nonzero(tau_t_present & (c_cnt == 0)))
@@ -230,35 +253,32 @@ def dd_control(panel: CategoricalPanel, discovery: DiDDiscovery) -> ControlResul
     )
 
 
-def _unit_paths(panel: CategoricalPanel, v: np.ndarray, tau_mask: np.ndarray):
-    """Mean of ``v`` per unit and time (NaN where unobserved), and the group's mean path."""
-    finite = np.isfinite(v)
-    _, code = np.unique(panel.t, return_inverse=True)
-    n_t, n_units = int(code.max()) + 1, len(panel.unit_values)
-
-    def mean(use: np.ndarray, key: np.ndarray, size: int) -> np.ndarray:
-        n = np.bincount(key[use], minlength=size)
-        return np.where(n > 0, np.bincount(key[use], weights=v[use], minlength=size)
-                        / np.maximum(n, 1), np.nan)
-
-    paths = mean(finite, panel.unit * n_t + code, n_units * n_t).reshape(n_units, n_t)
-    return paths, mean(finite & tau_mask, code, n_t), code
+def _donor_paths(panel: CategoricalPanel, v: np.ndarray, donors: np.ndarray, fitted: np.ndarray):
+    """Each donor's own mean over the times ``fitted``, and its (donors, times) path from there."""
+    times, code = np.unique(panel.t, return_inverse=True)
+    n_t, n_units = times.size, len(panel.unit_values)
+    paths = _mean_by(panel.unit * n_t + code, n_units * n_t, v, np.isfinite(v))
+    paths = paths.reshape(n_units, n_t)[donors]
+    with np.errstate(invalid="ignore"):
+        level = paths[:, fitted].mean(axis=1)
+        return level, paths - level[:, None]
 
 
 def synthetic_prediction(
     panel: CategoricalPanel, v: np.ndarray, tau_mask: np.ndarray, control: ControlResult
 ) -> np.ndarray:
-    """The group's pre-period level plus the weighted movements of the donors.
+    """Each treated unit's own level before the date plus the weighted movements of the donors.
 
-    Every unit is measured from its own mean over the fitted pre-periods, so a group
+    Every donor is measured from its own mean over the fitted pre-periods, so a group
     whose level lies outside the donors' range can still be matched on its movements.
-    One value per time; NaN where donors with more than 10% of the weight are missing.
+    One value per ``s_tau`` record; NaN where donors with more than 10% of the weight
+    are missing.
     """
-    paths, own, _ = _unit_paths(panel, np.asarray(v, dtype=float), tau_mask)
-    donors, fitted = paths[control.extras["control_units"]], control.extras["fitted_times"]
-    with np.errstate(invalid="ignore"):
-        moves = donors - donors[:, fitted].mean(axis=1, keepdims=True)
-    return own[fitted].mean() + weighted_counterfactual(moves, control.weights)
+    v, fitted = np.asarray(v, dtype=float), control.extras["fitted_times"]
+    code = np.unique(panel.t, return_inverse=True)[1]
+    moves = _donor_paths(panel, v, control.extras["control_units"], fitted)[1]
+    path = weighted_counterfactual(moves, control.weights)[code]
+    return (path + _own_level(panel, v, path, tau_mask & fitted[code]))[tau_mask]
 
 
 def synthetic_control(panel: CategoricalPanel, discovery: DiDDiscovery) -> ControlResult:
@@ -268,10 +288,12 @@ def synthetic_control(panel: CategoricalPanel, discovery: DiDDiscovery) -> Contr
     switched, restricted to the DONOR POOL of units with finite-y records at
     every pre-period time where the treated subset has records (Abadie's
     balanced-donor requirement; ``extras["n_donors_dropped"]`` counts the
-    exclusions). Each unit is measured from its own pre-period mean, and weights
+    exclusions). Each unit is measured from its own pre-period level, and weights
     ``w >= 0, sum(w) = 1`` minimize the squared distance between the group's
     path and the weighted donor paths over those times, solved as
-    non-negative least squares (deterministic).
+    non-negative least squares (deterministic). If units join or leave the group
+    before the date, their levels depend on the mix and the mix on their levels:
+    the two are repeated until they agree.
 
     DOCUMENTED DEVIATION: outcome-only pre-fit; Abadie et al.'s covariate
     V-weights are not implemented. Missing donor cells are renormalized away
@@ -298,27 +320,34 @@ def synthetic_control(panel: CategoricalPanel, discovery: DiDDiscovery) -> Contr
 
     if ctrl_units.size == 0:
         return _fail("no comparison unit that kept its policy")
-    paths, own, code = _unit_paths(panel, y, tau_mask)
-    fitted = (np.unique(panel.t) < discovery.t0) & np.isfinite(own)
+    times, code = np.unique(panel.t, return_inverse=True)
+    before = tau_mask & np.isfinite(y) & (panel.t < discovery.t0)
+    fitted = np.bincount(code[before], minlength=times.size) > 0
     if not fitted.any():
         return _fail("no pre-period times with s_tau records")
-    complete = np.isfinite(paths[ctrl_units][:, fitted]).all(axis=1)
+    donor_level, moves = _donor_paths(panel, y, ctrl_units, fitted)
+    complete = np.isfinite(donor_level)
     n_dropped = int((~complete).sum())
-    ctrl_units = ctrl_units[complete]
+    ctrl_units, donor_level, moves = ctrl_units[complete], donor_level[complete], moves[complete]
     if ctrl_units.size == 0:
         return _fail("no control unit has records at every s_tau pre-period time")
 
-    donors = paths[ctrl_units][:, fitted]
-    fit = fit_simplex_weights(
-        own[fitted] - own[fitted].mean(), (donors - donors.mean(axis=1, keepdims=True)).T
-    )
+    path, own = moves.mean(axis=0), np.full(int(fitted.sum()), np.inf)
+    for _ in range(20):
+        level = _own_level(panel, y, path[code], before)
+        last, own = own, _mean_by(code, times.size, y - level, before)[fitted]
+        own = own - own.mean()
+        if np.abs(own - last).max() <= 1e-6 * np.abs(own).max():
+            break
+        fit = fit_simplex_weights(own, moves[:, fitted].T)
+        path = fit.weights @ moves
     result = ControlResult(
         method="synthetic",
         y0_hat=np.empty(0),
         pre_mse=float("inf"),
         control_mask=None,
         weights=fit.weights,
-        alpha=float(own[fitted].mean() - fit.weights @ donors.mean(axis=1)),
+        alpha=float(np.nanmean(level[before]) - fit.weights @ donor_level),
         extras={
             "control_units": ctrl_units,
             "control_unit_values": np.asarray(panel.unit_values)[ctrl_units],
@@ -330,10 +359,10 @@ def synthetic_control(panel: CategoricalPanel, discovery: DiDDiscovery) -> Contr
             "note": "outcome-only pre-fit; Abadie covariate V-weights not implemented",
         },
     )
-    y0 = synthetic_prediction(panel, y, tau_mask, result)
-    result.y0_hat = y0[code[tau_mask]]
+    result.y0_hat = synthetic_prediction(panel, y, tau_mask, result)
+    there = code[tau_mask]
     result.extras["n_undefined_times"] = int(
-        np.count_nonzero(~np.isfinite(y0[np.unique(code[tau_mask])]))
+        np.setdiff1d(there, there[np.isfinite(result.y0_hat)]).size
     )
     resid = (y[tau_mask] - result.y0_hat)[panel.t[tau_mask] < discovery.t0]
     if np.isfinite(resid).any():

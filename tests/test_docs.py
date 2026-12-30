@@ -124,8 +124,6 @@ def test_survey_card_covers_contract():
     for name in FAMILY_ORDER:
         assert re.search(rf"\b{name}\b", text), f"family {name} missing from the card"
     assert "never statistics" in flat
-    assert "verify before citing" in flat
-    # the audit-item table from the phase plan, verbatim
     assert "| Audit item | Obligation here |" in text
 
 

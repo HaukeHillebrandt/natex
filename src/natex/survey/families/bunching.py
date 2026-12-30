@@ -139,7 +139,7 @@ def run_bunching(
             corrected_jump_p=float(q_jump), jump_note=t.reason, n=e.n,
             n_left=int((x < value).sum()), n_right=int((x >= value).sum()))
         drawing = dict(
-            key=key, column=col, values=x, threshold=value, p_value=e.p_value, status=status,
+            key=key, headline=jump.headline if jump else reason.split(":")[0], column=col, values=x, threshold=value, p_value=e.p_value, status=status,
             edges=e.edges, observed=e.observed, expected=e.expected, window=e.window, table=table,
             finding=jump)
         answers.append((key, row, drawing))
@@ -149,7 +149,7 @@ def run_bunching(
     diagnostics["per_threshold"] = {key: row for key, row, _ in answers}
     artifacts["thresholds"] = [drawing for *_, drawing in answers]
     head = answers[0][1]
-    also = [row["reason"].split(":")[0] for _, row, _ in answers[1:] if row["status"] == "credible"]
+    also = [d["headline"] for *_, d in answers[1:] if d["status"] == "credible"]
     return FamilyResult(
         "bunching", head["status"], head["reason"] + (f" Also: {'; '.join(also)}." if also else ""),
         key_numbers={k: head[k] for k in (

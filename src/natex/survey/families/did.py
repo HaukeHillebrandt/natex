@@ -246,6 +246,26 @@ def read_setting(
     return best
 
 
+def _reached_all_alike(
+    q: Policy, p: Policy, unit: np.ndarray, begin: pd.Series, usual: float, t: np.ndarray
+) -> bool:
+    """Is another policy as common where p applies as elsewhere, so that it cannot explain p?
+
+    "Women since 1994" are half of the people in every state, with or without a law of its own.
+    True if q differs within units and periods, and its share among the rows of the treated
+    units rose by the same as among the others, to a tenth of all rows.
+    """
+    ok = np.isfinite(p.on) & np.isfinite(q.on)
+    d = pd.DataFrame({"u": unit, "t": t, "q": q.on == 1})[ok]
+    of_one_kind = d.groupby(["u", "t"])["q"].agg(["min", "max"])
+    if np.mean(of_one_kind["min"] != of_one_kind["max"]) < 0.02:
+        return False
+    start = d["u"].map(begin)
+    treated = np.isfinite(start)
+    share = d["q"].groupby([treated, d["t"] >= start.where(treated, usual)]).mean()
+    return share.size == 4 and abs(share.iloc[3] - share.iloc[2] - share.iloc[1] + share.iloc[0]) < 0.1
+
+
 def without_other_policies(
     p: Policy, policies: list[Policy], df: pd.DataFrame, t: np.ndarray
 ) -> tuple[Policy, list[str]]:
@@ -253,6 +273,7 @@ def without_other_policies(
 
     It survives while at least half of the treated units keep their date and a period
     before it, and at least half of the others are seen before and after the usual date.
+    What reached the treated units and the others alike moved both, and stays.
     Returns the policy and the names of others that could not be separated from it.
     """
     unit = pd.factorize(df[p.unit])[0]
@@ -271,7 +292,7 @@ def without_other_policies(
     on, mixed = p.on, []
     enough = np.ceil(intact(on) / 2)
     for q in policies:
-        if q is p or q.column == p.column:
+        if q is p or q.column == p.column or _reached_all_alike(q, p, unit, begin, usual, t):
             continue
         trial = np.where(q.on == 1, np.nan, on)
         if np.all(intact(trial) >= enough):
@@ -440,7 +461,7 @@ class Pair:
     corrected_p: float = float("nan")
     n_treated: int = 0
     n_control: int = 0
-    reachable_p: float = 0.0  # no evidence can push the p-value below this
+    reachable_p: float = 0.0  # no evidence can push the (corrected) p-value below this
     checks: str = ""
     reason: str | None = None
     test: Test | None = None
@@ -856,6 +877,22 @@ def _best(pairs: list[Pair]) -> Pair | None:
     return max(shown, key=lambda p: abs(p.finding.effect.estimate) / p.finding.effect.se)
 
 
+def _correct(pairs: list[Pair]) -> None:
+    """Corrected p-values: Benjamini-Hochberg over all pairs of policy and outcome.
+
+    Traits that share a date with a change for everybody ("women since the tax reform") make many
+    candidates and are seldom the answer. They are corrected on their own, or a policy that the
+    table records would be lost among them. Each of the two sides then gets half of the 5%.
+    """
+    sides = [[p for p in pairs if p.source.trait == trait] for trait in (False, True)]
+    sides = [side for side in sides if any(np.isfinite(p.p_value) for p in side)]
+    for side in sides:
+        for p, q in zip(side, benjamini_hochberg(np.array([p.p_value for p in side])),
+                        strict=True):
+            p.corrected_p = float(np.minimum(1.0, q * len(sides)))
+            p.reachable_p = min(1.0, p.reachable_p * len(side) * len(sides))
+
+
 def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str]:
     r = s.reading
     policies = [p for p in pairs if p.policy != UNRECORDED]
@@ -892,10 +929,10 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
         return "null", f"no group's outcome left the path of the others ({p} at best)"
     lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
     lead += f" ({best.unit}, {best.date})"
-    if all(q.reachable_p * len(pairs) > ALPHA for q in policies if np.isfinite(q.p_value)):
+    if all(q.reachable_p > ALPHA for q in policies if np.isfinite(q.p_value)):
         return "inconclusive", (
             f"{lead}: with so few units and {tried}, chance alone reaches "
-            f"p = {min(1.0, best.reachable_p * len(pairs)):.2g}, whatever the policy did")
+            f"p = {best.reachable_p:.2g}, whatever the policy did")
     if best.failed:
         return "null", f"{lead}, but {best.failed[0].detail} ({p} at best)"
     return "design", f"{lead}, but no outcome clearly moved ({p} at best)"
@@ -949,8 +986,7 @@ def run_did(
             tried = {p.name: f"{p.column} = 1" if p.guessed else p.column for p in guesses}
             for p in pairs:
                 p.group, p.policy = tried[p.policy], UNRECORDED
-        for p, q in zip(pairs, benjamini_hochberg(np.array([p.p_value for p in pairs]))):
-            p.corrected_p = float(q)
+        _correct(pairs)
     elif not r.everyone:
         table, pairs = _breaks(df, s, fam_rng)
     if pairs:
