@@ -1,12 +1,14 @@
 """The whole sweep: planted effects come back, noise stays quiet."""
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 import natex
+from natex.sweep.columns import build_table
 from natex.sweep.runner import sweep
 
 
@@ -243,3 +245,15 @@ def test_only_the_named_cutoffs_when_not_searching():
     assert set(res.tests["label"]) == {"the pass mark"}
     assert [f.test.target for f in res.findings] == ["pay"]
     assert res.findings[0].headline == "A jump in pay at score = 60"
+
+
+def test_a_table_typed_by_the_caller_is_used_as_it_is():
+    """Whoever knows that a column is a clock can say so before the sweep."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"step": np.arange(120.0), "y": rng.normal(size=120)})
+    table = build_table(df)
+    assert table["step"].kind == "numeric"
+    table.variables = [replace(v, kind="time") if v.key == "step" else v for v in table.variables]
+    asked = dict(rng=rng, at=[("step", 60.0, "")], search=False, designs=("rd", "its"))
+    assert set(sweep(df, **asked).tests.design) == {"rd"}
+    assert set(sweep(table, **asked).tests.design) == {"its"}

@@ -205,9 +205,9 @@ def test_kink_outcome_guess_skips_declared_design_columns_and_counters(tmp_path)
         budget=_BUDGET, unit="sector", cutoffs={"x0": 0.5},
     )
 
-    per_cutoff = res.families["kink"].diagnostics.get("per_cutoff", {})
-    assert per_cutoff, res.families["kink"].reason
-    assert per_cutoff["x0"]["outcome"] == "y"
+    kink = res.families["kink"]
+    assert list(kink.diagnostics["per_cutoff"]) == ["x0"], kink.reason
+    assert {t["outcome"] for t in kink.diagnostics["tests"]} == {"y"}
 
 
 def test_rdd_family_flags_mechanical_time_step_rediscovery(tmp_path):
@@ -416,46 +416,36 @@ def _calendar_series(n=240, kink=0.0, curve=0.0, seed=0):
     return pd.DataFrame({"year": t, "y": y + 0.1 * rng.standard_normal(n)})
 
 
-def test_calendar_time_kink_is_gated_by_placebo_calibration_not_hc1(tmp_path):
-    """Issue #51: on a smooth convex series HC1 finds a 'kink' at almost any
-    date. The gate for a calendar-time running variable is the placebo-
-    calibrated p over shifted cutoffs; the HC1 p is reported as nominal only."""
+def test_smooth_growth_does_not_bend_at_a_declared_date(tmp_path):
+    """Issue #51: on a smooth convex series HC1 finds a 'kink' at almost any date."""
     res = survey(_calendar_series(curve=0.25), rng=np.random.default_rng(0),
                  out_dir=tmp_path / "out", cutoffs={"year": 2015.0})
     kink = res.families["kink"]
-    pc = kink.diagnostics["per_cutoff"]["year"]
-    assert pc["inference"] == "placebo_calibrated"
-    assert pc["n_placebos"] >= 19
-    assert pc["nominal_p"] < 0.05  # the oversized HC1 p
-    assert pc["placebo_calibrated_p"] > 0.05  # the honest one
+    assert kink.diagnostics["per_cutoff"]["year"]["read_as"] == "time"
     assert kink.status == "null", (kink.status, kink.reason)
-    assert "placebo" in kink.reason
-    assert kink.key_numbers["placebo_calibrated_p"] == pc["placebo_calibrated_p"]
+    assert kink.key_numbers["corrected_p"] > ALPHA
 
 
 def test_calendar_time_kink_with_a_real_bend_stays_credible(tmp_path):
     res = survey(_calendar_series(kink=2.0), rng=np.random.default_rng(0),
                  out_dir=tmp_path / "out", cutoffs={"year": 2015.0})
     kink = res.families["kink"]
-    pc = kink.diagnostics["per_cutoff"]["year"]
-    assert pc["placebo_calibrated_p"] <= 0.05
     assert kink.status == "credible", (kink.status, kink.reason)
+    assert "Jan 2015" in kink.reason
+    assert abs(kink.key_numbers["effect"] - 2.0) < 0.1
+    assert kink.key_numbers["effect_in"] == "y per year"
 
 
-def test_calendar_time_kink_with_too_few_placebo_positions_is_inconclusive(tmp_path):
-    """16 quarterly values (4 rows each) cannot host 19 placebo cutoffs: the
-    floor 1/(n+1) sits above alpha, so the cutoff is not gateable."""
+@pytest.mark.parametrize("bend, status", [(0.0, "null"), (1.0, "credible")])
+def test_sixteen_quarters_are_enough_for_a_clear_bend(tmp_path, bend, status):
+    """The test no longer needs 19 other dates, so a short series can be answered."""
     rng = np.random.default_rng(1)
     q = np.repeat(2020.0 + np.arange(16) / 4.0, 4)
-    df = pd.DataFrame({"year": q, "y": 0.5 * (q - 2020.0) + 0.05 * rng.standard_normal(q.size)})
-    res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
-                 cutoffs={"year": 2022.0})
+    y = 0.5 * (q - 2020.0) + bend * np.maximum(q - 2022.0, 0) + 0.05 * rng.standard_normal(q.size)
+    res = survey(pd.DataFrame({"year": q, "y": y}), rng=np.random.default_rng(0),
+                 out_dir=tmp_path / "out", cutoffs={"year": 2022.0})
     kink = res.families["kink"]
-    pc = kink.diagnostics["per_cutoff"]["year"]
-    assert pc["n_placebos"] < 19
-    assert pc["min_attainable_p"] > ALPHA
-    assert kink.status == "inconclusive", (kink.status, kink.reason)
-    assert "placebo" in kink.reason
+    assert kink.status == status, (kink.status, kink.reason)
 
 
 def test_dates_and_answers_survive_the_whole_survey(tmp_path):

@@ -61,8 +61,9 @@ class Variable:
             return "n/a"
         if self.transform == "date":
             return decimal_year_to_date(x).strftime("%b %Y")
-        if self.kind == "time":
-            return f"{x:.0f}" if abs(x - round(x)) < 1e-9 else f"{x:.1f}"
+        if self.kind == "time":  # "2015", but "month 60": a bare count says little
+            number = f"{x:.0f}" if abs(x - round(x)) < 1e-9 else f"{x:.1f}"
+            return number if 1000 <= x <= 2300 else f"{self.key} {number}"
         if self.transform == "log10":
             return format_number(10.0**x)
         return format_number(x)

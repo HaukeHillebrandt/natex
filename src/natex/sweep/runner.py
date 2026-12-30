@@ -376,7 +376,7 @@ def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float,
 
 
 def sweep(
-    df: pd.DataFrame,
+    df: pd.DataFrame | ColumnTable,
     *,
     rng: np.random.Generator | None = None,
     ignore: Sequence[str] = (),
@@ -398,6 +398,8 @@ def sweep(
 
     Parameters
     ----------
+    df : the data; or a table that was typed before (:func:`natex.sweep.columns.build_table`),
+        for a caller who knows more about the columns than their names and values say.
     rng : one generator for every random draw (default: seed 0, so runs repeat).
     ignore : columns to leave out, e.g. ids or columns computed from others.
     running, targets, groups, designs : restrict the search (default: everything).
@@ -416,7 +418,7 @@ def sweep(
     """
     rng = np.random.default_rng(0) if rng is None else rng
     workers = max(1, min(int(workers), os.cpu_count() or 1))
-    table = build_table(df, ignore=list(ignore), rows=rows)
+    table = df if isinstance(df, ColumnTable) else build_table(df, ignore=list(ignore), rows=rows)
     rel = relations(table)
     known = _cutoffs(df, table, at)
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)

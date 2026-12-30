@@ -1,59 +1,553 @@
-"""Kink family: slope changes at declared cutoffs."""
+"""Kink family: what changes at the cutoffs and dates you named?
+
+Every outcome is tested at every named point for a jump in its level and for a bend in its
+trend, with the calibrated tests of :mod:`natex.sweep`: a curved background, autocorrelation
+along time, repeated rows of one unit, and one correction for all the questions asked. A
+change counts as credible only when
+
+* it sits at the named point, not at a clearer break somewhere else,
+* rows do not pile up on one side of the point, where they could have chosen their side,
+* no column that is not an outcome changes there too and explains it,
+* a bend along time is abrupt: a smooth curve must not describe it just as well.
+
+A column that follows the running variable exactly (a benefit schedule, an age limit) is the
+policy itself and never an outcome. Its own change at the point is the first stage, and the
+bend in an outcome over the bend in the policy is the effect of one unit of the policy.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from natex.data.parse import is_calendar_counter
 from natex.intake.analyst import IntakeReport
-from natex.kink import placebo_calibrated_p, placebo_kinks, regression_kink, sensitivity_grid
+from natex.kink import regression_kink
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
     ALPHA,
     FamilyResult,
-    MIN_PLACEBO_CUTOFFS,
     NO_OUTCOME_REASON,
-    PLACEBO_GRID_TARGET,
-    first_outcome_guess,
-    holm,
     numeric_columns,
-    time_like_columns,
-    two_sided_p,
+    outcome_columns,
 )
-from natex.survey.registry import DeclaredInputs, FAMILIES
+from natex.survey.registry import FAMILIES, DeclaredInputs
+from natex.sweep.breaks import bin_series, scan_breaks
+from natex.sweep.columns import ColumnTable, Panel, Variable, build_table, format_number
+from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, relations, run_job
+from natex.sweep.findings import Effect, Finding, examine
+from natex.sweep.local import LocalFit, local_fit, with_control
+from natex.sweep.runner import sweep
 
+NEAR = 0.015  # a break this close (share of the range) is still at the named point
+SORTED = 0.01  # a jump in the number of rows this clear means that rows chose their side
+ENOUGH_UNITS = 20  # with fewer repeatedly observed units their differences look like changes
+MOST = 12  # changes examined per point, clearest first
+NAN = float("nan")
 
-_CALENDAR_KINK_CAVEAT = (
-    "the running variable {col!r} is calendar time: this kink is a before/after "
-    "slope contrast gated on the placebo-calibrated p over shifted cutoffs — the "
-    "nominal HC1 p is oversized on serially correlated series (issue #51) and is "
-    "reported for reference only; composition and anticipation caveats apply, "
-    "not a density test (audit 18)"
+_GROUP_CAVEAT = (
+    "all rows are tested together, which cannot express a group (difference-in-kinks) contrast; "
+    "when the policy applies to one group only, use natex kink --design dik --group COL"
 )
 
 
-def _placebo_cutoff_grid(
-    r: np.ndarray, cutoff: float, bandwidth: float,
-    n_target: int = PLACEBO_GRID_TARGET, exclusion_frac: float = 0.25,
-) -> list[float]:
-    """Shifted placebo cutoffs for one declared cutoff: distinct running values
-    inside the central 10–90% of the support, excluding a quarter-bandwidth
-    around the true cutoff (placebos must sit away from the hypothesized
-    kink), thinned evenly to at most ``n_target``. Distinct values only —
-    two cutoffs between the same observations would be one placebo twice."""
-    finite = r[np.isfinite(r)]
-    if finite.size == 0:
-        return []
-    lo, hi = np.quantile(finite, (0.1, 0.9))
-    values = np.unique(finite)
-    keep = (values >= lo) & (values <= hi) & (np.abs(values - cutoff) > exclusion_frac * bandwidth)
-    inside = values[keep]
-    if inside.size > n_target:
-        idx = np.unique(np.linspace(0, inside.size - 1, n_target).round().astype(int))
-        inside = inside[idx]
-    return [float(v) for v in inside]
+# ---------------------------------------------------------------------------------------
+# where to look
+# ---------------------------------------------------------------------------------------
+
+
+def named_points(
+    intake: IntakeReport, df: pd.DataFrame, named: dict[str, tuple[float, ...]], what: str
+) -> tuple[dict[str, tuple[str, float]], dict[str, str]]:
+    """key -> (column, value) of every usable declared point, and why the others are not."""
+    numeric, points, skipped = numeric_columns(intake), {}, {}
+    for col, values in named.items():
+        if col not in df.columns:
+            skipped[col] = f"{what} column {col!r} not in the dataset"
+        elif col not in numeric:
+            skipped[col] = f"{what} column {col!r} is not numeric"
+        else:
+            for c in values:
+                key = col if len(values) == 1 else f"{col}={c:g}"
+                points[key if key not in points else f"{col}={c!r}"] = (col, float(c))
+    return points, skipped
+
+
+def _read_in_order(x: np.ndarray) -> bool:
+    """One row, or equally many, per step of an even grid: readings taken one after another."""
+    values, count = np.unique(x[np.isfinite(x)], return_counts=True)
+    if values.size < 20 or np.mean(count == np.median(count)) < 0.9:
+        return False
+    place = (values - values[0]) / np.diff(values).min()
+    return bool(np.allclose(place, np.round(place), atol=1e-3)
+                and values.size >= 0.8 * (place[-1] + 1))
+
+
+def typed_table(
+    df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs, columns: Iterable[str]
+) -> ColumnTable:
+    """The table of the sweep, told what the survey knows: which columns are time, and the unit.
+
+    Neighbouring readings of a series resemble each other whatever the column is called, so
+    evenly spaced readings count as time too: that only makes the tests more careful.
+    """
+    table = build_table(df)
+    for col in columns:
+        x = df[col].to_numpy(dtype=float, na_value=np.nan)
+        v = next((v for v in table.variables if v.key == col), None)
+        if v is not None and v.kind == "time":
+            continue
+        seen = x[np.isfinite(x)]
+        years = seen.size and seen.min() >= 1500 and seen.max() <= 2300
+        timed = (intake.read_as.get(col) == "date" or declared.time == col or _read_in_order(x)
+                 or years and is_calendar_counter(col, np.floor(x)))
+        if v is None or timed:
+            dated = timed and years and np.any(seen % 1)
+            v = Variable(col, col, "time" if timed else "numeric", x,
+                         "date" if dated else "identity")
+            table.variables = [o for o in table.variables if o.key != col] + [v]
+    unit = declared.unit or next((u for u, _ in intake.profile.panel_candidates), None)
+    if unit in df.columns and (table.panel is None or declared.unit):
+        table.units[unit] = pd.factorize(df[unit])[0]
+        time = declared.time or (table.panel.time if table.panel is not None else "")
+        table.panel = Panel(unit, time, int(table.units[unit].max()) + 1, 0)
+    return table
+
+
+@dataclass
+class _Point:
+    """One named cutoff, the rows that can speak about it, and what they said."""
+
+    key: str
+    column: str
+    value: float  # as declared
+    c: float  # on the scale of the running variable
+    table: ColumnTable  # its running variable is blank beyond the neighbouring named cutoffs
+    close: list[float]  # named cutoffs too near to be told apart from this one
+    problem: str | None = None  # why nothing can be said
+    sorting: float = NAN  # p-value of a jump in the number of rows (measured variables only)
+    policy: _Policy | None = None  # the first stage
+    tests: list[Test] = field(default_factory=list)
+    found: dict[tuple[str, str], tuple[Test, Finding | None]] = field(default_factory=dict)
+    left_out: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def running(self) -> Variable:
+        return self.table[self.column]
+
+    @property
+    def timed(self) -> bool:
+        return self.running.kind == "time"
+
+    @property
+    def unit(self) -> np.ndarray | None:
+        return None if self.timed else self.table.cluster
+
+    @property
+    def words(self) -> str:
+        r = self.running
+        return r.show(self.c) if r.transform == "date" else f"{self.column} = {self.value:g}"
+
+    @property
+    def where(self) -> str:
+        return ("In " if self.running.transform == "date" else "At ") + self.words
+
+    def job(self, *targets: str) -> Job:
+        return Job("its" if self.timed else "rd", self.running.key, targets, at=self.c)
+
+
+def _point(
+    table: ColumnTable, key: str, column: str, value: float, others: list[float],
+    rng: np.random.Generator,
+) -> _Point:
+    """The rows between the neighbouring named cutoffs: their changes are not this one's."""
+    r = table[column]
+    raw, lo, hi, close = _raw(r), -np.inf, np.inf, []
+    for o in others:
+        between = (raw >= min(o, value)) & (raw < max(o, value))
+        if between.sum() < 10 or np.unique(raw[between]).size < 5:
+            close.append(o)
+        elif o < value:
+            lo = max(lo, o)
+        else:
+            hi = min(hi, o)
+    c = float(np.log10(value)) if r.transform == "log10" and value > 0 else value
+    p = _Point(key, column, value, c, table.blank(column, ~((raw >= lo) & (raw < hi))), close)
+    here = np.isfinite(p.running.values)
+    if not (p.running.values[here] < c).any() or not (p.running.values[here] >= c).any():
+        p.problem = "there are no rows on one side of it"
+        return p
+    if p.unit is not None:
+        n = np.unique(p.unit[here & (p.unit >= 0)]).size
+        if n < ENOUGH_UNITS:
+            p.problem = (f"its rows come from only {n} values of {table.panel.unit}, too few to "
+                         "tell a change from differences between them")
+    if not p.timed:
+        p.sorting = run_job(p.table, Job("density", p.running.key, (ROWS,), at=c), rng)[0].p_value
+    return p
+
+
+# ---------------------------------------------------------------------------------------
+# the policy: columns that follow the running variable
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Policy:
+    """What a policy column does at the named point: the first stage."""
+
+    column: str
+    exact: bool  # it follows the running variable without error
+    kind: str | None  # what changes there: "jump", "kink" or nothing
+    left: float  # level (jump) or slope (kink) on either side
+    right: float
+
+    @property
+    def words(self) -> str:
+        rule = " follows a rule that" if self.exact else ""
+        if self.kind is None:
+            return f"{self.column}{rule} does not change"
+        what, of = ("steps", "level") if self.kind == "jump" else ("bends", "slope")
+        return (f"{self.column}{rule} {what} ({of} {format_number(self.left)} to "
+                f"{format_number(self.right)})")
+
+
+def _raw(v: Variable) -> np.ndarray:
+    return 10.0**v.values if v.transform == "log10" else v.values
+
+
+def _follows(x: np.ndarray, p: np.ndarray) -> float | None:
+    """The rounding step of ``p`` when it follows ``x`` exactly, along at most ten straight pieces."""
+    ok = np.isfinite(x) & np.isfinite(p)
+    x, p = x[ok], p[ok]
+    values, first, where = np.unique(x, return_index=True, return_inverse=True)
+    levels = np.unique(p)
+    if values.size < 10 or levels.size < 2:
+        return None
+    size, step = levels[-1] - levels[0], np.diff(levels).min()
+    place = (levels - levels[0]) / step
+    rounded = step <= size / 20 and np.allclose(place, np.round(place), atol=1e-3)
+    slack = float(step if rounded else 1e-9 * size)
+    y = p[first]
+    if np.abs(p - y[where]).max() > slack:
+        return None
+    start, pieces, low, high = 0, 1, -np.inf, np.inf
+    for i in range(1, values.size):  # slopes that a line from the start of this piece may have
+        run = values[i] - values[start]
+        low = max(low, (y[i] - slack - y[start]) / run)
+        high = min(high, (y[i] + slack - y[start]) / run)
+        if low > high:
+            if i - start < 3 or pieces == 10:
+                return None
+            start, pieces, low, high = i, pieces + 1, -np.inf, np.inf
+    return slack if values.size - start >= 3 else None
+
+
+def _change_in(point: _Point, v: Variable, rng: np.random.Generator) -> _Policy | None:
+    """Does the policy column ``v`` change at the point? None when that cannot be tested."""
+    x, p, c = _raw(point.running), _raw(v), point.value
+    slack, kind = _follows(x, p), None
+    if slack is None:
+        best = min(run_job(point.table, point.job(v.key), rng),
+                   key=lambda t: t.p_value if np.isfinite(t.p_value) else 2.0)
+        if not np.isfinite(best.p_value):
+            return None
+        kind = best.kind if 2 * best.p_value <= ALPHA else None
+    elif abs(local_fit(x, p, c, "jump").estimate) > slack:
+        kind = "jump"
+    else:
+        bend = local_fit(x, p, c, "kink")
+        kind = "kink" if abs(bend.estimate) * bend.bandwidth > slack else None
+    fit = local_fit(x, p, c, kind or "kink")
+    dust = 0.0 if slack is None else slack / (1.0 if kind == "jump" else fit.bandwidth)
+    left, right = (0.0 if abs(e) <= dust else e for e in (fit.left, fit.right))
+    return _Policy(v.key, slack is not None, kind, left, right)
+
+
+def _first_stage(
+    point: _Point, declared: list[str], design: set[str], rng: np.random.Generator
+) -> _Policy | None:
+    """The policy column that changes at the point: a declared one, else any exact rule.
+
+    One level of a text column with several (an age band) is no policy: some band always
+    begins there.
+    """
+    x, sources = _raw(point.running), [v.source for v in point.table.variables]
+    columns = [point.table[k] for k in declared] or [
+        v for v in point.table.of_kind("numeric", "binary") if v.source not in design
+        and (v.kind == "numeric" or sources.count(v.source) == 1)
+        and _follows(x, _raw(v)) is not None]
+    tried = [q for q in (_change_in(point, v, rng) for v in columns) if q is not None]
+    return next((q for q in tried if q.kind is not None), tried[0] if tried and declared else None)
+
+
+# ---------------------------------------------------------------------------------------
+# the outcomes
+# ---------------------------------------------------------------------------------------
+
+
+def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
+    """Test every outcome at the point; a copy or a rule of the running variable is none."""
+    r, ask, rising = point.running, [], []
+    for k in targets:
+        v = point.table[k]
+        rel = relations(replace(point.table, variables=[r, v]))
+        if _follows(_raw(r), _raw(v)) is not None or (r.key, k) in rel.rules:
+            point.left_out[k] = f"follows {point.column} exactly: a rule or a copy, not an outcome"
+        elif not rel.linked(r.key, k):
+            ask.append(k)
+        elif point.timed:  # a running total or a record: the sweep leaves it out, but it counts
+            rising.append(k)
+        else:
+            point.left_out[k] = f"rises and falls with {point.column} exactly"
+    if ask:
+        res = sweep(point.table, at=[(r.key, point.value, point.words)], search=False,
+                    designs=("rd", "its"), targets=ask, rng=rng)
+        names = [f.name for f in fields(Test)]
+        point.tests = [Test(**{n: row[n] for n in names}) for row in res.tests.to_dict("records")]
+        lead = {id(f.test): f for f in res.findings}
+        point.found = {(t.target, t.kind): (t, lead.get(id(t)))
+                       for e in res.events for t in e.members}
+        point.left_out |= {k: "a policy that units adopt one after the other, not an outcome"
+                           for k in ask if k not in {t.target for t in point.tests}}
+    if rising:
+        more = run_job(point.table, point.job(*rising), rng)
+        point.tests += more
+        point.found |= {(t.target, t.kind): (t, None) for t in more if t.p_value <= ALPHA}
+    if point.tests and not any(np.isfinite(t.p_value) for t in point.tests):
+        point.problem = point.tests[0].reason
+
+
+def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> float | None:
+    """Where the outcome breaks more clearly than at the named point, if that explains the change.
+
+    A level that shifts a year before a date also bends the trend at the date. So the position
+    is left free once; when the best one is elsewhere, the named point is tested again, with
+    only the rows on its own side of the better break.
+    """
+    x, y = point.running.values, point.table[t.target].values
+    known = dict(serial=point.timed, unit=point.unit)
+    free = scan_breaks(x, y, rng, replicas=19, **known)
+    best = max(free.values(), key=lambda b: b.gain if np.isfinite(b.gain) else -np.inf)
+    if not np.isfinite(best.gain):
+        return None
+    slack = NEAR * float(np.nanmax(x) - np.nanmin(x))
+    here, first = np.nanmin(x[x >= t.cutoff]), np.nanmin(x[x > best.cutoff_ci[0]])
+    if first - slack <= here <= best.cutoff_ci[1] + slack:
+        return None
+    side = (x >= best.cutoff) == (t.cutoff >= best.cutoff)
+    again = scan_breaks(np.where(side, x, np.nan), y, rng, at=point.c, **known)[t.kind]
+    return None if again.p_value <= ALPHA else best.cutoff
+
+
+def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
+    """Is a bend only the shadow of a clearer jump of the same outcome there, or a jump of a bend?
+
+    Two free lines measure both at once; the other change is taken out and this one tested again.
+    """
+    other = "jump" if t.kind == "kink" else "kink"
+    twin = point.found.get((t.target, other))
+    if twin is None or twin[0].p_value > t.p_value or t.design == "did":
+        return False
+    x, y = point.running.values, point.table[t.target].values
+    (level, slope), (new_level, new_slope) = _measure(point.table, replace(t, kind="jump")).lines
+    change = new_level - level if other == "jump" else (new_slope - slope) * (x - t.cutoff)
+    rest = y - np.where(x >= t.cutoff, change, 0.0)
+    return not scan_breaks(x, rest, rng, serial=point.timed, unit=point.unit,
+                           at=point.c)[t.kind].p_value <= ALPHA
+
+
+def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng) -> str | None:
+    """A column that is no outcome, changes at the point too, and takes most of the change in the
+    outcome with it when rows are compared at equal values of that column."""
+    if point.timed:  # any other trend would do that
+        return None
+    x, y = point.running.values, point.table[t.target].values
+    here = np.isfinite(x) & np.isfinite(y)
+    worst, least = None, 0.4
+    for k in keys:
+        z = point.table[k].values
+        both = here & np.isfinite(z)
+        if both.sum() < 0.7 * here.sum():
+            continue
+        own = local_fit(x, z, t.cutoff, t.kind, bandwidth=width, unit=point.unit)
+        alone = with_control(x, y, t.cutoff, t.kind, width,
+                             np.where(both, rng.random(both.size), np.nan))
+        kept = with_control(x, y, t.cutoff, t.kind, width, z)
+        if own.p_value <= ALPHA and alone != 0 and kept / alone < least:
+            worst, least = k, kept / alone
+    return worst
+
+
+def _judge(point: _Point, t: Test, f: Finding, fixed: list[str], rng) -> tuple[str, str]:
+    """(verdict, reason) for a change that is there: does it belong to the named point?"""
+    failed = {c.name: c.detail for c in f.checks if c.passed is False}
+    policy = point.policy
+    if policy is not None and policy.kind is None:
+        return "null", f"but the policy column {policy.words} there, so this is not its effect"
+    place = None if t.design == "did" else _elsewhere(point, t, rng)
+    if place is not None:
+        return "null", (f"but the clearer break in {t.target} is at {point.running.show(place)}, "
+                        "not at the named point")
+    if _echo(point, t, rng):
+        return "null", f"but it is gone once the clearer change in {t.target} there is taken out"
+    if point.sorting <= SORTED:
+        return "null", (f"but the number of rows jumps there too (p = {point.sorting:.2g}): rows "
+                        "may have chosen their side")
+    why = _explained_by(point, t, f.effect.bandwidth, fixed, rng)
+    if why is not None:
+        return "null", (f"but {why} changes there too, and among rows with the same {why} the "
+                        f"change is mostly gone: the rows on the two sides differ (if {why} is the "
+                        "policy, declare it as the treatment)")
+    if t.design == "its" and t.kind == "kink" and "sharp" in failed:
+        return "inconclusive", f"but {failed['sharp']}, so nothing ties the bend to that date"
+    if f.grade == "weak":
+        return "null", f"but {'; '.join(failed.values())}"
+    against = list(failed.values())
+    if policy is not None and (policy.kind, t.kind) == ("kink", "jump"):
+        against.append(f"{policy.column} only bends there, which cannot make {t.target} jump")
+    return "credible", ("against it: " + "; ".join(against) if against
+                        else "no check speaks against it")
+
+
+# ---------------------------------------------------------------------------------------
+# the answers
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass
+class _Answer:
+    """One question (outcome, kind of change, named point), its answer, and what speaks against."""
+
+    point: _Point
+    test: Test
+    q: float  # p-value corrected for all questions of the family
+    size: LocalFit | Effect
+    verdict: str = "null"
+    why: str = "no clear change"
+    finding: Finding | None = None
+    changed: bool = False
+
+    @property
+    def tested(self) -> bool:
+        return bool(np.isfinite(self.test.p_value))
+
+    @property
+    def sentence(self) -> str:
+        if self.finding is None:
+            return f"{self.test.target} changes at {self.point.words}, but {self.why}."
+        return (f"{self.finding.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
+                f"corrected for all questions {self.q:.2g}; {self.why}.")
+
+    def row(self) -> dict:
+        """The answer in plain numbers and words."""
+        t, r, v, e = self.test, self.point.running, self.point.table[self.test.target], self.size
+        unit = f"log10 of {v.key}" if v.transform == "log10" else (
+            f"share with {v.key}" if v.kind == "binary" else v.key)
+        if t.kind == "kink":
+            unit += " per " + (f"tenfold increase in {r.key}" if r.transform == "log10" else
+                               "year" if r.transform == "date" else f"unit of {r.key}")
+        return {
+            "point": self.point.key, "column": self.point.column, "cutoff": self.point.value,
+            "outcome": t.target, "kind": t.kind, "group": t.group, "effect": e.estimate,
+            "ci_low": e.ci[0], "ci_high": e.ci[1], "effect_in": unit, "left": e.left,
+            "right": e.right, "p_value": t.p_value, "corrected_p": self.q, "n": t.n,
+            "n_left": t.n_left, "n_right": t.n_right, "bandwidth": e.bandwidth,
+            "changed": self.changed, "verdict": self.verdict, "why": self.why,
+            "checks": {c.name: c.passed for c in self.finding.checks} if self.finding else {},
+        }
+
+    def per_unit_of_policy(self) -> dict:
+        """The bend in the outcome over the bend in the policy, when both bend at the point."""
+        p, t = self.point, self.test
+        if p.policy is None or (p.policy.kind, t.kind, t.design) != ("kink", "kink", "rd"):
+            return {}
+        e = regression_kink(p.table[t.target].values, p.running.values, cutoff=p.c,
+                            treatment=_raw(p.table[p.policy.column]), clusters=p.unit,
+                            bandwidth=self.size.bandwidth)
+        lo, hi = e.fieller_ci or (NAN, NAN)
+        return {"policy": p.policy.column, "policy_bend": e.first_stage,
+                "policy_bend_F": e.first_stage_F, "effect_per_unit_of_policy": e.tau,
+                "per_unit_ci_low": lo, "per_unit_ci_high": hi}
+
+    def drawing(self) -> dict:
+        """What a figure needs: the series, the named point, the fitted lines, the finding."""
+        p, t, f = self.point, self.test, self.finding
+        x, y, h = p.running.values, p.table[t.target].values, self.size.bandwidth
+        lines = getattr(self.size, "lines", None) or tuple(
+            f.evidence.get("lines", {}).values() if f is not None else ())
+        bend = regression_kink(y, x, policy_kink=1.0, cutoff=p.c, bandwidth=h, clusters=p.unit)
+        return {"key": p.key, "column": p.column, "outcome": t.target, "kind": t.kind,
+                "running": x, "outcome_values": y, "cutoff": p.c, "bandwidth": h, "lines": lines,
+                "estimate": bend if t.kind == "kink" else None, "verdict": self.verdict,
+                "corrected_p": self.q, "table": p.table, "finding": f}
+
+
+def _measure(table: ColumnTable, t: Test) -> LocalFit:
+    """Size of a change, or of none, with its interval: as the sweep measures its findings."""
+    r, v = table[t.running], table[t.target]
+    if r.kind != "time":
+        return local_fit(r.values, v.values, t.cutoff, t.kind, unit=table.cluster)
+    ok = np.isfinite(r.values) & np.isfinite(v.values)
+    b = bin_series(r.values[ok], split=t.cutoff)
+    return local_fit(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count,
+                     rho=t.rho if np.isfinite(t.rho) else 0.0)
+
+
+def _answer(point: _Point, t: Test, q: float, fixed: list[str], rng) -> _Answer:
+    if not np.isfinite(t.p_value):
+        return _Answer(point, t, q, Effect(NAN, NAN, (NAN, NAN), NAN, NAN), "inconclusive",
+                       f"could not be tested: {t.reason}")
+    if (t.target, t.kind) not in point.found or q > ALPHA:
+        return _Answer(point, t, q, _measure(point.table, t))
+    clearer = sum(o.p_value < t.p_value for o, _ in point.found.values())
+    t, finding = point.found[t.target, t.kind]
+    a = _Answer(point, t, q, _measure(point.table, t), "inconclusive",
+                f"only the {MOST} clearest changes at a point are examined", changed=True)
+    if clearer < MOST:
+        try:
+            a.finding = finding or examine(point.table, t, rng)
+            a.size = a.finding.effect
+            a.verdict, a.why = _judge(point, t, a.finding, fixed, rng)
+        except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
+            a.why = f"it could not be checked: {e}"
+    return a
+
+
+def _verdict(points: list[_Point], answers: list[_Answer]) -> tuple[str, str]:
+    """The family's status and its reason in words; ``answers`` come clearest first."""
+    done = [a for a in answers if a.tested]
+    head = done[0] if done else None
+    tail = "".join(f" {p.words} could not be tested: {p.problem}." for p in points if p.problem)
+    if head is not None and head.verdict == "credible":
+        more = [a.finding.headline for a in done[1:] if a.verdict == "credible"]
+        if more:
+            tail = f" Also: {'; '.join(more[:4])}.{tail}"
+        if head.point.policy is None and not head.point.timed:
+            tail = f" No column shows which policy changes there.{tail}"
+        return "credible", head.sentence + tail
+    names = list(dict.fromkeys(a.test.target for a in done))
+    none = "there is no outcome to test" if not done else (
+        f"no outcome clearly changes ({', '.join(names[:5])}"
+        f"{f' and {len(names) - 5} more' if len(names) > 5 else ''}: tested for a jump and for a "
+        f"bend, smallest corrected p = {min(a.q for a in done):.2g})")
+    usable = next((p for p in points if p.problem is None and p.policy is not None
+                   and p.policy.kind is not None and not p.sorting <= SORTED), None)
+    if usable is not None:
+        return "design", f"{usable.where} {usable.policy.words}, but {none}.{tail}"
+    if head is not None and head.changed:
+        return head.verdict, head.sentence + tail
+    if done:
+        where = [p for p in points if p.problem is None]
+        if any(v.kind == "binary" for v in where[0].table.variables):
+            tail = f" A change in one group only would not show here.{tail}"
+        return "null", (f"{where[0].where}{''.join(f', {p.words}' for p in where[1:])} "
+                        f"{none}.{tail}")
+    return "inconclusive", tail.strip()
 
 
 def run_kink(
@@ -66,190 +560,69 @@ def run_kink(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
-    numeric = numeric_columns(intake)
-    time_like = time_like_columns(intake)
-    caveats = [FAMILIES["kink"].caveat]
-    skipped: dict[str, str] = {}  # per-cutoff recorded reasons (plan task 6)
-    used_cutoffs: dict[str, float] = {}
-    per_cutoff: dict[str, dict] = {}
-    sensitivity: dict[str, list[dict]] = {}
-    sensitivity_errors: dict[str, str] = {}
-    p_values: dict[str, float] = {}
-    saw_no_outcome = False
-
-    for col, cuts in declared.cutoffs.items():
-        if col not in df.columns:
-            skipped[col] = f"cutoff column {col!r} not in the dataset"
-            continue
-        if col not in numeric:
-            skipped[col] = f"cutoff column {col!r} is not numeric"
-            continue
-        outcome = first_outcome_guess(intake, df, exclude={col}, declared=declared)
-        if outcome is None:
-            saw_no_outcome = True
-            skipped[col] = NO_OUTCOME_REASON
-            continue
-        r = df[col].to_numpy(dtype=float)
-        y = df[outcome].to_numpy(dtype=float)
-        for cut in cuts:
-            c = float(cut)
-            # Issue #48: several cutoffs may share one column; results keep
-            # the bare column key for the single-declaration case and
-            # qualify as ``col=value`` only under multiplicity.
-            key = col if len(cuts) == 1 else f"{col}={c:g}"
-            # Documented default with NO optimality claim: the median absolute
-            # distance to the cutoff puts about half the sample in-window.
-            bw = float(np.nanquantile(np.abs(r - c), 0.5))
-            if not (np.isfinite(bw) and bw > 0.0):
-                skipped[key] = (
-                    "default bandwidth (median |running - cutoff|) is not finite and positive"
-                )
-                continue
-            try:
-                est = regression_kink(y, r, policy_kink=1.0, cutoff=c, bandwidth=bw)
-            except (ValueError, np.linalg.LinAlgError) as exc:
-                skipped[key] = f"kink fit failed: {exc}"
-                continue
-            used_cutoffs[key] = c
-            # With policy_kink=1, tau IS the reduced-form outcome slope kink
-            # (right-minus-left, kink-card convention).
-            nominal_p = two_sided_p(est.tau, est.se)
-            per_cutoff[key] = {
-                "cutoff": c, "outcome": outcome, "tau": est.tau, "se": est.se,
-                "ci": list(est.ci), "bandwidth": bw, "n_used": est.n_used,
-                "p_value": nominal_p, "nominal_p": nominal_p, "inference": "nominal_hc1",
-            }
-            if col in time_like:
-                # Calendar time: the gate is the placebo-calibrated p over
-                # shifted cutoffs (kink method card); HC1 is nominal only.
-                grid_cutoffs = _placebo_cutoff_grid(r, c, bw)
-                calibrated = float("nan")
-                n_placebos, floor, size = 0, float("nan"), float("nan")
-                if grid_cutoffs:
-                    try:
-                        grid = placebo_kinks(y, r, grid_cutoffs, bandwidth=bw)
-                    except (ValueError, np.linalg.LinAlgError) as exc:
-                        per_cutoff[key]["placebo_error"] = str(exc)
-                    else:
-                        n_placebos = grid.n_evaluated
-                        floor, size = grid.min_attainable_p, grid.empirical_size
-                        if n_placebos >= MIN_PLACEBO_CUTOFFS:
-                            calibrated = placebo_calibrated_p(est, grid)
-                per_cutoff[key].update({
-                    "inference": "placebo_calibrated",
-                    "p_value": calibrated,
-                    "placebo_calibrated_p": calibrated,
-                    "n_placebos": n_placebos,
-                    "min_attainable_p": floor,
-                    "placebo_rejection_rate": size,  # empirical size at nominal ALPHA
-                })
-                if n_placebos < MIN_PLACEBO_CUTOFFS:
-                    per_cutoff[key]["inference_note"] = (
-                        f"only {n_placebos} usable placebo cutoff positions: the calibrated "
-                        f"floor 1/(n+1) sits above {ALPHA}, so this cutoff is not gateable"
-                    )
-                p_values[key] = calibrated
-            else:
-                p_values[key] = nominal_p
-            # Figure payload (task 7): kink_fit_plot per usable cutoff.
-            artifacts.setdefault("cutoffs", []).append({
-                "key": key, "column": col, "running": r, "outcome_values": y, "cutoff": c,
-                "bandwidth": bw, "estimate": est,
-            })
-            bws = [0.5 * bw, bw, 2.0 * bw]
-            try:
-                grid = sensitivity_grid(y, r, bandwidths=bws, policy_kink=1.0, cutoff=c)
-                sensitivity[key] = [
-                    {"bandwidth": h, "tau": g.tau, "se": g.se}
-                    for h, g in zip(bws, grid, strict=True)
-                ]
-            except (ValueError, np.linalg.LinAlgError) as exc:
-                sensitivity_errors[key] = str(exc)
-        if col in time_like:
-            caveats.append(_CALENDAR_KINK_CAVEAT.format(col=col))
-
-    # Issue #52: the survey kink pools ALL rows — with a binary group column
-    # in the data, a treated-vs-control (group DiK) contrast is out of its
-    # vocabulary, and a pooled null must say so instead of implying it.
-    group_columns = [
-        c for c in intake.profile.treatment_candidates if c in df.columns
-    ]
-    if group_columns and per_cutoff:
-        caveats.append(
-            f"binary group column(s) {group_columns} present: the pooled survey kink "
-            "cannot express a group (difference-in-kinks) contrast, so a pooled null "
-            "does not rule out a group-specific kink — run "
-            "natex kink --design dik --group <col> for that contrast"
-        )
-
-    diagnostics = {
-        "caveats": caveats, "cutoffs": used_cutoffs, "per_cutoff": per_cutoff,
-        "sensitivity": sensitivity,
-    }
+    named, skipped = named_points(intake, df, declared.cutoffs, "cutoff")
+    diagnostics: dict = {"caveats": [FAMILIES["kink"].caveat],
+                         "cutoffs": {k: value for k, (_, value) in named.items()}}
     if skipped:
         diagnostics["skipped_cutoffs"] = skipped
-    if sensitivity_errors:
-        diagnostics["sensitivity_errors"] = sensitivity_errors
+    if not named:
+        return FamilyResult("kink", "needs_input", diagnostics=diagnostics,
+                            reason=f"no usable declared cutoff ({'; '.join(skipped.values())})")
 
-    if not per_cutoff:
-        reason = NO_OUTCOME_REASON if saw_no_outcome else (
-            "no usable declared cutoff ("
-            + "; ".join(f"{c}: {r}" for c, r in skipped.items()) + ")"
-        )
-        return FamilyResult(
-            family="kink", status="needs_input", reason=reason,
-            diagnostics=diagnostics,
-        )
+    axes = {col for col, _ in named.values()}
+    table = typed_table(df, intake, declared, axes)
 
-    p_holm, min_holm = holm(p_values)
-    diagnostics["p_holm"] = p_holm
-    m = len(p_values)
-    calibrated_keys = [k for k, d in per_cutoff.items() if d["inference"] == "placebo_calibrated"]
-    label = "placebo-calibrated kink p" if calibrated_keys else "kink p"
-    floored = {
-        k: per_cutoff[k]["n_placebos"]
-        for k in calibrated_keys
-        if per_cutoff[k]["n_placebos"] < MIN_PLACEBO_CUTOFFS
-    }
-    if not np.isfinite(min_holm):
-        status = "inconclusive"
-        if floored:
-            detail = ", ".join(f"{k}: {n}" for k, n in floored.items())
-            reason = (
-                "calendar-time kink not gateable: too few placebo cutoff positions for a "
-                f"placebo-calibrated p at or below {ALPHA} ({detail}; {MIN_PLACEBO_CUTOFFS} "
-                "needed) — the nominal HC1 p is not trusted on a calendar-time running variable"
-            )
-        else:
-            reason = "kink fits degenerate — no finite kink p-value at any declared cutoff"
-    elif min_holm <= ALPHA:
-        status = "credible"
-        reason = (
-            f"min Holm-adjusted {label}={min_holm:.3g} at or below {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
-    else:
-        status = "null"
-        reason = (
-            f"min Holm-adjusted {label}={min_holm:.2f} above {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
-        if group_columns:
-            reason += " (pooled across groups; a group-DiK contrast is not expressible here)"
-    first = per_cutoff[next(iter(per_cutoff))]
-    key_numbers = {
-        "tau": first["tau"], "se": first["se"],
-        "ci_low": first["ci"][0], "ci_high": first["ci"][1],
-        "bandwidth": first["bandwidth"], "n_used": first["n_used"],
-        "p_value": first["p_value"], "min_holm_p": min_holm,
-    }
-    if first["inference"] == "placebo_calibrated":
-        key_numbers.update(
-            nominal_p=first["nominal_p"],
-            placebo_calibrated_p=first["placebo_calibrated_p"],
-            n_placebos=first["n_placebos"],
-        )
-    return FamilyResult(
-        family="kink", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
+    def keys(names) -> list[str]:
+        return list(dict.fromkeys(v.key for n in names for v in table.variables
+                                  if n in (v.source, *v.aliases) and v.transform != "reported"))
+
+    policy = keys([declared.treatment] if declared.treatment else [])
+    targets = [k for k in keys(outcome_columns(intake, df, declared, exclude=axes))
+               if k not in policy]
+    design = {*axes, declared.unit, declared.time, table.panel and table.panel.unit}
+    fixed = [v.key for v in table.variables if v.transform != "reported"
+             and v.source not in design and v.key not in (*policy, *targets)
+             and (declared.outcomes
+                  or intake.prep_plan.column_roles.get(v.source) == "covariate")]
+
+    points = [_point(table, key, col, value, [c for o, c in named.values() if o == col
+                                              and c != value], fam_rng)
+              for key, (col, value) in named.items()]
+    for p in points:
+        if p.problem is None:
+            p.policy = _first_stage(p, policy, design, fam_rng)
+            _ask(p, targets, fam_rng)
+    if not targets and all(p.policy is None or p.policy.kind is None for p in points):
+        return FamilyResult("kink", "needs_input", NO_OUTCOME_REASON, diagnostics=diagnostics)
+    asked = [(p, t) for p in points for t in p.tests]
+    pooled = benjamini_hochberg(np.array([t.p_value for _, t in asked]))
+    order = ("credible", "inconclusive", "null")
+    answers = sorted((_answer(p, t, float(q), fixed, fam_rng) for (p, t), q in zip(asked, pooled)),
+                     key=lambda a: (not a.tested, not a.changed, order.index(a.verdict),
+                                    a.test.p_value if a.tested else 2.0))
+    status, reason = _verdict(points, answers)
+
+    diagnostics["caveats"] += [_GROUP_CAVEAT] + [
+        f"{p.words} is too close to {', '.join(f'{c:g}' for c in p.close)} to tell their changes "
+        "apart" for p in points if p.close]
+    best = {p.key: next((a for a in answers if a.point is p), None) for p in points}
+    diagnostics["per_cutoff"] = {p.key: {
+        "cutoff": p.value, "read_as": "time" if p.timed else "measured variable",
+        "status": "inconclusive" if a is None else a.verdict,
+        "reason": p.problem or (a.sentence if a is not None and a.changed else
+                                "no outcome clearly changes"),
+        "policy": None if p.policy is None else p.policy.words, "not_outcomes": p.left_out,
+        "rows_jump_p": p.sorting,
+    } for p, a in zip(points, best.values())}
+    diagnostics["tests"] = [a.row() for a in answers]
+    artifacts["cutoffs"] = [a.drawing() for a in answers
+                            if a is best[a.point.key] and a.size.bandwidth > 0]
+    numbers: dict = {}
+    if answers:
+        row = answers[0].row()
+        numbers = {k: row[k] for k in (
+            "column", "cutoff", "outcome", "kind", "effect", "ci_low", "ci_high", "effect_in",
+            "p_value", "corrected_p", "n", "bandwidth")}
+        if answers[0].verdict == "credible":
+            numbers |= answers[0].per_unit_of_policy()
+    return FamilyResult("kink", status, reason, key_numbers=numbers, diagnostics=diagnostics)

@@ -130,13 +130,12 @@ def test_kink_declared_cutoff(tmp_path):
                  out_dir=tmp_path / "out", cutoffs={"z": 2.0})
     kink = res.families["kink"]
     assert kink.status == "credible", kink.reason
-    assert 1.0 <= kink.key_numbers["tau"] <= 3.0  # true slope change 2.0
-    assert kink.key_numbers["min_holm_p"] <= ALPHA
+    assert kink.key_numbers["kind"] == "kink" and kink.key_numbers["outcome"] == "y"
+    assert 1.0 <= kink.key_numbers["effect"] <= 3.0  # true slope change 2.0
+    assert kink.key_numbers["corrected_p"] <= ALPHA
     assert np.isfinite(kink.key_numbers["bandwidth"])
-    assert kink.key_numbers["n_used"] > 0
-    rows = kink.diagnostics["sensitivity"]["z"]
-    assert len(rows) == 3  # bandwidths {0.5, 1, 2} x bw
-    assert all(set(r) == {"bandwidth", "tau", "se"} for r in rows)
+    assert kink.key_numbers["n"] > 0
+    assert kink.diagnostics["tests"][0]["checks"]["window"]  # stable over bandwidths
 
     res0 = survey(_kink_df(seed=0, kink=False), rng=np.random.default_rng(0),
                   out_dir=tmp_path / "out0", cutoffs={"z": 2.0})

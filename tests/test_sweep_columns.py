@@ -161,3 +161,10 @@ def test_a_named_unit_beats_a_whole_number_that_happens_to_identify_the_rows():
                         .assign(state=[int(r[0][1:]) for r in rows])
                         .rename(columns={"state": "state_id"}))
     assert table.panel.unit == "state_id"
+
+
+def test_a_bare_time_count_is_shown_with_its_name():
+    """"A jump in y in 60" says nothing; "in month 60" does. Calendar years need no name."""
+    t = build_table(pd.DataFrame({"month": np.arange(120), "year": np.repeat(range(2010, 2020), 12)}))
+    assert t["month"].show(60.0) == "month 60"
+    assert t["year"].show(2015.0) == "2015"
