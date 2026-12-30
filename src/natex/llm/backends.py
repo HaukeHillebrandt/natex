@@ -178,11 +178,12 @@ class NullBackend:
 
     ``search_plan`` (payload ``{"profile": <post-prep profile>, "understanding", "context"}``):
     guesses naming columns that the preparation dropped are discarded. Then one
-    ``rdd`` candidate per treatment (outcome = the first guess that leaves a number
-    to jump along, forcing = all other forcing guesses), and one ``did`` candidate
+    ``rdd`` candidate per two-valued treatment (outcome = the first guess that leaves a
+    number to jump along, forcing = all other forcing guesses), and one ``did`` candidate
     per two-valued treatment and did structure. ``priority`` is the running index.
-    The plan only sets the order: ``discover`` tries every combination. ``budget``
-    stays empty, since the statistical settings are ``natex.study``'s own.
+    The plan only sets the order: ``discover`` tries every combination, and
+    ``natex.study`` adds the single values of categories. ``budget`` stays empty, since
+    the statistical settings are ``natex.study``'s own.
 
     ``interpret_discovery``: a deterministic sentence naming the design, the
     dominant forcing column (max |influence|) and the location; ``matched_policies``
@@ -308,7 +309,9 @@ class NullBackend:
         # study()'s column validation drops again (dogfood finding), so keep a
         # guess only when its column still exists in the profile.
         known = {c["name"] for c in prof.get("columns", [])}
-        treatments = [g["column"] for g in und.get("treatments", []) if g["column"] in known]
+        levels = set(prof.get("level_candidates", []))
+        treatments = [g["column"] for g in und.get("treatments", [])
+                      if g["column"] in known - levels]
         outcome_guesses = [g["column"] for g in und.get("outcomes", []) if g["column"] in known]
         forcing_guesses = [g["column"] for g in und.get("forcing", []) if g["column"] in known]
         structures = [
@@ -316,7 +319,6 @@ class NullBackend:
             if s["unit"] in known and s["time"] in known
         ]
 
-        levels = set(prof.get("level_candidates", []))
         candidates: list[dict] = []
         for t in treatments:
             # The first outcome that leaves a number for the treatment to jump along.
@@ -335,7 +337,7 @@ class NullBackend:
                     "priority": len(candidates),
                 }
             )
-        for t in [t for t in treatments if t not in levels]:
+        for t in treatments:
             outcome = next((o for o in outcome_guesses if o != t), None)
             for s in structures:
                 candidates.append(
