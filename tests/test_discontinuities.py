@@ -131,6 +131,19 @@ def test_a_trial_is_not_certified_by_its_own_outcome(outcome, tmp_path):
         assert found.status not in USABLE, found.reason
 
 
+def test_a_result_and_its_start_value_are_no_rule(tmp_path):
+    """Whoever was treated has more revenue than the start value promises: along the two
+    columns together the arms of a trial lie apart. Before: a "design" in half of the tables,
+    because no exception among 100 neighbours counted as a rule."""
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        treated, start = rng.integers(0, 2, 400), rng.lognormal(3, 0.8, 400)
+        revenue = start * np.exp(1.2 * treated + rng.normal(0, 0.3, 400))
+        df = pd.DataFrame({"start": start.round(2), "treated": treated,
+                           "revenue": revenue.round(2)})
+        assert look(df, tmp_path / str(seed), seed=seed).status not in USABLE
+
+
 def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
     rng = np.random.default_rng(0)
     arm = np.repeat([1, 0], 150)
