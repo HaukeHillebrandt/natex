@@ -1,0 +1,100 @@
+"""Along what may one look for a break? One axis per series, short panels, natural thresholds."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.sweep.columns import build_table
+from natex.sweep.designs import natural_points, plan, relations
+from natex.sweep.runner import sweep
+
+
+def _series(n=120, seed=0):
+    """Monthly prices that all rise together, and a law from month 70 on."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(n)
+    return pd.DataFrame({
+        "month": pd.date_range("2010-01-01", periods=n, freq="MS").strftime("%Y-%m-%d"),
+        "cpi": 100 + 0.3 * t + np.cumsum(rng.normal(0, 0.4, n)),
+        "food": 90 + 0.35 * t + np.cumsum(rng.normal(0, 0.5, n)),
+        "fuel": 80 + 25 * (t >= 60) + np.cumsum(rng.normal(0, 1.5, n)),
+        "law": (t >= 70).astype(int)})
+
+
+def test_the_columns_of_one_series_are_only_compared_with_time():
+    table = build_table(_series())
+    assert table.series == "month"
+    jobs = plan(table)
+    assert {(j.design, j.running) for j in jobs} == {("its", "month")}  # one row per month:
+    # neither do prices jump "along" other prices, nor is a number of rows worth counting
+    assert "law" not in {k for j in jobs for k in j.targets}
+    for f in sweep(_series(), replicas=99).findings:
+        assert f.test.running == "month"
+
+
+def test_averages_by_age_are_a_series_along_age():
+    """Published tables often hold one row per bin of the running variable."""
+    rng = np.random.default_rng(3)
+    age = 19.07 + np.arange(48) / 12
+    deaths = 92 + 1.0 * (age - 21) + 7.7 * (age >= 21) + rng.normal(0, 1.1, 48)
+    df = pd.DataFrame({"agecell": age, "all": deaths, "crashes": 0.4 * deaths + rng.normal(
+        0, 0.7, 48), "drugs": 4 + 0.6 * (age - 21) + rng.normal(0, 0.35, 48)})
+    table = build_table(df)
+    assert table.series == "agecell"
+    assert {j.running for j in plan(table)} == {"agecell"}
+    lead = sweep(df, replicas=199).findings[0]
+    assert abs(lead.test.cutoff - 21) < 0.1 and lead.grade != "weak"
+    assert lead.test.target in ("all", "crashes")
+
+
+def test_a_policy_in_a_short_panel_is_examined():
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"city": np.repeat(np.arange(1, 31), 6), "year": np.tile(range(2001, 2007), 30)})
+    start = np.where(df["city"] <= 12, 2004 + df["city"] % 2, 9999)
+    df["zone"] = (df["year"] >= start).astype(int)
+    df["claims"] = (rng.normal(50, 8, 31)[df["city"]] + 2 * (df["year"] - 2001) - 6 * df["zone"]
+                    + rng.normal(0, 2, 180))
+    jobs = plan(build_table(df))
+    assert [(j.design, j.running, j.group, j.targets) for j in jobs if j.running == "year"] == [
+        ("policy", "year", "zone", ("claims",))]
+    lead = sweep(df, replicas=199).findings[0]
+    assert lead.test.design == "policy" and lead.effect.estimate == pytest.approx(-6, abs=1.2)
+
+
+def test_zero_and_one_half_are_natural_thresholds():
+    rng = np.random.default_rng(3)
+    margin = rng.normal(0, 30, 1300)
+    df = pd.DataFrame({"margin": margin, "share": 50 + margin / 2, "income": np.exp(
+        rng.normal(10, 1, 1300)), "size": rng.uniform(5, 45, 1300)})
+    df["next"] = 45 + 0.25 * margin + 7 * (margin > 0) + rng.normal(0, 14, 1300)
+    df = df.drop(columns="share").assign(turnout=np.clip(rng.normal(55, 12, 1300), 1, 99))
+    table = build_table(df)
+    points = natural_points(table, relations(table))
+    assert ("margin", 0.0, "zero") in points and ("turnout", 50.0, "one half") in points
+    assert {k for k, _, _ in points} <= {"margin", "turnout", "next"}
+    out = sweep(df, replicas=199)
+    lead = out.findings[0]
+    assert (lead.test.running, lead.test.target, lead.test.label) == ("margin", "next", "zero")
+    assert lead.effect.ci[0] < 7 < lead.effect.ci[1]
+    assert "changes its sign" in lead.sentence
+
+
+def test_a_break_elsewhere_is_not_reported_at_a_point_fixed_in_advance():
+    """The price jumps in month 60. The law of month 70 is close enough to feel that."""
+    rng = np.random.default_rng(4)
+    t = np.arange(120)
+    df = pd.DataFrame({"month": pd.date_range("2010-01-01", periods=120, freq="MS"),
+                       "fuel": 80 + 0.1 * t + 9 * (t >= 60) + rng.normal(0, 2, 120),
+                       "law": (t >= 70).astype(int)})
+    out = sweep(df, replicas=199)
+    assert [round(f.test.cutoff, 2) for f in out.findings] == [2015.0]
+    assert "law" not in out.findings[0].sentence
+
+
+def test_a_rule_that_only_follows_the_calendar_is_no_threshold_of_another_column():
+    """The law starts when prices happen to pass 121: prices did not start it."""
+    df = _series()
+    df["cpi"] = 100 + 0.3 * np.arange(120)  # a straight line: the law switches at one price
+    out = sweep(df, replicas=99)
+    assert all(f.test.running == "month" for f in out.findings)
+    assert ("cpi", "law") not in out.rules and ("month", "law") in out.rules

@@ -35,6 +35,7 @@ from natex.data.parse import (
     parse_numbers,
     yes_no,
 )
+from natex.sweep.derived import find_copies, raw
 from natex.words import any_of, format_number
 
 _SEPARATORS = (";", "|", "\n", ",")
@@ -88,11 +89,14 @@ class ColumnTable:
     skipped: dict[str, str]
     notes: list[str]
     panel: Panel | None = None
-    series: str | None = None  # the time column, when every row is one period of one series
+    series: str | None = None  # the axis (time, age), when every row is one step of one series
     categories: dict[str, np.ndarray] = field(default_factory=dict)
     units: dict[str, np.ndarray] = field(default_factory=dict)  # column -> level id (-1 missing)
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
     combined: list[Variable] = field(default_factory=list)  # groups found to move together
+    copies: dict[str, tuple[str, np.ndarray, np.ndarray]] = field(default_factory=dict)
+    # column computed from another one -> (that one, its own values, the other's values)
+    products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
 
     def dependent(self, x: str, y: str) -> np.ndarray | None:
@@ -115,6 +119,15 @@ class ColumnTable:
             r *= max(float(np.corrcoef(v[1:], v[:-1])[0, 1]), 0.0) if v.size > 2 else 0.0
         length = int(np.ceil(2 * (1 + r) / max(1 - r, 1e-9)))
         return None if r < 0.1 else rank // min(length, int(np.ceil(self.n / 8)))
+
+    def serial(self, key: str) -> bool:
+        """Do rows hang together with their neighbours along this axis? They do along time, and
+        along the whole numbers of a series, which may count periods under another name."""
+        v = self[key]
+        if v.kind == "time" or v.key != self.series:
+            return v.kind == "time"
+        x = raw(v)[np.isfinite(v.values)]
+        return bool(np.all(x == np.round(x)))
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
@@ -243,10 +256,11 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
 
 
 def _find_series(table: ColumnTable) -> str | None:
-    """The time column of a single series: (almost) every row is a period of its own and the
-    periods follow each other regularly, unlike the dates of independent events."""
-    for tv in table.of_kind("time"):
-        v = np.unique(tv.values[np.isfinite(tv.values)])
+    """The axis of a single series: (almost) every row is a step of its own and the steps
+    follow each other regularly, unlike the dates of independent events. Time comes first;
+    averages by age or by distance to a limit are a series along that."""
+    for tv in (*table.of_kind("time"), *table.of_kind("numeric")):
+        v = np.unique(raw(tv)[np.isfinite(tv.values)])
         if v.size < max(20, 0.95 * table.n):
             continue
         gaps = np.diff(v)
@@ -259,6 +273,7 @@ def build_table(
     df: pd.DataFrame,
     *,
     ignore: list[str] | tuple[str, ...] = (),
+    keep: list[str] | tuple[str, ...] = (),
     max_levels: int = 25,
     min_level_rows: int | None = None,
     rows: str = "rows",
@@ -266,6 +281,7 @@ def build_table(
     """Read every column of ``df`` into scannable variables.
 
     ``rows`` is what the rows are called in sentences ("models", "patients").
+    ``keep`` names columns to use even if they are computed from others.
     ``max_levels`` caps the category indicators per column (most frequent
     first; the cut is reported in ``notes``). ``min_level_rows`` is the
     support a level, a missingness indicator or its complement needs
@@ -408,7 +424,36 @@ def build_table(
         _add_units(df, table)
     else:
         table.series = _find_series(table)
+    _set_copies_aside(table, keep)
     return table
+
+
+def _set_copies_aside(table: ColumnTable, keep) -> None:
+    """Drop what only repeats another column; its name still leads to the original."""
+    time = table.panel.time if table.panel is not None else table.series
+    order, who = None, {}
+    if time is not None:
+        when = next(v for v in table.variables if time in (v.key, v.source)).values
+        order = np.lexsort((when,))
+        if table.panel is not None:
+            unit = table.panel.unit
+            who = dict(group=table.units[unit], unit=unit, names=table.labels(unit))
+            order = np.lexsort((when, who["group"]))
+    found = find_copies(table.variables, order=order, keep=keep, **who)
+    by_key = {v.key: v for v in table.variables}
+    for name, original in found.original.items():
+        if name in found.reasons:
+            table.copies[name] = (original, by_key[name].values, by_key[original].values)
+    for name, opposite in found.opposites.items():
+        by_key[opposite].aliases.append(name)
+    table.products = found.products
+    gone = {*found.reasons, *found.opposites}
+    # earlier values and changes are missing at the start: that says nothing about anybody
+    gone |= {f"{name} is reported" for name, why in found.reasons.items()
+             if why.endswith("earlier") or "change in" in why}
+    for name, why in found.reasons.items():
+        table.skipped[name] = why
+    table.variables = [v for v in table.variables if v.key not in gone]
 
 
 def _level_ids(values: np.ndarray) -> np.ndarray:

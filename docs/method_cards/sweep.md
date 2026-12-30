@@ -76,8 +76,10 @@ units that switch, each compared with units that had not switched, and the p-val
 often a random assignment of the same dates to units gives an effect as large.
 
 Over all questions of the search the Benjamini-Hochberg procedure keeps the expected share of
-false alarms among the reported breaks at 5%. Rules, cutoffs named in advance and policies are
-corrected as families of their own.
+false alarms among the reported breaks at 5%. Every design gets an equal part of these 5%
+(weighted Benjamini-Hochberg; Genovese, Roeder and Wasserman 2006), so that thousands of
+questions about groups do not drown the few about dates. Rules, cutoffs named in advance and
+policies are corrected as families of their own.
 
 ## From a break to a finding
 

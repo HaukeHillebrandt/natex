@@ -52,7 +52,8 @@ def test_the_calendar_year_of_a_date_is_not_a_finding():
     df["income in cents"] = df["income"] * 100
     table = build_table(df)
     rel = relations(table)
-    assert ("joined", "join year") in rel.same and ("income", "income in cents") in rel.same
+    assert ("joined", "join year") in rel.same
+    assert table.skipped["income in cents"] == "a rescaled copy of income"
     assert rel.rules[("score", "grant")] == [np.sort(df["score"][df["score"] >= 60])[0]]
     pairs = {(j.running, t) for j in plan(table) for t in j.targets}
     assert ("joined", "join year") not in pairs and ("income", "income in cents") not in pairs
@@ -134,6 +135,17 @@ def test_a_known_cutoff_runs_every_design_there():
     assert {j.design for j in dated} == {"its", "did", "arrivals"}
 
 
+def test_few_questions_of_one_kind_are_not_drowned_by_many_of_another():
+    p = np.r_[0.001, 0.5, 0.6, np.linspace(0.01, 1, 2000)]
+    kind = np.r_[["dates"] * 3, ["groups"] * 2000]
+    assert benjamini_hochberg(p)[0] > 0.05
+    assert benjamini_hochberg(p, kind)[0] < 0.01
+    # and the promise stands: without any effect 5% of the tables have a false alarm
+    rng = np.random.default_rng(0)
+    alarms = [(benjamini_hochberg(rng.random(2003), kind) <= 0.05).any() for _ in range(1000)]
+    assert 0.03 < np.mean(alarms) < 0.07
+
+
 def test_benjamini_hochberg_ignores_untestable_rows():
     q = benjamini_hochberg(np.array([0.001, np.nan, 0.02, 0.9]))
     np.testing.assert_allclose(q[[0, 2, 3]], [0.003, 0.03, 0.9])
@@ -141,7 +153,7 @@ def test_benjamini_hochberg_ignores_untestable_rows():
 
 
 def test_the_density_is_searched_for_jumps_not_for_bends():
-    df = pd.DataFrame({"staff": np.random.default_rng(0).poisson(30, 2000), "z": np.arange(2000)})
+    df = pd.DataFrame({"staff": np.random.default_rng(0).poisson(30, 2000), "z": np.random.default_rng(1).normal(size=2000)})
     table = build_table(df)
     job = next(j for j in plan(table, designs=["density"]) if j.running == "staff")
     assert {t.kind for t in run_job(table, job, np.random.default_rng(1), replicas=99)} == {"jump"}
@@ -213,7 +225,8 @@ def test_two_series_that_both_drift_rarely_look_related_by_a_jump():
     alarms = 0
     for seed in range(30):
         table = build_table(_months(np.random.default_rng(seed), 250))
-        tests = _run(table, plan(table, designs=["rd"]), seed=seed, replicas=199)
+        jobs = plan(table, designs=["rd"], running=["sales", "rate", "staff"])  # on request only
+        tests = _run(table, jobs, seed=seed, replicas=199)
         alarms += min(t.p_value for t in tests if t.kind == "jump") < 0.001
     assert alarms <= 6
 

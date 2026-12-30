@@ -13,7 +13,7 @@ from natex.words import format_number
 
 def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):
     table = build_table(df, **kw)
-    jobs = [j for j in plan(table, designs=[design])
+    jobs = [j for j in plan(table, designs=[design], running=running and [running])
             if target in j.targets and running in (None, j.running) and group in (None, j.group)]
     rng = np.random.default_rng(seed)
     tests = [t for j in jobs for t in run_job(table, j, rng, replicas=199)

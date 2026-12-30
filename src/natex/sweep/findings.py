@@ -20,7 +20,7 @@ import numpy as np
 
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.designs import ROWS, Job, Test, _align, count_grid, counts, run_job
+from natex.sweep.designs import NATURAL, ROWS, Job, Test, _align, count_grid, counts, run_job
 from natex.sweep.did import (
     AdoptionEffect,
     GroupSeries,
@@ -235,7 +235,7 @@ def _sharp(t: Test, timed: bool) -> Check:
         f"a steep but smooth curve describes the data almost as well (p = {t.p_sharp:.2g})",
         "too few points to compare with a steep smooth curve",
     )
-    return replace(check, decisive=not timed and t.label is None)
+    return replace(check, decisive=not timed and (t.label is None or t.label in NATURAL))
 
 
 def _window(estimates: dict[float, float], stable: bool) -> Check:
@@ -261,7 +261,7 @@ def _placebo(p: float, k: int, what: str, best: float) -> Check:
 def _held_out(share: float, k: int, effect: float) -> Check:
     hits = int(round(share * k)) if np.isfinite(share) else 0
     return _verdict(
-        "held-out halves", share, share >= 0.6,
+        "held-out halves", share, share >= 0.5,  # chance alone confirms one in twenty
         f"found in one half of the data, confirmed in the other half {hits} of {k} times",
         f"found in one half of the data, but confirmed in the other half only {hits} of {k} times",
         "too few independent observations to split the data",
@@ -320,10 +320,12 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     """Discontinuity or kink along a measured variable or along time."""
     v = table[t.target]
     timed = r.kind == "time"
+    alone = timed or r.key == table.series  # one row per step: nothing else to compare with
     x, y, c = r.values, v.values, t.cutoff
     ok = np.isfinite(x) & np.isfinite(y)
-    unit = None if timed else table.dependent(r.key, v.key)
-    if timed:
+    unit = None if alone else table.dependent(r.key, v.key)
+    serial = table.serial(r.key)
+    if serial:
         b = bin_series(x[ok], split=c)
         series = dict(weight=b.count, rho=t.rho)
         sx, sy = b.center, b.mean(y[ok])
@@ -333,7 +335,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
-    held = held_out_check(x, y, t.kind, rng, serial=timed, unit=unit)
+    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
     checks = [
@@ -342,7 +344,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                  1 / (fake.effects.size + 1)),
         _held_out(held.confirmed, held.n_halves, held.effect),
     ]
-    if not timed:
+    if not alone:
         checks.append(_sorting(table, t, r, rng))
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
     raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
@@ -350,7 +352,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
                 if np.unique([str(q) for q in a[near]]).size > 1}
         checks.append(_others("mix of rows", kept, "categories"))
-    else:
+    elif not alone:  # in a series every other column is an outcome of its own
         axes = [a for a in table.of_kind("time", "numeric") if a.source not in
                 (r.source, v.source) and np.isfinite(a.values[near]).mean() > 0.7]
         kept = {}
@@ -376,7 +378,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         headline = f"The trend in {_the(v, rows)} bends {_bend(e)} {where}"
         sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left)} to "
                     f"{_slope(v, r, e.right)}.")
-    if not timed:
+    if not alone:
         sentence += _for_whom(table, t, r, v, h, rng)
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
@@ -384,7 +386,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         f"This is causal if {rows} just below and just above that point would otherwise be alike."
     )
     # the periods of one series are neighbours in time, not two groups that can be compared
-    alike = not timed and table.series is None
+    alike = not timed and table.series in (None, r.key)
     return Finding(t, e, checks, grade_of(checks, comparison=alike), headline,
                    " ".join(sentence.split()), assumption,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
