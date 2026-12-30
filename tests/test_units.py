@@ -118,6 +118,19 @@ def test_deaths_by_age_and_year_keep_age_as_a_running_variable():
     assert "age" in {v.source for v in build_table(df).of_kind("numeric")}
 
 
+@pytest.mark.parametrize("name,number", [
+    ("plot", int), ("kommune", lambda s: 101 + 100 * (s // 5) + s % 5 ** 2)], ids=["counted", "uneven"])
+def test_numbers_that_only_tell_units_apart_are_nothing_to_jump_along(name, number):
+    """Plots 1 to 8 got the policy: that is no cutoff at plot 8."""
+    df = _panel(number, name)
+    p, table = profile(df), build_table(df)
+    assert p.panel_candidates == [(name, "year")] and name not in p.forcing_candidates
+    assert table.panel.unit == name and all(v.key != name for v in table.of_kind("numeric"))
+    aged = df.rename(columns={name: "age"})
+    assert "age" in profile(aged).forcing_candidates
+    assert any(v.key == "age" for v in build_table(aged).of_kind("numeric"))
+
+
 def test_codes_are_categories_in_the_sweep():
     rng = np.random.default_rng(4)
     df = pd.DataFrame({"industry_code": rng.choice([11.0, 21.0, 22.0, np.nan], 400),

@@ -54,7 +54,7 @@ at how a column goes together with a possible outcome.
 | codes | Whole numbers named after things or kinds (`person_id`, `zip`, `state`, `occupation`) and row numbers name rows. They are categories: no running variable and no outcome. What is measured comes first in `income_household` or `beds_hospital`, so these are numbers, and `period_id` is a clock. |
 | categories | Frequent values become yes/no columns, `tier = gold`: one for a column with two values, else the 5 most frequent ones that have at least 5% of the rows (and 20) on each side, at most 20 per table. |
 | cut from a number | An age group only spells the age: each of its three or more values covers a stretch of its own (too neatly for chance, 1 in 1,000). It changes at 65 by definition, so its values are no treatments unless somebody declares one (`--treatment "tier = gold"` when points decide the tier). `cut_from` in the profile names the number. |
-| running variables | Numbers with at least 6 different values. |
+| running variables | Numbers with at least 6 different values. The numbers of a panel's units (plot 1 to 24) are none, since plot 7 is no more than plot 6; an age is one even where each row is an age in a year. |
 | treatments and outcomes | Yes/no columns are candidates for both. Values of longer categories are tried as treatments after them. |
 | panels | A unit seen at several times, whatever it is called and also when it is a number. People in states over years are a panel once each state and year is averaged: such pairs are in `cells_to_average`, and their rows are not independent. |
 | not used | `not_scanned` names every column that is not used, or only in part, with the reason. |

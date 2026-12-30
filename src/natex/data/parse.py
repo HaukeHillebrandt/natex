@@ -448,6 +448,18 @@ def is_code(name: str, x: np.ndarray) -> bool:
     return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
 
 
+def is_unit_number(name: str, x: np.ndarray) -> bool:
+    """Whether the numbers of a panel's unit only tell the units apart.
+
+    City 7 is no more than city 6, so nothing can jump along such numbers. They start at 0
+    or 1 or have uneven gaps. Ages or distances, which can also be the units of a panel, are
+    named after what they measure or come in even steps from elsewhere.
+    """
+    words, u = name_words(name), np.unique(x[np.isfinite(x)])
+    counted = u[0] in (0, 1) and u.size >= 0.6 * (u[-1] - u[0] + 1)
+    return bool(words & ID_WORDS or (counted or not _counts(u)) and not _amounts(words))
+
+
 def code_text(x: np.ndarray) -> pd.Series:
     """Codes as the names they are: 36.0 -> "36"."""
     return pd.Series(x, dtype=object).map("{:.0f}".format, na_action="ignore")

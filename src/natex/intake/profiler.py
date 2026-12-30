@@ -11,7 +11,14 @@ import numpy as np
 import pandas as pd
 
 from natex.data.levels import MOST_GROUPS, Category, cut_from, made_from
-from natex.data.parse import code_text, is_calendar_counter, is_code, measured, typed_frame
+from natex.data.parse import (
+    code_text,
+    is_calendar_counter,
+    is_code,
+    is_unit_number,
+    measured,
+    typed_frame,
+)
 from natex.data.units import PER_CELL, find_panels
 
 
@@ -174,6 +181,8 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
         c.cut_from = cut_from(df[c.name], sizes)
     panels = find_panels(df, {c.name: numbers[c.name] for c in cols if c.is_time_like})
     units = {p.unit for p in panels}
+    for c in (by[unit] for unit in units):
+        c.is_code |= c.is_numeric and is_unit_number(c.name, numbers[c.name])
     two = [c for c in cols if c.is_binary and c.n_unique == 2 and not c.is_time_like]
     levels = [c.name for c in two if c.made_from and by[c.made_from].n_unique > 2]
     return IntakeProfile(
