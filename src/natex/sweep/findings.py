@@ -30,6 +30,8 @@ from natex.data.parse import name_words
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import (
+    AFTER,
+    BEFORE,
     NATURAL,
     ROWS,
     Job,
@@ -443,11 +445,10 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
     if failed == 0 and ran >= 4 and comparison and repeated and all(
             c.passed for c in checks if c.needed):
         return "strong"
-    state = {c.name: c.passed for c in checks}
-    lucky = state.get(SEARCHED, True) is not True
-    steep = state.get("sharp") is False and state.get(RULE, True) is None and not state.get(
-        "held-out halves")  # nothing says that it is more than a steep curve
-    return "moderate" if failed + lucky <= 1 and ran >= 2 and not steep else "weak"
+    lucky = any(c.name == SEARCHED and not c.passed for c in checks)
+    # where nothing says why it should happen, a fault is the likelier explanation
+    allowed = 0 if any(c.name == RULE and not c.passed for c in checks) else 1
+    return "moderate" if failed <= allowed and failed + lucky <= 1 and ran >= 2 else "weak"
 
 
 # ---------------------------------------------------------------------------------------
@@ -804,6 +805,29 @@ def _later(late: Variable) -> str:
     return f"in {level}" if words & {"year", "yr"} else f"in {late.source} {level}"
 
 
+def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
+    """Is the change still there among rows that are alike in everything else?
+
+    What explains it may have changed for the same rows itself: that can be the reason (a
+    benefit was raised), or another kind of rows. No table tells which, so the check stays open."""
+    rows = known & np.all([np.isfinite(x.values) for x in alike], axis=0)
+    base = np.c_[np.ones(rows.sum()), a[rows], on[rows], a[rows] * on[rows]]
+
+    def left(fixed: list[Variable]) -> float:
+        more = np.c_[base, *[(x.values[rows] - x.values[rows].mean()) for x in fixed]]
+        return _over(*(float(np.linalg.lstsq(m, y[rows], rcond=None)[0][3]) for m in (more, base)))
+
+    ratio, k = left(alike), len(alike)
+    if ratio <= 0.4:
+        worst = min(alike, key=lambda x: left([x]))
+        if left([worst]) <= 0.4 and two_periods(worst.values, a, on).p_value <= 0.01:
+            return Check("other variables", None, f"mostly gone when {worst.key} is held fixed, but "
+                         "that changed for the same rows: it may be the reason")
+    return _verdict("other variables", ratio, ratio > 0.4,
+                    f"remains when {k} other variables are held fixed",
+                    f"mostly gone when {k} other variables are held fixed", "")
+
+
 def _waves(table: ColumnTable, t: Test) -> Finding:
     """Two groups before and after: did one change by more than the other?"""
     v, late, g = table[t.target], table[t.running], table[t.group]
@@ -825,13 +849,8 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         {k: c for k, c in table.categories.items() if k not in (v.source, g.source)})
     alike = [x for x in table.of_kind("numeric") if x.source not in (v.source, g.source)
              and x.key not in table.products and np.isfinite(x.values[known]).mean() > 0.9]
-    plain, fixed = float("nan"), float("nan")
-    if alike and table.pairs is None:
-        rows = known & np.all([np.isfinite(x.values) for x in alike], axis=0)
-        base = np.c_[np.ones(rows.sum()), a[rows], on[rows], a[rows] * on[rows]]
-        more = np.c_[base, *[(x.values[rows] - x.values[rows].mean()) for x in alike]]
-        plain, fixed = (float(np.linalg.lstsq(m, y[rows], rcond=None)[0][3]) for m in (base, more))
-    ratio = _over(fixed, plain)
+    same = _held_fixed(y, a, on, known, alike) if alike and table.pairs is None else Check(
+        "other variables", None, "no other variables to hold fixed")
     rows_are = table.rows_are
     checks = [
         Check("parallel before", None, "only two periods: nobody can see whether the groups moved "
@@ -839,10 +858,7 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         replace(_placebo(p, others.size, "groups", 1 / (others.size + 1)),
                 decisive=e.others.size >= 3),
         _one_group(drop),
-        _verdict("other variables", ratio, ratio > 0.4,
-                 f"remains when {len(alike)} other variables are held fixed",
-                 f"mostly gone when {len(alike)} other variables are held fixed",
-                 "no other variables to hold fixed"),
+        same,
         _size(e.ci),
     ]
     m = e.means
@@ -856,7 +872,9 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         f"instead of the {_level(v, eff.left)} that the change among the others implies ({size}; "
         f"95% interval {interval}).",
         f"This is causal if {g.key} and the others would otherwise have changed alike, which "
-        "two periods cannot show.",
+        "two periods cannot show." + (
+            "" if name_words(late.source) & (AFTER | BEFORE) or table.of_kind("time") else
+            f" {late.key} is taken for the later period."),
         comparison=False,
         evidence={"placebo": others, "waves": e})
 

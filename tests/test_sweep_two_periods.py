@@ -104,3 +104,29 @@ def test_one_city_is_compared_with_the_other_cities_not_with_the_noise_of_its_ro
     assert (lead.test.design, lead.test.group, lead.test.target) == ("waves", "town = T07", "sales")
     placebo = next(c for c in lead.checks if c.name == "placebo groups")
     assert placebo.passed and "29 other groups" in placebo.detail and lead.grade == "moderate"
+
+
+def test_a_declared_interaction_shows_which_factor_is_the_period():
+    """``chg`` says nothing about time, but its rows are alike in everything; high earners are
+    not. An interaction of two ways in which people differ is no comparison of periods."""
+    rng = np.random.default_rng(3)
+    n = 4000
+    rich, chg = rng.random(n) < 0.4, rng.random(n) < 0.5
+    df = pd.DataFrame({"weeks out": np.exp(1.2 + 0.2 * rich + 0.35 * rich * chg
+                                           + rng.normal(0, 1.2, n)),
+                       "chg": chg * 1, "rich": rich * 1, "chrich": rich * chg * 1,
+                       "male": (rng.random(n) < 0.6 + 0.3 * rich) * 1, "age": rng.normal(
+                           34 + 6 * rich, 10, n), "married": (rng.random(n) < 0.5 + 0.2 * rich) * 1,
+                       "pay": 300 + 400 * rich + rng.normal(0, 90, n), "size": rng.normal(size=n)})
+    lead = sweep(df, replicas=99, designs=["waves"]).findings[0]
+    assert (lead.test.running, lead.test.group, lead.test.target) == ("chg", "rich", "weeks out")
+    assert "chg is taken for the later period" in lead.assumption
+    # the benefit is what the law changed: without it nothing is left, and that is no fault
+    df["benefit"] = 100 + 60 * rich * chg + rng.normal(0, 5, n)
+    df["weeks out"] = np.exp(1.2 + (df.benefit - 100) / 90 + rng.normal(0, 1.2, n))
+    out = sweep(df, replicas=99, designs=["waves"], targets=["weeks out"]).findings
+    check = next(c for c in out[0].checks if c.name == "other variables")
+    assert check.passed is None and "when benefit is held fixed" in check.detail
+    late = df.male * (df.age > 35)
+    df = df.drop(columns=["chg", "chrich"]).assign(old=(df.age > 35) * 1, oldmale=late * 1)
+    assert not [j for j in plan(build_table(df)) if j.design == "waves"]

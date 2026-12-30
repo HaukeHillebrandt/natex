@@ -12,7 +12,7 @@ columns are computed from others, what happened when, and whether a finding make
 
 ## 1. Look before you search
 
-Open every table and answer four questions.
+Open every table and answer these questions.
 
 - **What is one row?** Give it a name in the plural ("models", "patients"). Drop duplicated
   rows and totals.
@@ -21,6 +21,9 @@ Open every table and answer four questions.
 - **Which dates or cutoffs are known in advance?** Laws, launches, eligibility limits. They go
   into `at` and need much less evidence than a searched one. Name only what you would have
   named without seeing the outcomes.
+- **Is there one outcome that matters?** Name it in `targets`. Hundreds of questions fall away,
+  and a smaller effect becomes visible. Leave it out for a first look.
+- **Is every column a state, a firm or a person?** Say so with `units`.
 - **Can tables be joined?** Findings often live between two files.
 
 Then write a plan next to the data:
@@ -51,7 +54,11 @@ was asked, with its answer) and `figures/`. A first look works without a plan:
 
 A finding graded `strong` or `moderate` survived the validation battery: other windows,
 placebo cutoffs, held-out halves, leaving out groups, sorting. That shows the break is real.
-It does not show why it is there. Before you report one, answer:
+It does not show why it is there. Most breaks at a value that nothing explains (the check
+"known rule" is open) are differences between kinds of rows. Look for the law, the age limit
+or the price list that names this value. If there is one, name it in `at` and run again: a
+jump in deaths at `agecell` 21 becomes evidence once you know that this is the drinking age.
+If there is none, report it as a pattern, not as an effect. Then answer:
 
 1. **What else changed at that point?** Look at `also` in `findings.json` and search for
    events at that date.

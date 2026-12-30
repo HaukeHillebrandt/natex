@@ -351,6 +351,20 @@ def test_commas_are_thousands_or_decimals():
     assert out["share"].tolist()[:2] == [12, 7.5] and out["share"].isna().tolist() == [False, False, True, False]
 
 
+def test_a_comma_means_the_same_in_every_column_of_a_table():
+    df = pd.DataFrame({"price": ["0,072", "0,114", "0,132", "1,250"] * 5, "n": range(20),
+                       "sugar": ["2,000", "18,000", "4,000", "3,500"] * 5})
+    out, _ = typed_frame(df)
+    assert out["price"].tolist()[:4] == [0.072, 0.114, 0.132, 1.25]
+    assert out["sugar"].tolist()[:4] == [2, 18, 4, 3.5]  # although 2,000 could be two thousand
+    table = build_table(df)
+    assert table["sugar"].values[:4].tolist() == [2, 18, 4, 3.5]
+    # next to a decimal point a comma groups thousands, and alone it does as well
+    for other in ([0.5, 0.25] * 10, range(20)):
+        out, _ = typed_frame(df[["sugar"]].assign(rate=other))
+        assert out["sugar"].tolist()[:4] == [2000, 18000, 4000, 3500]
+
+
 def test_year_and_month_columns_join_to_one_clock():
     when = _MONTHS
     want = when.dt.year + (when.dt.dayofyear - 1) / np.where(when.dt.is_leap_year, 366, 365)

@@ -378,6 +378,10 @@ def sweep(
         None, help="what every numeric column is, in tables like 'Year, Ohio, Iowa, ...': state"
     ),
     ignore: list[str] = typer.Option(None, "--ignore", help="column to leave out (repeatable)"),
+    outcome: list[str] = typer.Option(
+        None, "--outcome", help="look only for breaks in this column (repeatable; default: every "
+        "column): fewer questions, so weaker effects can be seen"
+    ),
     at: list[str] = typer.Option(
         None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
     ),
@@ -412,7 +416,7 @@ def sweep(
     results, failed = [], {}
     for f in files:
         options = {"about": about, "rows": rows, "units": units, "ignore": list(ignore or []),
-                   "at": known,
+                   "at": known, "targets": list(outcome) if outcome else None,
                    "designs": list(design) if design else None, **f.options}
         try:
             df = read_table(f.path)
@@ -423,8 +427,10 @@ def sweep(
         try:
             res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
                             max_findings=max_findings, workers=workers, name=f.name, **options)
-        except ValueError as exc:  # a cutoff in a column that does not exist, no dates
-            typer.echo(f"{f.name}: {'--units' if 'dates' in str(exc) else '--at'}: {exc}")
+        except ValueError as exc:  # a column that does not exist, no dates
+            option = "--units" if "dates" in str(exc) else (
+                "--outcome" if "no usable column" in str(exc) else "--at")
+            typer.echo(f"{f.name}: {option}: {exc}")
             raise typer.Exit(code=2) from None
         results.append(res)
         typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "

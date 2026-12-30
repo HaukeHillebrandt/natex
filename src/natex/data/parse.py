@@ -110,6 +110,7 @@ _END = r"(?:[eE][-+]?\d+)?\s*%?\s*$"
 # 1,200.50 and 12,34,567; then, where commas are decimals, 1.200,50 and 12,5
 _NUMBER_TEXT = re.compile(rf"{_SIGN}(?:(?:\d{{1,3}}(?:,\d{{2,3}})*,\d{{3}}|\d+)\.?\d*|\.\d+){_END}")
 _DECIMAL_COMMA = re.compile(rf"{_SIGN}(?:\d{{1,3}}(?:\.\d{{3}})+|\d+)(?:,\d+)?{_END}")
+_BELOW_ONE = re.compile(rf"{_SIGN}0+,\d")  # 0,072 groups no thousands
 
 
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
@@ -292,18 +293,51 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
     return dates_to_decimal_years(parsed.dt.tz_localize(None))
 
 
-def parse_numbers(s: pd.Series) -> np.ndarray | None:
-    """"$1,200", "12%" and "12,5" as numbers, if nearly every cell is one; else None."""
-    text = s.dropna().astype(str)
+def _comma(text: pd.Series) -> str | None:
+    """What a comma does in a column of numbers: it "groups" thousands, marks "decimals",
+    or "either" (2,000). None when the texts are not numbers."""
     if text.empty:
         return None
-    clean = s.astype("string").str.replace(r"[$€£%\s]", "", regex=True)
-    if text.str.match(_NUMBER_TEXT).mean() >= 0.9:
-        clean = clean.str.replace(",", "", regex=False)
-    elif text.str.match(_DECIMAL_COMMA).mean() >= 0.9:
-        clean = clean.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
-    else:
+    groups = text.str.match(_NUMBER_TEXT).mean() >= 0.9
+    decimals = text.str.match(_DECIMAL_COMMA).mean() >= 0.9
+    if groups and decimals and text.str.contains(",", regex=False).any():
+        return "decimals" if text.str.match(_BELOW_ONE).any() else "either"
+    return "groups" if groups else "decimals" if decimals else None
+
+
+def decimal_comma(df: pd.DataFrame) -> bool:
+    """Does a comma mark decimals in this table?
+
+    One column can leave it open: 2,000 is two thousand, or two. A column of 0,072 or 12,5
+    next to it settles it, unless other columns are written with a decimal point.
+    """
+    said = set()
+    for name in df.columns:
+        s = blanks_missing(df[name])
+        if pd.api.types.is_float_dtype(s):
+            x = s.to_numpy(dtype=float, na_value=np.nan)
+            said |= {"groups"} if np.any(x[np.isfinite(x)] % 1) else set()
+        elif pd.api.types.is_string_dtype(s) or s.dtype == object:
+            text = s.dropna().astype(str)
+            read = _comma(text) if text.str.contains(r"\d,\d", regex=True).any() else None
+            said |= {read} if read else set()
+    return "decimals" in said and "groups" not in said
+
+
+def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
+    """"$1,200", "12%" and "12,5" as numbers, if nearly every cell is one; else None.
+
+    ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
+    without it 2,000 is two thousand.
+    """
+    read = _comma(s.dropna().astype(str))
+    if read is None:
         return None
+    clean = s.astype("string").str.replace(r"[$€£%\s]", "", regex=True)
+    if read == "groups" or read == "either" and not comma:
+        clean = clean.str.replace(",", "", regex=False)
+    else:
+        clean = clean.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
     return pd.to_numeric(clean, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
 
 
@@ -564,6 +598,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     out = df.copy()
     read_as: dict[str, str] = {}
     categories: dict[str, pd.Series] = {}
+    comma = decimal_comma(df)
     for name in df.columns:
         s = blanks_missing(df[name])
         if pd.api.types.is_datetime64_any_dtype(s):
@@ -578,7 +613,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             continue
         if pd.api.types.is_numeric_dtype(s):
             x = s.to_numpy(dtype=float, na_value=np.nan)
-        elif (x := parse_numbers(s)) is not None:
+        elif (x := parse_numbers(s, comma)) is not None:
             out[name], read_as[str(name)] = x, "number"
         elif s.notna().any():
             categories[str(name)] = s

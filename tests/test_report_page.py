@@ -97,6 +97,7 @@ def test_a_page_without_findings_says_so(tmp_path):
     (2012, "2012"), (1234.4, "1234"), (12345, "12,345"), (1e25, "1e25"), (3.42e25, "3.4e25"),
     (3e-7, "3e-7"), (0.0004, "0.0004"), (2.5e6, "2.5 million"), (-0.031, "\u22120.031"),
     (0.0, "0"), (float("nan"), "n/a"), (1.0, "1"), (64.02, "64"), (99.99, "100"),
+    (4.25, "4.25"), (4.2371, "4.2"),
 ])
 def test_numbers_are_written_for_readers(x, text):
     assert format_number(x) == text

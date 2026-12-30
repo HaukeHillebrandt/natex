@@ -340,3 +340,28 @@ def test_rows_with_scattered_dates_are_independent_and_a_monthly_series_is_not()
     assert np.unique(blocks).size == 8 and np.all(np.diff(blocks) >= 0)
     people = build_table(_people())
     assert people.series is None and people.dependent("score", "income") is None
+
+
+def test_a_law_of_a_place_is_no_outcome_even_when_it_ends_again():
+    """States replace one kind of seat belt law by another; people marry, which is an outcome."""
+    df = _districts()
+    i, t = df.district.str[1:].astype(int), df.year - 2000
+    on = ((i % 3 > 0) & (t >= 3 + i % 4) & ~((i % 3 == 2) & (t >= 9 + i % 4))).astype(int)
+    states = df.assign(belts=on)
+    jobs = plan(build_table(states))
+    assert not any("belts" in j.targets for j in jobs)
+    people = states.rename(columns={"district": "person", "belts": "married"})
+    jobs = plan(build_table(people))
+    assert any("married" in j.targets for j in jobs)
+    assert any("belts" in j.targets for j in plan(build_table(states), targets=["belts"]))
+
+
+def test_a_code_that_covers_the_high_values_is_no_rule():
+    """All schools of district 7 have the most free lunches. That is no reason for anything."""
+    rng = np.random.default_rng(0)
+    n = 1200
+    lunch = rng.uniform(0, 100, n)
+    df = pd.DataFrame({"lunch": lunch, "district_id": np.where(lunch >= 80, 7000, rng.integers(
+        1, 6, n) * 1000), "score": rng.normal(size=n), "grant": (lunch >= 40) * 1})
+    rel = relations(build_table(df))
+    assert set(rel.rules) == {("lunch", "grant")}

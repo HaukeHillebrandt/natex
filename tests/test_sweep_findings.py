@@ -227,13 +227,15 @@ def test_strong_needs_a_replication_and_every_needed_answer():
     assert grade_of(fine, comparison=False) == "moderate"
     unknown = Check("known rule", None, "", needed=True)
     assert grade_of([*fine, unknown], comparison=True) == "moderate"  # an open question, no fault
-    assert grade_of([*fine, Check("sharp", False, ""), unknown], comparison=True) == "moderate"
     lucky = Check("clear after the search", None, "", needed=True)  # one of many questions
     assert grade_of([*fine, lucky], comparison=True) == "moderate"
     assert grade_of([*fine, Check("sharp", False, ""), lucky], comparison=True) == "weak"
-    # a curve that may be steep, at a value that nothing explains
-    assert grade_of([*fine[:-1], Check("sharp", False, ""), unknown], comparison=True) == "weak"
-    assert grade_of([*fine[:-1], Check("window", False, ""), unknown], comparison=True) == "moderate"
+    # at a value that nothing explains no check may fail: it may be a steep curve, or a place
+    # where two kinds of rows meet
+    known = Check("known rule", True, "", needed=True)
+    for name in ("sharp", "window", "other columns", "sorting"):
+        assert grade_of([*fine, Check(name, False, ""), unknown], comparison=True) == "weak"
+        assert grade_of([*fine, Check(name, False, ""), known], comparison=True) == "moderate"
 
 
 def test_an_outcome_that_follows_from_the_rule_by_definition_says_so():
@@ -304,7 +306,7 @@ def test_round_numbers_inside_the_interval_are_preferred():
 
 
 def test_numbers_and_sentences_are_typeset():
-    assert format_number(-3.21) == "\u22123.2"
+    assert format_number(-3.214) == "\u22123.2"
     assert format_number(-12000) == "\u221212,000"
     df = pd.DataFrame({"district": np.repeat([f"d{i}" for i in range(24)], 12),
                        "year": np.tile(np.arange(2000, 2012), 24)})

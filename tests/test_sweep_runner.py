@@ -1,5 +1,6 @@
 """The whole sweep: planted effects come back, noise stays quiet."""
 
+import importlib
 import json
 
 import numpy as np
@@ -7,6 +8,7 @@ import pandas as pd
 import pytest
 
 import natex
+from natex.sweep.did import Movers
 from natex.sweep.runner import sweep
 
 
@@ -140,6 +142,22 @@ def test_groups_that_move_together_are_compared_with_those_that_do_not(seed):
     assert f.effect.estimate == pytest.approx(-60, abs=15)
     assert all(c.passed is not False for c in f.checks)
     assert "but not for the others" in f.headline
+
+
+def test_a_clear_break_is_not_diluted_by_groups_that_moved_a_little(monkeypatch):
+    # a tax in Indiana; the split by size puts two states next to it that fell by a little
+    rng = np.random.default_rng(0)
+    states = ["Indiana", "Kentucky", "Ohio", *(f"State {i}" for i in range(17))]
+    size = {"Indiana": 24.0, "Kentucky": 1.0, "Ohio": 1.0}
+    df = pd.DataFrame([(s, 1970 + t, 120 + 3 * i - 0.5 * t - size.get(s, 0) * (t >= 12) + rng.normal(0, 2))
+                       for i, s in enumerate(states) for t in range(31)],
+                      columns=["state", "year", "packs"])
+    monkeypatch.setattr(importlib.import_module("natex.sweep.runner"), "movers",
+                        lambda *a, **k: Movers(states[:3], states[3:], 0.001, 0.05))
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199)
+    f = out.findings[0]
+    assert f.test.group == "state = Indiana" and f.test.cutoff == 1982, [f.headline for f in out.findings]
+    assert f.grade != "weak" and f.effect.estimate == pytest.approx(-23, abs=4)
 
 
 def test_two_groups_with_effects_at_different_times_are_both_reported():
@@ -307,3 +325,36 @@ def test_monthly_series_that_drift_are_not_findings_about_each_other():
         out = sweep(df, rng=rng, replicas=99, designs=["rd", "density"])
         reported += any(f.grade != "weak" for f in out.findings)
     assert reported <= 2
+
+
+def test_the_reason_is_looked_up_even_when_only_the_outcome_is_asked_for():
+    rng = np.random.default_rng(8)
+    n = 3000
+    score = rng.uniform(0, 100, n)
+    grant = (score >= 55) & (rng.random(n) < 0.7)
+    df = pd.DataFrame({"score": score, "grant": grant * 1, "age": rng.normal(40, 9, n),
+                       "income": rng.normal(30, 5, n), "height": rng.normal(170, 9, n),
+                       "weight": rng.normal(70, 9, n), "saved": 5.0 * grant + rng.normal(0, 4, n)})
+    out = sweep(df, targets=["saved"], replicas=199)
+    assert set(out.tests[out.tests.stage == "search"].target) == {"saved"}
+    (lead,) = out.findings
+    assert lead.test.target == "saved" and "grant goes from 0%" in lead.sentence
+    assert next(c for c in lead.checks if c.name == "other columns").passed
+    assert sweep(df, targets=["age"], replicas=199).findings == []
+    with pytest.raises(ValueError, match="no usable column named 'wealth'"):
+        sweep(df, targets=["wealth"])
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_only_a_date_that_somebody_named_is_called_named(seed):
+    """Several columns break in the same states; any of them may lead the finding."""
+    rng = np.random.default_rng(seed)
+    unit, year = (g.ravel() for g in np.meshgrid(np.arange(20), np.arange(1970, 2005)))
+    hit = np.isin(unit, (3, 7)) & (year >= 1987)
+    df = pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": year,
+                       **{k: 10 + unit / 5 + s * hit + rng.normal(0, 1, unit.size)
+                          for k, s in (("a", 4), ("b", 3), ("c", 3.5))}})
+    (lead,) = sweep(df, replicas=99, designs=["did"]).findings
+    assert lead.test.group == "state = S03 or S07" and "named in advance" not in lead.sentence
+    named = sweep(df, replicas=99, designs=["did"], search=False, at=[("year", 1987, "a law")])
+    assert "That is the point named in advance: a law." in named.findings[0].sentence

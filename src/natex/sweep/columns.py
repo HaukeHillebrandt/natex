@@ -30,6 +30,7 @@ from natex.data.parse import (
     blanks_missing,
     code_text,
     dates_to_decimal_years,
+    decimal_comma,
     decimal_year_to_date,
     is_calendar_counter,
     is_code,
@@ -47,6 +48,11 @@ from natex.words import any_of, format_number
 
 LEVELS_OF_A_LIMIT = 12  # most distinct values of a legal limit: ages of 18, 19, 21
 KINDS_OF_A_LAW = 6  # most codes for kinds of a law: 0 none, 1 primary, 2 secondary
+PLACES = {
+    "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
+    "village", "zone", "nation", "territory", "canton", "prefecture", "department", "fips",
+    "statefips", "countyfips", "geoid", "iso", "iso2", "iso3", "nuts",
+}
 
 
 @dataclass
@@ -312,12 +318,20 @@ def _read_laws(table: ColumnTable, keep) -> None:
     column that it stands for. A limit that moves, such as a drinking age of 18, then 19.5,
     then 21, becomes "minage rises". A few codes that come and go, such as 0 for no seat belt
     law and 1 and 2 for two kinds of it, become a policy each. None of them is an outcome.
+    Yes/no columns that hardly ever change are laws where the units are places; people marry
+    and retire, and that is an outcome.
     """
     ids = table.units[table.panel.unit]
     when = next(v for v in table.of_kind("time") if v.source == table.panel.time).values
     order = np.lexsort((when, ids))
     who = ids[order]
     same = (who[1:] == who[:-1]) & (who[1:] >= 0)
+    for v in table.of_kind("binary") if name_words(table.panel.unit) & PLACES else []:
+        y = v.values[order]
+        both = same & np.isfinite(y[1:]) & np.isfinite(y[:-1])
+        moved = both & (y[1:] != y[:-1])
+        if v.transform == "flag" and moved.any() and moved.sum() <= 0.15 * both.sum():
+            v.law, v.outcome = True, False
     for v in list(table.of_kind("numeric")):
         x = raw(v)[order]
         both = same & np.isfinite(x[1:]) & np.isfinite(x[:-1])
@@ -416,6 +430,7 @@ def build_table(
     support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
     table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
     seen: dict[bytes, Variable] = {}
+    comma = decimal_comma(df)
 
     def add(v: Variable) -> None:
         sig = np.nan_to_num(v.values, nan=-9.87e99).tobytes()
@@ -474,7 +489,7 @@ def build_table(
         if pd.api.types.is_numeric_dtype(s):
             number = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         else:
-            number = parse_numbers(s)
+            number = parse_numbers(s, comma)
         coded = number is not None and distinct > 2 and is_code(name, number)
         if coded:
             if distinct == n_present:
