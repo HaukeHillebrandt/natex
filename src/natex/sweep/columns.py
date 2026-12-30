@@ -25,16 +25,17 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import (
-    ID_WORDS,
+    are_dates,
     blanks_missing,
     dates_to_decimal_years,
     decimal_year_to_date,
     is_calendar_counter,
-    name_words,
+    joined_clocks,
     parse_dates,
     parse_numbers,
     yes_no,
 )
+from natex.data.units import PER_CELL, find_panels, is_code
 
 _SEPARATORS = (";", "|", "\n", ",")
 
@@ -199,41 +200,12 @@ def _split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
 
 
 def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
-    """A (unit, time) pair that identifies rows and repeats every unit over time.
-
-    Names and declared ids come before other whole numbers: sales of 12 in one
-    state and 13 in another can identify the rows of a year just as well.
-    """
-    best: Panel | None = None
-    rank = (False, 0)
-    for tv in table.of_kind("time"):
-        for col in df.columns:
-            if col == tv.source or col in table.skipped and "ignored" in table.skipped[col]:
-                continue
-            s = df[col]
-            if pd.api.types.is_float_dtype(s) and not np.all(
-                (v := s.dropna().to_numpy(dtype=float)) == np.round(v)
-            ):
-                continue
-            if any(v.source == col and v.kind == "time" for v in table.variables):
-                continue
-            keep = s.notna().to_numpy() & np.isfinite(tv.values)
-            n = int(keep.sum())
-            units = s[keep].astype(str).to_numpy()
-            n_units = np.unique(units).size
-            if n < 20 or n_units < 2 or n_units > n / 3:
-                continue
-            pairs = pd.DataFrame({"u": units, "t": tv.values[keep]}).drop_duplicates()
-            if len(pairs) < 0.95 * n or pairs.groupby("u").size().median() < 4:
-                continue
-            # A table of dated events is not a panel: units must share their times.
-            if (pairs.groupby("t")["u"].transform("size") >= 2).mean() < 0.5:
-                continue
-            found = Panel(str(col), tv.source, int(n_units), int(np.unique(tv.values[keep]).size))
-            named = not pd.api.types.is_numeric_dtype(s) or bool(name_words(col) & ID_WORDS)
-            if (named, found.n_units) > rank:
-                best, rank = found, (named, found.n_units)
-    return best
+    """A unit and a time that identify the rows: rows of one unit are not independent."""
+    used = df[[c for c in df.columns if "ignored" not in table.skipped.get(str(c), "")]]
+    for p in find_panels(used, {v.source: v.values for v in table.of_kind("time")}):
+        if p.per_cell <= PER_CELL:
+            return Panel(p.unit, p.time, p.n_units, p.n_times)
+    return None
 
 
 def build_table(
@@ -317,6 +289,14 @@ def build_table(
             number = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         else:
             number = parse_numbers(s)
+        if number is not None and distinct > 2 and is_code(name, number):
+            if distinct == n_present:
+                if not made:
+                    table.skipped[name] = "row identifier"
+                continue
+            # a name written in digits: state 36 is a category
+            df[col] = pd.Series(number, dtype=object).map("{:.0f}".format, na_action="ignore")
+            values, number = df[col][present], None
         if number is not None:
             number = np.where(np.isfinite(number), number, np.nan)
             v = number[np.isfinite(number)]
@@ -334,12 +314,8 @@ def build_table(
                 key = name if plain else f"{name} = {format_number(levels[1])}"
                 add(Variable(key, name, "binary", flag, "flag"))
                 continue
-            if name_words(name) & ID_WORDS and levels.size == v.size:
-                if not made:
-                    table.skipped[name] = "row identifier"
-                continue
             if is_calendar_counter(name, number):
-                add(Variable(name, name, "time", number, "identity"))
+                add(Variable(name, name, "time", number, "date" if are_dates(v) else "identity"))
                 continue
             if _wants_log(v):
                 with np.errstate(divide="ignore", invalid="ignore"):
@@ -381,6 +357,13 @@ def build_table(
             ind[where] = [float(level in row) for row in rows]
             add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level))
 
+    clocks = {v.source: v.values for v in table.of_kind("time")}
+    for name, clock in joined_clocks(df.drop(columns=list(ignore)).assign(**clocks)).items():
+        add(Variable(name, name, "time", clock, "date"))
+        part = name.split(" + ")[1]
+        for v in table.variables:
+            if v.source == part and v.kind == "time":
+                v.kind = "numeric"  # the month of the year comes round again
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():
         table.units[name] = _level_ids(cat)

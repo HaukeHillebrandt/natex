@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import is_calendar_counter, typed_frame
+from natex.data.units import PER_CELL, find_panels, is_code
 
 
 @dataclass
@@ -21,6 +22,7 @@ class ColumnProfile:
     is_numeric: bool
     is_binary: bool
     is_time_like: bool
+    is_code: bool = False  # a name written in digits, such as person 1007
     # Structural-missingness evidence (issue #6): positional row index of the
     # first non-missing cell (None if the column is entirely missing), and the
     # fraction of the column's missing cells that lie in the all-missing row
@@ -36,7 +38,10 @@ class ColumnProfile:
 class IntakeProfile:
     n_rows: int
     columns: list[ColumnProfile]
+    # (unit, time) pairs, the best one first, and those of them with several rows per unit
+    # and time: people in states over years are a panel of states once they are averaged.
     panel_candidates: list[tuple[str, str]] = field(default_factory=list)
+    cells_to_average: list[tuple[str, str]] = field(default_factory=list)
     forcing_candidates: list[str] = field(default_factory=list)
     treatment_candidates: list[str] = field(default_factory=list)
     # For every candidate boundary row b (a column's first_valid_index > 0):
@@ -86,12 +91,14 @@ def profile(df: pd.DataFrame) -> IntakeProfile:
     read before gives the same profile.
     """
     df, _ = typed_frame(df)
+    part_of_year = {str(c).split(" + ")[1] for c in df.columns if " + " in str(c)}
     cols: list[ColumnProfile] = []
     for name in df.columns:
         s = df[name]
         numeric = pd.api.types.is_numeric_dtype(s)
         uniq = int(s.nunique(dropna=True))
         vals = set(pd.unique(s.dropna()).tolist()) if uniq <= 2 else set()
+        x = s.to_numpy(dtype=float, na_value=np.nan) if numeric else np.zeros(0)
         notna = s.notna().to_numpy()
         n_missing = int((~notna).sum())
         # Positional first-valid row: every row before it is missing, so the
@@ -106,10 +113,9 @@ def profile(df: pd.DataFrame) -> IntakeProfile:
                 missing_frac=float(s.isna().mean()),
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and vals <= {0, 1, 0.0, 1.0}),
-                is_time_like=bool(
-                    numeric
-                    and is_calendar_counter(name, s.to_numpy(dtype=float, na_value=np.nan))
-                ),
+                is_time_like=bool(numeric and str(name) not in part_of_year
+                                  and is_calendar_counter(name, x)),
+                is_code=bool(numeric and uniq > 2 and is_code(name, x)),
                 first_valid_index=first_valid,
                 prefix_missing_frac=prefix_frac,
                 is_monotone=bool(
@@ -123,17 +129,15 @@ def profile(df: pd.DataFrame) -> IntakeProfile:
         b: {m: float(df[m].iloc[b]) for m in monotone_cols}
         for b in sorted({c.first_valid_index for c in cols if c.first_valid_index})
     }
-    panel: list[tuple[str, str]] = []
-    time_cols = [c.name for c in cols if c.is_time_like]
-    id_cols = [c.name for c in cols if not c.is_numeric and 1 < c.n_unique < n]
-    for u in id_cols:
-        for t in time_cols:
-            if u != t and df.groupby([u, t]).ngroups >= 0.95 * n:
-                panel.append((u, t))
-    forcing = [c.name for c in cols if c.is_numeric and not c.is_binary and c.n_unique >= 20]
+    clocks = {c.name: df[name].to_numpy(dtype=float, na_value=np.nan)
+              for name, c in zip(df.columns, cols, strict=True) if c.is_time_like}
+    panels = find_panels(df, clocks)
+    forcing = [c.name for c in cols if c.is_numeric and not c.is_binary and c.n_unique >= 20
+               and not c.is_code]
     treatment = [c.name for c in cols if c.is_binary and not c.is_time_like]
     return IntakeProfile(
-        n_rows=n, columns=cols, panel_candidates=panel,
+        n_rows=n, columns=cols, panel_candidates=[(p.unit, p.time) for p in panels],
+        cells_to_average=[(p.unit, p.time) for p in panels if p.per_cell > PER_CELL],
         forcing_candidates=forcing, treatment_candidates=treatment,
         boundary_values=boundary_values,
     )

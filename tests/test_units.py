@@ -1,0 +1,164 @@
+"""Codes are names written in digits; a panel follows the same units over time."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.data.units import is_code
+from natex.intake.analyst import study
+from natex.intake.profiler import profile
+from natex.sweep.columns import build_table
+
+_WHOLE = np.repeat(np.arange(1001.0, 1301.0, 3), 4)
+
+
+@pytest.mark.parametrize("name", [
+    "firm_id", "id_person", "PatientID", "state", "County", "zip code", "industry_code",
+    "home_zip", "store", "judge", "participant 1", "permno"])
+def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
+    assert is_code(name, _WHOLE)
+
+
+@pytest.mark.parametrize("name", [
+    "patient_age", "class_size", "state_tax", "households", "users", "lines of code", "citations",
+    "distance to school", "sales per store", "zip_median_income", "stock_index", "key figures",
+    "number of patients", "grid", "covid"])
+def test_measurements_are_not_codes(name):
+    assert not is_code(name, _WHOLE)
+    assert not is_code("firm_id", _WHOLE + 0.5)
+
+
+def test_row_numbers_are_codes_and_index_values_are_not():
+    n = 120
+    points = 2400 + np.cumsum(np.random.default_rng(0).integers(5, 60, n)).astype(float)
+    for name in ("index", "Unnamed: 0", "row_number", "sample_index", "key"):
+        assert is_code(name, np.arange(n) + 1.0), name
+    assert is_code("index", points)  # rows left over from a longer table
+    assert not is_code("stock_index", points) and not is_code("price_index", points / 7)
+    assert not is_code("index", np.repeat(points, 2))
+
+
+def _panel(unit, name="unit", units=24, years=20, keep=1.0):
+    rng = np.random.default_rng(1)
+    rows = [(unit(s), 2000 + t, int(s % 3 == 0 and t >= 12), 50 + s + rng.normal(0, 1))
+            for s in range(units) for t in range(years) if rng.random() < keep]
+    return pd.DataFrame(rows, columns=[name, "year", "policy", "sales"])
+
+
+def _entry_and_exit():
+    rng = np.random.default_rng(2)
+    rows = [(10_000 + 13 * f, y, rng.normal()) for f in range(200)
+            for a in [int(rng.integers(1990, 2012))] for y in range(a, a + int(rng.integers(4, 9)))]
+    return pd.DataFrame(rows, columns=["permno", "year", "ret"])
+
+
+@pytest.mark.parametrize("df", [
+    _panel("F{}".format), _panel(lambda s: 1001 + 7 * s, "firm_id"), _panel(int, "county"),
+    _panel(lambda s: 1001 + 7 * s, "place"), _panel(int, "county", keep=0.7), _entry_and_exit()],
+    ids=["text", "id", "code", "plain numbers", "30% missing", "entry and exit"])
+def test_a_panel_is_found_whatever_its_units_are_called(df):
+    unit = df.columns[0]
+    p = profile(df)
+    assert p.panel_candidates[0] == (unit, "year") and p.cells_to_average == []
+    table = build_table(df)
+    assert (table.panel.unit, table.panel.time) == (unit, "year")
+    if unit != "place":  # nothing says that these numbers are names
+        assert unit not in p.forcing_candidates
+        assert unit not in {v.source for v in table.of_kind("numeric")}
+
+
+def test_codes_are_no_outcomes_whatever_the_order_of_the_rows():
+    df = _panel(lambda s: 1001 + 7 * s, "firm_id").sample(frac=1.0, random_state=0)
+    guess = study(df, rng=np.random.default_rng(0)).understanding
+    assert [g.column for g in guess.outcomes] == ["sales"]
+    assert [g.column for g in guess.forcing] == ["sales"]
+
+
+def test_deaths_by_age_and_year_keep_age_as_a_running_variable():
+    """Age identifies the rows of each year, but it is measured: people can turn 21."""
+    df = pd.DataFrame([(a, y, 90 + 9.0 * (a >= 21) + (a * y) % 7) for a in range(15, 45)
+                       for y in range(2000, 2012)], columns=["age", "year", "deaths"])
+    p = profile(df)
+    assert p.panel_candidates == [("age", "year")] and "age" in p.forcing_candidates
+    assert "age" in {v.source for v in build_table(df).of_kind("numeric")}
+
+
+def test_codes_are_categories_in_the_sweep():
+    rng = np.random.default_rng(4)
+    df = pd.DataFrame({"industry_code": rng.choice([11.0, 21.0, 22.0, np.nan], 400),
+                       "respondent": np.arange(400), "price_index": rng.uniform(90, 110, 400)})
+    table = build_table(df)
+    assert {"industry_code = 11", "industry_code = 21"} <= {v.key for v in table.of_kind("binary")}
+    assert [v.key for v in table.of_kind("numeric")] == ["price_index"]
+    assert table.skipped["respondent"] == "row identifier"
+
+
+def test_people_asked_two_or_three_times_are_a_panel():
+    for waves in (2, 3):
+        df = pd.DataFrame({"person_id": np.repeat(np.arange(300), waves),
+                           "wave": np.tile(np.arange(waves) + 1, 300),
+                           "y": np.random.default_rng(0).normal(size=300 * waves)})
+        p = profile(df)
+        assert p.panel_candidates == [("person_id", "wave")] and p.cells_to_average == []
+        assert p.forcing_candidates == ["y"]
+    assert build_table(df).panel.unit == "person_id"  # three answers of one person are not three people
+
+
+def _people(state="st{:02d}".format, name="state", policy=True, m=5):
+    """Five people per state and year; a law raises something in six states from 2015."""
+    rng = np.random.default_rng(3)
+    rows = [(state(s), y, rng.integers(18, 65), rng.integers(0, 2), int(s % 3 == 0 and y >= 2015),
+             rng.normal(30, 4)) for s in range(20) for y in range(2010, 2020) for _ in range(m)]
+    df = pd.DataFrame(rows, columns=[name, "year", "age", "female", "raised", "wage"])
+    return df if policy else df.drop(columns="raised")
+
+
+@pytest.mark.parametrize("df", [
+    _people(), _people(policy=False), _people(int), _people(lambda s: 7 * s + 3, "place")],
+    ids=["text", "text without a policy", "codes", "plain numbers with a policy"])
+def test_rows_of_people_are_a_panel_once_cells_are_averaged(df):
+    unit = df.columns[0]
+    p = profile(df)
+    assert p.panel_candidates == [(unit, "year")] == p.cells_to_average
+    assert "age" in p.forcing_candidates and "wage" in p.forcing_candidates
+    assert build_table(df).panel is None  # the sweep compares rows and needs no cells
+
+
+def test_one_row_per_unit_and_time_needs_no_averages():
+    df = _panel("F{}".format).assign(region=lambda d: d["unit"].str[-1])
+    p = profile(df)
+    assert p.panel_candidates == [("unit", "year")] and p.cells_to_average == []
+
+
+def test_the_units_are_those_a_rule_was_made_for():
+    """A law for states is also the same for everybody in a town, but towns did not pass it."""
+    df = _people().assign(town=lambda d: [f"{s} {i % 5}" for i, s in enumerate(d["state"])],
+                          job=lambda d: [f"job {i % 33}" for i in range(len(d))])
+    df = pd.concat([df, df], ignore_index=True)
+    assert profile(df).panel_candidates == [("state", "year"), ("town", "year")]
+    assert profile(df.drop(columns="raised")).panel_candidates == [("town", "year")]
+
+
+def test_events_on_scattered_dates_are_no_panel():
+    """Organisations that publish now and then are not observed over time."""
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        n = (200, 400, 800)[seed % 3]
+        df = pd.DataFrame({
+            "org": rng.choice([f"o{j}" for j in range(60)], n),
+            "published": pd.Timestamp("2015-01-01") + pd.to_timedelta(rng.integers(0, 120, n) * 30, "D"),
+            "citations": rng.integers(0, 90, n), "score": rng.normal(size=n)})
+        assert profile(df).panel_candidates == []
+        assert build_table(df).panel is None
+
+
+def test_a_year_and_a_month_column_are_one_clock():
+    rows = [(f"s{u:02d}", 2018 + k // 12, k % 12 + 1, u + k) for u in range(12) for k in range(36)]
+    df = pd.DataFrame(rows, columns=["store", "year", "month", "sales"])
+    p = profile(df)
+    assert [c.name for c in p.columns if c.is_time_like] == ["year", "year + month"]
+    assert p.panel_candidates == [("store", "year + month")]
+    table = build_table(df)
+    assert (table.panel.unit, table.panel.time) == ("store", "year + month")
+    assert table["year + month"].show(2019.5) == "Jul 2019"
+    assert table["month"].kind == "numeric"  # the month of the year comes round again

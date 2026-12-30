@@ -265,7 +265,8 @@ class NullBackend:
             "outcomes": [
                 {"column": c["name"], "reason": "numeric, non-binary"}
                 for c in cols
-                if c.get("is_numeric") and not c.get("is_binary") and not c.get("is_time_like")
+                if c.get("is_numeric") and not c.get("is_binary")
+                and not c.get("is_time_like") and not c.get("is_code")
                 # issue #52: a monotone integer counter (row/run id) is a
                 # bookkeeping column, never an auto-proposed outcome.
                 and not (
@@ -279,7 +280,7 @@ class NullBackend:
                 if f not in time_like
             ],
             "did_structures": [
-                {"unit": u, "time": t, "reason": "unit x time grid covers >= 95% of rows"}
+                {"unit": u, "time": t, "reason": "each unit is observed again and again"}
                 for (u, t) in panel
             ],
             "quirks": quirks,

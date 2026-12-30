@@ -253,3 +253,22 @@ def test_commas_are_thousands_or_decimals():
     assert out["lakh"].tolist() == [100000, 1234567, 7, 80]
     assert out["eu"].tolist() == [12.5, 7.25, 100, 3]
     assert out["share"].tolist()[:2] == [12, 7.5] and out["share"].isna().tolist() == [False, False, True, False]
+
+
+def test_year_and_month_columns_join_to_one_clock():
+    when = _MONTHS
+    want = when.dt.year + (when.dt.dayofyear - 1) / np.where(when.dt.is_leap_year, 366, 365)
+    years, first = when.dt.year, when.dt.month
+    for month, name in ((first, "month"), (when.dt.strftime("%B"), "Month"), (when.dt.strftime("%b"), "mon")):
+        out, read_as = typed_frame(pd.DataFrame({"year": years, name: month, "y": 1.5 * first}))
+        np.testing.assert_allclose(out[f"year + {name}"], want)
+        assert read_as[f"year + {name}"] == "date"
+        assert typed_frame(out)[1] == {}
+    quarter = pd.DataFrame({"sale_year": years, "sale_quarter": when.dt.quarter})
+    got = typed_frame(quarter)[0]["sale_year + sale_quarter"]
+    assert got[0] == 2018.0 and got[4] == read_value("2018-04-01")
+    # years and months that do not belong together, and a clock that is there already
+    apart = pd.DataFrame({"birth_year": years, "sale_month": first, "month": first * 1.5})
+    dated = pd.DataFrame({"sold": when, "year": years, "month": first})
+    for df in (apart, dated):
+        assert not [c for c in typed_frame(df)[0] if " + " in c]

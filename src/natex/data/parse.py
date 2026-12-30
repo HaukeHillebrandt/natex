@@ -29,6 +29,7 @@ _STRETCH = {
 }
 _TIME = _MOMENT | _STRETCH
 _SINCE = {"since", "after", "before", "until"}
+_PARTS = {"month": 12, "mon": 12, "quarter": 4, "qtr": 4}
 _SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
 _PREPOSITIONS = {"of", "to", "in", "per", "for", "by", "from", "on", "at"}
 _NUMBERED = {"id", "index", "idx", "no", "nr", "num", "number"}
@@ -75,6 +76,17 @@ def decimal_year_to_date(x: float) -> pd.Timestamp:
 
 def name_words(name: str) -> set[str]:
     return {w.lower() for w in _WORD.findall(str(name))}
+
+
+def name_parts(name: str) -> tuple[list[str], list[str]]:
+    """The words of a column name up to a preposition, and the words from there on.
+
+    The last word of the first part says what is measured: the number of patients is a
+    number, and sales per store are sales.
+    """
+    words = [w.lower() for w in _WORD.findall(str(name))]
+    cut = next((i for i, w in enumerate(words) if w in _PREPOSITIONS), len(words))
+    return words[:cut], words[cut:]
 
 
 def _day_first(text: pd.Series) -> bool:
@@ -153,14 +165,14 @@ def _time_words(name: str) -> str | None:
     are sales; and the time to failure, benefit days, years of education or the time
     since one's own last visit are lengths of time, which are measurements.
     """
-    words = [w.lower() for w in _WORD.findall(str(name))]
-    if _SINCE & set(words) and set(words) & (_TIME | _SHORT):
-        return None if set(words) & {"birth", "last"} else "since"
+    words, rest = name_parts(name)
+    said = name_words(name)
+    if _SINCE & said and said & (_TIME | _SHORT):
+        return None if said & {"birth", "last"} else "since"
     if len(words) > 1 and words[-1] in _SHORT and words[-2] in {"time", "t"}:
         words.pop()  # time (hours)
-    cut = next((i for i, w in enumerate(words) if w in _PREPOSITIONS), len(words))
-    rest, numbered = set(words[cut:]), set(words[:cut]) & _NUMBERED
-    head = [w for w in words[:cut] if w not in _NUMBERED]
+    rest, numbered = set(rest), set(words) & _NUMBERED
+    head = [w for w in words if w not in _NUMBERED]
     if not head or rest & _TIME:  # day of week, year to date
         return None
     if head[-1] in _STRETCH:
@@ -171,9 +183,10 @@ def _time_words(name: str) -> str | None:
     return "part" if set(head) & _YEAR else None
 
 
-def _whole_days(v: np.ndarray) -> bool:
+def are_dates(x: np.ndarray) -> bool:
     """Decimal years that all stand for a day of the calendar: dates read earlier."""
-    if v.min() < 1500 or v.max() >= 2300:
+    v = x[np.isfinite(x)]
+    if v.size == 0 or v.min() < 1500 or v.max() >= 2300:
         return False
     year = np.floor(v)
     leap = (year % 4 == 0) & ((year % 100 != 0) | (year % 400 == 0))
@@ -208,7 +221,7 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
     v = x[np.isfinite(x)]
     if v.size == 0:
         return False
-    if _whole_days(v):
+    if are_dates(v):
         return True
     said, words, u = _time_words(name), name_words(name), np.unique(v)
     whole = bool(np.all(v == np.round(v)))
@@ -246,13 +259,53 @@ def yes_no(s: pd.Series) -> np.ndarray | None:
                      for v in s])
 
 
+def _part_of_year(s: pd.Series) -> np.ndarray:
+    """1 to 12 for months and 1 to 4 for quarters, also when written March, Mar or Q2."""
+    if pd.api.types.is_numeric_dtype(s):
+        return s.to_numpy(dtype=float, na_value=np.nan)
+    text = s.astype(str).str.strip()
+    month = pd.to_datetime(text.str[:3], format="%b", errors="coerce").dt.month
+    number = pd.to_numeric(text.str.lstrip("Qq"), errors="coerce")
+    return month.fillna(number).to_numpy(dtype=float)
+
+
+def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
+    """A year column and its month or quarter column as one clock, "year + month".
+
+    They belong together when the rest of their names agrees (sale_year, sale_month).
+    Nothing is made when a column of dates, already in decimal years, has the same years.
+    """
+    words = {c: name_parts(c)[0] for c in df.columns if not pd.api.types.is_bool_dtype(df[c])}
+    made: dict[str, np.ndarray] = {}
+    for year in [c for c, w in words.items() if w and w[-1] in {"year", "yr", "fy"}]:
+        y = pd.to_numeric(df[year], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        for part in [c for c, w in words.items() if w and w[-1] in _PARTS]:
+            name, most = f"{year} + {part}", _PARTS[words[part][-1]]
+            if words[part][:-1] != words[year][:-1] or name in df.columns:
+                continue
+            m = _part_of_year(df[part])
+            ok = np.isfinite(y) & np.isfinite(m)
+            if np.unique(m[ok]).size < 2 or not (
+                set(m[ok]) <= set(range(1, most + 1)) and set(y[ok]) <= set(range(1700, 2201))
+            ):
+                continue
+            dates = [x for c in df if pd.api.types.is_numeric_dtype(df[c])
+                     and are_dates(x := df[c].to_numpy(dtype=float, na_value=np.nan))]
+            if any(np.mean(np.floor(x)[ok] == y[ok]) > 0.95 for x in dates):
+                continue
+            first = pd.DataFrame({"year": y[ok], "month": (m[ok] - 1) * 12 / most + 1, "day": 1})
+            made[name] = np.full(len(df), np.nan)
+            made[name][ok] = dates_to_decimal_years(pd.to_datetime(first))
+    return made
+
+
 def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     """``df`` with dates, numbers and yes/no answers as numbers, and what was read as what.
 
     The second value maps each converted column to "date" (decimal years),
     "number" or "yes/no" (1/0; also for a column coded 1/2, where 2 becomes 1,
-    unless it counts periods). Names, categories and free text stay as they are.
-    Reading a frame twice changes nothing.
+    unless it counts periods). A year and a month column give one clock more, "year + month".
+    Names, categories and free text stay as they are. Reading a frame twice changes nothing.
     """
     out = df.copy()
     read_as: dict[str, str] = {}
@@ -271,6 +324,8 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
                 out[name], read_as[str(name)] = x - 1, "yes/no"
         elif (number := parse_numbers(s)) is not None:
             out[name], read_as[str(name)] = number, "number"
+    for name, clock in joined_clocks(out).items():
+        out[name], read_as[name] = clock, "date"
     return out, read_as
 
 
