@@ -4,22 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import re
-from collections.abc import Collection
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import typed_frame
-
-# Calendar-time columns by name: dates and calendar units anywhere in the
-# name, plus elapsed-time running variables ("days", "days_since_o1", "wave",
-# "period", "t") as whole tokens — so "holiday" or "payday" never match.
-_TIME_NAME = re.compile(
-    r"date|time|year|month|quarter|(^|_)(day|days|week|weeks|period|periods|wave|waves|t)($|_)",
-    re.IGNORECASE,
-)
+from natex.data.parse import is_calendar_counter, typed_frame
 
 
 @dataclass
@@ -59,24 +49,6 @@ class IntakeProfile:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
 
 
-def _is_time_like(s: pd.Series, name: str) -> bool:
-    if _TIME_NAME.search(name):
-        return True
-    if pd.api.types.is_datetime64_any_dtype(s):
-        return True
-    if pd.api.types.is_numeric_dtype(s):
-        v = s.dropna()
-        if len(v) and np.allclose(v, v.round()) and 1800 <= v.min() and v.max() <= 2100:
-            return True
-    if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
-        try:
-            pd.to_datetime(s.dropna().head(20), errors="raise", format="mixed")
-            return True
-        except (ValueError, TypeError):
-            return False
-    return False
-
-
 def mechanical_step_column(
     df: pd.DataFrame, treatment: str, time_columns: list[str] | set[str]
 ) -> str | None:
@@ -107,14 +79,13 @@ def mechanical_step_column(
     return None
 
 
-def profile(df: pd.DataFrame, dates: Collection[str] = ()) -> IntakeProfile:
+def profile(df: pd.DataFrame) -> IntakeProfile:
     """Describe every column and what it could be used for.
 
-    ``dates`` names the numeric columns that hold decimal years, see
-    :func:`natex.data.parse.typed_frame`; other date columns are read here.
+    The frame is read by :func:`natex.data.parse.typed_frame` first; a frame that was
+    read before gives the same profile.
     """
-    df, read_as = typed_frame(df)
-    dates = set(dates) | {c for c, kind in read_as.items() if kind == "date"}
+    df, _ = typed_frame(df)
     cols: list[ColumnProfile] = []
     for name in df.columns:
         s = df[name]
@@ -135,7 +106,10 @@ def profile(df: pd.DataFrame, dates: Collection[str] = ()) -> IntakeProfile:
                 missing_frac=float(s.isna().mean()),
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and vals <= {0, 1, 0.0, 1.0}),
-                is_time_like=str(name) in dates or _is_time_like(s, str(name)),
+                is_time_like=bool(
+                    numeric
+                    and is_calendar_counter(name, s.to_numpy(dtype=float, na_value=np.nan))
+                ),
                 first_valid_index=first_valid,
                 prefix_missing_frac=prefix_frac,
                 is_monotone=bool(
@@ -157,7 +131,7 @@ def profile(df: pd.DataFrame, dates: Collection[str] = ()) -> IntakeProfile:
             if u != t and df.groupby([u, t]).ngroups >= 0.95 * n:
                 panel.append((u, t))
     forcing = [c.name for c in cols if c.is_numeric and not c.is_binary and c.n_unique >= 20]
-    treatment = [c.name for c in cols if c.is_binary]
+    treatment = [c.name for c in cols if c.is_binary and not c.is_time_like]
     return IntakeProfile(
         n_rows=n, columns=cols, panel_candidates=panel,
         forcing_candidates=forcing, treatment_candidates=treatment,

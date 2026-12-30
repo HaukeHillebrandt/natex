@@ -274,7 +274,6 @@ def study(
         source_resolved = None
         df = csv_or_df
     df, read_as = typed_frame(df)
-    dates = [c for c, kind in read_as.items() if kind == "date"]
 
     backend: GuidanceBackend = guidance if guidance is not None else NullBackend()
     fallback: GuidanceBackend = NullBackend()
@@ -298,7 +297,7 @@ def study(
             errors.append(f"{request.task}: {exc} -- fell back to NullBackend heuristics")
             return validate(fallback.complete(request).content)
 
-    prof = profile(df, dates)
+    prof = profile(df)
     prof_dict = json.loads(prof.to_json())
 
     understanding: Understanding = ask(
@@ -336,7 +335,7 @@ def study(
         prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
 
     df2, prep_log = prep_plan.apply(df)
-    prof2 = profile(df2, dates)
+    prof2 = profile(df2)
 
     search_request = GuidanceRequest(
         task="search_plan",

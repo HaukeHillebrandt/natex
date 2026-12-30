@@ -121,11 +121,10 @@ def test_dee_needs_gp_and_outcome(monkeypatch):
 
     # No continuous non-time outcome (gp present) -> inapplicable naming the outcome.
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
-    rng = np.random.default_rng(2)
     df = pd.DataFrame(
         {
             "T": np.tile([0, 1], 150),
-            "time_score": rng.normal(size=300),  # time-like by name, so not an outcome
+            "week": np.arange(300),  # a clock, so not an outcome
         }
     )
     verdicts = heuristic_applicability(profile(df), None, DeclaredInputs())

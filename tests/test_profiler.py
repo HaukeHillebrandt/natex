@@ -94,3 +94,31 @@ def test_time_like_detection_by_name_covers_elapsed_time_running_variables():
         assert by_name[name].is_time_like, name
     for name in ("holiday", "payday", "score"):
         assert not by_name[name].is_time_like, name
+
+
+def test_the_role_of_a_column_does_not_depend_on_words_inside_its_name():
+    rng = np.random.default_rng(3)
+    x = rng.uniform(0, 100, 300)
+    for name in ("vote_margin", "candidate_margin", "lifetime_points", "Training time (hours)",
+                 "yearly_income", "sentiment_score"):
+        by = {c.name: c for c in profile(pd.DataFrame({name: x, "won": (x > 50).astype(int)})).columns}
+        assert not by[name].is_time_like, name
+    prof = profile(pd.DataFrame({"y": x, "T": (x > 50).astype(int)}))
+    assert not any(c.is_time_like for c in prof.columns) and prof.treatment_candidates == ["T"]
+
+
+def test_two_waves_are_time_and_not_an_answer():
+    df = pd.DataFrame({"person": np.repeat(np.arange(100), 2), "wave": np.tile([1, 2], 100),
+                       "arm": np.repeat([1, 2], 100)})
+    by = {c.name: c for c in profile(df).columns}
+    assert by["wave"].is_time_like and not by["wave"].is_binary
+    assert by["arm"].is_binary and not by["arm"].is_time_like
+
+
+def test_text_that_is_no_date_is_no_clock():
+    df = pd.DataFrame({"when": ["2020-01-01", "2020-02-01"] * 10 + ["later"] * 30,
+                       "odds": ["1/2", "3/1", "1-5", "3:2", "2/7"] * 10,
+                       "income": [f"{1000 + 7 * i:,}" for i in range(50)]})
+    by = {c.name: c for c in profile(df).columns}
+    assert not any(c.is_time_like for c in by.values())
+    assert by["income"].is_numeric
