@@ -101,6 +101,31 @@ def test_the_placebo_battery_uses_all_rows_along_one_variable():
     assert failed >= 13
 
 
+def test_a_boundary_known_only_nearby_is_tested_on_every_row_there():
+    """In several running variables a discovery has no more than its 50 rows. A window chosen
+    inside them and a curve on either side left little to see: a covariate that jumps by 1.5
+    standard deviations was caught in 8% of 300 tables instead of 33%, and one whose share
+    jumps from 15% to 85% in 14% instead of 50%."""
+    caught = false = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        df = pd.DataFrame(rng.uniform(-1, 1, (600, 2)), columns=["z", "v"])
+        df["T"] = (df.z >= 0).astype(float)
+        df["age"], df["height"] = 1.5 * df["T"] + rng.normal(size=600), rng.normal(size=600)
+        df["town"] = np.where(rng.random(600) < 0.15 + 0.7 * df["T"], "north", "south")
+        ds = Dataset(df, DatasetSpec(treatment="T", forcing=["z", "v"],
+                                     covariates=["age", "height", "town"]))
+        size = np.hypot(df.z, df.v).to_numpy()
+        members, normal = np.argsort(size)[:50], np.array([1.0, 0.0])
+        side = (ds.Z_std[members] - ds.Z_std[members[0]]) @ normal >= 0
+        d = Discovery(center_index=int(members[0]), k=50, llr=1.0, normal=normal,
+                      members=members, group1=side)
+        p = placebo_tests(ds, d).p_values
+        caught += (p["age"] <= 0.05) + (p["town"] <= 0.05)
+        false += p["height"] <= 0.05
+    assert caught >= 24 and false <= 5
+
+
 def test_a_covariate_with_gaps_is_tested_on_the_rows_that_report_it():
     rng = np.random.default_rng(8)
     n = 200

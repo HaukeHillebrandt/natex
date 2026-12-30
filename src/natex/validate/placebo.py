@@ -55,10 +55,14 @@ def perfect_split(
 
 def covariate_jump(
     x: np.ndarray, covariate, c: float, unit: np.ndarray | None = None,
+    window: float | None = None,
 ) -> tuple[float, str | None]:
     """p-value that a column jumps at the frozen cutoff ``c``, or NaN and the reason.
 
-    For text the share of every level is followed and all shares are tested together.
+    For text the share of every level is followed and all shares are tested together. The
+    data choose the window, and a curve on either side is allowed for. A boundary that is
+    known only among a few rows comes with its ``window``: all of them count alike, and there
+    are too few to tell a curve from a line.
     """
     import pandas as pd
 
@@ -74,24 +78,29 @@ def covariate_jump(
         return split[2], None
     if determined(x, y, c, unit, names=not number):
         return nan, DETERMINED
+    h = window
     if number:
-        fit = local_fit(x, y, c, "jump", unit=unit)
-        near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
+        found = None if window else local_fit(x, y, c, "jump", unit=unit)
+        near = np.isfinite(y) & (np.abs(x - c) < (window or found.bandwidth))
         if near.any() and not np.ptp(y[near]):
             return nan, "it is constant around the cutoff"
-        return fit.robust_p, fit.reason
-    known = s.notna().to_numpy()
-    top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
-    if s.nunique() > 0.5 * known.sum() or len(top) < 2:
-        return nan, "a text with hardly any repeated values"
-    dummies = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top],
-                       axis=1)
-    h = float(np.median([pick_bandwidth(x, column, c, "jump") for column in dummies.T]))
-    near = np.where(np.abs(x - c) < h, x, np.nan)
-    splits = [perfect_split(near, column, c, unit) for column in dummies.T]
-    if any(split is not None for split in splits):  # one level fills a side and stops there
-        return min(1.0, len(top) * min(split[2] for split in splits if split is not None)), None
-    fit = jumps(x, dummies[:, :-1], c, h, 2, unit)  # the shares add up to one
+        if found is not None:
+            return found.robust_p, found.reason
+        columns = y[:, None]
+    else:
+        known = s.notna().to_numpy()
+        top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
+        if s.nunique() > 0.5 * known.sum() or len(top) < 2:
+            return nan, "a text with hardly any repeated values"
+        shares = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top],
+                          axis=1)
+        h = window or float(np.median([pick_bandwidth(x, v, c, "jump") for v in shares.T]))
+        near = np.where(np.abs(x - c) < h, x, np.nan)
+        splits = [v for v in (perfect_split(near, v, c, unit) for v in shares.T) if v is not None]
+        if splits:  # one level fills a side and stops there
+            return min(1.0, len(top) * min(p for *_, p in splits)), None
+        columns = shares[:, :-1]  # they add up to one
+    fit = jumps(x, columns, c, h, 1 if window else 2, unit, flat=window is not None)
     if fit is None:
         return nan, "too few rows around the cutoff"
     d, V, dof = fit
@@ -157,12 +166,13 @@ def placebo_tests(dataset: Dataset, d: Discovery, alpha: float = 0.05) -> Placeb
     correction. A covariate that cannot be tested is listed with the reason; when none can,
     ``passed`` is None: neither a pass nor a failure (issue #34)."""
     s, cutoff = across(dataset, d)
+    window = None if dataset.Z.shape[1] == 1 else 1.001 * float(np.nanmax(np.abs(s - cutoff)))
     p_values: dict[str, float] = {}
     skipped: dict[str, str] = {}
     for c in dataset.spec.covariates:
         if c in dataset.spec.forcing:
             continue
-        p, reason = covariate_jump(s, dataset.df[c], cutoff)
+        p, reason = covariate_jump(s, dataset.df[c], cutoff, window=window)
         if np.isfinite(p):
             p_values[c] = p
         else:
