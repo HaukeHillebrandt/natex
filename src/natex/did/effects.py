@@ -9,10 +9,12 @@ normalized by the dose ``delta_hat`` — the SAME DD contrast, with the SAME
 fitted control structure, applied to ``theta`` instead of ``y``.
 
 :func:`tau_randomization_test` is the audit item-5 repair of the thesis's
-one-sided 95th-percentile placebo rule: two-sided STUDENTIZED statistic,
-+1-rank p-value, and placebo subsets matched in shape (same number of
-covariate profiles as ``s_tau``, same T0, drawn from profiles with no
-``s_tau`` records). :func:`placebo_dimension_tests` runs the same test with
+one-sided 95th-percentile placebo rule: two-sided STUDENTIZED statistic and
++1-rank p-value. With a unit column the policy is handed to other sets of as
+many units, treated and untreated alike; without one, placebo subsets are
+matched in shape (same number of covariate profiles as ``s_tau``, same T0,
+drawn from profiles with no ``s_tau`` records).
+:func:`placebo_dimension_tests` runs the same test with
 each free dimension's composition share as the outcome (thesis section
 6.3.1(3)), Holm-corrected across dimensions.
 
@@ -346,10 +348,11 @@ def period_gaps(
 class DiDEstimatorBackend(Protocol):
     """Pluggable effect-estimator interface (audit section 3 / spec non-goals).
 
-    Staggered-adoption group-time ATT (Callaway-Sant'Anna) is a FUTURE
-    backend; phase 3 deliberately ships only this protocol plus the default
-    ``"mean_gap"`` backend, keeping the estimator swappable without touching
-    discovery or control identification.
+    A discovery has one date for its whole group, which the default
+    ``"mean_gap"`` backend estimates. Recorded policies that start at different
+    dates do not come through here: the survey estimates them by imputation
+    (``natex.sweep.did.adoption_effect``). Group-time effects after
+    Callaway and Sant'Anna could be added as another backend.
     """
 
     name: str
@@ -464,9 +467,9 @@ def tau_randomization_test(
     the real one is an exact p-value for any number of treated units; drawing from
     the untreated only is not, and leaves nothing to draw when most are treated.
 
-    Without a unit column placebo subsets are MATCHED IN SHAPE: each draws the same number of full
-    covariate profiles as ``s_tau`` from the pool of profiles containing no
-    ``s_tau`` records, keeps the discovery's T0, and constrains the SAME
+    Without a unit column placebo subsets are MATCHED IN SHAPE: each draws the
+    same number of full covariate profiles as ``s_tau`` from the pool of profiles
+    containing no ``s_tau`` records, keeps the discovery's T0, and constrains the SAME
     dimensions the observed discovery constrains (its ``subset_values`` keys)
     so a gess placebo expands in the same space the observed gess did — the
     placebo record mask itself stays the exact full-profile set. The statistic is the
