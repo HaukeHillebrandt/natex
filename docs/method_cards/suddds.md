@@ -382,4 +382,8 @@ tables; .3 per period did in none of 60.
 `times`, `treated`, `expected` (without the policy) and `comparison`; `dates`; the gap by time
 since the start (`event_time`, `gap`, `gap_n`); `reassigned_effects`; and `unit_effects` with the
 change of every single unit, treated or not. `artifacts["pairs"]` and `diagnostics["pairs"]` list
-all pairs.
+the pairs, smallest p-value first (at most 200; `n_pairs` counts all).
+
+What was **not** tested is listed too, in `diagnostics["searched"]`: laws that
+`changed_for_everybody`, take-up columns `not_scanned`, and per policy the outcomes it was
+`not_compared` with, each with the reason.

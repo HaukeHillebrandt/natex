@@ -28,6 +28,7 @@ from natex.survey.families.common import NO_OUTCOME_REASON, SC_ALPHA, FamilyResu
 from natex.survey.families.did import (
     SHOWN,
     Setting,
+    not_compared,
     outcomes_for,
     read_setting,
     separated,
@@ -254,6 +255,8 @@ def run_sc(
         found, more = _results(table, df, s, p, fam_rng.spawn(1)[0])
         results, caveats = results + found, caveats + more
     diagnostics["caveats"] += caveats
+    diagnostics["searched"]["not_compared"] = not_compared(
+        s, clean, {(r.policy, r.outcome) for r in results})
     n_policies = _correct_for_policies(results)
     _look_closely(table, s, results)
     results.sort(key=lambda r: (not np.isfinite(r.corrected_p), r.corrected_p))

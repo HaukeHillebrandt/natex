@@ -20,6 +20,7 @@ outcome that moved.
 from __future__ import annotations
 
 import copy
+from collections.abc import Collection
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
@@ -317,13 +318,13 @@ def _searched_policies(
     p-value has to be, so the more repetitions a scan gets unless the user fixed them.
     """
     columns, caveats = s.reading.take_up if s.units else [], []
-    finest, unit = max(s.units, key=lambda u: df[u].nunique(), default=None), None
-    if declared.treatment in columns:
-        unit = finest
-    elif columns and (unit := _unit_to_search(df, s)) is None:
-        caveats.append(f"{any_of(columns)} goes on and off in single values of {finest}: their "
-                       "own decision, so no treated group was searched for")
-        columns = []
+    unit = _unit_to_search(df, s) if columns else None
+    if columns and unit is None:
+        unit = max(s.units, key=lambda u: df[u].nunique())
+        if declared.treatment not in columns:
+            caveats.append(f"{any_of(columns)} goes on and off in single values of {unit}: their "
+                           "own decision, so no treated group was searched for")
+            columns = []
     not_scanned, columns = columns[MAX_SCANS:], columns[:MAX_SCANS]
     if not columns:
         return [], [], caveats
@@ -576,6 +577,21 @@ def outcomes_for(table: ColumnTable, s: Setting, p: Policy) -> list[Variable]:
     ids, same = table.units[p.unit], {p.column, *s.reading.one_of.get(p.column, ())}
     return [v for v in table.variables if v.source in s.outcomes and v.source not in same
             and moves_by_itself(ids, s, v.values, p)]
+
+
+def not_compared(
+    s: Setting, policies: list[Policy], tried: Collection[tuple[str, str]]
+) -> dict[str, dict[str, str]]:
+    """Per policy the outcomes that :func:`outcomes_for` left out, and why."""
+    out = {}
+    for p in policies:
+        same = s.reading.one_of.get(p.column, ())
+        left = {y: "another answer to the same question" if y in same else
+                "changes nowhere by itself, so there is nothing to compare with"
+                for y in s.outcomes if y != p.column and (p.name, y) not in tried}
+        if left:
+            out[p.name] = left
+    return out
 
 
 def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bool:
@@ -864,6 +880,8 @@ def run_did(
         table = setting_table(df, s, clean)
         for p in clean:
             pairs += _pairs(table, df, s, p, fam_rng)
+        diagnostics["searched"]["not_compared"] = not_compared(
+            s, policies, {(p.policy, p.outcome) for p in pairs})
         if guesses:
             tried = {p.name: f"{p.column} = 1" if p.guessed else p.column for p in guesses}
             for p in pairs:

@@ -172,6 +172,14 @@ def test_people_who_switch_by_themselves_are_no_group_to_search_for():
     r = run_family(d[["person", "year", "farm", "wage"]], "did", treatment="farm")
     assert len(r.diagnostics["searched"]["take_up_scans"]) == 1  # because the user asks for it
 
+    # asked for or not, the villages are the group; and what a job is not compared with is said
+    for job in ("farm", "public", "trade"):
+        d[job] = np.where(hit, int(job == "farm"), d[job])
+    searched = run_family(d, "did", treatment="farm", q=39).diagnostics["searched"]
+    assert searched["take_up_scans"][0]["group"] == "village = v00, v01 or v02"
+    assert searched["not_compared"] == {
+        "change in farm": dict.fromkeys(("public", "trade"), "another answer to the same question")}
+
 
 def test_a_short_table_without_a_policy_says_what_is_missing():
     """Ten districts, seven years, no column about any policy: nothing to test."""
@@ -253,6 +261,8 @@ def test_the_helper_columns_of_a_published_panel_do_not_get_in_the_way():
     assert r.status == "credible", r.reason
     assert r.diagnostics["searched"]["policies"] == ["law"]
     assert [p["outcome"] for p in r.diagnostics["pairs"]] == ["wage"]
+    skipped = r.diagnostics["searched"]["not_compared"]["law"]
+    assert set(skipped) == {"since", "age"} and "nowhere by itself" in skipped["age"]
     k = r.key_numbers
     assert (k["date"], k["n_treated"], k["n_control"], k["n_pairs"]) == ("2004", 6, 18, 1)
 

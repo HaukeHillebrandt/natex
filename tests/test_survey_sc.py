@@ -109,7 +109,10 @@ def test_every_outcome_and_every_policy_is_tried():
     other = _table(1, starts=(9999, 9999, 9999, 1999, 2001), effect=0.0)
     d.insert(2, "aid", other.law)
     d.insert(3, "jobs", other.sales)
-    r = run_family(d, "sc", outcomes=("jobs", "sales"))
+    d["age"] = d.year - 1950
+    r = run_family(d, "sc", outcomes=("jobs", "sales", "age"))
+    skipped = r.diagnostics["searched"]["not_compared"]
+    assert {p: list(why) for p, why in skipped.items()} == {"aid": ["age"], "law": ["age"]}
     pairs = pd.DataFrame(r.diagnostics["pairs"]).set_index(["policy", "outcome"])
     assert set(pairs.index) == {(p, y) for p in ("aid", "law") for y in ("jobs", "sales")}
     assert (r.key_numbers["policy"], r.key_numbers["outcome"]) == ("law", "sales")
