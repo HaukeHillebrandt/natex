@@ -112,6 +112,18 @@ def test_a_lasting_jump_in_the_number_of_rows_is_not_bunching():
     assert art[0]["finding"].grade in ("strong", "moderate")
 
 
+def test_a_wage_is_no_date_because_month_is_in_its_name():
+    """A pile of dates may only mean that records were filed then; a pile of wages does not."""
+    rng = np.random.default_rng(8)
+    def caveats(name, x, at):
+        res, _ = ask(pd.DataFrame({name: x, "y": rng.normal(size=x.size)}), {name: at})
+        return " ".join(res.diagnostics["caveats"])
+    assert "calendar-time column" not in caveats(
+        "monthly_wage", np.round(rng.lognormal(8, 0.45, 1500)), 4000.0)
+    assert "calendar-time column 'year'" in caveats(
+        "year", rng.integers(1950, 2020, 1500), 1985.0)
+
+
 def test_too_few_rows_on_one_side_say_nothing():
     rng = np.random.default_rng(6)
     x = np.r_[rng.uniform(20.0, 24.9, 67), rng.uniform(25.0, 26.0, 3)]

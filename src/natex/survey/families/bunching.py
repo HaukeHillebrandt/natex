@@ -23,7 +23,7 @@ import pandas as pd
 from natex.estimate.bunching import ExcessMass, excess_mass
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
-from natex.survey.families.common import ALPHA, AUDIT18_CAVEAT, FamilyResult, time_like_columns
+from natex.survey.families.common import ALPHA, AUDIT18_CAVEAT, FamilyResult
 from natex.survey.families.kink import named_points, typed_table
 from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, format_number
@@ -102,8 +102,7 @@ def run_bunching(
 ) -> FamilyResult:
     named, skipped = named_points(intake, df, declared.thresholds, "threshold")
     columns = list(dict.fromkeys(col for col, _ in named.values()))
-    diagnostics: dict = {"caveats": [FAMILIES["bunching"].caveat] + [
-        AUDIT18_CAVEAT.format(col=c) for c in columns if c in time_like_columns(intake)]}
+    diagnostics: dict = {"caveats": [FAMILIES["bunching"].caveat]}
     if skipped:
         diagnostics["skipped_thresholds"] = skipped
     if not named:
@@ -111,6 +110,8 @@ def run_bunching(
                             reason=f"no usable declared threshold ({'; '.join(skipped.values())})")
 
     typed, within, asked = typed_table(df, intake, declared, columns), declared.bunching_window, []
+    diagnostics["caveats"] += [AUDIT18_CAVEAT.format(col=c) for c in columns
+                               if typed[c].kind == "time"]
     for col, value in named.values():
         x = df[col].to_numpy(dtype=float, na_value=np.nan)
         table = typed if within is None else typed.blank(col, ~(np.abs(x - value) <= within))
