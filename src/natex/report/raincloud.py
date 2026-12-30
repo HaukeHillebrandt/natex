@@ -151,7 +151,7 @@ def raincloud_plot(
             if mark is not None and np.isfinite(mark[0]):
                 cut_line(ax, mark[0], mark[1])
             ax.set_xlabel(xlabel)
-            ax.set_title(title, loc="left", fontweight="bold", pad=22 if mark else 10)
+            ax.set_title(title, loc="left", fontweight="bold", pad=26 if mark else 10)
             return save(fig, out_dir, stem)
         finally:
             plt.close(fig)

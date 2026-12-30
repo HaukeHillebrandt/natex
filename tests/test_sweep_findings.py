@@ -95,6 +95,44 @@ def test_group_divergence_reports_parallel_trends_and_placebo_groups():
     assert f.effect.ci[0] <= 2.5 <= f.effect.ci[1]
 
 
+def test_two_columns_of_one_series_never_make_a_strong_finding():
+    """Months above and below a value of another series are not two comparable groups."""
+    rng = np.random.default_rng(2)
+    level = 50 + 20 * np.sin(np.arange(240) / 9) + rng.normal(0, 3, 240)
+    df = pd.DataFrame({"month": pd.date_range("2000-01-01", periods=240, freq="MS"),
+                       "level": level, "other": 10 + 6 * (level >= 55) + rng.normal(0, 1, 240)})
+    _, test, f = _find(df, design="rd", target="other", running="level")
+    assert test.p_value < 0.001 and abs(test.cutoff - 55) < 1
+    assert not any(c.passed is False for c in f.checks) and f.grade == "moderate"
+
+
+def _two_kinds(gap, jump=6.0, n=2400, seed=0):
+    """Two kinds of things over ten years; ``gap(t)`` is what B has more than A anyway."""
+    rng = np.random.default_rng(seed)
+    t, b = rng.uniform(0, 10, n), rng.random(n) < 0.5
+    return pd.DataFrame({
+        "day": pd.Timestamp("2010-01-01") + pd.to_timedelta(t * 365.25, "D"),
+        "kind": np.where(b, "B", "A"),
+        "price": 50 + 0.5 * t + b * (gap(t) + jump * (t >= 6)) + rng.normal(0, 3, n)})
+
+
+def test_a_steady_drift_of_the_gap_is_taken_out_but_is_not_a_parallel_path():
+    _, test, f = _find(_two_kinds(lambda t: 1.0 * t), design="did", target="price",
+                       group="kind = B")
+    before = {c.name: c for c in f.checks}["parallel before"]
+    assert before.passed and "steadily" in before.detail
+    assert f.effect.ci[0] < 6 < f.effect.ci[1]
+    assert f.grade == "moderate"  # the others do not show what would have happened
+    assert "same pace" in f.assumption
+
+
+def test_a_gap_that_changed_course_before_counts_against_the_finding():
+    _, test, f = _find(_two_kinds(lambda t: 8 * np.clip(3 - t, 0, None)), design="did",
+                       target="price", group="kind = B")
+    before = {c.name: c for c in f.checks}["parallel before"]
+    assert before.passed is False and "before" in before.detail
+
+
 def test_policy_panels_and_row_counts_are_described_too():
     rng = np.random.default_rng(4)
     rows = [(f"d{i}", 2000 + t, int(i < 6 and t >= 9),

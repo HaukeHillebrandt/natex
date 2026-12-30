@@ -5,6 +5,8 @@
                     same slope change measured where nothing should happen (kink)
 ``support_figure``  is it unusual (the effect among its placebos) and does it
                     depend on how much data around the cutoff is used
+``break_figure``    the lead figure's picture of a jump for any two variables, for
+                    methods that did their own fitting (``natex survey``)
 
 Only quantities already computed for the finding are drawn; nothing is refitted
 with other settings. matplotlib is optional (``natex-discovery[plot]``).
@@ -35,7 +37,6 @@ from natex.report.style import (
 )
 from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.designs import ROWS
 from natex.sweep.findings import Finding, cut_words, name_of, policy_words, step_name
 from natex.words import tick_text
 
@@ -112,9 +113,10 @@ def _limits(values: np.ndarray, *must: np.ndarray, share: bool = False) -> tuple
     return (max(lo, -0.02), min(hi, 1.03)) if share else (lo, hi)
 
 
-def _canvas(plt, f: Finding, note: str, ratios=(2.55, 1.0)):
+def canvas(plt, title: str, note: str, ratios=(2.55, 1.0)):
+    """Two panels under a title that says what is to be seen, and a line about the data."""
     fig, axes = plt.subplots(1, 2, figsize=(10.4, 5.0), width_ratios=ratios)
-    title = textwrap.fill(f.headline, 82)
+    title = textwrap.fill(title, 82)
     lines = title.count("\n") + 1
     fig.subplots_adjust(left=0.085, right=0.985, bottom=0.17, top=0.83 - 0.05 * (lines - 1),
                         wspace=0.24)
@@ -147,17 +149,31 @@ def lead_figure(
             plt.close(fig)
 
 
-def _lines(f: Finding, x: np.ndarray, c: float) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate the two fitted lines: (left line at x, right line at x)."""
-    e = f.evidence["lines"]
-    u = x - c
-    return e["left"][0] + e["left"][1] * u, e["right"][0] + e["right"][1] * u
+def _lines(f: Finding) -> tuple:
+    """((level at the cutoff, slope) on the left, the same on the right)."""
+    return f.evidence["lines"]["left"], f.evidence["lines"]["right"]
+
+
+def _on(line, u: np.ndarray) -> np.ndarray:
+    return line[0] + line[1] * u
 
 
 def _draw_along(plt, table, f: Finding):
     t = f.test
     r, v = table[t.running], table[t.target]
-    x, y, c, h = r.values, v.values, t.cutoff, f.effect.bandwidth
+    fig, (_, side) = _draw_break(
+        plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
+        title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
+        jump=t.kind == "jump")
+    if t.kind == "kink":
+        _placebo_panel(side, f, "slope change")
+    return fig
+
+
+def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
+                method: str, cut: str, rows: str, jump: bool = True):
+    """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff."""
+    x, y, c, h = r.values, v.values, cutoff, width
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
     binary = v.kind == "binary"
@@ -165,12 +181,12 @@ def _draw_along(plt, table, f: Finding):
     n = x.size if single else min(60, max(12, x.size // 8))
     b = bin_series(x, n, split=c)
     center, mean = b.center, b.mean(y)
-    what = "every dot is one of the {}" if np.all(b.count == 1) else "dots are averages of {}"
-    note = f"{_design(f)} · {x.size:,} {table.rows_are} · {what.format(table.rows_are)}"
-    fig, (ax, side) = _canvas(plt, f, note)
+    what = f"every dot is one of the {rows}" if np.all(b.count == 1) else (
+        f"dots are averages of {rows}")
+    fig, (ax, side) = canvas(plt, title, f"{method} · {x.size:,} {rows} · {what}")
     left_x = np.linspace(max(c - h, x.min()), c, 50)
     right_x = np.linspace(c, min(c + h, x.max()), 50)
-    left_y, right_y = _lines(f, left_x, c)[0], _lines(f, right_x, c)[1]
+    left_y, right_y = _on(lines[0], left_x - c), _on(lines[1], right_x - c)
     if not binary and not single:
         order = np.argsort(x, kind="stable")[thin(np.arange(x.size), 2500).astype(int)]
         ax.scatter(x[order], y[order], s=7, color=MUTED, linewidths=0, zorder=2,
@@ -181,31 +197,48 @@ def _draw_along(plt, table, f: Finding):
         dots(ax, center[m], mean[m], color)
     ax.plot(left_x, left_y, color=SIDES[0], linewidth=2.4, zorder=4, solid_capstyle="round")
     ax.plot(right_x, right_y, color=SIDES[1], linewidth=2.4, zorder=4, solid_capstyle="round")
-    cut_line(ax, c, cut_words(r, t))
+    cut_line(ax, c, cut)
     ax.set_ylim(*_limits(mean if binary or single else y, mean, left_y, right_y, share=binary))
     pad = 0.02 * np.ptp(x)
     lo, hi = (x.min(), x.max()) if r.kind == "time" else np.quantile(x, [0.002, 0.998])
     ax.set_xlim(min(lo, c - 0.2 * h) - pad, max(hi, c + 0.2 * h) + pad)
     ax.grid(axis="y")
     _format_axis(ax.xaxis, r, r.key)
-    _format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    _format_axis(ax.yaxis, v, name_of(v, rows))
+    if not jump:
+        return fig, (ax, side)
 
-    if t.kind == "jump":
-        near = np.abs(x - c) < h
-        nx, ny = (center[used], mean[used]) if binary else (x[near], y[near])
-        # each value is slid along its own line to the cutoff, where the two sides are compared
-        slid = [ny[s] - (_lines(f, nx[s], c)[k] - _lines(f, np.array([c]), c)[k])
-                for k, s in enumerate((nx < c, nx >= c))]
-        words = ("just before", "just after") if r.kind == "time" else ("just below", "just above")
-        raincloud(side, slid, labels=words, marks=[f.effect.left, f.effect.right],
-                  bounds=(0, 1) if binary else (-np.inf, np.inf))
-        _same_scale(ax, side)
-        _format_axis(ax.yaxis, v, name_of(v, table.rows_are))
-        _format_axis(side.yaxis, v, "")
-        side.set_title("Moved to the cutoff along the lines", loc="left", color=SOFT_INK)
-    else:
-        _placebo_panel(side, f, "slope change")
-    return fig
+    near = np.abs(x - c) < h
+    nx, ny = (center[used], mean[used]) if binary else (x[near], y[near])
+    # each value is slid along its own line to the cutoff, where the two sides are compared
+    slid = [ny[s] - line[1] * (nx[s] - c) for s, line in zip((nx < c, nx >= c), lines)]
+    words = ("just before", "just after") if r.kind == "time" else ("just below", "just above")
+    raincloud(side, slid, labels=words, marks=[lines[0][0], lines[1][0]],
+              bounds=(0, 1) if binary else (-np.inf, np.inf))
+    _same_scale(ax, side)
+    _format_axis(ax.yaxis, v, name_of(v, rows))
+    _format_axis(side.yaxis, v, "")
+    side.set_title("Moved to the cutoff along the lines", loc="left", color=SOFT_INK)
+    return fig, (ax, side)
+
+
+def break_figure(
+    r: Variable, v: Variable, out_dir: str | Path, stem: str, *, cutoff: float, width: float,
+    lines, title: str, method: str, cut: str, rows: str = "rows",
+) -> FigurePaths:
+    """The same picture for a jump that another method fitted.
+
+    ``lines`` are ((level at the cutoff, slope) below, the same above) and ``width`` how far
+    from the cutoff they were fitted, all in the units of ``r.values`` and ``v.values``.
+    """
+    plt = mpl()
+    with plt.rc_context(STYLE):
+        fig, _ = _draw_break(plt, r, v, cutoff=cutoff, width=width, lines=lines, title=title,
+                             method=method, cut=cut, rows=rows)
+        try:
+            return _store(fig, out_dir, stem)
+        finally:
+            plt.close(fig)
 
 
 def _same_scale(ax, side) -> None:
@@ -251,7 +284,7 @@ def _draw_did(plt, table, f: Finding):
     s, c = f.evidence["series"], t.cutoff
     note = (f"{_design(f)} · {int(s.n_treated.sum()):,} {table.rows_are} with {g.key}, "
             f"{int(s.n_control.sum()):,} others")
-    fig, (ax, side) = _canvas(plt, f, textwrap.shorten(note, 120, placeholder=" ..."))
+    fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     base, drift = f.evidence["gap_line"]
     smooth = _smooth(s.center, s.control, s.n_control)
     after = s.start >= c
@@ -311,7 +344,7 @@ def _draw_policy(plt, table, f: Finding):
     path = e.trajectories
     note = (f"{_design(f)} · {e.n_treated} adopting and {e.n_control} other units, "
             f"{e.n_periods} periods")
-    fig, (ax, side) = _canvas(plt, f, note)
+    fig, (ax, side) = canvas(plt, f.headline, note)
     when = path["time"]
     first = path["adoption"][0]
     after = when >= first
@@ -342,15 +375,16 @@ def _draw_counts(plt, table, f: Finding):
     h = f.effect.bandwidth
     step = step_name(float(edges[1] - edges[0]), r)
     note = f"{_design(f)} · {int(round(n.sum())):,} {table.rows_are}, counted per {step}"
-    fig, (ax, side) = _canvas(plt, f, note)
+    fig, (ax, side) = canvas(plt, f.headline, note)
     after = center >= c
     used = np.abs(center - c) < h
     for m, color in ((~used, MUTED), (used & ~after, SIDES[0]), (used & after, SIDES[1])):
         ax.bar(center[m], n[m], width=0.82 * width[m], color=color, alpha=0.55, linewidth=0)
     left_x, right_x = (np.linspace(*q, 50) for q in (
         (max(c - h, edges[0]), c), (c, min(c + h, edges[-1]))))
-    ax.plot(left_x, _rows_to_count(_lines(f, left_x, c)[0]), color=SIDES[0], linewidth=2.4)
-    ax.plot(right_x, _rows_to_count(_lines(f, right_x, c)[1]), color=SIDES[1], linewidth=2.4)
+    left, right = _lines(f)
+    ax.plot(left_x, _rows_to_count(_on(left, left_x - c)), color=SIDES[0], linewidth=2.4)
+    ax.plot(right_x, _rows_to_count(_on(right, right_x - c)), color=SIDES[1], linewidth=2.4)
     cut_line(ax, c, cut_words(r, t))
     ax.grid(axis="y")
     _format_axis(ax.xaxis, r, r.key)
@@ -421,4 +455,4 @@ def support_figure(
             plt.close(fig)
 
 
-__all__ = ["lead_figure", "support_figure", "ROWS"]
+__all__ = ["break_figure", "canvas", "lead_figure", "support_figure"]

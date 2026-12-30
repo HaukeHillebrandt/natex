@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from natex.sweep.breaks import (
+    SHARP,
     BreakScanner,
     bin_series,
     refine_jump,
@@ -77,8 +78,45 @@ def test_smooth_curves_are_not_breaks(curve):
     for _ in range(12):
         x = rng.random(400)
         out = scan_breaks(x, f(x) + rng.normal(size=x.size), rng)
-        hits += out["jump"].p_value < 0.01 or out["kink"].p_value < 0.01
+        # an S-curve this steep fools the search in 7% of such tables; the second look does not
+        hits += any(t.p_value < 0.01 and (curve != "s-curve" or t.p_sharp <= SHARP)
+                    for t in out.values())
     assert hits <= 2  # nominal 2% per dataset; the old mean-shift scan rejected 5 of 5
+
+
+@pytest.mark.parametrize("n", [400, 1500])
+def test_a_steep_s_curve_is_rarely_called_a_jump(n):
+    """A share that climbs from 10% to 90% while a fifth of the rows go by is no break.
+
+    The search is fooled by 11% of such tables at p <= .001 (n = 400, 322 tables); after the
+    second look, with S-shaped curves among the smooth ones, 3 to 4% are left."""
+    rng = np.random.default_rng(3)
+    fooled = passed = 0
+    for _ in range(80):
+        x = rng.random(n)
+        y = rng.random(n) < 0.1 + 0.8 / (1 + np.exp(-(x - 0.6) / 0.05))
+        t = scan_breaks(x, y, rng, kinds=("jump",), replicas=199)["jump"]
+        fooled += t.p_value <= 0.001
+        passed += t.p_value <= 0.001 and t.p_sharp <= SHARP
+    assert passed <= 4 and passed <= fooled
+
+
+def test_a_change_spread_over_many_rows_fails_the_stricter_second_look():
+    """``p_sharp`` asks: could it be a change that takes 15% of the rows?"""
+    rng = np.random.default_rng(0)
+    x = rng.random(2500)
+    steep = 1.5 / (1 + np.exp(-(x - 0.6) / 0.05)) + rng.normal(size=x.size)
+    jump = 1.5 * (x >= 0.6) + rng.normal(size=x.size)
+    assert scan_breaks(x, steep, rng, kinds=("jump",))["jump"].p_sharp > SHARP
+    assert scan_breaks(x, jump, rng, kinds=("jump",))["jump"].p_sharp < 0.001
+
+
+def test_the_second_look_is_not_blinded_by_a_clear_break():
+    """The misfit of the smooth curve at a clear break must not pass for noise."""
+    rng = np.random.default_rng(0)
+    x = np.round(np.clip(rng.normal(58, 14, 1500), 0, 100))
+    y = rng.random(x.size) < np.where(x >= 60, 0.85, 0.05)
+    assert scan_breaks(x, y, rng, kinds=("jump",))["jump"].p_sharp < 1e-6
 
 
 def test_random_walks_are_not_breaks_when_order_is_time():

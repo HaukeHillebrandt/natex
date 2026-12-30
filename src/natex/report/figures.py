@@ -47,6 +47,7 @@ __all__ = [
     "did_figures",
     "discovery_scatter",
     "effect_forest",
+    "instrument_plot",
     "kink_fit_plot",
     "pretrend_plot",
     "rdd_figures",
@@ -285,6 +286,7 @@ def effect_forest(
     out_dir: str | Path,
     stem: str = "effect_forest",
     xlabel: str = "effect with 95% interval",
+    title: str = "Estimates",
 ) -> FigurePaths:
     """Estimates with their intervals and a line at zero.
 
@@ -325,8 +327,49 @@ def effect_forest(
             ax.grid(axis="x")
             ax.set_xlabel(xlabel)
             _numbers(ax.xaxis)
-            _title(ax, "Estimates")
+            _title(ax, title)
             return _save(fig, out_dir, stem)
+        finally:
+            plt.close(fig)
+
+
+def instrument_plot(
+    first_stage: dict, reduced_form: dict, *, xlabel: str, title: str, out_dir: str | Path,
+    stem: str = "instrument",
+) -> FigurePaths:
+    """The instrument against the treatment and, on the same axis, against the outcome.
+
+    Each panel is a dictionary: dots at ``x``, ``mean`` with 95% limits ``low`` and
+    ``high``, ``label`` for dots with a name, a fitted ``line`` (its two x and y) and a
+    ``ylabel``. The effect of the treatment is the slope on the right over the one on the
+    left, so the instrument must show in both.
+    """
+    plt = _mpl()
+    with plt.rc_context(STYLE):
+        fig, axes = plt.subplots(1, 2, figsize=(10.4, 4.6))
+        try:
+            fig.subplots_adjust(left=0.085, right=0.985, bottom=0.16, top=0.8, wspace=0.22)
+            fig.text(0.012, 0.975, title, fontsize=14, fontweight="bold", va="top", color=INK)
+            for ax, d, color, head in zip(
+                    axes, (first_stage, reduced_form), SIDES,
+                    ("What it does to the treatment", "What it does to the outcome")):
+                x, y, low, high = (np.asarray(d[k], dtype=float) for k in
+                                   ("x", "mean", "low", "high"))
+                ax.plot(*d["line"], color=color, linewidth=2, alpha=0.6, zorder=2)
+                ax.vlines(x, low, high, color=color, linewidth=1.4, alpha=0.6, zorder=2)
+                dots(ax, x, y, color, 40)
+                if x.size <= 12:
+                    for at, level, name in zip(x, y, d["label"]):
+                        ax.annotate(str(name), (at, level), xytext=(6, 5), fontsize=8,
+                                    textcoords="offset points", color=SOFT_INK)
+                ax.set_title(head, loc="left", color=SOFT_INK)
+                ax.set_xlabel(xlabel)
+                ax.set_ylabel(d["ylabel"])
+                ax.grid(axis="y")
+                ax.margins(x=0.06)
+                _numbers(ax.xaxis, x)
+                _numbers(ax.yaxis)
+            return _save(fig, out_dir, stem, bbox=None)
         finally:
             plt.close(fig)
 

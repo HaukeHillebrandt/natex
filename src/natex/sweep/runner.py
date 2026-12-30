@@ -32,7 +32,7 @@ import pandas as pd
 
 from natex.data.parse import read_value
 from natex.jsonutil import jsonable
-from natex.sweep.breaks import bin_series
+from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, build_table
 from natex.sweep.designs import (
     Job,
@@ -45,7 +45,14 @@ from natex.sweep.designs import (
     run_job,
 )
 from natex.sweep.did import movers
-from natex.sweep.findings import GRADES, Finding, examine, name_of
+from natex.sweep.findings import (
+    GRADES,
+    Finding,
+    examine,
+    name_of,
+    switch_words,
+    switches,
+)
 from natex.sweep.local import pick_bandwidth
 
 CHUNK = 12  # targets per unit of work
@@ -499,7 +506,7 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
         best: dict[str, Test] = {}
         for t in sorted(e.members, key=lambda t: t.p_value):
             best.setdefault(t.target, t)
-        picks += [(e, t) for t in list(best.values())[:3]]
+        picks += [(e, t) for t in _on_firm_ground(list(best.values())[:3])]
     tasks = [("examine", t, g, 0) for (_, t), g in zip(picks, rng.spawn(len(picks)))]
     done = []
     for (e, t), result in zip(picks, _map(table, tasks, workers)):
@@ -513,23 +520,40 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
         if not mine:
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
+        switch = next((f for f in mine if switches(table, f)), None)
+        moved = [f for f in mine if f is not switch and f.grade != "weak"]
+        if switch is not None and moved:  # the outcome is the story, the switch its reason
+            mine = [*moved, *(f for f in mine if f is not switch and f.grade == "weak")]
+            mine[0].sentence = f"{mine[0].sentence} {switch_words(table, switch)}"
         lead = mine[0]
         if e.rule:
             lead.sentence = f"{lead.sentence} That is exactly where {lead.test.label} switches."
         elif lead.test.label and e.lead.label:  # a cutoff somebody named in advance
             lead.sentence = f"{lead.sentence} That is the point named in advance: {lead.test.label}."
-        lead.also = _also(table, e, lead, mine[1:])
+        lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     return sorted(findings, key=lambda f: (GRADES.index(f.grade), f.test.p_value))[:most]
 
 
-def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding]) -> list[str]:
+def _on_firm_ground(tests: list[Test]) -> list[Test]:
+    """One break that cannot be a steep curve settles where the cutoff is; the others at the
+    same place need not prove that again from their own data."""
+    firm = [t for t in tests if t.p_sharp <= SHARP]
+    if not firm:
+        return tests
+    anchor = min(firm, key=lambda t: t.p_sharp)
+    return [t if t is anchor or t.label is not None else replace(t, label=anchor.target)
+            for t in tests]
+
+
+def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
+          switch: Finding | None) -> list[str]:
     out = [f.headline for f in rest]
     if e.parts:
         names = list(dict.fromkeys(t.group for t in e.parts))
         out.append(f"the same break within {', '.join(names[:4])}"
                    + (f" and {len(names) - 4} more" if len(names) > 4 else ""))
-    told = {lead.test.target, *(f.test.target for f in rest)}
+    told = {f.test.target for f in (lead, *rest, switch) if f is not None}
     more = [t.target for t in e.members if t.target not in told]
     names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k
                                for k in more))

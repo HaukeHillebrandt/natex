@@ -383,7 +383,9 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         if timed else
         f"This is causal if {rows} just below and just above that point would otherwise be alike."
     )
-    return Finding(t, e, checks, grade_of(checks, comparison=not timed), headline,
+    # the periods of one series are neighbours in time, not two groups that can be compared
+    alike = not timed and table.series is None
+    return Finding(t, e, checks, grade_of(checks, comparison=alike), headline,
                    " ".join(sentence.split()), assumption,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
                              "widths": width.estimates,
@@ -475,7 +477,15 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     if own is not None:
         others[g.source] = own
     drop = drop_groups(effect, everyone, {k: a for k, a in others.items()})
+    # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
+    # the others no longer show what would have happened
+    drifting = drift and gap.pretrend_p <= 0.05
     checks = [
+        _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
+                 "the gap to the others was drifting before, but steadily, and that drift is taken "
+                 f"out (p = {gap.course_p:.2g} for a change of course)",
+                 f"the gap to the others already changed course before (p = {gap.course_p:.2g})",
+                 "too few earlier periods to check the trend") if drifting else
         _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,
                  f"the gap to the others was not already drifting before (p = {gap.pretrend_p:.2g})",
                  f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
@@ -503,9 +513,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
                     f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
                     f"other {rows} imply.")
-    return Finding(t, e, checks, grade_of(checks, comparison=True), headline, sentence,
-                   f"This is causal if {g.key} would otherwise have kept moving in parallel with "
-                   f"the other {rows}.",
+    path = (f"drifting away from the other {rows} at the same pace" if drifting else
+            f"moving in parallel with the other {rows}")
+    return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
+                   f"This is causal if {g.key} would otherwise have kept {path}.",
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "parallel": gap.parallel, "gap_line": gap.line})

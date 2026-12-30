@@ -187,6 +187,42 @@ def test_a_notch_is_placed_where_the_rows_stop(seed):
     t = _best(_run(table, [j for j in plan(table, designs=["density"])
                            if j.running == "turnover"]), kind="jump")
     assert t.p_value < 1e-3
-    assert t.cutoff == pytest.approx(50000, abs=400)
-    assert t.gap[0] <= 50000 <= t.gap[1]
+    assert table["turnover"].transform == "log10"  # skewed and positive
+    assert 10**t.cutoff == pytest.approx(50000, abs=400)
+    assert t.gap[0] <= np.log10(50001) and np.log10(50000) <= t.gap[1]
     assert t.cutoff_ci[0] <= t.gap[0] and t.gap[1] <= t.cutoff_ci[1]
+
+
+def _months(rng, n=96):
+    def drifting(rho):
+        e = rng.normal(size=n)
+        for i in range(1, n):
+            e[i] = rho * e[i - 1] + np.sqrt(1 - rho**2) * e[i]
+        return e
+    t = np.arange(n)
+    return pd.DataFrame({"month": pd.date_range("2013-01-01", periods=n, freq="MS"),
+                         "sales": 200 + 1.2 * t + 15 * drifting(0.5),
+                         "rate": 50 + np.cumsum(rng.normal(size=n)),
+                         "staff": 40 + 6 / (1 + np.exp(-(t - 50) / 12)) + drifting(0.4)})
+
+
+def test_two_series_that_both_drift_rarely_look_related_by_a_jump():
+    """Neighbouring months are not independent rows. Treated as such, 38% of such tables with
+    250 months contain a "jump" of one series along another at p < .001; in blocks 14% do.
+    (The checks in ``findings`` hold the calendar fixed and remove most of the rest.)"""
+    alarms = 0
+    for seed in range(30):
+        table = build_table(_months(np.random.default_rng(seed), 250))
+        tests = _run(table, plan(table, designs=["rd"]), seed=seed, replicas=199)
+        alarms += min(t.p_value for t in tests if t.kind == "jump") < 0.001
+    assert alarms <= 6
+
+
+def test_rows_with_scattered_dates_are_independent_and_a_monthly_series_is_not():
+    rng = np.random.default_rng(0)
+    table = build_table(_months(rng))
+    assert table.series == "month"
+    blocks = table.dependent("sales", "rate")
+    assert np.unique(blocks).size == 8 and np.all(np.diff(blocks) >= 0)
+    people = build_table(_people())
+    assert people.series is None and people.dependent("score", "income") is None

@@ -77,6 +77,7 @@ class GroupEffect:
     parallel: float  # plain difference-in-differences: mean gap after minus before
     pretrend_slope: float  # slope of the gap before the cutoff
     pretrend_p: float
+    course_p: float = float("nan")  # did the gap change course before the cutoff?
     line: tuple[float, float] = (float("nan"), float("nan"))  # gap at the cutoff, its drift
 
 
@@ -197,8 +198,9 @@ def gap_effect(
     line = (_gls(X, d, w, rho, 0)[0], _gls(X, d, w, rho, 1)[0] if drift else 0.0)
     pre = ~after
     slope, _, pre_p, _ = _gls(np.c_[np.ones(pre.sum()), u[pre]], d[pre], w[pre], rho, 1)
+    course_p = _gls(np.c_[np.ones(pre.sum()), u[pre], u[pre] ** 2], d[pre], w[pre], rho, 2)[2]
     parallel = float(np.average(d[after], weights=w[after]) - np.average(d[pre], weights=w[pre]))
-    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, line)
+    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, course_p, line)
 
 
 def _gls(X, y, w, rho, j):

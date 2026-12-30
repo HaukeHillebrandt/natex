@@ -381,12 +381,12 @@ def run_job(
                     t = refined(t, x, own, s.start, s.end)
                 out.append(_record(job, key, t))
         return out
-    unit = table.cluster if not timed else None
-    cache: dict[bytes, tuple | str] = {}
+    cache: dict[tuple, tuple | str] = {}
     for key in job.targets:
         y = table[key].values
+        unit = None if timed else table.dependent(job.running, key)
         ok = np.isfinite(x) & np.isfinite(y) & (True if unit is None else unit >= 0)
-        sig = np.packbits(ok).tobytes()
+        sig = np.packbits(ok).tobytes(), 0 if unit is None else int(unit.max())
         if sig not in cache:
             if len(cache) >= 24:
                 cache.clear()
@@ -419,8 +419,10 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
         edges = edges[:-1]  # the newest period is still filling up
     n = np.histogram(x, edges)[0]
     # a density is a bell, not a trend: it needs a flexible background even over few values
+    # rows that hang together lie together: neighbouring bins are not independent then
+    clumped = timed or table.panel is not None or table.series is not None
     grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
-                        end=edges[1:], serial=timed, kinds=kinds, min_side=5, min_bins=5,
+                        end=edges[1:], serial=clumped, kinds=kinds, min_side=5, min_bins=5,
                         per_df=6 if timed else 3, at=job.at)
     out = []
     for key in job.targets:

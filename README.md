@@ -21,10 +21,10 @@ open out/sweep/report.html
 Every p-value accounts for having tried every position, and the share of false alarms among
 all reported breaks is held at 5%. Each break is then attacked: against a steep but smooth
 curve, with other windows, at places where nothing should happen, in held-out halves of the
-data, without any single group, and for rows that could choose their side. What fails more
-than one of these is listed under "Did not hold up". No test can prove the last step, so
-every paragraph ends with the assumption that makes the finding causal. How it works and how
-often it errs: [docs/method_cards/sweep.md](docs/method_cards/sweep.md).
+data, without any single group, and for rows that could choose their side. What does not
+survive this is listed under "Did not hold up". No test can prove the last step, so every
+paragraph ends with the assumption that makes the finding causal. How it works and how often
+it errs: [docs/method_cards/sweep.md](docs/method_cards/sweep.md).
 
 `natex survey` adds to this search a verdict from seven method families for one table, among
 them the methods natex started from (Herlands, McFowland, Wilson and Neill, KDD 2018;
@@ -34,9 +34,11 @@ a treatment jumps, the SuDDDS scan for difference-in-differences, and DEE.
 It is not a port. A mathematical audit of the source papers and their released code
 ([docs/math_audit_final.md](docs/math_audit_final.md)) found design-level errors, and natex
 implements the corrected versions throughout (see
-[Corrections vs the papers](#corrections-vs-the-papers)). Three rules hold everywhere:
-discovery never reads the outcome, every stochastic step consumes one explicit
-`numpy.random.Generator`, and a failed computation returns `NaN`, never `0.0`.
+[Corrections vs the papers](#corrections-vs-the-papers)). Three rules hold everywhere: where
+a treatment is named, the search for its cutoff never reads an outcome (without one, the
+column that located a break is never the evidence for what else changed there), every
+stochastic step consumes one explicit `numpy.random.Generator`, and a failed computation
+returns `NaN`, never `0.0`.
 
 ## What changed in v0.3.0
 

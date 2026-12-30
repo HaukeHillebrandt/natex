@@ -243,3 +243,42 @@ def test_only_the_named_cutoffs_when_not_searching():
     assert set(res.tests["label"]) == {"the pass mark"}
     assert [f.test.target for f in res.findings] == ["pay"]
     assert res.findings[0].headline == "A jump in pay at score = 60"
+
+
+def _aid(n=1500, seed=0, gain=0.45):
+    """Aid is mostly, but not only, given from 60 points on; it raises later pay."""
+    rng = np.random.default_rng(seed)
+    test = np.round(np.clip(rng.normal(58, 14, n), 0, 100))
+    aid = rng.random(n) < np.where(test >= 60, 0.85, 0.05)
+    return pd.DataFrame({"test": test, "aid": aid, "age": rng.uniform(18, 60, n),
+                         "pay": np.exp(3 + 0.006 * test + gain * aid + rng.normal(0, 0.45, n))})
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_where_a_yes_no_column_switches_the_outcome_leads_and_the_switch_explains_it(seed):
+    out = sweep(_aid(seed=seed), rng=np.random.default_rng(1), replicas=199)
+    f = out.findings[0]
+    assert (f.test.running, f.test.target, f.test.kind) == ("test", "pay", "jump")
+    assert f.test.cutoff == 60 and f.grade in ("strong", "moderate")
+    assert "That is exactly where the share of rows with aid goes from" in f.sentence
+    assert not any(g.test.target == "aid" for g in out.findings)  # told once, not twice
+
+
+def test_a_switch_without_an_effect_is_reported_as_the_switch_it_is():
+    out = sweep(_aid(gain=0.0), rng=np.random.default_rng(1), replicas=199)
+    assert [f.test.target for f in out.findings if f.grade != "weak"] == ["aid"]
+
+
+def test_monthly_series_that_drift_are_not_findings_about_each_other():
+    """Before blocks of months and a fixed calendar, 22% of such tables reported one."""
+    reported = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        t = np.arange(96)
+        df = pd.DataFrame({"month": pd.date_range("2013-01-01", periods=96, freq="MS"),
+                           "sales": 200 + 1.2 * t + 15 * rng.normal(size=96),
+                           "rate": 50 + np.cumsum(rng.normal(size=96)),
+                           "staff": 40 + 6 / (1 + np.exp(-(t - 50) / 12)) + rng.normal(size=96)})
+        out = sweep(df, rng=rng, replicas=99, designs=["rd", "density"])
+        reported += any(f.grade != "weak" for f in out.findings)
+    assert reported <= 2

@@ -35,6 +35,7 @@ from natex.data.parse import (
     parse_numbers,
     yes_no,
 )
+from natex.words import any_of, format_number
 
 _SEPARATORS = (";", "|", "\n", ",")
 
@@ -87,16 +88,33 @@ class ColumnTable:
     skipped: dict[str, str]
     notes: list[str]
     panel: Panel | None = None
+    series: str | None = None  # the time column, when every row is one period of one series
     categories: dict[str, np.ndarray] = field(default_factory=dict)
     units: dict[str, np.ndarray] = field(default_factory=dict)  # column -> level id (-1 missing)
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
     combined: list[Variable] = field(default_factory=list)  # groups found to move together
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
 
-    @property
-    def cluster(self) -> np.ndarray | None:
-        """Rows of the same panel unit, whose errors are dependent (None: independent rows)."""
-        return None if self.panel is None else self.units[self.panel.unit]
+    def dependent(self, x: str, y: str) -> np.ndarray | None:
+        """Which rows hang together when ``y`` is compared along ``x`` (None: all independent).
+
+        Rows of one panel unit do. In a single series neighbouring periods do, the more
+        the longer both variables keep their values: rows are put into blocks of
+        2 (1 + r) / (1 - r) periods, r being the product of the two autocorrelations,
+        but never into fewer than eight blocks.
+        """
+        if self.panel is not None:
+            return self.units[self.panel.unit]
+        if self.series is None:
+            return None
+        rank = np.argsort(np.argsort(self[self.series].values, kind="stable"), kind="stable")
+        r = 1.0
+        for key in (x, y):
+            v = self[key].values[np.argsort(rank)]
+            v = np.argsort(np.argsort(v[np.isfinite(v)], kind="stable"), kind="stable")
+            r *= max(float(np.corrcoef(v[1:], v[:-1])[0, 1]), 0.0) if v.size > 2 else 0.0
+        length = int(np.ceil(2 * (1 + r) / max(1 - r, 1e-9)))
+        return None if r < 0.1 else rank // min(length, int(np.ceil(self.n / 8)))
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
@@ -155,44 +173,19 @@ class ColumnTable:
         return replace(self, variables=[new if v is old else v for v in self.variables])
 
 
-def any_of(names: list[str], most: int = 4) -> str:
-    """A, B or C"""
-    if len(names) > most:
-        names = [*names[: most - 1], f"{len(names) - most + 1} more"]
-    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
-
-
-def format_number(x: float) -> str:
-    """Compact, readable number: 1.2 million, 3.4e+25, 0.013."""
-    if not np.isfinite(x):
-        return "n/a"
-    if x < 0:
-        return f"\u2212{format_number(-x)}"  # a minus sign, not a hyphen
-    a = x
-    if a == 0:
-        return "0"
-    if a >= 1e15 or a < 1e-4:
-        return f"{x:.2g}"
-    for size, word in ((1e12, "trillion"), (1e9, "billion"), (1e6, "million")):
-        if a >= size:
-            return f"{x / size:.3g} {word}"
-    if a >= 1000:
-        return f"{x:,.0f}"
-    if a >= 10 or abs(x - round(x)) < 1e-9:
-        return f"{x:.3g}"
-    return f"{x:.2g}"
-
-
 def _skew(v: np.ndarray) -> float:
     sd = v.std()
     return 0.0 if sd == 0 else float(np.mean(((v - v.mean()) / sd) ** 3))
 
 
 def _wants_log(v: np.ndarray) -> bool:
+    """Prices, sizes and incomes: changes are shares of the value, and a few huge values would
+    drown everything else."""
     if v.min() <= 0 or np.unique(v).size < 5:
         return False
     lo, hi = np.quantile(v, [0.02, 0.98])
-    return bool(hi / lo > 20 and abs(_skew(np.log10(v))) < abs(_skew(v)))
+    raw, logged = abs(_skew(v)), abs(_skew(np.log10(v)))
+    return bool((hi / lo > 20 and logged < raw) or (hi / lo > 4 and raw > 1 and logged < raw / 2))
 
 
 def _split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
@@ -247,6 +240,19 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
             if (named, found.n_units) > rank:
                 best, rank = found, (named, found.n_units)
     return best
+
+
+def _find_series(table: ColumnTable) -> str | None:
+    """The time column of a single series: (almost) every row is a period of its own and the
+    periods follow each other regularly, unlike the dates of independent events."""
+    for tv in table.of_kind("time"):
+        v = np.unique(tv.values[np.isfinite(tv.values)])
+        if v.size < max(20, 0.95 * table.n):
+            continue
+        gaps = np.diff(v)
+        if (np.abs(gaps / np.median(gaps) - 1) < 0.2).mean() >= 0.75:
+            return tv.key
+    return None
 
 
 def build_table(
@@ -400,6 +406,8 @@ def build_table(
         table.units[name] = _level_ids(cat)
     if table.panel is not None:
         _add_units(df, table)
+    else:
+        table.series = _find_series(table)
     return table
 
 
