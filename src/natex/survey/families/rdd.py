@@ -21,6 +21,7 @@ from natex.survey.families.common import (
     first_candidate_index,
     mechanical_step,
     outcome_columns,
+    time_like_columns,
     treatment_columns,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
@@ -60,7 +61,8 @@ def declared_roles(intake: IntakeReport, declared: DeclaredInputs | None) -> dic
     if declared.outcomes:
         roles = {c: role for c, role in roles.items() if role != "outcome"}
         roles |= dict.fromkeys(declared.outcomes, "outcome")
-    roles |= dict.fromkeys(declared.cutoffs, "forcing")  # a cutoff is one of a running variable
+    # a cutoff is one of a running variable; one in time stays with the search over time
+    roles |= dict.fromkeys(set(declared.cutoffs) - time_like_columns(intake), "forcing")
     roles |= {c: role for c, role in ((declared.time, "time"), (declared.unit, "unit")) if c}
     return roles
 
@@ -150,9 +152,9 @@ def run_rdd(
         # the best usable design at which each outcome could be measured
         "effects_by_outcome": {},
     }
-    for r in sorted((r for r in rep.configs if r.status == "scanned"),
+    for r in sorted((r for r in rep.configs if r.summary.get("effects_by_outcome")),
                     key=lambda r: (r is not rep.best(), r.p_corrected, -r.llr)):
-        for outcome, block in r.summary.get("effects_by_outcome", {}).items():
+        for outcome, block in r.summary["effects_by_outcome"].items():
             if "error" not in block:
                 diagnostics["effects_by_outcome"].setdefault(outcome, {
                     "treatment": r.candidate.treatment, "forcing": r.candidate.forcing,

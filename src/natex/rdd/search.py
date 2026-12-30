@@ -87,6 +87,7 @@ class Search:
     tests: list[Boundary] = field(default_factory=list)
     n_rows: int = 0
     reason: str | None = None  # why nothing could be tested
+    note: str | None = None  # why nothing was left to test
 
 
 # ---------------------------------------------------------------------------------------
@@ -476,7 +477,8 @@ def search_across(
                                 for size in least * 2 ** np.arange(12) if size <= m / 2]
     if not any(s.centre.size for s in sizes):
         if known and nothing:
-            return Search([], n)  # single cutoffs leave nothing to explain
+            return Search([], n, note="cutoffs in single variables explain every row, so "
+                                      "nothing is left for several together")
         return Search([], n, f"no neighbourhood of {least} rows has {MIN_SIDE} rows and "
                              f"{MIN_VALUES} distinct values on both sides of a split")
     floor = 4.0 * float(ts.var())

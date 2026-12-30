@@ -33,7 +33,7 @@ from natex.data.spec import Dataset
 from natex.estimate.iv2sls import ar_confidence_set
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import determined
-from natex.sweep.local import _clusters, _design, local_fit
+from natex.sweep.local import LocalFit, _clusters, _design, local_fit
 from natex.validate.placebo import DETERMINED, hc1_ols, perfect_split, signed_distance
 
 
@@ -64,6 +64,14 @@ class OutcomeJump:
     def moved(self) -> bool:
         """Clearly, and in the direction that the two fitted lines show."""
         return self.p_corrected <= 0.05 and self.estimate * self.low > 0
+
+
+def unmeasured(name: str, reason: str, fit: LocalFit | None = None) -> OutcomeJump:
+    """An outcome without numbers, and why."""
+    nan = float("nan")
+    window = (nan, 0) if fit is None else (fit.bandwidth, fit.n_left + fit.n_right)
+    lines = ((nan, nan), (nan, nan)) if fit is None else fit.lines
+    return OutcomeJump(name, *[nan] * 7, *window, *[nan] * 5, lines, reason)
 
 
 def jumps(
@@ -136,8 +144,7 @@ def outcome_jump(
     if reason is None and not np.isfinite(fit.robust_p):
         reason = "too few distinct values around the cutoff to correct for a bend"
     if reason is not None:
-        return OutcomeJump(name, nan, nan, nan, nan, nan, nan, nan, fit.bandwidth,
-                           fit.n_left + fit.n_right, nan, nan, nan, nan, nan, fit.lines, reason)
+        return unmeasured(name, reason, fit)
     per, per_se, low, high, wald = nan, nan, nan, nan, nan
     straight = jumps(x, np.c_[y, t], c, fit.bandwidth, 1, unit)
     bent = jumps(x, np.c_[y, t], c, fit.bandwidth, 2, unit)

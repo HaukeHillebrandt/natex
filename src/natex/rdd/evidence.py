@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from natex.estimate.local2sls import OutcomeJump, outcome_jump
+from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
 from natex.rdd.search import ALPHA, Boundary
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
@@ -140,11 +140,13 @@ def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str 
 def examine(
     frame: pd.DataFrame, treatment: str, b: Boundary, rng: np.random.Generator, *,
     outcomes: list[str], fixed: list[str], others: list[str], first: bool,
-    unit: np.ndarray | None = None, rule: str | None = None,
+    repeats: dict[str, str] | None = None, unit: np.ndarray | None = None,
+    rule: str | None = None,
 ) -> Design:
     """Ask the five questions at one boundary.
 
     ``fixed`` were declared as fixed before the treatment; ``others`` are only reported.
+    ``repeats`` are the treatment or a running variable in other words, with the reason.
     ``first`` says that the running variables are known to be older than the treatment.
     ``rule`` names another place that decides the treatment of every row.
     """
@@ -169,7 +171,7 @@ def examine(
         design.outcomes = [
             outcome_jump(name, x, pd.to_numeric(frame[name], errors="coerce")
                          .to_numpy(dtype=float, na_value=np.nan), t, c, unit)
-            for name in outcomes]
+            for name in outcomes] + [unmeasured(*r) for r in (repeats or {}).items()]
     p = np.array([covariate_jump(x, frame[name], c, unit)[0] for name in others], dtype=float)
     design.also_changes = [
         {"column": name, "p_value": float(raw), "p_corrected": float(q)}
@@ -289,7 +291,8 @@ def _sentence(d: Design, shares: set[str]) -> str:
     if not d.outcomes:
         return f"{head}; there is no outcome column to compare"
     if not measured:
-        return f"{head}; no outcome could be measured there ({d.outcomes[0].reason})"
+        first = d.outcomes[0]
+        return f"{head}; no outcome could be measured there ({first.outcome}: {first.reason})"
     if len(measured) == 1:
         return f"{head}, but no clear effect: {_change(measured[0], measured[0].outcome in shares)}"
     return f"{head}, but none of {len(measured)} measured outcomes clearly moves there"

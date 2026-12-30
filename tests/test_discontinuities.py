@@ -4,6 +4,7 @@ Every table is one that somebody could upload: unless a test says so, nothing is
 and treatment, running variable and outcome have to be found.
 """
 
+import json
 import re
 
 import numpy as np
@@ -207,6 +208,37 @@ def test_a_recoded_column_does_not_hide_the_design_beside_it(tmp_path):
     assert ("is_senior", "age = 65") in designs(found)
 
 
+def test_the_treatment_in_other_words_is_no_effect(tmp_path):
+    """The amount of a grant (0 for everybody without it), its label and the reversed column
+    jump with it. None of them is a result, and none is a second treatment."""
+    rng = np.random.default_rng(2)
+    need = rng.normal(50, 10, 300).round(1)
+    grant = (need >= 55).astype(int)
+    found = look(pd.DataFrame({
+        "test_gain": rng.normal(size=300), "grant": grant, "need_index": need,
+        "grant_amount": (grant * np.exp(rng.normal(6, 0.5, 300))).round(),
+        "arm": np.where(grant == 1, "programme", "control"), "refused": 1 - grant}), tmp_path)
+    assert found.status == "design" and list(designs(found)) == [("grant", "need_index = 55")]
+    design = found.diagnostics["designs"][0]
+    assert design["also_changes"] == []
+    why = {o["outcome"]: o["reason"] for o in design["outcomes"]}
+    assert why == {"test_gain": None, "refused": "it is grant in other words",
+                   "grant_amount": "it is the amount of grant: 0 in every row without it"}
+
+
+def test_a_search_that_was_not_needed_reports_no_numbers(tmp_path):
+    """The score alone decides the treatment, which leaves nothing for score and age together.
+    That search does not run, and a p-value of 1 would claim that it did."""
+    look(scholarship(1), tmp_path)
+    report = json.loads((tmp_path / "discover_report.json").read_text())
+    joint = [c for c in report["configs"] if c["candidate"]["treatment"] == "scholarship"
+             and {"score", "age"} <= set(c["candidate"]["forcing"])]
+    assert joint
+    for c in joint:
+        assert c["status"] == "scanned" and c["p_value"] is None and c["llr"] is None
+        assert c["summary"]["note"].startswith("score = 70 alone decides scholarship")
+
+
 def test_text_and_gaps_in_other_columns_cost_no_rows(tmp_path):
     clean = scholarship(2)
     rng = np.random.default_rng(5)
@@ -308,6 +340,19 @@ def test_a_computed_covariate_cannot_reject_a_design(tmp_path, column):
     assert found.status == "credible", found.reason
     check = found.diagnostics["designs"][0]["checks"]["fixed_before"][column]
     assert np.isnan(check["p_value"]) and "determined by the running variable" in check["reason"]
+
+
+def test_a_declared_date_of_birth_is_a_running_variable(tmp_path):
+    """Before and after a day in calendar time are no two groups of comparable rows, so dates
+    are left to the search over time. Only a declaration tells that a date is one of birth."""
+    rng = np.random.default_rng(0)
+    born = pd.Timestamp("1985-01-01") + pd.to_timedelta(rng.integers(0, 3650, 800), unit="D")
+    reform = (born >= "1990-07-01").astype(int)
+    df = pd.DataFrame({"born": born.strftime("%Y-%m-%d"), "reform": reform,
+                       "income": 2 * reform + rng.normal(size=800)})
+    assert look(df, tmp_path).status == "inconclusive"
+    found = look(df, tmp_path, roles={"born": "forcing"})
+    assert found.status == "credible" and abs(found.key_numbers["cutoff"] - 1990.5) < 0.05
 
 
 def test_rows_that_chose_their_side_reject_the_design(tmp_path):

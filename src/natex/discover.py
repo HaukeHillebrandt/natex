@@ -35,8 +35,15 @@ from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
-from natex.rdd.evidence import Design, conclude, examine
-from natex.rdd.roles import copies, groupings, not_measured, units, variable
+from natex.rdd.evidence import Design, conclude, examine, place
+from natex.rdd.roles import (
+    copies,
+    groupings,
+    in_other_words,
+    not_measured,
+    units,
+    variable,
+)
 from natex.rdd.search import ALPHA, Boundary, Search, corrected, search_across, search_along
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
@@ -284,8 +291,9 @@ def enumerate_role_configs(
     What cannot be a running variable or a treatment is listed with the reason in the
     returned role-space dict: calendar time and treatments that are a global step in it
     (:func:`mechanical_step_column`, issue #52: everything before is compared with
-    everything after), ids and record numbers, and rescaled copies of another column. The
-    bound configuration from :func:`enumerate_configs` is not filtered here.
+    everything after) unless it is declared as running variable, like a date of birth; ids
+    and record numbers; copies of another column. The bound configuration from
+    :func:`enumerate_configs` is not filtered here.
     """
     if design not in _DESIGNS:
         raise ValueError(f"design must be one of {_DESIGNS}, got {design!r}")
@@ -294,7 +302,8 @@ def enumerate_role_configs(
         known_outcomes = {spec.outcome} if spec.outcome is not None else set()
     outcomes = known_outcomes | {c for c, role in roles.items() if role == "outcome"}
     declared = [c for c, role in roles.items() if role == "treatment"]
-    time_cols = {c.name for c in profile.columns if c.is_time_like}
+    time_cols = {c.name for c in profile.columns
+                 if c.is_time_like and roles.get(c.name) != "forcing"}
     excluded: list[dict] = []
 
     def leave_out(column: str, role: str, reason: str) -> None:
@@ -312,6 +321,8 @@ def enumerate_role_configs(
                       "(natex sweep) covers this")
         elif t in outcomes or roles.get(t, "treatment") != "treatment":
             leave_out(t, "treatment", f"declared as {roles.get(t, 'outcome')}")
+        elif twins := [w for k in treatments if (w := in_other_words(df[t], df[k], k))]:
+            leave_out(t, "treatment", twins[0])
         else:
             treatments.append(t)
 
@@ -499,11 +510,12 @@ class _Discontinuities:
             return search_along(vs[0], t, unit, self.rng, self.replicas)
         known = {z: [b.cutoff for b in self.search(treatment, [z]).tests if b.p_value <= ALPHA]
                  for z in forcing}
-        for (other, fewer), done in self.searches.items():
-            if other == treatment and fewer < frozenset(forcing) and any(
-                b.decides and b.p_value <= ALPHA for b in done.tests
-            ):
-                return Search([], done.n_rows)  # a rule leaves nothing to explain
+        rules = [b for (other, fewer), done in self.searches.items()
+                 if other == treatment and fewer < frozenset(forcing)
+                 for b in done.tests if b.decides and b.p_value <= ALPHA]
+        if rules:
+            return Search(note=f"{place(rules[0])[0]} alone decides {treatment}, so nothing is "
+                               "left for several variables together")
         return search_across(vs, t, unit, self.rng, self.replicas, self.k, known)
 
     def examine(self) -> list[Design]:
@@ -526,34 +538,32 @@ class _Discontinuities:
 
     def _examine(self, treatment: str, b: Boundary, unit: np.ndarray | None,
                  rule: str | None) -> Design:
-        running = {v.key for v in b.running}
+        running = [v.key for v in b.running]
         fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
-        outcomes, others = [], []
+        outcomes, others, repeats = [], [], {}
         for name in self.frame.columns:
             if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
                 continue
             if name in self.declared:
                 outcomes.append(name)  # measured whatever it looks like
-            elif pd.api.types.is_numeric_dtype(self.frame[name]):
-                y = self._column(name)
-                if not_measured(name, y) or self._same(y, b, self._column(treatment)):
-                    continue
-                (outcomes if name in self.guesses and not _follows_rule(y, b) else others
-                 ).append(name)
+                continue
+            words = [w for o in (treatment, *running)
+                     if (w := in_other_words(self.frame[name], self.frame[o], o))]
+            if not pd.api.types.is_numeric_dtype(self.frame[name]):
+                others += [name] if not words else []
+                continue
+            y = self._column(name)
+            if not_measured(name, y):
+                continue
+            if words:
+                repeats[name] = words[0]
+            elif name in self.guesses and not _follows_rule(y, b):
+                outcomes.append(name)
             else:
                 others.append(name)
-        return examine(self.frame, treatment, b, self.rng, outcomes=outcomes, fixed=fixed,
-                       others=others, first=running <= self.first, unit=unit, rule=rule)
-
-    def _same(self, y: np.ndarray, b: Boundary, t: np.ndarray) -> bool:
-        """Is a column the treatment or a running variable under another name?"""
-        for other in (t, *(v.values for v in b.running)):
-            ok = np.isfinite(y) & np.isfinite(other)
-            if ok.sum() > 2 and np.ptp(y[ok]) > 0 and np.ptp(other[ok]) > 0:
-                ranks = [np.unique(v[ok], return_inverse=True)[1] for v in (y, other)]
-                if np.corrcoef(*ranks)[0, 1] ** 2 > 0.99999:
-                    return True
-        return False
+        return examine(
+            self.frame, treatment, b, self.rng, outcomes=outcomes, repeats=repeats, fixed=fixed,
+            others=others, first=set(running) <= self.first, unit=unit, rule=rule)
 
 
 def _follows_rule(y: np.ndarray, b: Boundary) -> bool:
@@ -717,8 +727,9 @@ def _verdict(designs: list[Design], records: list[ConfigRecord]) -> tuple[str, s
     if designs:
         return designs[0].status, designs[0].reason
     scanned = [r for r in records if r.status == "scanned"]
-    if scanned:
-        r = min(scanned, key=lambda r: (r.p_corrected, r.p_value))
+    tested = [r for r in scanned if np.isfinite(r.p_value)]
+    if tested:
+        r = min(tested, key=lambda r: (r.p_corrected, r.p_value))
         return "null", (
             f"no treatment switches at a value of a running variable: {len(scanned)} "
             f"configurations searched, the closest is {r.candidate.treatment} along "
@@ -906,10 +917,10 @@ def discover(
         if rec.status == "failed":
             continue
         tests.sort(key=lambda b: (b.p_value, -b.llr))
-        if not tests:  # single cutoffs leave a joint search nothing to explain
-            rec.llr, rec.p_value, rec.p_corrected = 0.0, 1.0, 1.0
-            rec.summary = {"design": "rdd", "top_discoveries": [], "effects": {},
-                           "effects_by_outcome": {}}
+        if not tests:  # nothing was left to search, so there is no number to report
+            rec.llr = rec.p_value = rec.p_corrected = float("nan")
+            rec.summary = {"design": "rdd", "note": search.note, "top_discoveries": [],
+                           "effects": {}, "effects_by_outcome": {}}
             continue
         rec.llr, rec.p_value, rec.p_corrected = (
             tests[0].llr, tests[0].p_value, tests[0].p_corrected)
