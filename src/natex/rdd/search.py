@@ -21,6 +21,7 @@ returned, so that the caller can correct over all configurations.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -483,7 +484,7 @@ def _gains(sizes: list[_Size], y: np.ndarray, floor: float) -> list[np.ndarray]:
 def search_across(
     vs: list[Variable], t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
     replicas: int = 199, k: int = 50, known: dict[str, list[float]] | None = None,
-    groups: list[np.ndarray] = (),
+    groups: Sequence[np.ndarray] = (),
 ) -> Search:
     """Boundaries of treatment ``t`` in the space of several running variables.
 

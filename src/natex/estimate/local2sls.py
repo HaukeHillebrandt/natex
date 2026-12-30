@@ -102,8 +102,8 @@ def ratio_interval(d: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float
     root = b**2 - a * (d[0] ** 2 - q2 * V[0, 0])
     if not a > 0:
         return float("-inf"), float("inf")
-    spread = float(np.sqrt(max(root, 0.0)))
-    return float((b - spread) / a), float((b + spread) / a)
+    reach = float(np.sqrt(max(root, 0.0)))
+    return float((b - reach) / a), float((b + reach) / a)
 
 
 def outcome_jump(
