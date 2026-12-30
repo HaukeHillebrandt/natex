@@ -1,0 +1,383 @@
+"""Difference-in-differences: a group leaves the common path, or a policy switches on.
+
+``group_break``      Repeated cross-sections or panels, no policy column: does
+                     the gap between one group and everybody else jump or bend
+                     at some date? Everything common to both groups in a period
+                     — shocks, seasons, growth — cancels in the gap. The identifying
+                     assumption is a gap that is flat or drifts gently (a trend or
+                     one slow bend) with autocorrelated noise, so steadily
+                     diverging trends are not mistaken for an effect.
+
+``adoption_effect``  A panel with a policy column that switches on: compares
+                     each treated unit with what its own fixed effect and the
+                     untreated units' time effects imply (the imputation
+                     estimator of Borusyak, Jaravel and Spiess 2024). Unlike
+                     two-way fixed effects it stays unbiased under staggered
+                     adoption with effects that grow. The p-value re-assigns
+                     whole adoption histories across units (Fisher's exact test
+                     of "no effect on anyone"), which needs no asymptotics, keeps
+                     each unit's autocorrelation intact and works with a single
+                     treated unit.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from natex.sweep.breaks import (
+    BreakScanner,
+    BreakTest,
+    _untestable,
+    bin_series,
+    tail_p_value,
+)
+from natex.sweep.local import _wls
+
+MIN_GROUP = 16
+DID_BINS = 60
+GAP_DF = 2  # the gap between groups may drift gently; anything wigglier is AR(1) noise
+
+
+@dataclass(frozen=True)
+class GroupSeries:
+    """Mean outcome of one group and of everybody else on a common time grid."""
+
+    center: np.ndarray
+    start: np.ndarray
+    end: np.ndarray
+    treated: np.ndarray
+    control: np.ndarray
+    n_treated: np.ndarray
+    n_control: np.ndarray
+
+    @property
+    def difference(self) -> np.ndarray:
+        return self.treated - self.control
+
+    @property
+    def weights(self) -> np.ndarray:
+        return 1.0 / (1.0 / self.n_treated + 1.0 / self.n_control)
+
+
+@dataclass(frozen=True)
+class GroupEffect:
+    kind: str
+    estimate: float  # change of the gap at the cutoff, allowing for a trend in the gap
+    se: float
+    ci: tuple[float, float]
+    p_value: float
+    parallel: float  # plain difference-in-differences: mean gap after minus before
+    pretrend_slope: float  # slope of the gap before the cutoff
+    pretrend_p: float
+
+
+@dataclass(frozen=True)
+class GroupBreak:
+    series: GroupSeries | None
+    tests: dict[str, BreakTest]
+
+    def effect(self, kind: str, cutoff: float | None = None) -> GroupEffect:
+        c = self.tests[kind].cutoff if cutoff is None else cutoff
+        return gap_effect(self.series, c, kind, rho=self.tests[kind].rho)
+
+
+def group_series(
+    t: np.ndarray, y: np.ndarray, g: np.ndarray, max_bins: int = DID_BINS
+) -> GroupSeries | None:
+    """Bin time so that the smaller group fills every bin; None when it cannot."""
+    ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
+    t, y, g = t[ok], y[ok], g[ok] == 1
+    small = g if g.sum() <= (~g).sum() else ~g
+    if small.sum() < MIN_GROUP:
+        return None
+    periods = np.unique(t)
+    if periods.size <= max_bins:
+        edges = periods
+    else:
+        # at least three rows of the smaller group per bin keeps the gap's noise finite
+        edges = bin_series(t[small], int(min(max_bins, small.sum() // 3))).start
+        edges = np.r_[min(edges[0], t.min()), edges[1:]]
+    b = np.clip(np.searchsorted(edges, t, side="right") - 1, 0, None)
+    m = edges.size
+    n1, n0 = np.bincount(b[g], minlength=m), np.bincount(b[~g], minlength=m)
+    keep = (n1 > 0) & (n0 > 0)
+    if keep.sum() < 10:
+        return None
+    with np.errstate(invalid="ignore", divide="ignore"):
+        y1 = np.bincount(b[g], y[g], m) / n1
+        y0 = np.bincount(b[~g], y[~g], m) / n0
+        center = np.bincount(b, t, m) / (n1 + n0)
+    start = np.full(m, np.inf)
+    end = np.full(m, -np.inf)
+    np.minimum.at(start, b, t)
+    np.maximum.at(end, b, t)
+    return GroupSeries(center[keep], start[keep], end[keep], y1[keep], y0[keep],
+                       n1[keep].astype(float), n0[keep].astype(float))
+
+
+def group_break(
+    t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
+    kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499,
+) -> GroupBreak:
+    """Search every date for a jump or a kink in the gap between group ``g`` and the rest."""
+    t, y, g = (np.asarray(v, dtype=float) for v in (t, y, g))
+    s = group_series(t, y, g)
+    n = int(np.isfinite(g).sum())
+    if s is None:
+        why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
+        return GroupBreak(None, {k: _untestable(k, why, n) for k in kinds})
+    small = np.minimum(s.n_treated, s.n_control)
+    scanner = BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
+                           kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
+                           max_df=GAP_DF)
+    return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas))
+
+
+def gap_effect(s: GroupSeries, c: float, kind: str, *, rho: float = 0.0) -> GroupEffect:
+    """Size of the break in the gap at a frozen date, with the parallel-trends diagnostics."""
+    nan = float("nan")
+    d, w = s.difference, s.weights
+    after = s.center >= c
+    if after.sum() < 3 or (~after).sum() < 3:
+        return GroupEffect(kind, nan, nan, (nan, nan), nan, nan, nan, nan)
+    u = s.center - c
+    post = after.astype(float)
+    X = np.c_[np.ones(u.size), u, post] if kind == "jump" else np.c_[
+        np.ones(u.size), u, np.clip(u, 0, None)]
+    est, se, p, ci = _gls(X, d, w, rho, 2)
+    pre = ~after
+    slope, _, pre_p, _ = _gls(np.c_[np.ones(pre.sum()), u[pre]], d[pre], w[pre], rho, 1)
+    parallel = float(np.average(d[after], weights=w[after]) - np.average(d[pre], weights=w[pre]))
+    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p)
+
+
+def _gls(X, y, w, rho, j):
+    """One coefficient of an AR(1)-GLS regression with HC1 errors: (b, se, p, ci)."""
+    nan = float("nan")
+    r = np.sqrt(w / w.mean())[:, None]
+    A, v = X * r, y * r[:, 0]
+    if rho > 0:
+        A = np.r_[A[:1] * np.sqrt(1 - rho**2), A[1:] - rho * A[:-1]]
+        v = np.r_[v[:1] * np.sqrt(1 - rho**2), v[1:] - rho * v[:-1]]
+    fit = _wls(A, v, np.ones(v.size), None)
+    if fit is None:
+        return nan, nan, nan, (nan, nan)
+    beta, cov, dof = fit
+    b, se = float(beta[j]), float(np.sqrt(max(cov[j, j], 0.0)))
+    q = stats.t.ppf(0.975, dof)
+    p = float(2 * stats.t.sf(abs(b / se), dof)) if se > 0 else nan
+    return b, se, p, (b - q * se, b + q * se)
+
+
+@dataclass(frozen=True)
+class SpacePlacebo:
+    """The same break estimated for every other group, as if it had been treated."""
+
+    effects: dict[str, float]
+    effect: float
+    p_value: float
+
+
+def in_space_placebo(
+    t: np.ndarray, y: np.ndarray, category: np.ndarray, level: str, c: float, kind: str
+) -> SpacePlacebo:
+    """Is this group's break unusual among all groups at the same date?
+
+    The treated group is removed from the comparison pool of the placebo
+    groups, so its own effect cannot contaminate them.
+    """
+    cat = np.array([None if v is None else str(v) for v in category], dtype=object)
+    known = np.array([v is not None for v in cat])
+
+    def one(lv: str, pool: np.ndarray) -> float:
+        s = group_series(t[pool], y[pool], (cat[pool] == lv).astype(float))
+        return float("nan") if s is None else gap_effect(s, c, kind).estimate
+
+    own = one(level, known)
+    others = {}
+    clean = known & (cat != level)
+    for lv in sorted({v for v in cat[clean]}):
+        e = one(lv, clean)
+        if np.isfinite(e):
+            others[lv] = e
+    p = float("nan")
+    if np.isfinite(own) and len(others) >= 3:
+        p = (1 + sum(abs(e) >= abs(own) for e in others.values())) / (len(others) + 1)
+    return SpacePlacebo(others, own, p)
+
+
+# ---------------------------------------------------------------------------------------
+# a policy column that switches on
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AdoptionEffect:
+    estimate: float  # average effect on the treated after adoption
+    se: float  # spread over re-assigned adoption histories, estimated effect removed
+    ci: tuple[float, float]
+    p_value: float
+    pretrend_slope: float  # drift of the treated units' gap per period before adoption
+    pretrend_p: float
+    n_treated: int
+    n_control: int
+    n_periods: int
+    path: dict[str, np.ndarray] = field(default_factory=dict)  # event_time, gap, n
+    trajectories: dict[str, np.ndarray] = field(default_factory=dict)
+    placebo: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    reason: str | None = None
+
+
+def _no_adoption(reason: str) -> AdoptionEffect:
+    nan = float("nan")
+    return AdoptionEffect(nan, nan, (nan, nan), nan, nan, nan, 0, 0, 0, reason=reason)
+
+
+def _gaps(Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray):
+    """Outcome minus its untreated prediction, for every observed cell.
+
+    ``first`` holds one adoption period per unit (inf = never) and may carry
+    leading batch dimensions, which is how hundreds of re-assignments are fitted
+    at once. Unit and period effects come from untreated cells only (alternating
+    projections); cells whose unit or period has none are NaN.
+    """
+    treated = periods >= first[..., None]
+    use = seen & ~treated
+    fill = np.where(use, Y, 0.0)
+    nu, nt = use.sum(axis=-1), use.sum(axis=-2)
+    unit_mean = fill.sum(axis=-1) / np.maximum(nu, 1)
+    time_mean = fill.sum(axis=-2) / np.maximum(nt, 1)
+    weights = use.astype(float)
+    b = np.zeros_like(time_mean)
+    scale = 1e-10 * (1.0 + float(np.abs(fill).max(initial=0.0)))
+    for _ in range(200):
+        a = unit_mean - (weights @ b[..., None])[..., 0] / np.maximum(nu, 1)
+        new = time_mean - (a[..., None, :] @ weights)[..., 0, :] / np.maximum(nt, 1)
+        moved = float(np.abs(new - b).max(initial=0.0))
+        b = new
+        if moved < scale:
+            break
+    a = np.where(nu > 0, a, np.nan)
+    b = np.where(nt > 0, b, np.nan)
+    return np.where(seen, Y - a[..., None] - b[..., None, :], np.nan), treated
+
+
+def _column_means(v: np.ndarray) -> np.ndarray:
+    n = np.isfinite(v).sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n > 0, np.nansum(v, axis=0) / n, np.nan)
+
+
+def adoption_effect(
+    unit, time, policy, outcome, rng: np.random.Generator, *, permutations: int = 299
+) -> AdoptionEffect:
+    """Average effect of a policy that switches on for some units of a panel."""
+    d = pd.DataFrame({"u": np.asarray(unit), "t": np.asarray(time, dtype=float),
+                      "p": np.asarray(policy, dtype=float), "y": np.asarray(outcome, dtype=float)})
+    d = d.dropna()
+    if d.empty:
+        return _no_adoption("no complete rows")
+    Yt = d.pivot_table(index="u", columns="t", values="y", aggfunc="mean")
+    Pt = d.pivot_table(index="u", columns="t", values="p", aggfunc="max")
+    Y, P, periods = Yt.to_numpy(), Pt.to_numpy(), Yt.columns.to_numpy(dtype=float)
+    seen = np.isfinite(Y)
+    first = np.full(Y.shape[0], np.inf)
+    for i in range(Y.shape[0]):
+        on = np.flatnonzero(P[i] == 1)
+        if on.size:
+            first[i] = periods[on[0]]
+            if np.any(P[i, on[0]:] == 0):
+                return _no_adoption("the policy switches off again for some units")
+    has_pre = np.array([np.any(seen[i] & (periods < first[i])) for i in range(Y.shape[0])])
+    drop = np.isfinite(first) & ~has_pre  # always treated: no before-period to compare with
+    Y, seen, first, names = Y[~drop], seen[~drop], first[~drop], Yt.index.to_numpy()[~drop]
+    treated = np.isfinite(first)
+    n1, n0 = int(treated.sum()), int((~treated).sum())
+    if n1 == 0:
+        return _no_adoption("no unit switches on with a before-period")
+    if n1 + n0 < 5 or (n0 < 2 and np.unique(first[treated]).size < 2):
+        return _no_adoption("too few comparison units")
+
+    index = np.arange(periods.size, dtype=float)
+
+    def summarise(Y: np.ndarray, first: np.ndarray):
+        """ATT and pre-adoption drift of the gap; vectorised over leading dimensions."""
+        gap, on = _gaps(Y, seen, first, periods)
+        who = np.isfinite(first)
+        start = np.searchsorted(periods, np.where(who, first, periods[0]))
+        k = index - start[..., None]
+        ok = np.isfinite(gap)
+        filled = np.where(ok, gap, 0.0)
+        cells = on & ok
+        pre = who[..., None] & ~on & ok
+        n_cells, n_pre = cells.sum(axis=(-2, -1)), pre.sum(axis=(-2, -1))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            att = np.where(n_cells > 0, (filled * cells).sum(axis=(-2, -1)) / n_cells, np.nan)
+            x = (k - ((k * pre).sum(axis=(-2, -1)) / n_pre)[..., None, None]) * pre
+            sxx = (x**2).sum(axis=(-2, -1))
+            slope = np.where(sxx > 0, (x * filled).sum(axis=(-2, -1)) / sxx, np.nan)
+        return att, slope, gap, k, who
+
+    att, slope, gap, k, who = summarise(Y, first)
+    att, slope = float(att), float(slope)
+    if not np.isfinite(att):
+        return _no_adoption("no treated period has an untreated comparison")
+    on = periods[None, :] >= first[:, None]
+    effect = np.zeros_like(Y)  # estimated effect by time since adoption, for the CI
+    for e in np.unique(k[on & np.isfinite(gap)]):
+        m = on & (k == e) & np.isfinite(gap)
+        effect[m] = gap[m].mean()
+
+    # Re-assign whole adoption histories; with one treated unit this enumerates every unit.
+    if n1 == 1:
+        i = int(np.flatnonzero(treated)[0])
+        orders = np.array([np.roll(first, j - i) for j in range(first.size) if j != i])
+    else:
+        orders = np.array([rng.permutation(first) for _ in range(permutations)])
+    began = np.array([periods[row][0] for row in seen])  # every unit was observed at least once
+    orders = orders[np.all((began < orders) | ~np.isfinite(orders), axis=1)]
+    parts = np.array_split(orders, max(1, int(np.ceil(orders.size * periods.size / 2e6))))
+    fits = [(summarise(Y, f)[:2], summarise(Y - effect, f)[0]) for f in parts if f.size]
+    if not fits:
+        return _no_adoption("too few units to re-assign the policy")
+    placebo, slopes = (np.concatenate([f[0][i] for f in fits]) for i in (0, 1))
+    noise = np.concatenate([f[1] for f in fits])
+    ok = np.isfinite(placebo) & np.isfinite(noise)
+    placebo, noise, slopes = placebo[ok], noise[ok], slopes[ok]
+    if placebo.size < 9:
+        return _no_adoption("too few units to re-assign the policy")
+    se = float(np.sqrt(np.mean(noise**2)))
+    if n1 == 1:
+        p = (1 + int((np.abs(placebo) >= abs(att)).sum())) / (placebo.size + 1)
+    else:
+        scale = float(np.mean(placebo**2))
+        p = tail_p_value(placebo**2 / scale, att**2 / scale) if scale > 0 else float("nan")
+    pre_p = float("nan")
+    slopes = slopes[np.isfinite(slopes)]
+    if np.isfinite(slope) and slopes.size >= 9:
+        pre_p = (1 + int((np.abs(slopes) >= abs(slope)).sum())) / (slopes.size + 1)
+
+    ks = np.unique(k[who][np.isfinite(gap[who])])
+    path_k, path_gap, path_n = [], [], []
+    for e in ks:
+        m = (k == e) & who[:, None] & np.isfinite(gap)
+        if m.sum() >= max(1, 0.3 * n1):
+            path_k.append(e)
+            path_gap.append(float(np.mean(gap[m])))
+            path_n.append(int(m.sum()))
+    observed = np.where(seen, Y, np.nan)
+    actual, missing, others = (_column_means(v) for v in (observed[who], gap[who], observed[~who]))
+    return AdoptionEffect(
+        estimate=att, se=se, ci=(att - 1.96 * se, att + 1.96 * se), p_value=float(p),
+        pretrend_slope=slope, pretrend_p=pre_p, n_treated=n1, n_control=n0,
+        n_periods=int(periods.size),
+        path={"event_time": np.array(path_k), "gap": np.array(path_gap), "n": np.array(path_n)},
+        trajectories={"time": periods, "treated": actual, "counterfactual": actual - missing,
+                      "control": others, "adoption": np.sort(first[treated]),
+                      "treated_units": names[treated]},
+        placebo=placebo,
+    )

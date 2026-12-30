@@ -1,0 +1,155 @@
+"""Difference-in-differences for the sweep.
+
+Two situations: (1) a group diverges from everybody else at an unknown date —
+no policy column needed; (2) a policy column switches on for some units (the
+textbook case that `natex survey` used to call "null").
+"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.sweep.did import adoption_effect, group_break, group_series, in_space_placebo
+
+
+def _groups(n=2400, effect=1.0, seed=0, trend=0.0):
+    """Repeated cross-section: group A shifts at t = 6 while a common shock hits everyone at 4."""
+    rng = np.random.default_rng(seed)
+    t = rng.uniform(0, 10, n)
+    g = rng.choice(["A", "B", "C", "D", "E", "F"], n)
+    y = 0.3 * t + 2.0 * (t >= 4) + (g == "A") * (0.5 + effect * (t >= 6) + trend * t)
+    return t, y + rng.normal(size=n), g
+
+
+def _panel(effect=5.0, n_units=30, n_treated=8, seed=0, trend=0.0, starts=(12,)):
+    rng = np.random.default_rng(seed)
+    rows = []
+    level = rng.normal(0, 3, n_units)
+    for i in range(n_units):
+        start = starts[i % len(starts)] if i < n_treated else 10**6
+        for t in range(20):
+            on = int(t >= start)
+            y = level[i] + 0.5 * t + np.sin(t) + effect * on + rng.normal()
+            y += trend * t * (i < n_treated)
+            rows.append((f"u{i:02d}", 2000 + t, on, y))
+    return pd.DataFrame(rows, columns=["unit", "year", "policy", "y"])
+
+
+def test_group_divergence_is_found_and_the_common_shock_is_not():
+    found, covered = 0, 0
+    for seed in range(10):
+        t, y, g = _groups(effect=2.0, seed=seed)
+        out = group_break(t, y, (g == "A").astype(float), np.random.default_rng(seed))
+        j = out.tests["jump"]
+        assert abs(j.cutoff - 6.0) < 1.0  # never at 4.0, the shock common to all groups
+        found += j.p_value < 0.001
+        fit = out.effect("jump")
+        covered += fit.ci[0] <= 2.0 <= fit.ci[1]
+    assert found >= 7 and covered >= 8
+
+
+def test_parallel_groups_are_quiet():
+    hits = 0
+    for seed in range(8):
+        t, y, g = _groups(effect=0.0, seed=seed)
+        out = group_break(t, y, (g == "A").astype(float), np.random.default_rng(seed))
+        hits += min(out.tests["jump"].p_value, out.tests["kink"].p_value) < 0.01
+    assert hits <= 1
+
+
+def test_steadily_diverging_groups_are_not_a_difference_in_differences():
+    hits = 0
+    for seed in range(8):
+        t, y, g = _groups(effect=0.0, trend=0.3, seed=seed)
+        out = group_break(t, y, (g == "A").astype(float), np.random.default_rng(seed))
+        hits += out.tests["jump"].p_value < 0.01
+    assert hits <= 1
+
+
+def test_group_series_reports_both_trajectories():
+    t, y, g = _groups()
+    s = group_series(t, y, (g == "A").astype(float))
+    assert s.treated.shape == s.control.shape == s.center.shape
+    np.testing.assert_allclose(s.difference, s.treated - s.control)
+    assert np.all(s.n_treated > 0) and np.all(s.n_control > 0)
+
+
+def test_in_space_placebo_ranks_the_treated_group_first():
+    t, y, g = _groups(effect=1.5)
+    p = in_space_placebo(t, y, g, "A", 6.0, "jump")
+    assert set(p.effects) == {"B", "C", "D", "E", "F"}
+    assert p.p_value == pytest.approx(1 / 6)
+
+
+def test_too_small_groups_are_refused_with_a_reason():
+    t = np.linspace(0, 10, 200)
+    g = np.zeros(200)
+    g[:5] = 1
+    out = group_break(t, t, g, np.random.default_rng(0))
+    assert np.isnan(out.tests["jump"].p_value) and out.tests["jump"].reason
+
+
+def test_textbook_did_is_found_from_the_policy_column():
+    df = _panel()
+    r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"], np.random.default_rng(0))
+    assert r.estimate == pytest.approx(5.0, abs=0.6)
+    assert r.ci[0] <= 5.0 <= r.ci[1] and r.p_value < 1e-3
+    assert r.se < 0.4  # noise only: the effect itself must not inflate the error
+    assert r.n_treated == 8 and r.n_control == 22
+    assert r.pretrend_p > 0.05
+    before = r.path["event_time"] < 0
+    assert np.abs(r.path["gap"][before]).max() < 1.0 < 4.0 < r.path["gap"][~before].min()
+
+
+def test_staggered_adoption_with_growing_effects_is_unbiased():
+    """Two-way fixed effects is biased here; comparing with not-yet-treated units is not."""
+    df = _panel(effect=0.0, starts=(6, 10, 14), n_treated=12)
+    first = df[df.policy == 1].groupby("unit")["year"].min()
+    age = df["year"] - df["unit"].map(first)
+    df["y"] += np.where(df.policy == 1, 1.0 + age.fillna(0), 0.0)
+    truth = (1.0 + age[df.policy == 1]).mean()
+    r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"], np.random.default_rng(0))
+    assert r.estimate == pytest.approx(truth, abs=0.6)
+
+
+def test_a_single_treated_unit_is_judged_against_every_other_unit():
+    df = _panel(n_units=39, n_treated=1, effect=8.0)
+    r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"], np.random.default_rng(0))
+    assert r.p_value == pytest.approx(1 / 39)
+    assert r.estimate == pytest.approx(8.0, abs=1.5)
+
+
+def test_diverging_pre_trends_are_reported_as_such():
+    df = _panel(effect=0.0, trend=0.6)
+    r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"], np.random.default_rng(0))
+    assert r.pretrend_p < 0.05
+
+
+def test_pure_noise_panels_do_not_produce_effects():
+    p = []
+    for seed in range(20):
+        df = _panel(effect=0.0, seed=seed)
+        p.append(adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                                 np.random.default_rng(seed)).p_value)
+    assert np.mean(np.array(p) < 0.05) <= 0.2
+
+
+def test_adoption_interval_covers_the_truth():
+    hits = 0
+    for seed in range(20):
+        df = _panel(effect=2.0, seed=seed)
+        r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                            np.random.default_rng(seed), permutations=99)
+        hits += r.ci[0] <= 2.0 <= r.ci[1]
+    assert hits >= 17  # nominal 95%
+
+
+def test_unbalanced_panels_and_policies_that_switch_off():
+    df = _panel()
+    keep = np.random.default_rng(3).random(len(df)) < 0.8
+    d = df[keep]
+    r = adoption_effect(d["unit"], d["year"], d["policy"], d["y"], np.random.default_rng(0))
+    assert r.estimate == pytest.approx(5.0, abs=0.8)
+    df["policy"] = (np.arange(len(df)) % 3 == 0).astype(int)
+    off = adoption_effect(df["unit"], df["year"], df["policy"], df["y"], np.random.default_rng(0))
+    assert np.isnan(off.estimate) and "switches" in off.reason

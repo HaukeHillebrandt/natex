@@ -21,13 +21,16 @@ best curve of ANY flexibility without one.
 Null distribution. Wild bootstrap: replicas are drawn from a smooth curve plus
 sign-flipped residuals (heteroskedasticity-robust; AR recursion for serial
 data) and the ENTIRE search — smoothness, autocorrelation, position — is redone
-on every replica, so the p-value covers all of it. The smooth curve is as
-flexible as AICc chooses for the model that allows a break, plus one step of
-under-smoothing (none for jumps in serial data, where the AR term does that
-job): choosing it without the break would let a real jump inflate the
-background and hide itself. ``p_sharp`` repeats the test with the
-background chosen WITHOUT the break — the hardest null, "a steep but smooth
-transition" — and is reported as a robustness check, not used for discovery.
+on every replica, so the p-value covers all of it. The curve is one step more
+flexible than AICc chooses for the model that allows a break (choosing it
+without the break would let a real jump inflate the background and hide
+itself). For a jump the curve is that model with its jump taken out; for a kink,
+which a smooth bend imitates far more easily, it is the smooth curve refitted
+to the data.
+
+``p_sharp`` repeats the test with the background chosen WITHOUT the break — the
+hardest null, "a steep but smooth transition". It is reported as a robustness
+check, not used for discovery.
 
 p-values below the replica grid come from an exponential tail fitted to the
 largest replicas (rate at least that of a likelihood-ratio tail), which is
@@ -177,14 +180,15 @@ class BreakScanner:
         min_bins: int = 4,
         max_df: int = 12,
     ) -> None:
+        """``max_df`` caps the background flexibility used for discovery; ``p_sharp``
+        always uses the full range (a difference-in-differences assumes a nearly
+        parallel gap, so it caps at 2, but should say whether a smooth path would do)."""
         self.center = np.asarray(center, dtype=float)
         self.start = np.asarray(start, dtype=float)
         self.end = self.center if end is None else np.asarray(end, dtype=float)
         self.count = np.asarray(count, dtype=float)
         self.kinds = kinds
-        # One extra step of background flexibility (see the module docstring), except for
-        # jumps in serial data: there the AR(1) term already absorbs leftover curvature.
-        self.undersmooth = {"jump": 0 if serial else 1, "kink": 1}
+        self.serial = serial
         m = self.m = self.center.size
         n = self.n = float(self.count.sum())
         w = self.count if weights is None else np.asarray(weights, dtype=float)
@@ -214,7 +218,7 @@ class BreakScanner:
             regressors["kink"] = np.clip(u[None, :] - at[:, None], 0, None)
         rw = self.root_w[:, None]
         for rho in RHO_GRID if serial else (0.0,):
-            for df in [k for k in DF_GRID if k <= max(1, min(max_df, m // 6))]:
+            for df in [k for k in DF_GRID if k <= max(1, m // 6)]:
                 design = np.c_[np.ones(m), spline_basis(u, w, df)] * rw
                 q, r = np.linalg.qr(_lag(design, rho))
                 diag = np.abs(np.diag(r))
@@ -230,25 +234,27 @@ class BreakScanner:
                         good[:, None], res / np.where(good, norm, 1.0)[:, None], 0.0
                     )
                 self.models.append(_Model(df, rho, design[:, keep], q, breaks))
+        self._easy = np.array([mod.df <= max_df for mod in self.models])
         self._rho = np.array([mod.rho for mod in self.models])
         self._k = np.array([mod.q.shape[1] + (mod.rho > 0) for mod in self.models], dtype=float)
 
     # -- likelihoods ---------------------------------------------------------------
-    def _ssr(self, y: np.ndarray):
+    def _ssr(self, y: np.ndarray, kinds: tuple[str, ...] | None = None):
         """Residual sums of squares of every model with and without its best break."""
+        kinds = self.kinds if kinds is None else kinds
         b = y.shape[1]
         shape = (len(self.models), b)
         smooth = np.empty(shape)
-        broken = {k: np.empty(shape) for k in self.kinds}
-        where = {k: np.empty(shape, dtype=int) for k in self.kinds}
+        broken = {k: np.empty(shape) for k in kinds}
+        where = {k: np.empty(shape, dtype=int) for k in kinds}
         lagged = {rho: _lag(y, rho) for rho in set(self._rho.tolist())}
         total = {rho: (v**2).sum(axis=0) for rho, v in lagged.items()}
         cols = np.arange(b)
         for i, mod in enumerate(self.models):
             v = lagged[mod.rho]
             smooth[i] = total[mod.rho] - ((mod.q.T @ v) ** 2).sum(axis=0)
-            for kind, z in mod.breaks.items():
-                g = (z @ v) ** 2
+            for kind in kinds:
+                g = (mod.breaks[kind] @ v) ** 2
                 j = g.argmax(axis=0)
                 where[kind][i] = j
                 broken[kind][i] = smooth[i] - g[j, cols]
@@ -265,14 +271,24 @@ class BreakScanner:
         fit = m * np.log(np.maximum(ssr, floor) / m)
         return fit + (penalty - np.log(1 - self._rho**2))[:, None]
 
-    def _replicas(self, y: np.ndarray, i: int, rng: np.random.Generator, b: int) -> np.ndarray:
-        """Smooth curve of model ``i`` plus sign-flipped (AR-filtered) residuals."""
+    def _replicas(
+        self, y: np.ndarray, i: int, rng: np.random.Generator, b: int, step_at: int | None = None
+    ) -> np.ndarray:
+        """Null data: model ``i`` plus sign-flipped (AR-filtered) residuals.
+
+        With ``step_at`` the model is fitted together with a jump at that
+        position and the jump is then taken out of the curve.
+        """
         mod = self.models[i]
-        v = _lag(y, mod.rho)
-        beta = np.linalg.lstsq(_lag(mod.design, mod.rho), v, rcond=None)[0]
-        e = (v - _lag(mod.design, mod.rho) @ beta)[:, 0]
-        leverage = (mod.q**2).sum(axis=1)
-        e = e / np.sqrt(np.clip(1.0 - leverage, 0.05, None))
+        design = mod.design
+        if step_at is not None:
+            step = (np.arange(self.m) >= step_at) * self.root_w
+            design = np.c_[design, step]
+        lagged, v = _lag(design, mod.rho), _lag(y, mod.rho)
+        q, r = np.linalg.qr(lagged)
+        beta = np.linalg.lstsq(r, q.T @ v, rcond=None)[0]
+        e = (v - lagged @ beta)[:, 0]
+        e = e / np.sqrt(np.clip(1.0 - (q**2).sum(axis=1), 0.05, None))
         shocks = e[:, None] * (rng.integers(0, 2, size=(self.m, b)) * 2.0 - 1.0)
         if mod.rho > 0:
             noise = np.empty_like(shocks)
@@ -280,17 +296,28 @@ class BreakScanner:
             for t in range(1, self.m):
                 noise[t] = mod.rho * noise[t - 1] + shocks[t]
             shocks = noise
-        return mod.design @ beta + shocks
+        return mod.design @ beta[: mod.design.shape[1]] + shocks
 
-    def _null_gain(self, y: np.ndarray, i: int, rng: np.random.Generator, b: int):
-        smooth, broken, _, total = self._ssr(self._replicas(y, i, rng, b))
-        base = self._ic(smooth, total, 0, "bic").min(axis=0)
-        return {k: base - self._ic(broken[k], total, 1, "bic").min(axis=0) for k in self.kinds}
+    def _null_gain(self, y, kind: str, i: int, rng, b: int, step_at: int | None = None,
+                   use: np.ndarray | None = None):
+        use = self._easy if use is None else use
+        smooth, broken, _, total = self._ssr(self._replicas(y, i, rng, b, step_at), (kind,))
+        best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
+        return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
 
-    def _looser(self, i: int, step: int) -> int:
-        """Index of the model with the same autocorrelation and ``step`` more flexibility."""
-        same = [j for j, mod in enumerate(self.models) if mod.rho == self.models[i].rho]
-        return same[min(same.index(i) + step, len(same) - 1)]
+    def _looser(self, i: int) -> int:
+        """The null model for ``i``: one step more flexible, bias-corrected autocorrelation.
+
+        Autocorrelation is underestimated in short series (about (1 + 3 rho) / m,
+        more once a trend and a break were fitted), so below 60 positions the
+        next larger value on the grid is used.
+        """
+        rho = self.models[i].rho
+        if self.serial and self.m < 60:
+            rho = RHO_GRID[min(RHO_GRID.index(rho) + 1, len(RHO_GRID) - 1)]
+        same = [j for j, mod in enumerate(self.models) if mod.rho == rho and self._easy[j]]
+        dfs = [self.models[j].df for j in same]
+        return same[min(dfs.index(self.models[i].df) + 1, len(same) - 1)]
 
     # -- the test --------------------------------------------------------------------
     def scan(
@@ -305,35 +332,30 @@ class BreakScanner:
             return {k: _untestable(k, "constant outcome", int(self.n)) for k in self.kinds}
         y = ((y - y.mean()) / spread * self.root_w)[:, None]
         smooth, broken, where, total = self._ssr(y)
-        base = float(self._ic(smooth, total, 0, "bic").min())
-        hardest = int(self._ic(smooth, total, 0, "aicc")[:, 0].argmin())
+        bic0, aic0 = (self._ic(smooth, total, 0, c)[:, 0] for c in ("bic", "aicc"))
+        hidden = np.where(self._easy, 0.0, np.inf)  # models reserved for the sharpness check
         first = min(99, replicas)
-        drawn: dict[tuple[int, int], dict[str, np.ndarray]] = {}
-
-        def null(i: int, b: int) -> dict[str, np.ndarray]:
-            if (i, b) not in drawn:
-                drawn[i, b] = self._null_gain(y, i, rng, b)
-            return drawn[i, b]
-
         out: dict[str, BreakTest] = {}
         for kind in self.kinds:
-            ic = self._ic(broken[kind], total, 1, "bic")[:, 0]
-            best = int(ic.argmin())
-            gain = base - float(ic[best])
+            bic1, aic1 = (self._ic(broken[kind], total, 1, c)[:, 0] for c in ("bic", "aicc"))
+            best = int((bic1 + hidden).argmin())
+            gain = float((bic0 + hidden).min() - bic1[best])
             p = p_sharp = 1.0  # a smooth curve is already the better description
             if gain > 0:
-                background = self._looser(
-                    int(self._ic(broken[kind], total, 1, "aicc")[:, 0].argmin()),
-                    self.undersmooth[kind],
-                )
-                sup = null(background, first)[kind]
-                p = p_sharp = (1 + int((sup >= gain).sum())) / (sup.size + 1)
+                i = int((aic1 + hidden).argmin())
+                step_at = int(self.position[where[kind][i, 0]]) if kind == "jump" else None
+                background = self._looser(i)
+                sup = self._null_gain(y, kind, background, rng, first, step_at)
+                p = (1 + int((sup >= gain).sum())) / (sup.size + 1)
                 if p <= 0.15 and replicas > first:
-                    sup = np.r_[sup, null(background, replicas - first)[kind]]
-                p = tail_p_value(sup, gain)
-                p_sharp = p
-                if p <= 0.05 and hardest != background:
-                    p_sharp = max(p, tail_p_value(null(hardest, max(199, first))[kind], gain))
+                    more = self._null_gain(y, kind, background, rng, replicas - first, step_at)
+                    sup = np.r_[sup, more]
+                p = p_sharp = tail_p_value(sup, gain)
+                if p <= 0.05:
+                    every = np.ones_like(self._easy)
+                    hard = self._null_gain(y, kind, int(aic0.argmin()), rng, max(199, first),
+                                           use=every)
+                    p_sharp = max(p, tail_p_value(hard, float(bic0.min() - bic1.min())))
             out[kind] = self._result(kind, best, y, where[kind][best, 0], gain, p, p_sharp)
         return out
 
@@ -344,7 +366,8 @@ class BreakScanner:
             return float("nan"), float("nan")
         y = ((y - y.mean()) / np.ptp(y) * self.root_w)[:, None]
         _, broken, where, total = self._ssr(y)
-        best = int(self._ic(broken[kind], total, 1, "bic")[:, 0].argmin())
+        bic = self._ic(broken[kind], total, 1, "bic")[:, 0]
+        best = int(np.where(self._easy, bic, np.inf).argmin())
         mod, j = self.models[best], where[kind][best, 0]
         sign = float(np.sign(mod.breaks[kind][j] @ _lag(y, mod.rho)[:, 0]))
         return float(self.start[self.position[j]]), sign
