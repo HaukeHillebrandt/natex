@@ -142,23 +142,27 @@ def _effective_instruments(z_mat: np.ndarray, z_res: np.ndarray) -> tuple[int, n
 
 
 def _first_stage_diagnostics(
-    t_vec: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray
+    t_vec: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray, group: np.ndarray | None = None
 ) -> tuple[float, float]:
-    """HC1 Wald F that the k instrument coefficients are jointly zero in
+    """Wald F that the k instrument coefficients are jointly zero in
     T ~ [1, controls, instruments] (chi^2/k form), plus the instruments'
-    partial R^2 after the controls."""
+    partial R^2 after the controls. HC1 for independent rows, by group
+    (:func:`grouped_fit`) when ``group`` gives the codes 0..G-1."""
     n = t_vec.size
     k = z_mat.shape[1]
     w_mat = np.c_[cfull, z_mat]
-    p = w_mat.shape[1]
-    wtw_inv = np.linalg.pinv(w_mat.T @ w_mat)
-    gamma = wtw_inv @ (w_mat.T @ t_vec)
-    u = t_vec - w_mat @ gamma
-    meat = w_mat.T @ (w_mat * (u**2)[:, None])
-    cov = wtw_inv @ meat @ wtw_inv * (n / max(n - p, 1))
-    g = gamma[-k:]
-    wald = float(g @ np.linalg.pinv(cov[-k:, -k:]) @ g)
-    f_stat = wald / k
+    if group is not None:
+        fit = grouped_fit(w_mat, t_vec[:, None], group, k)
+        f_stat = float("nan") if fit is None else float(fit.f(fit.wald(np.array([1.0])))[0])
+    else:
+        p = w_mat.shape[1]
+        wtw_inv = np.linalg.pinv(w_mat.T @ w_mat)
+        gamma = wtw_inv @ (w_mat.T @ t_vec)
+        u = t_vec - w_mat @ gamma
+        meat = w_mat.T @ (w_mat * (u**2)[:, None])
+        cov = wtw_inv @ meat @ wtw_inv * (n / max(n - p, 1))
+        g = gamma[-k:]
+        f_stat = float(g @ np.linalg.pinv(cov[-k:, -k:]) @ g) / k
     t_res = _residualize(t_vec, cfull)
     z_res = _residualize(z_mat, cfull)
     sst = float(t_res @ t_res)

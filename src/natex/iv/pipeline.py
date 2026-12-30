@@ -9,6 +9,15 @@ noise — so the J/AR/Wald p-values computed on the estimation half retain
 their nominal distributions with NO post-selection correction. This sample
 splitting is the pipeline's post-selection guarantee.
 
+A pool of one is not a selection, so there is nothing to protect against: the
+single instrument is taken as it is and every row is used for both steps.
+Splitting it anyway would make the answer depend on the seed.
+
+Rows that share one draw of an instrument stay together. ``level`` says which
+rows those are (default: read off the table by ``iv.assignment``); the split
+then deals out whole groups, and selection, first stage, J and Anderson-Rubin
+count groups instead of rows.
+
 ``honest=False`` selects and estimates on the FULL sample and sets
 ``extras["caveat"]``: post-selection inference is then NOT corrected — the
 same noise that picked the instruments enters the p-values, which are
@@ -35,7 +44,8 @@ import numpy as np
 import pandas as pd
 
 from natex.estimate.iv2sls import IVEstimate, iv_2sls
-from natex.iv.search import InstrumentSearchResult, select_instruments
+from natex.iv.assignment import Assignment, encode, find_assignment
+from natex.iv.search import InstrumentSearchResult, select_instruments, take_instruments
 from natex.validate.honest import honest_split
 
 
@@ -55,6 +65,24 @@ _DISHONEST_CAVEAT = (
 )
 
 
+def split_groups(
+    level: Assignment, frac: float, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Row numbers of a discovery and an estimation part that never share a group."""
+    names, group = np.unique(level.codes, return_inverse=True)
+    first, _ = honest_split(names.size, frac, rng=rng)
+    chosen = np.isin(group, first)
+    return np.flatnonzero(chosen), np.flatnonzero(~chosen)
+
+
+def encode_pool(df: pd.DataFrame, pool: list[str], t: np.ndarray, rows: np.ndarray) -> dict:
+    """The instrument columns of every instrument in ``pool``, computed from ``rows`` alone."""
+    out: dict[str, np.ndarray] = {}
+    for name in pool:
+        out.update(encode(df[name].iloc[rows], t[rows]))
+    return out
+
+
 def discover_instruments(
     df: pd.DataFrame,
     treatment: str,
@@ -65,16 +93,19 @@ def discover_instruments(
     frac_discovery: float = 0.5,
     lam: float | str = "plugin",
     rng: np.random.Generator | None = None,
+    level: Assignment | None = None,
 ) -> InstrumentDiscovery:
     """Select instruments on a discovery half, estimate + J + AR on the rest.
 
-    ``rng`` is required when ``honest=True`` (it draws the row split) or when
-    ``lam="cv"`` (fold shuffling); ``honest=False`` with the RNG-free plug-in
-    lambda needs none. Split indices (positional row indices into ``df``) are
-    reported in ``extras["idx_discovery"]`` / ``extras["idx_estimation"]``.
-    ``outcome=None`` runs selection only (discovery never reads the outcome)
-    and returns ``estimate=None``. See the module docstring for the honesty
-    guarantee and its ``honest=False`` caveat.
+    ``rng`` is required when several instruments are selected honestly (it
+    draws the split) or when ``lam="cv"`` (fold shuffling). Split indices
+    (positional row indices into ``df``) are reported in
+    ``extras["idx_discovery"]`` / ``extras["idx_estimation"]``, the groups of
+    rows that share one draw in ``extras["level"]``. Categorical instruments
+    are encoded (:func:`natex.iv.assignment.encode`). ``outcome=None`` runs
+    selection only (discovery never reads the outcome) and returns
+    ``estimate=None``. See the module docstring for the honesty guarantee and
+    its ``honest=False`` caveat.
     """
     missing = [
         col
@@ -87,43 +118,46 @@ def discover_instruments(
         raise ValueError(f"frac_discovery must be in (0, 1), got {frac_discovery}")
     if rng is not None and not isinstance(rng, np.random.Generator):
         raise TypeError(f"rng must be a numpy Generator, got {type(rng).__name__}")
-    if honest and rng is None:
+    select = len(pool) > 1
+    if select and honest and rng is None:
         raise ValueError("pass an explicit numpy Generator (honest=True draws the row split)")
 
-    n = len(df)
+    if level is None:
+        level = min((find_assignment(df, name) for name in pool), key=lambda a: a.n_groups,
+                    default=Assignment(np.arange(len(df)), len(df)))
     t_all = df[treatment].to_numpy(dtype=float)
-    pool_all = df[list(pool)].to_numpy(dtype=float)
     c_full = df[list(controls)].to_numpy(dtype=float) if controls else None
 
-    extras: dict = {}
-    if honest:
-        idx_d, idx_e = honest_split(n, frac_discovery, rng=rng)
-    else:
-        idx_d = idx_e = np.arange(n)
+    extras: dict = {"level": level}
+    idx_d = idx_e = np.arange(len(df))
+    if select and honest:
+        idx_d, idx_e = split_groups(level, frac_discovery, rng)
+    elif select:
         extras["caveat"] = _DISHONEST_CAVEAT
     extras["idx_discovery"] = idx_d
     extras["idx_estimation"] = idx_e
 
-    search = select_instruments(
-        t_all[idx_d],
-        pool_all[idx_d],
-        controls=c_full[idx_d] if c_full is not None else None,
-        pool_names=list(pool),
-        lam=lam,
-        rng=rng,
-    )
+    def part(rows: np.ndarray) -> dict:
+        return {"controls": c_full[rows] if c_full is not None else None,
+                "cluster": None if level.by_row else level.codes[rows]}
+
+    offered = encode_pool(df, pool, t_all, idx_d)
+    matrix = np.column_stack([*offered.values()]) if offered else np.empty((idx_d.size, 0))
+    if select:
+        search = select_instruments(t_all[idx_d], matrix, pool_names=[*offered], lam=lam,
+                                    rng=rng, **part(idx_d))
+    else:
+        search = take_instruments(t_all[idx_d], matrix, [*offered], **part(idx_d))
 
     estimate: IVEstimate | None = None
     if outcome is not None:
-        y_e = df[outcome].to_numpy(dtype=float)[idx_e]
-        z_cols = [pool.index(name) for name in search.selected]
+        kept = encode_pool(df, pool, t_all, idx_e)
+        columns = [kept[name] for name in search.selected if name in kept]
         estimate = iv_2sls(
-            y_e,
-            t_all[idx_e],
-            pool_all[idx_e][:, z_cols],
-            controls=c_full[idx_e] if c_full is not None else None,
+            df[outcome].to_numpy(dtype=float)[idx_e], t_all[idx_e],
+            np.column_stack(columns) if columns else np.empty((idx_e.size, 0)), **part(idx_e),
         )
-        if not search.selected:
+        if not columns:
             estimate.extras["reason"] = "empty selection"
 
     return InstrumentDiscovery(
