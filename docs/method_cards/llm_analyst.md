@@ -48,7 +48,8 @@ at how a column goes together with a possible outcome.
 | what | rule |
 |---|---|
 | dates | Every ordinary spelling (`2020-01-31`, `31.01.2020`, `Jan 2020`, `2020Q1`, `202001`, `20200131`) becomes a decimal year, 2020.5 being July 2020. One column has one order of day and month. |
-| numbers | `$1,200`, `45%` and `1.234,5` are numbers. |
+| numbers | `$1,200`, `45%`, `1.234,5`, `1 200`, `(1,200)` for minus 1,200, `36 months` and `€1.2M` next to `€500K` are numbers. `<5` and `85+` count as 5 and 85. |
+| no value | Empty cells, marks (`..`, `:`, `-`, `*`), `n.a.` and `missing`. In a column of numbers or dates also up to five words such as `unknown`. `read_as` names them. Signs that are the answers stay, such as `+` and `-`. |
 | yes/no | Yes/No, true/false and two different numbers (1/2, or 4.25/5.05) become 1/0. `read_as` keeps what counts as 1. |
 | clocks | Name and values must agree. The name is read as whole words (`week`, `survey_wave`, `days_since_launch`), and the values must count on or lie in the calendar. So `benefit_days`, `hours_last_week`, `income_last_year` and `sentiment` are measurements, and `sales_month` is one unless it runs from 1 to 12. Years from 1900 to 2035 that come up again and again are a clock under any name. A year and a month column also give one clock, `year + month`. |
 | codes | Whole numbers named after things or kinds (`person_id`, `zip`, `state`, `occupation`) and row numbers name rows. They are categories: no running variable and no outcome. What is measured comes first in `income_household` or `beds_hospital`, so these are numbers, and `period_id` is a clock. |

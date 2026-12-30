@@ -10,6 +10,7 @@ from natex.data.parse import (
     dates_to_decimal_years,
     decimal_year_to_date,
     is_calendar_counter,
+    parse_numbers,
     read_value,
     typed_frame,
 )
@@ -349,6 +350,58 @@ def test_commas_are_thousands_or_decimals():
     assert out["lakh"].tolist() == [100000, 1234567, 7, 80]
     assert out["eu"].tolist() == [12.5, 7.25, 100, 3]
     assert out["share"].tolist()[:2] == [12, 7.5] and out["share"].isna().tolist() == [False, False, True, False]
+
+
+@pytest.mark.parametrize("texts,numbers", [
+    (["(1,200)", "3,400", "\u22125"], [-1200, 3400, -5]),
+    (["1 200", "12 000 000", "7,5"], [1200, 12e6, 7.5]), (["1\u202f200", "80,25"], [1200, 80.25]),
+    (["1'200.50", "3\u2019000"], [1200.5, 3000]), (["1.200 €", "12,50 €"], [1200, 12.5]),
+    (["USD 1,200", "USD 3"], [1200, 3]), (["36 months", "60 months", "1 month"], [36, 60, 1]),
+    (["12.5kg", "80 kg", "7"], [12.5, 80, 7]), (["€110.5M", "€500K", "0"], [110.5e6, 5e5, 0]),
+    (["1.2 million", "3 thousand"], [1.2e6, 3000]), (["<5", "85+", "7"], [5, 85, 7]),
+    (["10,000+", "500+", "1,000,000+"], [1e4, 500, 1e6]), (["1.2e5", "3E-2"], [1.2e5, 0.03])])
+def test_numbers_are_read_with_their_units_and_signs(texts, numbers):
+    x = parse_numbers(pd.Series(texts, dtype=object))
+    np.testing.assert_allclose(x, numbers)
+
+
+@pytest.mark.parametrize("texts", [
+    ["10-19", "20-29", "30-39"], ["<50", "50+"], ["1/2", "3/4"], ["5 km", "300 miles"], ["15B", "3A", "12C"],
+    ["12:30", "8:05"], ["030 555 1234", "030 555 9876"], ["10.0.0.1", "10.0.0.2"], ["B12", "B7"],
+    ["12 High Street", "7 Low Road"], ["1st", "2nd", "3rd"], ["1,2,3", "4,5"]])
+def test_texts_that_only_begin_with_a_number_stay_texts(texts):
+    assert parse_numbers(pd.Series(texts)) is None
+
+
+@pytest.mark.parametrize("mark", ["..", ":", ".", "-", "\u2013", "*", "n.a.", "N.A.", "missing", "#DIV/0!", "unknown"])
+def test_marks_for_no_value_do_not_hide_numbers_or_dates(mark):
+    """World Bank, Eurostat and FRED tables mark gaps, which made every column a text."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"gdp": [f"{v:,.1f}" for v in rng.uniform(100, 9000, 300)],
+                       "ended": pd.date_range("2001-01-31", periods=300, freq="ME").strftime("%d.%m.%Y"),
+                       "tier": np.tile(["gold", "tin", "lead"], 100)}).astype(object)
+    gap = rng.random(300) < 0.3
+    whole, _ = typed_frame(df)
+    df.loc[gap, ["gdp", "ended"]] = mark
+    out, read_as = typed_frame(df)
+    for c in ("gdp", "ended"):
+        assert out[c].isna().to_numpy().tolist() == gap.tolist()
+        np.testing.assert_array_equal(out[c][~gap], whole[c][~gap])
+    assert read_as == {"gdp": "number", "ended": "date", f"{mark!r} in gdp or ended": "missing"}
+    kinds = {v.key: v.kind for v in build_table(df).variables}
+    assert (kinds["gdp"], kinds["ended"], kinds["gdp is reported"]) == ("numeric", "time", "binary")
+
+
+def test_signs_and_words_that_are_answers_stay():
+    n = np.arange(120)
+    df = pd.DataFrame({"test": np.where(n % 2, "+", "-"), "stars": np.array(["*", "**", "***"])[n % 3],
+                       "law": np.where(n % 3, "yes", "-"), "tooth": np.where(n % 2, "present", "missing"),
+                       "grade": np.array(["1", "2", "3", "other"])[n % 4]})
+    out, _ = typed_frame(df)
+    for column, level in [("test", "+"), ("stars", "**"), ("law", "yes"), ("tooth", "missing"), ("grade", "other")]:
+        flags = [c for c in out if c.startswith(f"{column} = ")]
+        assert flags and out[flags].notna().all(axis=None), column
+        assert column == "test" or f"{column} = {level}" in out or len(flags) == 1
 
 
 def test_a_comma_means_the_same_in_every_column_of_a_table():
