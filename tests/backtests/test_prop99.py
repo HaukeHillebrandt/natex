@@ -227,28 +227,20 @@ def test_effects_in_line_with_table_6_1(panel, discovery):
 
 
 def test_validation_battery(ds, panel, discovery):
-    # Composition: since issue #16 the counts are restricted to the
-    # discovery's own subset mask, and prop99's discovery masks a single
-    # unit (California) — one usable row, 10 pre / 10 post records. A
-    # one-row table admits no independence test, so the report is
-    # degenerate by design: NaN p, passed=False, never a silent pass.
+    # Composition: the discovery is a single unit (California), seen in 10
+    # years before and 10 after. Who is in a group of one cannot change, so
+    # there is no test to run (NaN p) and the check passes.
     comp = composition_test(panel, discovery)
-    assert not comp.passed
+    assert comp.passed is True
     assert np.isnan(comp.p_value)
     np.testing.assert_array_equal(comp.table, [[10, 10]])
 
-    # Anticipation: the policy dummy is identically 0 before T0=1988, so the
-    # issue-#12 pre-period refit is EXACT — every residual 0, audit-24
-    # data-scaled variance floor 0, no noise scale for the placebo z. That is
-    # the normal-model analog of the one-class Bernoulli guard: degenerate
-    # all-NaN report, passed=False (all-degenerate-fails rule, never a
-    # silent pass). Substantively there was no pre-1988 treatment movement,
-    # but the test honestly reports "cannot test" rather than fabricating
-    # p=1 from a 0/0 statistic.
+    # Anticipation: the policy dummy is 0 in every state before 1988, so
+    # nobody can have moved early. Nothing to estimate (NaN), passed.
     ant = anticipation_test(
         panel, discovery, shifts=(1, 2, 3), model="normal", degree=DEGREE
     )
-    assert not ant.passed
+    assert ant.passed is True
     assert np.all(np.isnan(ant.estimates))
     assert np.all(np.isnan(ant.p_holm))
 

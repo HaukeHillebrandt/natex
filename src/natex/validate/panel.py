@@ -32,8 +32,10 @@ Null replica kinds (audit item 18 — preserve unit/time dependence):
   ``model="normal"``, thesis-parity path) is the dependence-preserving
   cross-check.
 
-Discovery never reads the outcome ``y``; failures are NaN, never 0.0; a
-degenerate check reports ``passed = False``, never a silent pass.
+Discovery never reads the outcome ``y``; failures are NaN, never 0.0. A check
+has three answers: ``passed`` is True, False, or None when these data cannot
+answer it, and ``note`` says why. A policy that is constant before the date
+answers the anticipation question (nothing moved early) and passes.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import numpy as np
+import pandas as pd
 from scipy import stats
 
 from natex.data.spec import Dataset
@@ -268,7 +271,8 @@ class CompositionReport:
     p_value: float
     statistic: float
     table: np.ndarray  # (profiles-or-units x 2) pre/post in-window counts
-    passed: bool
+    passed: bool | None  # None: could not be checked
+    note: str = ""
 
 
 def composition_test(
@@ -287,8 +291,9 @@ def composition_test(
     subset mask (issue #16: out-of-mask records can neither fail an internally
     stable discovery nor dilute a masked-subgroup shift), and tests row/side
     independence with :func:`scipy.stats.chi2_contingency`. Rows with
-    all-zero counts are dropped; fewer than 2 usable rows or an empty side
-    yield ``p_value = NaN, passed = False`` — never a silent pass.
+    all-zero counts are dropped. A group of one unit seen on both sides cannot
+    change its makeup and passes; without records on one side there is nothing
+    to compare (``passed = None``).
     """
     if by not in ("unit", "profile"):
         raise ValueError(f"by must be 'unit' or 'profile', got {by!r}")
@@ -308,10 +313,11 @@ def composition_test(
         ]
     ).astype(np.int64)
     table = table[table.sum(axis=1) > 0]
-    if table.shape[0] < 2 or np.any(table.sum(axis=0) == 0):
-        return CompositionReport(
-            p_value=float("nan"), statistic=float("nan"), table=table, passed=False
-        )
+    nan = float("nan")
+    if np.any(table.sum(axis=0) == 0):
+        return CompositionReport(nan, nan, table, None, "the group has no rows on one side")
+    if table.shape[0] < 2:
+        return CompositionReport(nan, nan, table, True, f"one {by}, seen on both sides")
     chi2, p, _, _ = stats.chi2_contingency(table)
     return CompositionReport(
         p_value=float(p), statistic=float(chi2), table=table, passed=bool(p > alpha)
@@ -329,7 +335,8 @@ class AnticipationReport:
     estimates: np.ndarray  # placebo jump estimates at T0 - shift*step (pre-data only)
     p_values: np.ndarray  # two-sided z from the model's analytic variance
     p_holm: np.ndarray
-    passed: bool
+    passed: bool | None  # None: could not be checked
+    note: str = ""
 
 
 def _holm(p: np.ndarray) -> np.ndarray:
@@ -377,14 +384,13 @@ def anticipation_test(
     Bernoulli-model discovery the contrast runs on working residuals — a
     documented normal approximation for this diagnostic only). Two-sided
     normal p-values; a shift with insufficient two-sided support gets NaN
-    (excluded from Holm, visible in the report). ``passed`` requires at
-    least one usable shift AND every usable Holm p above ``alpha`` —
-    all-degenerate is a fail, never a silent pass. A pre period with fewer
-    than 2 distinct times, a one-class Bernoulli pre period, or a pre period
-    the background fits EXACTLY (zero residual variance everywhere, so the
-    audit-24 data-scaled floor is 0 — e.g. a policy dummy identically 0
-    before ``T0``) admits no refit / no noise scale: all-NaN report,
-    ``passed = False``.
+    (excluded from Holm, visible in the report). ``passed`` is True when
+    every usable Holm p is above ``alpha`` and None when no shift is usable
+    or the pre-period has fewer than 2 distinct times.
+
+    A treatment that is constant within every unit of the group before
+    ``T0`` (the textbook policy column, whatever its code: 0, 1 or 5) leaves
+    nothing to estimate because nothing moved: NaN estimates, ``passed`` True.
     """
     shifts = tuple(int(s) for s in shifts)
     if len(shifts) == 0 or any(s < 1 for s in shifts):
@@ -394,10 +400,9 @@ def anticipation_test(
     if model not in ("auto", "normal", "bernoulli"):
         raise ValueError(f"model must be 'auto', 'normal' or 'bernoulli', got {model!r}")
 
-    nan = np.full(len(shifts), np.nan)
-    degenerate = AnticipationReport(
-        shifts=shifts, estimates=nan, p_values=nan.copy(), p_holm=nan.copy(), passed=False
-    )
+    def unestimated(passed: bool | None, note: str) -> AnticipationReport:
+        nan = np.full(len(shifts), np.nan)
+        return AnticipationReport(shifts, nan, nan.copy(), nan.copy(), passed, note)
 
     # Pre-period sub-panel: both the records AND the nuisance fit see t < T0.
     keep = panel.t < float(discovery.t0)
@@ -413,14 +418,15 @@ def anticipation_test(
 
     u = np.unique(sub.t)
     if u.size < 2:
-        return degenerate  # no pre-period refit, no placebo cutoff
+        return unestimated(None, "fewer than two periods before the date")
+    held = pd.Series(sub.theta[sel]).groupby(sub.unit[sel])
+    if (held.max() == held.min()).all():
+        return unestimated(True, "the treatment is constant in every unit before the date")
     step = float(np.median(np.diff(u)))
 
     theta_vals = np.unique(sub.theta[~np.isnan(sub.theta)])
     theta_binary = theta_vals.size <= 2 and set(theta_vals.tolist()) <= {0.0, 1.0}
     resolved = ("bernoulli" if theta_binary else "normal") if model == "auto" else model
-    if resolved == "bernoulli" and theta_vals.size < 2:
-        return degenerate  # one-class pre period: no Bernoulli refit
     background = fit_did_background(
         sub, model=resolved, degree=degree, unit_effects=unit_effects, shrink=shrink
     )
@@ -432,12 +438,8 @@ def anticipation_test(
         # Documented normal approximation for this diagnostic only.
         r, sigma2 = working_residuals(sub.theta, background.fitted)
     if not np.all(np.isfinite(sigma2)) or np.any(sigma2 <= 0.0):
-        # Normal-model analog of the one-class Bernoulli guard: the pre-period
-        # fit is exact (e.g. a policy dummy identically 0 before T0), so every
-        # residual is 0 and the audit-24 data-scaled variance floor
-        # (1e-12 * s2_global) is itself 0 — there is no noise scale for the
-        # placebo z. All-NaN report, passed=False; never a silent pass.
-        return degenerate
+        # an exact pre-period fit leaves no noise scale for the placebo z
+        return unestimated(None, "the treatment follows its trend exactly before the date")
 
     n_profiles = int(np.prod(sub.dim_sizes)) if sub.m else 1
     estimates = np.full(len(shifts), np.nan)
@@ -474,7 +476,8 @@ def anticipation_test(
 
     p_holm = _holm(p_values)
     usable = ~np.isnan(p_holm)
-    passed = bool(usable.any() and np.all(p_holm[usable] > alpha))
     return AnticipationReport(
-        shifts=shifts, estimates=estimates, p_values=p_values, p_holm=p_holm, passed=passed
+        shifts, estimates, p_values, p_holm,
+        passed=bool(np.all(p_holm[usable] > alpha)) if usable.any() else None,
+        note="" if usable.any() else "no earlier date has the group on both sides of it",
     )

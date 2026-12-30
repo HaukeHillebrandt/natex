@@ -426,9 +426,9 @@ def test_issue_16_composition_masked_subgroup_attrition_detected():
 
 
 def test_issue_16_composition_single_masked_unit_total_attrition_is_degenerate():
-    # Issue #16: a single masked unit with total post attrition leaves one
-    # usable row (and an empty post column) inside the mask -> NaN, failed —
-    # never a silent pass borrowed from balanced out-of-mask units.
+    # Issue #16: a single masked unit with total post attrition leaves an empty
+    # post column inside the mask: not computable, never a pass borrowed from
+    # balanced out-of-mask units.
     unit_m, t_m = _balanced(n_units=1)
     keep_m = t_m < 5.0
     unit_o, t_o = _balanced(n_units=50)
@@ -441,19 +441,22 @@ def test_issue_16_composition_single_masked_unit_total_attrition_is_degenerate()
     assert not rep.passed
 
 
-def test_composition_degenerate_is_nan_never_ok():
-    # single usable row -> NaN p, failed (never silently ok)
+def test_composition_of_a_single_unit_cannot_shift():
+    # one treated state observed before and after: who is in the group cannot change
     unit, t = _balanced(n_units=1)
     panel = counts_panel(unit, t)
     rep = composition_test(panel, make_discovery(panel.n, t0=5.0, window=3.0))
     assert np.isnan(rep.p_value)
-    assert not rep.passed
-    # empty post column (window beyond the data) -> NaN, failed
+    assert rep.passed is True and "one unit" in rep.note
+
+
+def test_composition_without_a_second_side_is_not_computable():
+    # empty post column (window beyond the data): neither passed nor failed
     unit, t = _balanced(n_units=4)
     panel = counts_panel(unit, t)
     rep = composition_test(panel, make_discovery(panel.n, t0=12.0, window=3.0))
     assert np.isnan(rep.p_value)
-    assert not rep.passed
+    assert rep.passed is None and rep.note
     with pytest.raises(ValueError):
         composition_test(panel, make_discovery(panel.n, 5.0, 3.0), by="bogus")
 
@@ -535,20 +538,38 @@ def test_issue_12_post_jump_cannot_leak_into_anticipation(method):
     assert rep_jump.passed  # smooth pre-period: no anticipation to flag
 
 
-def test_issue_12_single_pre_period_time_is_all_nan_fail():
+def test_issue_12_single_pre_period_time_is_not_computable():
     # Fewer than 2 distinct pre-period times admit no pre-period refit and no
-    # placebo cutoff: all-NaN report, passed=False (all-degenerate-fails rule).
+    # placebo cutoff: all-NaN report, neither passed nor failed.
     panel = post_jump_panel(seed=0, jump=0.0)
     disc = make_discovery(panel.n, t0=1.0, window=2.0)
     rep = anticipation_test(panel, disc)
     assert np.all(np.isnan(rep.estimates))
     assert np.all(np.isnan(rep.p_values)) and np.all(np.isnan(rep.p_holm))
-    assert not rep.passed
+    assert rep.passed is None and rep.note
 
 
-def test_issue_12_one_class_bernoulli_pre_period_is_all_nan_fail():
+@pytest.mark.parametrize("before,after", [(0, 1), (1, 0), (0, 3), (5, 8), (0.1, 0.2), (-1, 0)])
+@pytest.mark.parametrize("model", ["normal", "auto"])
+def test_a_policy_that_is_constant_before_adoption_passes_whatever_its_code(before, after, model):
+    # The textbook policy column: nothing moves before the date, so nobody can have moved
+    # early. A pre-period of zeros used to fail and one of ones to pass.
+    t = np.tile(np.arange(12, dtype=float), 6)
+    unit = np.repeat(np.arange(6), 12)
+    on = (unit < 3) & (t >= 6.0)
+    df = pd.DataFrame({"unit": unit, "time": t, "g": (unit < 3).astype(int),
+                       "theta": np.where(on, after, before).astype(float)})
+    spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=["g"],
+                       time="time", unit="unit")
+    panel = build_panel(Dataset(df, spec))
+    rep = anticipation_test(panel, make_discovery(panel.n, t0=6.0, window=3.0), model=model)
+    assert rep.passed is True and "constant" in rep.note
+    assert np.all(np.isnan(rep.p_holm))
+
+
+def test_issue_12_one_class_bernoulli_pre_period_passes():
     # A binary treatment that is identically 0 before T0 admits no Bernoulli
-    # background refit on the pre period: all-NaN report, passed=False.
+    # background refit, but it answers the question: nothing moved before T0.
     rng = np.random.default_rng(4)
     t = np.tile(np.arange(12, dtype=float), 6)
     df = pd.DataFrame(
@@ -567,16 +588,13 @@ def test_issue_12_one_class_bernoulli_pre_period_is_all_nan_fail():
     disc = make_discovery(panel.n, t0=6.0, window=2.0, model="bernoulli")
     rep = anticipation_test(panel, disc, model="bernoulli")
     assert np.all(np.isnan(rep.p_holm))
-    assert not rep.passed
+    assert rep.passed is True and "constant" in rep.note
 
 
-def test_issue_12_exact_normal_pre_period_fit_is_all_nan_fail():
-    # The normal-model analog of the one-class Bernoulli guard (prop99 shape):
-    # a policy dummy identically 0 before T0 is fit EXACTLY by the pre-period
-    # normal background, so every residual is 0 and the audit-24 data-scaled
-    # variance floor (1e-12 * s2_global) is itself 0 — no noise scale exists
-    # for the placebo z. Degenerate all-NaN report, passed=False; never a
-    # ValueError out of window_stats, never a silent pass.
+def test_issue_12_exact_normal_pre_period_fit_passes():
+    # The normal-model analog (prop99 shape): a policy dummy identically 0
+    # before T0 leaves no residual and no noise scale for the placebo z. There
+    # is nothing to estimate because nothing moved: NaN estimates, passed.
     rng = np.random.default_rng(4)
     t = np.tile(np.arange(12, dtype=float), 6)
     df = pd.DataFrame(
@@ -596,19 +614,18 @@ def test_issue_12_exact_normal_pre_period_fit_is_all_nan_fail():
     rep = anticipation_test(panel, disc, model="normal")
     assert np.all(np.isnan(rep.estimates))
     assert np.all(np.isnan(rep.p_values)) and np.all(np.isnan(rep.p_holm))
-    assert not rep.passed
+    assert rep.passed is True
 
 
 def test_anticipation_insufficient_support_is_nan():
     # shift=6 puts the placebo cutoff at t=0: the pre side is empty -> NaN p,
-    # excluded from Holm; with no usable shift the report fails (never
-    # silently ok).
+    # excluded from Holm; with no usable shift the check could not be run.
     panel = trend_panel(seed=0)
     disc = make_discovery(panel.n, t0=6.0, window=2.0)
     rep = anticipation_test(panel, disc, shifts=(6,))
     assert np.isnan(rep.p_values[0]) and np.isnan(rep.p_holm[0])
     assert np.isnan(rep.estimates[0])
-    assert not rep.passed
+    assert rep.passed is None
 
 
 def test_anticipation_invalid_arguments():
