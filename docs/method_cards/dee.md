@@ -129,20 +129,22 @@ outcome.
 |-------|--------|-----|
 | treatment by coin flip, share of tables with an answer | 1.00 (of 10) | 0.00 (of 60) |
 | treatment rises smoothly, share with an answer | 0.92 (of 12) | 0.00 (of 60) |
-| true effect 1.0, plain difference 2.7: average answer | 1.89 | 1.09 |
-| share of 95% intervals that contain 1.0 | 0.00 | 0.96 |
-| true effect 0, plain difference 1.7: average answer | 1.00 | 0.11 |
-| share of 95% intervals that contain 0 | 0.00 | 0.98 |
-| effect varies with the other column, share covered | not measured | 0.94 |
+| true effect 1.0, plain difference 2.7: average answer | 1.89 (of 20) | 1.09 (of 111) |
+| share of 95% intervals that contain 1.0 | 0.00 | 0.93 |
+| true effect 0, plain difference 1.7: average answer | 1.00 (of 12) | 0.07 (of 84) |
+| share of 95% intervals that contain 0 (three outcomes together) | 0.00 | 0.99 |
+| effect varies with the other column, share covered | not measured | 0.94 (of 48) |
 
 "Before" is the number the survey reported: the debiasing model alone, whatever its weight, with the
 interval its posterior would have given (none was shown). Some 5 to 11% of the confounding is still
-in the answer, mostly from the debiasing model, since the learner smooths across the boundary.
+in the answer, mostly from the debiasing model, since the learner smooths across the boundary; with
+a weaker jump it is 12%.
 
 **When it stays silent.** Half of the rows have to show the jump, and the other half has to confirm
-it at three places. In the tables above 91% got an answer. With a jump of 0.66 instead of 0.86 in
-the share treated, 3,000 rows were enough in 4 of 26 tables, and with a jump of 0.48 in none of 60.
-One cutoff in one column is one place, so a single running variable is never enough.
+it at three places. In the tables above, where the share treated jumps by 0.86, all but 1 of 196 got
+an answer. With a jump of 0.6 it was 17 of 46 tables with 3,000 rows and 21 of 39 with 6,000, and
+with a jump of 0.47 none of 51. One cutoff in one column is one place, so a single running variable
+is never enough.
 
 `natex debias` runs the same steps with a fixed number of candidates per half (`--m-prime`) unless
 `--q-null` is given. It keeps places with a weak jump, counts those where treatment clearly jumps,
