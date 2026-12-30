@@ -199,6 +199,28 @@ def single_delta_llr(
     return out
 
 
+def split_llr(
+    C_sel: float | np.ndarray, B_sel: float | np.ndarray, C_all: float, B_all: float
+) -> np.ndarray:
+    """Single-Delta GLR of a group AGAINST THE REST: did it jump differently?
+
+    H0 gives every profile the same jump at T0 (a change everybody got, or a
+    common trend); H1 gives the selected profiles their own. With
+    ``D = C / B`` for the group and for the rest the statistic is
+    ``(D_group - D_rest)^2 / (2 (1/B_group + 1/B_rest))``. It is 0.0 without a
+    comparison group, and a group and its complement always score the same:
+    which of the two was treated is decided afterwards, by whose policy moved.
+    """
+    C, B = np.asarray(C_sel, dtype=float), np.asarray(B_sel, dtype=float)
+    rest = B_all - B
+    with np.errstate(divide="ignore", invalid="ignore"):
+        own, other = C / B, (C_all - C) / rest
+        out = (own - other) ** 2 * B * rest / (2.0 * B_all)
+        # equal jumps differ by rounding only: that is no evidence
+        differ = np.abs(own - other) > 1e-9 * (np.abs(own) + np.abs(other))
+    return np.where((B > 0.0) & (rest > 1e-9 * B_all) & differ, out, 0.0)
+
+
 def bernoulli_window_llr_masks(
     theta: np.ndarray, eta: np.ndarray, ws: WindowStats, M: np.ndarray
 ) -> np.ndarray:

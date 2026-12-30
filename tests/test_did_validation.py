@@ -19,6 +19,7 @@ from natex.validate.panel import (
     anticipation_test,
     composition_test,
     panel_randomization_test,
+    switches_once_p,
 )
 
 # ---------------------------------------------------------------------------
@@ -276,7 +277,8 @@ def test_issue_14_degenerate_bernoulli_replica_scores_empty_supremum():
         ds, res, Q=1, rng=np.random.default_rng(2), scan_kwargs=scan_kw
     )
     assert rep.null_max_llrs.tolist() == [0.0]
-    assert rep.p_value == 0.5  # (1 + 0) / (1 + 1): 0.0 < observed llr
+    # One record explains less than it costs to name a group: finding nothing (0.0) is better.
+    assert res.discoveries[0].llr < 0.0 and rep.p_value == 1.0
 
 
 def test_issue_13_replicas_search_the_observed_scan_config():
@@ -287,9 +289,10 @@ def test_issue_13_replicas_search_the_observed_scan_config():
     # give anti-conservative p-values. Defaults must come from the RESOLVED
     # config recorded on the SuDDDSResult; scan_kwargs stays as an override.
     ds = planted_frame(seed=0)
-    scan_kw = dict(windows=(3.0,), restarts=2, method="greedy", bins=2, degree=0)
+    # (bins=2 would mix treated and untreated values and leave no comparison group)
+    scan_kw = dict(windows=(3.0,), restarts=2, method="greedy", bins=3, degree=0)
     res = suddds_scan(ds, rng=np.random.default_rng(0), **scan_kw)
-    assert (res.bins, res.degree) == (2, 0)
+    assert (res.bins, res.degree) == (3, 0)
     assert res.dims is None
     assert (res.min_side, res.n_rho, res.exhaustive_max_values) == (3, 10, 12)
     implicit = panel_randomization_test(ds, res, Q=9, rng=np.random.default_rng(3))
@@ -639,3 +642,36 @@ def test_anticipation_invalid_arguments():
         anticipation_test(panel, disc, alpha=0.0)
     with pytest.raises(ValueError):
         anticipation_test(panel, disc, model="poisson")
+
+
+# ---------------------------------------------------------------------------
+# a policy that switches once per unit: exact, from the order within units
+# ---------------------------------------------------------------------------
+
+
+def policy_table(paths: list[list[int]]) -> Dataset:
+    """One unit per row of 0/1 values, one column per period."""
+    u, t = np.indices(np.shape(paths))
+    df = pd.DataFrame({"unit": u.ravel(), "t": t.ravel().astype(float),
+                       "law": np.ravel(paths).astype(float)})
+    return Dataset(df, DatasetSpec(treatment="law", outcome=None, forcing=[], covariates=[],
+                                   time="t", unit="unit"))
+
+
+def test_the_order_of_a_clean_policy_has_an_exact_p_value():
+    # Two units with two ones among four periods each: 6 x 6 orders, and two of them are
+    # clean roll-outs (all ones last, or all first).
+    assert switches_once_p(build_panel(policy_table([[0, 0, 1, 1]] * 2))) == pytest.approx(2 / 36)
+    assert switches_once_p(build_panel(policy_table([[1, 1, 0, 0]] * 2))) == pytest.approx(2 / 36)
+    assert switches_once_p(build_panel(policy_table([[0, 1, 0, 1]] * 2))) is None  # on and off
+    assert switches_once_p(build_panel(policy_table([[0, 0, 1, 1], [1, 1, 0, 0]]))) is None
+    assert switches_once_p(build_panel(policy_table([[0, 0], [1, 1]]))) is None  # nobody moved
+
+
+def test_one_adopter_is_not_judged_by_gaussian_noise():
+    # A single unit that switched once in 16 years got p = 1.0 from simulated noise.
+    ds = policy_table([[0] * 8 + [1] * 8] + [[0] * 16] * 9)
+    res = suddds_scan(ds, model="normal", degree=0, rng=np.random.default_rng(0))
+    assert res.discoveries[0].subset_values == {"unit": [0]} and res.discoveries[0].t0 == 8.0
+    rep = panel_randomization_test(ds, res, Q=9, rng=np.random.default_rng(1))
+    assert rep.null_kind == "order" and rep.p_value == pytest.approx(2 / 12870)

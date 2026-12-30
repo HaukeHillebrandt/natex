@@ -11,7 +11,7 @@ THE SCAN NEVER READS IT.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -40,14 +40,15 @@ def quantile_bins(x: np.ndarray, bins: int) -> tuple[np.ndarray, np.ndarray]:
     return codes, edges
 
 
-def _lex_profile_id(codes: np.ndarray, dim_sizes: tuple[int, ...]) -> np.ndarray:
-    """Lexicographic profile id over dimension codes (last dimension fastest)."""
-    n = codes.shape[0]
-    if len(dim_sizes) == 0:
-        return np.zeros(n, dtype=np.int64)
-    return np.ravel_multi_index(tuple(codes[:, j] for j in range(codes.shape[1])), dim_sizes).astype(
-        np.int64
-    )
+def _profile_id(codes: np.ndarray) -> np.ndarray:
+    """Dense id of each row's combination of codes, in lexicographic order.
+
+    Only combinations that occur are numbered: with the unit as a dimension the
+    full grid (units x attribute values) would be far larger than the data.
+    """
+    if codes.shape[1] == 0:
+        return np.zeros(codes.shape[0], dtype=np.int64)
+    return np.unique(codes, axis=0, return_inverse=True)[1].reshape(-1).astype(np.int64)
 
 
 @dataclass
@@ -66,6 +67,7 @@ class CategoricalPanel:
     # column needed origin normalization to survive float64 conversion; every
     # reported t0/window then lives in the shifted coordinates.
     t_origin: float = 0.0
+    unit_name: str | None = None  # the unit column, when the table has one
     _profile_id: np.ndarray | None = field(default=None, init=False, repr=False)
 
     @property
@@ -82,10 +84,16 @@ class CategoricalPanel:
 
     @property
     def profile_id(self) -> np.ndarray:
-        """(n,) int64 lexicographic code over all dimensions (cached)."""
+        """(n,) int64 id of the record's combination of codes, 0..P-1 (cached)."""
         if self._profile_id is None:
-            self._profile_id = _lex_profile_id(self.codes, self.dim_sizes)
+            self._profile_id = _profile_id(self.codes)
         return self._profile_id
+
+    def select(self, dims: list[int]) -> CategoricalPanel:
+        """The same records described by some of the dimensions."""
+        return replace(self, codes=self.codes[:, dims],
+                       dim_names=[self.dim_names[j] for j in dims],
+                       dim_values=[self.dim_values[j] for j in dims])
 
     def subset_mask(self, included: list[np.ndarray]) -> np.ndarray:
         """(n,) bool from per-dim value masks (conjunction of unions).
@@ -107,12 +115,29 @@ class CategoricalPanel:
         return mask
 
 
+def fixed_attributes(df: pd.DataFrame, unit: str, columns: list[str]) -> list[str]:
+    """The columns that say something lasting about a unit: complete and never changing.
+
+    Only these may define a treated group. A column that moves over time can carry
+    the outcome (sales next to profit) or the period after the policy, and one with
+    gaps would silently delete the rows where it is missing.
+    """
+    if not columns:
+        return []
+    held = df.groupby(unit, sort=False)[columns].nunique().le(1).all()
+    return [c for c in columns if held[c] and df[c].notna().all()]
+
+
 def build_panel(
     dataset: Dataset, dims: list[str] | None = None, bins: int = 4
 ) -> CategoricalPanel:
     """Code a Dataset (with ``spec.time`` set) into a CategoricalPanel.
 
-    ``dims`` defaults to all covariates minus the time and unit columns.
+    ``dims`` are the columns that may define the treated group. By default these
+    are the covariates that never change within a unit, plus the unit itself:
+    the group must be known before the policy, so a column that moves over time
+    (sales, profit) is not used, and any set of units can be named. Without a
+    unit column every covariate is a dimension.
     Non-numeric dims and numeric dims with <= ``bins`` distinct values are coded
     by their sorted unique values (so a binary 0/1 column keeps its two values);
     other numeric dims get ``quantile_bins(bins)`` with bin-midpoint decoded
@@ -123,8 +148,9 @@ def build_panel(
     if spec.time is None:
         raise ValueError("build_panel requires dataset.spec.time to be set")
     if dims is None:
-        excluded = {spec.time, spec.unit}
-        dims = [c for c in spec.covariates if c not in excluded]
+        dims = [c for c in spec.covariates if c not in (spec.time, spec.unit)]
+        if spec.unit is not None:
+            dims = [*fixed_attributes(dataset.df, spec.unit, dims), spec.unit]
     missing = [c for c in dims if c not in dataset.df.columns]
     if missing:
         raise ValueError(f"panel dims not in dataframe: {missing}")
@@ -133,7 +159,7 @@ def build_panel(
     dim_values: list[np.ndarray] = []
     for name in dims:
         col = dataset.df[name]
-        if pd.api.types.is_numeric_dtype(col) and col.nunique() > bins:
+        if name != spec.unit and pd.api.types.is_numeric_dtype(col) and col.nunique() > bins:
             x = col.to_numpy(dtype=float)
             cj, edges = quantile_bins(x, bins)
             values = edges.copy() if edges.size < 2 else (edges[:-1] + edges[1:]) / 2.0
@@ -155,9 +181,8 @@ def build_panel(
     else:
         # No unit column: treat each covariate profile as one unit (documented
         # assumption for the dependence-preserving panel nulls).
-        pid = _lex_profile_id(codes, tuple(len(v) for v in dim_values))
-        unit_values, unit = np.unique(pid, return_inverse=True)
-        unit = unit.astype(np.int64)
+        unit = _profile_id(codes)
+        unit_values = np.unique(unit)
 
     # Issue #27: float64 ulp exceeds the time gaps at large integer
     # magnitudes (e.g. ns-since-epoch: ulp at 1e18 is 128), silently merging
@@ -190,4 +215,5 @@ def build_panel(
         unit=unit,
         unit_values=unit_values,
         t_origin=t_origin,
+        unit_name=spec.unit,
     )

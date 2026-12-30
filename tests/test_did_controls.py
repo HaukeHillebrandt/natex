@@ -149,7 +149,7 @@ def synth_panel():
         0: [8.0, 7.6, 7.2, 6.8, 9.4, 9.0],  # 0.3*u1 + 0.7*u2 (+3 effect post)
         1: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
         2: [11.0, 10.0, 9.0, 8.0, 7.0, 6.0],
-        3: [5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
+        3: [5.0, 7.0, 4.0, 6.0, 5.0, 5.0],  # moves like neither: weight 0
     }
     rows = [(u, tt) for u in range(4) for tt in range(6)]
     codes = np.array([[u] for u, _ in rows], dtype=np.int64)
@@ -179,7 +179,7 @@ def test_synthetic_control_recovers_convex_weights():
     panel, disc = synth_panel()
     res = synthetic_control(panel, disc)
     assert res.method == "synthetic"
-    assert res.alpha is None  # weights absorb levels, no offset
+    np.testing.assert_allclose(res.alpha, 0.0, atol=0.05)  # the levels happen to match too
     assert list(res.extras["control_units"]) == [1, 2, 3]
     np.testing.assert_allclose(res.weights, [0.3, 0.7, 0.0], atol=0.02)
     assert abs(res.weights.sum() - 1.0) <= 1e-6
@@ -187,6 +187,17 @@ def test_synthetic_control_recovers_convex_weights():
     assert res.pre_mse < 1e-6
     # post-period counterfactual: 0.3*[5,6] + 0.7*[7,6] = [6.4, 6.0]
     np.testing.assert_allclose(res.y0_hat[4:], [6.4, 6.0], atol=0.05)
+
+
+def test_synthetic_control_matches_movements_outside_the_range_of_levels():
+    # Shifting the treated unit by 100 puts it outside the donors' convex hull. Its
+    # movements are still a mixture of theirs, and only movements are fitted.
+    panel, disc = synth_panel()
+    panel.y = panel.y + np.where(panel.unit == 0, 100.0, 0.0)
+    res = synthetic_control(panel, disc)
+    np.testing.assert_allclose(res.weights, [0.3, 0.7, 0.0], atol=0.02)
+    np.testing.assert_allclose(res.y0_hat[4:], [106.4, 106.0], atol=0.05)
+    np.testing.assert_allclose(res.alpha, 100.0, atol=0.1)
 
 
 def test_synthetic_control_scale_invariant_optimization():
@@ -298,9 +309,9 @@ def test_synthetic_control_renormalizes_small_missing_weight():
     )
     res = synthetic_control(panel, disc)
     np.testing.assert_allclose(res.weights, [0.05, 0.95, 0.0], atol=0.02)
-    # t=5: u1 missing, missing weight ~0.05 -> renormalized to ~u2's value 6.
-    assert np.isfinite(res.y0_hat[5])
-    np.testing.assert_allclose(res.y0_hat[5], 6.0, atol=0.3)
+    # t=5: u1 missing, missing weight ~0.05 -> the group's own level (2.85) plus the
+    # movement of u2 since its pre-period mean (6 - 2.5).
+    np.testing.assert_allclose(res.y0_hat[5], 6.35, atol=0.05)
 
 
 def test_synthetic_control_no_control_units():

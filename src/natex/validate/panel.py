@@ -45,9 +45,11 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.special import gammaln
 
 from natex.data.spec import Dataset
 from natex.did.background import DiDBackground, fit_did_background
+from natex.did.controls import theta_is_binary
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.statistics import (
     WindowStats,
@@ -73,7 +75,7 @@ class PanelRandomizationReport:
     observed_max_llr: float
     null_max_llrs: np.ndarray
     q: int
-    null_kind: str  # "ar1_unit" | "iid" | "bernoulli"
+    null_kind: str  # "ar1_unit" | "iid" | "bernoulli" | "order" (exact, q = 0)
 
 
 @dataclass
@@ -150,6 +152,29 @@ def _draw_ar1_unit(params: _Ar1Params, rng: np.random.Generator) -> np.ndarray:
     return params.fitted + alpha[params.unit] + r_star
 
 
+def switches_once_p(panel: CategoricalPanel) -> float | None:
+    """Chance that a policy without any order in time looks like a clean roll-out.
+
+    None unless every unit keeps one yes/no value until it switches, once, all in
+    the same direction. If the order of a unit's m ones among its T periods were
+    random, all of them would come last with probability ``1 / C(T, m)``; units
+    multiply, and the factor 2 allows for either direction. Exact, no simulation.
+    """
+    if panel.unit_name is None or not theta_is_binary(panel.theta):
+        return None
+    cells = pd.DataFrame({"u": panel.unit, "t": panel.t, "p": panel.theta})
+    cells = cells.groupby(["u", "t"])["p"].agg(["min", "max"]).reset_index()
+    if (cells["min"] != cells["max"]).any():
+        return None
+    step = cells["min"].diff().where(cells["u"].diff() == 0, 0.0)
+    if (step.abs().groupby(cells["u"]).sum() > 1).any() or (step > 0).any() == (step < 0).any():
+        return None
+    by_unit = cells.groupby("u")["min"].agg(["size", "sum"])
+    T, m = by_unit["size"].to_numpy(dtype=float), by_unit["sum"].to_numpy(dtype=float)
+    ways = gammaln(T + 1.0) - gammaln(m + 1.0) - gammaln(T - m + 1.0)
+    return float(min(1.0, 2.0 * np.exp(-ways.sum())))
+
+
 def panel_randomization_test(
     dataset: Dataset,
     scan_result: SuDDDSResult,
@@ -169,7 +194,12 @@ def panel_randomization_test(
     and the shared ``rng``; the p-value is the +1-rank
     ``(1 + #{null >= observed}) / (Q + 1)``.
 
-    ``null="auto"`` selects ``"bernoulli"`` for a Bernoulli-model result
+    A policy that switches once per unit is not a noisy series: its dates are in
+    the data. ``null="auto"`` then returns the exact :func:`switches_once_p`
+    (``null_kind="order"``) instead of comparing a staircase with Gaussian noise,
+    which called a single adopter p = 1 and independent roll-outs significant.
+
+    Otherwise ``null="auto"`` selects ``"bernoulli"`` for a Bernoulli-model result
     (direct Bernoulli(p_hat) draws, audit item 2 — i.i.d., so a binary
     treatment's serial dependence is NOT preserved; rerun with
     ``model="normal"`` for the dependence-preserving ``ar1_unit``
@@ -187,6 +217,12 @@ def panel_randomization_test(
         raise ValueError(f"null must be one of {_NULL_KINDS}, got {null!r}")
     if not scan_result.discoveries:
         raise ValueError("scan_result has no discoveries: nothing to calibrate")
+    observed = float(scan_result.discoveries[0].llr)
+    kwargs = dict(scan_kwargs or {})
+    panel = build_panel(dataset, dims=kwargs.pop("dims", scan_result.dims),
+                        bins=kwargs.pop("bins", scan_result.bins))
+    if null == "auto" and (exact := switches_once_p(panel)) is not None:
+        return PanelRandomizationReport(exact, observed, np.empty(0), 0, "order")
     kind = scan_result.model
     null_kind = ("bernoulli" if kind == "bernoulli" else "ar1_unit") if null == "auto" else null
     if null_kind == "bernoulli" and kind != "bernoulli":
@@ -197,7 +233,6 @@ def panel_randomization_test(
             "model='normal' (thesis-parity path) for the dependence-preserving cross-check"
         )
 
-    kwargs = dict(scan_kwargs or {})
     kwargs.setdefault("windows", scan_result.windows)
     kwargs.setdefault("method", scan_result.method)
     kwargs.setdefault("restarts", scan_result.restarts)
@@ -210,12 +245,7 @@ def panel_randomization_test(
     kwargs.setdefault("min_side", scan_result.min_side)
     kwargs.setdefault("n_rho", scan_result.n_rho)
     kwargs.setdefault("exhaustive_max_values", scan_result.exhaustive_max_values)
-    bins = kwargs.pop("bins", scan_result.bins)
-    dims = kwargs.pop("dims", scan_result.dims)
-    degree = kwargs["degree"]
-
-    panel = build_panel(dataset, dims=dims, bins=bins)
-    background = fit_did_background(panel, model=kind, degree=degree)
+    background = fit_did_background(panel, model=kind, degree=kwargs["degree"])
     if null_kind == "ar1_unit" and len(panel.unit_values) < 2:
         raise ValueError(
             "null='ar1_unit' requires >= 2 units for the unit-level draws; "
@@ -232,7 +262,6 @@ def panel_randomization_test(
         assert params is not None
         return _draw_ar1_unit(params, rng)
 
-    observed = float(scan_result.discoveries[0].llr)
     null_max = np.empty(Q)
     for q_i in range(Q):
         theta_star = draw()
@@ -424,9 +453,7 @@ def anticipation_test(
         return unestimated(True, "the treatment is constant in every unit before the date")
     step = float(np.median(np.diff(u)))
 
-    theta_vals = np.unique(sub.theta[~np.isnan(sub.theta)])
-    theta_binary = theta_vals.size <= 2 and set(theta_vals.tolist()) <= {0.0, 1.0}
-    resolved = ("bernoulli" if theta_binary else "normal") if model == "auto" else model
+    resolved = ("bernoulli" if theta_is_binary(sub.theta) else "normal") if model == "auto" else model
     background = fit_did_background(
         sub, model=resolved, degree=degree, unit_effects=unit_effects, shrink=shrink
     )
@@ -441,7 +468,7 @@ def anticipation_test(
         # an exact pre-period fit leaves no noise scale for the placebo z
         return unestimated(None, "the treatment follows its trend exactly before the date")
 
-    n_profiles = int(np.prod(sub.dim_sizes)) if sub.m else 1
+    n_profiles = int(sub.profile_id.max()) + 1
     estimates = np.full(len(shifts), np.nan)
     p_values = np.full(len(shifts), np.nan)
     for i, shift in enumerate(shifts):

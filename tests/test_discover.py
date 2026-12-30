@@ -886,3 +886,36 @@ def test_best_ranks_calibrated_p_before_raw_llr():
     # the same ranking discover() applies
     rep.best_index = min(range(3), key=lambda i: (records[i].p_value, -records[i].llr))
     assert rep.best().candidate.treatment == "T"
+
+
+# ---------------------------------------------------------------------------
+# did: the textbook case under the default budget
+# ---------------------------------------------------------------------------
+
+
+def _states(effect: float = 4.0) -> pd.DataFrame:
+    """26 states, 16 years; six pass a law in year 10. ``survey`` is measured late."""
+    rng = np.random.default_rng(3)
+    s, y = np.repeat(np.arange(26), 16), np.tile(np.arange(16), 26)
+    law = ((s < 6) & (y >= 10)).astype(int)
+    wage = rng.normal(0, 3, 26)[s] + 0.2 * y + rng.normal(0, 0.8, s.size) + effect * law
+    survey = np.where(y >= 6, rng.normal(size=s.size), np.nan)
+    return pd.DataFrame({"state": [f"s{i:02d}" for i in s], "year": y, "law": law,
+                         "wage": wage, "survey": survey})
+
+
+def test_did_names_the_adopters_and_their_effect_under_the_default_budget():
+    # The linear background of degree 1 used to name the 20 states without the law, and
+    # effects had no p-value because no untreated state was left to draw from.
+    df = _states()
+    ds = Dataset(df, DatasetSpec(treatment="law", outcome="wage", forcing=[],
+                                 covariates=["survey"], time="year", unit="state"))
+    rec = discover(ds, design="did", rng=np.random.default_rng(0)).best()
+    assert rec.summary["subset_values"] == {"state": [f"s{i:02d}" for i in range(6)]}
+    assert rec.summary["t0"] == 10.0 and rec.summary["null_kind"] == "order"
+    assert rec.summary["composition_passed"] and rec.summary["anticipation_passed"]
+    for control in ("dd", "synthetic"):
+        effect = rec.summary["effects"][control]
+        assert effect["tau"] == pytest.approx(4.0, abs=0.7) and effect["p"] <= 0.01
+    # years without the unrelated survey count too
+    assert rec.n_rows_used == len(df)
