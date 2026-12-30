@@ -54,7 +54,6 @@ class _RecordingProfile:
         "panel_candidates": [],
         "forcing_candidates": [],
         "treatment_candidates": [],
-        "boundary_values": {},
     }
 
     def __init__(self) -> None:

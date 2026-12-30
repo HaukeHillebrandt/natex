@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.parse import typed_frame
 from natex.intake.prep import OPS, ROLES, PrepFilter, PrepPlan, Subsample
 
 
@@ -101,6 +102,14 @@ def test_json_round_trip_applies_identically() -> None:
     out2, log2 = plan2.apply(golden_df())
     pd.testing.assert_frame_equal(out1, out2, check_exact=True)
     assert log1 == log2
+
+
+def test_dropping_a_category_drops_the_yes_no_columns_made_from_it() -> None:
+    df = typed_frame(pd.DataFrame({"tier": ["gold", "tin", "zinc"] * 30, "x": range(90)}))[0]
+    assert list(df.columns) == ["tier", "x", "tier = gold", "tier = tin", "tier = zinc"]
+    out, log = PrepPlan(drop_cols=["tier"]).apply(df)
+    assert list(out.columns) == ["x"]
+    assert log == ["drop columns: ['tier', 'tier = gold', 'tier = tin', 'tier = zinc']"]
 
 
 def test_empty_result_after_filters_logged() -> None:

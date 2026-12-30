@@ -26,15 +26,7 @@ class ColumnProfile:
     is_time_like: bool
     is_code: bool = False  # a name written in digits, such as person 1007
     made_from: str | None = None  # the category behind a yes/no column "tier = gold"
-    # Structural-missingness evidence (issue #6): positional row index of the
-    # first non-missing cell (None if the column is entirely missing), and the
-    # fraction of the column's missing cells that lie in the all-missing row
-    # prefix before it (None — never 0.0 — when the column has no missing cell).
-    first_valid_index: int | None = None
-    prefix_missing_frac: float | None = None
-    # Numeric, fully observed, and non-decreasing in row order: such a column
-    # can express a row boundary as a declarative ``>=`` filter (issue #6).
-    is_monotone: bool = False
+    is_monotone: bool = False  # a complete number that never falls from row to row
 
 
 @dataclass
@@ -51,22 +43,15 @@ class IntakeProfile:
     treatment_candidates: list[str] = field(default_factory=list)
     level_candidates: list[str] = field(default_factory=list)
     not_scanned: dict[str, str] = field(default_factory=dict)  # column -> why, or in what part
-    # For every candidate boundary row b (a column's first_valid_index > 0):
-    # each monotone column's value AT row b, so a data-blind backend can turn
-    # the positional boundary into a value filter (issue #6). JSON round trips
-    # turn the int keys into strings; consumers must accept both.
-    boundary_values: dict[int, dict[str, float]] = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
 
     @classmethod
     def from_dict(cls, d: dict) -> IntakeProfile:
-        """The profile in a saved report; JSON knows neither tuples nor whole-number keys."""
+        """The profile in a saved report; JSON has lists where the profile has tuples."""
         pairs = {k: [tuple(p) for p in d[k]] for k in ("panel_candidates", "cells_to_average")}
-        rows = {int(b): dict(v) for b, v in d["boundary_values"].items()}
-        columns = [ColumnProfile(**c) for c in d["columns"]]
-        return cls(**{**d, **pairs, "columns": columns, "boundary_values": rows})
+        return cls(**{**d, **pairs, "columns": [ColumnProfile(**c) for c in d["columns"]]})
 
 
 def mechanical_step_column(
@@ -123,39 +108,24 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
         if numeric:
             numbers[name] = s.to_numpy(dtype=float, na_value=np.nan)
         x = numbers.get(name, np.zeros(0))
-        uniq = int(s.nunique(dropna=True))
-        notna = s.notna().to_numpy()
-        n_missing = int((~notna).sum())
-        # Positional first-valid row: every row before it is missing, so the
-        # prefix holds exactly ``first_valid`` of the column's missing cells.
-        first_valid = int(np.argmax(notna)) if notna.any() else None
-        prefix_frac = first_valid / n_missing if first_valid is not None and n_missing else None
+        uniq, missing = int(s.nunique(dropna=True)), float(s.isna().mean())
         cols.append(
             ColumnProfile(
                 name=name,
                 dtype=str(s.dtype),
                 n_unique=uniq,
-                missing_frac=float(s.isna().mean()),
+                missing_frac=missing,
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and set(s.dropna().unique()) <= {0, 1}),
                 is_time_like=bool(numeric and name not in part_of_year
                                   and is_calendar_counter(name, x)),
                 is_code=bool(numeric and is_code(name, x)),
                 made_from=made_from(name, names),
-                first_valid_index=first_valid,
-                prefix_missing_frac=prefix_frac,
-                is_monotone=bool(
-                    numeric and len(s) and n_missing == 0 and s.is_monotonic_increasing
-                ),
+                is_monotone=bool(numeric and missing == 0 and s.is_monotonic_increasing),
             )
         )
     n = len(df)
     by = {c.name: c for c in cols}
-    monotone_cols = [c.name for c in cols if c.is_monotone]
-    boundary_values: dict[int, dict[str, float]] = {
-        b: {m: float(df[m].iloc[b]) for m in monotone_cols}
-        for b in sorted({c.first_valid_index for c in cols if c.first_valid_index})
-    }
     panels = find_panels(df, {c.name: numbers[c.name] for c in cols if c.is_time_like})
     units = {p.unit for p in panels}
     two = [c for c in cols if c.is_binary and c.n_unique == 2 and not c.is_time_like]
@@ -168,7 +138,6 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
         treatment_candidates=[c.name for c in two if c.name not in levels],
         level_candidates=[name for name in levels if by[name].made_from not in units],
         not_scanned=_not_scanned(df, cols, units),
-        boundary_values=boundary_values,
     )
 
 

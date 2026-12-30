@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
+from natex.data.levels import made_from
 from natex.did.panel import quantile_bins
 
 ROLES = ("treatment", "outcome", "forcing", "covariate", "time", "unit", "ignore")
@@ -147,8 +148,11 @@ class PrepPlan(BaseModel):
             log.append("WARNING: 0 rows remain")
 
         if self.drop_cols:
-            out = out.drop(columns=list(self.drop_cols))
-            log.append(f"drop columns: {list(self.drop_cols)}")
+            # "tier = gold" goes with "tier"
+            gone = [*self.drop_cols, *(c for c in out if made_from(c, self.drop_cols))]
+            gone = list(dict.fromkeys(gone))
+            out = out.drop(columns=gone)
+            log.append(f"drop columns: {gone}")
 
         for col, enc in self.encodings.items():
             if enc == "ordinal":

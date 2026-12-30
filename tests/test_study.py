@@ -14,9 +14,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex import Dataset, IntakeReport, PrepPlan, study
+from natex import Dataset, IntakeReport, PrepPlan, discover, study
 from natex.data.synthetic import make_synthetic
-from natex.llm import MockBackend
+from natex.llm import MockBackend, NullBackend
 
 
 def _write_fake_test_score(root, n=60):
@@ -198,30 +198,62 @@ def test_mock_ranks_truth_first_null_ranks_decoy(tmp_path):
 
 
 def test_null_chain_consistent_when_prepare_drops_guessed_columns(tmp_path):
-    """Dogfood regression (Fitbit run): NullBackend prepare drops
-    high-missingness columns; the search plan must be built from the POST-prep
-    columns, so no surviving candidate references a dropped column and the
-    fallback never returns the identical invalid plan."""
-    rng = np.random.default_rng(0)
-    n = 100
-    df = pd.DataFrame(
-        {
-            "x0": rng.normal(0.0, 1.0, n),
-            "x1": rng.normal(0.0, 1.0, n),
-            "y": rng.normal(0.0, 1.0, n),
-        }
-    )
-    # the ONLY binary treatment guess, 60% missing -> Null prepare drops it
-    df["T"] = np.where(np.arange(n) < 40, (np.arange(n) % 2).astype(float), np.nan)
-    csv = tmp_path / "gappy.csv"
-    df.to_csv(csv, index=False)
-    report = study(csv, rng=np.random.default_rng(0))
-    assert "T" in report.prep_plan.drop_cols
-    prepared = set(df.columns) - set(report.prep_plan.drop_cols)
-    for c in report.search_plan.candidates:
-        cols = {c.treatment, *c.forcing, *([c.outcome] if c.outcome else [])}
-        assert cols <= prepared
+    """Dogfood regression (Fitbit run): when the preparation drops a column that the first
+    step guessed to be the treatment, the search plan must be built from the columns that
+    are left, so no surviving candidate references a dropped column and the fallback never
+    returns the identical invalid plan."""
+    class Drops(NullBackend):
+        def complete(self, request):
+            answer = super().complete(request)
+            if request.task == "prepare":
+                answer.content["drop_cols"] = ["T"]
+            return answer
+
+    csv = _write_synthetic_csv(tmp_path)
+    report = study(csv, guidance=Drops(), rng=np.random.default_rng(0))
+    assert "T" in [g.column for g in report.understanding.treatments]
+    assert {c.treatment for c in report.search_plan.candidates} == {"holiday"}
     assert not any("unknown columns" in e for e in report.guidance_errors)
+
+
+def test_columns_that_an_analyst_drops_are_listed_with_the_reason(tmp_path):
+    mock = MockBackend([{"shape": "cross-section"}, {"drop_cols": ["x2"]}, {"candidates": []}])
+    df = pd.read_csv(_write_synthetic_csv(tmp_path)).assign(always=1)
+    report = study(df, guidance=mock, rng=np.random.default_rng(0))
+    assert report.profile.not_scanned == {
+        "x2": "dropped by the preparation plan", "always": "the same value in every row"}
+
+
+def test_a_report_of_another_version_is_refused_in_plain_words(tmp_path):
+    study(_write_synthetic_csv(tmp_path), rng=np.random.default_rng(0), out=tmp_path)
+    path = tmp_path / "intake_report.json"
+    old = json.loads(path.read_text())
+    old["profile"]["columns"][0]["first_valid_index"] = 0
+    path.write_text(json.dumps(old))
+    with pytest.raises(ValueError, match="another version of natex.*run natex study again"):
+        IntakeReport.load(path)
+
+
+def test_a_cutoff_is_found_in_a_running_variable_with_gaps():
+    """Permits at emissions 25 were found with 53% of the emissions known and not with 47%:
+    the column was gone, and the report did not say so."""
+    rng = np.random.default_rng(0)
+    n = 500
+    emissions = rng.uniform(0, 50, n)
+    df = pd.DataFrame({
+        "emissions": np.where(rng.random(n) < 0.6, np.nan, emissions),
+        "permit": (rng.random(n) < np.where(emissions >= 25, 0.95, 0.05)).astype(int),
+        "staff": rng.poisson(40, n),
+    })
+    report = study(df, rng=np.random.default_rng(0))
+    rep = discover(report.prepare(candidate=0), search_plan=report.search_plan,
+                   profile=report.profile, design="rdd", rng=np.random.default_rng(1),
+                   budget={"q": 19, "k": 40}, known_outcomes=set())
+    best = rep.best()
+    assert best.candidate.forcing == ["emissions"] and best.p_value <= 0.05
+    assert best.n_rows_used == df.emissions.notna().sum()  # and the other column uses all rows
+    assert {r.n_rows_used for r in rep.configs if r.candidate.forcing == ["staff"]} == {n}
+    assert abs(best.summary["center_z"][0] - 25) < 3
 
 
 def test_prepare_covariates_respect_ignore_time_unit_roles(tmp_path):

@@ -97,8 +97,14 @@ class IntakeReport:
     @classmethod
     def load(cls, path: str | Path) -> IntakeReport:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
+        try:
+            profile = IntakeProfile.from_dict(d["profile"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError(
+                f"{path} was written by another version of natex ({exc}): run natex study again"
+            ) from exc
         return cls(
-            profile=IntakeProfile.from_dict(d["profile"]),
+            profile=profile,
             understanding=Understanding.model_validate(d["understanding"]),
             prep_plan=PrepPlan.model_validate(d["prep_plan"]),
             search_plan=SearchPlan.model_validate(d["search_plan"]),
@@ -324,6 +330,8 @@ def study(
         prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
 
     df2, prep_log = prep_plan.apply(df)
+    for col in prep_plan.drop_cols:
+        prof.not_scanned.setdefault(col, "dropped by the preparation plan")
     prof2 = describe(df2)
 
     search_request = GuidanceRequest(
