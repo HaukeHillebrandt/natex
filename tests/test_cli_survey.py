@@ -186,6 +186,16 @@ def test_cli_survey_takes_one_value_of_a_category_as_the_treatment(tmp_path, mon
     assert asked == ["tier = gold"]
 
 
+def test_cli_survey_says_which_value_of_a_category_to_name(tmp_path):
+    csv = tmp_path / "customers.csv"
+    pd.DataFrame({"points": np.arange(90.0), "tier": np.tile(["basic", "silver", "gold"], 30)}
+                 ).to_csv(csv, index=False)
+    refused = runner.invoke(app, ["survey", str(csv), "--treatment", "tier", "--out",
+                                  str(tmp_path / "out")])
+    assert refused.exit_code == 2 and "Traceback" not in refused.output
+    assert "the treatment tier has 3 values" in refused.output and "tier = " in refused.output
+
+
 def test_cli_survey_repeated_cutoffs_on_one_column_all_run(tmp_path):
     """Issue #48: two --cutoff flags on one column must both be evaluated."""
     csv = _write_synthetic_csv(tmp_path)

@@ -326,13 +326,17 @@ def survey(
             budget[key] = value
     if max_configs is not None:
         budget["max_configs"] = max_configs
-    res = run_survey(
-        csv, context=context, guidance=guidance, rng=np.random.default_rng(seed),
-        out_dir=out, budget=budget or None, time=time, unit=unit,
-        cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
-        thresholds=thresholds or None, treatment=treatment, outcomes=outcome or None, seed=seed,
-        replicas=replicas, workers=_cpus(workers),
-    )
+    try:
+        res = run_survey(
+            csv, context=context, guidance=guidance, rng=np.random.default_rng(seed),
+            out_dir=out, budget=budget or None, time=time, unit=unit,
+            cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
+            thresholds=thresholds or None, treatment=treatment, outcomes=outcome or None, seed=seed,
+            replicas=replicas, workers=_cpus(workers),
+        )
+    except ValueError as exc:  # something declared that the table does not have
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
     if res.search is not None:
         typer.echo(res.search["summary"])
         _echo_findings((f["grade"], f["headline"]) for f in res.search["findings"])
