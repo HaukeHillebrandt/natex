@@ -19,7 +19,7 @@ from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset
 from natex.dee.debias import dee_debias
-from natex.dee.vknn import select_m_prime
+from natex.dee.vknn import honest_experiments, strong_experiments
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
 from natex.did.suddds import resolve_default_model, suddds_scan
@@ -1056,7 +1056,7 @@ def debias(
     k: int = typer.Option(50, help="scan neighborhood size"),
     degree: int = typer.Option(1, help="background polynomial degree of the treatment model"),
     m_prime: int = typer.Option(25, "--m-prime",
-                                help="top-LLR candidates offered to the VKNN repair"),
+                                help="top-LLR candidates each half offers to the VKNN repair"),
     q_null: int = typer.Option(0, "--q-null",
                                help="> 0: select M' from a Q=q-null fitted-null Monte Carlo"),
     k_prime: int = typer.Option(250, "--k-prime", help="k'-NN ball size per experiment"),
@@ -1068,13 +1068,17 @@ def debias(
 ):
     """DEE debiasing: scan -> VKNN repair -> local 2SLS -> GP debiasing.
 
-    Runs the LoRD3 scan, repairs the top M' candidates into disjoint
-    quasi-experiments, estimates local effects, cross-fits the observational
-    T-learner (audit 9), fits the bias/direct GP surfaces, and writes
-    ``out/dee_result.json`` with the model weights, the per-experiment effects
-    table, raw/debiased/direct/mixture predictions (mean + sd) on a
-    ``grid``-per-dimension query lattice spanning the observed forcing ranges,
-    and the pipeline diagnostics. NaN values are serialized as null, never 0.
+    Runs the LoRD3 scan in one half of the rows, repairs its top M' candidates
+    into disjoint quasi-experiments and estimates their local effects in the
+    other half, and the other way round, so that no row measures a place it
+    helped to find. Then cross-fits the observational T-learner (audit 9), fits
+    the bias/direct GP surfaces, and writes ``out/dee_result.json`` with the
+    model weights, the per-experiment effects table, the average effect over
+    the observed rows with its interval, raw/debiased/direct/mixture
+    predictions (mean + sd) on a ``grid``-per-dimension query lattice spanning
+    the observed forcing ranges (on at most 500 observed rows when the lattice
+    would exceed 20,000 points), and the pipeline diagnostics. NaN values are
+    serialized as null, never 0.
     """
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
@@ -1084,33 +1088,30 @@ def debias(
         forcing=forcing.split(",") if forcing else None,
     )
     rng = np.random.default_rng(seed)
-    res_scan = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    null = None
     if q_null > 0:
-        rand = randomization_test(
-            ds, res_scan, Q=q_null, rng=rng, scan_kwargs={"k": k, "degree": degree}
-        )
-        m_prime_used = select_m_prime(res_scan, rand.null_max_llrs)
-    else:
-        m_prime_used = int(m_prime)
-    # query lattice: `grid` points per forcing dim spanning the observed range
-    axes = [np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), grid)
-            for j in range(ds.Z.shape[1])]
-    mesh = np.meshgrid(*axes, indexing="ij")
-    query = np.column_stack([m.ravel() for m in mesh])
-    res = dee_debias(
-        ds, query, res_scan, m_prime=m_prime_used, k_prime=k_prime,
-        t_side=t_side, weighting=weighting, rng=rng,
+        null = randomization_test(
+            ds, lord3_scan(ds, k=k, degree=degree, rng=rng), Q=q_null, rng=rng,
+            scan_kwargs={"k": k, "degree": degree},
+        ).null_max_llrs
+    found = honest_experiments(
+        ds, k=k, degree=degree, null_max_llrs=null, m_prime=m_prime, k_prime=k_prime,
+        t_side=t_side, rng=rng,
     )
+    m_prime_used = int(found.accepted.size + found.rejected.size)  # both halves together
+    # query lattice: `grid` points per forcing dim spanning the observed range
+    query = None
+    if grid ** ds.Z.shape[1] <= 20_000:
+        axes = [np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), grid)
+                for j in range(ds.Z.shape[1])]
+        query = np.column_stack([m.ravel() for m in np.meshgrid(*axes, indexing="ij")])
+    res = dee_debias(ds, query, found, weighting=weighting, rng=rng)
 
-    def _mean_sd(mean: np.ndarray, cov: np.ndarray | None) -> dict:
-        sd = np.sqrt(np.maximum(np.diag(cov), 0.0)) if cov is not None else np.full(
-            mean.shape[0], np.nan
-        )
-        return {"mean": mean, "sd": sd}
+    def _mean_sd(mean: np.ndarray, posterior) -> dict:
+        nothing = np.full(mean.shape[0], np.nan)
+        return {"mean": mean, "sd": nothing if posterior is None else np.sqrt(posterior.var)}
 
-    # model A cov = bias posterior cov; model B cov = direct posterior cov
-    cov_a = res.mixture.post_a.cov if res.mixture is not None else None
-    cov_b = res.mixture.post_b.cov if res.mixture is not None else None
+    mix, average = res.mixture, res.average_effect()
     payload = _clean(
         {
             "params": {"k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
@@ -1118,6 +1119,7 @@ def debias(
                        "grid": grid, "weighting": weighting, "seed": seed, "csv": str(csv)},
             "weights": {"w_debias": res.weights.w_debias, "strategy": res.weights.strategy,
                         "detail": res.weights.detail},
+            "average": average,
             "experiments": [
                 {
                     "center_z": ds.Z[e.center_index].tolist(),
@@ -1140,12 +1142,10 @@ def debias(
             "grid": {
                 "query": res.query,
                 "cate_raw": res.cate_raw,
-                "cate_debiased": _mean_sd(res.cate_debiased, cov_a),
-                "cate_direct": _mean_sd(res.cate_direct, cov_b),
+                "cate_debiased": _mean_sd(res.cate_debiased, mix and mix.post_a),
+                "cate_direct": _mean_sd(res.cate_direct, mix and mix.post_b),
                 "mixture": _mean_sd(
-                    res.mixture.mean if res.mixture is not None
-                    else np.full(res.cate_raw.shape[0], np.nan),
-                    res.mixture.cov if res.mixture is not None else None,
+                    np.full(res.cate_raw.shape[0], np.nan) if mix is None else mix.mean, mix
                 ),
             },
             "diagnostics": res.diagnostics,
@@ -1154,18 +1154,24 @@ def debias(
     out.mkdir(parents=True, exist_ok=True)
     (out / "dee_result.json").write_text(json.dumps(payload, indent=1))
     diag = res.diagnostics
+    clear = strong_experiments(ds, res.vknn).n_places
     typer.echo(
         f"experiments: {diag['n_experiments']} repaired, "
-        f"{diag['n_experiments_used']} used (m_prime={m_prime_used})"
+        f"{diag['n_experiments_used']} used (m_prime={m_prime_used}); "
+        f"places with a clear jump in treatment: {clear}"
     )
+    if clear < 3:
+        typer.echo("fewer than 3 places have a clear jump: do not trust the corrected effect")
     if "reason" in diag:
         typer.echo(f"degenerate: {diag['reason']}")
+    elif not diag["share_comparable"]:
+        typer.echo("no average effect: the forcing columns settle the treatment of every row")
     else:
         typer.echo(
-            f"w_debias={res.weights.w_debias:.2f} ({res.weights.strategy})  "
-            f"grid mean cate: raw={float(np.nanmean(res.cate_raw)):.3f} "
-            f"debiased={float(np.nanmean(res.cate_debiased)):.3f} "
-            f"direct={float(np.nanmean(res.cate_direct)):.3f}"
+            f"average effect over the rows: plain comparison {average['plain']:.3f}, corrected "
+            f"{average['effect']:.3f} (95% interval {average['ci_low']:.3f} to "
+            f"{average['ci_high']:.3f}); w_debias={res.weights.w_debias:.2f} "
+            f"({res.weights.strategy})"
         )
     typer.echo(f"results: {out / 'dee_result.json'}")
 
