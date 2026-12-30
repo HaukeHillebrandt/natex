@@ -2,11 +2,13 @@
 
 Estimation is standard regression-discontinuity / regression-kink practice:
 two lines around the cutoff, triangular weights, heteroskedasticity-robust
-errors (clustered on the running variable when its values repeat), and a
-bias-corrected interval from the same window with one more polynomial degree
+errors (clustered on the unit, or on the running variable when its values
+repeat), and a bias-corrected interval from the same window with one more polynomial degree
 (the b = h case of Calonico, Cattaneo and Titiunik 2014). The window is the
 widest one in which both sides still look straight, so the estimate is the gap
-between the two lines a reader sees in the figure.
+between the two lines a reader sees in the figure. Series ordered in time use the
+same code on their binned means (``weight`` = rows per bin, ``rho`` = residual
+autocorrelation from the scan).
 
 Every check returns numbers, not just a verdict, and NaN when it cannot run.
 """
@@ -84,10 +86,8 @@ def _wls(X: np.ndarray, y: np.ndarray, w: np.ndarray, cluster: np.ndarray | None
     return beta, inv @ meat @ inv * factor, dof
 
 
-def _window(x, y, c, h, unit=None):
-    u = (x - c) / h
-    m = np.isfinite(x) & np.isfinite(y) & (np.abs(u) < 1)
-    return u[m], y[m], _clusters(u[m], None if unit is None else unit[m])
+def _take(v: np.ndarray | None, mask: np.ndarray) -> np.ndarray | None:
+    return None if v is None else np.asarray(v)[mask]
 
 
 def _clusters(u: np.ndarray, unit: np.ndarray | None) -> np.ndarray | None:
@@ -96,17 +96,41 @@ def _clusters(u: np.ndarray, unit: np.ndarray | None) -> np.ndarray | None:
     return ids if values.size < 0.8 * u.size else None
 
 
-def _estimate(x, y, c, kind, h, degree, unit=None):
+def _fit(x, y, c, kind, h, degree, unit, weight, rho):
+    """Weighted fit in the window: (u, contrast column, beta, covariance, dof) or None."""
+    u = (x - c) / h
+    m = np.isfinite(x) & np.isfinite(y) & (np.abs(u) < 1)
+    u, v = u[m], y[m]
+    if u.size == 0:
+        return None
+    X, j = _design(u, kind, degree)
+    if weight is None:
+        fit = _wls(X, v, 1.0 - np.abs(u), _clusters(u, _take(unit, m)))
+    else:  # an ordered series: flat kernel, AR(1) errors
+        r = np.sqrt(weight[m] / weight[m].mean())
+        A, v = _ar(X * r[:, None], rho), _ar(v * r, rho)
+        fit = _wls(A, v, np.ones(v.size), None)
+    return None if fit is None else (u, j, *fit)
+
+
+def _ar(v: np.ndarray, rho: float) -> np.ndarray:
+    if not rho > 0:
+        return v
+    out = v.copy()
+    out[1:] -= rho * v[:-1]
+    out[0] *= np.sqrt(1.0 - rho**2)
+    return out
+
+
+def _estimate(x, y, c, kind, h, degree, unit=None, weight=None, rho=0.0):
     """(contrast, se, dof, left, right, n_left, n_right) or None."""
-    u, v, groups = _window(x, y, c, h, unit)
+    fit = _fit(x, y, c, kind, h, degree, unit, weight, rho)
+    if fit is None:
+        return None
+    u, j, beta, cov, dof = fit
     nl, nr = int((u < 0).sum()), int((u >= 0).sum())
     if min(nl, nr) < degree + 3 or min(np.unique(u[u < 0]).size, np.unique(u[u >= 0]).size) < 3:
         return None
-    X, j = _design(u, kind, degree)
-    fit = _wls(X, v, 1.0 - np.abs(u), groups)
-    if fit is None:
-        return None
-    beta, cov, dof = fit
     base = 0 if kind == "jump" else 1
     scale = 1.0 if kind == "jump" else 1.0 / h
     left = beta[base] * scale
@@ -114,27 +138,29 @@ def _estimate(x, y, c, kind, h, degree, unit=None):
     return est, float(np.sqrt(max(cov[j, j], 0.0))) * scale, dof, left, left + est, nl, nr
 
 
-def pick_bandwidth(x: np.ndarray, y: np.ndarray, c: float, kind: str) -> float:
+def pick_bandwidth(
+    x: np.ndarray, y: np.ndarray, c: float, kind: str, *, weight: np.ndarray | None = None,
+    rho: float = 0.0,
+) -> float:
     """Widest window around ``c`` in which both sides are still straight lines."""
     ok = np.isfinite(x) & np.isfinite(y)
-    x, y = x[ok], y[ok]
+    x, y, weight = x[ok], y[ok], _take(weight, ok)
     dl, dr = np.sort(c - x[x < c]), np.sort(x[x >= c] - c)
-    if min(dl.size, dr.size) < MIN_SIDE:
+    least = MIN_SIDE if weight is None else 5
+    if min(dl.size, dr.size) < least:
         return float("nan")
-    need = min(max(MIN_SIDE, 20), dl.size, dr.size)
+    need = min(2 * least, dl.size, dr.size)
     narrow = float(max(dl[need - 1], dr[need - 1])) * (1 + 1e-9)
     wide = max(float(min(dl[-1], dr[-1])) * (1 + 1e-9), narrow)
     widest = max(wide, 0.5 * float(max(dl[-1], dr[-1])))
     if widest <= narrow * 1.01:
         return narrow
     for h in np.geomspace(widest, narrow, 9):
-        u, v, groups = _window(x, y, c, h)
-        X, _ = _design(u, kind, 2)
-        fit = _wls(X, v, 1.0 - np.abs(u), groups)
+        fit = _fit(x, y, c, kind, h, 2, None, weight, rho)
         if fit is None:
             continue
-        beta, cov, dof = fit
-        idx = [2, X.shape[1] - 1]
+        _, _, beta, cov, dof = fit
+        idx = [2, beta.size - 1]
         sub = cov[np.ix_(idx, idx)]
         if np.linalg.cond(sub) > 1e12:
             continue
@@ -146,21 +172,24 @@ def pick_bandwidth(x: np.ndarray, y: np.ndarray, c: float, kind: str) -> float:
 
 def local_fit(
     x: np.ndarray, y: np.ndarray, c: float, kind: str, *, bandwidth: float | None = None,
-    alpha: float = 0.05, unit: np.ndarray | None = None,
+    alpha: float = 0.05, unit: np.ndarray | None = None, weight: np.ndarray | None = None,
+    rho: float = 0.0,
 ) -> LocalFit:
     """Jump or slope change at the frozen cutoff ``c`` with conventional and robust intervals.
 
-    ``unit`` clusters the errors when the same units are observed repeatedly.
+    ``unit`` clusters the errors when the same units are observed repeatedly;
+    ``weight`` and ``rho`` are for binned series in time order.
     """
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
-    h = pick_bandwidth(x, y, c, kind) if bandwidth is None else float(bandwidth)
+    h = float(bandwidth) if bandwidth is not None else pick_bandwidth(
+        x, y, c, kind, weight=weight, rho=rho)
     if not np.isfinite(h) or h <= 0:
         return _nan_fit(kind, c, h, 0, 0, "too few rows on one side of the cutoff")
-    main = _estimate(x, y, c, kind, h, 1, unit)
+    main = _estimate(x, y, c, kind, h, 1, unit, weight, rho)
     if main is None:
         return _nan_fit(kind, c, h, 0, 0, "too few distinct values around the cutoff")
     est, se, dof, left, right, nl, nr = main
-    robust = _estimate(x, y, c, kind, h, 2, unit)
+    robust = _estimate(x, y, c, kind, h, 2, unit, weight, rho)
 
     def interval(b, s, d):
         q = stats.t.ppf(1 - alpha / 2, d)
@@ -197,26 +226,27 @@ class Placebo:
 
 def placebo_cutoffs(
     x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float, effect: float, *,
-    max_cutoffs: int = 40,
+    max_cutoffs: int = 40, weight: np.ndarray | None = None, rho: float = 0.0,
 ) -> Placebo:
     """Re-estimate at other cutoffs, using only rows from that cutoff's own side."""
     ok = np.isfinite(x) & np.isfinite(y)
-    x, y = x[ok], y[ok]
+    x, y, weight = x[ok], y[ok], _take(weight, ok)
+    least = MIN_SIDE if weight is None else 5
     at, eff = [], []
     for side in (x < c, x >= c):
         xs, ys = x[side], y[side]
-        if xs.size < 2 * MIN_SIDE:
+        if xs.size < 2 * least:
             continue
         order = np.sort(xs)
-        inner = np.unique(order[MIN_SIDE:-MIN_SIDE])
+        inner = np.unique(order[least:-least])
         if inner.size == 0:
             continue
         k = max(1, int(round(max_cutoffs * xs.size / x.size)))
         for q in np.unique(inner[np.linspace(0, inner.size - 1, k).round().astype(int)]):
             if q == c:
                 continue
-            fit = _estimate(xs, ys, q, kind, h, 1)
-            if fit is not None and min(fit[5], fit[6]) >= MIN_SIDE and np.isfinite(fit[0]):
+            fit = _estimate(xs, ys, q, kind, h, 1, None, _take(weight, side), rho)
+            if fit is not None and min(fit[5], fit[6]) >= least and np.isfinite(fit[0]):
                 at.append(float(q))
                 eff.append(float(fit[0]))
     effects = np.array(eff)
@@ -237,50 +267,55 @@ class HeldOut:
     n_halves: int
 
 
+def halves(x: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator, splits: int):
+    """Random independent halves (find mask, test mask), balanced along ``x``.
+
+    Rows of one unit, or rows that share a running value, always stay together.
+    Yields nothing when that leaves fewer than 24 blocks.
+    """
+    values, block = np.unique(x if unit is None else unit, return_inverse=True)
+    if values.size < 24:
+        return
+    if unit is not None:  # order units by their mean x
+        mean_x = np.bincount(block, x) / np.bincount(block)
+        block = np.argsort(np.argsort(mean_x, kind="stable"))[block]
+    for _ in range(splits):
+        # of each neighbouring pair of blocks one goes to each half
+        flip = rng.integers(0, 2, size=(values.size + 1) // 2)
+        side = (np.arange(values.size) + np.repeat(flip, 2)[: values.size]) % 2 == 0
+        yield side[block], ~side[block]
+        yield ~side[block], side[block]
+
+
+def summarise_halves(results: list[tuple[float, float, float, float]]) -> HeldOut:
+    """Combine (cutoff, sign found, estimate, two-sided p) from every held-out half."""
+    done = [r for r in results if np.isfinite(r[3])]
+    if not done:
+        nan = float("nan")
+        return HeldOut(nan, nan, nan, np.zeros(0), 0)
+    cut, sign, est, p = np.array(done).T
+    one_sided = np.where(np.sign(est) == sign, p / 2, 1 - p / 2)
+    return HeldOut(float(np.mean(one_sided < 0.05)), float(np.median(est)),
+                   float(min(1.0, 2 * np.median(one_sided))), cut, len(done))
+
+
 def held_out_check(
     x: np.ndarray, y: np.ndarray, kind: str, rng: np.random.Generator, *, splits: int = 5,
     serial: bool = False, unit: np.ndarray | None = None,
 ) -> HeldOut:
-    """Find the cutoff in a random half of the data, test it in the other half; repeat.
-
-    Halves are independent: rows of one unit, or rows that share a running
-    value, always stay together. NaN when that leaves too few blocks to split.
-    """
+    """Find the cutoff in a random half of the data, test it in the other half; repeat."""
     ok = np.isfinite(x) & np.isfinite(y)
-    x, y = x[ok], y[ok]
-    unit = None if unit is None else np.asarray(unit)[ok]
-    # blocks in order of x, so that alternating pairs keep both halves balanced along x
-    values, block = np.unique(x if unit is None else unit, return_inverse=True)
-    if unit is not None:
-        mean_x = np.bincount(block, x) / np.bincount(block)
-        block = np.argsort(np.argsort(mean_x, kind="stable"))[block]
-    good, effects, ps, cuts = 0, [], [], []
-    for _ in range(splits if values.size >= 24 else 0):
-        # stratified halves: of each neighbouring pair of blocks one goes to each half
-        flip = rng.integers(0, 2, size=(values.size + 1) // 2)
-        side = (np.arange(values.size) + np.repeat(flip, 2)[: values.size]) % 2 == 0
-        half = side[block]
-        for find, test in ((half, ~half), (~half, half)):
-            if min(find.sum(), test.sum()) < 20:
-                continue
-            scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
-            c, sign = scan.locate(b.mean(y[find]), kind)
-            if not np.isfinite(c):
-                continue
-            f = local_fit(x[test], y[test], c, kind, unit=None if unit is None else unit[test])
-            if not np.isfinite(f.p_value):
-                continue
-            one_sided = f.p_value / 2 if np.sign(f.estimate) == sign else 1 - f.p_value / 2
-            good += one_sided < 0.05
-            effects.append(f.estimate)
-            ps.append(one_sided)
-            cuts.append(c)
-    n = len(effects)
-    if n == 0:
-        nan = float("nan")
-        return HeldOut(nan, nan, nan, np.zeros(0), 0)
-    return HeldOut(good / n, float(np.median(effects)), float(min(1.0, 2 * np.median(ps))),
-                   np.array(cuts), n)
+    x, y, unit = x[ok], y[ok], _take(unit, ok)
+    results = []
+    for find, test in halves(x, unit, rng, splits):
+        if min(find.sum(), test.sum()) < 20:
+            continue
+        scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
+        c, sign = scan.locate(b.mean(y[find]), kind)
+        if np.isfinite(c):
+            f = local_fit(x[test], y[test], c, kind, unit=_take(unit, test))
+            results.append((c, sign, f.estimate, f.p_value))
+    return summarise_halves(results)
 
 
 @dataclass(frozen=True)
@@ -289,11 +324,14 @@ class WidthCheck:
     stable: bool
 
 
-def width_check(x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float) -> WidthCheck:
+def width_check(
+    x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float, *,
+    weight: np.ndarray | None = None, rho: float = 0.0,
+) -> WidthCheck:
     """The effect at half to twice the window; stable = same sign, within a factor of 2.5."""
     est = {}
     for m in WIDTHS:
-        fit = _estimate(x, y, c, kind, m * h, 1)
+        fit = _estimate(x, y, c, kind, m * h, 1, None, weight, rho)
         est[m] = float("nan") if fit is None else float(fit[0])
     ref = est[1.0]
     others = np.array([v for m, v in est.items() if m != 1.0 and np.isfinite(v)])
@@ -315,26 +353,50 @@ def leave_one_group_out(
     categories: dict[str, np.ndarray], *, max_groups: int = 8,
 ) -> LeaveOut:
     """Drop each large category in turn: does one group carry the whole effect?"""
-    fit = _estimate(x, y, c, kind, h, 1)
-    if fit is None:
-        return LeaveOut(float("nan"), None, False, 0)
-    ref = float(fit[0])
+
+    def effect(keep: np.ndarray) -> float:
+        fit = _estimate(x[keep], y[keep], c, kind, h, 1)
+        return float("nan") if fit is None else float(fit[0])
+
     near = np.isfinite(x) & np.isfinite(y) & (np.abs(x - c) < h)
+    return drop_groups(effect, near, categories, max_groups=max_groups)
+
+
+def drop_groups(
+    effect, near: np.ndarray, categories: dict[str, np.ndarray], *, max_groups: int = 8
+) -> LeaveOut:
+    """Re-estimate ``effect(row mask)`` without each category that is common among ``near``."""
+    ref = effect(np.ones(near.size, dtype=bool))
+    if not np.isfinite(ref) or ref == 0:
+        return LeaveOut(float("nan"), None, False, 0)
     worst, small, checked = None, ref, 0
     for name, cat in categories.items():
-        levels, counts = np.unique(np.array([str(v) for v in cat[near]]), return_counts=True)
+        text = np.array([str(v) for v in cat])
+        levels, counts = np.unique(text[near], return_counts=True)
         big = [(k, lv) for k, lv in zip(counts, levels) if k >= max(5, 0.03 * near.sum())]
         if levels.size < 2:
             continue
         for _, lv in sorted(big, reverse=True)[:max_groups]:
-            keep = np.array([str(v) != lv for v in cat])
-            f = _estimate(x[keep], y[keep], c, kind, h, 1)
-            if f is None:
+            without = effect(text != lv)
+            if not np.isfinite(without):
                 continue
             checked += 1
-            if f[0] / ref < small / ref:
-                small, worst = float(f[0]), (name, str(lv))
-    return LeaveOut(small, worst, bool(ref != 0 and small / ref > 0.4), checked)
+            if without / ref < small / ref:
+                small, worst = without, (name, str(lv))
+    return LeaveOut(small, worst, bool(small / ref > 0.4), checked)
+
+
+def with_categories(
+    x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float, category: np.ndarray, *,
+    most: int = 12,
+) -> float:
+    """The same effect among rows of the same category (dummies for the largest ones)."""
+    ok = np.isfinite(x) & np.isfinite(y) & (np.abs(x - c) < h)
+    text = np.array([str(v) for v in category])[ok]
+    levels, counts = np.unique(text, return_counts=True)
+    big = levels[np.argsort(-counts, kind="stable")][:most]
+    dummies = (text[:, None] == big[None, 1:]).astype(float)
+    return _controlled(x[ok], y[ok], c, kind, h, dummies)
 
 
 def with_control(
@@ -342,20 +404,25 @@ def with_control(
 ) -> float:
     """The same effect after flexibly controlling for another running variable ``z``."""
     ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & (np.abs(x - c) < h)
-    if ok.sum() < 30:
-        return float("nan")
-    u, v, zz = (x[ok] - c) / h, y[ok], z[ok]
-    if np.ptp(zz) == 0:
+    zz = z[ok]
+    if zz.size < 30 or np.ptp(zz) == 0:
         return float("nan")
     order = np.argsort(zz, kind="stable")
     s = (zz[order] - zz[order][0]) / np.ptp(zz)
     basis = spline_basis(s, np.ones(s.size), df)
     back = np.empty_like(basis)
     back[order] = basis
+    return _controlled(x[ok], y[ok], c, kind, h, back)
+
+
+def _controlled(x, y, c, kind, h, extra: np.ndarray) -> float:
+    if x.size < 30 or extra.shape[1] == 0:
+        return float("nan")
+    u = (x - c) / h
     X, j = _design(u, kind, 1)
     w = np.sqrt(1.0 - np.abs(u))[:, None]
-    full = np.c_[X, back - back.mean(axis=0)] * w
-    beta, _, rank, _ = np.linalg.lstsq(full, v * w[:, 0], rcond=1e-9)
-    if rank < X.shape[1] + 1:
+    full = np.c_[X, extra - extra.mean(axis=0)] * w
+    beta, _, rank, _ = np.linalg.lstsq(full, y * w[:, 0], rcond=1e-9)
+    if rank < X.shape[1]:
         return float("nan")
     return float(beta[j]) * (1.0 if kind == "jump" else 1.0 / h)

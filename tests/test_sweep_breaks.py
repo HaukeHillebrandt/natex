@@ -8,7 +8,13 @@ calibration table in the method card was produced with the same functions.
 import numpy as np
 import pytest
 
-from natex.sweep.breaks import BreakScanner, bin_series, scan_breaks, tail_p_value
+from natex.sweep.breaks import (
+    BreakScanner,
+    bin_series,
+    refine_jump,
+    scan_breaks,
+    tail_p_value,
+)
 
 
 def _jump(n=600, size=1.2, c=0.6, seed=0):
@@ -167,3 +173,18 @@ def test_a_frozen_cutoff_outside_the_data_is_refused():
     x = np.linspace(0, 1, 200)
     t = scan_breaks(x, x, np.random.default_rng(0), at=5.0)["jump"]
     assert np.isnan(t.p_value) and t.reason
+
+
+def test_the_exact_threshold_is_recovered_between_two_rows():
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, 5000)
+    rule = (x >= 60).astype(float)
+    c, gap, ci = refine_jump(x, rule, 60.4, 57.0, 63.0)
+    assert gap[0] < 60 <= gap[1] == c == ci[1] and ci[0] == gap[0]  # no noise: exact
+    hits = 0
+    for seed in range(20):
+        y = 0.2 * x + 2.0 * rule + np.random.default_rng(seed).normal(size=x.size)
+        c, _, ci = refine_jump(x, y, 60.4, 57.0, 63.0)
+        assert abs(c - 60) < 0.6
+        hits += ci[0] <= 60 <= ci[1]
+    assert hits >= 17  # nominal 95%

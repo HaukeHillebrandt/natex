@@ -25,6 +25,7 @@ from natex.sweep.breaks import (
     BreakScanner,
     BreakTest,
     _untestable,
+    refined,
     row_scanner,
 )
 from natex.sweep.columns import ColumnTable, Variable
@@ -32,6 +33,7 @@ from natex.sweep.did import adoption_effect, group_break
 
 KINDS = ("jump", "kink")
 ROWS = "number of rows"
+REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
 
 
@@ -310,8 +312,14 @@ def run_job(
     if job.design == "did":
         g = table[job.group].values
         for key in job.targets:
-            result = group_break(x, table[key].values, g, rng, replicas=replicas, at=job.at)
-            out += [_record(job, key, t) for t in result.tests.values()]
+            y = table[key].values
+            result = group_break(x, y, g, rng, replicas=replicas, at=job.at)
+            for t in result.tests.values():
+                if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
+                    s = result.series  # date the group's own rows, common movement removed
+                    own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
+                    t = refined(t, x, own, s.start, s.end)
+                out.append(_record(job, key, t))
         return out
     unit = table.cluster if not timed else None
     cache: dict[bytes, tuple | str] = {}
@@ -331,6 +339,9 @@ def run_job(
         else:
             scanner, b = ready
             tests = scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
+            jump = tests["jump"]
+            if jump.p_value <= REFINE_BELOW and job.at is None:
+                tests["jump"] = refined(jump, x[ok], y[ok], b.start, b.end)
         out += [_record(job, key, t) for t in tests.values()]
     return out
 

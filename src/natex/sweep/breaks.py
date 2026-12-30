@@ -41,7 +41,7 @@ Failed computations are NaN with a ``reason``, never 0.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -422,6 +422,53 @@ class BreakScanner:
             gain=gain, p_value=float(p), p_sharp=float(p_sharp), df_smooth=mod.df, rho=mod.rho,
             n=int(self.n), n_left=left, n_right=int(self.n) - left,
         )
+
+
+def refine_jump(
+    x: np.ndarray, y: np.ndarray, c: float, lo: float, hi: float, *, min_rows: int = 3
+) -> tuple[float, tuple[float, float], tuple[float, float]]:
+    """Exact position of a jump that the bins only locate to within [lo, hi].
+
+    Least squares over every gap between neighbouring rows, after removing the
+    local slope. Returns (first x on the right, the empty gap around the break,
+    95% confidence interval).
+    """
+    nan = float("nan")
+    pad = 1.5 * (hi - lo)
+    near = np.isfinite(x) & np.isfinite(y) & (x >= lo - pad) & (x <= hi + pad)
+    X = np.c_[np.ones(near.sum()), x[near] - c, x[near] >= c]
+    slope = np.linalg.lstsq(X, y[near], rcond=None)[0][1] if near.sum() > 10 else 0.0
+    m = np.isfinite(x) & np.isfinite(y) & (x >= lo) & (x <= hi)
+    order = np.argsort(x[m], kind="stable")
+    xs = x[m][order]
+    r = (y[m] - slope * (x[m] - c))[order]
+    n = r.size
+    k = np.arange(min_rows, n - min_rows + 1)
+    k = k[xs[k] > xs[k - 1]] if n > 2 * min_rows else k[:0]
+    if k.size == 0:
+        return nan, (nan, nan), (nan, nan)
+    r = r - r.mean()
+    left = np.cumsum(r)[k - 1]
+    gain = left**2 * n / (k * (n - k))  # between-side sum of squares
+    best = int(gain.argmax())
+    s2 = max((float((r**2).sum()) - float(gain[best])) / max(n - 2, 1), 1e-300)
+    inside = np.flatnonzero((gain[best] - gain) / s2 <= _LR_CRIT_95)
+    return (float(xs[k[best]]), (float(xs[k[best] - 1]), float(xs[k[best]])),
+            (float(xs[k[inside[0]] - 1]), float(xs[k[inside[-1]]])))
+
+
+def refined(t: BreakTest, x: np.ndarray, y: np.ndarray, start: np.ndarray, end: np.ndarray,
+            bins: int = 3) -> BreakTest:
+    """``t`` with its cutoff moved from the bin edge to the exact row boundary."""
+    j = int(np.searchsorted(start, t.cutoff))
+    lo, hi = start[max(j - bins, 0)], end[min(j + bins, end.size) - 1]
+    c, gap, ci = refine_jump(x, y, t.cutoff, float(lo), float(hi))
+    if not np.isfinite(c):
+        return t
+    ok = np.isfinite(x) & np.isfinite(y)
+    left = int((x[ok] < c).sum())
+    return replace(t, cutoff=c, gap=gap, cutoff_ci=(min(ci[0], gap[0]), max(ci[1], gap[1])),
+                   n_left=left, n_right=int(ok.sum()) - left)
 
 
 def _untestable(kind: str, reason: str, n: int) -> BreakTest:

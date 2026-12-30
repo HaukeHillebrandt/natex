@@ -1,0 +1,126 @@
+"""From a test result to a checked, graded, readable finding."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.sweep.columns import build_table
+from natex.sweep.designs import plan, run_job
+from natex.sweep.findings import examine, round_number_in
+
+
+def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0):
+    table = build_table(df)
+    jobs = [j for j in plan(table, designs=[design])
+            if target in j.targets and running in (None, j.running) and group in (None, j.group)]
+    rng = np.random.default_rng(seed)
+    tests = [t for j in jobs for t in run_job(table, j, rng, replicas=199)
+             if t.target == target and t.kind == kind]
+    best = min(tests, key=lambda t: t.p_value)
+    return table, best, examine(table, best, rng)
+
+
+def _grants(n=1500, seed=0, tau=8.0):
+    rng = np.random.default_rng(seed)
+    score = rng.uniform(0, 100, n)
+    return pd.DataFrame({
+        "score": score,
+        "income": 20 + 0.1 * score + tau * (score >= 60) + rng.normal(0, 4, n),
+        "school": rng.choice(["a", "b", "c"], n),
+        "age": rng.uniform(20, 60, n),
+    })
+
+
+def test_a_clean_discontinuity_is_graded_strong_and_described_in_plain_words():
+    table, t, f = _find(_grants(), design="rd", target="income", running="score")
+    assert f.grade == "strong"
+    assert {c.name for c in f.checks} == {
+        "sharp", "window", "placebo cutoffs", "held-out halves", "sorting", "no single group",
+        "other variables",
+    }
+    assert all(c.passed in (True, None) for c in f.checks) and all(c.detail for c in f.checks)
+    assert f.effect.ci[0] <= 8.0 <= f.effect.ci[1]
+    assert f.headline == "income jumps at score = 60"
+    assert "just below" in f.sentence and "just above" in f.sentence
+    assert f.assumption.startswith("This is causal if")
+
+
+def test_an_effect_that_lives_in_one_group_is_not_strong():
+    df = _grants(tau=0.0)
+    df["income"] += 24.0 * ((df.score >= 60) & (df.school == "a"))
+    _, _, f = _find(df, design="rd", target="income", running="score")
+    check = {c.name: c for c in f.checks}["no single group"]
+    assert check.passed is False and "school = a" in check.detail and f.grade != "strong"
+
+
+def test_sorting_at_the_cutoff_is_reported():
+    df = _grants(n=4000)
+    rng = np.random.default_rng(1)
+    move = (df.score > 50) & (df.score < 60) & (rng.random(4000) < 0.7)
+    df.loc[move, "score"] = rng.uniform(60, 65, move.sum())
+    _, _, f = _find(df, design="rd", target="income", running="score")
+    assert {c.name: c.passed for c in f.checks}["sorting"] is False
+
+
+def test_time_series_breaks_are_never_strong_without_a_comparison():
+    rng = np.random.default_rng(2)
+    when = pd.to_datetime("2012-01-01") + pd.to_timedelta(rng.integers(0, 3650, 2500), "D")
+    years = (when - pd.Timestamp("2012-01-01")).days / 365.25
+    df = pd.DataFrame({"date": when, "price": 10.0 ** (1 + 0.1 * years + 0.7 * (years >= 6)
+                                                       + rng.normal(0, 0.5, 2500))})
+    _, t, f = _find(df, design="its", target="price")
+    assert t.p_value < 0.001 and f.grade == "moderate"
+    assert "2018" in f.headline or "2017" in f.headline
+    assert "times" in f.sentence or "%" in f.sentence  # a log-scale outcome reads as a ratio
+    assert "comparison" in f.assumption
+
+
+def test_group_divergence_reports_parallel_trends_and_placebo_groups():
+    rng = np.random.default_rng(3)
+    n = 4000
+    t = rng.uniform(2010, 2020, n)
+    g = rng.choice(list("ABCDEF"), n)
+    y = 5 + 0.4 * (t - 2010) + 2 * (t >= 2014) + 2.5 * ((g == "A") & (t >= 2016))
+    df = pd.DataFrame({"date": pd.to_datetime("2010-01-01")
+                       + pd.to_timedelta((t - 2010) * 365.25, "D"),
+                       "country": g, "yield": y + rng.normal(size=n)})
+    _, test, f = _find(df, design="did", target="yield", group="country = A")
+    assert abs(test.cutoff - 2016) < 0.4
+    names = {c.name: c for c in f.checks}
+    assert names["parallel before"].passed and names["placebo groups"].passed
+    assert f.grade == "strong" and "country = A" in f.headline
+    assert f.effect.estimate == pytest.approx(f.effect.right - f.effect.left)
+    assert f.effect.ci[0] <= 2.5 <= f.effect.ci[1]
+
+
+def test_policy_panels_and_row_counts_are_described_too():
+    rng = np.random.default_rng(4)
+    rows = [(f"d{i}", 2000 + t, int(i < 6 and t >= 9),
+             i % 7 + 0.3 * t + 4 * (i < 6 and t >= 9) + rng.normal())
+            for i in range(24) for t in range(16)]
+    df = pd.DataFrame(rows, columns=["district", "year", "ban", "accidents"])
+    _, _, f = _find(df, design="policy", target="accidents", group="ban")
+    assert f.grade == "strong" and "ban" in f.headline and "6 of 24" in f.sentence
+
+    x = rng.uniform(0, 100, 4000)
+    move = (x > 50) & (x < 60) & (rng.random(4000) < 0.6)
+    x[move] = rng.uniform(45, 50, move.sum())
+    _, _, f = _find(pd.DataFrame({"turnover": x, "z": rng.normal(size=4000)}), design="density",
+                    target="number of rows", running="turnover")
+    assert "turnover" in f.headline and "rows" in f.sentence
+
+
+def test_binary_outcomes_are_reported_in_percentage_points():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0, 10, 3000)
+    df = pd.DataFrame({"dose": x, "cured": np.where(rng.random(3000) < 0.2 + 0.4 * (x >= 5),
+                                                    "Yes", "No")})
+    _, _, f = _find(df, design="rd", target="cured", running="dose")
+    assert "percentage points" in f.sentence and f.headline.startswith("Share of rows with cured")
+
+
+def test_round_numbers_inside_the_interval_are_preferred():
+    assert round_number_in(59.7, 60.4) == 60
+    assert round_number_in(9.6e24, 1.3e25) == 1e25
+    assert round_number_in(0.0123, 0.0124) == pytest.approx(0.0123)
+    assert round_number_in(-3.2, 4.0) == 0

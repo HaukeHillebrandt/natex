@@ -1,0 +1,529 @@
+"""From a test result to a finding a reader can judge: effect, checks, grade, words.
+
+Each design gets the checks that matter for it. A check says what was done and
+what came out; it fails, passes, or states that it could not be run. The grade
+summarises them:
+
+``strong``    at least four checks ran, all passed, and the design has a comparison
+``moderate``  at most one check failed, or nothing failed but there is no comparison group
+``weak``      two or more checks failed
+
+"Strong" means the pattern is real, abrupt and not explained by the usual
+artefacts. Whether it is causal rests on the assumption printed with it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from natex.sweep.breaks import bin_series
+from natex.sweep.columns import ColumnTable, Variable, format_number
+from natex.sweep.designs import ROWS, Job, Test, _align, count_grid, counts, run_job
+from natex.sweep.did import (
+    AdoptionEffect,
+    GroupSeries,
+    adoption_effect,
+    gap_effect,
+    group_series,
+    held_out_group,
+    in_space_placebo,
+)
+from natex.sweep.local import (
+    drop_groups,
+    held_out_check,
+    leave_one_group_out,
+    local_fit,
+    placebo_cutoffs,
+    width_check,
+    with_categories,
+    with_control,
+)
+
+GRADES = ("strong", "moderate", "weak")
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    passed: bool | None  # None: could not be run on these data
+    detail: str
+
+
+@dataclass(frozen=True)
+class Effect:
+    """Size of the break on the variable's own scale; levels (jump) or slopes (kink)."""
+
+    estimate: float
+    se: float
+    ci: tuple[float, float]
+    left: float  # just before; for a group: what the comparison implies
+    right: float
+    robust_ci: tuple[float, float] = (float("nan"), float("nan"))
+    bandwidth: float = float("nan")
+
+
+@dataclass
+class Finding:
+    test: Test
+    effect: Effect
+    checks: list[Check]
+    grade: str
+    headline: str
+    sentence: str
+    assumption: str
+    also: list[str] = field(default_factory=list)  # what else changes at the same point
+    evidence: dict = field(default_factory=dict)  # arrays behind the figure
+
+    @property
+    def paragraph(self) -> str:
+        return f"{self.sentence} {self.assumption}"
+
+
+# ---------------------------------------------------------------------------------------
+# words
+# ---------------------------------------------------------------------------------------
+
+
+def round_number_in(lo: float, hi: float) -> float:
+    """The roundest number in [lo, hi]: thresholds set by people are round."""
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return lo
+    lo, hi = min(lo, hi), max(lo, hi)
+    if lo <= 0 <= hi:
+        return 0.0
+    top = np.floor(np.log10(max(abs(lo), abs(hi))))
+    for digits in range(8):
+        for multiple in (10.0, 5.0, 1.0):
+            step = multiple * 10.0 ** (top - digits)
+            k = np.ceil(lo / step - 1e-9)
+            if k * step <= hi * (1 + 1e-12 * np.sign(hi)):
+                return float(f"{k * step:.12g}")
+    return lo
+
+
+def name_of(v: Variable) -> str:
+    """How a variable is called in a sentence."""
+    if v.kind != "binary":
+        return v.key
+    if v.transform == "reported":
+        return f"share of rows that report {v.source}"
+    return f"share of rows with {v.key}"
+
+
+def cut_words(r: Variable, t: Test) -> str:
+    if r.kind == "time":
+        return r.show(t.cutoff)
+    lo, hi = t.cutoff_ci
+    if r.transform == "log10":
+        lo, hi = 10.0**lo, 10.0**hi
+    return format_number(round_number_in(lo + 1e-12 * abs(lo), hi))
+
+
+def _level(v: Variable | None, x: float) -> str:
+    if v is None:
+        return format_number(max(0.0, round((x / 2) ** 2 - 3 / 8, 1)))
+    if v.kind == "binary":
+        return f"{100 * min(max(x, 0.0), 1.0):.0f}%"
+    return format_number(10.0**x) if v.transform == "log10" else format_number(x)
+
+
+def _ratio(r: float) -> str:
+    if r >= 2:
+        return f"{r:.1f} times higher"
+    if r <= 0.1:
+        return f"{1 / max(r, 1e-300):.0f} times lower"
+    return f"{abs(r - 1) * 100:.0f}% {'higher' if r >= 1 else 'lower'}"
+
+
+def _factor(r: float) -> str:
+    return f"{r:.2g}x" if r < 100 else f"{r:.0f}x"
+
+
+def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
+    """(size, interval) of a jump in words."""
+    lo, hi = e.ci
+    if v is None:
+        n = [max(0.05, (z / 2) ** 2 - 3 / 8) for z in (e.left, e.right)]
+        return _ratio(n[1] / n[0]), ""
+    if v.kind == "binary":
+        return (f"{abs(100 * e.estimate):.0f} percentage points "
+                f"{'higher' if e.estimate > 0 else 'lower'}",
+                f"{100 * lo:+.0f} to {100 * hi:+.0f} points")
+    if v.transform == "log10":
+        return _ratio(10.0**e.estimate), f"{_factor(10.0**lo)} to {_factor(10.0**hi)}"
+    return (f"{format_number(abs(e.estimate))} {'higher' if e.estimate > 0 else 'lower'}",
+            f"{format_number(lo)} to {format_number(hi)}")
+
+
+def _slope(v: Variable | None, r: Variable, s: float) -> str:
+    if r.kind == "time":
+        yearly = r.transform == "date" or "year" in r.key.lower()
+        per = "per year" if yearly else f"per {r.key}"
+    elif r.transform == "log10":
+        per = f"per tenfold increase in {r.key}"
+    else:
+        per = f"per unit of {r.key}"
+    if v is not None and v.transform == "log10":
+        return f"{_factor(10.0**s)} {per}"
+    if v is not None and v.kind == "binary":
+        return f"{100 * s:+.1f} points {per}"
+    return f"{'+' if s >= 0 else ''}{format_number(s)} {per}"
+
+
+# ---------------------------------------------------------------------------------------
+# checks shared by designs
+# ---------------------------------------------------------------------------------------
+
+
+def _verdict(name: str, value: float | None, passed: bool, yes: str, no: str, na: str) -> Check:
+    if value is None or not np.isfinite(value):
+        return Check(name, None, na)
+    return Check(name, bool(passed), yes if passed else no)
+
+
+def _sharp(t: Test) -> Check:
+    return _verdict(
+        "sharp", t.p_sharp, t.p_sharp <= 0.10,
+        f"abrupt: even a very flexible smooth curve does not describe it (p = {t.p_sharp:.2g})",
+        f"a steep but smooth curve describes the data almost as well (p = {t.p_sharp:.2g})",
+        "too few points to compare with a steep smooth curve",
+    )
+
+
+def _window(estimates: dict[float, float], stable: bool) -> Check:
+    seen = [v for v in estimates.values() if np.isfinite(v)]
+    return _verdict(
+        "window", estimates.get(1.0, np.nan) if len(seen) > 1 else None, stable,
+        "same sign and similar size when half or twice as much data around it is used",
+        "the size or sign depends on how much data around it is used",
+        "too few points to vary the window",
+    )
+
+
+def _placebo(p: float, k: int, what: str, best: float) -> Check:
+    rank = f"{k} other {what}"
+    return _verdict(
+        f"placebo {what}", p, p <= max(0.10, best * 1.001),
+        f"larger than at {'all' if p <= best * 1.001 else 'most'} of {rank} (p = {p:.2g})",
+        f"changes of this size also appear at {rank} (p = {p:.2g})",
+        f"too few other {what} to compare with",
+    )
+
+
+def _held_out(share: float, k: int, effect: float) -> Check:
+    hits = int(round(share * k)) if np.isfinite(share) else 0
+    return _verdict(
+        "held-out halves", share, share >= 0.6,
+        f"found in one half of the data, confirmed in the other half {hits} of {k} times",
+        f"found in one half of the data, but confirmed in the other half only {hits} of {k} times",
+        "too few independent observations to split the data",
+    )
+
+
+def _one_group(result) -> Check:
+    who = "" if result.worst is None else f"{result.worst[0]} = {result.worst[1]}"
+    return _verdict(
+        "no single group", result.smallest if result.n_checked else None, result.stable,
+        f"remains without any one of {result.n_checked} groups",
+        f"mostly gone without {who}",
+        "no categories to leave out",
+    )
+
+
+def _others(name: str, ratios: dict[str, float], what: str) -> Check:
+    """Does the effect survive comparing rows that are alike in something else?"""
+    seen = {k: v for k, v in ratios.items() if np.isfinite(v)}
+    if not seen:
+        return Check(name, None, f"no {what} to hold fixed")
+    worst = min(seen, key=seen.get)
+    if seen[worst] > 0.4:
+        return Check(name, True, f"remains when {what} are held fixed ({len(seen)} tried)")
+    return Check(name, False, f"mostly gone when {worst} is held fixed")
+
+
+def grade_of(checks: list[Check], comparison: bool) -> str:
+    failed = sum(c.passed is False for c in checks)
+    ran = sum(c.passed is not None for c in checks)
+    if failed == 0 and ran >= 4 and comparison:
+        return "strong"
+    return "moderate" if failed <= 1 and ran >= 2 else "weak"
+
+
+# ---------------------------------------------------------------------------------------
+# one function per design
+# ---------------------------------------------------------------------------------------
+
+
+def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding:
+    """Measure, check, grade and describe one test result."""
+    r = table[test.running]
+    if test.design == "policy":
+        return _policy(table, test, r, rng)
+    if test.design == "did":
+        return _did(table, test, r, rng)
+    if test.design in ("density", "arrivals"):
+        return _count(table, test, r)
+    return _along(table, test, r, rng)
+
+
+def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+    """Discontinuity or kink along a measured variable or along time."""
+    v = table[t.target]
+    timed = r.kind == "time"
+    x, y, c = r.values, v.values, t.cutoff
+    ok = np.isfinite(x) & np.isfinite(y)
+    unit = None if timed else table.cluster
+    if timed:
+        b = bin_series(x[ok], split=c)
+        series = dict(weight=b.count, rho=t.rho)
+        sx, sy = b.center, b.mean(y[ok])
+    else:
+        series, sx, sy = {}, x, y
+    fit = local_fit(sx, sy, c, t.kind, unit=unit, **series)
+    h = fit.bandwidth
+    width = width_check(sx, sy, c, t.kind, h, **series)
+    fake = placebo_cutoffs(sx, sy, c, t.kind, h, fit.estimate, **series)
+    held = held_out_check(x, y, t.kind, rng, serial=timed, unit=unit)
+    others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
+    near = ok & (np.abs(x - c) < h)
+    checks = [
+        _sharp(t), _window(width.estimates, width.stable),
+        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
+                 1 / (fake.effects.size + 1)),
+        _held_out(held.confirmed, held.n_halves, held.effect),
+    ]
+    if not timed:
+        checks.append(_sorting(table, t, r, rng))
+    checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
+    raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
+    if timed:
+        kept = {k: with_categories(x, y, c, t.kind, h, a) / raw for k, a in others.items()
+                if np.unique([str(q) for q in a[near]]).size > 1}
+        checks.append(_others("mix of rows", kept, "categories"))
+    else:
+        axes = [a for a in table.of_kind("time", "numeric") if a.source not in
+                (r.source, v.source) and np.isfinite(a.values[near]).mean() > 0.7]
+        kept = {}
+        for a in axes[:8]:
+            both = ok & np.isfinite(a.values)
+            base = with_control(x[both], y[both], c, t.kind, h, rng.random(int(both.sum())))
+            kept[a.key] = with_control(x, y, c, t.kind, h, a.values) / base
+        checks.append(_others("other variables", kept, "other variables"))
+    e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
+    at, what = cut_words(r, t), name_of(v)
+    size, interval = _change(v, e)
+    if t.kind == "jump":
+        verb = "jumps" if e.estimate > 0 else "drops"
+        where = f"in {at}" if timed else f"at {r.key} = {at}"
+        headline = f"{_cap(what)} {verb} {where}"
+        side = ("just before", "just after") if timed else ("just below", "just above")
+        sentence = (f"{_cap(what)} goes from {_level(v, e.left)} {side[0]} to "
+                    f"{_level(v, e.right)} {side[1]} {'' if timed else 'that point ' }"
+                    f"({size}; 95% interval {interval}).")
+    else:
+        where = f"in {at}" if timed else f"at {r.key} = {at}"
+        headline = f"The trend in {what} bends {where}"
+        sentence = (f"The slope of {what} changes from {_slope(v, r, e.left)} to "
+                    f"{_slope(v, r, e.right)}.")
+    assumption = (
+        "This is causal if nothing else changed at that moment; there is no comparison group."
+        if timed else
+        "This is causal if rows just below and just above that point would otherwise be alike."
+    )
+    return Finding(t, e, checks, grade_of(checks, comparison=not timed), headline,
+                   " ".join(sentence.split()), assumption,
+                   evidence={"placebo": fake.effects, "widths": width.estimates,
+                             "held_out": held.cutoffs, "held_out_effect": held.effect})
+
+
+def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Check:
+    job = Job("density", r.key, (ROWS,), at=t.cutoff)
+    p = next(k.p_value for k in run_job(table, job, rng, replicas=199) if k.kind == "jump")
+    return _verdict(
+        "sorting", p, p > 0.05,
+        f"the number of rows does not jump at the cutoff (p = {p:.2g})",
+        f"the number of rows itself jumps at the cutoff (p = {p:.2g}): rows may choose their side",
+        "the cutoff is too close to the edge to count rows on both sides",
+    )
+
+
+def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+    """One group leaves the path of all others."""
+    v, g = table[t.target], table[t.group]
+    x, y, flag, c = r.values, v.values, g.values, t.cutoff
+    s = group_series(x, y, flag, split=c)
+    gap = gap_effect(s, c, t.kind, rho=t.rho)
+    reach = float(max(c - s.center[0], s.center[-1] - c))
+    estimates = {1.0: gap.estimate}
+    for m in (0.4, 0.6, 0.8):
+        near = np.abs(s.center - c) <= m * reach
+        estimates[m] = gap_effect(_subset(s, near), c, t.kind).estimate
+    ratio = np.array([e / gap.estimate for m, e in estimates.items() if m != 1.0
+                      and np.isfinite(e)])
+    held = held_out_group(x, y, flag, t.kind, rng)
+    own = table.categories.get(g.source)
+    if own is None and table.panel is not None and g.source == table.panel.unit:
+        own = table.units[g.source]
+        own = np.array([None if i < 0 else f"{i}" for i in own], dtype=object)
+        level = own[np.flatnonzero(flag == 1)[0]]
+    else:
+        level = g.level
+    if own is not None and level is not None:
+        space = in_space_placebo(x, y, own, level, c, t.kind)
+        rivals, p_space = np.array(list(space.effects.values())), space.p_value
+    else:
+        rivals, p_space = np.zeros(0), float("nan")
+
+    def effect(keep: np.ndarray) -> float:
+        part = group_series(x[keep], y[keep], flag[keep], split=c)
+        return float("nan") if part is None else gap_effect(part, c, t.kind).estimate
+
+    everyone = np.isfinite(x) & np.isfinite(y) & np.isfinite(flag)
+    others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source, g.source)}
+    if own is not None:
+        others[g.source] = np.where(flag == 1, "(the group itself)", own)
+    drop = drop_groups(effect, everyone, {k: a for k, a in others.items()})
+    checks = [
+        _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,
+                 f"the gap to the others was not already drifting before (p = {gap.pretrend_p:.2g})",
+                 f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
+                 "too few earlier periods to check the trend"),
+        _placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)),
+        _sharp(t),
+        _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
+        _held_out(held.confirmed, held.n_halves, held.effect),
+        _one_group(drop),
+    ]
+    treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
+    right = treated.right
+    e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
+               bandwidth=treated.bandwidth)
+    at, what = cut_words(r, t), name_of(v)
+    size, interval = _change(v, e)
+    if t.kind == "jump":
+        headline = (f"{_cap(what)} {'jumps' if e.estimate > 0 else 'drops'} for {g.key} in {at}, "
+                    "but not for the others")
+        sentence = (f"From {at} on, {what} for {g.key} is {_level(v, e.right)} instead of the "
+                    f"{_level(v, e.left)} that all other rows imply ({size}; 95% interval "
+                    f"{interval}).")
+    else:
+        headline = f"From {at}, {what} for {g.key} pulls {'ahead' if e.estimate > 0 else 'back'}"
+        sentence = (f"After {at} the slope of {what} for {g.key} is {_slope(v, r, e.right)} instead "
+                    f"of the {_slope(v, r, e.left)} that all other rows imply.")
+    return Finding(t, e, checks, grade_of(checks, comparison=True), headline, sentence,
+                   f"This is causal if {g.key} would otherwise have kept moving in parallel with "
+                   "the other rows.",
+                   evidence={"placebo": rivals, "widths": estimates, "series": s,
+                             "held_out": held.cutoffs, "held_out_effect": held.effect,
+                             "parallel": gap.parallel})
+
+
+def _subset(s: GroupSeries, m: np.ndarray) -> GroupSeries:
+    return replace(s, **{k: getattr(s, k)[m] for k in (
+        "center", "start", "end", "treated", "control", "n_treated", "n_control")})
+
+
+def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
+    """The number of rows jumps or bends: bunching, avoidance, a wave of new entries."""
+    timed = t.design == "arrivals"
+    x = r.values[np.isfinite(r.values)]
+    keep = None
+    group = None if t.target == ROWS else t.target.removeprefix(f"{ROWS}: ")
+    if group is not None:
+        keep = table[group].values[np.isfinite(r.values)] == 1
+    edges = _align(count_grid(x, timed), t.cutoff)
+    edges = edges[:-1] if timed and edges.size > 12 else edges
+    center = edges[:-1] + np.diff(edges) / 2
+    z = counts(x, edges, keep)
+    series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
+    fit = local_fit(center, z, t.cutoff, t.kind, **series)
+    width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
+    fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, fit.estimate, **series)
+    checks = [
+        _sharp(t), _window(width.estimates, width.stable),
+        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
+                 1 / (fake.effects.size + 1)),
+    ]
+    e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
+    at = cut_words(r, t)
+    who = "rows" if group is None else f"rows with {group}"
+    width_of = float(edges[1] - edges[0])
+    per = {1 / 12: "per month", 0.25: "per quarter", 0.5: "per half-year", 1.0: "per year"}
+    unit = per.get(width_of, "per period") if timed and r.transform == "date" else "per bin"
+    up = e.estimate > 0
+    where = f"in {at}" if timed else f"at {r.key} = {at}"
+    if t.kind == "jump":
+        headline = f"The number of {who} {'jumps' if up else 'drops'} {where}"
+        sentence = (f"There are {_level(None, e.left)} {who} {unit} just "
+                    f"{'before' if timed else 'below'} and {_level(None, e.right)} just "
+                    f"{'after' if timed else 'above'} ({_change(None, e)[0]}).")
+    else:
+        headline = f"The number of {who} starts to {'rise' if up else 'fall'} faster {where}"
+        sentence = (f"The trend in the number of {who} {unit} turns {'up' if up else 'down'} "
+                    f"{where}.")
+    assumption = (
+        "This is causal if nothing else changed at that moment; there is no comparison group."
+        if timed else
+        "Rows pile up on one side of a point when someone responds to it, or when values are "
+        "rounded."
+    )
+    return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
+                   assumption, evidence={"placebo": fake.effects, "widths": width.estimates,
+                                         "edges": edges, "counts": z})
+
+
+def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+    """A yes/no column switches on for some units."""
+    v, policy = table[t.target], table[t.group]
+    ids = table.units[t.unit]
+    use = ids >= 0
+    args = (ids[use], r.values[use], policy.values[use], v.values[use])
+    e: AdoptionEffect = adoption_effect(*args, rng)
+    treated = e.trajectories["treated_units"]
+    without = {}
+    if treated.size > 1:
+        for u in treated[:12]:
+            m = args[0] != u
+            again = adoption_effect(*(a[m] for a in args), rng, permutations=19)
+            without[u] = again.estimate / e.estimate
+    kept = [q for q in without.values() if np.isfinite(q)]
+    path_k, path_gap = e.path["event_time"], e.path["gap"]
+    before = path_gap[path_k < 0]
+    checks = [
+        _verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
+                 f"adopting units were not already drifting away (p = {e.pretrend_p:.2g})",
+                 f"adopting units were already drifting away before (p = {e.pretrend_p:.2g})",
+                 "too few earlier periods to check the trend"),
+        _placebo(e.p_value, e.placebo.size, "assignments", e.p_value if e.p_value < 0.1 else 0),
+        _verdict("no single group", min(kept) if kept else None, bool(kept) and min(kept) > 0.4,
+                 f"remains without any one of {len(kept)} adopting units",
+                 "mostly gone without one of the adopting units",
+                 "only one unit adopts"),
+        _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
+                 before.size > 0 and np.abs(before).max() < abs(e.estimate),
+                 "no earlier period shows a gap as large as the effect",
+                 "an earlier period already shows a gap as large as the effect",
+                 "no earlier periods"),
+    ]
+    after = e.trajectories["time"] >= e.trajectories["adoption"][0]
+    actual = float(np.nanmean(e.trajectories["treated"][after]))
+    eff = Effect(e.estimate, e.se, e.ci, actual - e.estimate, actual)
+    size, interval = _change(v, eff)
+    n = e.n_treated + e.n_control
+    first = r.show(float(e.trajectories["adoption"][0]))
+    what = name_of(v)
+    headline = f"{_cap(what)} is {size} once {policy.key} switches on"
+    sentence = (f"{policy.key} switches on in {e.n_treated} of {n} units ({t.unit}), first in "
+                f"{first}. Afterwards {what} is {size} there than the untreated units imply "
+                f"(95% interval {interval}).")
+    return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
+                   "This is causal if the adopting units would otherwise have moved in parallel "
+                   "with the others.",
+                   evidence={"placebo": e.placebo, "adoption": e})
+
+
+def _cap(s: str) -> str:
+    """Capital letter for our own words; a column keeps its name."""
+    return "S" + s[1:] if s.startswith("share of rows") else s

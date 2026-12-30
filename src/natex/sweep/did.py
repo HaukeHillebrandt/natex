@@ -36,7 +36,7 @@ from natex.sweep.breaks import (
     bin_series,
     tail_p_value,
 )
-from natex.sweep.local import _wls
+from natex.sweep.local import HeldOut, _wls, halves, summarise_halves
 
 MIN_GROUP = 16
 DID_BINS = 60
@@ -126,6 +126,32 @@ def group_series(
                        n1[keep].astype(float), n0[keep].astype(float))
 
 
+def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None) -> BreakScanner:
+    small = np.minimum(s.n_treated, s.n_control)
+    return BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
+                        kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
+                        max_df=GAP_DF, at=at)
+
+
+def held_out_group(
+    t: np.ndarray, y: np.ndarray, g: np.ndarray, kind: str, rng: np.random.Generator, *,
+    splits: int = 5,
+) -> HeldOut:
+    """Date the divergence on a random half of the periods, measure it on the other half."""
+    ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
+    t, y, g = t[ok], y[ok], g[ok]
+    results = []
+    for find, test in halves(t, None, rng, splits):
+        a, b = (group_series(t[m], y[m], g[m]) for m in (find, test))
+        if a is None or b is None:
+            continue
+        c, sign = _gap_scanner(a, (kind,), None).locate(a.difference, kind)
+        if np.isfinite(c):
+            e = gap_effect(b, c, kind)
+            results.append((c, sign, e.estimate, e.p_value))
+    return summarise_halves(results)
+
+
 def group_break(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
     kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499, at: float | None = None,
@@ -140,10 +166,7 @@ def group_break(
     if s is None:
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
         return GroupBreak(None, {k: _untestable(k, why, n) for k in kinds})
-    small = np.minimum(s.n_treated, s.n_control)
-    scanner = BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
-                           kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
-                           max_df=GAP_DF, at=at)
+    scanner = _gap_scanner(s, kinds, at)
     return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas))
 
 
