@@ -134,6 +134,19 @@ def test_held_out_halves_confirm_a_real_break_and_not_noise():
     assert noise.confirmed <= 0.4
 
 
+def test_halves_that_cannot_find_a_break_there_say_nothing_about_it():
+    """Of 60 readings, 18 follow the break, 9 in each half. The scan looks at places with ten on
+    either side, so it found another one, and a jump of 12 standard deviations was "confirmed in
+    0 of 5 halves"."""
+    x = np.arange(60.0)
+    y = -0.5 * x + 12.0 * (x >= 42) + np.random.default_rng(12).normal(size=60)
+    late = held_out_check(x, y, "jump", np.random.default_rng(0), serial=True, at=42.0)
+    assert late.n_halves == 0 and np.isnan(late.confirmed)
+    y = -0.5 * x + 12.0 * (x >= 30) + np.random.default_rng(12).normal(size=60)
+    middle = held_out_check(x, y, "jump", np.random.default_rng(0), serial=True, at=30.0)
+    assert middle.n_halves == 10 and middle.confirmed == 1.0
+
+
 def test_held_out_halves_never_share_a_unit_or_a_running_value():
     rng = np.random.default_rng(6)
     week = np.repeat(np.arange(60.0), 30)  # noise is shared by all rows of a week
