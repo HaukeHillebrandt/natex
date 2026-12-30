@@ -18,6 +18,7 @@ from natex.data.parse import (
     is_code,
     is_unit_number,
     measured,
+    one_is_later,
     typed_frame,
 )
 from natex.data.units import PER_CELL, find_panels
@@ -64,10 +65,11 @@ class IntakeProfile:
 
     def clock(self, column: str) -> str | None:
         """The numbers to use when somebody names a time column ("period" -> "period = after");
-        None if it holds words whose order in time is not known."""
+        None if it is not clear which value comes first: words, or 1 for "baseline"."""
         name = self.stands_for(column)[0]
         return next((name for c in self.columns if c.name == name and c.is_numeric
-                     and (c.is_time_like or c.made_from is None)), None)
+                     and (c.is_time_like or c.made_from is None)
+                     and not (c.is_binary and one_is_later(column) is False)), None)
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)

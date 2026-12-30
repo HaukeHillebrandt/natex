@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Callable
 
-from natex.data.parse import name_words, read_value
+from natex.data.parse import one_is_later, read_value
 from natex.data.spec import DatasetSpec
 from natex.intake.profiler import ColumnProfile, IntakeProfile, running_variables
 
@@ -117,13 +117,10 @@ def _has_numeric_forcing(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInp
     return bool(running_variables(p) or d.cutoffs) or bool(s is not None and s.forcing)
 
 
-_TWO_PERIODS = {"post", "after", "later", "followup", "endline", "wave", "period", "round"}
-
-
 def tells_time(c: ColumnProfile) -> bool:
     """Dates and calendar counters, and yes/no columns such as "post" (but not "T")."""
     return c.is_time_like or (
-        c.is_binary and c.made_from is None and bool(name_words(c.name) & _TWO_PERIODS))
+        c.is_binary and c.made_from is None and one_is_later(c.name) is True)
 
 
 def _has_time(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:

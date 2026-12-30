@@ -262,11 +262,13 @@ def test_an_analyst_can_name_a_period_in_words():
     assert (first.treatment, first.time) == ("arm = fertilizer", "period = after")
     assert not [c for c in others if c.design == "did"]
     assert report.prepare().spec.time == "period = after"
-    assert any("arm: the order of its words in time is not known" in e for e in report.guidance_errors)
+    assert any("not clear which value of arm comes first" in e for e in report.guidance_errors)
 
 
-def test_a_time_column_in_words_needs_a_known_order(tmp_path):
-    df = _farms(["alpha", "beta"], "phase")
+@pytest.mark.parametrize("name, values", [("phase", ["alpha", "beta"]), ("baseline", [1, 0])])
+def test_a_declared_time_has_to_count_up(name, values, tmp_path):
+    """With 1 for the rows before, the effect would have the wrong sign."""
+    df = _farms(values, name)
     assert not any(c.is_time_like for c in profile(df).columns)
-    with pytest.raises(ValueError, match="phase holds words, and their order in time is not known"):
-        survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time="phase")
+    with pytest.raises(ValueError, match=f"not clear which value of {name} comes first"):
+        survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=name)

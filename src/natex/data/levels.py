@@ -22,8 +22,8 @@ SEPARATORS = (";", "|", "\n", ",")
 MOST_VALUES = 5  # tried per category with three values or more
 MOST_GROUPS = 20  # tried per table, categories with few values first
 FEW = 5  # rows that each of two values needs
-_BEFORE = {"before", "pre", "prior", "baseline", "pretest", "pretreatment"}
-_AFTER = {"after", "post", "later", "follow", "followup", "endline", "posttest", "posttreatment"}
+BEFORE = {"before", "pre", "prior", "baseline", "pretest", "pretreatment"}
+AFTER = {"after", "post", "prepost", "later", "followup", "endline", "posttest", "posttreatment"}
 # Of two values the one with such a word is the 0: "arm = treated", not "arm = control".
 _REST = {
     "no", "not", "non", "without", "never", "none", "control", "controls", "comparison", "placebo",
@@ -31,15 +31,19 @@ _REST = {
 }
 
 
+def join_follow_up(text: str) -> str:
+    return re.sub(r"follow[\s_-]*up", "followup", text, flags=re.IGNORECASE)
+
+
 def _words(value: str) -> set[str]:
-    return set(re.findall("[a-z]+", str(value).lower()))
+    return set(re.findall("[a-z]+", join_follow_up(str(value).lower())))
 
 
 def later(values: Collection[str]) -> str | None:
     """Of two periods in words ("before 2010" and "after 2010") the second; else None."""
     if len(values) == 2:
         for first, second in (tuple(values), tuple(values)[::-1]):
-            if _words(first) & _BEFORE and _words(second) & _AFTER:
+            if _words(first) & BEFORE and _words(second) & AFTER:
                 return second
     return None
 
@@ -80,7 +84,7 @@ class Category:
         if not self.two:
             return self.usable[:MOST_VALUES]
         return sorted(self.usable, key=lambda t: (
-            not _words(t) & _REST, not _words(t) & _BEFORE))[-1:]
+            not _words(t) & _REST, not _words(t) & BEFORE))[-1:]
 
     def flag(self, value: str) -> np.ndarray:
         out = np.full(self.present.size, np.nan)

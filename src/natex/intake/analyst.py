@@ -389,7 +389,7 @@ def study(
             fault = (
                 f"unknown columns {unknown}" if unknown
                 else f"{', '.join(text)}: text without values to compare" if text
-                else f"{c.time}: the order of its words in time is not known"
+                else f"it is not clear which value of {c.time} comes first"
                 if time is None and c.time is not None else "")
             if fault:
                 errors.append(f"search_plan{origin}: dropped candidate {i} ({c.design}, "

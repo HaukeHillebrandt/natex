@@ -130,3 +130,26 @@ def test_a_declared_interaction_shows_which_factor_is_the_period():
     late = df.male * (df.age > 35)
     df = df.drop(columns=["chg", "chrich"]).assign(old=(df.age > 35) * 1, oldmale=late * 1)
     assert not [j for j in plan(build_table(df)) if j.design == "waves"]
+
+
+@pytest.mark.parametrize("name, one", [("pre_post", 1981), ("follow_up", 1981), ("baseline", 1978)])
+def test_the_one_of_a_period_column_is_later_or_earlier(name, one):
+    """pre_post was read as "before", so a loss of 14 was told as a gain, and a table with a
+    column "baseline" had no periods at all."""
+    df = _houses()
+    df[name] = (df.pop("year") == one).astype(int)
+    lead = next(f for f in sweep(df, replicas=99, designs=["waves"]).findings if f.test.group == "near")
+    assert lead.headline == "A drop in price for near afterwards, compared with the others"
+    assert lead.effect.ci[0] < -14 < lead.effect.ci[1] and "is taken for" not in lead.assumption
+
+
+@pytest.mark.parametrize("name", ["part_time", "first_time_buyer", "after_school", "year_round"])
+def test_a_trait_with_a_word_of_time_in_its_name_is_no_period(name):
+    """The gap between women and men in part-time jobs was reported as a change over time, and
+    no search looked at who works part-time."""
+    df = _houses()
+    df[name] = (df.pop("year") == 1981).astype(int)
+    df["year"] = np.random.default_rng(1).choice([1978, 1981], len(df))
+    jobs = [j for j in plan(build_table(df)) if j.design == "waves"]
+    assert {j.running for j in jobs} == {"year = 1981"}
+    assert name in next(j.targets for j in jobs if j.group == "near")

@@ -279,8 +279,8 @@ def _as_read(declared: DeclaredInputs, profile: IntakeProfile) -> DeclaredInputs
     time = None if declared.time is None else profile.clock(declared.time)
     if time is None and declared.time is not None:
         raise ValueError(
-            f"the time column {declared.time} holds words, and their order in time is not "
-            "known: write dates or numbers, such as 0 for before and 1 for after")
+            f"it is not clear which value of {declared.time} comes first: write dates or numbers "
+            "that count up, such as 0 for before and 1 for after")
     return dataclasses.replace(
         declared, cutoffs=read(declared.cutoffs), thresholds=read(declared.thresholds),
         treatment=treatment, time=time,
