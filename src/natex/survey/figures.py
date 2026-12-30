@@ -11,10 +11,9 @@ rdd is the one family whose artifacts carry no drawable discovery arrays:
 its renderer performs ONE presentational re-scan of the best config's
 dataset (``lord3_scan(ds, k, degree, rng=fam_rng)``); the randomization
 test is NOT re-run, so the extra cost is ~1/(q+1) of the family's
-statistical run. did likewise rebuilds the panel and re-runs
-``suddds_scan`` at the same effective budget to recover the discovery for
-the pretrend figure. Neither re-run feeds any statistic — summaries and
-verdicts were frozen by the runner before figures start.
+statistical run. The re-scan feeds no statistic — summaries and verdicts were
+frozen by the runner before figures start. did and sc draw the arrays of the
+pair they report, so the figure cannot show another discovery than the text.
 
 Figures are presentation: a rendering failure must never change a family's
 statistical verdict, so :func:`render_family_figures` isolates the
@@ -166,45 +165,21 @@ def _render_rdd(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
 
 
 def _render_did(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Panel rebuild + re-scan -> pretrend; forest from the summary (no pooled
-    row: dd/synthetic/gess share the treated cells — did_figures rationale)."""
-    from natex.did.effects import period_gaps
-    from natex.did.panel import build_panel
-    from natex.did.suddds import resolve_default_model, suddds_scan
-
-    ds, b = art["ds"], art["budget"]
-    windows = b["windows"]
-    if windows is not None:
-        windows = tuple(float(w) for w in windows)
-    bins, degree = int(b["bins"]), int(b["degree"])
-    model = resolve_default_model(b["model"], b["method"])
-    panel = build_panel(ds, bins=bins)
-    res = suddds_scan(ds, windows=windows, restarts=int(b["restarts"]), model=model,
-                      method=b["method"], bins=bins, degree=degree, rng=art["rng"],
-                      panel=panel)
-    if res.discoveries and panel.y is not None:
-        g = period_gaps(panel, res.discoveries[0], "dd")
-        _record(figs, "pretrend", report_figures.pretrend_plot(
-            g.times, g.gap, g.t0, n=g.n, out_dir=fig_dir, stem="did_pretrend",
-        ))
-    effects = art["summary"].get("effects") or {}
-    labels: list[str] = []
-    tau: list[float] = []
-    lo: list[float] = []
-    hi: list[float] = []
-    for eff_name in ("dd", "synthetic", "gess"):
-        block = effects.get(eff_name)
-        if not isinstance(block, dict):
-            continue
-        t, s = report_figures._num(block.get("tau")), report_figures._num(block.get("se"))
-        labels.append(eff_name)
-        tau.append(t)
-        lo.append(t - 1.96 * s)
-        hi.append(t + 1.96 * s)
-    if labels:
-        _record(figs, "effect_forest", report_figures.effect_forest(
-            labels, tau, lo, hi, out_dir=fig_dir, stem="did_effect_forest",
-        ))
+    """The reported pair around the policy's start, then every examined pair in its units."""
+    lead = art["leads"][0]
+    since = np.asarray(lead["event_time"], dtype=float)
+    start = (since[since < 0].max(initial=-1.0) + since[since >= 0].min(initial=0.0)) / 2
+    _record(figs, "pretrend", report_figures.pretrend_plot(
+        since, lead["gap"], start, n=lead["gap_n"], out_dir=fig_dir, stem="did_pretrend",
+        ylabel=f"{lead['outcome']}: with the policy − expected without it",
+    ))
+    rows = [x["row"] for x in art["leads"]]
+    rows = [r for r in rows if r["effect_in"] == lead["row"]["effect_in"]]
+    _record(figs, "effect_forest", report_figures.effect_forest(
+        [f"{r['policy']} → {r['outcome']}" for r in rows], [r["effect"] for r in rows],
+        [r["ci_low"] for r in rows], [r["ci_high"] for r in rows],
+        out_dir=fig_dir, stem="did_effect_forest",
+    ))
 
 
 def _render_kink(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
