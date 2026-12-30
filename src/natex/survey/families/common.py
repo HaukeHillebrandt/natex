@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import same_category
 from natex.discover import DiscoverReport
 from natex.intake.analyst import IntakeReport, outcome_candidates
 from natex.intake.profiler import mechanical_step_column
@@ -100,8 +101,9 @@ def outcome_columns(
     not the declared time or unit), then the 0/1 columns, since employment or
     mortality is an outcome as much as it is a possible treatment. ``exclude``
     names the columns that already have a role in the design at hand: its
-    treatment, running variable or instruments.
+    treatment, running variable or instruments, each with all that spells the same.
     """
+    exclude = same_category(set(exclude) - {None}, df.columns)
     if declared is not None and declared.outcomes:
         return [c for c in declared.outcomes if c not in exclude]
     roles = () if declared is None else (declared.time, declared.unit, declared.treatment)
@@ -122,7 +124,7 @@ def treatment_columns(
     the single values of categories, whether or not an analyst thought of them."""
     if declared is not None and declared.treatment is not None:
         return [declared.treatment]
-    p = intake.profile
+    p, exclude = intake.profile, same_category(exclude, df.columns)
     guesses = [c for g in intake.understanding.treatments for c in p.stands_for(g.column)]
     both = dict.fromkeys((*guesses, *p.treatment_candidates, *p.level_candidates))
     return [c for c in both if c in df.columns and c not in exclude]

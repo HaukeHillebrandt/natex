@@ -19,7 +19,7 @@ from natex.data.parse import typed_frame
 from natex.data.synthetic import make_synthetic
 from natex.llm import MockBackend, NullBackend
 from natex.survey.applicability import resolve_applicability
-from natex.survey.families.common import declared_outcomes, outcome_columns
+from natex.survey.families.common import declared_outcomes, outcome_columns, treatment_columns
 from natex.survey.registry import DeclaredInputs
 
 
@@ -322,6 +322,20 @@ def test_a_value_of_a_category_is_tried_along_every_number():
         assert first.treatment == "member"
         assert {c.treatment for c in plan} == {"tier = gold", "tier = tin", "tier = zinc"}
         assert all(c.forcing == ["points", "wage"] and c.outcome is None for c in plan)
+
+
+@pytest.mark.parametrize("instrument", ["lottery", "lottery = won", "tier"])
+def test_an_instrument_in_words_is_not_its_own_treatment(instrument):
+    """A lottery written "won" and "lost" was also a treatment and an outcome of itself, so
+    half of the comparisons it was corrected for were none."""
+    df = pd.DataFrame({"lottery": ["won", "lost"] * 60, "tier": ["gold", "tin", "zinc"] * 40,
+                       "school": [0, 1, 1, 0] * 30, "score": np.random.default_rng(0).normal(size=120)})
+    frame, _ = typed_frame(df)
+    report = study(df, rng=np.random.default_rng(0))
+    source = instrument.split(" = ")[0]
+    named = [*treatment_columns(report, frame, exclude=[instrument]),
+             *outcome_columns(report, frame, exclude=[instrument])]
+    assert "school" in named and "score" in named and not [c for c in named if source in c]
 
 
 def test_an_analyst_can_name_a_category_by_its_own_name():
