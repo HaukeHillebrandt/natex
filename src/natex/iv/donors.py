@@ -447,6 +447,7 @@ def sc_placebo_test(
 MIN_BEFORE = 5  # periods before the start on which a mix is fitted
 MAX_MISSING = 0.1  # share of the periods a donor may lack, rounded up to whole periods
 MAX_DONORS = 60  # a mix is chosen among the most similar ones; more would only cost time
+MAX_DRIFT = 0.4  # share of the effect that a drift from before the start may explain
 LEVEL = 0.90  # of the interval: with 20 units, 95% could rarely be reached
 FITS = 1e4  # synthetic controls per policy, which limits the number of re-assignments
 
@@ -455,7 +456,7 @@ FITS = 1e4  # synthetic controls per policy, which limits the number of re-assig
 class SyntheticEffect:
     """What a policy did to one outcome, judged by synthetic controls."""
 
-    effect: float = float("nan")  # mean over treated units of their mean gap after the start
+    effect: float = float("nan")  # mean gap of the treated units in their periods after the start
     ci: tuple[float, float] = (float("nan"), float("nan"))
     p_value: float = float("nan")  # share of assignments with a statistic at least this large
     p_corrected: float = float("nan")  # the same, against the largest statistic of all outcomes
@@ -477,37 +478,37 @@ class _Series:
     donor: np.ndarray  # complete enough to be in a mix
     who: np.ndarray  # treated units observed long enough on both sides
     start: np.ndarray  # for each of them, the first period with the policy
-    alone: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))  # unit x (_measure)
-    sets: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))  # set x (_measure)
+    alone: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # unit x (_measure)
+    sets: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # set x (_measure)
     noise: float = 0.0  # squared effect that a single unit typically shows by chance
 
 
-def _gap(y: np.ndarray, donors: np.ndarray, start: int) -> tuple[np.ndarray, np.ndarray]:
-    """(gap per period, weight per donor): a unit minus the mix that followed it before.
+def _gap(y: np.ndarray, donors: np.ndarray, fit: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(gap per period, weight per donor): a unit minus the mix that follows it in ``fit``.
 
-    All series are measured from their own mean before the start, so a unit that is
+    All series are measured from their own mean in these periods, so a unit that is
     always higher or lower than the others can still be followed.
     """
-    at = np.flatnonzero(np.isfinite(y[:start]))
-    own = y - y[at].mean()
-    rest = donors - donors[:, at].mean(axis=1, keepdims=True)
-    near = np.argsort(((rest[:, at] - own[at]) ** 2).sum(axis=1), kind="stable")[:MAX_DONORS]
+    own = y - y[fit].mean()
+    rest = donors - donors[:, fit].mean(axis=1, keepdims=True)
+    near = np.argsort(((rest[:, fit] - own[fit]) ** 2).sum(axis=1), kind="stable")[:MAX_DONORS]
     w = np.zeros(len(donors))
-    w[near] = fit_simplex_weights(own[at], rest[np.ix_(near, at)].T).weights
+    w[near] = fit_simplex_weights(own[fit], rest[np.ix_(near, fit)].T).weights
     return own - w[near] @ rest[near], w
 
 
-def _measure(gaps: np.ndarray, start: np.ndarray) -> np.ndarray:
-    """Per unit: [mean gap after, mean squared gap before, what the drift before would add]."""
-    t = np.arange(gaps.shape[1])
-    out = np.empty((start.size, 3))
-    for g, a, row in zip(gaps, start, out, strict=True):
-        seen = np.isfinite(g)
-        before, after = t[seen & (t < a)], t[seen & (t >= a)]
-        x = before - before.mean()
-        slope = (x @ g[before]) / (x @ x)
-        row[:] = g[after].mean(), np.mean(g[before] ** 2), slope * (after.mean() - before.mean())
-    return out
+def _measure(gaps: np.ndarray, start: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per unit: [mean gap after the start, mean squared gap before], periods after it."""
+    sides = [(g[:a][np.isfinite(g[:a])], g[a:][np.isfinite(g[a:])])
+             for g, a in zip(gaps, start, strict=True)]
+    each = np.array([(after.mean(), np.mean(before**2)) for before, after in sides])
+    return each, np.array([after.size for _, after in sides], dtype=float)
+
+
+def _overall(gaps: np.ndarray, start: np.ndarray) -> np.ndarray:
+    """The same for a set of units, each counting by its periods after the start."""
+    each, n = _measure(gaps, start)
+    return n @ each / n.sum()
 
 
 def _rank_p(value: float, others: np.ndarray) -> float:
@@ -619,17 +620,17 @@ class SyntheticControls:
             b = s.periods.size if end is None else end[j]
             if seen[:a].sum() < MIN_BEFORE or not seen[a:b].any():
                 return None
-            gaps[j, :b] = _gap(s.Y[i], s.filled[pool], a)[0][:b]
+            gaps[j, :b] = _gap(s.Y[i], s.filled[pool], np.flatnonzero(seen[:a]))[0][:b]
         return gaps if np.isfinite(gaps).any(axis=1).all() else None
 
     def _measure_sets(
         self, s: _Series, start: np.ndarray, end: np.ndarray | None = None
     ) -> np.ndarray:
-        out = np.full((len(self.sets), 3), np.nan)
+        out = np.full((len(self.sets), 2), np.nan)
         for r, order in enumerate(self.sets):
             gaps = self._fit(s, self._stand_ins(s, order), start, end)
             if gaps is not None:
-                out[r] = _measure(gaps, start).mean(axis=0)
+                out[r] = _overall(gaps, start)
         return out
 
     @staticmethod
@@ -651,14 +652,14 @@ class SyntheticControls:
                           f"{1 - MAX_MISSING:.0%} of the periods, and a mix needs two")
             return out
         middle = np.array([int(np.median(s.start))])
-        s.alone = np.full((len(s.Y), 3), np.nan)
+        s.alone = np.full((len(s.Y), 2), np.nan)
         for i in np.flatnonzero(s.donor):
             g = self._fit(s, np.array([i]), middle)
             if g is not None:
-                s.alone[i] = _measure(g, middle)[0]
+                s.alone[i] = _overall(g, middle)
         known = s.alone[np.isfinite(s.alone[:, 0]), 0]
         s.noise = float(np.median(known**2)) if known.size else 0.0
-        real = _measure(gaps, s.start).mean(axis=0)
+        real = _overall(gaps, s.start)
         s.sets = self._measure_sets(s, s.start)
         out.effect, out.misfit = float(real[0]), float(np.sqrt(real[1]))
         out.statistic = float(self._statistic(real, s.noise))
@@ -709,10 +710,10 @@ class SyntheticControls:
         count = seen.sum(axis=0)
         treated = np.where(seen, s.Y[s.who], 0.0).sum(axis=0) / count
         units = s.alone.copy()
-        units[s.who] = _measure(gaps, s.start)
+        units[s.who], n_after = _measure(gaps, s.start)
         untreated = s.donor.copy()
         untreated[s.who] = False
-        weights, without = self._donors(s, untreated)
+        weights, without, drift = self._donors(s, untreated, n_after)
         return {
             "times": s.periods, "treated": treated,
             "synthetic": treated - np.nansum(gaps, axis=0) / count,
@@ -721,24 +722,39 @@ class SyntheticControls:
             "placebo_gaps": np.array(placebo), "placebo_effects": s.sets[:, 0],
             "statistic": e.statistic, "placebo_statistics": self._statistic(s.sets, s.noise),
             "unit_effects": units[:, 0], "unit_misfits": np.sqrt(units[:, 1]),
-            "weights": weights, "checks": self._checks(s, e, units[s.who], without, show),
+            "weights": weights,
+            "checks": self._checks(s, e, units[s.who, 0], n_after, without, drift, show),
         }
 
     @staticmethod
-    def _donors(s: _Series, pool: np.ndarray) -> tuple[np.ndarray, float]:
-        """(average weight per unit, effect without each treated unit's main donor)."""
-        at, weights, effects = np.flatnonzero(pool), np.zeros(pool.size), []
+    def _donors(s: _Series, pool: np.ndarray, n: np.ndarray) -> tuple[np.ndarray, float, float]:
+        """(average weight per unit, effect without each treated unit's main donor, what the
+        drift before the start would have added after it).
+
+        A mix hides a drift in the periods it is fitted to. For the drift, one block of early
+        periods after the other is therefore left out of the fit and predicted.
+        """
+        at, weights, without, added = np.flatnonzero(pool), np.zeros(pool.size), [], []
         for i, a in zip(s.who, s.start, strict=True):
-            w = _gap(s.Y[i], s.filled[at], a)[1]
+            seen, y, donors = np.flatnonzero(np.isfinite(s.Y[i])), s.Y[i], s.filled[at]
+            before, after = seen[seen < a], seen[seen >= a]
+            w = _gap(y, donors, before)[1]
             weights[at] += w / s.who.size
             if at.size > 2:
-                g, _ = _gap(s.Y[i], s.filled[np.delete(at, np.argmax(w))], a)
-                effects.append(np.nanmean(g[a:]))
-        return weights, float(np.mean(effects)) if effects else float("nan")
+                without.append(_gap(y, np.delete(donors, np.argmax(w), 0), before)[0][after].mean())
+            x, g = [], []
+            for block in np.array_split(before, min(5, before.size)):
+                rest = np.setdiff1d(before, block)
+                x.append(block - rest.mean())
+                g.append(_gap(y, donors, rest)[0][block])
+            slope = np.concatenate(x) @ np.concatenate(g) / np.sum(np.concatenate(x) ** 2)
+            added.append(slope * (after.mean() - before.mean()))
+        return (weights, float(np.average(without, weights=n)) if without else float("nan"),
+                float(np.average(added, weights=n)))
 
     def _checks(
-        self, s: _Series, e: SyntheticEffect, each: np.ndarray, without: float,
-        show: Callable[[float], str],
+        self, s: _Series, e: SyntheticEffect, each: np.ndarray, n: np.ndarray, without: float,
+        drift: float, show: Callable[[float], str],
     ) -> list[tuple[str, bool | None, str]]:
         def share(x: float) -> float:
             return x / e.effect if e.effect else float("nan")
@@ -750,17 +766,12 @@ class SyntheticControls:
             "followed before", bool(close) if others.size else None,
             f"before the start the mix misses the treated units by {show(e.misfit)} on average; "
             f"{show(usual)} is usual among these units")]
-        # the periods a mix was fitted to hide a drift; those between an earlier start on
-        # paper and the real one show it, and a steady drift grows with the time that passes
-        early = self._earlier(s)
-        if early is None:
-            drift = share(float(each[:, 2].mean()))
-        else:
-            drift = share(early[0]) * s.periods.size / float(s.start.mean())
         out.append((
-            "drift continued", bool(drift < 0.5),
-            "the gap was not growing like this before" if drift < 0.5 else
-            f"the gap was growing before; at that pace it explains {min(drift, 9.99):.0%} of this"))
+            "drift continued", bool(share(drift) <= MAX_DRIFT),
+            "the gap was not growing like this before" if share(drift) <= MAX_DRIFT else
+            f"the gap was growing before; at that pace it explains "
+            f"{min(share(drift), 9.99):.0%} of this"))
+        early = self._earlier(s)
         name = "nothing at an earlier date"
         if early is None:
             out.append((name, None, "too few periods before the start to pretend an earlier one"))
@@ -774,8 +785,8 @@ class SyntheticControls:
         if np.isfinite(without):
             out.append(("no single donor", bool(share(without) >= 0.5),
                         f"{show(without)} without the most important donor of each treated unit"))
-        if len(each) > 2:
-            rest = (each[:, 0].sum() - each[:, 0]) / (len(each) - 1)
+        if len(each) > 1:
+            rest = (n @ each - n * each) / (n.sum() - n)
             least = float(rest[np.argmin(rest * np.sign(e.effect))])
             out.append(("no single treated unit", bool(share(least) >= 0.5),
                         f"at least {show(least)} whichever treated unit is left out"))
@@ -791,7 +802,7 @@ class SyntheticControls:
         gaps = self._fit(s, s.who, back, s.start)
         if gaps is None:
             return None
-        early = _measure(gaps, back).mean(axis=0)
+        early = _overall(gaps, back)
         others = self._statistic(self._measure_sets(s, back, s.start), s.noise)
         p = _rank_p(float(self._statistic(early, s.noise)), others[~np.isnan(others)])
         return float(early[0]), p, float(np.median(s.start - back))

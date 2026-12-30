@@ -54,10 +54,10 @@ def test_every_treated_state_gets_its_own_mix_and_date():
 
 
 def test_a_law_without_consequence_is_a_design_without_effect():
-    found = [run_family(_table(i, effect=0.0), "sc") for i in range(30)]
+    found = [run_family(_table(i, effect=0.0), "sc") for i in range(40)]
     status = [r.status for r in found]
-    assert status.count("credible") <= 5  # 3 expected at the 10% level
-    assert status.count("design") >= 20
+    assert status.count("credible") <= 8  # 4 expected at the 10% level, more than 8 in 1.5%
+    assert status.count("design") >= 25
     r = found[status.index("design")]
     assert r.key_numbers["p_value"] > 0.10 and "no outcome clearly left that path" in r.reason
 

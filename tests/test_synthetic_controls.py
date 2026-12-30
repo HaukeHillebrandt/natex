@@ -41,6 +41,15 @@ def test_the_effect_is_measured_from_each_units_own_start(starts):
     assert e.p_value <= 0.05 and e.n_treated == len(starts)
 
 
+def test_a_unit_counts_as_much_as_it_was_observed_with_the_policy():
+    """Two treated units, one with a single period after its start and no effect yet."""
+    Y, first = _panel(np.random.default_rng(1), (10, 19), noise=0.1)
+    Y[0, 10:] += 5.0
+    c = _judge(Y, first)
+    assert c.effects["y"].effect == pytest.approx(5.0 * 10 / 11, abs=0.3)
+    assert _checks(c)["no single treated unit"] is False
+
+
 def test_fixed_differences_between_units_do_not_matter():
     rng = np.random.default_rng(2)
     Y, first = _panel(rng, (10, 12), effect=1.0)
@@ -145,8 +154,8 @@ def test_the_paths_describe_the_same_effect():
     d, e = c.look("y"), c.effects["y"]
     np.testing.assert_allclose(d["treated"], Y[:3].mean(axis=0))
     assert list(d["dates"]) == [2008, 2010, 2012]
-    assert np.mean(d["unit_effects"][:3]) == pytest.approx(e.effect)
+    assert np.average(d["unit_effects"][:3], weights=[12, 10, 8]) == pytest.approx(e.effect)
     assert d["gap"].shape == d["event_time"].shape == d["placebo_gaps"].shape[1:]
     assert d["weights"].sum() == pytest.approx(1.0) and (d["weights"][:3] == 0).all()
     after = d["event_time"] >= 0
-    assert np.average(d["gap"][after], weights=d["gap_n"][after]) == pytest.approx(e.effect, abs=0.5)
+    assert np.average(d["gap"][after], weights=d["gap_n"][after]) == pytest.approx(e.effect)
