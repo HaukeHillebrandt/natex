@@ -101,6 +101,47 @@ def test_two_groups_and_two_waves_give_the_textbook_number_and_its_limits(column
     assert figs and all((tmp_path / f).exists() for f in figs.values())
 
 
+def _two_waves(group: str) -> pd.DataFrame:
+    """200 people asked twice; the wages of one group catch up in between."""
+    rng = np.random.default_rng(3)
+    d = pd.DataFrame({"person": np.repeat(np.arange(200), 2), "year": np.tile([1978, 1985], 200)})
+    member = np.repeat(rng.integers(0, 2, 200), 2)
+    later = (d["year"] == 1985).to_numpy()
+    d[group], d["south"] = member, np.repeat(rng.integers(0, 2, 200), 2)
+    d["wage"] = (np.repeat(rng.normal(20, 3, 200), 2) + 1.5 * later - 2 * member
+                 + 1.2 * member * later + rng.normal(0, 1, 400))
+    return d
+
+
+def test_a_gap_that_changed_between_two_waves_is_no_experiment_by_itself():
+    """Women caught up with men between two interviews: true, but nobody treated the women.
+    With a column that names a treated group, or a declared one, it is the textbook design."""
+    r = run_family(_two_waves("female"), "did")
+    k = r.key_numbers
+    assert r.status == "inconclusive", r.reason
+    assert (k["group"], k["outcome"], k["policy"]) == ("female = 1", "wage", "(none recorded)")
+    assert k["ci_low"] < 1.2 < k["ci_high"] and k["p_value"] < 0.05
+    assert "nothing in the table says" in r.reason and "declare it as the treatment" in r.reason
+    assert r.reason.startswith("From 1985 on, the average of wage is 1 higher in female = 1")
+    assert r.diagnostics["columns"]["female"] == "a fixed group: says who, but not when"
+    for d, how in ((_two_waves("treated"), {}), (_two_waves("female"), {"treatment": "female"})):
+        r = run_family(d, "did", **how)
+        assert r.status == "credible", r.reason
+        assert r.key_numbers["policy"].endswith("(1985)")
+        assert "too few earlier periods" in r.reason
+        # the other attributes are not tried as policies when one column is the treatment
+        assert {p["policy"] for p in r.diagnostics["pairs"]} == {r.key_numbers["policy"]}
+
+
+def test_a_short_table_without_a_policy_says_what_is_missing():
+    """Ten districts, seven years, no column about any policy: nothing to test."""
+    d = panel()[lambda x: x["state"].isin(STATES[:10]) & (x["year"] < 2002)][["state", "year"]]
+    d["wage"] = np.random.default_rng(0).normal(20, 1, len(d))
+    r = run_family(d, "did")
+    assert r.status == "inconclusive"
+    assert r.reason.startswith("no column records a policy that some units took up, and the table")
+
+
 def test_a_before_and_after_column_is_called_by_its_name():
     """The published table of benefit increases knows no year, only a column 'afchnge'."""
     rng = np.random.default_rng(5)

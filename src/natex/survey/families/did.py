@@ -188,7 +188,7 @@ def read_setting(
     numbers = [] if declared.treatment is not None else [
         c for c in df.columns if c in numeric_columns(intake) and c not in {*taken, *flags}]
     r = read_policies(df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
-                      numbers=numbers)
+                      numbers=numbers, named=(declared.treatment,))
     r.policies = _named_by_user(r, df, best, declared)
     best.reading = r
     roles = {c for c in r.roles if c not in r.take_up} | {p.column for p in r.policies}
@@ -480,6 +480,17 @@ def _pairs(
     return out
 
 
+def _told_by_date(
+    table: ColumnTable, v: Variable, e: Effect, group: str, date: str
+) -> tuple[str, str]:
+    """Headline and sentence for a group that did not switch anything on."""
+    size, interval = _change(v, e)
+    return (f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, table.rows_are)} in {group} "
+            f"from {date} on",
+            f"From {date} on, {_average(v, table.rows_are)} is {size} in {group} than the change "
+            f"elsewhere implies (95% interval {interval}).")
+
+
 def _at_face_value(
     table: ColumnTable, s: Setting, p: Policy, test: Test, who: dict
 ) -> Finding | None:
@@ -526,17 +537,13 @@ def _at_face_value(
                       "counterfactual": own - np.nanmean(gap[treated], axis=0),
                       "adoption": np.sort(first[treated]), "treated_units": mean.index[treated]})
     effect = Effect(estimate, se, ci, float("nan"), float("nan"))
-    size, interval = _change(v, effect)
+    headline, sentence = _told_by_date(table, v, effect, who["group"], who["date"])
     few = f"only {('two', 'three', 'four')[first.size - 2]} groups are compared"
     return Finding(
         test, effect,
         [Check("other groups", None, f"{few}: whatever else changed in one of them at the same "
                                      "time would look the same")],
-        "weak", f"A {'rise' if estimate > 0 else 'fall'} in {_the(v, table.rows_are)} in "
-        f"{who['group']} from {who['date']} on",
-        f"From {who['date']} on, {_average(v, table.rows_are)} is {size} in {who['group']} than "
-        f"the change elsewhere implies (95% interval {interval}, counting every row as "
-        "independent).",
+        "weak", headline, f"{sentence[:-2]}, counting every row as independent).",
         "This is causal only if nothing else changed in one of the groups.",
         evidence={"placebo": e.placebo, "adoption": e})
 
@@ -620,6 +627,9 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
             p.finding = examine(p.table or table, p.test, p.rng)
             if p.test.design == "policy":
                 p.finding.checks.append(_drift(p.finding))
+                if p.policy == UNRECORDED:
+                    p.finding.headline, p.finding.sentence = _told_by_date(
+                        table, table[p.test.target], p.finding.effect, p.group, p.date)
         if not np.isfinite(p.effect):
             for k, v in _size(s, table[p.test.target], p.test, p.finding.effect).items():
                 setattr(p, k, v)
@@ -637,10 +647,10 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
 def _guesses(df: pd.DataFrame, s: Setting) -> list[Policy]:
     """Every group from every date on: the search for tables with few periods."""
     periods = np.unique(s.t[np.isfinite(s.t)])
-    if not s.units or periods.size >= LONG:
-        return []
-    unit = max(s.units, key=lambda u: df[u].nunique())
-    groups = {c: df[c] == 1 for c in s.reading.groups}
+    unit = max(s.units, key=lambda u: df[u].nunique(), default=None)
+    if unit is None or df[unit].nunique() < 6 or periods.size >= LONG:
+        return []  # one of five units: chance alone reaches p = 0.1
+    groups = {f"{c} = 1": df[c] == 1 for c in s.reading.groups}
     for c in fixed_attributes(df, unit, [c for c in s.units if c != unit]) if not groups else []:
         sizes = df.groupby(c)[unit].nunique().sort_values(kind="stable")
         if sizes.size <= MAX_GROUPS:  # with two groups, either one shows the same gap
@@ -749,7 +759,7 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
             c, d = next(iter(r.everyone.items()))
             return "inconclusive", (f"{c} changes for everybody at once in {s.when(d)}, so there "
                                     "is no comparison group")
-        if why is not None:
+        if policies and why is not None:
             return "inconclusive", f"no pair of policy and outcome could be tested: {why}"
         return "inconclusive", ("no column records a policy that some units took up, and the table "
                                 "is too short or too small to search for a group that broke away")
@@ -758,7 +768,16 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
         return "inconclusive", f"{best.finding.sentence} But {best.finding.checks[0].detail}."
     p = f"corrected p = {best.corrected_p:.2g}, {tried}"
     if best.moved and not best.failed:
-        return "credible", f"{best.finding.sentence} ({p})"
+        found = f"{best.finding.sentence} ({p})"
+        alike = next((c for c in best.finding.checks if c.name == "parallel before"), None)
+        if alike is None or alike.passed is not None:
+            return "credible", found
+        if policies:
+            return "credible", f"{found}, but {alike.detail}"
+        return "inconclusive", (
+            f"{found}. But nothing in the table says that anything happened to {best.group} then, "
+            f"and there are {alike.detail}. If it is the treated group, declare it as the "
+            "treatment.")
     if best.moved:
         what = f"{best.outcome} moved with {best.policy} in {best.group}" if policies else (
             f"{best.outcome} of {best.group} left the path of the others in {best.date}")
@@ -803,7 +822,11 @@ def run_did(
     if not s.outcomes:
         return FamilyResult("did", "needs_input", NO_OUTCOME_REASON, diagnostics=diagnostics)
     pairs: list[Pair] = []
-    guesses = [] if policies or r.everyone else _guesses(df, s)
+    guesses = [p for p in policies if p.guessed]
+    if guesses:
+        policies = []
+    elif not policies and not r.everyone:
+        guesses = _guesses(df, s)
     if policies or guesses:
         clean, caveats = separated(policies, df, s.t) if policies else (guesses, [])
         diagnostics["caveats"] += caveats
@@ -811,7 +834,7 @@ def run_did(
         for p in clean:
             pairs += _pairs(table, df, s, p, fam_rng)
         if guesses:
-            tried = {p.name: p.column for p in guesses}
+            tried = {p.name: f"{p.column} = 1" if p.guessed else p.column for p in guesses}
             for p in pairs:
                 p.group, p.policy = tried[p.policy], UNRECORDED
         for p, q in zip(pairs, benjamini_hochberg(np.array([p.p_value for p in pairs]))):

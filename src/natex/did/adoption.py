@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import decimal_year_to_date
+from natex.data.parse import decimal_year_to_date, name_words
 from natex.sweep.did import _gaps, _one_in
 
 ODD = 0.02  # tolerated share of odd rows in a cell, and of odd cells in a table
@@ -51,6 +51,7 @@ class Policy:
     slips: int = 0  # single cells that contradict the periods around them, left out as well
     follows: str | None = None  # a column with only two values that says the same
     together: tuple[str, ...] = ()  # other policies that start in the same units on the same dates
+    guessed: bool = False  # nothing in the table says that anything happened to this group then
 
     def dates(self, unit: np.ndarray, time: np.ndarray) -> pd.Series:
         """First period with the policy per unit (inf: never), units left out excluded."""
@@ -400,9 +401,14 @@ def _one_of_each(
     return sorted(own, key=lambda p: order.index(p.name)), roles
 
 
+def _names_a_treatment(column: str) -> bool:
+    return any(w.startswith(("treat", "expos", "interven", "reform", "program"))
+               or w in ("policy", "law") for w in name_words(column))
+
+
 def read_policies(
     df: pd.DataFrame, t: np.ndarray, units: Sequence[str], wanted: Collection[str], *,
-    flags: Collection[str] = (), numbers: Collection[str] = (),
+    flags: Collection[str] = (), numbers: Collection[str] = (), named: Collection[str] = (),
 ) -> Reading:
     """Read every policy recorded in the ``wanted`` columns of ``df``.
 
@@ -410,6 +416,7 @@ def read_policies(
     policy up, coarsest first (:func:`unit_columns`). ``flags`` are further yes/no
     columns that may name the group or the date of a wanted one. ``numbers`` are
     measured columns, read as policies only if they step once and are set by rule.
+    ``named`` are columns that somebody called a treatment.
     """
     out = Reading()
     ids = {u: pd.factorize(df[u])[0] for u in units}
@@ -417,13 +424,15 @@ def read_policies(
     fixed: dict[str, np.ndarray] = {}
     slips: dict[str, np.ndarray] = {}  # column -> rows whose value contradicts its neighbours
 
-    def add(name: str, column: str, unit: str, on: np.ndarray, left_out: int) -> bool:
+    def add(name: str, column: str, unit: str, on: np.ndarray, left_out: int,
+            guessed: bool = False) -> bool:
         pairs = [u for u in units if u != unit and ids[u].max() == 1]
         wrong = slips.get(column, np.zeros(t.size, dtype=bool))
         on = np.where(wrong, np.nan, on)
         p = Policy(name, column, unit, on, left_out,
                    len(np.unique(np.c_[ids[unit], t][wrong], axis=0)),
-                   next((u for u in pairs if _switch(ids[u], t, on) is not None), None))
+                   next((u for u in pairs if _switch(ids[u], t, on) is not None), None),
+                   guessed=guessed)
         first = p.dates(ids[unit], t)
         n1 = int(np.isfinite(first).sum())
         if n1 == first.size and first.nunique() == 1:
@@ -431,7 +440,8 @@ def read_policies(
         out.policies.append(p)
         when = np.unique(first[np.isfinite(first)])
         span = show_time(when[0]) + (f" to {show_time(when[-1])}" if when.size > 1 else "")
-        out.roles[column] = f"policy: starts in {n1} of {first.size} values of {unit} ({span})"
+        if not guessed:
+            out.roles[column] = f"policy: starts in {n1} of {first.size} values of {unit} ({span})"
         return True
 
     def number(c: str) -> np.ndarray:
@@ -499,16 +509,21 @@ def read_policies(
     known = {float(d) for p in out.policies for d in p.dates(ids[p.unit], t)}
     open_dates = {c: when for c, when in dates.items() if when[0] not in known}
     periods = np.unique(t[np.isfinite(t)])
-    if not dates and periods.size == 2 and not out.policies:
+    treated = [c for c in fixed if c in named or _names_a_treatment(c)]
+    two_waves = not dates and periods.size == 2 and not out.policies
+    if two_waves:  # then "after" is the later one, for a group known to be treated
         open_dates["the later wave"] = float(periods[1]), (t == periods[1]).astype(float)
     before = len(out.policies)
     for c, p in fixed.items():
+        if two_waves and treated and c not in treated:
+            continue
         for s, (date, lasts) in open_dates.items():
             if c not in wanted and s not in wanted:
                 continue
             for u in units:
                 found = _switch(ids[u], t, p * lasts)
-                if found is not None and add(f"{c} ({show_time(date)})", c, u, *found[1:]):
+                if found is not None and add(f"{c} ({show_time(date)})", c, u, *found[1:],
+                                             guessed=two_waves and c not in treated):
                     if s in dates:
                         out.roles[s] = f"gives the date for {c}"
                     break
