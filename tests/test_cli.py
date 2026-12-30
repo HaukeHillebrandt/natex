@@ -114,6 +114,13 @@ def test_a_treatment_in_words_is_read_like_one_in_numbers(command, tmp_path):
         assert code == 2 and why in said, said
 
 
+def test_discover_says_why_nothing_could_be_tested(tmp_path):
+    done = CliRunner().invoke(app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grant",
+                                    "--outcome", "gpa", "--forcing", "empty", "--out", str(tmp_path)])
+    assert done.exit_code == 1 and "only 0 complete rows (need 20)" in done.output
+    assert "discover_report.json" in done.output
+
+
 def test_discover_names_missing_columns(tmp_path):
     result = CliRunner().invoke(
         app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grand",

@@ -605,16 +605,18 @@ def _finish_discover(
     )
     best = rep.best()
     if best is None:
-        typer.echo(f"no configuration scanned successfully; report: {path}")
-        raise typer.Exit(code=1)
-    corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.2g}"
-    typer.echo(
-        f"best: {_candidate_line(best.candidate)}  "
-        f"llr={best.llr:.2f}  p={best.p_value:.2g}{corrected}"
-    )
+        typer.echo("no configuration scanned successfully")
+    else:
+        corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.2g}"
+        typer.echo(
+            f"best: {_candidate_line(best.candidate)}  "
+            f"llr={best.llr:.2f}  p={best.p_value:.2g}{corrected}"
+        )
     if rep.status is not None:
         typer.echo(f"{rep.status}: {rep.reason}")
     typer.echo(f"report: {path}")
+    if best is None:
+        raise typer.Exit(code=1)
     typer.echo(f"results: {bundle_path}")
 
 
