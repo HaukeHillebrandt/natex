@@ -117,11 +117,19 @@ class IntakeReport:
             read_as=dict(d.get("read_as", {})),
         )
 
+    def role(self, column: str) -> str | None:
+        """The role that the preparation plan gives a column. A column made from a
+        category ("country = fr") shares the role of the category."""
+        roles = self.prep_plan.column_roles
+        source = next((c.made_from for c in self.profile.columns if c.name == column), None)
+        return roles.get(column, roles.get(source))
+
     def known_outcomes(self) -> set[str]:
         """Columns an analyst DECLARED as outcomes (prep-plan roles). Only these
         are reserved from the scan's forcing space; a search-plan candidate's
         outcome is a guess and stays scannable (``discover(known_outcomes=)``)."""
-        return {col for col, role in self.prep_plan.column_roles.items() if role == "outcome"}
+        columns = {*self.prep_plan.column_roles, *(c.name for c in self.profile.columns)}
+        return {col for col in columns if self.role(col) == "outcome"}
 
     def outcome_candidates(self, df: pd.DataFrame) -> list[str]:
         """See :func:`outcome_candidates`; the frame is the prepared one."""
@@ -167,14 +175,13 @@ class IntakeReport:
                 f"candidate index {candidate} out of range for {len(ranked)} ranked candidates"
             )
         c = ranked[candidate]
-        roles = self.prep_plan.column_roles
         used = {c.treatment, c.outcome, c.unit, c.time, *c.forcing}
         # Issue #7: reserve EVERY known outcome, not just this candidate's —
         # unless the candidate itself uses the column in a non-outcome role
         # (its own role wins; the collision is recorded, advisory only).
         own_roles = {col for col in (c.treatment, c.unit, c.time, *c.forcing) if col is not None}
         known_outcomes = {cand.outcome for cand in ranked if cand.outcome is not None}
-        known_outcomes |= {col for col, role in roles.items() if role == "outcome"}
+        known_outcomes |= self.known_outcomes()
         for col in sorted(known_outcomes & own_roles):
             msg = (
                 f"prepare: candidate {candidate} uses column '{col}' as "
@@ -187,7 +194,7 @@ class IntakeReport:
         covariates = [
             col for col in df2.columns
             if col not in reserved
-            and not (roles.get(col) in ("ignore", "time", "unit") and col not in used)
+            and not (self.role(col) in ("ignore", "time", "unit") and col not in used)
         ]
         if c.design == "rdd":
             spec = DatasetSpec(

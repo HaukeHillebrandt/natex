@@ -259,6 +259,26 @@ def test_declared_outcomes_come_first_and_no_guess_removes_them():
     assert outcome_columns(report, frame, DeclaredInputs(outcomes=["wage"])) == ["wage"]
 
 
+def test_columns_made_from_a_category_share_its_role():
+    """"country = fr" is as much an outcome as country, so it explains no treatment."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({
+        "score": rng.normal(size=90), "treated": rng.integers(0, 2, 90), "wage": rng.normal(size=90),
+        "country": rng.choice(["fr", "de"], 90), "city": rng.choice(["a", "b", "c"], 90),
+        "tier": rng.choice(["gold", "tin", "zinc"], 90)})
+    mock = MockBackend([{"shape": "cross-section"},
+                        {"column_roles": {"country": "outcome", "city": "ignore"}},
+                        {"candidates": [{"design": "rdd", "treatment": "treated",
+                                         "outcome": "wage", "forcing": ["score"]}]}])
+    report = study(df, guidance=mock, rng=np.random.default_rng(0))
+    frame = typed_frame(df)[0]
+    made = {c for c in frame if c.startswith("country = ")}
+    assert report.known_outcomes() == {"country"} | made and len(made) == 1
+    covariates = report.prepare(df).spec.covariates
+    assert "score" in covariates and "tier" in covariates
+    assert not [c for c in covariates if c.startswith(("country", "city"))]
+
+
 def test_a_table_without_a_treatment_says_what_is_missing():
     df = pd.DataFrame({"x": np.arange(50.0), "dose": np.arange(50) % 3 * 1.5,
                        "y": np.random.default_rng(0).normal(size=50)})
