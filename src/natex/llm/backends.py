@@ -166,7 +166,8 @@ class NullBackend:
       * ``outcomes``: numbers (no clocks, codes or row counters), then the columns
         with two values: a yes/no answer can be an outcome as well.
       * ``forcing``: numbers with six different values or more, except clocks.
-      * ``did_structures``: the ``panel_candidates``.
+      * ``did_structures``: the panels with one row per unit and time; only without any
+        of these the groups whose rows have to be averaged (``cells_to_average``).
       * ``quirks``: "<col>: constant column" for ``n_unique <= 1``;
         "<col>: {pct}% missing" for ``missing_frac > _QUIRK_MISSING``.
       * ``notes`` = "NullBackend heuristics (no LLM)".
@@ -224,6 +225,8 @@ class NullBackend:
         cols = prof.get("columns", [])
         n_rows = int(prof.get("n_rows", 0))
         panel = [tuple(p) for p in prof.get("panel_candidates", [])]
+        averaged = [tuple(p) for p in prof.get("cells_to_average", [])]
+        single = [p for p in panel if p not in averaged]
         time_like = {c["name"] for c in cols if c.get("is_time_like")}
 
         if panel:
@@ -274,7 +277,7 @@ class NullBackend:
             ],
             "did_structures": [
                 {"unit": u, "time": t, "reason": "each unit is observed again and again"}
-                for (u, t) in panel
+                for (u, t) in single or panel
             ],
             "quirks": quirks,
             "notes": "NullBackend heuristics (no LLM)",

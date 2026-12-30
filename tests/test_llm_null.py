@@ -178,6 +178,24 @@ def test_prepare_draws_rows_only_from_very_large_tables_and_never_from_a_panel()
     assert _prepare(panel).subsample is None
 
 
+def test_a_table_of_states_is_not_searched_again_as_a_table_of_zones():
+    """The law is the same in a whole zone, so zones over years are a pair to average as well.
+    The group search tries zones anyway, and with a second pair it described the treated half
+    by the names of its 13 states."""
+    n_states, years = 12, range(2000, 2012)
+    df = pd.DataFrame([(f"s{i}", y, "north" if i < 6 else "south", int(i < 6 and y > 2005))
+                       for i in range(n_states) for y in years],
+                      columns=["state", "year", "zone", "law"])
+    df["wage"] = np.random.default_rng(0).normal(size=len(df))
+
+    def units(frame):
+        found = _understand(frame)["did_structures"]
+        return profile(frame).cells_to_average, [(s["unit"], s["time"]) for s in found]
+
+    assert units(df) == ([("zone", "year")], [("state", "year")])
+    assert units(df.drop(columns="state")) == ([("zone", "year")], [("zone", "year")])
+
+
 def test_search_plan_fake_test_score():
     df = _fake_test_score_df()
     be = NullBackend()
