@@ -22,8 +22,10 @@ An optional LLM sits BESIDE the pipeline as an analyst, never inside the statist
    quirks), propose a declarative **PrepPlan** (drops, filters, encodings, discretization,
    optional seeded subsample — executed ONLY by natex code; the LLM never emits code), and
    rank design candidates into a **SearchPlan** (RDD running variables, DiD unit x time
-   panels). Returns a serializable `IntakeReport`; `report.prepare()` yields a `Dataset`
-   ready for discovery.
+   panels). Filters name values as the file writes them (`"2010-01-01"`, `"Yes"`); the saved
+   plan shows them as natex reads them (2010.0, 1). A plan that leaves no row is refused.
+   Returns a serializable `IntakeReport`; `report.prepare()` yields a `Dataset` ready for
+   discovery.
 2. **`natex.discover(data, design, guidance, search_plan, rng, budget, out)`**: scans
    ranked plan candidates first at full resolution, then the exhaustive remainder derived
    from the bound dataset spec, within budget — and ALWAYS reports what was and wasn't

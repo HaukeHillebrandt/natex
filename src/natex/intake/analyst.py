@@ -334,12 +334,17 @@ def study(
     # identical on every path, so identical seed => identical report.
     subsample_seed = int(rng.integers(2**31 - 1))
 
-    def validate_prep(content: dict) -> PrepPlan:
+    def validate_prep(content: dict) -> tuple[PrepPlan, pd.DataFrame, list[str]]:
         plan = PrepPlan.model_validate(content)
-        plan.validate_against(df)  # spec 6a: validate against the ACTUAL dataframe
-        return plan
+        plan.read_values(df, read_as)
+        if plan.subsample is not None:
+            plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
+        prepared, log = plan.apply(df)  # spec 6a: validated against the ACTUAL dataframe
+        if len(df) and not len(prepared):
+            raise ValueError("no row passes the filters")
+        return plan, prepared, log
 
-    prep_plan: PrepPlan = ask(
+    prep_plan, df2, prep_log = ask(
         GuidanceRequest(
             task="prepare",
             payload={
@@ -352,10 +357,6 @@ def study(
         ),
         validate_prep,
     )
-    if prep_plan.subsample is not None:
-        prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
-
-    df2, prep_log = prep_plan.apply(df)
     for col in prep_plan.drop_cols:
         prof.not_scanned.setdefault(col, "dropped by the preparation plan")
     prof2 = describe(df2)

@@ -77,7 +77,8 @@ TASK_INSTRUCTIONS: dict[str, str] = {
         "Propose a declarative data-preparation plan (column roles, encodings, discretization, "
         "drops, row filters, optional subsample) for the profiled dataset. Several columns may "
         "be outcomes. Gaps are no reason to drop a column or rows: every design uses the rows "
-        "that are complete for its own columns. You may only name existing columns and the "
+        "that are complete for its own columns. Filters name values as the file writes them "
+        "(\"2010-01-01\", \"Yes\"). You may only name existing columns and the "
         "allowed operations in the schema; you never write code, the plan is executed by natex "
         "itself."
     ),

@@ -495,3 +495,41 @@ def test_snooping_warning_advisory_only(tmp_path):
         {"version": 1, "filters": [{"col": "y", "op": ">", "value": 0.0}]}
     )
     assert any(ln.startswith("filter y > 0.0") for ln in report.prep_log)
+
+
+def test_filters_name_values_as_the_table_writes_them():
+    """Reading turns dates, answers and two arms into numbers. An analyst who kept arm 1 got
+    arm 2 instead, "Yes" left no row, and a date ended in a Python error."""
+    rng = np.random.default_rng(0)
+    n = 400
+    when = pd.date_range("2005-01-01", periods=n, freq="W")
+    income = rng.normal(30_000, 5_000, n).round()
+    df = pd.DataFrame({
+        "when": when.strftime("%Y-%m-%d"), "member": rng.choice(["Yes", "No"], n),
+        "arm": rng.integers(1, 3, n), "tier": rng.choice(["gold", "tin", "zinc"], n),
+        "income": [f"${v:,.0f}" for v in income], "x": rng.normal(size=n)})
+
+    def filtered(col, op, value):
+        plan = {"filters": [{"col": col, "op": op, "value": value}]}
+        return study(df, guidance=MockBackend([{"shape": "cross-section"}, plan, {}]),
+                     rng=np.random.default_rng(0))
+
+    for col, op, value, keep in [
+        ("when", ">=", "2010-01-01", when >= "2010-01-01"), ("when", "<", 2010, when < "2010-01-01"),
+        ("member", "==", "Yes", df["member"] == "Yes"), ("member", "in", [False], df["member"] == "No"),
+        ("arm", "in", [1], df["arm"] == 1), ("arm", ">=", 2, df["arm"] == 2),
+        ("tier", "!=", "tin", df["tier"] != "tin"), ("income", ">", "$30,000", income > 30_000),
+    ]:
+        report = filtered(col, op, value)
+        assert report.prep_log[0].endswith(f"{n} -> {keep.sum()} rows")
+        rows = report.prep_plan.apply(typed_frame(df)[0])[0]
+        assert rows["x"].tolist() == df["x"][np.asarray(keep)].tolist(), (col, value)
+    for col, op, value, why in [
+        ("income", ">", "a lot", "neither a number nor a date: 'a lot'"),
+        ("x", ">", [1, 2], "neither a number nor a date: [1, 2]"),
+        ("tier", ">", 3, "filter tier > 3: the column holds text"),
+        ("x", ">", 1e9, "no row passes the filters"),
+    ]:
+        report = filtered(col, op, value)
+        assert why in report.guidance_errors[0] and report.prep_plan.filters == []
+        assert report.prep_log == []

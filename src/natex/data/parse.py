@@ -757,3 +757,21 @@ def read_value(raw: object, date: bool = False) -> float:
     if not np.isfinite(value):
         raise ValueError(f"neither a number nor a date: {raw!r}")
     return value
+
+
+def read_like(raw: object, s: pd.Series, how: str = "") -> object:
+    """A value that somebody names for the column ``s``, as it stands in the table that was read.
+
+    ``how`` is what :func:`typed_frame` says about the column. "2010-01-01" is 2010.0 in a
+    column of dates, "Yes" is 1, and where "2 counts as 1, 1 as 0", 2 is 1.
+    """
+    if not pd.api.types.is_numeric_dtype(s):
+        return raw
+    word = str(raw).strip().lower()
+    if how == "yes/no" and word in TRUE_WORDS | FALSE_WORDS:
+        return float(word in TRUE_WORDS)
+    value = read_value(raw, date=how == "date")
+    if two := re.fullmatch(r"(\S+) counts as 1, (\S+) as 0", how):
+        one, zero = map(float, two.groups())
+        value = (value - zero) / (one - zero)
+    return value
