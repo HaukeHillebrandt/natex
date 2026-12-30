@@ -255,7 +255,7 @@ def run_sc(
     if s is None:
         return FamilyResult("sc", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
-    r = s.reading
+    r, df = s.reading, df.assign(**s.reading.combined)
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in r.policies], "outcomes": s.outcomes,

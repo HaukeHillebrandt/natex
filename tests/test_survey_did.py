@@ -218,6 +218,40 @@ def test_interviews_with_new_people_every_year():
     assert r.key_numbers["ci_low"] < 3.0 < r.key_numbers["ci_high"]
 
 
+def numbered(followed: bool, effect: float = 2.5) -> pd.DataFrame:
+    """The panel of 24 states with ten rows per state and year and only a number for the state:
+    either the same ten groups of people every year or ten new people."""
+    rng = np.random.default_rng(3)
+    d = panel(effect).drop(columns=["treated", "post"])
+    d = d.loc[d.index.repeat(10)].reset_index(drop=True)
+    d["fips"] = 3 * d["state"].str[1:].astype(int) + 1
+    d["age"] = np.tile(np.arange(20, 70, 5), 384) if followed else rng.integers(18, 65, len(d))
+    if followed:
+        d["cell"] = pd.factorize(d["fips"] * 100 + d["age"])[0] + 1
+    d["wage"] += rng.normal(0, 1, len(d))
+    return d.drop(columns="state")
+
+
+@pytest.mark.parametrize("followed", [True, False])
+def test_states_that_are_only_a_number_are_still_the_ones_that_decide(followed):
+    """Every group of people used to count as a decision of its own (40% false alarms), and
+    interviews with new people every year were not compared at all."""
+    r = run_family(numbered(followed), "did")
+    assert r.status == "credible", r.reason
+    k = r.key_numbers
+    assert k["group"].startswith("fips = ") and (k["n_treated"], k["n_control"]) == (6, 18)
+    assert k["ci_low"] < 2.5 < k["ci_high"]
+    assert "fips" in r.diagnostics["units"]
+    assert {p["outcome"] for p in r.diagnostics["pairs"]} == {"wage"} | (
+        set() if followed else {"age"})
+
+
+def test_a_declared_unit_gets_a_warning_when_states_decided():
+    r = run_family(numbered(followed=True), "did", unit="cell", outcomes=("wage",))
+    assert r.key_numbers["n_treated"] == 60
+    assert any("fips" in c and "6 decisions, not 60" in c for c in r.diagnostics["caveats"])
+
+
 def test_firms_that_enter_late_do_not_make_the_panel_untestable():
     """A third of 150 firms appears only later. Handing the grant to other firms at random then
     always hits one that was not there before, and no p-value could be computed."""
@@ -252,21 +286,32 @@ def test_a_dose_set_by_rule_gives_the_effect_per_unit_of_dose():
 
 
 def test_the_helper_columns_of_a_published_panel_do_not_get_in_the_way():
-    """Such tables carry dummies for every year and state, the change and the lag of the
-    policy, logs and trends. All of them used to be crossed and tested as policies."""
+    """Such tables carry dummies for every year, state and region in a year, the columns of an
+    event study, the change and the lag of the policy, logs and a trend for every state. All
+    of them used to be crossed and tested as policies and outcomes."""
     d = panel()
-    by = d.groupby("state")["law"]
-    d = d.assign(claw=by.diff(), law_1=by.shift(1), t=d["year"] - 1994,
-                 since=(d["year"] - 2003).clip(lower=0) * d["law"], area=d["state"].str[1:],
-                 age=d["year"] - 1950 + d["state"].str[1:].astype(int), code=3 + 4 * d["law"],
-                 **{f"y{y}": (d["year"] == y).astype(int) for y in YEARS[1:]},
-                 **{f"d_{s}": (d["state"] == s).astype(int) for s in STATES})
-    r = run_family(d.drop(columns=["treated", "post"]), "did")
+    by, south = d.groupby("state")["law"], d["state"] < "s10"
+    helpers = dict(
+        claw=by.diff(), law_1=by.shift(1), t=d["year"] - 1994, area=d["state"].str[1:],
+        since=(d["year"] - 2003).clip(lower=0) * d["law"],
+        age=d["year"] - 1950 + d["state"].str[1:].astype(int), code=3 + 4 * d["law"],
+        fines=d["law"] * np.random.default_rng(1).integers(1, 9, len(d)),
+        **{f"y{y}": (d["year"] == y).astype(int) for y in YEARS[1:]},
+        **{f"d_{s}": (d["state"] == s).astype(int) for s in STATES},
+        **{f"trend_{s}": (d["state"] == s) * (d["year"] - 1994) for s in STATES},
+        **{f"r{y}_{k}": ((d["year"] == y) & (south == bool(k))).astype(int)
+           for y in YEARS for k in (0, 1)},
+        **{f"lead{k}": d["treated"] * (d["year"] == 2004 - k) for k in range(1, 5)},
+        **{f"lag{k}": d["treated"] * (d["year"] == 2004 + k) for k in range(5)})
+    d = pd.concat([d.drop(columns=["treated", "post"]), pd.DataFrame(helpers)], axis=1)
+    r = run_family(d, "did")
     assert r.status == "credible", r.reason
     assert r.diagnostics["searched"]["policies"] == ["law"]
     assert [p["outcome"] for p in r.diagnostics["pairs"]] == ["wage"]
     skipped = r.diagnostics["searched"]["not_compared"]["law"]
-    assert set(skipped) == {"since", "age"} and "nowhere by itself" in skipped["age"]
+    assert set(skipped) == {"fines"} and "nowhere by itself" in skipped["fines"]
+    roles = r.diagnostics["columns"]
+    assert "straight line" in roles["age"] and "made of state and time" in roles["since"]
     k = r.key_numbers
     assert (k["date"], k["n_treated"], k["n_control"], k["n_pairs"]) == ("2004", 6, 18, 1)
 
