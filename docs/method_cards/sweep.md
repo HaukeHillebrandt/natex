@@ -3,7 +3,7 @@
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `season`, `did`, `local`,
 `findings`, `runner`), figures in `natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
-[--at COL=VALUE=LABEL]`.
+[--outcome COL] [--at COL=VALUE=LABEL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
 **Error rates:** `benchmarks/run_sweep_calibration.py`, results [below](#how-often-it-errs).
 
@@ -18,7 +18,9 @@ at the cutoff is the treatment, everything else that moves there is an effect.
 
 This works on tables where nobody has recorded a treatment, which is most tables. The price is
 the number of questions: hundreds to thousands per table. Nearly all of this card is about
-paying that price honestly.
+paying that price honestly. Whoever knows the outcome can name it with `--outcome`: only
+questions about it are asked then, so the price falls by a factor of ten or more, and a
+smaller effect becomes visible. All other columns are still tested at the place that is found.
 
 ## What is asked
 
@@ -27,10 +29,11 @@ paying that price honestly.
 into one yes/no variable per frequent level, and gaps into "is reported". Dates are read as
 spreadsheets and statistics packages write them (2023Q2, 2010/11, May-23, 196407, days since
 1960), in one column or in several (`year`, `month`). Numbers that only name things, such as a
-district code or a brand number, become categories. A table with one column per year is turned
-into one row per year first; with `--units state` so is a table with one column per state.
-Columns that cannot be used (free text, constants, row numbers) are listed with the reason.
-`designs.plan` then writes down every question:
+district code or a brand number, become categories. A comma means the same in every column: next
+to a price of 0,072 a sugar content of 2,000 is two grams, not two thousand. A table with one
+column per year is turned into one row per year first; with `--units state` so is a table with
+one column per state. Columns that cannot be used (free text, constants, row numbers) are listed
+with the reason. `designs.plan` then writes down every question:
 
 | Design | Question | Compared with |
 |---|---|---|
@@ -45,8 +48,17 @@ Columns that cannot be used (free text, constants, row numbers) are listed with 
 **Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
 measurement. A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the
 yes/no column that it stands for. A limit that moves, such as a drinking age of 18, then 21,
-becomes "minage rises". Both are treatments for the `policy` design and never outcomes, and
+becomes "minage rises". A yes/no column is a law where the units are places (states, counties,
+countries) and at most one step in seven changes it; people and firms also choose such things
+for themselves. All of these are treatments for the `policy` design and never outcomes, and
 they are no groups for `did`: a group is made of units that belong to it all the time.
+
+**Two periods in one column.** A table made for a comparison of two periods often holds the
+answer to "which rows are treated, and when": a column that is the product of two yes/no
+columns, such as `after × high earner`. One of the two is the period and the other the group.
+Names such as "after" or "1981" tell which. Where they do not, the columns do: people before and
+after a reform are alike in most respects, and high and low earners are not. If neither tells,
+no such question is asked, and the reading is written under the finding as an assumption.
 
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.
@@ -150,7 +162,7 @@ policies are corrected as families of their own.
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there | `rd` |
 | no single group | without one of the groups or units most of the change is gone | `rd`, `its`, `did`, `policy`, `waves` |
-| other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone | `rd`, `its`, `waves` |
+| other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open | `rd`, `its`, `waves` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd` |
 | clear size | the 95% interval of the size includes no change | all |
 | parallel before | the gap to the others already changed course before; for `policy`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy` |
@@ -159,9 +171,8 @@ policies are corrected as families of their own.
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
-after the search, or it lies at a value that nothing explains and may be a steep curve or a
-place where kinds of rows meet, or one failed that decides on its own; weak findings appear
-only in the list "Did not hold up".
+after the search, or one failed at a value that nothing explains, or one failed that decides on
+its own; weak findings appear only in the list "Did not hold up".
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree
