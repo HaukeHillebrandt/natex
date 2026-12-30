@@ -33,6 +33,20 @@ def test_one_column_per_year_becomes_one_row_per_year(names):
     assert "20 columns" in note and "2000 to 2019" in note
 
 
+def test_years_with_marks_for_missing_values_are_turned_too():
+    """The World Bank writes .. where a country has no number, which makes its years texts."""
+    wide = _world(lambda y: f"{y} [YR{y}]")
+    whole, _ = longer(wide)
+    texts = wide.astype(object)
+    texts.iloc[:, 2:] = texts.iloc[:, 2:].map("{:,.2f}".format)
+    texts.iloc[4:9, 3:9], texts.iloc[1:, 12] = "..", ".."  # one year has a single number
+    df, note = longer(texts)
+    assert list(df.columns) == list(whole.columns) and "20 columns" in note
+    assert len(df) == 480 - 5 * 6 - 23
+    both = df.merge(whole, on=["Country", "Region", "year"])
+    np.testing.assert_allclose(both["value_x"].astype(float), both["value_y"])
+
+
 def test_several_measures_stay_columns_and_people_get_a_number():
     rng = np.random.default_rng(1)
     df = pd.DataFrame({"sex": rng.choice(["f", "m"], 40), **{
@@ -59,6 +73,11 @@ def test_one_column_per_state_becomes_one_row_per_state_and_period():
     out = stacked(df, "state")
     assert list(out.columns) == ["Time", "state", "value"] and len(out) == 360
     assert out[(out["state"] == "S3") & (out["Time"] == "2008-04-01")]["value"].item() == 31
+    gaps = df.astype(object)
+    gaps.iloc[2:9, 4] = ":"
+    gaps.iloc[9:, 4] = [f"{1000 * v:,.0f}" for v in df.iloc[9:, 4]]
+    out = stacked(gaps, "state")
+    assert len(out) == 353 and out.loc[out["state"] == "S3", "value"].max() == 59_000
     with pytest.raises(ValueError, match="no column of dates"):
         stacked(df.drop(columns="Time"), "state")
 
