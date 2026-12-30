@@ -46,6 +46,7 @@ DESIGN_NAMES = {
     ("its", "jump"): "Interrupted time series", ("its", "kink"): "Interrupted time series",
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
+    ("waves", "jump"): "Difference-in-differences with two periods",
     ("density", "jump"): "Jump in the density", ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
 }
@@ -146,7 +147,8 @@ def lead_figure(
 ) -> FigurePaths:
     """The one picture that shows the effect."""
     plt = mpl()
-    draw = {"did": _draw_did, "policy": _draw_policy, "density": _draw_counts,
+    draw = {"did": _draw_did, "policy": _draw_policy, "waves": _draw_waves,
+            "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     with plt.rc_context(STYLE):
         fig = draw(plt, table, f)
@@ -375,6 +377,65 @@ def _draw_policy(plt, table, f: Finding):
     return fig
 
 
+def _draw_waves(plt, table, f: Finding):
+    """Both groups before and after, every value, and where the group would have gone."""
+    t = f.test
+    v, late, g = table[t.target], table[t.running], table[t.group]
+    e, share = f.evidence["waves"], v.kind == "binary"
+    n = e.counts
+    note = (f"{_design(f)} · {int(n[1].sum()):,} {table.rows_are} with {g.key}, "
+            f"{int(n[0].sum()):,} others")
+    fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
+    cells = [v.values[(g.values == i) & (late.values == j) & np.isfinite(v.values)]
+             for i in (0, 1) for j in (0, 1)]
+    colors, labels = [MUTED, MUTED, SIDES[0], SIDES[1]], ["before", "after"] * 2
+    level = e.means.ravel()
+    if share:
+        error = 1.96 * np.sqrt(level * (1 - level) / n.ravel())
+        for i, color in enumerate(colors):
+            ax.plot([i, i], [level[i] - error[i], level[i] + error[i]], color=color, linewidth=2.4)
+            dots(ax, np.array([i]), level[[i]], color, 60)
+        ax.set_xticks(range(4), labels)
+        ax.set_xlim(-0.5, 3.5)
+    else:
+        raincloud(ax, cells, labels=labels, colors=colors)
+    ax.plot([0, 1], level[:2], color=MUTED, linewidth=2, zorder=4, label="all others")
+    ax.plot([2, 3], level[2:], color=SIDES[1], linewidth=2.4, zorder=4, label=g.key)
+    ax.plot([2, 3], [level[2], level[2] + level[1] - level[0]], color=SIDES[0], linewidth=1.8,
+            dashes=(3, 2), zorder=4, marker="D", markevery=[1], markerfacecolor="white",
+            markersize=7, label=f"{g.key}, if changed like the others")
+    ax.grid(axis="y")
+    ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
+              labelcolor=INK)
+    _format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], g.key)
+    return fig
+
+
+def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
+    """How much both groups changed; the effect is the distance between the two."""
+    from matplotlib.ticker import FuncFormatter
+
+    change = e.means[:, 1] - e.means[:, 0]
+    error = 1.96 * np.hypot(errors[::2], errors[1::2])
+    for i, color in enumerate((MUTED, SIDES[1])):
+        ax.plot([i, i], change[i] + error[i] * np.array([-1, 1]), color=color, linewidth=2.4)
+        dots(ax, np.array([i]), change[[i]], color, 60)
+    ax.axhline(change[0], color=MUTED, linewidth=1.2, dashes=(3, 2), zorder=1)
+    ax.set_xticks([0, 1], ["all others", textwrap.shorten(group, 24, placeholder=" ...")])
+    ax.set_xlim(-0.5, 1.5)
+    ax.grid(axis="y")
+    if v.kind == "binary":
+        show = FuncFormatter(lambda x, _: tick_text(round(100 * x)))
+    elif v.transform == "log10":
+        show = FuncFormatter(lambda x, _: f"{10.0**x:.2g}x")
+    else:
+        show = FuncFormatter(lambda x, _: tick_text(x))
+    ax.yaxis.set_major_formatter(show)
+    unit = ", points" if v.kind == "binary" else ""
+    ax.set_title(f"Change from before to after{unit}", loc="left", color=SOFT_INK)
+
+
 def _draw_counts(plt, table, f: Finding):
     t = f.test
     r = table[t.running]
@@ -428,6 +489,7 @@ def support_figure(
         return None
     plt = mpl()
     where = {"did": "other groups, same date", "policy": "policy re-assigned at random",
+             "waves": "other groups, same periods",
              "its": "other dates", "arrivals": "other dates"}.get(f.test.design, "other cutoffs")
     with plt.rc_context(STYLE):
         fig, (ax, side) = plt.subplots(1, 2, figsize=(10.4, 2.5), width_ratios=(1.5, 1))

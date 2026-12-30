@@ -41,6 +41,7 @@ from natex.sweep.did import (
     held_out_group,
     in_space_placebo,
     movers,
+    two_periods,
 )
 from natex.sweep.local import (
     drop_groups,
@@ -364,6 +365,8 @@ def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding
         return _policy(table, test, r, rng)
     if test.design == "did":
         return _did(table, test, r, rng)
+    if test.design == "waves":
+        return _waves(table, test)
     if test.design in ("density", "arrivals"):
         return _count(table, test, r)
     return _along(table, test, r, rng)
@@ -654,6 +657,73 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                                          "widths": width.estimates, "edges": edges, "counts": z,
                                          "season": season,
                                          "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+
+
+def _later(late: Variable) -> str:
+    """The second of two periods in words: "in 1981", "in wave 2", "afterwards"."""
+    words, (_, _, level) = name_words(late.source), late.key.partition(" = ")
+    if late.transform == "ended" or words & {"after", "post"}:
+        return "afterwards"
+    if not level:
+        return f"with {late.key}"
+    return f"in {level}" if words & {"year", "yr"} else f"in {late.source} {level}"
+
+
+def _waves(table: ColumnTable, t: Test) -> Finding:
+    """Two groups before and after: did one change by more than the other?"""
+    v, late, g = table[t.target], table[t.running], table[t.group]
+    y, a, on = v.values, late.values, g.values
+    e = two_periods(y, a, on, table.pairs)
+    size_of = e.estimate / e.se
+    rivals = {}
+    for o in table.of_kind("binary"):  # the same comparison for every other group
+        if o.transform in ("flag", "level") and o.source not in (v.source, late.source, g.source) \
+                and o.key not in table.products:
+            r = two_periods(y, a, o.values, table.pairs)
+            if np.isfinite(r.p_value):
+                rivals[o.key] = r.estimate / r.se
+    others = np.array(list(rivals.values()))
+    p = float((1 + (np.abs(others) >= abs(size_of)).sum()) / (others.size + 1)) \
+        if others.size >= 3 else float("nan")
+    known = np.isfinite(y) & np.isfinite(a) & np.isfinite(on)
+    drop = drop_groups(lambda keep: two_periods(
+        np.where(keep, y, np.nan), a, on, table.pairs).estimate, known,
+        {k: c for k, c in table.categories.items() if k not in (v.source, g.source)})
+    alike = [x for x in table.of_kind("numeric") if x.source not in (v.source, g.source)
+             and x.key not in table.products and np.isfinite(x.values[known]).mean() > 0.9]
+    plain, fixed = float("nan"), float("nan")
+    if alike and table.pairs is None:
+        rows = known & np.all([np.isfinite(x.values) for x in alike], axis=0)
+        base = np.c_[np.ones(rows.sum()), a[rows], on[rows], a[rows] * on[rows]]
+        more = np.c_[base, *[(x.values[rows] - x.values[rows].mean()) for x in alike]]
+        plain, fixed = (float(np.linalg.lstsq(m, y[rows], rcond=None)[0][3]) for m in (base, more))
+    ratio = _over(fixed, plain)
+    rows_are = table.rows_are
+    checks = [
+        Check("parallel before", None, "only two periods: nobody can see whether the groups moved "
+              "in parallel before"),
+        _placebo(p, others.size, "groups", 1 / (others.size + 1)),
+        _one_group(drop),
+        _verdict("other variables", ratio, ratio > 0.4,
+                 f"remains when {len(alike)} other variables are held fixed",
+                 f"mostly gone when {len(alike)} other variables are held fixed",
+                 "no other variables to hold fixed"),
+        _size(e.ci),
+    ]
+    m = e.means
+    eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))
+    size, interval = _change(v, eff)
+    when = _later(late)
+    return Finding(
+        t, eff, checks, grade_of(checks, comparison=False),
+        f"A {_jump(eff)} in {_the(v, rows_are)} for {g.key} {when}, compared with the others",
+        f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {_level(v, eff.right)} "
+        f"instead of the {_level(v, eff.left)} that the change among the others implies ({size}; "
+        f"95% interval {interval}).",
+        f"This is causal if {g.key} and the others would otherwise have changed alike, which "
+        "two periods cannot show.",
+        comparison=False,
+        evidence={"placebo": others * e.se, "waves": e})
 
 
 def policy_words(v: Variable) -> tuple[str, str]:

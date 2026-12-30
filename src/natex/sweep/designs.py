@@ -4,6 +4,8 @@
 ``its``       any variable against time: interrupted time series
 ``did``       one group against all others, date unknown: difference-in-differences
 ``policy``    a yes/no column that switches on or off for some units: difference-in-differences
+``waves``     two groups before and after, for tables with two periods or a column
+              ``treated × after``: the textbook difference-in-differences
 ``density``   the number of rows along a measured variable: bunching, avoidance
 ``arrivals``  the number of new rows per period, in total and per group
 
@@ -25,6 +27,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from natex.data.parse import name_words
 from natex.sweep.breaks import (
     LR_CRIT_95,
     MAX_BINS,
@@ -36,7 +39,7 @@ from natex.sweep.breaks import (
 )
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw, schedule
-from natex.sweep.did import adoption_effect, group_break
+from natex.sweep.did import adoption_effect, group_break, two_periods
 from natex.sweep.season import cycles_of, seasonal
 
 KINDS = ("jump", "kink")
@@ -262,6 +265,43 @@ def _policy(table: ColumnTable, t: Variable, column: Variable) -> tuple[str, str
     return None
 
 
+BEFORE = {"before", "pre", "baseline"}
+AFTER = {"after", "post", "year", "yr", "wave", "period", "round", "time", "date", "month",
+         "quarter", "followup"}
+
+
+def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]]:
+    """(after, group) pairs that make a two-by-two comparison.
+
+    A column ``treated × after`` declares one. In a table with just two periods every other
+    yes/no column is a group that may have changed differently.
+    """
+    timed = {k for a, k in rel.rules if table[a].kind == "time"}
+
+    def after(v: Variable) -> Variable | None:
+        words = name_words(v.source)
+        if v.kind != "binary" or v.transform != "flag":
+            return None
+        if words & BEFORE:
+            return table.ended(v.key)
+        return v if words & AFTER or v.key in timed else None
+
+    out = []
+    for p, q in table.products.values():
+        for a, g in ((table[p], table[q]), (table[q], table[p])):
+            if (late := after(a)) is not None and after(g) is None:
+                out.append((late, g))
+                break
+    if not table.of_kind("time"):
+        late = [w for v in table.of_kind("binary") if name_words(v.source) & AFTER
+                and (w := after(v)) is not None]
+        for v in table.of_kind("binary") if len(late) == 1 else []:
+            if v.transform in ("flag", "level") and v.key not in table.products and (
+                    v.source != late[0].source):
+                out.append((late[0], v))
+    return list({(a.key, g.key): (a, g) for a, g in out}.values())
+
+
 def plan(
     table: ColumnTable,
     *,
@@ -307,6 +347,15 @@ def plan(
                         for c, lab in where[r.key])
 
     one_series = table.series is not None
+    declared = table.products if targets is None else {}  # treatments, not outcomes
+    if at is None and running is None:
+        for late, g in _waves(table, rel):
+            if groups is None or g in flags:
+                keys = tuple(v.key for v in goal if v.key not in declared
+                             and v.source not in (late.source, g.source)
+                             and not rel.linked(v.key, g.key))
+                if keys and (wanted is None or "waves" in wanted):
+                    jobs.append(Job("waves", late.key, keys, group=g.key))
     for r in (*axes, *short):
         timed = r.kind == "time"
         policies = {v.key: p for v in table.of_kind("binary")
@@ -314,7 +363,7 @@ def plan(
         # a column that follows a rule along r, or that units adopt, is a treatment: its own
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
-              and v.key not in policies]
+              and v.key not in policies and v.key not in declared]
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
             # rows are events, unless there is one per period, or one per unit and period
@@ -440,7 +489,7 @@ def _record(job: Job, target: str, t: BreakTest) -> Test:
 
 def failed_tests(job: Job, reason: str) -> list[Test]:
     """The job's questions, marked as not answered."""
-    kinds = ("jump",) if job.design in ("policy", "density") else KINDS
+    kinds = ("jump",) if job.design in ("policy", "density", "waves") else KINDS
     return [_record(job, key, untestable(k, reason, 0)) for key in job.targets for k in kinds]
 
 
@@ -455,6 +504,8 @@ def run_job(
         return _count_tests(table, job, x[np.isfinite(x)], timed, rng, replicas)
     if job.design == "policy":
         return [_policy_test(table, job, key, rng, replicas) for key in job.targets]
+    if job.design == "waves":
+        return [_waves_test(table, job, key) for key in job.targets]
     out: list[Test] = []
     if job.design == "did":
         g = table[job.group].values
@@ -527,6 +578,15 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
             tests["jump"] = _refine_density(tests["jump"], x, float(edges[1] - edges[0]))
         out += [_record(job, key, t) for t in tests.values()]
     return out
+
+
+def _waves_test(table, job, key) -> Test:
+    e = two_periods(table[key].values, table[job.running].values, table[job.group].values,
+                    table.pairs)
+    nan = float("nan")
+    return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
+                nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
+                int(e.counts[:, 1].sum()), job.label, e.reason)
 
 
 def _policy_test(table, job, key, rng, replicas) -> Test:

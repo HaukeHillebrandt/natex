@@ -21,6 +21,9 @@
                      of "no effect on anyone"), which needs no asymptotics, keeps
                      each unit's autocorrelation intact and works with a single
                      treated unit.
+
+``two_periods``      Two groups, before and after: the textbook case. Did one group
+                     change by more than the other?
 """
 
 from __future__ import annotations
@@ -326,6 +329,62 @@ def movers(
     error = 1.96 / np.sqrt(w_low[0] if big == high[0] else w_high[0])
     rest = float((abs(small) + error) / abs(big))
     return Movers(upper, lower, p, rest) if big == high[0] else Movers(lower, upper, p, rest)
+
+
+@dataclass(frozen=True)
+class TwoPeriods:
+    """How much more one group changed than the other."""
+
+    estimate: float
+    se: float
+    ci: tuple[float, float]
+    p_value: float
+    means: np.ndarray  # rows: the others, the group; columns: before, after
+    counts: np.ndarray
+    reason: str | None = None
+
+
+def two_periods(
+    y: np.ndarray, after: np.ndarray, group: np.ndarray, unit: np.ndarray | None = None,
+    least: int = 8,
+) -> TwoPeriods:
+    """(after - before) in the group minus (after - before) among the others.
+
+    Variances may differ between the four cells (Welch). With ``unit`` (an id per row, -1
+    unknown) of units seen in both periods only their own changes are compared, which
+    removes everything that is fixed about them.
+    """
+    nan = float("nan")
+    y, after, group = (np.asarray(v, dtype=float) for v in (y, after, group))
+    ok = np.isfinite(y) & np.isfinite(after) & np.isfinite(group)
+    if unit is not None:
+        ok &= unit >= 0
+    cells = [[y[ok & (group == g) & (after == a)] for a in (0, 1)] for g in (0, 1)]
+    n = np.array([[c.size for c in row] for row in cells])
+    if n.min() < least:
+        why = f"fewer than {least} rows in one group before or after"
+        return TwoPeriods(nan, nan, (nan, nan), nan, np.full((2, 2), nan), n, why)
+    means = np.array([[c.mean() for c in row] for row in cells])
+    parts = [c for row in cells for c in row]
+    estimate = float(means[1, 1] - means[1, 0] - means[0, 1] + means[0, 0])
+    if unit is not None:
+        d = pd.DataFrame({"u": unit[ok], "g": group[ok], "a": after[ok], "y": y[ok]})
+        wide = d.pivot_table(index="u", columns="a", values=["y", "g"], aggfunc="mean").dropna()
+        change = (wide["y"][1.0] - wide["y"][0.0]).to_numpy()
+        same = (wide["g"][1.0] == wide["g"][0.0]).to_numpy()
+        g = wide["g"][0.0].to_numpy()
+        parts = [change[same & (g == k)] for k in (0, 1)]
+        if min(p.size for p in parts) < least:
+            return two_periods(y, after, group, None, least)
+        estimate = float(parts[1].mean() - parts[0].mean())
+    share = np.array([p.var(ddof=1) / p.size for p in parts])
+    se = float(np.sqrt(share.sum()))
+    if se <= 0:
+        return TwoPeriods(estimate, nan, (nan, nan), nan, means, n, "the outcome does not vary")
+    df = share.sum() ** 2 / float((share**2 / [p.size - 1 for p in parts]).sum())
+    q = float(stats.t.ppf(0.975, df))
+    return TwoPeriods(estimate, se, (estimate - q * se, estimate + q * se),
+                      float(2 * stats.t.sf(abs(estimate / se), df)), means, n)
 
 
 # ---------------------------------------------------------------------------------------

@@ -377,7 +377,8 @@ def sweep(
         None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
     ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, its, did, policy, density, arrivals (repeatable)"
+        None, "--design", help="only these: rd, its, did, policy, waves, density, arrivals "
+        "(repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),

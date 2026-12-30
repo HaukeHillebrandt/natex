@@ -1,0 +1,77 @@
+"""The textbook difference-in-differences: two groups, before and after."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.report.style import mpl
+from natex.sweep.columns import build_table
+from natex.sweep.designs import plan
+from natex.sweep.figures import lead_figure
+from natex.sweep.runner import sweep
+
+
+def _houses(effect=-14.0, n=1600, seed=0):
+    """Sales in two years; an incinerator is built in between, near some of the houses."""
+    rng = np.random.default_rng(seed)
+    late, near = rng.random(n) < 0.5, rng.random(n) < 0.35
+    rooms = rng.poisson(6, n)
+    return pd.DataFrame({
+        "year": np.where(late, 1981, 1978), "near": np.where(near, "yes", "no"), "rooms": rooms,
+        "price": 80 + 4 * rooms + 18 * late - 9 * near + effect * late * near
+        + rng.normal(0, 15, n),
+        "age": rng.gamma(2, 9, n), "brick": rng.random(n) < 0.4, "baths": rng.poisson(1.8, n)})
+
+
+def test_two_years_and_a_group_are_a_difference_in_differences():
+    df = _houses()
+    jobs = [j for j in plan(build_table(df)) if j.design == "waves"]
+    assert {(j.running, j.group) for j in jobs} == {
+        ("year = 1981", "near"), ("year = 1981", "brick")}
+    out = sweep(df, replicas=199)
+    lead = next(f for f in out.findings if f.test.design == "waves")
+    assert (lead.test.target, lead.test.group) == ("price", "near")
+    assert lead.effect.ci[0] < -14 < lead.effect.ci[1]
+    assert lead.grade == "moderate"  # two periods cannot show that the groups moved in parallel
+    assert "that the change among the others implies" in lead.sentence
+    assert "two periods" in lead.assumption
+
+
+def test_without_an_effect_there_is_no_finding():
+    alarms = 0
+    for seed in range(12):
+        out = sweep(_houses(effect=0, n=500, seed=seed), replicas=99, designs=["waves"])
+        alarms += bool(out.findings)
+    assert alarms <= 2
+
+
+def test_a_product_column_declares_the_comparison():
+    """Workers' compensation: ``after``, ``high`` and ``after_high``, but no date."""
+    rng = np.random.default_rng(1)
+    n = 2000
+    after, high = rng.random(n) < 0.5, rng.random(n) < 0.4
+    df = pd.DataFrame({"after": after * 1, "high": high * 1, "after_high": after * high * 1,
+                       "weeks": np.exp(1 + 0.3 * high + 0.35 * after * high
+                                       + rng.normal(0, 0.9, n)),
+                       "male": (rng.random(n) < 0.7) * 1, "age": rng.normal(40, 10, n)})
+    jobs = [j for j in plan(build_table(df)) if j.design == "waves"]
+    assert [(j.running, j.group) for j in jobs] == [("after", "high")]
+    lead = sweep(df, replicas=199).findings[0]
+    assert lead.test.design == "waves" and lead.test.target == "weeks"
+
+
+def test_the_interaction_of_two_traits_is_no_before_and_after():
+    rng = np.random.default_rng(2)
+    black, female = rng.random(900) < 0.5, rng.random(900) < 0.5
+    df = pd.DataFrame({"black": black * 1, "female": female * 1, "blckfem": black * female * 1,
+                       "wage": rng.normal(20, 4, 900)})
+    assert not [j for j in plan(build_table(df)) if j.design == "waves"]
+
+
+def test_the_figure_shows_all_four_groups_of_values(tmp_path):
+    pytest.importorskip("matplotlib")
+    out = sweep(_houses(), replicas=199)
+    lead = next(f for f in out.findings if f.test.design == "waves")
+    paths = lead_figure(out.table, lead, tmp_path)
+    assert paths.png.stat().st_size > 20_000
+    mpl().close("all")

@@ -99,6 +99,7 @@ class ColumnTable:
     copies: dict[str, tuple[str, np.ndarray, np.ndarray]] = field(default_factory=dict)
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
+    pairs: np.ndarray | None = None  # unit of every row when units are seen twice, -1 unknown
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
@@ -288,6 +289,19 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
     return best
 
 
+def _find_pairs(df: pd.DataFrame, table: ColumnTable) -> np.ndarray | None:
+    """The same people asked twice: a column in which nearly every value occurs in two rows."""
+    for col in df.columns:
+        s = df[col]
+        if str(col) in table.skipped and "ignored" in table.skipped[str(col)] or (
+                pd.api.types.is_float_dtype(s) and not (name_words(str(col)) & ID_WORDS)):
+            continue
+        size = s.map(s.value_counts())
+        if s.notna().sum() >= 20 and (size[s.notna()] == 2).mean() >= 0.9:
+            return np.where(s.notna(), pd.factorize(s)[0], -1)
+    return None
+
+
 def _find_series(table: ColumnTable) -> str | None:
     """The axis of a single series: (almost) every row is a step of its own and the steps
     follow each other regularly, unlike the dates of independent events. Time comes first;
@@ -458,6 +472,7 @@ def build_table(
         _drop_unit_numbers(table, keep)
     else:
         table.series = _find_series(table)
+        table.pairs = _find_pairs(df, table)
     _set_copies_aside(table, keep)
     return table
 
