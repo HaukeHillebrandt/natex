@@ -601,15 +601,19 @@ def main() -> None:
     p.add_argument("--only", nargs="*", help="names of table makers (default: all)")
     p.add_argument("--runs", type=int, help="tables per case (default: 12 to 40)")
     p.add_argument("--workers", type=int, default=os.cpu_count())
+    p.add_argument("--resume", action="store_true", help="keep the runs that --out has already")
     p.add_argument("--show", type=Path, nargs="+", help="print the table of finished runs")
     a = p.parse_args()
     if a.show:
         print(show(a.show))
         return
-    jobs = [(i, s) for i, c in enumerate(CASES) if not a.only or c.make.__name__ in a.only
-            for s in range(a.runs or c.runs)]
+    rows = json.loads(a.out.read_text()) if a.resume and a.out.exists() else []
+    have = {(r["case"], r["seed"]) for r in rows}
+    # one table of every case, then the second of every case: a stopped run is of use, too
+    jobs = sorted(((i, s) for i, c in enumerate(CASES) if not a.only or c.make.__name__ in a.only
+                   for s in range(a.runs or c.runs) if (c.says, s) not in have),
+                  key=lambda job: job[::-1])
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    rows = []
     with ProcessPoolExecutor(a.workers) as pool:
         for done in as_completed([pool.submit(run, *job) for job in jobs]):
             rows.append(done.result())
