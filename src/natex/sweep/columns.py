@@ -108,6 +108,7 @@ class ColumnTable:
     categories: dict[str, np.ndarray] = field(default_factory=dict)
     units: dict[str, np.ndarray] = field(default_factory=dict)  # column -> level id (-1 missing)
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
+    rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
 
     @property
     def cluster(self) -> np.ndarray | None:
@@ -234,8 +235,13 @@ def _split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
 
 
 def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
-    """A (unit, time) pair that identifies rows and repeats every unit over time."""
+    """A (unit, time) pair that identifies rows and repeats every unit over time.
+
+    Names and declared ids come before other whole numbers: sales of 12 in one
+    state and 13 in another can identify the rows of a year just as well.
+    """
     best: Panel | None = None
+    rank = (False, 0)
     for tv in table.of_kind("time"):
         for col in df.columns:
             if col == tv.source or col in table.skipped and "ignored" in table.skipped[col]:
@@ -260,8 +266,9 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
             if (pairs.groupby("t")["u"].transform("size") >= 2).mean() < 0.5:
                 continue
             found = Panel(str(col), tv.source, int(n_units), int(np.unique(tv.values[keep]).size))
-            if best is None or found.n_units > best.n_units:
-                best = found
+            named = not pd.api.types.is_numeric_dtype(s) or bool(_words(col) & _ID_WORDS)
+            if (named, found.n_units) > rank:
+                best, rank = found, (named, found.n_units)
     return best
 
 
@@ -271,9 +278,11 @@ def build_table(
     ignore: list[str] | tuple[str, ...] = (),
     max_levels: int = 25,
     min_level_rows: int | None = None,
+    rows: str = "rows",
 ) -> ColumnTable:
     """Read every column of ``df`` into scannable variables.
 
+    ``rows`` is what the rows are called in sentences ("models", "patients").
     ``max_levels`` caps the category indicators per column (most frequent
     first; the cut is reported in ``notes``). ``min_level_rows`` is the
     support a level, a missingness indicator or its complement needs
@@ -285,7 +294,7 @@ def build_table(
         raise ValueError(f"ignored columns not in the table: {unknown}")
     n = len(df)
     support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
-    table = ColumnTable(n=n, variables=[], skipped={}, notes=[])
+    table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
     seen: dict[bytes, Variable] = {}
 
     def add(v: Variable) -> None:

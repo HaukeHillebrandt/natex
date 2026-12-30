@@ -233,21 +233,22 @@ def plan(
             add("density", r, [ROWS])
             continue
         add("arrivals", r, [ROWS, *[f"{ROWS}: {g.key}" for g in flags if g.source != r.source]])
-        policies = {}
-        if at is None:
-            for g in flags:
-                unit = _policy_units(table, r, g)
-                if unit is not None:
-                    policies[g.key] = unit
+        policies = {v.key: _policy_units(table, r, v) for v in table.of_kind("binary")}
+        single = None if table.panel is None else table.panel.unit
+
+        def is_rate(v: Variable, g: Variable) -> bool:
+            """One unit's yes/no column switches once; that is not a share that jumps."""
+            return v.kind != "binary" or g.source not in (single, policies.get(v.key))
+
         for g in flags:
             keys = [v.key for v in ys if eligible(v, g)]
-            if g.key in policies:
+            if at is None and policies.get(g.key) is not None:
                 add("policy", r, keys, group=g.key, unit=policies[g.key])
             else:
-                add("did", r, keys, group=g.key)
+                add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
         for g in table.unit_flags:
             if groups is None:
-                add("did", r, [v.key for v in ys if eligible(v, g)], group=g.key)
+                add("did", r, [v.key for v in ys if eligible(v, g) and is_rate(v, g)], group=g.key)
     return jobs
 
 
@@ -296,6 +297,12 @@ def _record(job: Job, target: str, t: BreakTest) -> Test:
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason)
+
+
+def failed_tests(job: Job, reason: str) -> list[Test]:
+    """The job's questions, marked as not answered."""
+    kinds = ("jump",) if job.design in ("policy", "density") else KINDS
+    return [_record(job, key, _untestable(k, reason, 0)) for key in job.targets for k in kinds]
 
 
 def run_job(
@@ -348,16 +355,20 @@ def run_job(
 
 
 def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
+    """Rows per period or per bin. Any bell-shaped density bends, so along a measured
+    variable only jumps are searched; along time a bend is a change of pace."""
+    kinds = KINDS if timed else ("jump",)
     if x.size < 50 or np.unique(x).size < 15:
         why = "fewer than 50 rows or 15 distinct values"
         return [_record(job, key, _untestable(k, why, x.size)) for key in job.targets
-                for k in KINDS]
+                for k in kinds]
     edges = _align(count_grid(x, timed), job.at)
     if timed and edges.size > 12:
         edges = edges[:-1]  # the newest period is still filling up
     n = np.histogram(x, edges)[0]
     grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
-                        end=edges[1:], serial=timed, min_side=5, min_bins=5, at=job.at)
+                        end=edges[1:], serial=timed, kinds=kinds, min_side=5, min_bins=5,
+                        at=job.at)
     out = []
     for key in job.targets:
         c = counts(x, edges)
@@ -366,7 +377,7 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
             g = table[key.removeprefix(f"{ROWS}: ")].values[np.isfinite(table[job.running].values)]
             c, total = counts(x, edges, g == 1), int((g == 1).sum())
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
-            k: _untestable(k, "fewer than 50 rows in the group", total) for k in KINDS}
+            k: _untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
         out += [_record(job, key, t) for t in tests.values()]
     return out
 

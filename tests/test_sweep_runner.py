@@ -63,6 +63,41 @@ def test_distractors_stay_out(planted):
     assert len(noise) <= 1
 
 
+def test_the_changed_variable_as_the_axis_is_a_mirror_image_not_a_finding(planted):
+    assert not any(f.test.running == "earnings" for f in planted.findings)
+    mirrored = planted.tests.query("running == 'earnings' and target == 'score'")
+    assert len(mirrored) and mirrored.q_value.min() < 0.05  # logged, but not sold
+    assert any("mirror" in n for n in planted.notes)
+
+
+def test_a_policy_panel_leads_with_the_outcome_not_with_the_policy_itself():
+    rng = np.random.default_rng(3)
+    rows = []
+    for i in range(24):
+        first, level = (2006 + int(rng.integers(0, 5)) if i < 8 else 9999), rng.normal(0, 3)
+        rows += [(f"S{i:02d}", y, "yes" if y >= first else "no",
+                  50 + level + 0.4 * (y - 2000) + 4 * (y >= first) + rng.normal(0, 1.5))
+                 for y in range(2000, 2018)]
+    df = pd.DataFrame(rows, columns=["state", "year", "ban", "admissions"])
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199)
+    top = out.findings[0]
+    assert (top.test.design, top.test.group, top.test.target) == ("policy", "ban", "admissions")
+    assert top.effect.ci[0] < 4 < top.effect.ci[1]
+    assert not any(f.test.target == "ban" for f in out.findings)
+
+
+def test_one_failing_computation_does_not_lose_the_sweep(monkeypatch):
+    from natex.sweep import runner
+
+    def broken(table, test, rng):
+        raise np.linalg.LinAlgError("singular")
+
+    monkeypatch.setattr(runner, "examine", broken)
+    out = sweep(_planted(n=1200), rng=np.random.default_rng(1), replicas=99)
+    assert len(out.tests) > 400 and out.findings == []
+    assert any("singular" in n for n in out.notes)
+
+
 def test_pure_noise_yields_nothing_strong():
     found = 0
     for seed in range(3):

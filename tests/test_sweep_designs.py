@@ -138,3 +138,19 @@ def test_benjamini_hochberg_ignores_untestable_rows():
     q = benjamini_hochberg(np.array([0.001, np.nan, 0.02, 0.9]))
     np.testing.assert_allclose(q[[0, 2, 3]], [0.003, 0.03, 0.9])
     assert np.isnan(q[1])
+
+
+def test_the_density_is_searched_for_jumps_not_for_bends():
+    df = pd.DataFrame({"staff": np.random.default_rng(0).poisson(30, 2000), "z": np.arange(2000)})
+    table = build_table(df)
+    job = next(j for j in plan(table, designs=["density"]) if j.running == "staff")
+    assert {t.kind for t in run_job(table, job, np.random.default_rng(1), replicas=99)} == {"jump"}
+
+
+def test_a_single_unit_is_not_tested_against_yes_no_columns():
+    # one unit switching from no to yes once is not a rate that "jumps"
+    rows = [(f"s{i}", 2000 + t, "yes" if i < 5 and t >= 6 + i else "no", float(i + t))
+            for i in range(12) for t in range(18)]
+    table = build_table(pd.DataFrame(rows, columns=["state", "year", "ban", "sales"]))
+    single = [j for j in plan(table, designs=["did"]) if j.group.startswith("state = ")]
+    assert single and all(j.targets == ("sales",) for j in single)

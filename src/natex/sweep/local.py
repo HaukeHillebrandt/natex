@@ -228,38 +228,48 @@ class Placebo:
     cutoffs: np.ndarray
     effects: np.ndarray
     p_value: float  # rank of the real effect among the placebos (NaN with fewer than 5)
+    own: float  # the real effect, measured with the placebos' window
 
 
 def placebo_cutoffs(
-    x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float, effect: float, *,
+    x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float, *,
     max_cutoffs: int = 40, weight: np.ndarray | None = None, rho: float = 0.0,
 ) -> Placebo:
-    """Re-estimate at other cutoffs, using only rows from that cutoff's own side."""
+    """Re-estimate at other cutoffs, using only rows from that cutoff's own side.
+
+    Like is compared with like: every placebo keeps at least 60% of the window on
+    both of its sides, which takes a narrower window than ``h`` when the data end
+    soon, and the real effect is measured again with that window.
+    """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, weight = x[ok], y[ok], _take(weight, ok)
     least = MIN_SIDE if weight is None else 5
+    nan = float("nan")
+    before, after = np.sort(c - x[x < c]), np.sort(x[x >= c] - c)
+    if min(before.size, after.size) < least or not h > 0:
+        return Placebo(np.zeros(0), np.zeros(0), nan, nan)
+    enough = float(max(before[least - 1], after[least - 1])) * (1 + 1e-9)
+    h = max(min(h, float(max(before[-1], after[-1])) / 3), enough)
+    real = _estimate(x, y, c, kind, h, 1, None, weight, rho)
+    own = nan if real is None else float(real[0])
     at, eff = [], []
     for side in (x < c, x >= c):
         xs, ys = x[side], y[side]
-        if xs.size < 2 * least:
-            continue
-        order = np.sort(xs)
-        inner = np.unique(order[least:-least])
+        values = np.unique(xs)
+        inner = values[(values >= values[0] + 0.6 * h) & (values <= values[-1] - 0.6 * h)]
+        k = max(1, int(round(max_cutoffs * xs.size / x.size)))
         if inner.size == 0:
             continue
-        k = max(1, int(round(max_cutoffs * xs.size / x.size)))
         for q in np.unique(inner[np.linspace(0, inner.size - 1, k).round().astype(int)]):
-            if q == c:
-                continue
             fit = _estimate(xs, ys, q, kind, h, 1, None, _take(weight, side), rho)
             if fit is not None and min(fit[5], fit[6]) >= least and np.isfinite(fit[0]):
                 at.append(float(q))
                 eff.append(float(fit[0]))
     effects = np.array(eff)
-    p = float("nan")
-    if effects.size >= 5 and np.isfinite(effect):
-        p = (1 + int((np.abs(effects) >= abs(effect)).sum())) / (effects.size + 1)
-    return Placebo(np.array(at), effects, float(p))
+    p = nan
+    if effects.size >= 5 and np.isfinite(own):
+        p = (1 + int((np.abs(effects) >= abs(own)).sum())) / (effects.size + 1)
+    return Placebo(np.array(at), effects, float(p), own)
 
 
 @dataclass(frozen=True)

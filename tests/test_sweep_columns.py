@@ -151,3 +151,13 @@ def test_panel_structure_is_found_for_string_and_integer_units():
         assert t.panel is not None
         assert (t.panel.unit, t.panel.time) == ("state", "year")
     assert build_table(_models()).panel is None
+
+
+def test_a_named_unit_beats_a_whole_number_that_happens_to_identify_the_rows():
+    rows = [(f"s{i}", 2000 + t, i + t) for i in range(12) for t in range(18)]
+    table = build_table(pd.DataFrame(rows, columns=["state", "year", "sales"]))
+    assert (table.panel.unit, table.panel.time) == ("state", "year")
+    table = build_table(pd.DataFrame(rows, columns=["state", "year", "sales"])
+                        .assign(state=[int(r[0][1:]) for r in rows])
+                        .rename(columns={"state": "state_id"}))
+    assert table.panel.unit == "state_id"

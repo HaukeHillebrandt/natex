@@ -27,7 +27,16 @@ import pandas as pd
 
 from natex.jsonutil import jsonable
 from natex.sweep.columns import ColumnTable, build_table, dates_to_decimal_years
-from natex.sweep.designs import Job, Relations, Test, benjamini_hochberg, plan, relations, run_job
+from natex.sweep.designs import (
+    Job,
+    Relations,
+    Test,
+    benjamini_hochberg,
+    failed_tests,
+    plan,
+    relations,
+    run_job,
+)
 from natex.sweep.findings import GRADES, Finding, examine, name_of
 
 CHUNK = 12  # targets per unit of work
@@ -104,11 +113,16 @@ def _start(table: ColumnTable) -> None:
 
 
 def _work(args):
+    """One unit of work. A failed computation costs its own answer, not the whole sweep."""
     what, item, rng, replicas = args
     with _one_thread():
-        if what == "examine":
-            return examine(_TABLE, item, rng)
-        return run_job(_TABLE, item, rng, replicas=replicas)
+        try:
+            if what == "examine":
+                return examine(_TABLE, item, rng)
+            return run_job(_TABLE, item, rng, replicas=replicas)
+        except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
+            why = f"computation failed: {type(e).__name__}: {e}"
+            return why if what == "examine" else failed_tests(item, why)
 
 
 def _map(table: ColumnTable, tasks: list, workers: int) -> list:
@@ -167,6 +181,33 @@ def _events(hits: list[Test], rel: Relations) -> list[Event]:
     return events
 
 
+def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Event], int]:
+    """Drop breaks that only show another one from behind.
+
+    When y jumps at x = c, then along y the share of rows with x > c jumps too,
+    and so does everything else that changed at c. Such a break runs along a
+    variable that a clearer event changed, towards a variable of that same event.
+    Nothing moves time, so breaks along time are never mirrors.
+    """
+    def moved(e: Event) -> set[str]:
+        return {table[t.target].source for t in e.members if t.target in table}
+
+    def involved(e: Event) -> set[str]:
+        axes = {table[k].source for k in (e.lead.running, e.lead.group) if k is not None}
+        return axes | moved(e)
+
+    keep = []
+    for e in events:
+        if e.lead.design == "rd" and not e.lead.label:
+            axis, seen = table[e.lead.running].source, moved(e)
+            clearer = [o for o in events if o is not e and axis in moved(o) and (
+                table[o.lead.running].kind == "time" or o.lead.p_value < e.lead.p_value)]
+            if any(seen <= involved(o) for o in clearer):
+                continue
+        keep.append(e)
+    return keep, len(events) - len(keep)
+
+
 def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float, str | None]]:
     """Known cutoffs, translated to the scale each variable is scanned on."""
     out = []
@@ -196,6 +237,7 @@ def sweep(
     max_findings: int = 40,
     replicas: int = 499,
     workers: int = 1,
+    rows: str = "rows",
     name: str = "table",
     about: str = "",
 ) -> SweepResult:
@@ -210,6 +252,8 @@ def sweep(
         ``("published", "2022-11-30", "ChatGPT is released")``.
     fdr : expected share of false alarms among the reported breaks.
     workers : processes; the result does not depend on it.
+    rows : what one row is, in the plural, for the sentences ("models", "patients").
+    name, about : title and a one-sentence description of the data for the report.
 
     Returns
     -------
@@ -218,7 +262,7 @@ def sweep(
     """
     rng = np.random.default_rng(0) if rng is None else rng
     workers = max(1, min(int(workers), os.cpu_count() or 1))
-    table = build_table(df, ignore=list(ignore))
+    table = build_table(df, ignore=list(ignore), rows=rows)
     rel = relations(table)
     known = _cutoffs(df, table, at)
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
@@ -258,6 +302,10 @@ def sweep(
         if t.q_value <= fdr:
             by_place[(t.design, t.running, t.group, t.label)].members.append(t)
 
+    events, mirrored = _without_mirrors(table, events)
+    if mirrored:
+        notes.append(f"{mirrored} breaks are mirror images of the findings (the variable that "
+                     "changed, used as the axis) and are only listed in tests.csv")
     findings = _examine_events(table, events, rng, workers, max_findings, notes)
     tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
                           (("search", searched), ("known", named), ("linked", linked))
@@ -275,7 +323,12 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
                 best.setdefault(t.target, t)
         picks += [(e, t) for t in list(best.values())[:3]]
     tasks = [("examine", t, g, 0) for (_, t), g in zip(picks, rng.spawn(len(picks)))]
-    done = list(zip(picks, _map(table, tasks, workers)))
+    done = []
+    for (e, t), result in zip(picks, _map(table, tasks, workers)):
+        if isinstance(result, str):
+            notes.append(f"could not check {t.target} along {t.running}: {result}")
+        else:
+            done.append(((e, t), result))
     findings = []
     for e in events:
         mine = [f for (owner, _), f in done if owner is e and np.isfinite(f.effect.estimate)]
@@ -297,7 +350,8 @@ def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding]) -> l
     out += [f.headline for f in rest]
     told = {lead.test.target, e.rule, *(f.test.target for f in rest)}
     more = [t.target for t in e.members if t.target not in told]
-    names = list(dict.fromkeys(name_of(table[k]) if k in table else k for k in more))
+    names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k
+                               for k in more))
     if names:
         shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
         out.append(f"also changing here: {shown}")

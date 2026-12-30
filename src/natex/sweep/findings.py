@@ -103,13 +103,34 @@ def round_number_in(lo: float, hi: float) -> float:
     return lo
 
 
-def name_of(v: Variable) -> str:
+def name_of(v: Variable, rows: str = "rows") -> str:
     """How a variable is called in a sentence."""
     if v.kind != "binary":
         return v.key
     if v.transform == "reported":
-        return f"share of rows that report {v.source}"
-    return f"share of rows with {v.key}"
+        return f"share of {rows} that report {v.source}"
+    return f"share of {rows} with {v.key}"
+
+
+def _the(v: Variable, rows: str) -> str:
+    return f"the {name_of(v, rows)}" if v.kind == "binary" else v.key
+
+
+def _average(v: Variable, rows: str) -> str:
+    """Subject of a sentence that takes a singular verb whatever the column is called."""
+    if v.kind == "binary":
+        return _the(v, rows)
+    return f"the typical value of {v.key}" if v.transform == "log10" else (
+        f"the average of {v.key}")
+
+
+def _cap(s: str) -> str:
+    return s[:1].upper() + s[1:]
+
+
+def _over(a: float, b: float) -> float:
+    """a / b, NaN when that is undefined."""
+    return float(a / b) if np.isfinite(a) and np.isfinite(b) and b != 0 else float("nan")
 
 
 def cut_words(r: Variable, t: Test) -> str:
@@ -284,7 +305,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     fit = local_fit(sx, sy, c, t.kind, unit=unit, **series)
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
-    fake = placebo_cutoffs(sx, sy, c, t.kind, h, fit.estimate, **series)
+    fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
     held = held_out_check(x, y, t.kind, rng, serial=timed, unit=unit)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
@@ -299,7 +320,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
     raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
     if timed:
-        kept = {k: with_categories(x, y, c, t.kind, h, a) / raw for k, a in others.items()
+        kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
                 if np.unique([str(q) for q in a[near]]).size > 1}
         checks.append(_others("mix of rows", kept, "categories"))
     else:
@@ -309,34 +330,41 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         for a in axes[:8]:
             both = ok & np.isfinite(a.values)
             base = with_control(x[both], y[both], c, t.kind, h, rng.random(int(both.sum())))
-            kept[a.key] = with_control(x, y, c, t.kind, h, a.values) / base
+            kept[a.key] = _over(with_control(x, y, c, t.kind, h, a.values), base)
         checks.append(_others("other variables", kept, "other variables"))
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
-    at, what = cut_words(r, t), name_of(v)
+    at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
+    where = f"in {at}" if timed else f"at {r.key} = {at}"
     if t.kind == "jump":
-        verb = "jumps" if e.estimate > 0 else "drops"
-        where = f"in {at}" if timed else f"at {r.key} = {at}"
-        headline = f"{_cap(what)} {verb} {where}"
+        headline = f"A {_jump(e)} in {_the(v, rows)} {where}"
         side = ("just before", "just after") if timed else ("just below", "just above")
-        sentence = (f"{_cap(what)} goes from {_level(v, e.left)} {side[0]} to "
+        sentence = (f"{_cap(_average(v, rows))} goes from {_level(v, e.left)} {side[0]} to "
                     f"{_level(v, e.right)} {side[1]} {'' if timed else 'that point ' }"
                     f"({size}; 95% interval {interval}).")
     else:
-        where = f"in {at}" if timed else f"at {r.key} = {at}"
-        headline = f"The trend in {what} bends {where}"
-        sentence = (f"The slope of {what} changes from {_slope(v, r, e.left)} to "
+        headline = f"The trend in {_the(v, rows)} bends {_bend(e)} {where}"
+        sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left)} to "
                     f"{_slope(v, r, e.right)}.")
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
-        "This is causal if rows just below and just above that point would otherwise be alike."
+        f"This is causal if {rows} just below and just above that point would otherwise be alike."
     )
     return Finding(t, e, checks, grade_of(checks, comparison=not timed), headline,
                    " ".join(sentence.split()), assumption,
-                   evidence={"placebo": fake.effects, "widths": width.estimates,
+                   evidence={"placebo": fake.effects, "placebo_own": fake.own,
+                             "widths": width.estimates,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+
+
+def _jump(e: Effect) -> str:
+    return "jump" if e.estimate > 0 else "drop"
+
+
+def _bend(e: Effect) -> str:
+    return "upward" if e.estimate > 0 else "downward"
 
 
 def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Check:
@@ -362,8 +390,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     for m in (0.4, 0.6, 0.8):
         near = np.abs(s.center - c) <= m * reach
         estimates[m] = gap_effect(_subset(s, near), c, t.kind, drift=drift).estimate
-    ratio = np.array([e / gap.estimate for m, e in estimates.items() if m != 1.0
-                      and np.isfinite(e)])
+    ratio = np.array([_over(e, gap.estimate) for m, e in estimates.items() if m != 1.0])
+    ratio = ratio[np.isfinite(ratio)]
     held = held_out_group(x, y, flag, t.kind, rng)
     own = table.categories.get(g.source)
     if own is None and table.panel is not None and g.source == table.panel.unit:
@@ -403,21 +431,22 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     right = treated.right
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
-    at, what = cut_words(r, t), name_of(v)
+    at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
     if t.kind == "jump":
-        headline = (f"{_cap(what)} {'jumps' if e.estimate > 0 else 'drops'} for {g.key} in {at}, "
-                    "but not for the others")
-        sentence = (f"From {at} on, {what} for {g.key} is {_level(v, e.right)} instead of the "
-                    f"{_level(v, e.left)} that all other rows imply ({size}; 95% interval "
-                    f"{interval}).")
+        headline = f"A {_jump(e)} in {_the(v, rows)} for {g.key} in {at}, but not for the others"
+        sentence = (f"From {at} on, {_average(v, rows)} for {g.key} is {_level(v, e.right)} "
+                    f"instead of the {_level(v, e.left)} that all other {rows} imply ({size}; "
+                    f"95% interval {interval}).")
     else:
-        headline = f"From {at}, {what} for {g.key} pulls {'ahead' if e.estimate > 0 else 'back'}"
-        sentence = (f"After {at} the slope of {what} for {g.key} is {_slope(v, r, e.right)} instead "
-                    f"of the {_slope(v, r, e.left)} that all other rows imply.")
+        headline = (f"The trend in {_the(v, rows)} for {g.key} bends {_bend(e)} in {at}, but not "
+                    "for the others")
+        sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
+                    f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
+                    f"other {rows} imply.")
     return Finding(t, e, checks, grade_of(checks, comparison=True), headline, sentence,
                    f"This is causal if {g.key} would otherwise have kept moving in parallel with "
-                   "the other rows.",
+                   f"the other {rows}.",
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "parallel": gap.parallel, "gap_line": gap.line})
@@ -443,7 +472,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
     fit = local_fit(center, z, t.cutoff, t.kind, **series)
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
-    fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, fit.estimate, **series)
+    fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     checks = [
         _sharp(t), _window(width.estimates, width.stable),
         _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
@@ -451,7 +480,8 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)
-    who = "rows" if group is None else f"rows with {group}"
+    rows = table.rows_are
+    who = rows if group is None else f"{rows} with {group}"
     width_of = float(edges[1] - edges[0])
     per = {1 / 12: "per month", 0.25: "per quarter", 0.5: "per half-year", 1.0: "per year"}
     unit = per.get(width_of, "per period") if timed and r.transform == "date" else "per bin"
@@ -469,12 +499,12 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
-        "Rows pile up on one side of a point when someone responds to it, or when values are "
-        "rounded."
+        f"{_cap(rows)} pile up on one side of a point when someone responds to it, or when "
+        "values are rounded."
     )
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
-                   assumption, evidence={"placebo": fake.effects, "widths": width.estimates,
-                                         "edges": edges, "counts": z,
+                   assumption, evidence={"placebo": fake.effects, "placebo_own": fake.own,
+                                         "widths": width.estimates, "edges": edges, "counts": z,
                                          "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 
@@ -491,7 +521,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         for u in treated[:12]:
             m = args[0] != u
             again = adoption_effect(*(a[m] for a in args), rng, permutations=19)
-            without[u] = again.estimate / e.estimate
+            without[u] = _over(again.estimate, e.estimate)
     kept = [q for q in without.values() if np.isfinite(q)]
     path_k, path_gap = e.path["event_time"], e.path["gap"]
     before = path_gap[path_k < 0]
@@ -517,17 +547,13 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     size, interval = _change(v, eff)
     n = e.n_treated + e.n_control
     first = r.show(float(e.trajectories["adoption"][0]))
-    what = name_of(v)
-    headline = f"{_cap(what)} is {size} once {policy.key} switches on"
+    rows = table.rows_are
+    headline = (f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {policy.key} "
+                "switches on")
     sentence = (f"{policy.key} switches on in {e.n_treated} of {n} units ({t.unit}), first in "
-                f"{first}. Afterwards {what} is {size} there than the untreated units imply "
-                f"(95% interval {interval}).")
+                f"{first}. Afterwards {_average(v, rows)} is {size} there than the units without "
+                f"it imply (95% interval {interval}).")
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    "This is causal if the adopting units would otherwise have moved in parallel "
                    "with the others.",
                    evidence={"placebo": e.placebo, "adoption": e})
-
-
-def _cap(s: str) -> str:
-    """Capital letter for our own words; a column keeps its name."""
-    return "S" + s[1:] if s.startswith("share of rows") else s

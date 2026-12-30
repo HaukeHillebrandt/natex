@@ -67,7 +67,7 @@ def test_tied_running_values_are_clusters():
 def test_placebo_cutoffs_rank_a_real_jump_first():
     x, y = _rd(tau=1.5)
     f = local_fit(x, y, 0.5, "jump")
-    p = placebo_cutoffs(x, y, 0.5, "jump", f.bandwidth, f.estimate)
+    p = placebo_cutoffs(x, y, 0.5, "jump", f.bandwidth)
     assert p.effects.size >= 10 and p.p_value <= 1 / (p.effects.size + 1) + 1e-12
     assert np.abs(p.effects).max() < 1.5
     assert not np.any(np.isclose(p.cutoffs, 0.5, atol=1e-3))
@@ -127,3 +127,15 @@ def test_a_jump_caused_by_another_variable_disappears_under_control():
 def test_impossible_fits_are_nan_with_a_reason():
     f = local_fit(np.arange(10.0), np.arange(10.0), 50.0, "jump")
     assert np.isnan(f.estimate) and np.isnan(f.p_value) and f.reason
+
+
+def test_placebo_kinks_use_the_same_window_and_stay_away_from_the_edges():
+    rng = np.random.default_rng(11)
+    x = rng.uniform(0, 1, 2500)
+    y = 100 * np.clip(x - 0.6, 0, None) + rng.normal(0, 4, x.size)
+    f = local_fit(x, y, 0.6, "kink")
+    p = placebo_cutoffs(x, y, 0.6, "kink", f.bandwidth)
+    assert p.effects.size >= 15 and p.p_value < 0.07
+    assert np.abs(p.effects).max() < 0.7 * f.estimate  # an edge window gave 6 times the effect
+    assert p.own == pytest.approx(100, rel=0.25)
+    assert np.all((p.cutoffs > 0.05) & (p.cutoffs < 0.95))

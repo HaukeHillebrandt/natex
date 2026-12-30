@@ -6,11 +6,11 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, run_job
-from natex.sweep.findings import examine, round_number_in
+from natex.sweep.findings import _over, examine, round_number_in
 
 
-def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0):
-    table = build_table(df)
+def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):
+    table = build_table(df, **kw)
     jobs = [j for j in plan(table, designs=[design])
             if target in j.targets and running in (None, j.running) and group in (None, j.group)]
     rng = np.random.default_rng(seed)
@@ -40,7 +40,7 @@ def test_a_clean_discontinuity_is_graded_strong_and_described_in_plain_words():
     }
     assert all(c.passed in (True, None) for c in f.checks) and all(c.detail for c in f.checks)
     assert f.effect.ci[0] <= 8.0 <= f.effect.ci[1]
-    assert f.headline == "income jumps at score = 60"
+    assert f.headline == "A jump in income at score = 60"
     assert "just below" in f.sentence and "just above" in f.sentence
     assert f.assumption.startswith("This is causal if")
 
@@ -116,7 +116,25 @@ def test_binary_outcomes_are_reported_in_percentage_points():
     df = pd.DataFrame({"dose": x, "cured": np.where(rng.random(3000) < 0.2 + 0.4 * (x >= 5),
                                                     "Yes", "No")})
     _, _, f = _find(df, design="rd", target="cured", running="dose")
-    assert "percentage points" in f.sentence and f.headline.startswith("Share of rows with cured")
+    assert "percentage points" in f.sentence and (
+        f.headline == "A jump in the share of rows with cured at dose = 5")
+
+
+def test_rows_can_be_called_by_their_name():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0, 10, 3000)
+    df = pd.DataFrame({"dose": x, "cured": np.where(rng.random(3000) < 0.2 + 0.4 * (x >= 5),
+                                                    "Yes", "No")})
+    _, _, f = _find(df, design="rd", target="cured", running="dose", rows="patients")
+    assert f.headline == "A jump in the share of patients with cured at dose = 5"
+
+
+def test_a_column_that_follows_the_rule_exactly_does_not_break_the_checks():
+    df = _grants(n=800)
+    df["grant"] = np.where(df.score >= 60, "yes", "no")
+    _, _, f = _find(df, design="rd", target="grant", running="score")
+    assert f.effect.estimate == pytest.approx(1.0)
+    assert np.isnan(_over(1.0, 0.0)) and np.isnan(_over(float("nan"), 1.0))
 
 
 def test_round_numbers_inside_the_interval_are_preferred():
