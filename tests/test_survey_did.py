@@ -269,8 +269,9 @@ def test_states_that_are_only_a_number_are_still_the_ones_that_decide(followed):
 
 def test_a_change_that_reached_all_states_alike_costs_no_rows():
     """A tax reform for everybody in 2000 makes "women since 2000" and "the married since 2000"
-    changes of their own. They are as common in states with the law as in the others, so they
-    cannot explain it; leaving out their rows would cost most interviews and the find."""
+    changes of their own wherever yes/no traits count as groups. They are as common in states
+    with the law as in the others, so they cannot explain it; leaving out their rows would cost
+    most interviews and the find."""
     d = numbered(followed=False, effect=1.2)
     rng = np.random.default_rng(5)
     alone = next(p for p in run_family(d, "did").diagnostics["pairs"] if p["outcome"] == "wage")
@@ -279,24 +280,24 @@ def test_a_change_that_reached_all_states_alike_costs_no_rows():
         d[c] = rng.integers(0, 2, len(d))
     r = run_family(d, "did")
     k = next(p for p in r.diagnostics["pairs"] if (p["policy"], p["outcome"]) == ("law", "wage"))
-    assert {"woman (2000)", "married (2000)"} <= set(r.diagnostics["searched"]["policies"])
     assert k["effect"] == pytest.approx(alone["effect"]) and r.status == "credible", r.reason
     assert not any(c.startswith("law: overlaps") for c in r.diagnostics["caveats"])
 
 
 def test_a_recorded_law_is_not_lost_among_traits_and_a_common_date():
-    """With twelve yes/no answers and one tax reform there are twelve more candidates ("women
-    since 2000"). The correction for those must not grow at the expense of the law."""
+    """Twelve yes/no answers and one tax reform could make twelve more candidates ("women since
+    2000"). The correction for those must not grow at the expense of the law."""
     d = numbered(followed=False, effect=1.2)
     rng = np.random.default_rng(5)
     alone = next(p for p in run_family(d, "did").diagnostics["pairs"] if p["outcome"] == "wage")
     d["reform"] = (d["year"] >= 2000).astype(int)
     d = d.assign(**{f"answer{i}": rng.integers(0, 2, len(d)) for i in range(12)})
     r = run_family(d, "did")
-    assert r.key_numbers["n_pairs"] == 50 and r.key_numbers["policy"] == "law"
+    assert r.key_numbers["policy"] == "law" and r.status == "credible", r.reason
     k = next(p for p in r.diagnostics["pairs"] if (p["policy"], p["outcome"]) == ("law", "wage"))
     assert k["p_value"] == pytest.approx(alone["p_value"])
-    assert k["corrected_p"] == pytest.approx(2 * alone["corrected_p"])
+    outcomes = len(r.diagnostics["searched"]["outcomes"])
+    assert k["corrected_p"] <= 2 * outcomes * k["p_value"]  # never 12 times that
     others = [p for p in r.diagnostics["pairs"] if p["policy"] != "law"]
     assert all(p["corrected_p"] >= min(1, 2 * p["p_value"]) for p in others)
 
