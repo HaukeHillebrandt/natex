@@ -256,21 +256,26 @@ def run_sc(
         return FamilyResult("sc", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
     r, df = s.reading, df.assign(**s.reading.combined)
+    policies = [p for p in r.policies if not p.trait]  # mothers or not: nothing could be mixed
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
-        "searched": {"policies": [p.name for p in r.policies], "outcomes": s.outcomes,
+        "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
                      "changed_for_everybody": list(r.everyone)}}
     if not s.outcomes:
         return FamilyResult("sc", "needs_input", NO_OUTCOME_REASON, diagnostics=diagnostics)
-    if not r.policies and r.everyone:
+    if not policies and r.everyone:
         return FamilyResult("sc", "inconclusive", (
             f"{any_of(list(r.everyone))} changes for everybody at once, so no unit is left to "
             "build a comparison from"), diagnostics=diagnostics)
-    if not r.policies:
+    if not policies and r.policies:
+        return FamilyResult("sc", "inconclusive", (
+            f"{any_of([p.name for p in r.policies])} compares two groups only, and a mix needs "
+            "several without the policy"), diagnostics=diagnostics)
+    if not policies:
         return FamilyResult("sc", "needs_input", (
             "no column records which units took something up and when; name a treated unit and "
             "the date (treated_unit, t0)"), diagnostics=diagnostics)
-    clean, caveats = separated(r.policies, df, s.t)
+    clean, caveats = separated(policies, df, s.t)
     table, results = setting_table(df, s, clean), []
     for p in clean:
         found, more = _results(table, df, s, p, fam_rng.spawn(1)[0])

@@ -53,6 +53,19 @@ def test_every_treated_state_gets_its_own_mix_and_date():
     assert r.diagnostics["treated_units"] == ["s00", "s01", "s02"]
 
 
+def test_two_kinds_of_people_cannot_be_mixed():
+    """Interviews with new people: a state's law can be judged, mothers since a reform cannot."""
+    d, rng = _table(noise=0.2), np.random.default_rng(0)
+    d = d.loc[d.index.repeat(6)].reset_index(drop=True)
+    d = d.assign(mother=rng.integers(0, 2, len(d)), reform=(d["year"] >= 1996).astype(int))
+    r = run_family(d, "sc")
+    assert r.status == "credible" and r.key_numbers["group"] == "state = s00", r.reason
+    assert r.diagnostics["searched"]["policies"] == ["law"]
+    r = run_family(d.drop(columns="law"), "sc")
+    assert r.status == "inconclusive"
+    assert r.reason.startswith("mother (1996) compares two groups only")
+
+
 def test_a_law_without_consequence_is_a_design_without_effect():
     found = [run_family(_table(i, effect=0.0), "sc") for i in range(40)]
     status = [r.status for r in found]

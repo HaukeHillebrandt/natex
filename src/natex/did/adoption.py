@@ -74,7 +74,9 @@ class Reading:
     groups: list[str] = field(default_factory=list)  # fixed yes/no columns: who, but not when
     everyone: dict[str, float] = field(default_factory=dict)  # changed for all at that date
     take_up: list[str] = field(default_factory=list)  # differs within units, or on and off
+    answers: list[str] = field(default_factory=list)  # yes/no, from new people every period
     one_of: dict[str, set[str]] = field(default_factory=dict)  # yes/no column -> its alternatives
+    cut_from: dict[str, set[str]] = field(default_factory=dict)  # "under 25" -> age
     roles: dict[str, str] = field(default_factory=dict)  # column -> what it was read as
     combined: dict[str, np.ndarray] = field(default_factory=dict)  # units made of two columns
 
@@ -128,9 +130,17 @@ def unit_changes(Y: np.ndarray, first: np.ndarray, periods: np.ndarray) -> np.nd
         return total[0] / count[0] - total[1] / count[1]
 
 
+def is_date(t: np.ndarray | float) -> bool:
+    """Decimal years, unlike whole years or a counter such as letters per year (0.25 to 10)."""
+    t = np.atleast_1d(t)[np.isfinite(np.atleast_1d(t))]
+    return bool(t.size and np.any(t != np.round(t)) and 1000 <= t.min() and t.max() < 3000)
+
+
 def show_time(x: float) -> str:
-    """2005, or Mar 2005 for a decimal year."""
-    return f"{x:.0f}" if x == round(x) else decimal_year_to_date(x).strftime("%b %Y")
+    """2005, or Mar 2005 for a decimal year; other fractions as they are."""
+    if is_date(x):
+        return decimal_year_to_date(x).strftime("%b %Y")
+    return f"{x:.0f}" if x == round(x) else f"{x:.4g}"
 
 
 def plain(v: object) -> str:
@@ -177,6 +187,12 @@ def unit_columns(df: pd.DataFrame, t: np.ndarray, candidates: Sequence[str]) -> 
         if 2 <= seen.size <= len(df) / 2 and seen.median() >= 2 and beside:
             size[c] = int(seen.size)
     return sorted(size, key=lambda c: (size[c] == 2, size[c]))
+
+
+def followed(ids: np.ndarray, t: np.ndarray) -> bool:
+    """Is one row one unit at one time? A state with its people is not followed row by row,
+    nor is a trade in interviews with new people every year."""
+    return bool(pd.Series(t).groupby([ids, t]).size().median() <= 1)
 
 
 def _cells(ids: np.ndarray, t: np.ndarray, x: np.ndarray) -> pd.DataFrame:
@@ -244,7 +260,7 @@ def _all_at_once(x: pd.Series, ids: np.ndarray, t: np.ndarray, on: np.ndarray,
     if not np.isfinite(first).all() or ((first.min() < t) & (t < first.max())).any():
         return False
     late = pd.Series(ids).map(first > first.min()).to_numpy(dtype=float)
-    return not followed or bool(np.nanmax(late) and _is_cut(x, late) and
+    return not followed or bool(np.nanmax(late) and is_cut(x, late) and
                                 x[late == 1].max() < x[late == 0].min())
 
 
@@ -440,6 +456,25 @@ def one_of(flags: dict[str, np.ndarray]) -> dict[str, set[str]]:
     return out
 
 
+def terms_of_one_period(
+    df: pd.DataFrame, t: np.ndarray, columns: Collection[str]
+) -> dict[str, str]:
+    """Numbers that are zero for everybody outside a single period, with their role in words.
+
+    "Schooling in 1974", "schooling in 1976" and so on: a set of them, each for another
+    period, was made for a regression. Nobody decided any of them, and none is an outcome.
+    """
+    when = {}
+    for c in columns:
+        x = pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+        periods = np.unique(t[np.isfinite(x) & (x != 0)])
+        if periods.size == 1 and np.unique(x[t == periods[0]]).size > 2:
+            when[c] = float(periods[0])
+    return {} if len(set(when.values())) < 2 else {
+        c: f"zero outside {show_time(d)}, one of a set for different periods"
+        for c, d in when.items()}
+
+
 def switched_off_copies(
     df: pd.DataFrame, t: np.ndarray, columns: Collection[str]
 ) -> dict[str, str]:
@@ -477,6 +512,8 @@ def made_for_regressions(
         Y = cells.pivot(index="u", columns="t", values="mean")
         periods, Y = Y.columns.to_numpy(dtype=float), Y.to_numpy()
         tiny = 1e-9 * float(np.nanmax(np.abs(Y), initial=0.0))
+        if (cells["max"] - cells["min"] > tiny).mean() > ODD:
+            continue  # people of one unit and period differ
         Y = Y[np.nanmax(Y, axis=1) - np.nanmin(Y, axis=1) > tiny] if tiny else Y[:0]
         seen = np.isfinite(Y)
         if not len(Y) or np.median(seen.sum(axis=1)) < 4:
@@ -487,6 +524,8 @@ def made_for_regressions(
         slope = np.nansum(x * y, axis=1, keepdims=True) / np.nansum(x**2, axis=1, keepdims=True)
         if np.nanmax(np.abs(y - slope * x)) <= tiny:
             out[c] = f"a straight line over time in every {unit}"
+            continue
+        if len(Y) == 1:
             continue
         rest, _ = _gaps(np.where(seen, Y, 0.0), seen, np.full(len(Y), np.inf), periods)
         path = Y[np.argmax(seen.sum(axis=1))]
@@ -501,7 +540,7 @@ def _is_fixed(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> bool:
                 (by_unit["min"].min() == by_unit["max"].max()).all())
 
 
-def _is_cut(x: pd.Series, p: np.ndarray) -> bool:
+def is_cut(x: pd.Series, p: np.ndarray) -> bool:
     """Is a yes/no column "more (or less) than so many" of a number? Then nobody chose the group."""
     if not pd.api.types.is_numeric_dtype(x):
         return False
@@ -682,6 +721,7 @@ def read_policies(
     full: set[str] = set()  # those that start or end in the middle of a period
     fixed: dict[str, np.ndarray] = {}
     slips: dict[str, np.ndarray] = {}  # column -> rows whose value contradicts its neighbours
+    panel = {u for u in units if ids[u].max() > 1 and followed(ids[u], t)}
 
     @cache
     def side_by_side(u: str) -> tuple[np.ndarray, np.ndarray]:
@@ -714,9 +754,8 @@ def read_policies(
         unit, found, shared = None, [], None
         finest_first = sorted((u for u in reversed(order) if u not in skip),
                               key=lambda u: -ids[u].max())
-        followed = any(ids[u].max() > 1 for u in units if u not in skip)
         for u in finest_first:
-            if unit is None and followed and u not in units or differs(x, u) or not (
+            if unit is None and panel - {*skip} and u not in units or differs(x, u) or not (
                     now := read(ids[u])):
                 continue
             if _all_at_once(df[u], ids[u], t, now[0][1], unit is not None or u in units):
@@ -817,7 +856,7 @@ def read_policies(
             else:
                 dates[c] = everybody
         elif any(not differs(p, u) and _is_fixed(ids[u], t, p) for u in order if u != c and (
-                u in units or c in named or _names_a_treatment(c) or not _is_cut(df[u], p))):
+                u in units or c in named or _names_a_treatment(c) or not is_cut(df[u], p))):
             fixed[c] = p
         elif c in wanted:
             unit, found, shared = decided_by(p, switches(p), skip=(c,))
@@ -833,6 +872,8 @@ def read_policies(
             else:
                 out.take_up.append(c)
                 out.roles[c] = "take-up: differs within units and periods, or comes and goes"
+        elif c in units and not panel:
+            fixed[c] = p
     for c in dict.fromkeys((*[w for w in wanted if w not in {*out.roles, *dates, *fixed}],
                             *numbers)):
         x = number(c)
@@ -887,8 +928,18 @@ def read_policies(
                              trait=c not in treated,
                              guessed=two_waves and c not in treated) and s in dates:
                 out.roles[s] = f"gives the date for {c}"
+    if not panel:  # what new people answer says who they are, but it may also respond
+        busy = {*named, *treated, *(c for c in out.roles if c not in {*fixed, *out.take_up})}
+        for p in out.policies:
+            busy |= set() if p.trait else {p.unit, p.column}
+        out.answers = [c for c in yes_no if c in units and c not in busy]
+        for c in out.answers:
+            out.roles[c] = ("a yes/no trait where nobody is followed: tried as a group with every "
+                            "date, and as an outcome")
+        if any(ids[u].max() > 1 for u in units):  # states whose take-up may have changed
+            out.take_up += [c for c in out.answers if c in wanted and c not in out.take_up]
     if not out.policies:
-        out.groups = [c for c in fixed if c in wanted]
+        out.groups = [c for c in fixed if c in wanted and c not in out.answers]
     if len(out.policies) == before:
         out.everyone = {c: d for c, (d, _) in open_dates.items() if c in dates}
     return out

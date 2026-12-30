@@ -319,15 +319,23 @@ in `diagnostics["columns"]` what it took it for. It understands
 read at the coarsest level at which units start together. A law that all counties, age groups or
 interviewed people of a state get at once was decided by the state, even if the state is only
 given by a number (`fips = 7, 22`). That column must be known for nearly all rows, some of its
-values must hold several treated units, and it must not just repeat the start date. If the law
-covers only the young of each state, "state and young" is the unit. If no column says who is
-covered, the cells stay the units and a caveat names the number of decisions behind them. A
-declared unit is always kept, with the same caveat.
+values must hold several treated units, and it must not just repeat the start date. In a panel it
+must also be constant within the units that are followed; in interviews with new people every
+year any whole number may have decided, an age as well as a state. If the law covers only the
+young of each state, "state and young" is the unit. If no column says who is covered, the cells
+stay the units and a caveat names the number of decisions behind them. A declared unit is always
+kept, with the same caveat.
+
+**Interviews with new people every year.** Nobody is followed, so a yes/no answer ("mother",
+"has work") can be three things, and all three are tried: a group for the date of a change for
+everybody (mothers since the tax credit), an outcome (having work), and take-up that may have
+changed in some states. Only an answer that somebody could give from the start names a group.
 
 What is **no** policy of its own:
 
 * dummies for years, months, weekdays, states, or a region in one year; "education in 1984, else
-  0"; flags for how a value was recorded;
+  0", as a multiple of education or as one of several such columns for different years; flags for
+  how a value was recorded;
 * lags, leads and changes of another policy, also the full set around the start (an event study);
 * a change for everybody at once, also in the middle of a year: nobody to compare with. That the
   months from July on had it in the first year does not make them a treated group.

@@ -32,6 +32,9 @@ from natex.data.spec import Dataset, DatasetSpec
 from natex.did.adoption import (
     Policy,
     Reading,
+    followed,
+    is_cut,
+    is_date,
     late_entrants,
     made_for_regressions,
     periods_of,
@@ -40,6 +43,7 @@ from natex.did.adoption import (
     show_time,
     smallest_p,
     switched_off_copies,
+    terms_of_one_period,
     unit_changes,
     unit_columns,
 )
@@ -92,8 +96,7 @@ class Setting:
     @property
     def dated(self) -> bool:
         """Periods are dates (as decimal years), not whole years or a counter."""
-        t = self.t[np.isfinite(self.t)]
-        return not np.all(t == np.round(t))
+        return is_date(self.t)
 
     @property
     def step(self) -> str:
@@ -149,7 +152,8 @@ def _levels(
     units: the number of a state or a village. With a declared unit, names count as well.
 
     They must not change within the units, so that no outcome can be among them. Without
-    units to follow, every whole number with several rows per value and period qualifies.
+    units that are followed over time, every whole number with several rows per value and
+    period qualifies.
     """
     found = []
     for c in df.columns:
@@ -164,7 +168,8 @@ def _levels(
             found.append(c)
     found = unit_columns(df, t, found)
     finest = max(units, key=lambda u: df[u].nunique(), default=None)
-    if finest is None or df[finest].nunique() == 2 or not found:
+    if (finest is None or df[finest].nunique() == 2 or not found
+            or not followed(pd.factorize(df[finest])[0], t)):
         return found
     steady = df.groupby(finest)[found].nunique().le(1).mean() >= 0.95
     return [c for c in found if steady[c]]
@@ -205,34 +210,42 @@ def read_setting(
 ) -> Setting | None:
     """Time, units, policies and outcomes; None when no column tells the time."""
     best = None
-    flags = [c for c in intake.profile.treatment_candidates if c in df.columns]
+    flags = [c for c in intake.profile.treatment_candidates
+             if c in df.columns and c not in declared.outcomes]
     for time in _clocks(df, intake, declared):
         t = periods_of(df[time].to_numpy(dtype=float))
         units = unit_columns(df, t, _names(df, intake, declared, time))
-        # a table without ids still has its yes/no groups
-        units = units or unit_columns(df, t, [c for c in flags if c != time])
+        if not any(df[u].nunique() > 2 and followed(pd.factorize(df[u])[0], t) for u in units):
+            # nobody is followed: people are also told apart by what they answer
+            units += [c for c in unit_columns(df, t, [c for c in flags if c != time])
+                      if c not in units]
         if best is None or (units and not best.units):
             best = Setting(time, t, units, Reading(), [])
     if best is None:
         return None
     taken = {best.time, *best.units} - set(flags) | set(declared.outcomes) | {best.time}
+    measured = [c for c in df.columns if c in numeric_columns(intake) and c not in {*taken, *flags}]
+    terms = terms_of_one_period(df, best.t, measured)
+    terms.pop(declared.treatment, None)
+    taken |= {*terms}
     wanted = [c for c in treatment_columns(intake, df, declared) if c not in taken]
-    numbers = [] if declared.treatment is not None else [
-        c for c in df.columns if c in numeric_columns(intake) and c not in {*taken, *flags}]
+    numbers = [] if declared.treatment is not None else [c for c in measured if c not in terms]
     r = read_policies(
         df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
         numbers=numbers, named=(declared.treatment,), keep_units=declared.unit is not None,
         levels=_levels(df, best.t, best.units, declared.unit is not None,
-                       {best.time, *flags, *declared.outcomes}))
+                       {best.time, *flags, *declared.outcomes, *terms}))
+    r.roles |= terms
     df = df.assign(**r.combined)
     best.units += [u for u in dict.fromkeys(p.unit for p in r.policies) if u not in best.units]
     best.units.sort(key=lambda u: (df[u].nunique() == 2, df[u].nunique()))
     r.policies = _named_by_user(r, df, best, declared)
     best.reading = r
-    roles = {c for c in r.roles if c not in r.take_up} | {p.column for p in r.policies}
-    best.outcomes = [
-        c for c in outcome_columns(intake, df, declared, exclude={best.time, *best.units, *roles})
-        if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 1]
+    compared = {*best.units, *(p.column for p in r.policies)}
+    fixed = {*(c for c in r.roles if c not in r.take_up), *compared} - {
+        c for c in r.answers if compared - {c}}
+    best.outcomes = [c for c in outcome_columns(intake, df, declared, exclude={best.time, *fixed})
+                     if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 1]
     if not declared.outcomes:
         made = switched_off_copies(df, best.t, best.outcomes)
         if best.units:
@@ -240,6 +253,9 @@ def read_setting(
             made |= made_for_regressions(df, best.t, finest, best.outcomes)
         best.outcomes = [c for c in best.outcomes if c not in made]
         r.roles |= made
+    for c in (*r.answers, *r.groups):
+        x = pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+        r.cut_from[c] = {y for y in best.outcomes if y != c and is_cut(df[y], x)}
     return best
 
 
@@ -636,9 +652,11 @@ def _at_face_value(
 
 
 def outcomes_for(table: ColumnTable, s: Setting, p: Policy) -> list[Variable]:
-    """Every outcome this policy could have moved: neither its own column nor another answer
-    to the same question (leaving a farm job and taking one in trade), and not constant."""
-    ids, same = table.units[p.unit], {p.column, *s.reading.one_of.get(p.column, ())}
+    """Every outcome this policy could have moved: neither its own column, nor another answer
+    to the same question (leaving a farm job and taking one in trade), nor the number that
+    defines the group (the age of the young), and not constant."""
+    ids, r = table.units[p.unit], s.reading
+    same = {p.column, *r.one_of.get(p.column, ()), *r.cut_from.get(p.column, ())}
     return [v for v in table.variables if v.source in s.outcomes and v.source not in same
             and moves_by_itself(ids, s, v.values, p)]
 
@@ -662,8 +680,9 @@ def not_compared(
     """Per policy the outcomes that :func:`outcomes_for` left out, and why."""
     out = {}
     for p in policies:
-        same = s.reading.one_of.get(p.column, ())
+        same, who = (d.get(p.column, ()) for d in (s.reading.one_of, s.reading.cut_from))
         left = {y: "another answer to the same question" if y in same else
+                "says who belongs to the group" if y in who else
                 "changes nowhere by itself, so there is nothing to compare with"
                 for y in s.outcomes if y != p.column and (p.name, y) not in tried}
         if left:
@@ -693,7 +712,7 @@ def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bo
 
 def _dose(df: pd.DataFrame, s: Setting, p: Policy, ids: np.ndarray) -> float:
     """How far the policy moved its own column: 1 for a law, less for partial take-up."""
-    if p.column not in df:
+    if p.trait or p.column not in df:
         return 1.0  # a group that was tried, not a policy
     x = pd.to_numeric(df[p.column], errors="coerce").to_numpy(dtype=float)
     if p.column not in s.reading.take_up and set(np.unique(x[np.isfinite(x)])) <= {0.0, 1.0}:
@@ -788,24 +807,32 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
     """The sweep's search over all groups and dates, for the outcomes of this setting."""
     time = pd.Series(s.t) if not s.dated else pd.Series(
         [decimal_year_to_date(x) if np.isfinite(x) else pd.NaT for x in s.t])
-    groups = list(dict.fromkeys((*s.reading.groups, *[c for c in s.units if c != "year"])))
-    frame = pd.concat([time.rename("year"), df[groups].reset_index(drop=True).astype(str).where(
-        df[groups].reset_index(drop=True).notna()), df[s.outcomes].reset_index(drop=True)], axis=1)
-    for g in s.reading.groups:
-        frame[g] = pd.to_numeric(df[g], errors="coerce").to_numpy()
+    df = df.reset_index(drop=True)
+    flags = [*s.reading.groups, *s.reading.answers]
+    names = [c for c in s.units if c not in {*flags, "year"}]
+    frame = pd.concat([time.rename("year"), df[names].astype(str).where(df[names].notna()),
+                       df[flags].apply(pd.to_numeric, errors="coerce"),
+                       df[[c for c in s.outcomes if c not in flags]]], axis=1)
     seen = build_table(frame)
+    sides = s.reading.groups or [
+        v.key for v in (*seen.of_kind("binary"), *seen.unit_flags)
+        if v.source in {*names, *flags} and v.transform in ("level", "flag")]
+    if not sides:
+        return seen, []
     targets = [v.key for v in seen.variables if v.source in s.outcomes
                and v.kind != "time" and v.transform != "reported"]
     found = sweep(frame, rng=rng, designs=("did",), running=["year"], targets=targets,
-                  groups=s.reading.groups or None, fdr=ALPHA, max_findings=EXAMINED)
+                  groups=sides, fdr=ALPHA, max_findings=EXAMINED)
     who = pd.Series(np.arange(len(df))) if not s.units else df[
-        max(s.units, key=lambda u: df[u].nunique())].reset_index(drop=True)
+        max(s.units, key=lambda u: df[u].nunique())]
     pairs = []
     done = {(f.test.group, f.test.target, f.test.kind): f for f in found.findings}
     for t in found.tests.itertuples():
         if not isinstance(t.group, str) or getattr(t, "stage", "search") != "search":
             continue
         v, g = found.table[t.target], found.table[t.group]
+        if v.source in s.reading.cut_from.get(g.source, ()):
+            continue
         n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
         f = done.get((t.group, t.target, t.kind))
         test = f.test if f is not None else Test(**{k.name: getattr(t, k.name) for k in fields(Test)})
@@ -900,8 +927,9 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
                                     "is no comparison group")
         if policies and why is not None:
             return "inconclusive", f"no pair of policy and outcome could be tested: {why}"
-        return "inconclusive", ("no column records a policy that some units took up, and the table "
-                                "is too short or too small to search for a group that broke away")
+        return "inconclusive", "no column records a policy that some units took up, and " + (
+            "the table is too short or too small to search for a group that broke away"
+            if s.units or r.groups else "none names groups that could be compared")
     tried = "1 pair tried" if len(pairs) == 1 else f"{len(pairs)} pairs tried"
     if not np.isfinite(best.p_value):
         return "inconclusive", f"{best.finding.sentence} But {best.finding.checks[0].detail}."
