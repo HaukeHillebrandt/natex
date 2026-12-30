@@ -45,6 +45,7 @@ from natex.sweep.runner import sweep
 
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
 SORTED = 0.01  # a jump in the number of rows this clear means that rows chose their side
+ABRUPT = 0.10  # a steep but smooth curve must fit worse than a bend, at this level, along time
 FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
 STRICT = 0.01  # under a corrected p of 0.05 in up to 10% of tables: then it takes this
 ENOUGH_UNITS = 20  # with fewer repeatedly observed units their differences look like changes
@@ -150,6 +151,10 @@ class _Point:
     @property
     def unit(self) -> np.ndarray | None:
         return None if self.timed else self.table.cluster
+
+    def values(self, key: str) -> np.ndarray:
+        """A column as it is compared along the running variable."""
+        return self.table[key].values
 
     @property
     def words(self) -> str:
@@ -323,8 +328,10 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
         res = sweep(point.table, at=[(r.key, point.value, point.words)], search=False,
                     designs=("rd", "its"), targets=ask, rng=rng)
         names = [f.name for f in fields(Test)]
-        point.tests = [Test(**{n: row[n] for n in names}) for row in res.tests.to_dict("records")]
-        point.found = {(t.target, t.kind): t for e in res.events for t in e.members}
+        point.tests = [Test(**{n: row[n] for n in names}) for row in res.tests.to_dict("records")
+                       if row["target"] in ask]
+        point.found = {(t.target, t.kind): t for e in res.events for t in e.members
+                       if t.target in ask}
         point.left_out |= {k: "a policy that units adopt one after the other, not an outcome"
                            for k in ask if k not in {t.target for t in point.tests}}
     if rising:
@@ -342,7 +349,7 @@ def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> float | None
     is left free once; when the best one is elsewhere, the named point is tested again, with
     only the rows on its own side of the better break.
     """
-    x, y = point.running.values, point.table[t.target].values
+    x, y = point.running.values, point.values(t.target)
     known = dict(serial=point.timed, unit=point.unit)
     free = scan_breaks(x, y, rng, replicas=19, **known)
     best = max(free.values(), key=lambda b: b.gain if np.isfinite(b.gain) else -np.inf)
@@ -366,8 +373,8 @@ def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
     twin = point.found.get((t.target, other))
     if twin is None or twin.p_value > t.p_value or t.design == "did":
         return False
-    x, y = point.running.values, point.table[t.target].values
-    (level, slope), (new_level, new_slope) = _measure(point.table, replace(t, kind="jump")).lines
+    x, y = point.running.values, point.values(t.target)
+    (level, slope), (new_level, new_slope) = _measure(point, replace(t, kind="jump")).lines
     change = new_level - level if other == "jump" else (new_slope - slope) * (x - t.cutoff)
     rest = y - np.where(x >= t.cutoff, change, 0.0)
     return not scan_breaks(x, rest, rng, serial=point.timed, unit=point.unit,
@@ -379,11 +386,11 @@ def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng
     it when rows are compared at equal values of that column."""
     if point.timed:  # any other trend would do that
         return None
-    x, y = point.running.values, point.table[t.target].values
+    x, y = point.running.values, point.values(t.target)
     here = np.isfinite(x) & np.isfinite(y)
     worst, least = None, 0.4
     for k in keys:
-        z = point.table[k].values
+        z = point.values(k)
         both = here & np.isfinite(z)
         if both.sum() < 0.7 * here.sum():
             continue
@@ -417,8 +424,9 @@ def _judge(point: _Point, t: Test, f: Finding, rng: np.random.Generator) -> tupl
                         "change is mostly gone: the rows on the two sides differ in it (if it is "
                         "the policy, declare it as the treatment; if it is another result of the "
                         "policy, as an outcome)")
-    if t.design == "its" and t.kind == "kink" and "sharp" in failed:
-        return "inconclusive", f"but {failed['sharp']}, so nothing ties the bend to that date"
+    if t.design == "its" and t.kind == "kink" and t.p_sharp > ABRUPT:
+        return "inconclusive", ("but a steep but smooth curve describes the data almost as well "
+                                f"(p = {t.p_sharp:.2g}), so nothing ties the bend to that date")
     if f.grade == "weak":
         return "null", f"but {'; '.join(failed.values())}"
     against = list(failed.values())
@@ -485,7 +493,7 @@ class _Answer:
         p, t = self.point, self.test
         if p.policy is None or (p.policy.kind, t.kind, t.design) != ("kink", "kink", "rd"):
             return {}
-        e = regression_kink(p.table[t.target].values, p.running.values, cutoff=p.c,
+        e = regression_kink(p.values(t.target), p.running.values, cutoff=p.c,
                             treatment=_raw(p.table[p.policy.column]), clusters=p.unit,
                             bandwidth=self.size.bandwidth)
         lo, hi = e.fieller_ci or (NAN, NAN)
@@ -496,7 +504,7 @@ class _Answer:
     def drawing(self) -> dict:
         """What a figure needs: the series, the named point, the fitted lines, the finding."""
         p, t, f = self.point, self.test, self.finding
-        x, y, h = p.running.values, p.table[t.target].values, self.size.bandwidth
+        x, y, h = p.running.values, p.values(t.target), self.size.bandwidth
         lines = getattr(self.size, "lines", None) or tuple(
             f.evidence.get("lines", {}).values() if f is not None else ())
         bend = regression_kink(y, x, policy_kink=1.0, cutoff=p.c, bandwidth=h, clusters=p.unit)
@@ -506,14 +514,14 @@ class _Answer:
                 "corrected_p": self.q, "table": p.table, "finding": f}
 
 
-def _measure(table: ColumnTable, t: Test) -> LocalFit:
+def _measure(point: _Point, t: Test) -> LocalFit:
     """Size of a change, or of none, with its interval: as the sweep measures its findings."""
-    r, v = table[t.running], table[t.target]
-    if r.kind != "time":
-        return local_fit(r.values, v.values, t.cutoff, t.kind, unit=table.cluster)
-    ok = np.isfinite(r.values) & np.isfinite(v.values)
-    b = bin_series(r.values[ok], split=t.cutoff)
-    return local_fit(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count,
+    x, y = point.running.values, point.values(t.target)
+    if not point.timed:
+        return local_fit(x, y, t.cutoff, t.kind, unit=point.unit)
+    ok = np.isfinite(x) & np.isfinite(y)
+    b = bin_series(x[ok], split=t.cutoff)
+    return local_fit(b.center, b.mean(y[ok]), t.cutoff, t.kind, weight=b.count,
                      rho=t.rho if np.isfinite(t.rho) else 0.0)
 
 
@@ -522,17 +530,17 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
         return _Answer(point, t, q, Effect(NAN, NAN, (NAN, NAN), NAN, NAN), "inconclusive",
                        f"could not be tested: {t.reason}")
     if (t.target, t.kind) not in point.found or q > ALPHA:
-        return _Answer(point, t, q, _measure(point.table, t))
-    x = point.running.values[np.isfinite(point.table[t.target].values)]
+        return _Answer(point, t, q, _measure(point, t))
+    x = point.running.values[np.isfinite(point.values(t.target))]
     rows, values = np.isfinite(x).sum(), np.unique(x[np.isfinite(x)]).size
     if not point.timed and (rows < FEW_ROWS or values < FEW_VALUES) and q > STRICT:
         few = f"{rows} rows" if rows < FEW_ROWS else f"{values} different values of {point.column}"
-        return _Answer(point, t, q, _measure(point.table, t), "inconclusive", (
+        return _Answer(point, t, q, _measure(point, t), "inconclusive", (
             f"with only {few} chance does that too often (corrected p = {q:.2g}, and here it "
             f"takes {STRICT:g})"), changed=True)
     clearer = sum(o.p_value < t.p_value for o in point.found.values())
     t = point.found[t.target, t.kind]
-    a = _Answer(point, t, q, _measure(point.table, t), "inconclusive",
+    a = _Answer(point, t, q, _measure(point, t), "inconclusive",
                 f"only the {MOST} clearest changes at a point are examined", changed=True)
     if clearer < MOST:
         here = (point.c, point.c)  # the words must name this point, not a round one next to it
@@ -610,8 +618,8 @@ def run_kink(
                                   if n in (v.source, *v.aliases) and v.transform != "reported"))
 
     policy = keys({declared.treatment} - {None, *axes})
-    targets = [k for k in keys(outcome_columns(intake, df, declared, exclude=axes))
-               if k not in policy]
+    outcomes = outcome_columns(intake, df, declared, exclude=axes)
+    targets = [k for k in keys(outcomes) if k not in {*policy, *axes}]
     design = {*axes, declared.unit, declared.time, table.panel and table.panel.unit}
     fixed = [v.key for v in table.variables if v.transform != "reported"
              and v.source not in design and v.key not in (*policy, *targets)
@@ -631,9 +639,11 @@ def run_kink(
             _ask(p, targets, fam_rng)
     asked = [(p, t) for p in points for t in p.tests]
     if not asked and not any(p.problem or p.policy and p.policy.kind for p in points):
-        why = dict.fromkeys(f"{k} {w}" for p in points for k, w in p.left_out.items())
-        return FamilyResult("kink", "needs_input", "; ".join(why) or NO_OUTCOME_REASON,
-                            diagnostics=diagnostics)
+        why = {k: w for p in points for k, w in p.left_out.items()}
+        why |= {k: table.skipped[k] for k in outcomes if k in table.skipped}
+        return FamilyResult(
+            "kink", "needs_input", diagnostics=diagnostics,
+            reason="; ".join(f"{k}: {w}" for k, w in why.items()) or NO_OUTCOME_REASON)
     pooled = benjamini_hochberg(np.array([t.p_value for _, t in asked]))
     order = ("credible", "inconclusive", "null")
     answers = sorted((_answer(p, t, float(q), fam_rng) for (p, t), q in zip(asked, pooled)),
