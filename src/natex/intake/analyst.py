@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
+from natex.data.levels import same_category
 from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.intake.plans import DesignCandidate, SearchPlan, Understanding, own_settings
@@ -127,9 +128,10 @@ class IntakeReport:
     def known_outcomes(self) -> set[str]:
         """Columns an analyst DECLARED as outcomes (prep-plan roles). Only these
         are reserved from the scan's forcing space; a search-plan candidate's
-        outcome is a guess and stays scannable (``discover(known_outcomes=)``)."""
+        outcome is a guess and stays scannable (``discover(known_outcomes=)``).
+        One value of a category brings the whole category."""
         columns = {*self.prep_plan.column_roles, *(c.name for c in self.profile.columns)}
-        return {col for col in columns if self.role(col) == "outcome"}
+        return same_category({c for c in columns if self.role(c) == "outcome"}, columns)
 
     def outcome_candidates(self, df: pd.DataFrame) -> list[str]:
         """See :func:`outcome_candidates`; the frame is the prepared one."""
@@ -190,7 +192,8 @@ class IntakeReport:
             )
             if msg not in self.guidance_errors:
                 self.guidance_errors.append(msg)
-        reserved = {c.treatment, c.outcome} | (known_outcomes - own_roles)
+        reserved = {c.treatment, c.outcome} | (
+            same_category(known_outcomes, set(df2.columns)) - own_roles)
         covariates = [
             col for col in df2.columns
             if col not in reserved

@@ -18,7 +18,7 @@ from natex import Dataset, IntakeReport, PrepPlan, discover, study
 from natex.data.parse import typed_frame
 from natex.data.synthetic import make_synthetic
 from natex.llm import MockBackend, NullBackend
-from natex.survey.families.common import outcome_columns
+from natex.survey.families.common import declared_outcomes, outcome_columns
 from natex.survey.registry import DeclaredInputs
 
 
@@ -277,6 +277,27 @@ def test_columns_made_from_a_category_share_its_role():
     covariates = report.prepare(df).spec.covariates
     assert "score" in covariates and "tier" in covariates
     assert not [c for c in covariates if c.startswith(("country", "city"))]
+
+
+def test_the_other_values_of_an_outcome_explain_no_treatment():
+    """With "tier = gold" as an outcome, tier itself stayed among the controls: the search for
+    the treatment read the outcome of another design."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({
+        "score": rng.normal(size=90), "treated": rng.integers(0, 2, 90), "wage": rng.normal(size=90),
+        "tier": rng.choice(["gold", "tin", "zinc"], 90)})
+    first = {"design": "rdd", "treatment": "treated", "outcome": "wage", "forcing": ["score"]}
+    for roles, more in (({"tier = gold": "outcome"}, []),
+                        ({}, [{**first, "outcome": "tier = gold"}])):
+        mock = MockBackend([{"shape": "cross-section"}, {"column_roles": roles},
+                            {"candidates": [first, *more]}])
+        report = study(df, guidance=mock, rng=np.random.default_rng(0))
+        assert report.prepare(df).spec.covariates == ["score"]
+    declared = {"tier", "tier = gold", "tier = tin", "tier = zinc"}
+    mock = MockBackend([{"shape": "cross-section"}, {"column_roles": {"tier = tin": "outcome"}},
+                        {"candidates": [first]}])
+    report = study(df, guidance=mock, rng=np.random.default_rng(0))
+    assert report.known_outcomes() == declared == declared_outcomes(report)
 
 
 def test_a_table_without_a_treatment_says_what_is_missing():

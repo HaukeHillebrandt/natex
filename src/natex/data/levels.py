@@ -77,6 +77,12 @@ def made_from(name: str, columns: Collection[str]) -> str | None:
     return next((head for head in heads if head in columns), None)
 
 
+def same_category(names: Collection[str], columns: Collection[str]) -> set[str]:
+    """``names`` and all that spells the same: "tier = gold" brings tier and "tier = tin"."""
+    sources = {made_from(c, columns) or c for c in names}
+    return {c for c in columns if c in sources or made_from(c, columns) in sources}
+
+
 def _stretches(category: np.ndarray, x: np.ndarray) -> np.ndarray | None:
     """How many different numbers each value of a category covers, None when two overlap."""
     order = np.lexsort((x, category))
