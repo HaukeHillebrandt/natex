@@ -1,7 +1,8 @@
 """Run the whole sweep: every design, every column, one table.
 
 1. *Rules.* A column that switches exactly at a value of another one (a grant
-   from score 70 on) is a treatment assigned by a cutoff. No outcome was needed
+   from score 70 on), or that is made of a few straight lines along it (a benefit
+   with a cap), is a treatment assigned by a rule. No outcome was needed
    to find that point, so everything else is tested there without a search penalty.
    The same holds for zero (the sign of a margin) and for one half of a share.
 2. *Search.* Every planned test at unknown positions, each p-value already
@@ -54,6 +55,7 @@ from natex.sweep.findings import (
     Finding,
     examine,
     name_of,
+    other_columns,
     switch_words,
     switches,
 )
@@ -537,7 +539,8 @@ def sweep(
     if shadowed:
         notes.append(f"{shadowed} breaks are a finding seen from the other side (the remaining "
                      "groups, a part of the group, or the total) and are only listed in tests.csv")
-    findings = _examine_events(table, events, rng, workers, max_findings, notes)
+    findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
+                               max_findings, notes)
     tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
                            ("search", searched),
@@ -546,8 +549,10 @@ def sweep(
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
 
 
-def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
-    """Examine the best few variables of every event; one finding leads each event."""
+def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> list[Finding]:
+    """Examine the best few variables of every event; one finding leads each event.
+
+    ``tests`` are those made at cutoffs that were fixed before."""
     picks: list[tuple[Event, Test]] = []
     for e in events:
         best: dict[str, Test] = {}
@@ -560,6 +565,11 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
         if isinstance(result, str):
             notes.append(f"could not check {t.target} along {t.running}: {result}")
         else:
+            if t.design == "rd" and table.series is None:
+                there = [o for o in tests if (o.design, o.running) == ("rd", t.running)
+                         and o.cutoff == e.lead.cutoff]
+                changed = dict.fromkeys(table[m.target].source for m in e.members)
+                result.add(other_columns(table, t, there, changed))
             done.append(((e, t), result))
     findings = []
     for e in events:
@@ -574,7 +584,11 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
             mine[0].sentence = f"{mine[0].sentence} {switch_words(table, switch)}"
         lead = mine[0]
         if e.rule:
-            lead.sentence = f"{lead.sentence} That is exactly where {lead.test.label} switches."
+            bends = all((lead.test.running, k) in rel.schedules for k in e.rule)
+            one = " and " not in lead.test.label
+            what = ("changes its slope" if one else "change their slope") if bends else (
+                "switches" if one else "switch")
+            lead.sentence += f" That is exactly where {lead.test.label} {what}."
         elif lead.test.label in NATURAL:
             axis = lead.test.running
             lead.sentence += (f" That is where {axis} changes its sign."

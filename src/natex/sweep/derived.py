@@ -10,6 +10,9 @@ the reason. The first column stays, or the one whose name is part of the other's
 What is computed from two columns can say something of its own. A yes/no column
 that is the product of two others (``treated × after``) declares a
 difference-in-differences; it is kept and reported in ``Copies.products``.
+
+A column that is a piecewise linear function of another one is a policy schedule:
+a benefit with a cap, a tax above an allowance. :func:`schedule` says where it bends.
 """
 
 from __future__ import annotations
@@ -97,6 +100,60 @@ def function_of(y: np.ndarray, x: np.ndarray) -> str | None:
                 if _computed(y[few], f(x[few]), b[few], sy) and _computed(y, f(x), b, sy):
                     return words
     return None
+
+
+def schedule(x: np.ndarray, y: np.ndarray, most: int = 4) -> list[float] | None:
+    """Where y, if it is made of a few straight lines along x, changes its slope or its level.
+
+    None when y is no such function of x, or a single line (then it is only a copy).
+    """
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if x.size < FEW or np.unique(y).size < 5:
+        return None
+    order = np.argsort(x, kind="stable")
+    ux, first = np.unique(x[order], return_index=True)
+    low, high = (f.reduceat(y[order], first) for f in (np.minimum, np.maximum))
+    round_x, round_y, spread = _step(x), _step(y), float(np.ptp(y))
+    uy, m = (low + high) / 2, ux.size
+    if m < 15 or np.abs(high - low).max() > 0.01 * spread:
+        return None
+    if round_y > 0.01 * spread:  # whole years since a reform: exact or not at all
+        round_x = round_y = 0.0
+
+    def line(i: int, j: int) -> tuple[float, float] | None:
+        """(level at zero, slope) when points i to j - 1 lie on one line, but for rounding."""
+        u, v = ux[i:j], uy[i:j]
+        d = u - u.mean()
+        b = float(d @ v / (d @ d)) if j - i > 1 else 0.0
+        a = float(v.mean() - b * u.mean())
+        blur = abs(b) * round_x  # whole years are exact, amounts in cents were rounded
+        allowed = 1.1 * (round_y + (blur if blur < 0.005 * spread else 0.0)) + 1e-9 * np.abs(v).max()
+        fits = max(np.abs(v - a - b * u).max(), ((high - low)[i:j] / 2).max()) <= allowed
+        return (a, b) if fits else None
+
+    pieces, i = [], 0
+    while i < m:
+        good, bad = min(i + 2, m), m + 1  # the longest line from here, by bisection
+        if line(i, m) is not None:
+            good, bad = m, m + 1
+        while bad - good > 1:
+            j = (good + bad) // 2
+            good, bad = (j, bad) if line(i, j) is not None else (good, j)
+        pieces.append((i, good, line(i, good)))
+        i = good
+        if len(pieces) > most + 1:
+            return None
+    # a point or two between two lines belong to the corner
+    pieces = [p for p in pieces if p[1] - p[0] >= 5]
+    if len(pieces) < 2 or sum(j - i for i, j, _ in pieces) < 0.95 * m:
+        return None
+    out = []
+    for (_, end, (a1, b1)), (start, _, (a2, b2)) in zip(pieces, pieces[1:]):
+        corner = (a1 - a2) / (b2 - b1) if b1 != b2 else np.nan
+        near = ux[max(end - 2, 0)] <= corner <= ux[min(start + 1, m - 1)]
+        out.append(float(corner if near else ux[start]))
+    return out
 
 
 def _equal(a: np.ndarray, b: np.ndarray, blur, least: int, scaled: bool = False) -> bool:

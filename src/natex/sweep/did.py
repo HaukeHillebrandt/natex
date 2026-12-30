@@ -266,6 +266,7 @@ class Movers:
     moved: list[str]
     still: list[str]
     p_value: float  # of "all categories break alike"
+    rest: float = float("nan")  # what the others may still have done, as a share of the break
 
 
 def movers(
@@ -312,9 +313,9 @@ def movers(
         q = (m1 - m0) ** 2 * w1 * w0 / (w1 + w0)
         k = q.argmax(axis=1)
         rows = np.arange(b.shape[0])
-        return q[rows, k], order, k + 1, m1[rows, k], m0[rows, k]
+        return q[rows, k], order, k + 1, m1[rows, k], m0[rows, k], w1[rows, k], w0[rows, k]
 
-    q, order, k, high, low = split(b[None])
+    q, order, k, high, low, w_high, w_low = split(b[None])
     null = split(rng.normal(size=(draws, b.size)) / np.sqrt(w))[0]
     p = float((1 + (null >= q[0]).sum()) / (draws + 1))
     upper = sorted(names[i] for i in order[0, : k[0]])
@@ -322,7 +323,9 @@ def movers(
     big, small = (high[0], low[0]) if abs(high[0]) >= abs(low[0]) else (low[0], high[0])
     if abs(small) >= 0.5 * abs(big):
         return None
-    return Movers(upper, lower, p) if big == high[0] else Movers(lower, upper, p)
+    error = 1.96 / np.sqrt(w_low[0] if big == high[0] else w_high[0])
+    rest = float((abs(small) + error) / abs(big))
+    return Movers(upper, lower, p, rest) if big == high[0] else Movers(lower, upper, p, rest)
 
 
 # ---------------------------------------------------------------------------------------

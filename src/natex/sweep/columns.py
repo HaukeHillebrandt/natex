@@ -455,6 +455,7 @@ def build_table(
         table.units[name] = _level_ids(cat)
     if table.panel is not None:
         _add_units(df, table)
+        _drop_unit_numbers(table, keep)
     else:
         table.series = _find_series(table)
     _set_copies_aside(table, keep)
@@ -487,6 +488,20 @@ def _set_copies_aside(table: ColumnTable, keep) -> None:
     for name, why in found.reasons.items():
         table.skipped[name] = why
     table.variables = [v for v in table.variables if v.key not in gone]
+
+
+def _drop_unit_numbers(table: ColumnTable, keep) -> None:
+    """City 7 is not more than city 6: numbers from 1 on that name the units are no measurement
+    (ages or distances, which can also be the units of a panel, do not start there)."""
+    unit = table.panel.unit
+    v = next((v for v in table.variables if v.key == unit and v.kind == "numeric"), None)
+    if v is None or unit in keep:
+        return
+    x = np.unique(raw(v)[np.isfinite(v.values)])
+    counted = x[0] in (0, 1) and x.size >= 0.6 * (x[-1] - x[0] + 1)
+    if counted or name_words(unit) & ID_WORDS:
+        table.variables.remove(v)
+        table.skipped[unit] = "names the units of the panel"
 
 
 def _level_ids(values: np.ndarray) -> np.ndarray:

@@ -35,6 +35,7 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.derived import raw, schedule
 from natex.sweep.did import adoption_effect, group_break
 from natex.sweep.season import cycles_of, seasonal
 
@@ -115,6 +116,7 @@ class Relations:
 
     same: set[tuple[str, str]] = field(default_factory=set)  # (finer, coarser or equal)
     rules: dict[tuple[str, str], list[float]] = field(default_factory=dict)
+    schedules: set[tuple[str, str]] = field(default_factory=set)  # rules that bend, not switch
 
     def linked(self, a: str, b: str) -> bool:
         return (a, b) in self.same or (b, a) in self.same
@@ -155,6 +157,14 @@ def relations(table: ColumnTable) -> Relations:
                 if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999:
                     rel.same.add((a.key, b.key))
                     continue
+                if b.kind == "numeric" and (b.key, a.key) not in rel.rules and \
+                        table.series in (None, a.key):
+                    bends = schedule(raw(a)[ok], raw(b)[ok])
+                    if bends is not None:
+                        rel.rules[(a.key, b.key)] = [float(np.log10(c)) if a.transform == "log10"
+                                                     else c for c in bends]
+                        rel.schedules.add((a.key, b.key))
+                        continue
             levels = np.unique(y).size
             if levels < 2 or levels > 0.2 * n:
                 continue

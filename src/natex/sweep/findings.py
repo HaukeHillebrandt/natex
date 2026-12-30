@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from natex.data.parse import name_words
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import (
@@ -89,6 +90,12 @@ class Finding:
     assumption: str
     also: list[str] = field(default_factory=list)  # what else changes at the same point
     evidence: dict = field(default_factory=dict)  # arrays behind the figure
+    comparison: bool = True  # is there anything to compare with?
+
+    def add(self, check: Check) -> None:
+        """One more check, made after the finding was first graded."""
+        self.checks.append(check)
+        self.grade = grade_of(self.checks, self.comparison)
 
     @property
     def paragraph(self) -> str:
@@ -258,6 +265,41 @@ def _window(estimates: dict[float, float], stable: bool) -> Check:
     )
 
 
+def _size(ci: tuple[float, float]) -> Check:
+    """The search looks at the whole curve; close to the cutoff alone the change can be unclear."""
+    return _verdict(
+        "clear size", ci[0], ci[0] > 0 or ci[1] < 0,
+        "its 95% interval excludes zero", "its 95% interval includes zero",
+        "too few points for an interval",
+    )
+
+
+def other_columns(table: ColumnTable, t: Test, there: list[Test], known) -> Check:
+    """How many other columns change at the cutoff of this one?
+
+    A rule touches a few things. Where a third of all columns change, one kind of rows ends
+    and another begins: two states with different caps, two surveys glued together.
+    ``there`` are all tests at that cutoff, ``known`` columns that changed for certain.
+    """
+    own = {table[k].source for k in (t.running, t.target)} | {
+        table[k].source for k in (t.label or "").split(" and ") if k in table}
+    p: dict[str, list[float]] = {}
+    for o in there:
+        if o.target in table and np.isfinite(o.p_value):
+            p.setdefault(table[o.target].source, []).append(o.p_value)
+    seen = [s for s in dict.fromkeys([*known, *p]) if s not in own]
+    changed = [s for s in seen if s in known or min(p[s]) * len(p[s]) <= 0.05]
+    names = ", ".join(changed[:4]) + (" ..." if len(changed) > 4 else "")
+    return _verdict(
+        "other columns", float(len(seen)) if len(seen) >= 4 else None,
+        len(changed) < len(seen) / 3,
+        f"{len(seen) - len(changed)} of {len(seen)} other columns do not change there",
+        f"{len(changed)} of {len(seen)} other columns change there too ({names}): different kinds "
+        f"of {table.rows_are} may meet at that point",
+        "fewer than four other columns to look at",
+    )
+
+
 def _placebo(p: float, k: int, what: str, best: float) -> Check:
     rank = f"{k} other {what}"
     return _verdict(
@@ -288,15 +330,16 @@ def _one_group(result) -> Check:
     )
 
 
-def _others(name: str, ratios: dict[str, float], what: str) -> Check:
-    """Does the effect survive comparing rows that are alike in something else?"""
+def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str | None]:
+    """Does the effect survive comparing rows that are alike in something else? And if it does
+    not: which column explains it best?"""
     seen = {k: v for k, v in ratios.items() if np.isfinite(v)}
     if not seen:
-        return Check(name, None, f"no {what} to hold fixed")
+        return Check(name, None, f"no {what} to hold fixed"), None
     worst = min(seen, key=seen.get)
     if seen[worst] > 0.4:
-        return Check(name, True, f"remains when {what} are held fixed ({len(seen)} tried)")
-    return Check(name, False, f"mostly gone when {worst} is held fixed")
+        return Check(name, True, f"remains when {what} are held fixed ({len(seen)} tried)"), None
+    return Check(name, False, f"mostly gone when {worst} is held fixed"), worst
 
 
 def grade_of(checks: list[Check], comparison: bool) -> str:
@@ -361,7 +404,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     if timed:
         kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
                 if np.unique([str(q) for q in a[near]]).size > 1}
-        checks.append(_others("mix of rows", kept, "categories"))
+        checks.append(_others("mix of rows", kept, "categories")[0])
     elif not alone:  # in a series every other column is an outcome of its own
         axes = [a for a in table.of_kind("time", "numeric") if a.source not in
                 (r.source, v.source) and np.isfinite(a.values[near]).mean() > 0.7]
@@ -370,10 +413,15 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
             both = ok & np.isfinite(a.values)
             base = with_control(x[both], y[both], c, t.kind, h, rng.random(int(both.sum())))
             kept[a.key] = _over(with_control(x, y, c, t.kind, h, a.values), base)
-        # two series that both drift are related at any value: only what remains when the
-        # calendar is held fixed can be more than that
-        checks.append(replace(_others("other variables", kept, "other variables"),
-                              decisive=table.series is not None))
+        for a in table.of_kind("binary"):  # surveys of two years: the year is a yes/no column
+            if a.source != v.source and name_words(a.source) & {"year", "yr", "wave", "month"}:
+                kept[a.key] = _over(with_categories(x, y, c, t.kind, h, a.values), raw)
+        check, worst = _others("other variables", kept, "other variables")
+        # nothing that happens at a cutoff changes the date. And two series that both drift are
+        # related at any value: only what remains when the calendar is held fixed is more
+        dated = worst is not None and table[worst].kind in ("time", "binary")
+        checks.append(replace(check, decisive=dated or table.series is not None))
+    checks.append(_size(fit.ci))
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
     at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
@@ -399,7 +447,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     # the periods of one series are neighbours in time, not two groups that can be compared
     alike = not timed and table.series in (None, r.key)
     return Finding(t, e, checks, grade_of(checks, comparison=alike), headline,
-                   " ".join(sentence.split()), assumption,
+                   " ".join(sentence.split()), assumption, comparison=alike,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
                              "widths": width.estimates,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
@@ -422,7 +470,8 @@ def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: floa
     best = None
     for k in columns:
         m = movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, serial=False)
-        if m is not None and m.p_value <= 0.01 / len(columns) and (
+        if m is not None and m.p_value <= 0.01 / len(columns) and m.rest <= 0.5 and (
+                len(m.moved) + len(m.still) <= 8) and (
                 best is None or m.p_value < best[1].p_value):
             best = k, m
     if best is None:
@@ -516,7 +565,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
-        _one_group(drop),
+        _one_group(drop), _size(gap.ci),
     ]
     treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
     right = treated.right
@@ -540,6 +589,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
             f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
                    f"This is causal if {g.key} would otherwise have kept {path}.",
+                   comparison=not drifting,
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "parallel": gap.parallel, "gap_line": gap.line, "values": v,
@@ -574,6 +624,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         _sharp(t, r.kind == "time"), _window(width.estimates, width.stable),
         _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
                  1 / (fake.effects.size + 1)),
+        _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)
@@ -599,7 +650,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         "values are rounded."
     )
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
-                   assumption, evidence={"placebo": fake.effects, "placebo_own": fake.own,
+                   assumption, comparison=False, evidence={"placebo": fake.effects, "placebo_own": fake.own,
                                          "widths": width.estimates, "edges": edges, "counts": z,
                                          "season": season,
                                          "lines": dict(left=fit.lines[0], right=fit.lines[1])})
@@ -642,6 +693,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                  "no earlier period shows a gap as large as the effect",
                  "an earlier period already shows a gap as large as the effect",
                  "no earlier periods"),
+        _size(e.ci),
     ]
     after = e.trajectories["time"] >= e.trajectories["adoption"][0]
     actual = float(np.nanmean(e.trajectories["treated"][after]))
