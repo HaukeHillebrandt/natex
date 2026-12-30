@@ -186,7 +186,9 @@ def read_setting(
     if best is None:
         return None
     taken = {best.time, *best.units} - set(flags) | set(declared.outcomes) | {best.time}
-    wanted = [c for c in treatment_columns(intake, df, declared) if c not in taken]
+    of = {c.name: c.made_from for c in intake.profile.columns}  # "village = v07" names a unit
+    wanted = [c for c in treatment_columns(intake, df, declared)
+              if c not in taken and of.get(c) not in best.units]
     numbers = [] if declared.treatment is not None else [
         c for c in df.columns if c in numeric_columns(intake) and c not in {*taken, *flags}]
     r = read_policies(df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
