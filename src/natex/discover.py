@@ -853,8 +853,10 @@ def discover(
             return c, error
         if treatments and c.treatment not in treatments:
             return c, f"the declared treatment is {' and '.join(treatments)}"
-        if (c.treatment, "treatment") in barred:
-            return c, f"{c.treatment}: {barred[c.treatment, 'treatment']}"
+        reason = barred.get((c.treatment, "treatment")) or (
+            "a declared outcome" if c.treatment in declared else None)
+        if reason is not None:
+            return c, f"{c.treatment}: {reason}"
         why = {}
         for z in c.forcing:
             reason = barred.get((z, "forcing")) or (

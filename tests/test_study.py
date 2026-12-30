@@ -19,7 +19,7 @@ from natex.data.parse import typed_frame
 from natex.data.synthetic import make_synthetic
 from natex.llm import MockBackend, NullBackend
 from natex.survey.applicability import resolve_applicability
-from natex.survey.families.common import declared_outcomes, outcome_columns
+from natex.survey.families.common import declared_outcomes, outcome_columns, treatment_columns
 from natex.survey.registry import DeclaredInputs
 
 
@@ -324,6 +324,20 @@ def test_a_value_of_a_category_is_tried_along_every_number():
         assert all(c.forcing == ["points", "wage"] and c.outcome is None for c in plan)
 
 
+@pytest.mark.parametrize("instrument", ["lottery", "lottery = won", "tier"])
+def test_an_instrument_in_words_is_not_its_own_treatment(instrument):
+    """A lottery written "won" and "lost" was also a treatment and an outcome of itself, so
+    half of the comparisons it was corrected for were none."""
+    df = pd.DataFrame({"lottery": ["won", "lost"] * 60, "tier": ["gold", "tin", "zinc"] * 40,
+                       "school": [0, 1, 1, 0] * 30, "score": np.random.default_rng(0).normal(size=120)})
+    frame, _ = typed_frame(df)
+    report = study(df, rng=np.random.default_rng(0))
+    source = instrument.split(" = ")[0]
+    named = [*treatment_columns(report, frame, exclude=[instrument]),
+             *outcome_columns(report, frame, exclude=[instrument])]
+    assert "school" in named and "score" in named and not [c for c in named if source in c]
+
+
 def test_an_analyst_can_name_a_category_by_its_own_name():
     """A treatment called arm, with the words drug and placebo, ended in "could not convert
     string to float"."""
@@ -495,3 +509,41 @@ def test_snooping_warning_advisory_only(tmp_path):
         {"version": 1, "filters": [{"col": "y", "op": ">", "value": 0.0}]}
     )
     assert any(ln.startswith("filter y > 0.0") for ln in report.prep_log)
+
+
+def test_filters_name_values_as_the_table_writes_them():
+    """Reading turns dates, answers and two arms into numbers. An analyst who kept arm 1 got
+    arm 2 instead, "Yes" left no row, and a date ended in a Python error."""
+    rng = np.random.default_rng(0)
+    n = 400
+    when = pd.date_range("2005-01-01", periods=n, freq="W")
+    income = rng.normal(30_000, 5_000, n).round()
+    df = pd.DataFrame({
+        "when": when.strftime("%Y-%m-%d"), "member": rng.choice(["Yes", "No"], n),
+        "arm": rng.integers(1, 3, n), "tier": rng.choice(["gold", "tin", "zinc"], n),
+        "income": [f"${v:,.0f}" for v in income], "x": rng.normal(size=n)})
+
+    def filtered(col, op, value):
+        plan = {"filters": [{"col": col, "op": op, "value": value}]}
+        return study(df, guidance=MockBackend([{"shape": "cross-section"}, plan, {}]),
+                     rng=np.random.default_rng(0))
+
+    for col, op, value, keep in [
+        ("when", ">=", "2010-01-01", when >= "2010-01-01"), ("when", "<", 2010, when < "2010-01-01"),
+        ("member", "==", "Yes", df["member"] == "Yes"), ("member", "in", [False], df["member"] == "No"),
+        ("arm", "in", [1], df["arm"] == 1), ("arm", ">=", 2, df["arm"] == 2),
+        ("tier", "!=", "tin", df["tier"] != "tin"), ("income", ">", "$30,000", income > 30_000),
+    ]:
+        report = filtered(col, op, value)
+        assert report.prep_log[0].endswith(f"{n} -> {keep.sum()} rows")
+        rows = report.prep_plan.apply(typed_frame(df)[0])[0]
+        assert rows["x"].tolist() == df["x"][np.asarray(keep)].tolist(), (col, value)
+    for col, op, value, why in [
+        ("income", ">", "a lot", "neither a number nor a date: 'a lot'"),
+        ("x", ">", [1, 2], "neither a number nor a date: [1, 2]"),
+        ("tier", ">", 3, "filter tier > 3: the column holds text"),
+        ("x", ">", 1e9, "no row passes the filters"),
+    ]:
+        report = filtered(col, op, value)
+        assert why in report.guidance_errors[0] and report.prep_plan.filters == []
+        assert report.prep_log == []

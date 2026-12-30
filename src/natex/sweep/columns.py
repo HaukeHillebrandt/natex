@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import split_cells
+from natex.data.levels import later, split_cells
 from natex.data.parse import (
     ID_WORDS,
     blanks_missing,
@@ -70,6 +70,7 @@ class Variable:
     season: str | None = None  # "year" when what repeats every year has been taken out
     outcome: bool = True  # False for rules, codes and the units of a panel: nothing moves them
     law: bool = False  # a rule recorded per unit and period: a policy, and no group of units
+    after: bool = False  # the later of two periods that the table calls "before" and "after"
 
     @property
     def n(self) -> int:
@@ -552,6 +553,11 @@ def build_table(
             )
             usable = usable[:max_levels]
         where = np.flatnonzero(present)
+        if split is None and (after := later(counts)) is not None:  # two periods, no groups
+            ind = np.full(n, np.nan)
+            ind[where] = (text == after).astype(float)
+            add(Variable(f"{name} = {after}", name, "binary", ind, "flag", after=True))
+            continue
         if split is None:
             cat = np.full(n, None, dtype=object)
             cat[where] = text.to_numpy()

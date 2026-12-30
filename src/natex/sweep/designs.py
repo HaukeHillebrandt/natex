@@ -311,7 +311,7 @@ AFTER = {"after", "post", "year", "yr", "wave", "period", "round", "time", "date
 def _tells_time(v: Variable) -> bool:
     """A yes/no column that says when a row was observed: "year = 87", "post"."""
     words = name_words(v.source)
-    return v.kind == "binary" and v.transform in ("flag", "level") and bool(
+    return v.after or v.kind == "binary" and v.transform in ("flag", "level") and bool(
         words & (CALENDAR if v.level is not None or " = " in v.key else BEFORE | AFTER))
 
 
@@ -348,13 +348,15 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
     """
     timed = {k for a, k in rel.rules if table[a].kind == "time"}
 
+    def later(v: Variable) -> bool:
+        return v.after or bool(name_words(v.source) & AFTER)
+
     def after(v: Variable) -> Variable | None:
-        words = name_words(v.source)
         if v.kind != "binary" or v.transform != "flag":
             return None
-        if words & BEFORE:
+        if not v.after and name_words(v.source) & BEFORE:
             return table.ended(v.key)
-        return v if words & AFTER or v.key in timed else None
+        return v if later(v) or v.key in timed else None
 
     out = []
     for key, (p, q) in table.products.items():
@@ -366,8 +368,7 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
         else:  # the names do not say: people differ between groups, but not between periods
             out += [ag for ag in pair if _period_and_group(table, *ag, key)]
     if not table.of_kind("time"):
-        late = [w for v in table.of_kind("binary") if name_words(v.source) & AFTER
-                and (w := after(v)) is not None]
+        late = [w for v in table.of_kind("binary") if later(v) and (w := after(v)) is not None]
         for v in table.of_kind("binary") if len(late) == 1 else []:
             if v.transform in ("flag", "level") and v.key not in table.products and (
                     v.source != late[0].source):

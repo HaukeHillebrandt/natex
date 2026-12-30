@@ -7,7 +7,10 @@ import pytest
 from natex.data.parse import is_code
 from natex.intake.analyst import study
 from natex.intake.profiler import profile
+from natex.llm.backends import MockBackend
+from natex.survey.runner import survey
 from natex.sweep.columns import build_table
+from natex.sweep.runner import sweep
 
 _WHOLE = np.repeat(np.arange(1001.0, 1301.0, 3), 4)
 
@@ -216,3 +219,54 @@ def test_a_year_and_a_month_column_are_one_clock():
     p = profile(df)
     assert [c.name for c in p.columns if c.is_time_like] == ["year", "year + month + day"]
     assert p.panel_candidates == [("store", "year + month + day")]
+
+
+def _farms(period: list, name: str, seed: int = 0) -> pd.DataFrame:
+    """60 farms seen once per period; 25 of them get fertilizer after the first one (+5)."""
+    rng = np.random.default_rng(seed)
+    farm, t = np.repeat(np.arange(60), len(period)), np.tile(np.arange(len(period)), 60)
+    treated = farm < 25
+    return pd.DataFrame({
+        "farm": [f"f{i}" for i in farm], name: np.array(period)[t],
+        "arm": np.where(treated, "fertilizer", "control"),
+        "yield": 50 + rng.normal(0, 2, 60)[farm] + t + 5 * treated * (t > 0) + rng.normal(size=t.size)})
+
+
+@pytest.mark.parametrize("name, first, second", [
+    ("period", "before", "after"), ("time", "Pre", "Post"), ("phase", "Before 2010", "After 2010"),
+    ("survey", "baseline", "follow-up")])
+def test_before_and_after_in_words_are_two_periods_in_that_order(name, first, second, tmp_path):
+    """The period was cut at the word that comes first in the alphabet, so time ran backwards:
+    the survey told a gain of 5 as a loss, and the sweep found nothing."""
+    df, late = _farms([first, second], name), f"{name} = {second}"
+    p = profile(df)
+    assert [c.name for c in p.columns if c.is_time_like] == [late]
+    assert p.panel_candidates == [("farm", late)] and p.treatment_candidates == ["arm = fertilizer"]
+    for time in (None, name):
+        did = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=time,
+                     budget={"q": 5, "max_configs": 1}).families["did"]
+        assert 4 < did.key_numbers["effect"] < 6 and f"From {late} on" in did.reason
+    found = sweep(df, rng=np.random.default_rng(0), replicas=99).findings
+    assert "A jump in yield for arm = fertilizer afterwards, compared with the others" in [
+        f.headline for f in found]
+
+
+def test_an_analyst_can_name_a_period_in_words():
+    """The candidate was dropped as "text without values to compare"."""
+    df = _farms(["before", "after"], "period")
+    pair = {"design": "did", "treatment": "arm", "outcome": "yield", "unit": "farm"}
+    report = study(df, guidance=MockBackend([
+        {"shape": "panel"}, {}, {"candidates": [{**pair, "time": "period"}, {**pair, "time": "arm"}]}]),
+        rng=np.random.default_rng(0))
+    first, *others = report.search_plan.ranked()
+    assert (first.treatment, first.time) == ("arm = fertilizer", "period = after")
+    assert not [c for c in others if c.design == "did"]
+    assert report.prepare().spec.time == "period = after"
+    assert any("arm: the order of its words in time is not known" in e for e in report.guidance_errors)
+
+
+def test_a_time_column_in_words_needs_a_known_order(tmp_path):
+    df = _farms(["alpha", "beta"], "phase")
+    assert not any(c.is_time_like for c in profile(df).columns)
+    with pytest.raises(ValueError, match="phase holds words, and their order in time is not known"):
+        survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time="phase")

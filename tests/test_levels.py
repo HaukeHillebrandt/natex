@@ -7,6 +7,7 @@ import pytest
 from natex.data.parse import typed_frame
 from natex.intake.analyst import study
 from natex.intake.profiler import profile
+from natex.survey.runner import survey
 from natex.sweep.columns import build_table
 
 
@@ -36,6 +37,16 @@ def test_two_groups_in_words_are_a_yes_no_column():
     assert p.treatment_candidates == ["wage_floor", "group = treated", "sex = female"]
     by = {c.name: c for c in p.columns}
     assert by["sex = female"].made_from == "sex" and by["sex"].made_from is None
+
+
+@pytest.mark.parametrize("zero, one", [
+    ("control", "fertilizer"), ("untreated", "treated"), ("no insurance", "insurance"),
+    ("non-smoker", "smoker"), ("never married", "married"), ("before 2010", "2010 or later"),
+    ("no prior conviction", "prior conviction")])
+def test_of_two_values_the_one_that_says_no_is_the_zero(zero, one):
+    """Even where it is the rarer one, else the effect of a treatment changes its sign."""
+    df = pd.DataFrame({"x": [zero] * 10 + [one] * 30, "y": np.arange(40.0)})
+    assert [c.name for c in profile(df).columns if c.made_from] == [f"x = {one}"]
 
 
 def test_two_numbers_are_low_and_high_and_the_code_is_kept_in_the_record():
@@ -173,3 +184,17 @@ def test_a_treatment_is_found_however_it_is_written(answer):
     name = "arm = treated" if "treated" in answer else "arm"
     assert plan == [(name, "score", ["y"])]  # a guess: discover tries every number as both
     np.testing.assert_array_equal(rep.prepare().T, (x >= 60).astype(float))
+
+
+def test_a_category_that_is_the_outcome_is_no_treatment(tmp_path):
+    """With --outcome tier the survey called it credible that tier = gold jumps at 60 and that
+    tier = tin then falls. That is one fact, and nothing is said about its cause."""
+    rng = np.random.default_rng(1)
+    score = rng.uniform(0, 100, 400)
+    df = pd.DataFrame({
+        "score": score, "member": rng.integers(0, 2, 400),
+        "tier": np.where(score > 60, "gold", rng.choice(["tin", "zinc"], 400))})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, outcomes=["tier"],
+                 budget={"q": 19}).families["rdd"]
+    assert rdd.status not in ("credible", "design")
+    assert not [d for d in rdd.diagnostics["designs"] if "tier" in d["treatment"]]

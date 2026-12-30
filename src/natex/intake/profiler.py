@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import FEW, MOST_GROUPS, Category, cut_from, made_from
+from natex.data.levels import FEW, MOST_GROUPS, Category, cut_from, later, made_from
 from natex.data.parse import (
     code_text,
     counts_rows,
@@ -61,6 +61,13 @@ class IntakeProfile:
         category ("arm" -> "arm = treated"), else the column itself."""
         flags = [c.name for c in self.columns if c.made_from == column and c.is_binary]
         return flags or [column]
+
+    def clock(self, column: str) -> str | None:
+        """The numbers to use when somebody names a time column ("period" -> "period = after");
+        None if it holds words whose order in time is not known."""
+        name = self.stands_for(column)[0]
+        return next((name for c in self.columns if c.name == name and c.is_numeric
+                     and (c.is_time_like or c.made_from is None)), None)
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
@@ -168,6 +175,8 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
             numbers[name] = s.to_numpy(dtype=float, na_value=np.nan)
         x = numbers.get(name, np.zeros(0))
         uniq, missing = int(s.nunique(dropna=True)), float(s.isna().mean())
+        source = made_from(name, names)
+        periods = source is not None and later(df[source].dropna().unique()) is not None
         cols.append(
             ColumnProfile(
                 name=name,
@@ -177,9 +186,9 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and set(s.dropna().unique()) <= {0, 1}),
                 is_time_like=bool(numeric and name not in part_of_year
-                                  and is_calendar_counter(name, x)),
+                                  and (periods or is_calendar_counter(name, x))),
                 is_code=bool(numeric and is_code(name, x)),
-                made_from=made_from(name, names),
+                made_from=source,
                 counts_rows=bool(numeric and counts_rows(x)),
             )
         )
