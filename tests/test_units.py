@@ -15,7 +15,8 @@ _WHOLE = np.repeat(np.arange(1001.0, 1301.0, 3), 4)
 @pytest.mark.parametrize("name", [
     "firm_id", "id_person", "PatientID", "state", "County", "zip code", "industry_code",
     "home_zip", "store", "judge", "participant 1", "permno", "studyid", "distid", "hhid", "pid",
-    "countyfips", "bcode", "puma", "geoid"])
+    "countyfips", "statefip", "personnr", "bcode", "puma", "geoid", "birth_state", "sales_region",
+    "traffic_zone", "area_code", "occupation", "industry", "race", "blood_type", "age_group"])
 def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
     assert is_code(name, _WHOLE)
 
@@ -24,7 +25,11 @@ def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
     "patient_age", "class_size", "state_tax", "households", "users", "lines of code", "citations",
     "distance to school", "sales per store", "zip_median_income", "stock_index", "key figures",
     "number of patients", "grid", "covid", "paid", "unpaid", "medicaid", "aid", "bid", "kid",
-    "acid", "humid", "opioid", "valid", "number", "num"])
+    "acid", "humid", "opioid", "valid", "number", "num",
+    # the thing comes last, and a measurement first
+    "income_household", "distance_school", "population_city", "size_firm", "employees_firm",
+    "age_patient", "beds_hospital", "score_team", "mean wage worker", "n_school", "votes_district",
+    "num_firm", "n_group", "number_store"])
 def test_measurements_are_not_codes(name):
     assert not is_code(name, _WHOLE)
     assert not is_code("firm_id", _WHOLE + 0.5)
@@ -43,6 +48,29 @@ def test_row_numbers_are_codes_and_index_values_are_not():
     assert is_code("nr", np.repeat(points[np.append(True, np.diff(points) > 0)], 8))
     counts = np.random.default_rng(1).poisson(3, 400).astype(float)
     assert not is_code("nr", counts) and not is_code("youngkid", counts)
+
+
+def test_a_period_is_a_clock_even_when_it_is_called_an_id():
+    """time_id was the clock of the profile and the unit of the sweep."""
+    for name in ("time_id", "period_id"):
+        df = _panel(lambda s: 1001 + 7 * s, "firm_id").rename(columns={"year": name})
+        df[name] -= 1999
+        assert profile(df).panel_candidates == [("firm_id", name)] and not is_code(name, df[name])
+        assert (build_table(df).panel.unit, build_table(df).panel.time) == ("firm_id", name)
+
+
+def test_the_row_numbers_that_other_programs_write_are_codes():
+    """R saves them as X, ...1 or rownames; the order of a file is often that of a treatment."""
+    rows = np.arange(1.0, 121.0)
+    assert all(is_code(name, rows) for name in ("X", "X1", "X.1", "...1", "rownames"))
+    assert not any(is_code(name, x) for name in ("X", "...1") for x in (rows[::-1], rows * 2))
+
+
+def test_a_yes_no_column_is_an_answer_even_under_the_name_of_a_thing():
+    """state = 1 for one state and 0 for the other is a treatment as it stands."""
+    df = pd.DataFrame({"state": [0, 1] * 60, "group": [1, 2] * 60, "y": np.arange(120.0) % 7})
+    p = profile(df)
+    assert "state" in p.treatment_candidates and "group = 2" in p.treatment_candidates
 
 
 def _panel(unit, name="unit", units=24, years=20, keep=1.0):
