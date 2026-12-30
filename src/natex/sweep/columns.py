@@ -106,10 +106,17 @@ class ColumnTable:
     notes: list[str]
     panel: Panel | None = None
     categories: dict[str, np.ndarray] = field(default_factory=dict)
+    units: dict[str, np.ndarray] = field(default_factory=dict)  # column -> level id (-1 missing)
+    unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
+
+    @property
+    def cluster(self) -> np.ndarray | None:
+        """Rows of the same panel unit, whose errors are dependent (None: independent rows)."""
+        return None if self.panel is None else self.units[self.panel.unit]
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
-        for v in self.variables:
+        for v in (*self.variables, *self.unit_flags):
             if v.key == key or key in v.aliases:
                 return v
         raise KeyError(key)
@@ -406,4 +413,34 @@ def build_table(
             add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level))
 
     table.panel = _find_panel(df, table)
+    for name, cat in table.categories.items():
+        table.units[name] = _level_ids(cat)
+    if table.panel is not None:
+        _add_units(df, table)
     return table
+
+
+def _level_ids(values: np.ndarray) -> np.ndarray:
+    known = np.array([v is not None for v in values])
+    ids = np.full(values.size, -1)
+    ids[known] = np.unique(values[known].astype(str), return_inverse=True)[1]
+    return ids
+
+
+def _add_units(df: pd.DataFrame, table: ColumnTable, most: int = 200) -> None:
+    """Every panel unit is a group of its own: one state against all others."""
+    name = table.panel.unit
+    column = next(c for c in df.columns if str(c) == name)
+    values = np.array([None if pd.isna(v) else str(v) for v in df[column]], dtype=object)
+    table.units[name] = _level_ids(values)
+    have = {v.level for v in table.variables if v.source == name}
+    levels, counts = np.unique(values[values != None].astype(str), return_counts=True)  # noqa: E711
+    order = np.argsort(-counts, kind="stable")
+    if levels.size > most:
+        table.notes.append(f"{name}: comparing the {most} most observed of {levels.size} units")
+    for level in levels[order[:most]]:
+        if level not in have:
+            flag = np.array([np.nan if v is None else float(v == level) for v in values])
+            table.unit_flags.append(
+                Variable(f"{name} = {level}", name, "binary", flag, "level", level=str(level))
+            )

@@ -1,0 +1,372 @@
+"""Every quasi-experimental design a table allows, enumerated and tested.
+
+``rd``        any variable against any measured variable: discontinuity or kink
+``its``       any variable against time: interrupted time series
+``did``       one group against all others, date unknown: difference-in-differences
+``policy``    a yes/no column that switches on for some units: difference-in-differences
+``density``   the number of rows along a measured variable: bunching, avoidance
+``arrivals``  the number of new rows per period, in total and per group
+
+Nobody has to say which column is the treatment. A threshold is searched for in
+one column at a time, so what happens to the OTHER columns at that threshold is
+a clean second question (``at=``), and a cutoff known in advance — a deadline, an
+eligibility limit — is tested without any search penalty.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from natex.sweep.breaks import (
+    MAX_BINS,
+    BreakScanner,
+    BreakTest,
+    _untestable,
+    row_scanner,
+)
+from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.did import adoption_effect, group_break
+
+KINDS = ("jump", "kink")
+ROWS = "number of rows"
+MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
+
+
+@dataclass(frozen=True)
+class Job:
+    design: str
+    running: str
+    targets: tuple[str, ...]
+    group: str | None = None  # the group (did) or the policy column (policy)
+    unit: str | None = None  # panel unit of a policy job
+    at: float | None = None  # cutoff fixed in advance, on the variable's own scale
+    label: str | None = None  # what fixed it
+
+
+@dataclass(frozen=True)
+class Test:
+    """One question asked of the data and its answer."""
+
+    design: str
+    running: str
+    target: str
+    kind: str
+    group: str | None
+    unit: str | None
+    cutoff: float
+    cutoff_ci: tuple[float, float]
+    gap: tuple[float, float]
+    gain: float
+    p_value: float
+    p_sharp: float
+    rho: float
+    n: int
+    n_left: int
+    n_right: int
+    label: str | None
+    reason: str | None
+    q_value: float = float("nan")
+
+
+def benjamini_hochberg(p: np.ndarray) -> np.ndarray:
+    """False-discovery-rate adjusted p-values; NaN in, NaN out."""
+    p = np.asarray(p, dtype=float)
+    q = np.full(p.shape, np.nan)
+    ok = np.flatnonzero(np.isfinite(p))
+    if ok.size:
+        order = ok[np.argsort(p[ok], kind="stable")]
+        scaled = p[order] * ok.size / np.arange(1, ok.size + 1)
+        q[order] = np.minimum(1.0, np.minimum.accumulate(scaled[::-1])[::-1])
+    return q
+
+
+# ---------------------------------------------------------------------------------------
+# which pairs carry no information
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass
+class Relations:
+    """Pairs that are the same quantity, and columns that follow a rule."""
+
+    same: set[tuple[str, str]] = field(default_factory=set)  # (finer, coarser or equal)
+    rules: dict[tuple[str, str], list[float]] = field(default_factory=dict)
+
+    def linked(self, a: str, b: str) -> bool:
+        return (a, b) in self.same or (b, a) in self.same
+
+
+def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
+    """Positions where y changes along x, when y is a step function of x."""
+    order = np.lexsort((y, x))
+    xs, ys = x[order], y[order]
+    change = np.flatnonzero(ys[1:] != ys[:-1]) + 1
+    tied = xs[change] == xs[change - 1]
+    return None if tied.any() or change.size > 0.2 * x.size else xs[change]
+
+
+def relations(table: ColumnTable) -> Relations:
+    """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
+    rel = Relations()
+    axes = table.of_kind("time", "numeric")
+    for a in axes:
+        for b in table.variables:
+            if a is b or a.source == b.source:
+                continue
+            ok = np.isfinite(a.values) & np.isfinite(b.values)
+            n = int(ok.sum())
+            if n < 20:
+                continue
+            x, y = a.values[ok], b.values[ok]
+            if b.kind != "binary":
+                xr, yr = _ranks(x), _ranks(y)
+                if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999:
+                    rel.same.add((a.key, b.key))
+                    continue
+            levels = np.unique(y).size
+            if levels < 2 or levels > 0.2 * n:
+                continue
+            steps = _steps(x, y)
+            if steps is None:
+                continue
+            if steps.size <= MAX_STEPS and b.kind != "time":
+                rel.rules[(a.key, b.key)] = [float(s) for s in steps]
+            elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
+                rel.same.add((a.key, b.key))
+    return rel
+
+
+def _ranks(x: np.ndarray) -> np.ndarray:
+    _, inverse, count = np.unique(x, return_inverse=True, return_counts=True)
+    return (np.cumsum(count) - (count - 1) / 2.0)[inverse]
+
+
+# ---------------------------------------------------------------------------------------
+# planning
+# ---------------------------------------------------------------------------------------
+
+
+def _axes(table: ColumnTable, rel: Relations) -> list[Variable]:
+    """Running variables: one per piece of information, with enough distinct values."""
+    out: list[Variable] = []
+    for v in table.of_kind("time", "numeric"):
+        if np.unique(v.values[np.isfinite(v.values)]).size < 10:
+            continue
+        if any((o.key, v.key) in rel.same for o in table.variables if o is not v and
+               ((v.key, o.key) not in rel.same or o in out)):
+            continue
+        out.append(v)
+    return out
+
+
+def _policy_units(table: ColumnTable, t: Variable, policy: Variable) -> str | None:
+    """The column whose levels adopt ``policy`` over time ``t`` (None when there is none)."""
+    ok = np.isfinite(t.values) & np.isfinite(policy.values)
+    if np.unique(t.values[ok]).size > 200:
+        return None
+    for name in table.units:
+        ids = table.units[name]
+        use = ok & (ids >= 0)
+        if use.sum() < 40:
+            continue
+        cell = np.unique(np.c_[ids[use], t.values[use]], axis=0, return_inverse=True)[1].ravel()
+        mean = np.bincount(cell, policy.values[use]) / np.bincount(cell)
+        if np.mean((mean == 0) | (mean == 1)) < 0.98:
+            continue
+        on = np.bincount(ids[use], policy.values[use]) / np.maximum(np.bincount(ids[use]), 1)
+        if np.any((on > 0) & (on < 1)):
+            return name
+    return None
+
+
+def plan(
+    table: ColumnTable,
+    *,
+    rel: Relations | None = None,
+    designs: Iterable[str] | None = None,
+    running: Iterable[str] | None = None,
+    targets: Iterable[str] | None = None,
+    groups: Iterable[str] | None = None,
+    at: Sequence[tuple[str, float, str | None]] | None = None,
+) -> list[Job]:
+    """All jobs the table supports; the keyword arguments restrict them.
+
+    ``at`` lists (running variable, cutoff, label) known in advance; only those
+    cutoffs are then tested.
+    """
+    rel = relations(table) if rel is None else rel
+    wanted = None if designs is None else set(designs)
+    axes = _axes(table, rel) if running is None and at is None else [
+        table[k] for k in dict.fromkeys(running if at is None else [a[0] for a in at])
+    ]
+    goal = [v for v in table.of_kind("numeric", "binary")] if targets is None else [
+        table[k] for k in targets
+    ]
+    flags = [v for v in table.of_kind("binary") if v.transform in ("level", "flag")]
+    if groups is not None:
+        flags = [table[k] for k in groups]
+    where = {v.key: [(None, None)] for v in axes}
+    if at is not None:
+        where = {v.key: [(c, lab) for k, c, lab in at if table[k] is v] for v in axes}
+
+    def eligible(v: Variable, *against: Variable) -> bool:
+        return all(v.source != a.source and not rel.linked(v.key, a.key) for a in against)
+
+    jobs: list[Job] = []
+
+    def add(design: str, r: Variable, keys: list[str], **kw) -> None:
+        if keys and (wanted is None or design in wanted):
+            jobs.extend(Job(design, r.key, tuple(keys), at=c, label=lab, **kw)
+                        for c, lab in where[r.key])
+
+    for r in axes:
+        timed = r.kind == "time"
+        ys = [v for v in goal if eligible(v, r)]
+        add("its" if timed else "rd", r, [v.key for v in ys])
+        if not timed:
+            add("density", r, [ROWS])
+            continue
+        add("arrivals", r, [ROWS, *[f"{ROWS}: {g.key}" for g in flags if g.source != r.source]])
+        policies = {}
+        if at is None:
+            for g in flags:
+                unit = _policy_units(table, r, g)
+                if unit is not None:
+                    policies[g.key] = unit
+        for g in flags:
+            keys = [v.key for v in ys if eligible(v, g)]
+            if g.key in policies:
+                add("policy", r, keys, group=g.key, unit=policies[g.key])
+            else:
+                add("did", r, keys, group=g.key)
+        for g in table.unit_flags:
+            if groups is None:
+                add("did", r, [v.key for v in ys if eligible(v, g)], group=g.key)
+    return jobs
+
+
+# ---------------------------------------------------------------------------------------
+# running
+# ---------------------------------------------------------------------------------------
+
+
+def count_grid(x: np.ndarray, timed: bool) -> np.ndarray:
+    """Equal-width bin edges for counting rows (months, quarters or years for dates)."""
+    if timed:
+        span = float(np.ptp(x))
+        if np.all(x == np.round(x)):
+            width, start = max(1.0, np.ceil(span / MAX_BINS)), float(x.min())
+        else:
+            width = next((w for w in (1 / 12, 0.25, 0.5) if span / w <= MAX_BINS), 1.0)
+            start = float(np.floor(x.min() / width) * width)
+        return start + width * np.arange(int(np.ceil((x.max() - start) / width + 1e-9)) + 1)
+    lo, hi = np.quantile(x, [0.01, 0.99])
+    bins = int(np.clip(2 * np.sqrt(x.size), 20, 100))
+    values = np.unique(x)
+    step = float(np.min(np.diff(values))) if values.size > 1 else 1.0
+    lattice = np.allclose((values - values[0]) / step, np.round((values - values[0]) / step),
+                          atol=1e-6) and (hi - lo) / step < 5000
+    if lattice:  # whole multiples of the measurement unit, so no bin holds more grid points
+        width = step * max(1.0, np.ceil((hi - lo) / step / bins))
+        return np.arange(lo - step / 2, hi + width, width)
+    return np.linspace(lo, hi, bins + 1)
+
+
+def _align(edges: np.ndarray, at: float | None) -> np.ndarray:
+    """Shift the grid so that a cutoff known in advance is an edge."""
+    if at is None or not edges[0] < at < edges[-1]:
+        return edges
+    near = edges[np.argmin(np.abs(edges - at))]
+    return edges + (at - near)
+
+
+def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
+    """Rows per bin on a variance-stabilised scale (roughly normal with variance one)."""
+    c = np.histogram(x if keep is None else x[keep], edges)[0]
+    return 2.0 * np.sqrt(c + 3.0 / 8.0)
+
+
+def _record(job: Job, target: str, t: BreakTest) -> Test:
+    return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
+                t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.n, t.n_left,
+                t.n_right, job.label, t.reason)
+
+
+def run_job(
+    table: ColumnTable, job: Job, rng: np.random.Generator, *, replicas: int = 499
+) -> list[Test]:
+    """Run one job: one running variable (and group) against all of its targets."""
+    r = table[job.running]
+    x = r.values
+    timed = r.kind == "time"
+    if job.design in ("density", "arrivals"):
+        return _count_tests(table, job, x[np.isfinite(x)], timed, rng, replicas)
+    if job.design == "policy":
+        return [_policy_test(table, job, key, rng, replicas) for key in job.targets]
+    out: list[Test] = []
+    if job.design == "did":
+        g = table[job.group].values
+        for key in job.targets:
+            result = group_break(x, table[key].values, g, rng, replicas=replicas, at=job.at)
+            out += [_record(job, key, t) for t in result.tests.values()]
+        return out
+    unit = table.cluster if not timed else None
+    cache: dict[bytes, tuple | str] = {}
+    for key in job.targets:
+        y = table[key].values
+        ok = np.isfinite(x) & np.isfinite(y) & (True if unit is None else unit >= 0)
+        sig = np.packbits(ok).tobytes()
+        if sig not in cache:
+            if len(cache) >= 24:
+                cache.clear()
+            cache[sig] = f"only {int(ok.sum())} complete rows (need 20)" if ok.sum() < 20 else (
+                row_scanner(x[ok], serial=timed, unit=None if unit is None else unit[ok],
+                            at=job.at))
+        ready = cache[sig]
+        if isinstance(ready, str):
+            tests = {k: _untestable(k, ready, int(ok.sum())) for k in KINDS}
+        else:
+            scanner, b = ready
+            tests = scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
+        out += [_record(job, key, t) for t in tests.values()]
+    return out
+
+
+def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
+    if x.size < 50 or np.unique(x).size < 15:
+        why = "fewer than 50 rows or 15 distinct values"
+        return [_record(job, key, _untestable(k, why, x.size)) for key in job.targets
+                for k in KINDS]
+    edges = _align(count_grid(x, timed), job.at)
+    if timed and edges.size > 12:
+        edges = edges[:-1]  # the newest period is still filling up
+    n = np.histogram(x, edges)[0]
+    grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
+                        end=edges[1:], serial=timed, min_side=5, min_bins=5, at=job.at)
+    out = []
+    for key in job.targets:
+        c = counts(x, edges)
+        total = int(n.sum())
+        if key != ROWS:
+            g = table[key.removeprefix(f"{ROWS}: ")].values[np.isfinite(table[job.running].values)]
+            c, total = counts(x, edges, g == 1), int((g == 1).sum())
+        tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
+            k: _untestable(k, "fewer than 50 rows in the group", total) for k in KINDS}
+        out += [_record(job, key, t) for t in tests.values()]
+    return out
+
+
+def _policy_test(table, job, key, rng, replicas) -> Test:
+    ids = table.units[job.unit]
+    use = ids >= 0
+    e = adoption_effect(ids[use], table[job.running].values[use], table[job.group].values[use],
+                        table[key].values[use], rng, permutations=min(replicas, 299))
+    nan = float("nan")
+    when = e.trajectories["adoption"] if e.trajectories else np.array([nan])
+    first, last = float(when[0]), float(when[-1])
+    return Test("policy", job.running, key, "jump", job.group, job.unit, float(np.median(when)),
+                (first, last), (first, last), nan, e.p_value, e.p_value, nan,
+                int(use.sum()), e.n_control, e.n_treated, job.label, e.reason)

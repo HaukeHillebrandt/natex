@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.special import gammaln
 
 from natex.sweep.breaks import (
     BreakScanner,
@@ -86,9 +87,13 @@ class GroupBreak:
 
 
 def group_series(
-    t: np.ndarray, y: np.ndarray, g: np.ndarray, max_bins: int = DID_BINS
+    t: np.ndarray, y: np.ndarray, g: np.ndarray, max_bins: int = DID_BINS,
+    split: float | None = None,
 ) -> GroupSeries | None:
-    """Bin time so that the smaller group fills every bin; None when it cannot."""
+    """Bin time so that the smaller group fills every bin; None when it cannot.
+
+    With ``split`` no bin mixes times before and after that point.
+    """
     ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
     t, y, g = t[ok], y[ok], g[ok] == 1
     small = g if g.sum() <= (~g).sum() else ~g
@@ -101,6 +106,8 @@ def group_series(
         # at least three rows of the smaller group per bin keeps the gap's noise finite
         edges = bin_series(t[small], int(min(max_bins, small.sum() // 3))).start
         edges = np.r_[min(edges[0], t.min()), edges[1:]]
+        if split is not None and edges[0] < split <= t.max():
+            edges = np.unique(np.r_[edges, split])
     b = np.clip(np.searchsorted(edges, t, side="right") - 1, 0, None)
     m = edges.size
     n1, n0 = np.bincount(b[g], minlength=m), np.bincount(b[~g], minlength=m)
@@ -121,11 +128,14 @@ def group_series(
 
 def group_break(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
-    kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499,
+    kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499, at: float | None = None,
 ) -> GroupBreak:
-    """Search every date for a jump or a kink in the gap between group ``g`` and the rest."""
+    """Search every date for a jump or a kink in the gap between group ``g`` and the rest.
+
+    ``at`` tests one date fixed in advance instead.
+    """
     t, y, g = (np.asarray(v, dtype=float) for v in (t, y, g))
-    s = group_series(t, y, g)
+    s = group_series(t, y, g, split=at)
     n = int(np.isfinite(g).sum())
     if s is None:
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
@@ -133,22 +143,25 @@ def group_break(
     small = np.minimum(s.n_treated, s.n_control)
     scanner = BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
                            kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
-                           max_df=GAP_DF)
+                           max_df=GAP_DF, at=at)
     return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas))
 
 
 def gap_effect(s: GroupSeries, c: float, kind: str, *, rho: float = 0.0) -> GroupEffect:
-    """Size of the break in the gap at a frozen date, with the parallel-trends diagnostics."""
+    """Size of the break in the gap at a frozen date, with the parallel-trends diagnostics.
+
+    Difference-in-differences in the strict sense: the pre-existing trend of the
+    gap is extended over the whole period, and only the level (jump) or the
+    slope (kink) may change at ``c``.
+    """
     nan = float("nan")
     d, w = s.difference, s.weights
-    after = s.center >= c
+    after = s.start >= c
     if after.sum() < 3 or (~after).sum() < 3:
         return GroupEffect(kind, nan, nan, (nan, nan), nan, nan, nan, nan)
     u = s.center - c
-    post = after.astype(float)
-    X = np.c_[np.ones(u.size), u, post] if kind == "jump" else np.c_[
-        np.ones(u.size), u, np.clip(u, 0, None)]
-    est, se, p, ci = _gls(X, d, w, rho, 2)
+    post = after.astype(float) if kind == "jump" else np.clip(u, 0, None)
+    est, se, p, ci = _gls(np.c_[np.ones(u.size), u, post], d, w, rho, 2)
     pre = ~after
     slope, _, pre_p, _ = _gls(np.c_[np.ones(pre.sum()), u[pre]], d[pre], w[pre], rho, 1)
     parallel = float(np.average(d[after], weights=w[after]) - np.average(d[pre], weights=w[pre]))
@@ -266,6 +279,12 @@ def _gaps(Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarra
     return np.where(seen, Y - a[..., None] - b[..., None, :], np.nan), treated
 
 
+def _one_in(first: np.ndarray) -> float:
+    """1 / number of distinct ways to hand out these adoption dates: the smallest exact p."""
+    _, same = np.unique(first, return_counts=True)
+    return float(np.exp(gammaln(same + 1).sum() - gammaln(first.size + 1)))
+
+
 def _column_means(v: np.ndarray) -> np.ndarray:
     n = np.isfinite(v).sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -356,6 +375,7 @@ def adoption_effect(
     else:
         scale = float(np.mean(placebo**2))
         p = tail_p_value(placebo**2 / scale, att**2 / scale) if scale > 0 else float("nan")
+        p = max(p, _one_in(first))
     pre_p = float("nan")
     slopes = slopes[np.isfinite(slopes)]
     if np.isfinite(slope) and slopes.size >= 9:

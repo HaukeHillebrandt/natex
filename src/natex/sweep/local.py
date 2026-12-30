@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import stats
 
-from natex.sweep.breaks import BreakScanner, bin_series, spline_basis
+from natex.sweep.breaks import row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10
@@ -84,26 +84,26 @@ def _wls(X: np.ndarray, y: np.ndarray, w: np.ndarray, cluster: np.ndarray | None
     return beta, inv @ meat @ inv * factor, dof
 
 
-def _window(x, y, c, h):
+def _window(x, y, c, h, unit=None):
     u = (x - c) / h
     m = np.isfinite(x) & np.isfinite(y) & (np.abs(u) < 1)
-    return u[m], y[m]
+    return u[m], y[m], _clusters(u[m], None if unit is None else unit[m])
 
 
-def _ties(u: np.ndarray) -> np.ndarray | None:
-    """Cluster ids when the running variable repeats (Lee and Card 2008)."""
-    values, ids = np.unique(u, return_inverse=True)
+def _clusters(u: np.ndarray, unit: np.ndarray | None) -> np.ndarray | None:
+    """Cluster by unit, or by running value when values repeat (Lee and Card 2008)."""
+    values, ids = np.unique(u if unit is None else unit, return_inverse=True)
     return ids if values.size < 0.8 * u.size else None
 
 
-def _estimate(x, y, c, kind, h, degree):
+def _estimate(x, y, c, kind, h, degree, unit=None):
     """(contrast, se, dof, left, right, n_left, n_right) or None."""
-    u, v = _window(x, y, c, h)
+    u, v, groups = _window(x, y, c, h, unit)
     nl, nr = int((u < 0).sum()), int((u >= 0).sum())
     if min(nl, nr) < degree + 3 or min(np.unique(u[u < 0]).size, np.unique(u[u >= 0]).size) < 3:
         return None
     X, j = _design(u, kind, degree)
-    fit = _wls(X, v, 1.0 - np.abs(u), _ties(u))
+    fit = _wls(X, v, 1.0 - np.abs(u), groups)
     if fit is None:
         return None
     beta, cov, dof = fit
@@ -128,9 +128,9 @@ def pick_bandwidth(x: np.ndarray, y: np.ndarray, c: float, kind: str) -> float:
     if widest <= narrow * 1.01:
         return narrow
     for h in np.geomspace(widest, narrow, 9):
-        u, v = _window(x, y, c, h)
+        u, v, groups = _window(x, y, c, h)
         X, _ = _design(u, kind, 2)
-        fit = _wls(X, v, 1.0 - np.abs(u), _ties(u))
+        fit = _wls(X, v, 1.0 - np.abs(u), groups)
         if fit is None:
             continue
         beta, cov, dof = fit
@@ -146,18 +146,21 @@ def pick_bandwidth(x: np.ndarray, y: np.ndarray, c: float, kind: str) -> float:
 
 def local_fit(
     x: np.ndarray, y: np.ndarray, c: float, kind: str, *, bandwidth: float | None = None,
-    alpha: float = 0.05,
+    alpha: float = 0.05, unit: np.ndarray | None = None,
 ) -> LocalFit:
-    """Jump or slope change at the frozen cutoff ``c`` with conventional and robust intervals."""
+    """Jump or slope change at the frozen cutoff ``c`` with conventional and robust intervals.
+
+    ``unit`` clusters the errors when the same units are observed repeatedly.
+    """
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
     h = pick_bandwidth(x, y, c, kind) if bandwidth is None else float(bandwidth)
     if not np.isfinite(h) or h <= 0:
         return _nan_fit(kind, c, h, 0, 0, "too few rows on one side of the cutoff")
-    main = _estimate(x, y, c, kind, h, 1)
+    main = _estimate(x, y, c, kind, h, 1, unit)
     if main is None:
         return _nan_fit(kind, c, h, 0, 0, "too few distinct values around the cutoff")
     est, se, dof, left, right, nl, nr = main
-    robust = _estimate(x, y, c, kind, h, 2)
+    robust = _estimate(x, y, c, kind, h, 2, unit)
 
     def interval(b, s, d):
         q = stats.t.ppf(1 - alpha / 2, d)
@@ -236,25 +239,35 @@ class HeldOut:
 
 def held_out_check(
     x: np.ndarray, y: np.ndarray, kind: str, rng: np.random.Generator, *, splits: int = 5,
-    serial: bool = False,
+    serial: bool = False, unit: np.ndarray | None = None,
 ) -> HeldOut:
-    """Find the cutoff in a random half of the rows, test it in the other half; repeat."""
+    """Find the cutoff in a random half of the data, test it in the other half; repeat.
+
+    Halves are independent: rows of one unit, or rows that share a running
+    value, always stay together. NaN when that leaves too few blocks to split.
+    """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
-    order = np.argsort(x, kind="stable")
-    x, y = x[order], y[order]
+    unit = None if unit is None else np.asarray(unit)[ok]
+    # blocks in order of x, so that alternating pairs keep both halves balanced along x
+    values, block = np.unique(x if unit is None else unit, return_inverse=True)
+    if unit is not None:
+        mean_x = np.bincount(block, x) / np.bincount(block)
+        block = np.argsort(np.argsort(mean_x, kind="stable"))[block]
     good, effects, ps, cuts = 0, [], [], []
-    for _ in range(splits):
-        # stratified halves: within each neighbouring pair one row goes to each half
-        flip = rng.integers(0, 2, size=(x.size + 1) // 2)
-        half = (np.arange(x.size) + np.repeat(flip, 2)[: x.size]) % 2 == 0
+    for _ in range(splits if values.size >= 24 else 0):
+        # stratified halves: of each neighbouring pair of blocks one goes to each half
+        flip = rng.integers(0, 2, size=(values.size + 1) // 2)
+        side = (np.arange(values.size) + np.repeat(flip, 2)[: values.size]) % 2 == 0
+        half = side[block]
         for find, test in ((half, ~half), (~half, half)):
-            b = bin_series(x[find])
-            scan = BreakScanner(b.center, b.start, b.count, end=b.end, serial=serial, kinds=(kind,))
+            if min(find.sum(), test.sum()) < 20:
+                continue
+            scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
             c, sign = scan.locate(b.mean(y[find]), kind)
             if not np.isfinite(c):
                 continue
-            f = local_fit(x[test], y[test], c, kind)
+            f = local_fit(x[test], y[test], c, kind, unit=None if unit is None else unit[test])
             if not np.isfinite(f.p_value):
                 continue
             one_sided = f.p_value / 2 if np.sign(f.estimate) == sign else 1 - f.p_value / 2
@@ -336,7 +349,6 @@ def with_control(
         return float("nan")
     order = np.argsort(zz, kind="stable")
     s = (zz[order] - zz[order][0]) / np.ptp(zz)
-    basis = np.empty((zz.size, 0))
     basis = spline_basis(s, np.ones(s.size), df)
     back = np.empty_like(basis)
     back[order] = basis

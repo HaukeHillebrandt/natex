@@ -1,0 +1,140 @@
+"""Enumerating and running every design a table allows."""
+
+import numpy as np
+import pandas as pd
+
+from natex.sweep.columns import build_table
+from natex.sweep.designs import benjamini_hochberg, plan, relations, run_job
+
+
+def _run(table, jobs, seed=0, replicas=199):
+    rngs = np.random.default_rng(seed).spawn(len(jobs))
+    return [t for job, rng in zip(jobs, rngs) for t in run_job(table, job, rng, replicas=replicas)]
+
+
+def _best(tests, **want):
+    hits = [t for t in tests if all(getattr(t, k) == v for k, v in want.items())]
+    return min(hits, key=lambda t: t.p_value)
+
+
+def _people(n=1500, seed=0):
+    rng = np.random.default_rng(seed)
+    score = rng.uniform(0, 100, n)
+    grant = np.where(score >= 60, "Yes", "No")
+    return pd.DataFrame({
+        "score": score,
+        "grant": grant,
+        "income": 20 + 0.1 * score + 8 * (score >= 60) + rng.normal(0, 4, n),
+        "height": rng.normal(170, 9, n),
+        "region": rng.choice(["north", "south", "east"], n),
+        "joined": pd.to_datetime("2015-01-01") + pd.to_timedelta(rng.integers(0, 2500, n), "D"),
+    })
+
+
+def test_every_pair_is_planned_and_nothing_is_tested_against_itself():
+    table = build_table(_people())
+    jobs = plan(table)
+    pairs = {(j.running, t) for j in jobs if j.design in ("rd", "its") for t in j.targets}
+    assert {("score", "income"), ("score", "grant"), ("income", "score"), ("joined", "income"),
+            ("height", "region = north")} <= pairs
+    assert not any(table[r].source == table[t].source for r, t in pairs)
+    did = {(j.group, t) for j in jobs if j.design == "did" for t in j.targets}
+    assert ("region = north", "income") in did
+    assert not any(table[g].source == table[t].source for g, t in did)
+    assert {j.design for j in jobs} == {"rd", "its", "did", "density", "arrivals"}
+
+
+def test_the_calendar_year_of_a_date_is_not_a_finding():
+    df = _people()
+    df["join year"] = df["joined"].dt.year
+    df["income in cents"] = df["income"] * 100
+    table = build_table(df)
+    rel = relations(table)
+    assert ("joined", "join year") in rel.same and ("income", "income in cents") in rel.same
+    assert rel.rules[("score", "grant")] == [np.sort(df["score"][df["score"] >= 60])[0]]
+    pairs = {(j.running, t) for j in plan(table) for t in j.targets}
+    assert ("joined", "join year") not in pairs and ("income", "income in cents") not in pairs
+    # one copy of the same information is enough as a running variable
+    running = {j.running for j in plan(table) if j.design in ("rd", "its")}
+    assert "join year" not in running and "income in cents" not in running
+
+
+def test_an_undeclared_threshold_is_found_with_its_outcome():
+    table = build_table(_people())
+    jobs = [j for j in plan(table) if j.design == "rd" and j.running == "score"]
+    tests = _run(table, jobs)
+    rule = _best(tests, target="grant", kind="jump")
+    effect = _best(tests, target="income", kind="jump")
+    assert rule.p_value < 1e-4 and effect.p_value < 1e-4
+    assert abs(rule.cutoff - 60) < 0.5 and abs(effect.cutoff - 60) < 1
+    assert _best(tests, target="height").p_value > 0.01
+
+
+def test_bunching_below_a_threshold_is_found():
+    rng = np.random.default_rng(1)
+    x = rng.uniform(0, 100, 4000)
+    move = (x > 50) & (x < 60) & (rng.random(4000) < 0.6)
+    x[move] = rng.uniform(45, 50, move.sum())
+    table = build_table(pd.DataFrame({"turnover": x, "z": rng.normal(size=4000)}))
+    tests = _run(table, [j for j in plan(table) if j.design == "density" and
+                         j.running == "turnover"])
+    t = _best(tests, kind="jump")
+    assert t.p_value < 0.01 and abs(t.cutoff - 50) < 3 and t.target == "number of rows"
+
+
+def test_a_jump_in_arrivals_is_found_for_the_group_that_drives_it():
+    rng = np.random.default_rng(2)
+    base = rng.uniform(2010, 2020, 1500)
+    extra = rng.uniform(2016, 2020, 700)
+    df = pd.DataFrame({"year": np.r_[base, extra],
+                       "type": np.r_[rng.choice(["a", "b"], 1500), np.repeat("b", 700)]})
+    df["date"] = pd.to_datetime("2010-01-01") + pd.to_timedelta((df.year - 2010) * 365.25, "D")
+    table = build_table(df.drop(columns="year"))
+    tests = _run(table, [j for j in plan(table) if j.design == "arrivals"])
+    t = _best(tests, target="number of rows: type = b", kind="jump")
+    assert t.p_value < 0.001 and abs(t.cutoff - 2016) < 0.5
+    assert _best(tests, target="number of rows: type = a", kind="jump").p_value > 0.01
+
+
+def test_a_policy_column_in_a_panel_is_used_whatever_the_unit_is_called():
+    rng = np.random.default_rng(3)
+    rows = [(i, 2000 + t, "Yes" if (i < 6 and t >= 9) else "No",
+             i % 7 + 0.3 * t + 4 * (i < 6 and t >= 9) + rng.normal())
+            for i in range(24) for t in range(16)]
+    df = pd.DataFrame(rows, columns=["district", "year", "ban in force", "accidents"])
+    table = build_table(df)
+    jobs = [j for j in plan(table) if j.design == "policy"]
+    assert [(j.unit, j.running, j.group) for j in jobs] == [("district", "year", "ban in force")]
+    t = _best(_run(table, jobs), target="accidents")
+    assert t.p_value < 0.001 and t.kind == "jump"
+
+
+def test_a_policy_that_differs_by_region_and_year_works_without_a_panel():
+    rng = np.random.default_rng(4)
+    n = 6000
+    region = rng.choice(list("ABCDEFGHIJ"), n)
+    year = rng.integers(2005, 2019, n)
+    law = (np.isin(region, ["A", "B", "C"]) & (year >= 2012)).astype(int)
+    df = pd.DataFrame({"region": region, "year": year, "law": law,
+                       "wage": 10 + 1.5 * law + rng.normal(size=n)})
+    table = build_table(df)
+    jobs = [j for j in plan(table) if j.design == "policy"]
+    assert any(j.unit == "region" and j.group == "law" for j in jobs)
+    t = _best(_run(table, jobs), target="wage")
+    assert 1 / 120 <= t.p_value * (1 + 1e-9) < 0.01  # 3 of 10 regions: 120 possible assignments
+
+
+def test_a_known_cutoff_runs_every_design_there():
+    table = build_table(_people())
+    jobs = plan(table, at=[("score", 60.0, "the published cutoff")])
+    assert jobs and all(j.at == 60.0 and j.label == "the published cutoff" for j in jobs)
+    tests = _run(table, jobs)
+    assert _best(tests, target="income", kind="jump").p_value < 1e-4
+    dated = plan(table, at=[("joined", 2018.0, "reform")])
+    assert {j.design for j in dated} == {"its", "did", "arrivals"}
+
+
+def test_benjamini_hochberg_ignores_untestable_rows():
+    q = benjamini_hochberg(np.array([0.001, np.nan, 0.02, 0.9]))
+    np.testing.assert_allclose(q[[0, 2, 3]], [0.003, 0.03, 0.9])
+    assert np.isnan(q[1])

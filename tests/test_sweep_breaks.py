@@ -133,3 +133,37 @@ def test_scanner_is_reusable_for_many_outcomes_on_one_running_variable():
     one = scanner.scan(b.mean(y), np.random.default_rng(1))["jump"]
     two = scan_breaks(x, y, np.random.default_rng(1))["jump"]
     assert one.cutoff == two.cutoff and one.p_value == two.p_value
+
+
+def test_lasting_differences_between_units_are_not_breaks():
+    """30 units x 25 years: x and y are both mostly unit-specific levels."""
+    alone, clustered = 0, 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        unit = np.repeat(np.arange(30), 25)
+        x = rng.normal(size=30)[unit] + 0.1 * rng.normal(size=unit.size)
+        y = rng.normal(size=30)[unit] + 0.1 * rng.normal(size=unit.size)
+        alone += scan_breaks(x, y, rng, kinds=("jump",))["jump"].p_value < 0.01
+        clustered += scan_breaks(x, y, rng, kinds=("jump",), unit=unit)["jump"].p_value < 0.01
+    assert clustered <= 1 < alone
+
+
+def test_a_frozen_cutoff_is_tested_without_a_search_penalty():
+    searched, frozen, false = 0, 0, 0
+    for seed in range(16):
+        rng = np.random.default_rng(seed)
+        x = rng.random(600)
+        y = 2 * x + 0.5 * (x >= 0.4) + rng.normal(size=600)
+        searched += scan_breaks(x, y, rng, kinds=("jump",))["jump"].p_value < 0.01
+        t = scan_breaks(x, y, rng, kinds=("jump",), at=0.4)["jump"]
+        assert t.gap[0] < 0.4 <= t.gap[1] == t.cutoff  # no bin straddles the cutoff
+        frozen += t.p_value < 0.01
+        calm = np.exp(3 * x) / 3 + rng.normal(size=600)
+        false += scan_breaks(x, calm, rng, kinds=("jump",), at=0.4)["jump"].p_value < 0.05
+    assert frozen > searched and frozen >= 6 and false <= 3
+
+
+def test_a_frozen_cutoff_outside_the_data_is_refused():
+    x = np.linspace(0, 1, 200)
+    t = scan_breaks(x, x, np.random.default_rng(0), at=5.0)["jump"]
+    assert np.isnan(t.p_value) and t.reason

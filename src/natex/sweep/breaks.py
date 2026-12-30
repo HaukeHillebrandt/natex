@@ -84,8 +84,11 @@ class Bins:
         return np.bincount(self.index, y, self.count.size) / self.count
 
 
-def bin_series(x: np.ndarray, max_bins: int = MAX_BINS) -> Bins:
-    """Sort x into at most ``max_bins`` equal-count bins, keeping ties together."""
+def bin_series(x: np.ndarray, max_bins: int = MAX_BINS, split: float | None = None) -> Bins:
+    """Sort x into at most ``max_bins`` equal-count bins, keeping ties together.
+
+    With ``split`` no bin contains values from both sides of that point.
+    """
     x = np.asarray(x, dtype=float)
     order = np.argsort(x, kind="stable")
     xs = x[order]
@@ -93,8 +96,10 @@ def bin_series(x: np.ndarray, max_bins: int = MAX_BINS) -> Bins:
     uid = np.cumsum(first) - 1
     if uid[-1] + 1 > max_bins:
         start_rank = np.flatnonzero(first)
-        coarse = np.unique((start_rank * max_bins) // xs.size, return_inverse=True)[1]
-        b = coarse[uid]
+        coarse = (start_rank * max_bins) // xs.size
+        if split is not None:
+            coarse = coarse + (xs[start_rank] >= split)  # the bin at the split is cut in two
+        b = np.unique(coarse, return_inverse=True)[1][uid]
     else:
         b = uid
     m = int(b[-1]) + 1
@@ -179,16 +184,27 @@ class BreakScanner:
         min_side: int | None = None,
         min_bins: int = 4,
         max_df: int = 12,
+        cluster: tuple[np.ndarray, np.ndarray] | None = None,
+        at: float | None = None,
     ) -> None:
         """``max_df`` caps the background flexibility used for discovery; ``p_sharp``
         always uses the full range (a difference-in-differences assumes a nearly
-        parallel gap, so it caps at 2, but should say whether a smooth path would do)."""
+        parallel gap, so it caps at 2, but should say whether a smooth path would do).
+
+        ``cluster`` = (bin of every row, unit of every row) for tables that
+        observe the same units repeatedly: replicas then flip whole units, so
+        lasting differences between units are not mistaken for breaks. ``scan``
+        needs the raw rows for that (``rows=``).
+
+        ``at`` freezes the cutoff (chosen without looking at this outcome): the
+        same test without a search over positions."""
         self.center = np.asarray(center, dtype=float)
         self.start = np.asarray(start, dtype=float)
         self.end = self.center if end is None else np.asarray(end, dtype=float)
         self.count = np.asarray(count, dtype=float)
         self.kinds = kinds
         self.serial = serial
+        self.cluster = cluster
         m = self.m = self.center.size
         n = self.n = float(self.count.sum())
         w = self.count if weights is None else np.asarray(weights, dtype=float)
@@ -196,6 +212,7 @@ class BreakScanner:
         self.models: list[_Model] = []
         self.position = np.zeros(0, dtype=int)
         self.reason: str | None = None
+        self._rows: np.ndarray | None = None
         if m < 10:
             self.reason = f"only {m} distinct positions (need 10)"
             return
@@ -204,6 +221,8 @@ class BreakScanner:
         left = np.cumsum(self.count)[:-1]
         j = np.arange(1, m)
         ok = (left >= min_side) & (n - left >= min_side) & (j >= min_bins) & (m - j >= min_bins)
+        if at is not None:
+            ok &= j == np.searchsorted(self.start, at)
         self.position = j[ok]
         if self.position.size == 0:
             self.reason = f"no cutoff leaves {min_side} rows and {min_bins} positions on both sides"
@@ -274,7 +293,7 @@ class BreakScanner:
     def _replicas(
         self, y: np.ndarray, i: int, rng: np.random.Generator, b: int, step_at: int | None = None
     ) -> np.ndarray:
-        """Null data: model ``i`` plus sign-flipped (AR-filtered) residuals.
+        """Null data: model ``i`` plus sign-flipped (AR-filtered or unit-wise) residuals.
 
         With ``step_at`` the model is fitted together with a jump at that
         position and the jump is then taken out of the curve.
@@ -287,8 +306,16 @@ class BreakScanner:
         lagged, v = _lag(design, mod.rho), _lag(y, mod.rho)
         q, r = np.linalg.qr(lagged)
         beta = np.linalg.lstsq(r, q.T @ v, rcond=None)[0]
-        e = (v - lagged @ beta)[:, 0]
-        e = e / np.sqrt(np.clip(1.0 - (q**2).sum(axis=1), 0.05, None))
+        inflate = 1.0 / np.sqrt(np.clip(1.0 - (q**2).sum(axis=1), 0.05, None))
+        if self._rows is not None:
+            at, unit = self.cluster
+            fitted = (design @ beta)[:, 0] / self.root_w
+            parts = np.zeros((self.m, int(unit.max()) + 1))
+            np.add.at(parts, (at, unit), self._rows - fitted[at])
+            parts *= (self.root_w * inflate / self.count)[:, None]
+            signs = rng.integers(0, 2, size=(parts.shape[1], b)) * 2.0 - 1.0
+            return mod.design @ beta[: mod.design.shape[1]] + parts @ signs
+        e = (v - lagged @ beta)[:, 0] * inflate
         shocks = e[:, None] * (rng.integers(0, 2, size=(self.m, b)) * 2.0 - 1.0)
         if mod.rho > 0:
             noise = np.empty_like(shocks)
@@ -321,7 +348,8 @@ class BreakScanner:
 
     # -- the test --------------------------------------------------------------------
     def scan(
-        self, ybar: np.ndarray, rng: np.random.Generator, *, replicas: int = 499
+        self, ybar: np.ndarray, rng: np.random.Generator, *, replicas: int = 499,
+        rows: np.ndarray | None = None,
     ) -> dict[str, BreakTest]:
         """Best jump and best kink in the binned means ``ybar`` with adjusted p-values."""
         if self.reason is not None:
@@ -330,6 +358,8 @@ class BreakScanner:
         spread = float(np.ptp(y))
         if not spread > 1e-12 * max(float(np.abs(y).max()), 1e-300):
             return {k: _untestable(k, "constant outcome", int(self.n)) for k in self.kinds}
+        use_rows = self.cluster is not None and rows is not None
+        self._rows = (np.asarray(rows, dtype=float) - y.mean()) / spread if use_rows else None
         y = ((y - y.mean()) / spread * self.root_w)[:, None]
         smooth, broken, where, total = self._ssr(y)
         bic0, aic0 = (self._ic(smooth, total, 0, c)[:, 0] for c in ("bic", "aicc"))
@@ -411,10 +441,13 @@ def scan_breaks(
     kinds: tuple[str, ...] = ("jump", "kink"),
     max_bins: int = MAX_BINS,
     replicas: int = 499,
+    unit: np.ndarray | None = None,
+    at: float | None = None,
 ) -> dict[str, BreakTest]:
-    """Scan raw rows (x, y) for a jump and a kink at an unknown position.
+    """Scan raw rows (x, y) for a jump and a kink at an unknown position (or ``at`` one).
 
     ``serial=True`` when x is time: residuals may then be autocorrelated.
+    ``unit`` labels rows that belong to the same repeatedly observed unit.
     Rows with a missing x or y are dropped.
     """
     x = np.asarray(x, dtype=float)
@@ -423,6 +456,20 @@ def scan_breaks(
     if ok.sum() < 20:
         return {k: _untestable(k, f"only {int(ok.sum())} complete rows (need 20)", int(ok.sum()))
                 for k in kinds}
-    b = bin_series(x[ok], max_bins)
-    scanner = BreakScanner(b.center, b.start, b.count, end=b.end, serial=serial, kinds=kinds)
-    return scanner.scan(b.mean(y[ok]), rng, replicas=replicas)
+    scanner, b = row_scanner(x[ok], serial=serial, kinds=kinds, max_bins=max_bins,
+                             unit=None if unit is None else np.asarray(unit)[ok], at=at)
+    return scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
+
+
+def row_scanner(
+    x: np.ndarray, *, serial: bool = False, kinds: tuple[str, ...] = ("jump", "kink"),
+    max_bins: int = MAX_BINS, unit: np.ndarray | None = None, at: float | None = None,
+) -> tuple[BreakScanner, Bins]:
+    """Scanner and bins for complete rows ``x``; reuse them for every outcome."""
+    b = bin_series(x, max_bins, split=at)
+    cluster = None
+    if unit is not None and not serial:
+        cluster = (b.index, np.unique(unit, return_inverse=True)[1])
+    scanner = BreakScanner(b.center, b.start, b.count, end=b.end, serial=serial, kinds=kinds,
+                           cluster=cluster, at=at)
+    return scanner, b

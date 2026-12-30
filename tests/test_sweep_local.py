@@ -83,6 +83,15 @@ def test_held_out_halves_confirm_a_real_break_and_not_noise():
     assert noise.confirmed <= 0.4
 
 
+def test_held_out_halves_never_share_a_unit_or_a_running_value():
+    rng = np.random.default_rng(6)
+    week = np.repeat(np.arange(60.0), 30)  # noise is shared by all rows of a week
+    y = rng.normal(size=60)[week.astype(int)] + 0.05 * rng.normal(size=week.size)
+    assert held_out_check(week, y, "jump", rng).confirmed <= 0.4
+    few = np.repeat(np.arange(12.0), 100)
+    assert np.isnan(held_out_check(few, rng.normal(size=1200), "jump", rng).confirmed)
+
+
 def test_width_check_flags_an_effect_that_needs_one_bandwidth():
     x, y = _rd(tau=1.0)
     w = width_check(x, y, 0.5, "jump", 0.3)

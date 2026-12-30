@@ -66,6 +66,19 @@ def test_steadily_diverging_groups_are_not_a_difference_in_differences():
     assert hits <= 1
 
 
+def test_a_date_named_in_advance_needs_no_search():
+    named, searched = 0, 0
+    for seed in range(12):
+        t, y, g = _groups(effect=1.0, seed=seed)
+        a = (g == "A").astype(float)
+        out = group_break(t, y, a, np.random.default_rng(seed), at=6.0)
+        assert out.tests["jump"].gap[0] < 6.0 <= out.tests["jump"].cutoff < 6.1
+        named += out.tests["jump"].p_value < 0.01
+        quiet = group_break(t, y, a, np.random.default_rng(seed)).tests["jump"]
+        searched += quiet.p_value < 0.01
+    assert named >= 8 and named >= searched
+
+
 def test_group_series_reports_both_trajectories():
     t, y, g = _groups()
     s = group_series(t, y, (g == "A").astype(float))
