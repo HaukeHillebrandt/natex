@@ -564,6 +564,25 @@ def test_the_period_of_the_switch_may_be_mixed():
     assert set(dates_of(p, d).values()) == {2003.0}
 
 
+def test_amounts_paid_for_a_while_are_told_from_counts_of_rare_events():
+    """Both are zero most of the time. A grant that nobody declared must be the same in all of
+    its periods, at least two; strikes and floods come once, and never twice alike."""
+    d, rng = table(n_units=30, years=range(1985, 2009)), np.random.default_rng(3)
+    size = d["state"].map(lambda s: 1 + int(s[1:]) / 7)
+    d["grant"] = d["law"] * (d["year"] < 2006) * size
+    d["growing_grant"] = d["grant"] * (d["year"] - 2000)
+    d["strikes"] = (rng.random(len(d)) < 0.01) * rng.integers(1, 9, len(d))
+    d["damage"] = (d["law"] * (d["year"] == 2002)) * size  # one storm
+    numbers = ["grant", "growing_grant", "strikes", "damage"]
+    r = read(d, [], numbers=numbers)
+    assert [p.name for p in r.policies] == ["any grant"]
+    on = r.policies[0].on
+    np.testing.assert_array_equal(on == 1, d["grant"] > 0)
+    assert np.isnan(on[(d["law"] == 1) & (d["year"] >= 2006)]).all()  # after it has ended
+    for c in ("growing_grant", "damage"):
+        assert [p.name for p in read(d, [c]).policies] == [f"any {c}"]
+
+
 @pytest.mark.parametrize("adopters", [ADOPTERS, tuple(f"s{i:02d}" for i in range(8))])
 def test_a_rule_set_number_that_steps_is_a_policy_and_a_measured_one_is_not(adopters):
     d = table()

@@ -434,6 +434,24 @@ def test_a_dose_set_by_rule_gives_the_effect_per_unit_of_dose():
     assert r.key_numbers["effect_per_dose"] == pytest.approx(-2.0, abs=0.25)
 
 
+@pytest.mark.parametrize("declared", [True, False])
+def test_an_amount_that_is_paid_for_some_years_only(declared):
+    """Six states get a grant from 2004 to 2007, each another sum. "Has a grant" was read as a
+    policy, the sum was not, and the answer to "what did the grant do?" was "null"."""
+    d = panel(effect=-5.0)
+    d["grant"] = d["law"] * (d["year"] < 2008) * d["state"].map(
+        dict(zip(STATES, np.random.default_rng(0).uniform(1, 3, 24).round(2), strict=True)))
+    if declared:  # then the sum may also change from year to year
+        d["grant"] *= 1 + 0.1 * (d["year"] % 3)
+    r = run_family(d[["state", "year", "grant", "wage"]], "did",
+                   **({"treatment": "grant"} if declared else {}))
+    k = r.key_numbers
+    assert r.status == "credible", r.reason
+    assert (k["policy"], k["date"], k["n_treated"]) == ("any grant", "2004", 6)
+    assert k["ci_low"] < -5.0 < k["ci_high"]
+    assert k["effect_per_dose"] == pytest.approx(-5.0 / k["dose"], rel=0.15)
+
+
 def test_the_helper_columns_of_a_published_panel_do_not_get_in_the_way():
     """Such tables carry dummies for every year, state and region in a year, the columns of an
     event study, the change and the lag of the policy, logs and a trend for every state. All
@@ -598,6 +616,22 @@ def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():
     assert r.status == "null" and "no group's outcome left the path" in r.reason
     assert r.key_numbers["n_pairs"] == 48  # 24 states, a jump or a change of slope
     assert np.isfinite(r.key_numbers["effect"]) and len(kept["leads"]) == 1
+
+
+@pytest.mark.parametrize("moved, words", [
+    (False, "no group's take-up of voucher changed unlike that of the others (corrected p = "),
+    (True, "take-up of voucher changed in state = s01, s04, s07 or 3 more in 2004 (corrected p = "),
+])
+def test_what_became_of_a_declared_treatment_is_said(moved, words):
+    """The answer was about outcomes only, as if nobody had asked about the vouchers. In the
+    second table four of the six states used them more in the year before the change."""
+    d, rng = panel(effect=0.0), np.random.default_rng(1)
+    early = d["state"].isin(ADOPTERS[:4]) & (d["year"] == 2003)
+    d["voucher"] = rng.normal(0.4, 0.05, len(d)) + moved * (0.5 * d["law"] + 0.25 * early)
+    r = run_family(d[["state", "year", "voucher", "wage"]], "did", treatment="voucher", q=99)
+    assert r.status == "null", r.reason
+    assert r.reason.startswith(words) and ", and no group's outcome left" in r.reason
+    assert ("moved there before" in r.reason) == moved
 
 
 @pytest.mark.parametrize("seed", [234, 151, 187])

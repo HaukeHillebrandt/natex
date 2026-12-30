@@ -308,7 +308,9 @@ in `diagnostics["columns"]` what it took it for. It understands
 
 * a yes/no column that switches on once per unit, at one date or at several (staggered), or off
   (`end of exempt`); a **dose** that steps once and is set by rule (`higher min_wage`, with the
-  effect per unit of dose); a share for the part of the first year in which a law was in force;
+  effect per unit of dose); an **amount** that some units get for a while (`any grant`), which
+  must stay the same for at least two periods unless it is declared as the treatment; a share
+  for the part of the first year in which a law was in force;
 * a fixed group plus a before/after column, or the same without unit names; two waves plus a
   group that is declared or called treated. Both sides must be there from the start: being
   covered by a law is no lasting trait;

@@ -916,7 +916,24 @@ def _correct(pairs: list[Pair]) -> None:
             p.reachable_p = min(1.0, p.reachable_p * len(side) * len(sides))
 
 
-def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str]:
+def _about_take_up(s: Setting, scans: list[dict]) -> str:
+    """What became of the search for a change of take-up when it led to no policy."""
+    tested = [r for r in scans if r.get("corrected_p") is not None]
+    if not tested:
+        return ""
+    r = min(tested, key=lambda r: r["corrected_p"])
+    p = f"corrected p = {r['corrected_p']:.2g}"
+    if r["corrected_p"] > ALPHA:
+        return (f"no group's take-up of {any_of([r['column'] for r in tested])} changed unlike "
+                f"that of the others ({p} at best), and ")
+    return (f"take-up of {r['column']} changed in {r['group']} in {s.when(r['date'])} ({p}), but "
+            + ("it had moved there before" if r["quiet_before"] is False else
+               "the make-up of that group changed as well") + ", and ")
+
+
+def _verdict(
+    s: Setting, pairs: list[Pair], best: Pair | None, scans: list[dict]
+) -> tuple[str, str]:
     r = s.reading
     policies = [p for p in pairs if p.policy != UNRECORDED]
     if best is None:
@@ -927,7 +944,8 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
                                     "is no comparison group")
         if policies and why is not None:
             return "inconclusive", f"no pair of policy and outcome could be tested: {why}"
-        return "inconclusive", "no column records a policy that some units took up, and " + (
+        about = _about_take_up(s, scans) or "no column records a policy that some units took up, and "
+        return "inconclusive", about + (
             "the table is too short or too small to search for a group that broke away"
             if s.units or r.groups else "none names groups that could be compared")
     tried = "1 pair tried" if len(pairs) == 1 else f"{len(pairs)} pairs tried"
@@ -950,7 +968,8 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
             f"{best.outcome} of {best.group} left the path of the others in {best.date}")
         return "null", f"{what} ({p}), but {best.failed[0].detail}"
     if not policies:
-        return "null", f"no group's outcome left the path of the others ({p} at best)"
+        return "null", (f"{_about_take_up(s, scans)}no group's outcome left the path of the others "
+                        f"({p} at best)")
     lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
     lead += f" ({best.unit}, {best.date})"
     if all(q.reachable_p > ALPHA for q in policies if np.isfinite(q.p_value)):
@@ -1016,7 +1035,7 @@ def run_did(
     if pairs:
         _look_closely(table, s, pairs)
     best = _best(pairs)
-    status, reason = _verdict(s, pairs, best)
+    status, reason = _verdict(s, pairs, best, scans)
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))
     diagnostics["searched"]["n_pairs"] = len(pairs)
     diagnostics["pairs"] = [p.row() for p in pairs[:SHOWN]]

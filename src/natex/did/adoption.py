@@ -5,7 +5,8 @@ say this in different ways, and :func:`read_policies` understands all of these
 without ever looking at an outcome:
 
 * a yes/no column that switches once in some units, on or off (``law``);
-* a number set by rule that steps up or down in some units (``min_wage``);
+* a number set by rule that steps up or down in some units (``min_wage``), or an amount
+  that some units get for a while (``grant``);
 * a fixed group column plus an "after" column (``treated``, ``post``), or plus
   nothing at all when the table has just two waves: the later one is "after".
 
@@ -49,7 +50,7 @@ _BOOKKEEPING = {"error", "errors", "imputed", "interpolated", "outlier", "outlie
 class Policy:
     """Something that starts at some date in some units and not (yet) in others."""
 
-    name: str  # "law", "end of tax", "higher min_wage", "treated (2005)"
+    name: str  # "law", "end of tax", "higher min_wage", "any grant", "treated (2005)"
     column: str  # the column it was read from
     unit: str  # the column whose values take it up
     on: np.ndarray  # per row: 1 in force, 0 not (yet), NaN leave this row out
@@ -645,6 +646,30 @@ def _steps(
     return out
 
 
+def _amounts(
+    ids: np.ndarray, t: np.ndarray, x: np.ndarray, declared: bool
+) -> list[tuple[str, np.ndarray, int]]:
+    """("any" or "end of", on, units left out) when some units get an amount and none before.
+
+    A grant may end again and differ between units. One that nobody ``declared`` as the
+    treatment must be the same in all of its periods, at least two, and most rows must have
+    none: a number of strikes is zero in most years too, but does not come twice alike.
+    """
+    if not declared and np.sum(x == 0) < np.isfinite(x).sum() / 2:
+        return []
+    found = _switch(ids, t, np.where(np.isfinite(x), x != 0, np.nan))
+    if found is None:
+        return []
+    ends, on, left_out = found
+    if not declared:
+        paid = _cells(ids, t, np.where(on == 1, x, np.nan)).groupby("u")
+        spread = paid["max"].max() - paid["min"].min()
+        steady = (spread <= 1e-6 * np.nanmax(np.abs(x))) & (paid.size() >= 2)
+        if ends or steady.mean() < MOSTLY:
+            return []
+    return [("end of" if ends else "any", on, left_out)]
+
+
 def _one_of_each(
     policies: list[Policy], units: dict[str, np.ndarray], t: np.ndarray
 ) -> tuple[list[Policy], dict[str, str]]:
@@ -884,9 +909,10 @@ def read_policies(
         share = np.nanmin(x) == 0 and np.nanmax(x) == 1
         copied = [u for u in order if _is_multiple(x, number(u))]
         unit, found, shared = decided_by(x, switches(x), copied) if share else (None, [], None)
-        if not found:
-            unit, found, shared = decided_by(
-                x, lambda i, x=x, c=c: _steps(i, t, x, c in wanted), copied)
+        for way in (_steps, _amounts):
+            if not found:
+                unit, found, shared = decided_by(
+                    x, lambda i, way=way, x=x, c=c: way(i, t, x, c in wanted), copied)
         for label, on, left in found:
             add(f"{label} {c}".strip(), c, unit, on, left, shared)
         if not found:
