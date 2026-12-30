@@ -1,0 +1,260 @@
+#!/usr/bin/env python
+"""How often does ``natex sweep`` err on whole tables? The numbers of the method card.
+
+Every world below makes a small table of the kind people have: a survey, dated
+records, a panel, monthly series, a field that grows exponentially. Five worlds
+contain curves, trends, groups, autocorrelation and missing values, but no break:
+every finding there is a false alarm. Five more contain one planted break that the
+sweep has to find without being told anything.
+
+The unit is the TABLE, because that is what a user runs: the share of break-free
+tables with at least one reported finding, and the share of tables in which the
+planted break is reported at the right place.
+
+    uv run python benchmarks/run_sweep_calibration.py --tables 100 --workers 4
+
+writes ``benchmarks/out/sweep_calibration.csv`` (one row per table) and prints the
+summary as a markdown table. About 5 seconds per table and CPU.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+
+for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ.setdefault(_name, "1")  # one process per table is faster than threads
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
+from natex.sweep.findings import Finding  # noqa: E402
+from natex.sweep.runner import SweepResult, sweep  # noqa: E402
+
+REPORTED = ("strong", "moderate")  # what the report shows as a finding
+
+
+@dataclass(frozen=True)
+class World:
+    make: Callable[[np.random.Generator], pd.DataFrame]
+    about: str
+    hit: Callable[[Finding, float], bool] | None = None  # (finding, cutoff in the units of
+    # the column) -> is this the planted break? None: there is nothing to find
+
+
+def _sig(x):
+    return 1 / (1 + np.exp(-x))
+
+
+def _ar(rng, n, rho):
+    e = rng.normal(size=n)
+    for i in range(1, n):
+        e[i] = rho * e[i - 1] + np.sqrt(1 - rho**2) * e[i]
+    return e
+
+
+def _days(rng, n, start="2012-01-01", years=9.0, growth=0.0):
+    """Dates over some years; ``growth`` is the log growth of the arrival rate per year."""
+    u = rng.random(n)
+    t = np.log1p(u * np.expm1(growth * years)) / growth if growth else u * years
+    return pd.Timestamp(start) + pd.to_timedelta(np.sort(t) * 365.25, unit="D").round("D")
+
+
+def _survey(rng, n=1200):
+    age = rng.uniform(18, 85, n)
+    income = np.exp(rng.normal(10.3, 0.6, n) + 0.01 * (age - 50) - 0.0004 * (age - 50) ** 2)
+    test = np.clip(np.round(rng.normal(60, 14, n) - 0.1 * age), 0, 100)
+    return pd.DataFrame({
+        "age": np.round(age, 1), "income": np.round(income, 0), "test": test,
+        "region": rng.choice(["North", "South", "East", "West"], n),
+        "smoker": rng.random(n) < _sig(0.4 - 0.03 * (age - 40)),
+        "insured": rng.random(n) < _sig((np.log(income) - 10.2) * 2),
+        "blood_pressure": 105 + 0.5 * age + 4 * np.log(income / 3e4) + rng.normal(0, 12, n),
+        "visits": rng.poisson(np.exp(0.2 + 0.02 * (age - 40))),
+    })
+
+
+def _records(rng, n=1500):
+    day = _days(rng, n)
+    t = np.asarray((day - day.min()).days) / 365.25
+    kind = rng.choice(["A", "B", "C"], n, p=[0.5, 0.3, 0.2])
+    drift = pd.Series(kind).map({"A": 0.10, "B": 0.25, "C": -0.05}).to_numpy()
+    price = np.exp(4 + drift * t + 0.15 * np.sin(2 * np.pi * t) + rng.standard_t(5, n) * 0.4)
+    return pd.DataFrame({
+        "day": day, "kind": kind, "price": np.round(price, 2),
+        "size": np.round(np.exp(rng.normal(3 + 0.05 * t, 0.5, n)), 1),
+        "rating": np.clip(np.round(3.4 + 0.06 * t + rng.normal(0, 0.9, n)), 1, 5),
+        "returned": rng.random(n) < _sig(-1.5 + 0.12 * t),
+    })
+
+
+def _panel(rng, units=30, periods=40, adopt=0, effect=0.0):
+    rows = []
+    common = np.cumsum(rng.normal(0, 0.15, periods))
+    starts = rng.integers(12, 32, adopt)
+    for i in range(units):
+        t = np.arange(periods)
+        base = rng.normal(0, 1) + rng.normal(0, 0.02) * t + common + _ar(rng, periods, 0.6)
+        on = t >= starts[i] if i < adopt else np.zeros(periods, bool)
+        rows.append(pd.DataFrame({
+            "area": f"area {i + 1}", "quarter": pd.period_range("2010Q1", periods=periods, freq="Q")
+            .to_timestamp(), "part": "coast" if i % 3 else "inland",
+            "jobs": np.round(100 + 5 * (base + effect * on), 2),
+            "wage": np.round(20 + 0.1 * t + rng.normal(0, 1) + 0.8 * _ar(rng, periods, 0.5), 2),
+            "new_law": on.astype(int)}))
+    out = pd.concat(rows, ignore_index=True)
+    return out if adopt else out.drop(columns="new_law")
+
+
+def _series(rng, periods=96):
+    t = np.arange(periods)
+    return pd.DataFrame({
+        "month": pd.date_range("2013-01-01", periods=periods, freq="MS"),
+        "sales": np.round(200 + 1.2 * t + 15 * _ar(rng, periods, 0.5), 1),
+        "costs": np.round(120 + 0.004 * t**2 + 9 * _ar(rng, periods, 0.7), 1),
+        "index": np.round(50 + np.cumsum(rng.normal(0, 1, periods)), 2),
+        "staff": np.round(40 + 6 * _sig((t - 50) / 12) + 1.2 * _ar(rng, periods, 0.4), 1),
+        "share": np.round(np.clip(0.4 + 0.05 * _ar(rng, periods, 0.6), 0, 1), 3),
+    })
+
+
+def _growing_field(rng, n=900):
+    day = _days(rng, n, years=12.0, growth=0.35)
+    t = np.asarray((day - day.min()).days) / 365.25
+    country = rng.choice(["US", "China", "Other"], n, p=[0.5, 0.25, 0.25])
+    slope = pd.Series(country).map({"US": 1.3, "China": 1.5, "Other": 1.0}).to_numpy()
+    size = np.exp(12 + slope * t + rng.normal(0, 2.2, n))
+    cost = np.exp(-9 + 0.9 * np.log(size) + rng.normal(0, 1.0, n))
+    hidden = rng.random(n) < _sig(-3 + 0.35 * t)
+    return pd.DataFrame({
+        "published": day, "country": country,
+        "company": rng.random(n) < _sig(-1.5 + 0.25 * t),
+        "size": np.where(hidden, np.nan, size), "cost": np.where(hidden, np.nan, cost),
+        "authors": rng.poisson(np.exp(1.2 + 0.08 * t)) + 1,
+    })
+
+
+def _scholarship(rng):
+    df = _survey(rng)
+    aid = rng.random(len(df)) < np.where(df["test"] >= 60, 0.85, 0.05)
+    df["aid"] = aid
+    df["later_pay"] = np.round(np.exp(3.2 + 0.006 * df["test"] + 0.45 * aid
+                                      + rng.normal(0, 0.45, len(df))), 1)
+    return df
+
+
+def _new_rule(rng):
+    df = _records(rng)
+    df.loc[df["day"] >= "2017-04-01", "size"] *= 1.6
+    return df
+
+
+def _one_kind_hit(rng):
+    df = _records(rng)
+    df.loc[(df["day"] >= "2017-04-01") & (df["kind"] == "B"), "price"] *= 1.7
+    return df
+
+
+def _adopters(rng):
+    return _panel(rng, adopt=12, effect=1.2)
+
+
+def _tax_notch(rng):
+    df = _survey(rng, 2500)
+    x = df["income"].to_numpy(float)
+    near = (x > 40_000) & (x < 48_000) & (rng.random(len(x)) < 0.6)
+    df["income"] = np.where(near, np.round(rng.uniform(38_000, 40_000, len(x))), x)
+    return df
+
+
+def _at_date(target: str, design: str):
+    def hit(f: Finding, cutoff: float) -> bool:
+        return (f.test.design in design and target in f.test.target
+                and abs(cutoff - 2017.247) <= 2 / 12)  # dates are decimal years
+    return hit
+
+
+WORLDS = {
+    "survey": World(_survey, "1,200 people, curved relations"),
+    "records": World(_records, "1,500 dated sales, trends per kind, season, fat tails"),
+    "panel": World(_panel, "30 areas over 40 quarters, common shocks, autocorrelation"),
+    "series": World(_series, "5 monthly series over 8 years, one a random walk"),
+    "growing field": World(_growing_field, "900 dated rows, exponential growth, values that go missing"),
+    "score rule": World(_scholarship, "aid from 60 points raises later pay by 1 SD (fuzzy)",
+                        lambda f, c: f.test.running == "test" and "later_pay" in f.test.target
+                        and 57 <= c <= 61),
+    "new rule for all": World(_new_rule, "sizes jump by 60% (0.9 SD) one day",
+                              _at_date("size", "its did")),
+    "new rule for one kind": World(_one_kind_hit, "one of three kinds jumps by 70% (1 SD)",
+                                   _at_date("price", "did its")),
+    "adoption at own dates": World(_adopters, "12 of 30 areas adopt a law, +1.2 SD",
+                                   lambda f, c: f.test.design == "policy"
+                                   and "jobs" in f.test.target),
+    "threshold": World(_tax_notch, "60% of the people just above 40,000 report just below",
+                       lambda f, c: f.test.design == "density" and "income" in f.test.running
+                       and abs(c / 40_000 - 1) < 0.04),
+}
+
+
+def _cutoff(out: SweepResult, f: Finding) -> float:
+    log = out.table[f.test.running].transform == "log10"
+    return 10**f.test.cutoff if log else f.test.cutoff
+
+
+def one_table(task: tuple[str, int, int]) -> dict:
+    name, seed, replicas = task
+    world = WORLDS[name]
+    data_rng, rng = np.random.default_rng([sorted(WORLDS).index(name), seed]).spawn(2)
+    out = sweep(world.make(data_rng), rng=rng, replicas=replicas)
+    shown = [f for f in out.findings if f.grade in REPORTED]
+    hits = [f for f in shown if world.hit is not None and world.hit(f, _cutoff(out, f))]
+    return {"world": name, "seed": seed, "asked": out.asked, "reported": len(shown),
+            "strong": sum(f.grade == "strong" for f in shown), "found": bool(hits),
+            "led": bool(shown and hits and shown[0] is hits[0]),
+            "estimate": hits[0].effect.estimate if hits else np.nan,
+            "headlines": " | ".join(f"[{f.grade}] {f.headline}" for f in shown)}
+
+
+def summary(rows: pd.DataFrame) -> str:
+    lines = ["| Tables | Contain | Tables | Questions each | With a reported finding "
+             "| With a strong one | Planted break found | and leads the report |",
+             "|---|---|---|---|---|---|---|---|"]
+    for name, world in WORLDS.items():
+        d = rows[rows["world"] == name]
+        if d.empty:
+            continue
+        found = (f"{d['found'].mean():.0%} | {d['led'].mean():.0%}" if world.hit else "– | –")
+        lines.append(f"| {name} | {world.about} | {len(d)} | {d['asked'].median():.0f} | "
+                     f"{(d['reported'] > 0).mean():.0%} | {(d['strong'] > 0).mean():.0%} | {found} |")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--tables", type=int, default=100, help="tables per world")
+    ap.add_argument("--worlds", nargs="*", default=list(WORLDS), choices=list(WORLDS))
+    ap.add_argument("--replicas", type=int, default=499)
+    ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
+    ap.add_argument("--seed", type=int, default=0, help="first table")
+    ap.add_argument("--out", type=Path, default=Path(__file__).parent / "out")
+    a = ap.parse_args()
+    tasks = [(w, s, a.replicas) for s in range(a.seed, a.seed + a.tables) for w in a.worlds]
+    a.out.mkdir(parents=True, exist_ok=True)
+    path = a.out / "sweep_calibration.csv"
+    rows = []
+    with ProcessPoolExecutor(a.workers) as pool:
+        for row in pool.map(one_table, tasks):
+            rows.append(row)
+            if len(rows) % 20 == 0 or len(rows) == len(tasks):
+                pd.DataFrame(rows).to_csv(path, index=False)
+                print(f"{len(rows)} of {len(tasks)} tables", flush=True)
+    print(summary(pd.DataFrame(rows)))
+    print(f"\nevery table: {path}")
+
+
+if __name__ == "__main__":
+    main()
