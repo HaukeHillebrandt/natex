@@ -34,19 +34,27 @@ _PREPOSITIONS = {"of", "to", "in", "per", "for", "by", "from", "on", "at"}
 _NUMBERED = {"id", "index", "idx", "no", "nr", "num", "number"}
 ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", "doi", "unnamed"}
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+_CLOCK_TIME = r"(?:[T ]\d{1,2}:\d{2}.*)?"
 _DATE_TEXT = re.compile(
-    r"^\s*(?:"
-    r"\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?(?:[T ]\d{1,2}:\d{2}.*)?"  # 2023-05, 2023-05-04, ...
-    r"|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?:[T ]\d{1,2}:\d{2}.*)?"  # 5/4/2023
-    rf"|{_MONTH}\.?,?\s+\d{{4}}"  # May 2023
+    r"^\s*(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:"
+    rf"\d{{4}}(?:[-/]\d{{1,2}}(?:[-/]\d{{1,2}})?|\.\d{{1,2}}\.\d{{1,2}}){_CLOCK_TIME}"  # 2023-05-04
+    rf"|\d{{1,2}}[-/.]\d{{1,2}}[-/.]\d{{2,4}}{_CLOCK_TIME}"  # 5/4/2023
+    r"|\d{1,2}[-/]\d{4}"  # 05/2023
+    rf"|{_MONTH}\.?,?[-/\s]+\d{{4}}"  # May 2023, May-2023
     rf"|{_MONTH}\.?\s+\d{{1,2}},?\s+\d{{4}}"  # May 4, 2023
     rf"|\d{{1,2}}\.?[-\s]{_MONTH}\.?,?[-\s]\d{{2,4}}"  # 4 May 2023
-    r"|\d{4}[-\s]?q[1-4]"  # 2023Q2
+    r"|\d{4}[-\s]?(?:q[1-4]|m\d{1,2})|q[1-4][-/\s]*\d{4}"  # 2023Q2, 2023M05, Q2 2023
     r")\s*$",
     re.IGNORECASE,
 )
-_QUARTER = re.compile(r"^\s*(\d{4})[-\s]?q([1-4])\s*$", re.IGNORECASE)
-_NUMBER_TEXT = re.compile(r"^\s*[-+]?[$€£]?\s*[-+]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*%?\s*$")
+_QUARTER = re.compile(r"^\s*(?:(\d{4})[-\s]?q([1-4])|q([1-4])[-/\s]*(\d{4}))\s*$", re.IGNORECASE)
+_YEAR_M_MONTH = re.compile(r"^\s*(\d{4})[-\s]?m(\d{1,2})\s*$", re.IGNORECASE)
+_TWO_THEN_YEAR = r"^\s*(?:[a-z]+\.?,?\s+)?(\d{1,2})([-/.])(\d{1,2})[-/.]\d{2,4}"
+_SIGN = r"^\s*[-+]?[$€£]?\s*[-+]?"
+_END = r"(?:[eE][-+]?\d+)?\s*%?\s*$"
+# 1,200.50 and 12,34,567; then, where commas are decimals, 1.200,50 and 12,5
+_NUMBER_TEXT = re.compile(rf"{_SIGN}(?:(?:\d{{1,3}}(?:,\d{{2,3}})*,\d{{3}}|\d+)\.?\d*|\.\d+){_END}")
+_DECIMAL_COMMA = re.compile(rf"{_SIGN}(?:\d{{1,3}}(?:\.\d{{3}})+|\d+)(?:,\d+)?{_END}")
 
 
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
@@ -69,26 +77,70 @@ def name_words(name: str) -> set[str]:
     return {w.lower() for w in _WORD.findall(str(name))}
 
 
-def parse_dates(s: pd.Series) -> np.ndarray | None:
-    text = s.dropna().astype(str)
-    if text.empty or text.str.match(_DATE_TEXT).mean() < 0.85:
+def _day_first(text: pd.Series) -> bool:
+    """Whether 04/05/2023 is 4 May. One answer for the whole column.
+
+    A number above 12 settles it; a number that never changes is the day (the first of
+    every month); otherwise dots mean day first (04.05.2023) and other signs month first.
+    """
+    parts = text.str.extract(_TWO_THEN_YEAR, flags=re.IGNORECASE).dropna()
+    one, two = parts[0].astype(int), parts[2].astype(int)
+    if parts.empty or (one > 12).any() != (two > 12).any():
+        return bool((one > 12).any())
+    if (one.nunique() == 1) != (two.nunique() == 1):
+        return one.nunique() == 1
+    return bool((parts[1] == ".").mean() > 0.5)
+
+
+def _coded_dates(x: np.ndarray) -> np.ndarray | None:
+    """202305 and 20230504 as decimal years, if every number is such a date; else None."""
+    v = x[np.isfinite(x)]
+    if v.size == 0 or np.any(v != np.round(v)):
         return None
+    for low, high, form in ((180001, 220012, "%Y%m"), (18000101, 22001231, "%Y%m%d")):
+        if low <= v.min() and v.max() <= high:
+            text = pd.Series(x).map("{:.0f}".format, na_action="ignore")
+            when = pd.to_datetime(text, format=form, errors="coerce")
+            if when.notna().sum() == v.size:
+                return dates_to_decimal_years(when)
+    return None
+
+
+def parse_dates(s: pd.Series) -> np.ndarray | None:
+    """A column of dates, as text or as numbers like 202305, in decimal years; else None.
+
+    Only one number in eight ends in a valid month, so three different ones that all do
+    are no accident.
+    """
+    numeric = pd.api.types.is_numeric_dtype(s)
+    text = s.dropna().astype(str)
+    if numeric or text.empty or text.str.match(_DATE_TEXT).mean() < 0.85:
+        x = s.to_numpy(dtype=float, na_value=np.nan) if numeric else parse_numbers(s)
+        return None if x is None or np.unique(x[np.isfinite(x)]).size < 3 else _coded_dates(x)
     clean = s.astype("string").str.replace(
-        _QUARTER, lambda m: f"{m.group(1)}-{3 * int(m.group(2)) - 2:02d}-01", regex=True
-    )
+        _QUARTER, lambda m: f"{m[1] or m[4]}-{3 * int(m[2] or m[3]) - 2:02d}-01", regex=True
+    ).str.replace(_YEAR_M_MONTH, lambda m: f"{m[1]}-{int(m[2]):02d}", regex=True)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True)
+        parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True,
+                                dayfirst=_day_first(text))
     if parsed.notna().sum() < 0.85 * len(text):
         return None
     return dates_to_decimal_years(parsed.dt.tz_localize(None))
 
 
 def parse_numbers(s: pd.Series) -> np.ndarray | None:
+    """"$1,200", "12%" and "12,5" as numbers, if nearly every cell is one; else None."""
     text = s.dropna().astype(str)
-    if text.empty or text.str.match(_NUMBER_TEXT).mean() < 0.9:
+    if text.empty:
         return None
-    clean = s.astype("string").str.replace(r"[$€£,%\s]", "", regex=True)
+    clean = s.astype("string").str.replace(r"[$€£%\s]", "", regex=True)
+    if text.str.match(_NUMBER_TEXT).mean() >= 0.9:
+        clean = clean.str.replace(",", "", regex=False)
+    elif text.str.match(_DECIMAL_COMMA).mean() >= 0.9:
+        clean = clean.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    else:
+        return None
     return pd.to_numeric(clean, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
 
 
@@ -211,21 +263,26 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             out[name], read_as[str(name)] = dates_to_decimal_years(stamp), "date"
         elif (flag := yes_no(s)) is not None:
             out[name], read_as[str(name)] = flag, "yes/no"
+        elif (when := parse_dates(s)) is not None:
+            out[name], read_as[str(name)] = when, "date"
         elif pd.api.types.is_numeric_dtype(s):
             x = s.to_numpy(dtype=float, na_value=np.nan)
             if set(np.unique(x[np.isfinite(x)])) == {1.0, 2.0} and not is_calendar_counter(name, x):
                 out[name], read_as[str(name)] = x - 1, "yes/no"
-        elif (when := parse_dates(s)) is not None:
-            out[name], read_as[str(name)] = when, "date"
         elif (number := parse_numbers(s)) is not None:
             out[name], read_as[str(name)] = number, "number"
     return out, read_as
 
 
-def read_value(raw: object) -> float:
-    """A number or a date ("2022-11-30", "May 2023", "2023Q2") on the scale of the tables."""
+def read_value(raw: object, date: bool = False) -> float:
+    """A number or a date ("2022-11-30", "May 2023", "2023Q2") on the scale of the tables.
+
+    ``date`` says that the column holds dates, so that 202305 is May 2023 there as well.
+    """
     try:
-        return float(raw)  # type: ignore[arg-type]
+        value = float(raw)  # type: ignore[arg-type]
+        when = _coded_dates(np.array([value])) if date else None
+        return value if when is None else float(when[0])
     except (TypeError, ValueError):
         when = parse_dates(pd.Series([str(raw)]))
     if when is None or not np.isfinite(when[0]):

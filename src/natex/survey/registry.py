@@ -68,7 +68,7 @@ class DeclaredInputs:
         )
         object.__setattr__(self, "outcomes", tuple(self.outcomes))
         if self.t0 is not None:
-            object.__setattr__(self, "t0", read_value(self.t0))
+            object.__setattr__(self, "t0", read_value(self.t0, date=True))
 
 
 @dataclass(frozen=True)

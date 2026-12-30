@@ -370,7 +370,7 @@ def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float,
         if key not in table or table[key].kind == "binary":
             raise ValueError(f"no column to look for a cutoff in: {key!r}")
         v = table[key]
-        c = read_value(value)
+        c = read_value(value, date=v.transform == "date")
         out.append((v.key, float(np.log10(c)) if v.transform == "log10" else c, label))
     return out
 

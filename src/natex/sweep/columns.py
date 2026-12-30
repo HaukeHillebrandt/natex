@@ -309,14 +309,13 @@ def build_table(
             add(Variable(name, name, "binary", answer, "flag"))
             continue
 
-        number = None
+        when = parse_dates(s)
+        if when is not None:
+            add(Variable(name, name, "time", when, "date"))
+            continue
         if pd.api.types.is_numeric_dtype(s):
             number = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         else:
-            when = parse_dates(s)
-            if when is not None:
-                add(Variable(name, name, "time", when, "date"))
-                continue
             number = parse_numbers(s)
         if number is not None:
             number = np.where(np.isfinite(number), number, np.nan)

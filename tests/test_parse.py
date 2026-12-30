@@ -6,9 +6,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.parse import is_calendar_counter, read_value, typed_frame
-from natex.intake.analyst import study
+from natex.data.parse import dates_to_decimal_years, is_calendar_counter, read_value, typed_frame
+from natex.data.spec import Dataset
+from natex.intake.analyst import IntakeReport, study
+from natex.intake.profiler import profile
+from natex.survey.applicability import resolve_applicability
 from natex.survey.registry import DeclaredInputs
+from natex.survey.runner import survey
+from natex.sweep.columns import build_table
+from natex.sweep.runner import _cutoffs
 
 
 def _messy(n=60):
@@ -56,6 +62,10 @@ def test_values_are_read_like_columns():
     assert read_value("2023Q2") == pytest.approx(2023.0 + 90 / 365)
     with pytest.raises(ValueError, match="neither a number nor a date"):
         read_value("soon")
+    assert read_value("202007") == 202007.0  # a sum of money, unless the column holds dates
+    assert read_value("202007", date=True) == read_value("2020-07-01")
+    assert read_value(20200702, date=True) == pytest.approx(2020.5)
+    assert read_value(2020.5, date=True) == 2020.5 and read_value(17, date=True) == 17.0
 
 
 def test_declared_dates_are_accepted():
@@ -65,6 +75,18 @@ def test_declared_dates_are_accepted():
     assert d.cutoffs["score"] == (0.5, 1.5)
     assert d.thresholds["price"] == (1200.0,)
     assert d.t0 == pytest.approx(2020.5)
+    assert DeclaredInputs(t0="202007").t0 == read_value("2020-07-01")
+
+
+def test_a_cutoff_is_declared_the_way_the_column_is_written():
+    """A file with months like 202001 gets --cutoff month=202001, and rent=202001 is money."""
+    month = _MONTHS.dt.year * 100 + _MONTHS.dt.month
+    df = pd.DataFrame({"month": month, "rent": 200_000 + 37 * np.arange(120), "y": np.arange(120.0)})
+    declared = DeclaredInputs(cutoffs={"month": 202001, "rent": 202001}, thresholds={"month": "2020-01"})
+    plans, on_scale = resolve_applicability(profile(df), None, declared, None)
+    assert on_scale.cutoffs == {"month": (2020.0,), "rent": (202001.0,)}
+    assert on_scale.thresholds == {"month": (2020.0,)}
+    assert _cutoffs(df, build_table(df), [("month", "202001", None)]) == [("month", 2020.0, None)]
 
 
 def test_study_reads_dates_and_a_saved_report_replays(tmp_path):
@@ -79,6 +101,31 @@ def test_study_reads_dates_and_a_saved_report_replays(tmp_path):
     saved = json.loads((tmp_path / "intake_report.json").read_text())
     assert saved["read_as"] == rep.read_as
     assert rep.load(tmp_path / "intake_report.json").read_as == rep.read_as
+
+
+def test_every_way_into_the_package_reads_the_same_table(tmp_path):
+    """A file, the same table in memory with real dates, a saved report and from_csv."""
+    df = _messy(200).assign(month=lambda d: d["closed"].dt.year * 100 + d["closed"].dt.month)
+    csv = tmp_path / "messy.csv"
+    df.to_csv(csv, index=False)
+    from_file = study(csv, rng=np.random.default_rng(0), out=tmp_path / "file")
+    from_memory = study(df, rng=np.random.default_rng(0), out=tmp_path / "memory")
+    assert from_file.profile == from_memory.profile
+    want = from_file.prepare()
+    assert {"opened", "closed", "month"} <= set(want.df.select_dtypes("number").columns)
+    loaded = [IntakeReport.load(tmp_path / d / "intake_report.json") for d in ("file", "memory")]
+    roles = dict(treatment=want.spec.treatment, forcing=want.spec.forcing)
+    for ds in (from_memory.prepare(), loaded[0].prepare(), loaded[1].prepare(df),
+               Dataset.from_csv(csv, **roles)):
+        pd.testing.assert_frame_equal(ds.df, want.df)
+
+
+def test_a_table_with_real_dates_can_be_surveyed_and_saved(tmp_path):
+    df = _messy(60)
+    res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, budget={"q": 9})
+    assert json.loads((tmp_path / "survey.json").read_text())["dataset"] == res.dataset
+    assert res.dataset["time_column"] == "opened"
+    assert res.dataset["time_range"] == ["2019-02-01", "2024-01-01"]
 
 
 _YEARS = np.repeat(np.arange(1990, 2010), 10)
@@ -143,3 +190,66 @@ def test_a_date_stays_a_clock_once_it_is_a_decimal_year():
     out, _ = typed_frame(df)
     assert is_calendar_counter("Released", out["Released"].to_numpy())
     assert not is_calendar_counter("price", out["price"].to_numpy())
+
+
+_MONTHS = pd.Series(pd.date_range("2018-03-01", periods=30, freq="MS").repeat(4))
+
+
+@pytest.mark.parametrize("spell", [
+    lambda m: m, lambda m: m.dt.tz_localize("UTC"), lambda m: m.dt.date,
+    lambda m: m.dt.strftime("%Y-%m-%d"), lambda m: m.dt.strftime("%Y-%m"),
+    lambda m: m.dt.strftime("%Y-%m-%dT%H:%M:%SZ"), lambda m: m.dt.strftime("%B %Y"),
+    lambda m: m.dt.strftime("%b-%Y"), lambda m: m.dt.strftime("%m/%Y"),
+    lambda m: m.dt.strftime("%d.%m.%Y"), lambda m: m.dt.strftime("%d/%m/%Y"),
+    lambda m: m.dt.strftime("%m/%d/%Y"), lambda m: m.dt.strftime("%a %b %d %Y"),
+    lambda m: m.dt.strftime("%YM%m"),
+    lambda m: m.dt.year * 100 + m.dt.month, lambda m: (m.dt.year * 100 + m.dt.month).astype(str),
+    lambda m: m.dt.year * 10_000 + m.dt.month * 100 + m.dt.day,
+])
+def test_every_spelling_of_a_month_is_the_same_clock_everywhere(spell):
+    df = pd.DataFrame({"when": spell(_MONTHS), "y": np.arange(120.0)})
+    out, read_as = typed_frame(df)
+    want = dates_to_decimal_years(_MONTHS)
+    np.testing.assert_allclose(out["when"], want, atol=1e-9)
+    assert read_as == {"when": "date"}
+    assert next(c for c in profile(df).columns if c.name == "when").is_time_like
+    clock = build_table(df)["when"]
+    assert (clock.kind, clock.transform) == ("time", "date")
+    np.testing.assert_allclose(clock.values, want, atol=1e-9)
+
+
+@pytest.mark.parametrize("spell", ["{y}Q{q}", "{y}-Q{q}", "Q{q} {y}", "Q{q}-{y}", "Q{q}/{y}"])
+def test_quarters_are_read_in_both_orders(spell):
+    s = pd.Series([spell.format(y=m.year, q=m.quarter) for m in _MONTHS])
+    start = pd.Series(pd.PeriodIndex(_MONTHS, freq="Q").start_time)
+    np.testing.assert_allclose(typed_frame(pd.DataFrame({"q": s}))[0]["q"], dates_to_decimal_years(start))
+
+
+def test_one_column_has_one_order_of_day_and_month():
+    """13/05 can only have the day first, so 04/05 in the same column is 4 May."""
+    may = pd.Series(pd.to_datetime(["2023-05-04", "2023-05-13", "2023-05-25", "2023-06-05"]))
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%y", "%m/%d/%Y"):
+        out, _ = typed_frame(pd.DataFrame({"d": may.dt.strftime(fmt)}))
+        np.testing.assert_allclose(out["d"], dates_to_decimal_years(may), err_msg=fmt)
+
+
+def test_numbers_that_only_resemble_months_stay_numbers():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"rent": rng.integers(190_000, 210_000, 60), "city_code": 100 * rng.integers(1901, 2099, 60),
+                       "odds": rng.choice(["1/2", "3/4", "5/6"], 60), "sizes": rng.choice(["1-5", "6-10"], 60)})
+    df["wage"] = np.round(rng.uniform(1850, 2010, 60), 1)  # 1850.5 is no May 1850
+    df["price"] = [f"{x:.1f}" for x in df["wage"]]
+    out, read_as = typed_frame(df)
+    pd.testing.assert_frame_equal(out[list(df.columns)[:-1]], df[list(df.columns)[:-1]])
+    assert read_as == {"price": "number"} and (out["price"] == df["wage"]).all()
+    assert not [v.key for v in build_table(df).of_kind("time")]
+
+
+def test_commas_are_thousands_or_decimals():
+    df = pd.DataFrame({"us": ["$1,200.50", "-3,400", "12", "1,234,567"], "lakh": ["1,00,000", "12,34,567", "7", "80"],
+                       "eu": ["12,5", "7,25", "100,0", "3"], "share": ["12%", "7.5%", None, "100 %"]})
+    out, _ = typed_frame(df)
+    assert out["us"].tolist() == [1200.5, -3400, 12, 1234567]
+    assert out["lakh"].tolist() == [100000, 1234567, 7, 80]
+    assert out["eu"].tolist() == [12.5, 7.25, 100, 3]
+    assert out["share"].tolist()[:2] == [12, 7.5] and out["share"].isna().tolist() == [False, False, True, False]

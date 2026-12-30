@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
+from natex.data.parse import read_value
 from natex.data.spec import DatasetSpec
 
 # Uniform fallback policy, SAME exception tuple as intake.analyst: backend
@@ -196,6 +197,19 @@ def _merge_declared(declared: DeclaredInputs, plans: dict[str, FamilyPlan]) -> D
     )
 
 
+def _on_table_scale(declared: DeclaredInputs, profile: IntakeProfile) -> DeclaredInputs:
+    """202001 declared for a column of dates is January 2020, as the table itself is read."""
+    clocks = {c.name for c in profile.columns if c.is_time_like}
+
+    def read(mapping: dict) -> dict:
+        return {col: [read_value(v, date=col in clocks) for v in values]
+                for col, values in mapping.items()}
+
+    return dataclasses.replace(
+        declared, cutoffs=read(declared.cutoffs), thresholds=read(declared.thresholds)
+    )
+
+
 def resolve_applicability(
     profile: IntakeProfile,
     spec: DatasetSpec | None,
@@ -222,6 +236,7 @@ def resolve_applicability(
     :class:`DeclaredInputs` used by the runner. Hints feed config ONLY — no
     statistic is touched here.
     """
+    declared = _on_table_scale(declared, profile)
     verdicts = heuristic_applicability(profile, spec, declared)
     if guidance is None:
         return {n: _heuristic_plan(v) for n, v in verdicts.items()}, declared
@@ -303,4 +318,4 @@ def resolve_applicability(
                 f"{plan.guidance_error}; {note}" if plan.guidance_error else note
             )
 
-    return plans, _merge_declared(declared, plans)
+    return plans, _on_table_scale(_merge_declared(declared, plans), profile)
