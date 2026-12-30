@@ -171,18 +171,15 @@ def test_pretrend_plot(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_effect_forest_nan_ci_and_pooled(tmp_path):
+def test_effect_forest_without_an_interval(tmp_path):
     args = (
         ["2sls", "wald", "no-ci"],
         [1.2, 1.0, 0.8],
         [0.8, 0.5, float("nan")],
         [1.6, 1.5, float("nan")],
     )
-    pooled = ("IVW pooled (indicative)", 1.1, 0.9, 1.3)
-    p = effect_forest(*args, pooled=pooled, out_dir=tmp_path)
-    _assert_saved(p)
-    _assert_saved(effect_forest(*args, pooled=pooled, out_dir=tmp_path))  # idempotent
-    _assert_saved(effect_forest(*args, out_dir=tmp_path, stem="forest_nopool"))
+    _assert_saved(effect_forest(*args, out_dir=tmp_path))
+    _assert_saved(effect_forest(*args, out_dir=tmp_path))  # idempotent
 
 
 # ---------------------------------------------------------------------------
@@ -194,11 +191,12 @@ def test_rdd_figures_end_to_end(tmp_path):
     bundle, _report, ds = make_rdd_bundle(tmp_path)
     res = lord3_scan(ds, k=25, rng=np.random.default_rng(0))
     figs = rdd_figures(bundle, ds, res)
-    assert set(figs) == {"discovery_scatter", "density_hist", "effect_forest"}
+    # the jump itself with its raincloud, not a "pooled" estimate from two that share all rows
+    assert set(figs) == {"discovery_scatter", "density_hist", "outcome_jump", "treatment_jump"}
     for paths in figs.values():
         _assert_saved(paths)
     manifest = bundle.results["figures"]
-    assert len(manifest) == 3
+    assert len(manifest) == 4
     for entry in manifest:
         for key in ("png", "pdf"):
             rel = entry[key]

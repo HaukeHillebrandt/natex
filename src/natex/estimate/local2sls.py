@@ -76,12 +76,13 @@ def unmeasured(name: str, reason: str, fit: LocalFit | None = None) -> OutcomeJu
 
 def jumps(
     x: np.ndarray, Y: np.ndarray, c: float, h: float, degree: int,
-    unit: np.ndarray | None = None,
+    unit: np.ndarray | None = None, flat: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, int] | None:
     """Jumps of several columns at ``c`` in one window, with their joint covariance.
 
     The same regression and errors as ``natex.sweep.local``; returns (jumps, covariance,
-    degrees of freedom), or None when the window holds too few rows.
+    degrees of freedom), or None when the window holds too few rows. The closer a row is to
+    the cutoff, the more it counts, unless ``flat``.
     """
     u = (x - c) / h
     m = np.isfinite(Y).all(axis=1) & np.isfinite(u) & (np.abs(u) < 1)
@@ -89,7 +90,8 @@ def jumps(
     if u.size == 0:
         return None
     X, j = _design(u, "jump", degree)
-    fit = leave_one_out(X, Y, 1.0 - np.abs(u), u, None if unit is None else unit[m])
+    w = np.ones(u.size) if flat else 1.0 - np.abs(u)
+    fit = leave_one_out(X, Y, w, u, None if unit is None else unit[m])
     return None if fit is None else (fit[0][j], *spread(fit[1][:, j], X.shape[1]))
 
 
@@ -102,8 +104,8 @@ def ratio_interval(d: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float
     root = b**2 - a * (d[0] ** 2 - q2 * V[0, 0])
     if not a > 0:
         return float("-inf"), float("inf")
-    spread = float(np.sqrt(max(root, 0.0)))
-    return float((b - spread) / a), float((b + spread) / a)
+    reach = float(np.sqrt(max(root, 0.0)))
+    return float((b - reach) / a), float((b + reach) / a)
 
 
 def outcome_jump(

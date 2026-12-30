@@ -33,7 +33,9 @@ from natex.did.adoption import (
     Policy,
     Reading,
     late_entrants,
+    made_for_regressions,
     periods_of,
+    plain,
     read_policies,
     show_time,
     smallest_p,
@@ -141,6 +143,34 @@ def _names(
     return [c for c in dict.fromkeys(known) if c in df.columns and c != time]
 
 
+def _levels(
+    df: pd.DataFrame, t: np.ndarray, units: list[str], keep: bool, taken: set[str]
+) -> list[str]:
+    """Columns whose values may have decided about a policy, although they are not followed as
+    units: the number of a state or a village. With a declared unit, names count as well.
+
+    They must not change within the units, so that no outcome can be among them. Without
+    units to follow, every whole number with several rows per value and period qualifies.
+    """
+    found = []
+    for c in df.columns:
+        if c in taken or c in units:
+            continue
+        x = df[c].dropna()
+        if pd.api.types.is_bool_dtype(x) or not pd.api.types.is_numeric_dtype(x):
+            whole = keep and not pd.api.types.is_bool_dtype(x)
+        else:
+            whole = bool(np.all(x == np.round(x)))
+        if whole and x.nunique() >= 3:
+            found.append(c)
+    found = unit_columns(df, t, found)
+    finest = max(units, key=lambda u: df[u].nunique(), default=None)
+    if finest is None or df[finest].nunique() == 2 or not found:
+        return found
+    steady = df.groupby(finest)[found].nunique().le(1).mean() >= 0.95
+    return [c for c in found if steady[c]]
+
+
 def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) -> list[Policy]:
     """The policies of the table, narrowed to a treated unit or a date the user declared."""
     if d.treated_unit is None and d.t0 is None:
@@ -192,8 +222,14 @@ def read_setting(
               if c not in taken and of.get(c) not in best.units]
     numbers = [] if declared.treatment is not None else [
         c for c in df.columns if c in numeric_columns(intake) and c not in {*taken, *flags}]
-    r = read_policies(df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
-                      numbers=numbers, named=(declared.treatment,))
+    r = read_policies(
+        df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
+        numbers=numbers, named=(declared.treatment,), keep_units=declared.unit is not None,
+        levels=_levels(df, best.t, best.units, declared.unit is not None,
+                       {best.time, *flags, *declared.outcomes}))
+    df = df.assign(**r.combined)
+    best.units += [u for u in dict.fromkeys(p.unit for p in r.policies) if u not in best.units]
+    best.units.sort(key=lambda u: (df[u].nunique() == 2, df[u].nunique()))
     r.policies = _named_by_user(r, df, best, declared)
     best.reading = r
     roles = {c for c in r.roles if c not in r.take_up} | {p.column for p in r.policies}
@@ -201,9 +237,12 @@ def read_setting(
         c for c in outcome_columns(intake, df, declared, exclude={best.time, *best.units, *roles})
         if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 1]
     if not declared.outcomes:
-        copies = switched_off_copies(df, best.t, best.outcomes)
-        best.outcomes = [c for c in best.outcomes if c not in copies]
-        r.roles |= copies
+        made = switched_off_copies(df, best.t, best.outcomes)
+        if best.units:
+            finest = max(best.units, key=lambda u: df[u].nunique())
+            made |= made_for_regressions(df, best.t, finest, best.outcomes)
+        best.outcomes = [c for c in best.outcomes if c not in made]
+        r.roles |= made
     return best
 
 
@@ -259,6 +298,13 @@ def separated(
         if p.follows is not None:
             caveats.append(f"{p.name} follows {p.follows}, which has only two values: anything "
                            "else that changed in one of them at the same time would look the same")
+        if p.shared is not None:
+            column, n = p.shared
+            own = int(np.isfinite(p.dates(pd.factorize(df[p.unit])[0], t)).sum())
+            caveats.append(
+                f"{p.name} starts at the same time in all treated {p.unit} values that share a "
+                f"value of {column}. These are {n} decisions, not {own}, and p-values that count "
+                f"every {p.unit} by itself may be too small")
         if p.left_out:
             caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
                            "from the start, or on and off)")
@@ -269,13 +315,9 @@ def separated(
     return out, caveats
 
 
-def _name(v: object) -> str:
-    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
-
-
 def unit_names(df: pd.DataFrame, unit: str) -> np.ndarray:
     """The name behind every number that ``pd.factorize`` gives to a unit."""
-    return np.array([_name(v) for v in pd.factorize(df[unit])[1]], dtype=object)
+    return np.array([plain(v) for v in pd.factorize(df[unit])[1]], dtype=object)
 
 
 def who_and_when(df: pd.DataFrame, s: Setting, p: Policy, dates: pd.Series) -> dict:
@@ -354,7 +396,7 @@ def _searched_policies(
             scans.append({"column": column, "found": None, "reason": rep.configs[0].error})
             continue
         b = best.summary
-        where = " and ".join(f"{k} = {any_of([_name(v) for v in vs])}"
+        where = " and ".join(f"{k} = {any_of([plain(v) for v in vs])}"
                              for k, vs in b["subset_values"].items())
         scans.append({"column": column, "group": where, "date": b["t0"],
                       "p_value": best.p_value, "composition": b["composition_passed"],
@@ -441,7 +483,7 @@ def setting_table(df: pd.DataFrame, s: Setting, policies: list[Policy]) -> Colum
                                         "ended" if ends else "flag", level=p.column))
         table.units[p.unit] = pd.factorize(df[p.unit])[0]
         table.categories[p.unit] = np.array(
-            [None if pd.isna(v) else _name(v) for v in df[p.unit]], dtype=object)
+            [None if pd.isna(v) else plain(v) for v in df[p.unit]], dtype=object)
     return table
 
 
@@ -874,6 +916,7 @@ def run_did(
     if s is None:
         return FamilyResult("did", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
+    df = df.assign(**s.reading.combined)
     found, scans, notes = _searched_policies(df, s, declared, budget, fam_rng, fam_dir)
     diagnostics["caveats"] += notes
     r, policies = s.reading, [*s.reading.policies, *found]

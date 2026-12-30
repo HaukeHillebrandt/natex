@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from natex.iv.donors import SyntheticControls
+from natex.iv.donors import SyntheticControls, _gap
 
 
 def _panel(rng, starts=(10,), n=20, periods=20, effect=0.0, noise=0.5, trend=0.0):
@@ -100,6 +100,53 @@ def test_a_few_missing_cells_do_not_cost_a_donor():
     c = _judge(holes, first)
     assert c.effects["y"].n_donors == 18
     np.testing.assert_allclose(c.series["y"].filled[3:6], Y[3:6], atol=1e-9)
+
+
+@pytest.mark.parametrize("own", [0.0, 0.5])
+def test_series_that_repeat_each_other_say_nothing_about_chance(own):
+    """A table of counties carries series of their states. A mix of counties from the same state
+    repeats them up to rounding, and rounding errors used to be compared with each other: any
+    county with a series of its own was significant, with an interval of zero or a trillion."""
+    rng = np.random.default_rng(6)
+    states, first = _panel(rng, (), n=7)[0], np.full(21, np.inf)
+    first[0] = 10
+    Y = np.repeat(states, 3, axis=0)
+    Y[0] += rng.normal(scale=own, size=20)
+    e = _judge(Y, first).effects["y"]
+    assert np.isnan(e.p_value) and np.isnan(e.p_corrected) and np.isnan(e.ci).all()
+    assert "repeat each other" in e.reason
+    assert (e.effect == 0.0 and e.misfit == 0.0) == (own == 0.0)
+
+
+def test_an_event_that_most_units_never_see_can_still_be_judged():
+    """Strikes: most states have none in any year. That is no repetition but the normal case."""
+    rng = np.random.default_rng(7)
+    Y, first = np.zeros((26, 20)), np.full(26, np.inf)
+    first[0] = 10
+    Y[1:7] = rng.poisson(0.5, (6, 20))
+    Y[0, 10:] = rng.poisson(6.0, 10)
+    e = _judge(Y, first).effects["y"]
+    assert e.effect > 4 and e.p_value == pytest.approx(1 / 26) and e.reason is None
+
+
+def test_donors_that_look_the_same_share_their_weight():
+    """One of them used to get all of it: usually the first, which may be the treated unit."""
+    rng = np.random.default_rng(8)
+    path = rng.normal(size=12)
+    donors = np.vstack([path, path, path + 100.0, rng.normal(size=(3, 12))])
+    fit = np.arange(8)
+    donors[1, 8:] += 9.0  # they part after the periods of the fit
+    gap, w = _gap(path + 5.0, donors, fit)
+    np.testing.assert_allclose(w, [1 / 3, 1 / 3, 1 / 3, 0, 0, 0], atol=1e-9)
+    np.testing.assert_allclose(gap, np.where(np.arange(12) < 8, 0.0, -3.0), atol=1e-9)
+
+
+def test_a_large_misfit_that_is_small_for_the_effect_is_explained():
+    Y, first = _panel(np.random.default_rng(15), effect=60.0, noise=0.1)
+    Y[0, :10] += np.tile([4.0, -4.0], 5)
+    name, passed, detail = _judge(Y, first).look("y")["checks"][0]
+    assert name == "followed before" and passed is True
+    assert "little beside the change afterwards" in detail
 
 
 def test_all_other_assignments_are_tried_when_there_are_few():

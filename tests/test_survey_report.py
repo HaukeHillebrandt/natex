@@ -169,36 +169,41 @@ def test_both_files_can_be_written_again_from_the_saved_survey(surveyed, tmp_pat
     assert again.count("<article") == len(saved["search"]["findings"])
 
 
-def _result_with_effects_by_outcome():
-    result = _doctored_result()
-    result["families"]["rdd"]["diagnostics"]["effects_by_outcome"] = {
-        "spend": {
-            "treatment": "T", "forcing": ["age"], "llr": 12.5, "p_value": 0.01,
-            "2sls": {"tau": 0.42, "se": 0.1, "ci": [0.22, 0.62], "first_stage_t": 9.0,
-                     "weak_instrument": False},
-            "wald": {"tau": 0.4, "se": 0.11, "ci": [0.18, 0.62], "first_stage_t": 9.0,
-                     "weak_instrument": False},
-        },
-        "hours": {
-            "treatment": "T", "forcing": ["age"], "llr": 12.5, "p_value": 0.01,
-            "2sls": {"tau": None, "se": None, "ci": [None, None], "first_stage_t": 9.0,
-                     "weak_instrument": True},
-            "wald": {"tau": 0.0, "se": 0.3, "ci": [-0.6, 0.6], "first_stage_t": 9.0,
-                     "weak_instrument": True},
-        },
-    }
-    return result
-
-
 def test_rows_of_details_become_a_table(tmp_path):
-    """A result per outcome is a table, never a one-line dump; missing numbers are a dash."""
-    result = _result_with_effects_by_outcome()
-    result["families"]["rdd"]["diagnostics"]["designs"] = [
-        {"treatment": "grant", "cutoff": 60.0, "effect": None},
-        {"treatment": "loan", "cutoff": 1500.0, "effect": -0.25}]
+    """A result per outcome is a table, never a one-line dump; missing numbers are a dash.
+    What a row lists itself stays in the file of the family: it made rows a page high."""
+    result = _doctored_result()
+    result["families"]["rdd"]["diagnostics"] |= {
+        "effects": [{"outcome": "spend", "effect": 0.42, "low": 0.22, "high": 0.62},
+                    {"outcome": "hours", "effect": None, "low": None, "high": None}],
+        "effects_by_outcome": {"spend": {"2sls": {"tau": 0.5}}},
+        "designs": [
+            {"treatment": "grant", "cutoff": 60.0, "effect": None,
+             "outcomes": [{"outcome": f"o{i}", "estimate": i} for i in range(50)]},
+            {"treatment": "loan", "cutoff": 1500.0, "effect": -0.25, "outcomes": []}]}
     html = write_survey_report(result, tmp_path).read_text("utf-8")
     md = (tmp_path / "report.md").read_text("utf-8")
-    assert "| spend |" in md and "| hours |" in md and "effects_by_outcome" not in md
+    assert "| spend | 0.42 | 0.22 | 0.62 |" in md and "| hours | — | — | — |" in md
     assert "| grant | 60 | — |" in md and "| loan | 1500 | \u22120.25 |" in md
     assert "<td>spend</td>" in html and "<td>hours</td>" in html
+    assert not re.search(r"\| outcomes \||>outcomes<|o49|by.outcome", md + html)
     assert _trap_words(html) == [] and _trap_words(md) == []
+
+
+def test_a_check_is_not_called_a_design(tmp_path):
+    result = _doctored_result()
+    result["families"]["dee"]["status"] = "design"
+    write_survey_report(result, tmp_path)
+    assert " check done |" in (tmp_path / "report.md").read_text("utf-8")
+
+
+def test_the_page_says_how_the_table_was_read_and_what_was_left_out(tmp_path):
+    result = _doctored_result()
+    result["dataset"] |= {
+        "read_as": {"paid": "yes/no"}, "not_searched_along": {"id": "a code that names rows"},
+        "preparation": ["drop columns: ['empty']"], "advice_not_used": ["plan: no such column"]}
+    write_survey_report(result, tmp_path)
+    md = (tmp_path / "report.md").read_text("utf-8")
+    for line in ("Read as: paid: yes/no.", "The methods did not look along: id: a code",
+                 "Prepared for the methods: drop columns", "Advice that was not used: plan"):
+        assert line in md

@@ -185,6 +185,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
         r.lead = {
             "row": r.row(), "outcome": v.source, "outcome_scale": v.transform, "time": s.time,
             "unit": r.unit, "effect": e.effect, "ci": e.ci, "checks": d["checks"],
+            "moved": r.moved,
             "headline": f"A {'rise' if e.effect > 0 else 'fall'} in {_the(v, table.rows_are)} once "
                         f"{what} {turns}",
             "sentence": f"{capitalized(what)} {turns} in {r.group} ({r.date}). Afterwards "
@@ -255,7 +256,7 @@ def run_sc(
     if s is None:
         return FamilyResult("sc", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
-    r = s.reading
+    r, df = s.reading, df.assign(**s.reading.combined)
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in r.policies], "outcomes": s.outcomes,

@@ -10,6 +10,7 @@ is reported. matplotlib is an optional extra, looked for once per survey.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterator
 from importlib.util import find_spec
 from pathlib import Path
@@ -19,8 +20,8 @@ import numpy as np
 from natex.report import figures as report_figures
 from natex.report.raincloud import raincloud_plot
 from natex.report.style import FigurePaths
-from natex.sweep.columns import Variable
-from natex.sweep.figures import break_figure, lead_figure
+from natex.survey.drawings import check_figure, gap_figure, map_figure, mix_figure, pile_figure
+from natex.sweep.figures import break_figure, column, lead_figure
 from natex.words import any_of, number_or_dash
 
 __all__ = ["NO_MPL_REASON", "missing_matplotlib_reason", "render_family_figures"]
@@ -53,22 +54,22 @@ def render_family_figures(
     if name not in _DRAW:
         raise ValueError(f"unknown family {name!r}; known: {sorted(_DRAW)}")
     figures: dict[str, str] = {}
+    before = _open_figures()
     try:
         for caption, paths in _DRAW[name](artifacts, Path(out_dir) / "figures"):
             while caption in figures:
                 caption += " (another one)"
             figures[caption] = f"figures/{paths.png.name}"
     except _FIGURE_EXCEPTIONS as exc:  # presentation only, see the module docstring
+        for half_done in _open_figures() - before:
+            sys.modules["matplotlib.pyplot"].close(half_done)
         return figures, f"figure rendering failed: {exc}"
     return figures, None if figures else f"no figure: nothing to draw for the {name} family"
 
 
-def _column(name: str, values, scale: str = "linear") -> Variable:
-    """A named column as the figures of the search take it; yes/no columns become shares."""
-    x = np.asarray(values, dtype=float)
-    flag = scale == "linear" and set(np.unique(x[np.isfinite(x)])) <= {0.0, 1.0}
-    return Variable(name, name, "binary" if flag else "numeric", x,
-                    transform="log10" if scale == "log10" else "flag" if flag else "identity")
+def _open_figures() -> set[int]:
+    plt = sys.modules.get("matplotlib.pyplot")
+    return set() if plt is None else set(plt.get_fignums())
 
 
 # ---------------------------------------------------------------------------------------
@@ -78,10 +79,12 @@ def _column(name: str, values, scale: str = "linear") -> Variable:
 
 def _rdd(art: dict, folder: Path) -> Drawn:
     """What the cutoff does to an outcome, and how it moves the treatment."""
-    for i, d in enumerate(art.get("designs", [])[:MOST], 1):
+    designs = art.get("designs", [])
+    usable = [d for d in designs if d["status"] in ("credible", "design")]
+    for i, d in enumerate((usable or designs[:1])[:MOST], 1):
         one = d["running_scale"] != "distance"
         name = d["running"][0] if one else f"distance to the boundary in {any_of(d['running'])}"
-        r = _column(name, d["running_values"], d["running_scale"] if one else "distance")
+        r = column(name, d["running_values"], d["running_scale"] if one else "distance")
         cut = d["where"].split(" = ")[-1] if one else "boundary"
         same = dict(cutoff=d["cutoff"], cut=cut, method="Regression discontinuity")
         o = min(d["outcomes"], key=lambda o: (not o["moved"], o["p_corrected"]), default=None)
@@ -90,12 +93,15 @@ def _rdd(art: dict, folder: Path) -> Drawn:
             title = (f"A {step} in {o['name']} at {d['where']}" if o["moved"] else
                      f"No clear change in {o['name']} at {d['where']}")
             yield title, break_figure(
-                r, _column(o["name"], o["values"]), folder, f"rdd_{i}", width=o["bandwidth"],
+                r, column(o["name"], o["values"]), folder, f"rdd_{i}", width=o["bandwidth"],
                 lines=o["lines"], title=title, **same)
         title = f"How {d['treatment']} changes at {d['where']}"
         yield title, break_figure(
-            r, _column(d["treatment"], d["treatment_values"]), folder, f"rdd_{i}_treatment",
+            r, column(d["treatment"], d["treatment_values"]), folder, f"rdd_{i}_treatment",
             width=d["treatment_bandwidth"], lines=d["treatment_lines"], title=title, **same)
+        if d.get("line") is not None:
+            title = f"Where {d['treatment']} changes: {d['where']}"
+            yield title, map_figure(d, folder, f"rdd_{i}_map", title)
 
 
 def _did(art: dict, folder: Path) -> Drawn:
@@ -146,26 +152,45 @@ def _iv(art: dict, folder: Path) -> Drawn:
 
 
 def _sc(art: dict, folder: Path) -> Drawn:
-    yield "Gap to the synthetic control", report_figures.pretrend_plot(
-        art["times"], art["gaps"], art["t0"], out_dir=folder, stem="sc_1",
-        ylabel="treated minus synthetic control")
+    """The treated units against their mix, among units that were treated only on paper."""
+    for i, lead in enumerate(art.get("leads", [])[:MOST], 1):
+        if np.unique(lead["dates"]).size == 1:
+            title = lead["headline"] if lead["moved"] else (
+                f"No clear change in {lead['outcome']} once {lead['row']['policy']} starts")
+            yield title, mix_figure({**lead, "headline": title}, folder, f"sc_{i}")
+        title = f"The gap in {lead['outcome']} between the treated and their mix of others"
+        yield title, gap_figure(lead, folder, f"sc_{i}_gap", title)
+        units = lead["unit_effects"]
+        treated = np.asarray(units["treated"], dtype=bool)
+        if treated.sum() > 2:
+            effect = np.asarray(units["effect"], dtype=float)
+            title = f"The gap in {lead['outcome']} of every single {lead['unit']}"
+            yield title, raincloud_plot(
+                [effect[~treated], effect[treated]], labels=["others", "treated"],
+                out_dir=folder, stem=f"sc_{i}_units", title=title, xlabel="gap after the start",
+                mark=(0.0, "no gap"))
 
 
 def _bunching(art: dict, folder: Path) -> Drawn:
+    """The rows counted around each threshold, and the jump in their number if there is one."""
     for i, item in enumerate(art.get("thresholds", [])[:MOST], 1):
-        yield (f"Rows around {item['column']} = {number_or_dash(item['threshold'])}",
-               report_figures.bunching_hist(
-                   item["values"], item["threshold"], out_dir=folder, p_value=item["p_value"],
-                   name=item["column"], stem=f"bunching_{i}"))
+        r, f = item["table"][item["column"]], item["finding"]
+        at = r.show(item["threshold"]) if r.transform == "date" else (
+            f"{item['column']} = {number_or_dash(item['threshold'])}")
+        if f is not None:
+            yield f.headline, lead_figure(item["table"], f, folder, f"bunching_{i}_jump")
+        if np.size(item["observed"]):
+            title = (f"Rows pile up at {at}" if item["p_value"] <= 0.05 else
+                     f"No clear pile of rows at {at}")
+            yield title, pile_figure(item, folder, f"bunching_{i}", title)
 
 
 def _dee(art: dict, folder: Path) -> Drawn:
-    """The effects of all local experiments at once."""
-    tau = np.asarray(art["tau"], dtype=float)
-    if np.isfinite(tau).sum():
-        title = "Effects of the local experiments"
-        yield title, raincloud_plot([tau], labels=["experiments"], out_dir=folder, stem="dee_1",
-                                    title=title, xlabel="effect", mark=(0.0, "no effect"))
+    """At every place: rows alike compared, and what the jump there shows."""
+    if np.isfinite(np.asarray(art.get("tau", []), dtype=float)).sum():
+        title = (f"What {art['treatment']} does to {art['outcome']}: "
+                 "the plain comparison and its correction")
+        yield title, check_figure(art, folder, "dee_1", title)
 
 
 _DRAW: dict[str, Callable[[dict, Path], Drawn]] = {

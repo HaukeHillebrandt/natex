@@ -272,11 +272,12 @@ A clear change at the point becomes `credible` only if none of this speaks again
 
 | Check | Verdict when it fails |
 |---|---|
-| The outcome does not break more clearly somewhere else (1.5% of the range is close enough) | `null`, with the place of the clearer break |
+| The outcome does not break more clearly somewhere else (1.5% of the range is close enough, for two bends one reading) | `null`, with the place of the clearer break |
 | A bend is not just the shadow of a jump at the same point, or the reverse | `null` |
 | The number of rows does not jump at the cutoff (measured variables only) | `null`: rows may have chosen their side |
 | No column that is neither outcome nor policy changes there and takes the change with it | `null`, with its name |
 | A bend along time is abrupt, not a smooth curve | `inconclusive`: nothing ties it to the date |
+| The trend clearly differs on the two sides, but a smooth curve without a bend often looks like that | `inconclusive`: bend or curve, these rows cannot tell. The reason says how often |
 | The checks of the sweep (other bandwidths, placebo cutoffs, held-out half, and more) | `null` when two or more fail; one failure is reported with the verdict |
 
 **The policy variable.** A column that follows the running variable exactly (a benefit
@@ -312,9 +313,14 @@ How often does it find a real change? (60 tables each unless noted)
 | Claims bend where the benefit is capped: 1.3 standard deviations per 10% of the wage range, 2,000 people | 95% |
 | The same with realistic wages: 1.6 standard deviations per 1,000 of wage, 1,500 people (40 tables) | 80% |
 | Bend of 0.3 standard deviations per month, 120 months | 73% |
+| Bend of 1 standard deviation per month, 30 / 40 / 60 / 120 months (200 series each) | 16 / 45 / 71 / 91% |
 | Bend of 0.06 standard deviations per unit over a range of 100, 1,000 people | 55% |
 
-Small bends need many rows.
+Small bends need many rows, and short series rarely prove one: a smooth curve can imitate it.
+Most of the others are then `inconclusive`, not `null`: of the 30-month series above, 16% are
+`credible`, 66% `inconclusive` and 19% `null`, the last mostly because the best fit lies a few
+months away. The straight lines used before found more of these bends (66% at 40 months), but
+they also called smooth growth a kink in 31 to 53% of series.
 
 ## Bunching: do people pile up at a threshold?
 

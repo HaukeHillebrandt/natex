@@ -142,9 +142,9 @@ def between(ids: np.ndarray, t: np.ndarray) -> float:
     if n <= groups:
         return 0.0
     within = float(((t - mean[ids]) ** 2).sum()) / (n - groups)
-    between = float((count * (mean - t.mean()) ** 2).sum()) / (groups - 1)
+    across = float((count * (mean - t.mean()) ** 2).sum()) / (groups - 1)
     size = (n - (count**2).sum() / n) / (groups - 1)
-    spread = max(between - within, 0.0) / size
+    spread = max(across - within, 0.0) / size
     return spread / (spread + within) if spread + within > 0 else 0.0
 
 

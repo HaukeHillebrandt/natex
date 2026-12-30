@@ -280,7 +280,8 @@ def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
                  budget=_BUDGET)
     dee = res.families["dee"]
     assert dee.status == "skipped"
-    assert dee.reason == "no validated rdd discovery to debias"
+    assert dee.reason == (
+        "no usable discontinuity with which the plain comparison could be checked")
 
 
 def test_dee_runs_after_credible_rdd(tmp_path):

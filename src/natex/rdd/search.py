@@ -21,6 +21,7 @@ returned, so that the caller can correct over all configurations.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -320,7 +321,8 @@ def search_along(
         else:
             continue
         todo += [rows & (xs < at), rows & (xs >= at)]
-    cuts = np.sort([f[0] for f in found if f[4] <= ALPHA])
+    # only a neighbour that is clear among all places tried here may narrow the view of another
+    cuts = np.sort([f[0] for f in found if f[5] * len(found) <= ALPHA])
     out = []
     for c, interval, gap, llr, p, p_sharp, rule in found:
         lo, hi = cuts[cuts < c], cuts[cuts > c]
@@ -483,7 +485,7 @@ def _gains(sizes: list[_Size], y: np.ndarray, floor: float) -> list[np.ndarray]:
 def search_across(
     vs: list[Variable], t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
     replicas: int = 199, k: int = 50, known: dict[str, list[float]] | None = None,
-    groups: list[np.ndarray] = (),
+    groups: Sequence[np.ndarray] = (),
 ) -> Search:
     """Boundaries of treatment ``t`` in the space of several running variables.
 

@@ -3,7 +3,6 @@ there. The search and the verdict are those of :func:`natex.discover.discover`."
 
 from __future__ import annotations
 
-from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +12,6 @@ from natex.data.spec import Dataset, DatasetSpec
 from natex.discover import _effective_budget, discover
 from natex.intake.analyst import IntakeReport
 from natex.rdd.evidence import Design
-from natex.rdd.lord3 import lord3_scan
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
     FamilyResult,
@@ -26,7 +24,6 @@ from natex.survey.families.common import (
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.local import local_fit
-from natex.validate.randomization import randomization_test
 
 
 def rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
@@ -87,6 +84,9 @@ def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
         "running_scale": "distance" if not one else
         "log10" if b.running[0].transform == "log10" else "linear",
         "cutoff": b.cutoff, "cutoff_interval": b.interval, "where": d.where,
+        # in two variables the place is a line, normal . (row - center) / scale = 0
+        "line": {"values": [v.values for v in b.running], "normal": b.normal, "scale": b.scale,
+                 "center": b.center} if len(b.running) == 2 else None,
         "outcomes": [{
             "name": o.outcome, "values": values(o.outcome), "lines": o.lines,
             "bandwidth": o.bandwidth, "effect": o.estimate, "low": o.low, "high": o.high,
@@ -208,18 +208,18 @@ def run_rdd(
                 "effect_per_treated_low": o.per_treated_low,
                 "effect_per_treated_high": o.per_treated_high,
             }
-    # For DEE and the figures: the columns of the best design in LoRD3's own terms. The scan
-    # with fixed neighbourhoods and its null distribution are only computed when asked for.
-    eff = _effective_budget(intake.search_plan, budget)
-    ds = Dataset(frame, DatasetSpec(**spec, covariates=spec["forcing"]))
-    k = min(int(eff["k"]), max(ds.n // 2, 1))
-    scan = cache(lambda: lord3_scan(ds, k=k, degree=1, rng=fam_rng))
+    # DEE compares rows that are alike in every running variable, not only in those of the rule,
+    # but never in something that the treatment itself moves
+    moved = {o.outcome for o in rep.designs[0].outcomes if o.moved} if rep.designs else set()
+    taken = {spec["treatment"], spec["outcome"], *moved}
+    every = [c for c in rep.searched["role_space"]["forcing"] if c not in taken]
+    fixed = [c for c, role in roles.items() if role == "covariate" and c in frame.columns
+             and c not in {*taken, *every}]
+    ds = Dataset(frame, DatasetSpec(**{**spec, "forcing": every}, covariates=[*every, *fixed]))
+    k = int(_effective_budget(intake.search_plan, budget)["k"])
     artifacts.update(
-        ds=ds, k=k, degree=1, rng=fam_rng, summary=best.summary, scan=scan,
-        null_max=cache(lambda: randomization_test(
-            ds, scan(), Q=int(eff["q"]), rng=fam_rng,
-            scan_kwargs={"k": k, "degree": 1}).null_max_llrs),
         designs=[_figure_data(d, frame) for d in rep.designs],
+        dee={"ds": ds, "k": min(k, max(ds.n // 2, 1)), "degree": 1},
     )
     return FamilyResult(family="rdd", status=status, reason=reason, key_numbers=key_numbers,
                         diagnostics=diagnostics)

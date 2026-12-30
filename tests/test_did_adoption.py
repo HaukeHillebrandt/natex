@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import calendar
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from natex.did.adoption import (
+    made_for_regressions,
     one_of,
     periods_of,
     read_policies,
@@ -84,6 +87,39 @@ def test_dummies_for_years_and_units_are_no_policies():
     assert r.roles["d2003"] == "marks the period 2003"
     assert r.roles["c_s05"] == "marks one state: s05"
     assert not (r.everyone or r.groups or r.take_up)
+
+
+def test_dummies_for_a_region_in_one_year_are_no_policies():
+    """Regional shocks are often taken out with one yes/no column per region and year. Read as
+    policies, each of them was a programme that ran for a single year."""
+    d = table().drop(columns=["treated", "post"])
+    north = d["state"].isin(["s02", "s03", "s04", "s05"])
+    for y in range(1995, 2009):
+        d[f"r{y}1"] = (north & (d["year"] == y)).astype(int)
+        d[f"r{y}2"] = (~north & (d["year"] == y)).astype(int)
+    d["flood"] = (north & (d["year"] == 1998)).astype(int)  # the same cells as r19981
+    d["strike"] = (d["state"].isin(["s08", "s09"]) & (d["year"] == 2003)).astype(int)
+    d = d[~((d["state"] == "s03") & (d["year"] == 1999))]  # not every state is there every year
+    r = read(d, [c for c in d if c not in ("state", "year")])
+    assert [p.name for p in r.policies] == ["law", "strike"]
+    assert r.roles["r20031"] == "marks 2003 in some state values, one of a set"
+    assert not (r.take_up or r.groups or r.everyone)
+
+
+def test_the_columns_of_an_event_study_are_no_policies():
+    """lead2, lead1, lag0, lag1: a column for every year before and after the law. In one state
+    the law started a year late, so the leads and lags fit each other better than the law."""
+    d = table()
+    since = d["year"] - d["state"].map({"s01": 2001, "s04": 2003, "s07": 2004, "s09": 2001})
+    d = d.drop(columns=["treated", "post"])
+    d["law"] = (since >= 1 + (d["state"] == "s09")).astype(int)
+    marks = {f"lead{k}": since == -k for k in range(1, 7)} | {
+        f"lag{k}": since == k for k in range(4)} | {"lag4plus": since >= 4}
+    d = d.assign(**{c: x.astype(int) for c, x in marks.items()})
+    d["ban"] = (d["state"].isin(["s01", "s02", "s03"]) & (d["year"] >= 2003)).astype(int)
+    r = read(d, [c for c in d if c not in ("state", "year")])
+    assert [p.name for p in r.policies] == ["law", "ban"] and not r.take_up
+    assert {r.roles[c] for c in marks} == {"marks a time before or after law starts, one of a set"}
 
 
 def test_year_dummies_do_not_date_a_fixed_group():
@@ -222,6 +258,19 @@ def test_the_left_out_category_does_not_hide_that_columns_exclude_each_other():
     assert "south" not in one_of(flags)
 
 
+def test_year_dummies_do_not_turn_an_effect_into_a_definition():
+    """The law ends all closures, and none happened in 1996. Together with the dummy for 1996
+    these are three columns that never occur together, but only the dummy is made up."""
+    d = table(n_units=40)
+    d["law"] = (d["state"].str[1:].astype(int).lt(10) & (d["year"] >= 2002)).astype(int)
+    luck = np.random.default_rng(0).random(len(d))
+    d["closed"] = ((luck < 0.3) & (d["law"] == 0) & (d["year"] != 1996)).astype(int)
+    d = d.drop(columns=["treated", "post"]).assign(
+        **{f"y{y}": (d["year"] == y).astype(int) for y in range(1996, 2009)})
+    r = read(d, [c for c in d if c not in ("state", "year")])
+    assert [p.name for p in r.policies] == ["law"] and r.one_of == {}
+
+
 def test_months_are_neither_groups_nor_policies():
     """One state by month, eight years, two laws for everybody: "higher in August since the
     law" is no comparison of treated and untreated."""
@@ -232,8 +281,45 @@ def test_months_are_neither_groups_nor_policies():
     d["beltlaw"] = (d["year"] >= 1986).astype(int)
     d["spdlaw"] = (d["year"] + d["m"] / 12 >= 1987 + 4 / 12).astype(int)
     r = read(d, [*names, "beltlaw", "spdlaw"], units=[*names, "beltlaw", "spdlaw"])
-    assert not (r.policies or r.groups) and list(r.everyone) == ["beltlaw"]
+    assert not (r.policies or r.groups) and r.everyone == {"beltlaw": 1986.0, "spdlaw": 1988.0}
     assert r.roles["aug"] == "marks a month or a day of the week"
+    assert r.roles["spdlaw"] == ("changes for everybody in 1988, the first full period: "
+                                 "nobody to compare with")
+
+
+@pytest.mark.parametrize("people", [1, 40])
+@pytest.mark.parametrize("column", ["month", "weekends"])
+def test_a_law_for_everybody_in_the_middle_of_a_year_is_not_decided_by_months(column, people):
+    """In 1987 it holds from July on, so months with and without it stand side by side. But all
+    twelve have it a year later: the date decided. The same goes for the days off in a month."""
+    d = pd.DataFrame({"year": np.repeat(np.arange(1981, 1990), 12), "month": np.tile(
+        np.arange(1, 13), 9)}).loc[lambda d: d.index.repeat(people)].reset_index(drop=True)
+    d["weekends"] = 12 + (5 * d["year"] + 3 * d["month"]) % 4
+    d["law"] = (d["year"] + d["month"] / 12 > 1987.5).astype(int)
+    d["name"] = d["month"].map(dict(enumerate(calendar.month_name)))
+    for role in ({"units": [column]}, {"units": [], "levels": [column]}, {"units": ["name"]}):
+        r = read(d, ["law"], **role)
+        assert not (r.policies or r.take_up) and r.everyone == {"law": 1988.0}
+
+
+def test_two_waves_of_adoption_that_reach_every_state_are_still_a_policy():
+    """Half of the states a year after the other half: for one year there is a comparison."""
+    d = table()
+    d["law"] = (d["year"] >= 2002 + d["state"].isin(ADOPTERS)).astype(int)
+    (p,) = read(d, ["law"]).policies
+    assert set(dates_of(p, d).values()) == {2002.0, 2003.0} and len(dates_of(p, d)) == 12
+
+
+def test_the_year_times_a_number_is_no_policy_set_by_that_number():
+    """Regressions carry columns such as "education in 1984, else 0"."""
+    d = in_ten_ages(table())
+    rng = np.random.default_rng(0)
+    d["educ"] = rng.integers(0, 18, len(d))
+    d["later"] = d["educ"] * (d["year"] >= 2004)
+    d["wage"] = np.where(d["fips"].isin([4, 13, 22]) & (d["year"] >= 2002), 7.0 + d["fips"] / 10, 5)
+    t = d["year"].to_numpy(dtype=float)
+    r = read_policies(d, t, [], [], numbers=["later", "wage"], levels=["educ", "fips"])
+    assert [(p.name, p.unit) for p in r.policies] == [("higher wage", "fips")]
 
 
 def test_two_waves_and_a_group_are_a_policy():
@@ -347,6 +433,115 @@ def test_people_in_a_state_are_not_separate_experiments():
     assert r.take_up == ["female"]
 
 
+def in_ten_ages(d: pd.DataFrame) -> pd.DataFrame:
+    """Ten cells per state and year, followed over time; the state is also given as a number."""
+    d = d.merge(pd.DataFrame({"age": range(15, 65, 5)}), how="cross")
+    d["fips"] = 3 * d["state"].str[1:].astype(int) + 1
+    d["cell"] = d["state"] + "-" + d["age"].astype(str)
+    return d
+
+
+@pytest.mark.parametrize("columns", [["cell"], ["cell", "state"], []])
+def test_a_state_law_is_decided_by_states_even_if_states_are_numbers(columns):
+    """120 cells of twelve states are twelve chances for a law, whether the states have names
+    or codes, and whether or not anything in the table is followed over time."""
+    d = in_ten_ages(table())
+    r = read(d, ["law"], units=columns, levels=["age", "fips"])
+    (p,) = r.policies
+    assert p.unit == ("state" if "state" in columns else "fips")
+    assert len(dates_of(p, d)) == 3 and set(dates_of(p, d).values()) == {2002.0}
+    assert "3 of 12 values" in r.roles["law"] and p.shared is None
+
+
+def test_a_treated_group_of_numbered_states_and_a_date():
+    d = in_ten_ages(table())
+    r = read(d, ["treated", "post"], units=[], levels=["age", "fips"])
+    (p,) = r.policies
+    assert (p.name, p.unit) == ("treated (2002)", "fips")
+    np.testing.assert_array_equal(p.on, d["law"])
+
+
+def test_a_group_cut_out_of_a_quantity_is_no_treated_group():
+    """Interviews with new people every year. "Part-time" is fixed for given hours, as a law is
+    for a given state, but hours are measured, and may be the outcome. A column that is called
+    treated counts even if the treated states come first in the list."""
+    d = in_ten_ages(table())
+    d["hours"] = np.random.default_rng(0).integers(10, 60, len(d))
+    d["parttime"] = (d["hours"] < 30).astype(int)
+    r = read(d, ["parttime", "post"], units=[], levels=["hours", "fips"])
+    assert not r.policies and r.take_up == ["parttime"] and r.everyone == {"post": 2002.0}
+    d["treated"] = (d["fips"] < 10).astype(int)
+    (p,) = read(d, ["treated", "post"], units=[], levels=["hours", "fips"]).policies
+    assert (p.name, p.unit) == ("treated (2002)", "fips") and len(dates_of(p, d)) == 3
+
+
+@pytest.mark.parametrize("form", ["text", "zero", "missing", "later", "first"])
+def test_a_column_that_only_repeats_the_dates_is_no_unit(form):
+    """The year of adoption splits forty states into a few groups. The law is the same within
+    each of them, but by construction, not because so few groups decided."""
+    d = table(n_units=40)
+    number = d["state"].str[1:].astype(int)
+    first = number.map(lambda i: [2000, 2003, 2006][i % 3] if i < 15 else 0)
+    d["law"] = ((first > 0) & (d["year"] >= first)).astype(int)
+    d["cohort"] = {
+        "text": first.map(lambda y: str(y) if y else "never"),
+        "zero": first,
+        "missing": first.where(first > 0) + (number == 0),  # empty: never; one date is wrong
+        "later": first.where(first > 0, 2015 + number % 3),  # everybody will have it one day
+        "first": first.where(first != 2006, 2030).where(first != 2003, 2020)}[form]  # so far, one
+    if form == "first":
+        d["law"] = ((first == 2000) & (d["year"] >= 2000)).astype(int)
+    named = ["state", "cohort"] if form == "text" else ["state"]
+    (p,) = read(d, ["law"], units=named, levels=["cohort"]).policies
+    assert p.unit == "state" and p.shared is None
+    assert len(dates_of(p, d)) == (5 if form == "first" else 15)
+
+
+@pytest.mark.parametrize("others", [0, 3, 80])
+def test_a_firm_alone_in_its_industry_does_not_make_an_industry_policy(others):
+    """Two treated firms: one is its industry, the other has colleagues without the policy. Read
+    by industry, the second one would count as untreated."""
+    d = pd.DataFrame([(f"f{i:03d}", y) for i in range(120) for y in range(2000, 2012)],
+                     columns=["firm", "year"])
+    number = d["firm"].str[1:].astype(int)
+    d["industry"] = "ind" + (np.where(number == 0, 99, np.where(
+        number <= 1 + others, 98, number % 12))).astype(str)
+    d["law"] = ((number <= 1) & (d["year"] >= 2006)).astype(int)
+    (p,) = read(d, ["law"], units=["industry", "firm"]).policies
+    if others:
+        assert (p.unit, dates_of(p, d)) == ("firm", {"f000": 2006.0, "f001": 2006.0})
+    else:  # both industries are treated as a whole, but no two firms ever changed together
+        assert p.unit == "firm"
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_law_for_the_young_only_is_still_decided_by_states(marked):
+    """In every state the law covers two age groups, from that state's own year on. If a column
+    says who is young, "the young of a state" are the unit. If not, the cells are, but forty of
+    them share twenty decisions, and the report has to say so."""
+    d = in_ten_ages(table(n_units=30))
+    d["young"] = (d["age"] <= 20).astype(int)
+    start = d["fips"].map(lambda c: 1999 + c % 5 if c < 61 else 9999)
+    d["law"] = d["young"] * (d["year"] >= start)
+    t = d["year"].to_numpy(dtype=float)
+    r = read_policies(d, t, ["cell"], ["law"], flags=["law", *["young"] * marked],
+                      levels=["age", "fips"])
+    (p,) = r.policies
+    if marked:
+        assert (p.unit, p.shared) == ("fips and young", None)
+        assert "20 of 60 values" in r.roles["law"]
+        d = d.assign(**r.combined)
+        assert set(d.loc[p.on == 1, "young"]) == {1} and "1 and 1" in dates_of(p, d)
+    else:
+        assert (p.unit, p.shared) == ("cell", ("fips", 20)) and not r.combined
+
+
+def test_a_declared_unit_is_kept_and_the_coarser_decision_is_named():
+    d = in_ten_ages(table())
+    (p,) = read(d, ["law"], units=["cell"], levels=["age", "state"], keep_units=True).policies
+    assert (p.unit, p.shared) == ("cell", ("state", 3))
+
+
 def test_the_period_of_the_switch_may_be_mixed():
     d = pd.concat([table()] * 6, ignore_index=True)
     first_year = d["state"].isin(ADOPTERS) & (d["year"] == 2002)
@@ -381,6 +576,26 @@ def test_the_smallest_reachable_p_value_counts_the_possible_assignments():
         return smallest_p(pd.Series(first))
     assert p([2000, *[np.inf] * 9]) == pytest.approx(1 / 10)
     assert p([2000, 2000, *[np.inf] * 8]) == pytest.approx(1 / 45)
+
+
+def test_trends_made_for_a_regression_are_told_from_measurements():
+    d = table()
+    rng, code = np.random.default_rng(0), d["state"].str[1:].astype(int)
+    clock, north = d["year"] - 1994, d["state"].isin(["s02", "s03", "s04"])
+    made = {"trend_s05": clock * (code == 5), "north_trend": 0.5 * clock * north,
+            "own_trend": code * clock, "north_square": clock**2 * north,
+            "age": 1950 + code + clock}
+    d["income"] = 30 + clock + rng.normal(size=len(d))
+    measured = {
+        "income_s05": d["income"] * (code == 5) + d["income"].shift(12, fill_value=0) * north,
+        "closed": ((code == 3) & (clock >= 6)).astype(int),  # one bankruptcy
+        "min_wage": 5.0 + (d["state"].isin(ADOPTERS) & (clock >= 8)),  # one step in three states
+        "area": 100 + code, "deaths": rng.poisson(0.05, len(d)), "income": d["income"]}
+    d = d.assign(**made, **measured)
+    t = d["year"].to_numpy(dtype=float)
+    assert set(made_for_regressions(d, t, "state", [*made, *measured])) == set(made)
+    two = d["year"].isin([1995, 1996]).to_numpy()  # two waves: everything is a straight line
+    assert made_for_regressions(d[two], t[two], "state", [*made, *measured]) == {}
 
 
 def test_unit_changes_are_net_of_what_happened_to_everybody():

@@ -7,18 +7,14 @@ brief) reads ONLY ``results.json``. Serialization goes through
 so NaN/inf become JSON null — never 0.0 (house rule). Coverage
 (``searched``) is carried verbatim from the DiscoverReport (spec 6b).
 
-No new inference code lives here except :func:`ivw_pooled`, a PRESENTATIONAL
-fixed-effect combiner whose output must always be labeled indicative.
+No inference code lives here.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-
-import numpy as np
 
 from natex.data.spec import Dataset
 from natex.discover import DiscoverReport
@@ -26,38 +22,6 @@ from natex.intake.analyst import IntakeReport
 from natex.jsonutil import jsonable
 
 BUNDLE_SCHEMA = 1  # top-level "natex_bundle" marker distinguishes bundle vs raw scan payloads
-
-
-@dataclass(frozen=True)
-class PooledEffect:
-    tau: float  # NaN when no usable input — never 0.0
-    se: float  # NaN when no usable input
-    ci: tuple[float, float]
-    n_used: int
-
-
-def ivw_pooled(tau, se) -> PooledEffect:
-    """Fixed-effect inverse-variance pooling; PRESENTATIONAL ONLY.
-
-    Drops entries where tau or se is non-finite or se <= 0. weights = 1/se^2;
-    pooled se = sqrt(1/sum w); ci = tau +/- 1.96 se. All-NaN input -> PooledEffect
-    with NaN tau/se/ci and n_used=0. Callers must label the pooled row as
-    indicative (the per-estimator inputs are NOT independent).
-    """
-    t = np.asarray(tau, dtype=float).ravel()
-    s = np.asarray(se, dtype=float).ravel()
-    if t.shape != s.shape:
-        raise ValueError(f"tau and se must have equal length, got {t.size} and {s.size}")
-    ok = np.isfinite(t) & np.isfinite(s) & (s > 0)
-    n_used = int(ok.sum())
-    if n_used == 0:
-        nan = float("nan")
-        return PooledEffect(tau=nan, se=nan, ci=(nan, nan), n_used=0)
-    w = 1.0 / s[ok] ** 2
-    pooled = float(np.sum(w * t[ok]) / np.sum(w))
-    pooled_se = float(np.sqrt(1.0 / np.sum(w)))
-    ci = (pooled - 1.96 * pooled_se, pooled + 1.96 * pooled_se)
-    return PooledEffect(tau=pooled, se=pooled_se, ci=ci, n_used=n_used)
 
 
 def _data_block(dataset: Dataset | None, report: DiscoverReport) -> dict | None:

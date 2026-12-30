@@ -420,7 +420,8 @@ def test_an_effect_that_cannot_be_computed_is_no_design():
 
 def test_a_column_that_cannot_be_compared_has_not_passed_the_check():
     df = _lottery(np.random.default_rng(27), effect=1.0)
-    df["baseline"] = df.income.where(df.won_lottery == 1)  # asked of winners only
+    score = np.random.default_rng(28).normal(50, 10, len(df))
+    df["baseline"] = np.where(df.won_lottery == 1, score, np.nan)  # asked of winners only
     r = _run(df, ["won_lottery"], **DECLARED)
     assert r.status == "credible", r.reason
     assert "None of the 5 other columns moves with won_lottery" in r.reason

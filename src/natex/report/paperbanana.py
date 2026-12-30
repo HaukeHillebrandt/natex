@@ -33,8 +33,8 @@ _METHOD_NAMES = {
 
 # fixed order keeps the description deterministic across bundles
 _ESTIMATOR_LABELS = (
+    ("jump", "local linear regression on both sides of the cutoff"),
     ("2sls", "2SLS"),
-    ("wald", "Wald"),
     ("dd", "difference-in-differences"),
     ("synthetic", "synthetic control"),
     ("gess", "GESS"),

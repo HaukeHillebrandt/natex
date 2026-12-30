@@ -51,6 +51,8 @@ class Design:
     doubt: str | None  # why the running variable may be a result of the treatment
     balance: dict[str, dict]  # column fixed before the treatment -> p_value, p_corrected | reason
     rule: str | None = None  # the place of a rule that decides the treatment everywhere
+    follows: str | None = None  # why this place only repeats a better one of the same treatment
+    known_first: bool = False  # the running variables are declared as older than the treatment
     outcomes: list[OutcomeJump] = field(default_factory=list)
     also_changes: list[dict] = field(default_factory=list)  # column, p_value, p_corrected
     status: str = ""
@@ -158,7 +160,7 @@ def examine(
     design = Design(
         treatment, b, where, cutoff, interval, set(np.unique(t[np.isfinite(t)])) <= {0.0, 1.0},
         int(np.isfinite(x).sum()), int(len(frame) - complete.sum()), sorting,
-        None if first else _maybe_a_result(b, sorting, unit), {}, rule)
+        None if first else _maybe_a_result(b, sorting, unit), {}, rule, known_first=first)
     if rule is not None or _no_jump(design):
         return design
     for name in fixed:
@@ -200,6 +202,8 @@ def _objection(d: Design) -> tuple[str, str] | None:
     no_jump = _no_jump(d)
     if no_jump is not None:
         return "inconclusive", no_jump
+    if d.follows is not None:
+        return "null", f"but {d.follows}"
     result = f"{names} may be a result of {d.treatment} instead of its cause"
     if d.sorting.passed is False:
         why = "rows may have chosen their side" + (f", or {result}" if d.doubt else "")
@@ -298,9 +302,46 @@ def _sentence(d: Design, shares: set[str]) -> str:
     return f"{head}, but none of {len(measured)} measured outcomes clearly moves there"
 
 
+def _repeats(d: Design, better: Design) -> str | None:
+    """Why ``d`` is no second place at which the treatment of ``better`` switches, or None.
+
+    A column that changes where the treatment switches is a result of it, or of the same
+    rule. Along such a column the share of treated rows is steep as well, but it decides
+    nothing. And a boundary in two variables is found again when a third takes part.
+    """
+    if not d.known_first:
+        p = benjamini_hochberg(np.array([o.p_value for o in better.outcomes], dtype=float))
+        results = {o.outcome for o, q in zip(better.outcomes, p, strict=True) if q <= ALPHA}
+        results |= {c["column"] for c in better.also_changes}
+        for name in d.running:
+            if name in results:
+                return (f"{name} itself changes at {better.where}, so it is a result of "
+                        f"{d.treatment} or of its rule and does not decide about it")
+    if len(d.running) > len(better.running):
+        x, z = d.boundary.position, better.boundary.position
+        both = np.isfinite(x) & np.isfinite(z)
+        if both.sum() >= 20:
+            same = np.mean((x[both] >= d.boundary.cutoff) == (z[both] >= better.boundary.cutoff))
+            if abs(same - 0.5) > 0.4:
+                return f"it is the boundary at {better.where} once more"
+    return None
+
+
+def _second_places(designs: list[Design]) -> None:
+    """Mark every design that only repeats a better one: of fewer variables, or sharper."""
+    kept: list[Design] = []
+    for d in sorted((d for d in designs if _objection(d) is None), key=lambda d: (
+            len(d.running), not d.boundary.rule, -d.boundary.first_stage_t)):
+        d.follows = next((why for better in kept if better.treatment == d.treatment
+                          and (why := _repeats(d, better))), None)
+        if d.follows is None:
+            kept.append(d)
+
+
 def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
     """Correct over all outcomes of all usable designs, decide, and sort the best first."""
-    pairs = [(d, i) for d in designs for i in range(len(d.outcomes))]
+    _second_places(designs)
+    pairs = [(d, i) for d in designs if d.follows is None for i in range(len(d.outcomes))]
     q = benjamini_hochberg(np.array([d.outcomes[i].p_value for d, i in pairs], dtype=float))
     for (d, i), value in zip(pairs, q, strict=True):
         d.outcomes[i] = replace(d.outcomes[i], p_corrected=float(value))
@@ -308,7 +349,7 @@ def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
               if set(frame[o.outcome].dropna().unique()) <= {0, 1}}
     for d in designs:
         objection = _objection(d)
-        moved = any(o.moved for o in d.outcomes)
+        moved = d.follows is None and any(o.moved for o in d.outcomes)
         d.status = objection[0] if objection else "credible" if moved else "design"
         d.reason = _sentence(d, shares)
 
@@ -320,7 +361,7 @@ def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
                      default=(True, 1.0))
         # an exact rule that moves nothing is often a mere recoding of its running variable
         size = abs(b.above - b.below) if d.yes_no else 0.0
-        shadow = d.rule is not None  # of a rule along another variable: nothing of its own
-        return RANK[d.status], shadow, nothing_to_see, effect, b.rule, -size, b.p_corrected, d.where
+        shadow = d.rule or d.follows  # of a better place: nothing of its own
+        return RANK[d.status], shadow is not None, nothing_to_see, effect, b.rule, -size, b.p_corrected, d.where
 
     return sorted(designs, key=order)
