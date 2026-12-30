@@ -20,7 +20,17 @@ import numpy as np
 
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.designs import NATURAL, ROWS, Job, Test, _align, count_grid, counts, run_job
+from natex.sweep.designs import (
+    NATURAL,
+    ROWS,
+    Job,
+    Test,
+    _align,
+    count_grid,
+    counts,
+    run_job,
+    without_season,
+)
 from natex.sweep.did import (
     AdoptionEffect,
     GroupSeries,
@@ -318,7 +328,7 @@ def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding
 
 def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """Discontinuity or kink along a measured variable or along time."""
-    v = table[t.target]
+    v = table.along(r.key, t.target, break_at=(t.cutoff, t.kind))
     timed = r.kind == "time"
     alone = timed or r.key == table.series  # one row per step: nothing else to compare with
     x, y, c = r.values, v.values, t.cutoff
@@ -380,6 +390,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                     f"{_slope(v, r, e.right)}.")
     if not alone:
         sentence += _for_whom(table, t, r, v, h, rng)
+    sentence += season_words(v.season)
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
@@ -392,7 +403,16 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
                              "widths": width.estimates,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
-                             "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+                             "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
+                             "season": v.season})
+
+
+def season_words(every: str | None) -> str:
+    if every is None:
+        return ""
+    if every == "year":
+        return " The season, a pattern that repeats every year, is taken out."
+    return f" A pattern that repeats every {every} is taken out."
 
 
 def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: float,
@@ -446,7 +466,7 @@ def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator)
 
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """One group leaves the path of all others."""
-    v, g = table[t.target], table[t.group]
+    v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c = r.values, v.values, g.values, t.cutoff
     s = group_series(x, y, flag, split=c)
     drift = t.df > 0
@@ -515,13 +535,15 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
                     f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
                     f"other {rows} imply.")
+    sentence += season_words(v.season)
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
                    f"This is causal if {g.key} would otherwise have kept {path}.",
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
-                             "parallel": gap.parallel, "gap_line": gap.line})
+                             "parallel": gap.parallel, "gap_line": gap.line, "values": v,
+                             "season": v.season})
 
 
 def _subset(s: GroupSeries, m: np.ndarray) -> GroupSeries:
@@ -540,7 +562,10 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     edges = _align(count_grid(x, timed), t.cutoff)
     edges = edges[:-1] if timed and edges.size > 12 else edges
     center = edges[:-1] + np.diff(edges) / 2
-    z = counts(x, edges, keep)
+    u = edges[:-1] - t.cutoff
+    z, season = without_season(
+        r, edges, counts(x, edges, keep),
+        shape=(u >= -1e-9).astype(float) if t.kind == "jump" else np.clip(u, 0, None))
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
     fit = local_fit(center, z, t.cutoff, t.kind, **series)
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
@@ -566,6 +591,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         headline = f"The number of {who} starts to {'rise' if up else 'fall'} faster {where}"
         sentence = (f"The trend in the number of {who} {unit} turns {'up' if up else 'down'} "
                     f"{where}.")
+    sentence += season_words(season)
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
@@ -575,6 +601,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
                    assumption, evidence={"placebo": fake.effects, "placebo_own": fake.own,
                                          "widths": width.estimates, "edges": edges, "counts": z,
+                                         "season": season,
                                          "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 

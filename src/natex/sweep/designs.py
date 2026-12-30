@@ -36,6 +36,7 @@ from natex.sweep.breaks import (
 )
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.did import adoption_effect, group_break
+from natex.sweep.season import cycles_of, seasonal
 
 KINDS = ("jump", "kink")
 ROWS = "number of rows"
@@ -379,6 +380,17 @@ def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None) -> 
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
 
 
+def without_season(r: Variable, edges: np.ndarray, z: np.ndarray, *,
+                   shape: np.ndarray | None = None) -> tuple[np.ndarray, str | None]:
+    """Counts per period without what repeats every year: births, holidays, deadlines."""
+    if r.kind != "time":
+        return z, None
+    dated = r.transform == "date"
+    start = edges[:-1] + (1e-3 if dated else 0.0)  # the month that begins there
+    s = seasonal(z, cycles_of(r.key, start if dated else np.round(start), dated), shape=shape)
+    return (z, None) if s is None else (z - s.values, s.every)
+
+
 def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
     """Move a jump in the density from the bin edge to the exact place between two values.
 
@@ -437,7 +449,7 @@ def run_job(
     if job.design == "did":
         g = table[job.group].values
         for key in job.targets:
-            y = table[key].values
+            y = table.along(r.key, key, job.group).values
             result = group_break(x, y, g, rng, replicas=replicas, at=job.at)
             for t in result.tests.values():
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
@@ -449,7 +461,7 @@ def run_job(
     cache: dict[tuple, tuple | str] = {}
     alone = timed or r.key == table.series  # the rows of a series are not those of units
     for key in job.targets:
-        y = table[key].values
+        y = table.along(r.key, key).values
         unit = None if alone else table.dependent(job.running, key)
         ok = np.isfinite(x) & np.isfinite(y) & (True if unit is None else unit >= 0)
         sig = np.packbits(ok).tobytes(), 0 if unit is None else int(unit.max())
@@ -498,6 +510,7 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
         if key != ROWS:
             g = table[key.removeprefix(f"{ROWS}: ")].values[np.isfinite(table[job.running].values)]
             c, total = counts(x, edges, g == 1), int((g == 1).sum())
+        c = without_season(table[job.running], edges, c)[0]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
             k: untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
         if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:

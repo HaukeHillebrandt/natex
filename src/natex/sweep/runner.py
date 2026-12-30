@@ -294,7 +294,7 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
         if t.design not in ("its", "did"):
             out.append(e)
             continue
-        r, v = table[t.running], table[t.target]
+        r, v = table[t.running], table.along(t.running, t.target)
         if t.group is None:
             columns = [k for k in table.units if k not in (r.source, v.source)]
         else:

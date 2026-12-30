@@ -99,6 +99,13 @@ def _format_axis(axis, v: Variable | None, label: str) -> None:
     axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ..."))
 
 
+def _measured(v: Variable | str, rows: str = "", season: str | None = None) -> str:
+    """The name on the value axis, and what was taken out of the values."""
+    every = season if isinstance(v, str) else v.season
+    out = {None: "", "year": ", without its season"}.get(every, f", without its {every} pattern")
+    return (v if isinstance(v, str) else name_of(v, rows)) + out
+
+
 def _limits(values: np.ndarray, *must: np.ndarray, share: bool = False) -> tuple[float, float]:
     """Focus on the bulk of the data but never cut off the fitted lines (``share``: 0 to 1)."""
     v = values[np.isfinite(values)]
@@ -160,7 +167,7 @@ def _on(line, u: np.ndarray) -> np.ndarray:
 
 def _draw_along(plt, table, f: Finding):
     t = f.test
-    r, v = table[t.running], table[t.target]
+    r, v = table[t.running], f.evidence["values"]
     fig, (_, side) = _draw_break(
         plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
         title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
@@ -181,6 +188,8 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     n = x.size if single else min(60, max(12, x.size // 8))
     b = bin_series(x, n, split=c)
     center, mean = b.center, b.mean(y)
+    if binary:
+        mean = np.clip(mean, 0, 1)  # without its season a share can leave 0 to 1
     what = f"every dot is one of the {rows}" if np.all(b.count == 1) else (
         f"dots are averages of {rows}")
     fig, (ax, side) = canvas(plt, title, f"{method} · {x.size:,} {rows} · {what}")
@@ -204,7 +213,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     ax.set_xlim(min(lo, c - 0.2 * h) - pad, max(hi, c + 0.2 * h) + pad)
     ax.grid(axis="y")
     _format_axis(ax.xaxis, r, r.key)
-    _format_axis(ax.yaxis, v, name_of(v, rows))
+    _format_axis(ax.yaxis, v, _measured(v, rows))
     if not jump:
         return fig, (ax, side)
 
@@ -216,7 +225,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     raincloud(side, slid, labels=words, marks=[lines[0][0], lines[1][0]],
               bounds=(0, 1) if binary else (-np.inf, np.inf))
     _same_scale(ax, side)
-    _format_axis(ax.yaxis, v, name_of(v, rows))
+    _format_axis(ax.yaxis, v, _measured(v, rows))
     _format_axis(side.yaxis, v, "")
     side.set_title("Moved to the cutoff along the lines", loc="left", color=SOFT_INK)
     return fig, (ax, side)
@@ -280,7 +289,7 @@ def _placebo_panel(ax, f: Finding, what: str) -> None:
 
 def _draw_did(plt, table, f: Finding):
     t = f.test
-    r, v, g = table[t.running], table[t.target], table[t.group]
+    r, v, g = table[t.running], f.evidence["values"], table[t.group]
     s, c = f.evidence["series"], t.cutoff
     note = (f"{_design(f)} · {int(s.n_treated.sum()):,} {table.rows_are} with {g.key}, "
             f"{int(s.n_control.sum()):,} others")
@@ -310,7 +319,7 @@ def _draw_did(plt, table, f: Finding):
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     _format_axis(ax.xaxis, r, r.key)
-    _format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    _format_axis(ax.yaxis, v, _measured(v, table.rows_are))
     gap = s.treated - smooth
     if t.kind == "jump":
         flat = gap - drift * u  # the drift that was there anyway is taken out
@@ -388,7 +397,8 @@ def _draw_counts(plt, table, f: Finding):
     cut_line(ax, c, cut_words(r, t))
     ax.grid(axis="y")
     _format_axis(ax.xaxis, r, r.key)
-    _format_axis(ax.yaxis, None, t.target.replace("rows", table.rows_are, 1))
+    counted = t.target.replace("rows", table.rows_are, 1)
+    _format_axis(ax.yaxis, None, _measured(counted, season=f.evidence["season"]))
     if t.kind == "jump":
         raincloud(side, [n[used & ~after], n[used & after]],
                   labels=("before", "after") if r.kind == "time" else ("below", "above"),

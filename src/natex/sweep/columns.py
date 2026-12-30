@@ -36,6 +36,7 @@ from natex.data.parse import (
     yes_no,
 )
 from natex.sweep.derived import find_copies, raw
+from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
 
 _SEPARATORS = (";", "|", "\n", ",")
@@ -52,6 +53,7 @@ class Variable:
     transform: str = "identity"  # identity | log10 | date | flag | level | reported | ended
     aliases: list[str] = field(default_factory=list)
     level: str | None = None
+    season: str | None = None  # "year" when what repeats every year has been taken out
 
     @property
     def n(self) -> int:
@@ -98,6 +100,36 @@ class ColumnTable:
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
+    _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
+    _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
+
+    def along(self, running: str, target: str, group: str | None = None, *,
+              break_at: tuple[float, str] | None = None) -> Variable:
+        """``target`` as it is compared along ``running``: over time, without its season.
+
+        With ``group`` the season of the gap between that group and the others is taken out
+        too. ``break_at`` (cutoff, "jump" or "kink") is a break found by now that must not
+        be mistaken for a part of the season.
+        """
+        r, v = self[running], self[target]
+        if r.kind != "time" or r.key == v.key:
+            return v
+        if r.key not in self._cycles:
+            self._cycles[r.key] = cycles_of(r.key, r.values, r.transform == "date")
+        asked = r.key, v.key, group, break_at
+        if asked not in self._along:
+            if len(self._along) >= 32:
+                self._along.clear()
+            shape = None
+            if break_at is not None:
+                u = r.values - break_at[0]
+                shape = np.where(np.isfinite(u), (u >= 0) if break_at[1] == "jump"
+                                 else np.clip(u, 0, None), np.nan)
+            flag = None if group is None else self[group].values
+            s = seasonal(v.values, self._cycles[r.key], flag, shape)
+            self._along[asked] = v if s is None else replace(
+                v, values=v.values - s.values, season=s.every)
+        return self._along[asked]
 
     def dependent(self, x: str, y: str) -> np.ndarray | None:
         """Which rows hang together when ``y`` is compared along ``x`` (None: all independent).
@@ -183,7 +215,8 @@ class ColumnTable:
         """The same table with variable ``key`` missing in ``rows``."""
         old = self[key]
         new = replace(old, values=np.where(rows, np.nan, old.values))
-        return replace(self, variables=[new if v is old else v for v in self.variables])
+        return replace(self, variables=[new if v is old else v for v in self.variables],
+                       _along={})
 
 
 def _skew(v: np.ndarray) -> float:
