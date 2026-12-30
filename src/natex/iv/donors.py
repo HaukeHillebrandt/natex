@@ -506,14 +506,22 @@ def _gap(y: np.ndarray, donors: np.ndarray, fit: np.ndarray) -> tuple[np.ndarray
     """(gap per period, weight per donor): a unit minus the mix that follows it in ``fit``.
 
     All series are measured from their own mean in these periods, so a unit that is
-    always higher or lower than the others can still be followed.
+    always higher or lower than the others can still be followed. A gap of the size of
+    rounding errors is none.
     """
     own = y - y[fit].mean()
     rest = donors - donors[:, fit].mean(axis=1, keepdims=True)
-    near = np.argsort(((rest[:, fit] - own[fit]) ** 2).sum(axis=1), kind="stable")[:MAX_DONORS]
-    w = np.zeros(len(donors))
-    w[near] = fit_simplex_weights(own[fit], rest[np.ix_(near, fit)].T).weights
-    return own - w[near] @ rest[near], w
+    away = ((rest[:, fit] - own[fit]) ** 2).sum(axis=1)
+    near = np.argsort(away, kind="stable")[:MAX_DONORS]
+    X, w = rest[np.ix_(near, fit)], np.zeros(len(donors))
+    if np.unique(np.round(away[near] / max(away[near[-1]], 1e-300), 9)).size == near.size:
+        w[near] = fit_simplex_weights(own[fit], X.T).weights
+    else:  # donors that look the same share their weight, or the first would get all of it
+        _, first, which, n = np.unique(np.round(X / max(np.abs(X).max(), 1e-300), 9), axis=0,
+                                       return_index=True, return_inverse=True, return_counts=True)
+        w[near] = (fit_simplex_weights(own[fit], X[first].T).weights / n)[which.ravel()]
+    gap = own - w[near] @ rest[near]
+    return np.where(np.abs(gap) < 1e-8 * np.abs(rest[near]).max(), 0.0, gap), w
 
 
 def _measure(gaps: np.ndarray, start: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -672,11 +680,16 @@ class SyntheticControls:
             g = self._fit(s, np.array([i]), middle)
             if g is not None:
                 s.alone[i] = _overall(g, middle)
-        known = s.alone[np.isfinite(s.alone[:, 0]), 0]
-        s.noise = float(np.median(known**2)) if known.size else 0.0
+        known = np.flatnonzero(np.isfinite(s.alone[:, 0]))
+        s.noise = float(np.median(s.alone[known, 0] ** 2)) if known.size else 0.0
         real = _overall(gaps, s.start)
-        s.sets = self._measure_sets(s, s.start)
         out.effect, out.misfit = float(real[0]), float(np.sqrt(real[1]))
+        move = known[np.nanmax(s.Y[known], axis=1) > np.nanmin(s.Y[known], axis=1)]
+        if move.size and np.mean((s.alone[move] == 0).all(axis=1)) > 0.5:
+            out.reason = ("most units repeat each other in this outcome, so they do not show how "
+                          "far a unit strays from the others by chance")
+            return out
+        s.sets = self._measure_sets(s, s.start)
         out.statistic = float(self._statistic(real, s.noise))
         out.n_placebos = int(np.isfinite(s.sets[:, 0]).sum())
         return out
@@ -776,11 +789,12 @@ class SyntheticControls:
 
         others = s.sets[np.isfinite(s.sets[:, 1]), 1]
         usual = float(np.sqrt(np.median(others))) if others.size else float("nan")
-        close = e.misfit <= 2 * usual or e.misfit < abs(e.effect) / 4
+        close, small = e.misfit <= 2 * usual, e.misfit < abs(e.effect) / 4
         out: list[tuple[str, bool | None, str]] = [(
-            "followed before", bool(close) if others.size else None,
+            "followed before", bool(close or small) if others.size else None,
             f"before the start the mix misses the treated units by {show(e.misfit)} on average; "
-            f"{show(usual)} is usual among these units")]
+            f"{show(usual)} is usual among these units"
+            + (", but that is little beside the change afterwards" if small and not close else ""))]
         out.append((
             "drift continued", bool(share(drift) <= MAX_DRIFT),
             "the gap was not growing like this before" if share(drift) <= MAX_DRIFT else
