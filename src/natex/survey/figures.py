@@ -10,6 +10,7 @@ is reported. matplotlib is an optional extra, looked for once per survey.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterator
 from importlib.util import find_spec
 from pathlib import Path
@@ -53,14 +54,22 @@ def render_family_figures(
     if name not in _DRAW:
         raise ValueError(f"unknown family {name!r}; known: {sorted(_DRAW)}")
     figures: dict[str, str] = {}
+    before = _open_figures()
     try:
         for caption, paths in _DRAW[name](artifacts, Path(out_dir) / "figures"):
             while caption in figures:
                 caption += " (another one)"
             figures[caption] = f"figures/{paths.png.name}"
     except _FIGURE_EXCEPTIONS as exc:  # presentation only, see the module docstring
+        for half_done in _open_figures() - before:
+            sys.modules["matplotlib.pyplot"].close(half_done)
         return figures, f"figure rendering failed: {exc}"
     return figures, None if figures else f"no figure: nothing to draw for the {name} family"
+
+
+def _open_figures() -> set[int]:
+    plt = sys.modules.get("matplotlib.pyplot")
+    return set() if plt is None else set(plt.get_fignums())
 
 
 def _column(name: str, values, scale: str = "linear") -> Variable:
@@ -78,7 +87,9 @@ def _column(name: str, values, scale: str = "linear") -> Variable:
 
 def _rdd(art: dict, folder: Path) -> Drawn:
     """What the cutoff does to an outcome, and how it moves the treatment."""
-    for i, d in enumerate(art.get("designs", [])[:MOST], 1):
+    designs = art.get("designs", [])
+    usable = [d for d in designs if d["status"] in ("credible", "design")]
+    for i, d in enumerate((usable or designs[:1])[:MOST], 1):
         one = d["running_scale"] != "distance"
         name = d["running"][0] if one else f"distance to the boundary in {any_of(d['running'])}"
         r = _column(name, d["running_values"], d["running_scale"] if one else "distance")

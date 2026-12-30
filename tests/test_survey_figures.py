@@ -29,6 +29,7 @@ def _rdd(moved=True):
         "treatment": "aid", "treatment_values": t, "treatment_lines": _lines(x, t, 60, 20),
         "treatment_bandwidth": 20.0, "running": ["score"], "running_values": x,
         "running_scale": "linear", "cutoff": 60.0, "where": "score = 60",
+        "status": "credible" if moved else "design",
         "outcomes": [{"name": "pay", "values": y, "lines": _lines(x, y, 60, 20),
                       "bandwidth": 20.0, "effect": 6.0 * moved, "p_corrected": 1e-9 if moved
                       else 0.7, "moved": moved}]}]}
@@ -70,6 +71,15 @@ def test_a_discontinuity_shows_the_outcome_first_and_then_the_treatment(tmp_path
         assert (tmp_path / path).is_file() and (tmp_path / path).with_suffix(".pdf").is_file()
 
 
+def test_only_usable_places_are_drawn_when_there_are_any(tmp_path):
+    pytest.importorskip("matplotlib")
+    good, bad = _rdd()["designs"][0], {**_rdd()["designs"][0], "where": "age = 60"}
+    for status, places in (("credible", {"score = 60"}), ("inconclusive", {"age = 60"})):
+        designs = [{**bad, "status": "inconclusive"}, {**good, "status": status}]
+        figures, _ = render_family_figures("rdd", {"designs": designs}, tmp_path)
+        assert {title.split(" at ")[1] for title in figures} == places
+
+
 def test_an_outcome_that_did_not_move_is_shown_as_such(tmp_path):
     pytest.importorskip("matplotlib")
     figures, _ = render_family_figures("rdd", _rdd(moved=False), tmp_path)
@@ -104,11 +114,12 @@ def test_two_figures_with_the_same_caption_are_both_kept(tmp_path):
 
 
 def test_a_figure_that_cannot_be_drawn_is_reported_and_the_others_stay(tmp_path):
-    pytest.importorskip("matplotlib")
+    plt = pytest.importorskip("matplotlib.pyplot")
     art = _rdd()
     art["designs"][0]["treatment_lines"] = None
     figures, reason = render_family_figures("rdd", art, tmp_path)
     assert len(figures) == 1 and reason.startswith("figure rendering failed:")
+    assert plt.get_fignums() == []  # the half-drawn one does not stay open
     with pytest.raises(ValueError, match="unknown family"):
         render_family_figures("tarot", {}, tmp_path)
 
