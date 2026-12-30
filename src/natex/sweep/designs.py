@@ -3,7 +3,7 @@
 ``rd``        any variable against any measured variable: discontinuity or kink
 ``its``       any variable against time: interrupted time series
 ``did``       one group against all others, date unknown: difference-in-differences
-``policy``    a yes/no column that switches on for some units: difference-in-differences
+``policy``    a yes/no column that switches on or off for some units: difference-in-differences
 ``density``   the number of rows along a measured variable: bunching, avoidance
 ``arrivals``  the number of new rows per period, in total and per group
 
@@ -166,14 +166,15 @@ def _axes(table: ColumnTable, rel: Relations) -> list[Variable]:
     return out
 
 
-def _policy_units(table: ColumnTable, t: Variable, policy: Variable) -> str | None:
-    """The column whose levels adopt ``policy`` over time ``t`` (None when there is none).
+def _policy(table: ColumnTable, t: Variable, column: Variable) -> tuple[str, str] | None:
+    """(unit, variable) when units adopt or drop the policy in ``column`` over time ``t``.
 
-    A policy is a property of a unit and a period, and it switches on once: with
+    A policy is a property of a unit and a period, and it switches once: with
     one row per unit and period every yes/no column has the first property, so
-    the second one tells a policy from an attribute that comes and goes.
+    the second one tells a policy from an attribute that comes and goes. A
+    policy that ends is examined through the variable "end of ...".
     """
-    ok = np.isfinite(t.values) & np.isfinite(policy.values)
+    ok = np.isfinite(t.values) & np.isfinite(column.values)
     if np.unique(t.values[ok]).size > 200:
         return None
     for name in table.units:
@@ -182,17 +183,19 @@ def _policy_units(table: ColumnTable, t: Variable, policy: Variable) -> str | No
         if use.sum() < 40:
             continue
         pairs, cell = np.unique(np.c_[ids[use], t.values[use]], axis=0, return_inverse=True)
-        mean = np.bincount(cell.ravel(), policy.values[use]) / np.bincount(cell.ravel())
+        mean = np.bincount(cell.ravel(), column.values[use]) / np.bincount(cell.ravel())
         if np.mean((mean == 0) | (mean == 1)) < 0.98:
             continue
         unit, on = pairs[:, 0].astype(int), (mean >= 0.5).astype(int)  # sorted by unit, then time
         same = unit[1:] == unit[:-1]
-        turned_on = np.bincount(unit[1:][same & (np.diff(on) > 0)], minlength=unit.max() + 1)
-        turned_off = np.bincount(unit[1:][same & (np.diff(on) < 0)], minlength=unit.max() + 1)
-        switchers = turned_on + turned_off > 0
-        if switchers.any() and np.mean((turned_on == 1)[switchers] &
-                                       (turned_off == 0)[switchers]) >= 0.8:
-            return name
+        ups = np.bincount(unit[1:][same & (np.diff(on) > 0)], minlength=unit.max() + 1)
+        downs = np.bincount(unit[1:][same & (np.diff(on) < 0)], minlength=unit.max() + 1)
+        moved = ups + downs > 0
+        if moved.any():
+            if np.mean((ups == 1)[moved] & (downs == 0)[moved]) >= 0.8:
+                return name, column.key
+            if np.mean((downs == 1)[moved] & (ups == 0)[moved]) >= 0.8:
+                return name, table.ended(column.key).key
     return None
 
 
@@ -238,8 +241,8 @@ def plan(
 
     for r in axes:
         timed = r.kind == "time"
-        policies = {v.key: u for v in table.of_kind("binary")
-                    if (u := _policy_units(table, r, v)) is not None} if timed else {}
+        policies = {v.key: p for v in table.of_kind("binary")
+                    if (p := _policy(table, r, v)) is not None} if timed else {}
         # a column that follows a rule along r, or that units adopt, is a treatment: its own
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
@@ -259,7 +262,9 @@ def plan(
         for g in flags:
             keys = [v.key for v in ys if eligible(v, g)]
             if at is None and g.key in policies:
-                add("policy", r, keys, group=g.key, unit=policies[g.key])
+                unit, policy = policies[g.key]
+                add("policy", r, [k for k in keys if table[k].source != unit], unit=unit,
+                    group=policy)
             else:
                 add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
         for g in table.unit_flags:

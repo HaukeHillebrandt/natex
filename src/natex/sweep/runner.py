@@ -72,6 +72,11 @@ class SweepResult:
     name: str = "table"
     about: str = ""
 
+    @property
+    def asked(self) -> int:
+        """How many questions the data could answer."""
+        return int(self.tests["p_value"].notna().sum()) if len(self.tests) else 0
+
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``."""
         out = Path(folder)

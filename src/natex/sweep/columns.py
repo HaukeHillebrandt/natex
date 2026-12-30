@@ -47,7 +47,7 @@ class Variable:
     source: str
     kind: str  # "time" | "numeric" | "binary"
     values: np.ndarray
-    transform: str = "identity"  # identity | log10 | date | flag | level | reported
+    transform: str = "identity"  # identity | log10 | date | flag | level | reported | ended
     aliases: list[str] = field(default_factory=list)
     level: str | None = None
 
@@ -137,6 +137,17 @@ class ColumnTable:
         self.combined.append(v)
         return v
 
+    def ended(self, key: str) -> Variable:
+        """A policy seen from its end: 1 from the moment it no longer applies."""
+        v = self[key]
+        name = f"end of {v.key}"
+        for c in self.combined:
+            if c.key == name:
+                return c
+        self.combined.append(Variable(name, v.source, "binary", 1.0 - v.values, "ended",
+                                      level=v.key))
+        return self.combined[-1]
+
     def blank(self, key: str, rows: np.ndarray) -> ColumnTable:
         """The same table with variable ``key`` missing in ``rows``."""
         old = self[key]
@@ -155,7 +166,9 @@ def format_number(x: float) -> str:
     """Compact, readable number: 1.2 million, 3.4e+25, 0.013."""
     if not np.isfinite(x):
         return "n/a"
-    a = abs(x)
+    if x < 0:
+        return f"\u2212{format_number(-x)}"  # a minus sign, not a hyphen
+    a = x
     if a == 0:
         return "0"
     if a >= 1e15 or a < 1e-4:

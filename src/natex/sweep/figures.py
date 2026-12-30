@@ -33,7 +33,7 @@ from natex.sweep.breaks import bin_series
 from natex.data.parse import decimal_year_to_date
 from natex.sweep.columns import ColumnTable, Variable, format_number
 from natex.sweep.designs import ROWS
-from natex.sweep.findings import Finding, cut_words, name_of, step_name
+from natex.sweep.findings import Finding, cut_words, name_of, policy_words, step_name
 
 DPI = 200
 SIDES = (BLUE, VERMILLION)  # before / after, everywhere
@@ -335,7 +335,8 @@ def _draw_policy(plt, table, f: Finding):
     _dots(ax, when, path["treated"], SIDES[1], 26)
     ax.fill_between(when, path["counterfactual"], path["treated"], where=after, color=SIDES[1],
                     alpha=0.12, linewidth=0)
-    _cut_line(ax, first - 0.5 * float(np.min(np.diff(when))), f"{p.key} from {r.show(first)}")
+    what, turns = policy_words(p)
+    _cut_line(ax, first - 0.5 * float(np.min(np.diff(when))), f"{what} {turns}, {r.show(first)}")
     ax.grid(axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)

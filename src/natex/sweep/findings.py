@@ -125,7 +125,7 @@ def _average(v: Variable, rows: str) -> str:
         f"the average of {v.key}")
 
 
-def _cap(s: str) -> str:
+def capitalized(s: str) -> str:
     return s[:1].upper() + s[1:]
 
 
@@ -176,6 +176,10 @@ def _ratio(r: float) -> str:
     return f"{abs(r - 1) * 100:.0f}% {'higher' if r >= 1 else 'lower'}"
 
 
+def _signed(x: float, spec: str) -> str:
+    return f"{'+' if x >= 0 else chr(0x2212)}{abs(x):{spec}}"
+
+
 def _factor(r: float) -> str:
     return f"{r:.2g}x" if r < 100 else f"{r:.0f}x"
 
@@ -189,7 +193,7 @@ def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
     if v.kind == "binary":
         return (f"{abs(100 * e.estimate):.0f} percentage points "
                 f"{'higher' if e.estimate > 0 else 'lower'}",
-                f"{100 * lo:+.0f} to {100 * hi:+.0f} points")
+                f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points")
     if v.transform == "log10":
         return _ratio(10.0**e.estimate), f"{_factor(10.0**lo)} to {_factor(10.0**hi)}"
     return (f"{format_number(abs(e.estimate))} {'higher' if e.estimate > 0 else 'lower'}",
@@ -207,7 +211,7 @@ def _slope(v: Variable | None, r: Variable, s: float) -> str:
     if v is not None and v.transform == "log10":
         return f"{_factor(10.0**s)} {per}"
     if v is not None and v.kind == "binary":
-        return f"{100 * s:+.1f} points {per}"
+        return f"{_signed(100 * s, '.1f')} points {per}"
     return f"{'+' if s >= 0 else ''}{format_number(s)} {per}"
 
 
@@ -357,7 +361,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     if t.kind == "jump":
         headline = f"A {_jump(e)} in {_the(v, rows)} {where}"
         side = ("just before", "just after") if timed else ("just below", "just above")
-        sentence = (f"{_cap(_average(v, rows))} goes from {_level(v, e.left)} {side[0]} to "
+        sentence = (f"{capitalized(_average(v, rows))} goes from {_level(v, e.left)} {side[0]} to "
                     f"{_level(v, e.right)} {side[1]} {'' if timed else 'that point ' }"
                     f"({size}; 95% interval {interval}).")
     else:
@@ -530,7 +534,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
-        f"{_cap(rows)} pile up on one side of a point when someone responds to it, or when "
+        f"{capitalized(rows)} pile up on one side of a point when someone responds to it, or when "
         "values are rounded."
     )
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
@@ -539,8 +543,13 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                                          "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 
+def policy_words(v: Variable) -> tuple[str, str]:
+    """(name, verb): "indoor ban", "switches on"."""
+    return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
-    """A yes/no column switches on for some units."""
+    """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
     ids = table.units[t.unit]
     use = ids >= 0
@@ -579,9 +588,9 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     n = e.n_treated + e.n_control
     first = r.show(float(e.trajectories["adoption"][0]))
     rows = table.rows_are
-    headline = (f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {policy.key} "
-                "switches on")
-    sentence = (f"{policy.key} switches on in {e.n_treated} of {n} units ({t.unit}), first in "
+    what, turns = policy_words(policy)
+    headline = f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {what} {turns}"
+    sentence = (f"{capitalized(what)} {turns} in {e.n_treated} of {n} units ({t.unit}), first in "
                 f"{first}. Afterwards {_average(v, rows)} is {size} there than the units without "
                 f"it imply (95% interval {interval}).")
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,

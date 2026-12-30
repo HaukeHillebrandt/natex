@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from natex.sweep.figures import lead_figure, support_figure
-from natex.sweep.findings import GRADES, Finding
+from natex.sweep.findings import GRADES, Finding, capitalized
 from natex.sweep.runner import SweepResult
 
 MARKS = {True: "✓", False: "✗", None: "–"}
@@ -30,6 +30,10 @@ GRADE_WORDS = {"strong": "Strong evidence", "moderate": "Moderate evidence",
 CAUSAL_NOTE = ("“Strong” means that the break is real, abrupt and not explained by the usual "
                "artefacts. Whether it is causal rests on the assumption at the end of each "
                "paragraph, which no test can prove.")
+
+NOT_HELD = "Did not hold up"
+NOT_HELD_NOTE = ("These breaks are too large to be chance, but they fail more than one of the checks "
+                 "that tell an effect from an artefact.")
 
 
 @dataclass
@@ -85,10 +89,6 @@ def _folders(results: Sequence[SweepResult]) -> list[str]:
     return out
 
 
-def _asked(r: SweepResult) -> int:
-    return int(r.tests["p_value"].notna().sum()) if len(r.tests) else 0
-
-
 def _rank(f: Finding) -> tuple[int, float]:
     return GRADES.index(f.grade), f.test.p_value
 
@@ -96,11 +96,20 @@ def _rank(f: Finding) -> tuple[int, float]:
 def _entries(results: Sequence[SweepResult], folders: Sequence[str]) -> list[_Entry]:
     """Best table first, best finding first; the data are described once per table."""
     out: list[_Entry] = []
-    with_hits = [(r, d) for r, d in zip(results, folders) if r.findings]
-    for r, folder in sorted(with_hits, key=lambda p: min(map(_rank, p[0].findings))):
-        for i, f in enumerate(sorted(r.findings, key=_rank)):
+    held = [([f for f in r.findings if f.grade != "weak"], r, d) for r, d in zip(results, folders)]
+    held = [h for h in held if h[0]]
+    for good, r, folder in sorted(held, key=lambda h: min(map(_rank, h[0]))):
+        for i, f in enumerate(sorted(good, key=_rank)):
             out.append(_Entry(r, f, folder, f"{i + 1:02d}", "" if i else describe_table(r)))
     return out
+
+
+def _doubtful(results: Sequence[SweepResult]) -> list[tuple[str, str]]:
+    """(headline, what speaks against it) of the breaks that fail the checks."""
+    several = len(results) > 1
+    return [(f.headline + (f" ({r.name})" if several else ""),
+             "; ".join(c.detail for c in f.checks if c.passed is False))
+            for r in results for f in sorted(r.findings, key=_rank) if f.grade == "weak"]
 
 
 def _draw(args) -> tuple[Path | None, Path | None]:
@@ -192,11 +201,15 @@ def _article(e: _Entry, i: int) -> str:
 
 
 def _summary(results: Sequence[SweepResult], entries: list[_Entry]) -> str:
-    asked = sum(map(_asked, results))
-    n, k = len(entries), len(results)
-    hits = f"{n} finding{'s' if n != 1 else ''}"
-    where = f" in {k} tables" if k > 1 else ""
-    return f"{hits}{where} · {asked:,} questions asked"
+    n, k, doubtful = len(entries), len(results), len(_doubtful(results))
+    hits = f"{n} finding{'s' if n != 1 else ''}" + (f" in {k} tables" if k > 1 else "")
+    weak = f" · {doubtful} more did not hold up" if doubtful else ""
+    return f"{hits}{weak} · {sum(r.asked for r in results):,} questions asked"
+
+
+def _nothing(doubtful: list) -> str:
+    return ("No break held up under the checks." if doubtful
+            else "No break in these data stands out from chance.")
 
 
 def _method(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
@@ -209,7 +222,7 @@ def _method(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]
         "false alarms among the reported breaks is held at the chosen rate (5% by default).",
         CAUSAL_NOTE,
     ]
-    quiet = [f"{r.name} ({_asked(r):,} questions)" for r in results if not r.findings]
+    quiet = [f"{r.name} ({r.asked:,} questions)" for r in results if not r.findings]
     if quiet:
         out.append(f"No break stood out from chance in {', '.join(quiet)}.")
     out += [f"{name} could not be used: {why}." for name, why in failed.items()]
@@ -233,11 +246,16 @@ def _html(title: str, results, entries: list[_Entry], failed, missing: str | Non
     index = (f"<details><summary>All {len(entries)} findings at a glance</summary>"
              f"<div><ol>{links}</ol></div></details>") if len(entries) > 3 else ""
     body = "\n".join(_article(e, i) for i, e in enumerate(entries))
+    doubtful = _doubtful(results)
     if not entries:
-        body = "<p>No break in these data stands out from chance.</p>"
+        body = f"<p>{_nothing(doubtful)}</p>"
+    if doubtful:
+        items = "".join(f"<li>{escape(h)}. <span class=\"soft\">{escape(capitalized(why))}.</span></li>"
+                        for h, why in doubtful)
+        body += (f"<section><h2>{NOT_HELD}</h2><p>{NOT_HELD_NOTE}</p><ul>{items}</ul></section>")
     method = "".join(f"<p>{escape(s)}</p>" for s in _method(results, failed))
     accounts = "".join(
-        f"<details><summary>{escape(r.name)}: {_asked(r):,} questions, {len(r.findings)} "
+        f"<details><summary>{escape(r.name)}: {r.asked:,} questions, {len(r.findings)} "
         f"findings</summary><div><ul>{''.join(f'<li>{escape(s)}</li>' for s in _account(r))}"
         "</ul></div></details>" for r in results)
     note = f'<p class="soft">{escape(missing)}</p>' if missing else ""
@@ -267,8 +285,12 @@ def _markdown(title: str, results, entries: list[_Entry], failed, missing, out: 
             parts.append("At the same point: " + "; ".join(f.also) + ".")
         parts.append(f"{e.verdict}.\n\n" + "\n".join(
             f"- {MARKS[c.passed]} {c.name}: {c.detail}" for c in f.checks))
+    doubtful = _doubtful(results)
     if not entries:
-        parts.append("No break in these data stands out from chance.")
+        parts.append(_nothing(doubtful))
+    if doubtful:
+        parts += [f"## {NOT_HELD}", NOT_HELD_NOTE,
+                  "\n".join(f"- {h}. {capitalized(why)}." for h, why in doubtful)]
     parts.append("## How this was searched")
     parts += _method(results, failed)
     for r in results:

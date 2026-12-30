@@ -402,7 +402,7 @@ def sweep(
             typer.echo(f"{f.name}: --at: {exc}")
             raise typer.Exit(code=2) from None
         results.append(res)
-        typer.echo(f"{f.name}: {len(df):,} rows, {len(res.tests):,} questions, "
+        typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
                    f"{len(res.findings)} findings")
         for found in res.findings:
             typer.echo(f"  [{found.grade}] {found.headline}")

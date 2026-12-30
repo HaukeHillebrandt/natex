@@ -4,9 +4,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table
+from natex.sweep.columns import build_table, format_number
 from natex.sweep.designs import plan, run_job
 from natex.sweep.findings import _over, cut_words, examine, round_number_in
+from natex.sweep.runner import sweep
 
 
 def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):
@@ -154,3 +155,33 @@ def test_round_numbers_inside_the_interval_are_preferred():
     assert round_number_in(9.6e24, 1.3e25) == 1e25
     assert round_number_in(0.0123, 0.0124) == pytest.approx(0.0123)
     assert round_number_in(-3.2, 4.0) == 0
+
+
+def test_numbers_and_sentences_are_typeset():
+    assert format_number(-3.21) == "\u22123.2"
+    assert format_number(-12000) == "\u221212,000"
+    df = pd.DataFrame({"district": np.repeat([f"d{i}" for i in range(24)], 12),
+                       "year": np.tile(np.arange(2000, 2012), 24)})
+    treated = df["district"].isin([f"d{i}" for i in range(8)])
+    df["indoor ban"] = (treated & (df["year"] >= 2006)).astype(int)
+    df["cases"] = -3.0 * df["indoor ban"] + np.random.default_rng(0).normal(0, 1, len(df))
+    res = sweep(df, rng=np.random.default_rng(1), replicas=99, designs=["policy"])
+    sentence = res.findings[0].sentence
+    assert sentence.startswith("Indoor ban switches on in 8 of 24 units (district), first in 2006.")
+    assert "\u2212" in sentence and "-" not in sentence.replace("2006-", "")
+
+
+def test_a_policy_that_ends_is_a_policy_too():
+    """Repeals and expiring programmes: the switch from 1 to 0 is the event."""
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"state": np.repeat([f"s{i}" for i in range(24)], 12),
+                       "year": np.tile(np.arange(2000, 2012), 24)})
+    ends = df["state"].isin([f"s{i}" for i in range(9)]) & (df["year"] >= 2005)
+    df["fuel subsidy"] = (~ends).astype(int)
+    df["price"] = 4.0 * ends + rng.normal(0, 1, len(df))
+    res = sweep(df, rng=np.random.default_rng(1), replicas=99, designs=["policy"])
+    f = res.findings[0]
+    assert f.headline == "A rise in price once fuel subsidy ends"
+    assert f.sentence.startswith("Fuel subsidy ends in 9 of 24 units (state), first in 2005.")
+    assert 3 < f.effect.estimate < 5
+    assert set(res.tests["target"]) == {"price"}

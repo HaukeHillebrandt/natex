@@ -404,15 +404,17 @@ def adoption_effect(
     Pt = d.pivot_table(index="u", columns="t", values="p", aggfunc="max")
     Y, P, periods = Yt.to_numpy(), Pt.to_numpy(), Yt.columns.to_numpy(dtype=float)
     seen = np.isfinite(Y)
-    first = np.full(Y.shape[0], np.inf)
+    first, back = np.full(Y.shape[0], np.inf), np.zeros(Y.shape[0], dtype=bool)
     for i in range(Y.shape[0]):
         on = np.flatnonzero(P[i] == 1)
         if on.size:
             first[i] = periods[on[0]]
-            if np.any(P[i, on[0]:] == 0):
-                return _no_adoption("the policy switches off again for some units")
+            back[i] = np.any(P[i, on[0]:] == 0)
     has_pre = np.array([np.any(seen[i] & (periods < first[i])) for i in range(Y.shape[0])])
-    drop = np.isfinite(first) & ~has_pre  # always treated: no before-period to compare with
+    # no before-period to compare with (always treated), or an on-off history of its own
+    drop = (np.isfinite(first) & ~has_pre) | back
+    if back.any() and not np.isfinite(first[~drop]).any():
+        return _no_adoption("the policy switches off again wherever it was adopted")
     Y, seen, first, names = Y[~drop], seen[~drop], first[~drop], Yt.index.to_numpy()[~drop]
     treated = np.isfinite(first)
     n1, n0 = int(treated.sum()), int((~treated).sum())
