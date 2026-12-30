@@ -489,7 +489,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
-    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit)
+    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
     checks = [
