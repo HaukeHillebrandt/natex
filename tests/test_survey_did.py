@@ -200,7 +200,8 @@ def test_a_declared_unit_and_date_compare_with_untreated_units_only():
     d = panel()[["state", "year", "law", "wage"]]
     r = run_family(d, "did", treated_unit="s01", t0=2004.0, unit="state", time="year")
     assert r.key_numbers["n_treated"] == 1
-    assert r.key_numbers["policy"] == "state = s01 (2004)"
+    assert r.key_numbers["policy"] == "declared treatment"
+    assert r.key_numbers["group"] == "state = s01" and r.key_numbers["date"] == "2004"
     assert r.key_numbers["effect"] == pytest.approx(3.0, abs=1.0)
 
 

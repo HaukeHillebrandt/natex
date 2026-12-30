@@ -130,7 +130,7 @@ def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) 
             same = df[u] == pd.to_numeric(d.treated_unit, errors="coerce")
         if same.any() and d.t0 is not None:
             on = np.where(df[u].notna(), (same & (s.t >= d.t0)).astype(float), np.nan)
-            mine = Policy(f"{u} = {d.treated_unit} ({show_time(d.t0)})", u, u, on)
+            mine = Policy("declared treatment", u, u, on)
             others = [replace(p, on=np.where(same, 0.0, p.on)) for p in r.policies]
             return [without_other_policies(mine, others, df)[0]]
         for p in r.policies if same.any() else []:
@@ -205,6 +205,46 @@ def without_other_policies(
     return replace(p, on=on), mixed
 
 
+def separated(policies: list[Policy], df: pd.DataFrame) -> tuple[list[Policy], list[str]]:
+    """Every policy without the rows that another one may have moved, and what to beware of."""
+    out, caveats = [], []
+    for p in policies:
+        clean, mixed = without_other_policies(p, policies, df)
+        out.append(clean)
+        if mixed:
+            caveats.append(f"{p.name}: overlaps with {any_of(mixed)}, whose effect may be part "
+                           "of it")
+        if p.follows is not None:
+            caveats.append(f"{p.name} follows {p.follows}, which has only two values: anything "
+                           "else that changed in one of them at the same time would look the same")
+        if p.left_out:
+            caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
+                           "from the start, or on and off)")
+    return out, caveats
+
+
+def _name(v: object) -> str:
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def unit_names(df: pd.DataFrame, unit: str) -> np.ndarray:
+    """The name behind every number that ``pd.factorize`` gives to a unit."""
+    return np.array([_name(v) for v in pd.factorize(df[unit])[1]], dtype=object)
+
+
+def who_and_when(df: pd.DataFrame, p: Policy, dates: pd.Series) -> dict:
+    """The treated group and its dates in words, and the number of units on each side."""
+    first = dates.to_numpy(dtype=float)
+    treated = np.isfinite(first)
+    when = np.unique(first[treated])
+    group = f"{p.unit} = {any_of(list(unit_names(df, p.unit)[dates.index[treated]]))}"
+    if p.follows is not None:  # shorter, and the reason to be careful
+        group = f"{p.follows} = {df[p.follows][p.on == 1].iloc[0]}"
+    return dict(policy=p.name, group=group, unit=p.unit,
+                date=" to ".join(show_time(x) for x in dict.fromkeys((when[0], when[-1]))),
+                n_treated=int(treated.sum()), n_control=int((~treated).sum()))
+
+
 # ---------------------------------------------------------------------------------------
 # take-up: SuDDDS names the group and the date
 # ---------------------------------------------------------------------------------------
@@ -234,7 +274,7 @@ def _searched_policies(
             scans.append({"column": column, "found": None, "reason": rep.configs[0].error})
             continue
         b = best.summary
-        where = " and ".join(f"{k} = {any_of([str(v) for v in vs])}"
+        where = " and ".join(f"{k} = {any_of([_name(v) for v in vs])}"
                              for k, vs in b["subset_values"].items())
         scans.append({"column": column, "group": where, "date": b["t0"],
                       "p_value": best.p_value, "composition": b["composition_passed"],
@@ -304,7 +344,7 @@ class Pair:
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
-def _table(df: pd.DataFrame, s: Setting, policies: list[Policy]) -> ColumnTable:
+def setting_table(df: pd.DataFrame, s: Setting, policies: list[Policy]) -> ColumnTable:
     """The sweep's view of this setting: outcomes as it scales them, policies as read here."""
     table = build_table(df[s.outcomes])
     table.variables = [v for v in table.variables
@@ -317,7 +357,7 @@ def _table(df: pd.DataFrame, s: Setting, policies: list[Policy]) -> ColumnTable:
                                         "ended" if ends else "flag", level=p.column))
         table.units[p.unit] = pd.factorize(df[p.unit])[0]
         table.categories[p.unit] = np.array(
-            [None if pd.isna(v) else str(v) for v in df[p.unit]], dtype=object)
+            [None if pd.isna(v) else _name(v) for v in df[p.unit]], dtype=object)
     return table
 
 
@@ -325,7 +365,7 @@ def _shown(v: Variable, x: float) -> float:
     return 100.0 * (10.0**x - 1.0) if v.transform == "log10" else float(x)
 
 
-def _sized(v: Variable, estimate: float, ci: tuple[float, float]) -> dict:
+def show_change(v: Variable, estimate: float, ci: tuple[float, float]) -> dict:
     return {"effect": _shown(v, estimate), "ci_low": _shown(v, ci[0]),
             "ci_high": _shown(v, ci[1]),
             "effect_in": f"percent of {v.source}" if v.transform == "log10" else (
@@ -339,25 +379,17 @@ def _pairs(
     ids, own = table.units[p.unit], table[p.name]
     dates = p.dates(ids, s.t)
     first = dates.to_numpy(dtype=float)
-    treated = np.isfinite(first)
-    names = [str(v) for v in df[p.unit][np.isin(ids, dates.index[treated])].unique()]
-    others = [str(v) for v in df[p.unit][np.isin(ids, dates.index[~treated])].unique()]
-    when = np.unique(first[treated])
-    span = " to ".join(show_time(x) for x in dict.fromkeys((when[0], when[-1])))
-    group = f"{p.unit} = {any_of(names)}"
-    if p.follows is not None:  # shorter, and the reason to be careful
-        group = f"{p.follows} = {df[p.follows][p.on == 1].iloc[0]}"
-    base = dict(policy=p.name, group=group, unit=p.unit, date=span,
-                n_treated=int(treated.sum()), n_control=int((~treated).sum()),
-                dose=_dose(df, s, p, ids), source=p)
+    when = np.unique(first[np.isfinite(first)])
+    base = who_and_when(df, p, dates) | dict(dose=_dose(df, s, p, ids), source=p)
     outcomes = [v for v in table.variables if v.source in s.outcomes and v.source != p.column
-                and _varies(ids, v.values, p.on)]
+                and varies(ids, v.values, p.on)]
     floor = smallest_p(dates)
     few = floor * len(outcomes) > ALPHA or p.follows is not None  # in truth maybe two units
     periods = np.unique(s.t[np.isfinite(p.on)])
-    if (few and when.size == 1 and others and periods.size >= LONG
+    if (few and when.size == 1 and base["n_control"] and periods.size >= LONG
             and min((periods < when[0]).sum(), (periods >= when[0]).sum()) >= 3):
-        group = table.group(p.unit, names, others)
+        names = unit_names(df, p.unit)[dates.index]
+        group = table.group(p.unit, list(names[np.isfinite(first)]), list(names[np.isinf(first)]))
         job = Job("did", s.time, tuple(v.key for v in outcomes), group.key, at=float(when[0]),
                   label=p.name)
         return [Pair(**base, outcome=table[t.target].source, test=t, rng=rng.spawn(1)[0],
@@ -382,12 +414,12 @@ def _pairs(
         out.append(Pair(**base | (dict(n_treated=e.n_treated, n_control=e.n_control)
                                   if e.reason is None else {}),
                         outcome=v.source, kind="level", judged_by=f"other {p.unit} units",
-                        **_sized(v, estimate, ci), p_value=e.p_value, reason=e.reason,
+                        **show_change(v, estimate, ci), p_value=e.p_value, reason=e.reason,
                         reachable_p=floor, test=test, rng=child))
     return out
 
 
-def _varies(ids: np.ndarray, y: np.ndarray, on: np.ndarray) -> bool:
+def varies(ids: np.ndarray, y: np.ndarray, on: np.ndarray) -> bool:
     """Does the outcome change within units at all? (Area or region never can.)"""
     ok = (ids >= 0) & np.isfinite(y) & np.isfinite(on)
     spread = pd.Series(y[ok]).groupby(ids[ok]).agg(["min", "max"])
@@ -446,7 +478,7 @@ def _look_closely(table: ColumnTable, pairs: list[Pair]) -> None:
                 p.finding.checks.append(_drift(p.finding))
         if not np.isfinite(p.effect):
             e = p.finding.effect
-            for k, v in _sized(table[p.test.target], e.estimate, e.ci).items():
+            for k, v in show_change(table[p.test.target], e.estimate, e.ci).items():
                 setattr(p, k, v)
         words = {True: "passed", False: "FAILED", None: "not computable"}
         p.checks = "; ".join(f"{c.name}: {words[c.passed]}" for c in p.finding.checks)
@@ -499,7 +531,7 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
         v, g = found.table[t.target], found.table[t.group]
         n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
         f = done.get((t.group, t.target, t.kind))
-        size = _sized(v, f.effect.estimate, f.effect.ci) if f is not None else {}
+        size = show_change(v, f.effect.estimate, f.effect.ci) if f is not None else {}
         pairs.append(Pair(
             policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,
             date=show_time(t.cutoff) if np.isfinite(t.cutoff) else "",
@@ -619,25 +651,15 @@ def run_did(
     pairs: list[Pair] = []
     guesses = [] if policies or r.everyone else _guesses(df, s)
     if policies or guesses:
-        clean = {p.name: p for p in guesses}
-        for p in policies:
-            clean[p.name], mixed = without_other_policies(p, policies, df)
-            if mixed:
-                diagnostics["caveats"].append(
-                    f"{p.name}: overlaps with {any_of(mixed)}, whose effect may be part of it")
-            if p.follows is not None:
-                diagnostics["caveats"].append(
-                    f"{p.name} follows {p.follows}, which has only two values: anything else that "
-                    f"changed in one of them at the same time would look the same")
-            if p.left_out:
-                diagnostics["caveats"].append(
-                    f"{p.name}: {p.left_out} of the {p.unit} values left out (in force from the "
-                    "start, or on and off)")
-        table = _table(df, s, list(clean.values()))
-        for p in clean.values():
+        clean, caveats = separated(policies, df) if policies else (guesses, [])
+        diagnostics["caveats"] += caveats
+        table = setting_table(df, s, clean)
+        for p in clean:
             pairs += _pairs(table, df, s, p, fam_rng)
-        for p in pairs if guesses else []:
-            p.group, p.policy = clean[p.policy].column, UNRECORDED
+        if guesses:
+            tried = {p.name: p.column for p in guesses}
+            for p in pairs:
+                p.group, p.policy = tried[p.policy], UNRECORDED
         for p, q in zip(pairs, benjamini_hochberg(np.array([p.p_value for p in pairs]))):
             p.corrected_p = float(q)
         _look_closely(table, pairs)

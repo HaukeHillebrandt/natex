@@ -1,23 +1,217 @@
-"""Synthetic-control family: one treated unit against a weighted donor pool."""
+"""Synthetic-control family: every policy against every outcome, one mix per treated unit.
+
+1. The policies are those of the difference-in-differences family: who took up what,
+   and when, read without looking at an outcome.
+2. Every treated unit is compared with the mix of units without the policy that moved
+   most like it before. The effect is the average distance between them afterwards.
+3. Is that distance unusual? The policy is handed to other units instead and
+   everything is repeated (:class:`natex.iv.donors.SyntheticControls`).
+
+One correction covers all outcomes of a policy and a second one all policies. A result
+counts only if the mix was close before the start, and if pretending an earlier start
+does not produce an effect as well.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from natex.did.adoption import Policy, smallest_p
 from natex.intake.analyst import IntakeReport
-from natex.iv.donors import sc_placebo_test, select_donors, unit_time_matrix
+from natex.iv.donors import LEVEL, SyntheticControls
 from natex.survey.applicability import FamilyPlan
-from natex.survey.families.common import (
-    FamilyResult,
-    SC_ALPHA,
-    NO_OUTCOME_REASON,
-    is_finite,
-    first_outcome_guess,
+from natex.survey.families.common import NO_OUTCOME_REASON, SC_ALPHA, FamilyResult
+from natex.survey.families.did import (
+    SHOWN,
+    Setting,
+    read_setting,
+    separated,
+    setting_table,
+    show_change,
+    unit_names,
+    varies,
+    who_and_when,
 )
-from natex.survey.registry import DeclaredInputs, FAMILIES
+from natex.survey.registry import FAMILIES, DeclaredInputs
+from natex.sweep.columns import ColumnTable, Variable, any_of, format_number
+from natex.sweep.designs import benjamini_hochberg
+from natex.sweep.findings import Effect, _average, _change, _the, capitalized, policy_words
+
+MAX_TREATED = 30  # of more treated units a random sample; difference-in-differences uses all
+EXAMINED = 6  # results that get all checks and a figure
+# a failed check of these names speaks against a causal reading by itself
+SERIOUS = ("followed before", "drift continued", "nothing at an earlier date", "no single donor")
+
+
+@dataclass
+class Result:
+    """One policy and one outcome."""
+
+    policy: str
+    group: str
+    unit: str
+    date: str
+    outcome: str
+    n_treated: int  # units with the policy and a synthetic control
+    n_control: int  # units without it
+    n_donors: int  # of these, complete enough to be in a mix
+    n_placebos: int  # other ways to assign the policy that were tried
+    effect: float = float("nan")
+    ci_low: float = float("nan")
+    ci_high: float = float("nan")
+    effect_in: str = ""
+    misfit_before: float = float("nan")  # typical distance to the mix before the start
+    p_value: float = float("nan")
+    corrected_p: float = float("nan")
+    checks: str = ""
+    reason: str | None = None
+    reachable_p: float = 1.0  # no evidence can push the p-value below this
+    variable: Variable | None = None
+    flag: Variable | None = None
+    controls: SyntheticControls | None = None
+    names: np.ndarray | None = None
+    lead: dict | None = None  # arrays for the figure, once examined
+
+    @property
+    def failed(self) -> list[tuple]:
+        found = [] if self.lead is None else self.lead["checks"]
+        return [c for c in found if c[1] is False and c[0] in SERIOUS]
+
+    @property
+    def moved(self) -> bool:
+        return bool(self.corrected_p <= SC_ALPHA)
+
+    def row(self) -> dict:
+        hidden = ("reachable_p", "variable", "flag", "controls", "names", "lead")
+        return {k: v for k, v in vars(self).items() if k not in hidden}
+
+
+def _amount(v: Variable, x: float) -> str:
+    """A difference in the unit of the outcome: 12%, 3 points, 0.4."""
+    if v.transform == "log10":
+        x, unit = 100 * (10.0**x - 1), "%"
+    else:
+        x, unit = (100 * x, " points") if v.kind == "binary" else (x, "")
+    return format_number(x) + unit
+
+
+def _results(
+    table: ColumnTable, df: pd.DataFrame, s: Setting, p: Policy, rng: np.random.Generator
+) -> tuple[list[Result], list[str]]:
+    """One policy against every outcome, and what to beware of."""
+    ids, caveats = table.units[p.unit], []
+    dates = p.dates(ids, s.t)
+    base = who_and_when(df, p, dates)
+    treated = dates.index[np.isfinite(dates)]
+    if treated.size > MAX_TREATED:
+        dates = dates.drop(rng.permutation(treated.to_numpy())[MAX_TREATED:])
+        caveats.append(f"{p.name}: {MAX_TREATED} of its {treated.size} treated units, drawn at "
+                       "random, were given a synthetic control")
+    ok = np.isfinite(p.on) & np.isfinite(s.t) & np.isin(ids, dates.index)
+    periods = np.unique(s.t[ok])
+    outcomes = {v.key: v for v in table.variables if v.source in s.outcomes
+                and v.source != p.column and varies(ids, v.values, p.on)}
+    rows = pd.DataFrame({"unit": ids, "time": s.t} | {k: v.values for k, v in outcomes.items()})
+    cells = rows[ok].groupby(["unit", "time"])[list(outcomes)].mean()
+    grids = {k: cells[k].unstack().reindex(index=dates.index, columns=periods).to_numpy()
+             for k in outcomes}
+    controls = SyntheticControls(grids, dates.to_numpy(dtype=float), periods, rng)
+    names, out = unit_names(df, p.unit)[dates.index], []
+    for k, v in outcomes.items():
+        e = controls.effects[k]
+        least = max(smallest_p(dates), 1.0 / (e.n_placebos + 1))
+        out.append(Result(
+            **base | dict(n_treated=e.n_treated), outcome=v.source, n_donors=e.n_donors,
+            n_placebos=e.n_placebos, **show_change(v, e.effect, e.ci),
+            misfit_before=show_change(v, e.misfit, e.ci)["effect"], p_value=e.p_value,
+            corrected_p=e.p_corrected, reason=e.reason, reachable_p=least, variable=v,
+            flag=table[p.name], controls=controls, names=names))
+    return out, caveats
+
+
+def _correct_for_policies(results: list[Result]) -> int:
+    """The p-values already count the outcomes of a policy; now also the policies."""
+    policies = list(dict.fromkeys(r.policy for r in results if np.isfinite(r.corrected_p)))
+    least = np.array([np.nanmin([r.corrected_p for r in results if r.policy == name])
+                      for name in policies])
+    factor = dict(zip(policies, benjamini_hochberg(least) / least, strict=True))
+    for r in results:
+        if np.isfinite(r.corrected_p):
+            r.corrected_p = float(min(1.0, r.corrected_p * factor[r.policy]))
+            r.reachable_p = min(1.0, r.reachable_p * len(policies))
+    return len(policies)
+
+
+def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None:
+    """All checks and figure data for what moved, or for the closest result when nothing did."""
+    fitted = [r for r in results if np.isfinite(r.effect)]
+    fitted.sort(key=lambda r: (not np.isfinite(r.corrected_p), r.corrected_p))
+    for r in [q for q in fitted if q.moved][:EXAMINED] or fitted[:1]:
+        v, e, c = r.variable, r.controls.effects[r.variable.key], r.controls
+        d = c.look(v.key, show=lambda x, v=v: _amount(v, x))
+        size, interval = _change(v, Effect(e.effect, float("nan"), e.ci, float("nan"),
+                                           float("nan")))
+        what, turns = policy_words(r.flag)
+        spread = f" ({LEVEL:.0%} interval {interval})" if np.isfinite(e.ci[0]) else ""
+        known = np.isfinite(d["unit_effects"])
+        main = np.argsort(-d["weights"], kind="stable")[: int((d["weights"] > 0.01).sum())]
+        r.lead = {
+            "row": r.row(), "outcome": v.source, "outcome_scale": v.transform, "time": s.time,
+            "unit": r.unit, "effect": e.effect, "ci": e.ci, "checks": d["checks"],
+            "headline": f"A {'rise' if e.effect > 0 else 'fall'} in {_the(v, table.rows_are)} once "
+                        f"{what} {turns}",
+            "sentence": f"{capitalized(what)} {turns} in {r.group} ({r.date}). Afterwards "
+                        f"{_average(v, table.rows_are)} is {size} there than in the mix of other "
+                        f"{r.unit} values that moved alike before{spread}.",
+            "times": d["times"], "treated": d["treated"], "expected": d["synthetic"],
+            "comparison": d["comparison"], "dates": d["dates"], "event_time": d["event_time"],
+            "gap": d["gap"], "gap_n": d["gap_n"], "placebo_gaps": d["placebo_gaps"],
+            "reassigned_effects": d["placebo_effects"], "statistic": d["statistic"],
+            "placebo_statistics": d["placebo_statistics"],
+            "unit_effects": {"unit": list(r.names[known]), "treated": np.isfinite(c.first)[known],
+                             "effect": d["unit_effects"][known],
+                             "misfit_before": d["unit_misfits"][known]},
+            "donors": {str(r.names[i]): float(d["weights"][i]) for i in main},
+        }
+        words = {True: "passed", False: "FAILED", None: "not computable"}
+        r.checks = r.lead["row"]["checks"] = "; ".join(
+            f"{name}: {words[passed]}" for name, passed, _ in d["checks"])
+
+
+def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tuple[str, str]:
+    if best is None or not np.isfinite(best.p_value):
+        why = next((r.reason for r in results if r.reason), "no outcome changes within units")
+        return "inconclusive", f"no synthetic control could be judged: {why}"
+    n = len(results)
+    tried = "1 pair tried" if n == 1 else f"{n} pairs of policy and outcome tried"
+    p = f"corrected p = {best.corrected_p:.2g}, {tried}"
+    if best.moved and not best.failed:
+        return "credible", f"{best.lead['sentence']} ({p})"
+    if best.moved:
+        return "null", (f"{best.outcome} left the path of its synthetic control once {best.policy} "
+                        f"started in {best.group} ({p}), but {best.failed[0][2]}")
+    lead = (f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units "
+            f"({best.unit}, {best.date})")
+    if all(r.reachable_p > SC_ALPHA for r in results if np.isfinite(r.p_value)):
+        return "inconclusive", (
+            f"{lead}: {best.n_placebos} placebo assignments and {n_policies} "
+            f"{'policy' if n_policies == 1 else 'policies'} allow no p-value below "
+            f"{best.reachable_p:.2g}, whatever the policy did")
+    if any(c[0] == "followed before" for c in best.failed):
+        return "null", f"{lead}, but no mix of other units follows them: {best.failed[0][2]}"
+    return "design", (f"{lead} and a mix of other units follows them before, but no outcome "
+                      f"clearly left that path ({p} at best)")
+
+
+def _key_numbers(r: Result, n_pairs: int) -> dict:
+    keys = ("policy", "group", "date", "outcome", "effect", "ci_low", "ci_high", "effect_in",
+            "n_treated", "n_control", "n_donors", "n_placebos", "misfit_before")
+    return {k: getattr(r, k) for k in keys} | {
+        "ci_level": LEVEL, "p_value": r.corrected_p, "n_pairs": n_pairs}
 
 
 def run_sc(
@@ -30,120 +224,46 @@ def run_sc(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
-    profile = intake.profile
-    panel = profile.panel_candidates[0] if profile.panel_candidates else (None, None)
-    unit = declared.unit or panel[0]
-    time = declared.time or panel[1]
-    if unit is None or time is None:
-        raise ValueError("no panel structure (unit, time) declared or profiled for sc")
-    outcome = first_outcome_guess(
-        intake, df, exclude={unit, time, *profile.treatment_candidates}, declared=declared
-    )
-    diagnostics: dict = {
-        "caveats": [FAMILIES["sc"].caveat], "unit": unit, "time": time,
-        "outcome": outcome,
-    }
-    if outcome is None:
-        return FamilyResult(
-            family="sc", status="needs_input", reason=NO_OUTCOME_REASON,
-            diagnostics=diagnostics,
-        )
-    Y, units, times = unit_time_matrix(df, unit, time, outcome)
-
-    treated = declared.treated_unit
-    t0 = declared.t0
-    if treated is None or t0 is None:
-        tcol = next((c for c in profile.treatment_candidates if c in df.columns), None)
-        if tcol is None:
-            return FamilyResult(
-                family="sc", status="needs_input",
-                reason=(
-                    "could not identify a treated unit (no binary treatment column "
-                    "profiled); provide treated_unit/t0 via guidance"
-                ),
-                diagnostics=diagnostics,
-            )
-        t_on = df[tcol].to_numpy(dtype=float) == 1.0
-        if treated is None:
-            ever = pd.unique(df.loc[t_on, unit])  # per-unit ever-treated set
-            if len(ever) == 0:
-                return FamilyResult(
-                    family="sc", status="needs_input",
-                    reason=(
-                        f"could not identify a treated unit from {tcol!r} "
-                        "(no row has value 1); provide treated_unit/t0 via guidance"
-                    ),
-                    diagnostics=diagnostics,
-                )
-            if len(ever) > 1:
-                # Issue #50: a treated indicator marking several units is a
-                # legitimate design — aggregate the ever-treated units into
-                # one treated series (mean by time) instead of refusing.
-                treated_units = [str(u) for u in ever]
-                mask = np.isin(units, ever)
-                block = Y[mask]
-                finite = np.isfinite(block)
-                counts = finite.sum(axis=0)
-                sums = np.where(finite, block, 0.0).sum(axis=0)
-                aggregate_row = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
-                treated = f"aggregate({len(treated_units)} treated units)"
-                Y = np.vstack([Y[~mask], aggregate_row])
-                units = np.append(units[~mask], treated)
-                adoption = sorted(
-                    float(df.loc[t_on & (df[unit] == u), time].min()) for u in ever
-                )
-                diagnostics["treated_units_aggregated"] = treated_units
-                diagnostics["treated_adoption_times"] = adoption
-                caveat = (
-                    f"multi-treated aggregate: {treated_units} pooled as the per-time "
-                    "mean outcome; unit-level effect heterogeneity is not identified"
-                )
-                if len(set(adoption)) > 1:
-                    caveat += (
-                        f"; adoption is staggered ({adoption}) and t0 uses the "
-                        "earliest adoption"
-                    )
-                diagnostics["caveats"].append(caveat)
-            else:
-                treated = ever[0]
-        if t0 is None:
-            t0 = float(df.loc[t_on, time].min())  # min(time where T == 1)
-    t0 = float(t0)
-    diagnostics["treated_unit"] = treated
-    diagnostics["t0"] = t0
-
-    sel = select_donors(Y, units, times, treated, t0)
-    if "failure" in sel.extras:
-        failure = str(sel.extras["failure"])
-        return FamilyResult(
-            family="sc", status="failed", reason=failure, error=failure,
-            diagnostics=diagnostics,
-        )
-    treated = sel.treated_unit
-    diagnostics["treated_unit"] = treated
-    # Figure payload (task 7): per-period treated-minus-synthetic gap.
-    artifacts.update(times=sel.times, gaps=sel.effect_by_time, t0=t0)
-    rep = sc_placebo_test(Y, units, times, treated, t0)
-    diagnostics["n_skipped_placebos"] = rep.n_skipped
-    key_numbers = {
-        "att_post": sel.att_post, "pre_rmspe": sel.pre_rmspe,
-        "post_rmspe": sel.post_rmspe, "ratio_treated": rep.ratio_treated,
-        "p_value": rep.p_value, "n_donors": len(sel.donors),
-        "n_placebos": len(rep.ratios),
-    }
-    p = rep.p_value  # audit 5: the +1-rank RMSPE-ratio p, verbatim
-    if not is_finite(p):
-        status, reason = (
-            "inconclusive",
-            "too few usable placebos (<5) for the RMSPE-ratio placebo test — not tested",
-        )
-    elif p <= SC_ALPHA:
-        status = "credible"
-        reason = f"in-space placebo RMSPE-ratio p={p:.3f} at or below {SC_ALPHA}"
-    else:
-        status = "null"
-        reason = f"in-space placebo RMSPE-ratio p={p:.2f} above {SC_ALPHA}"
-    return FamilyResult(
-        family="sc", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
+    s = read_setting(df, intake, declared)
+    diagnostics: dict = {"caveats": [FAMILIES["sc"].caveat]}
+    if s is None:
+        return FamilyResult("sc", "inconclusive", "no column tells the time",
+                            diagnostics=diagnostics)
+    r = s.reading
+    diagnostics |= {
+        "time": s.time, "units": s.units, "columns": r.roles,
+        "searched": {"policies": [p.name for p in r.policies], "outcomes": s.outcomes,
+                     "changed_for_everybody": list(r.everyone)}}
+    if not s.outcomes:
+        return FamilyResult("sc", "needs_input", NO_OUTCOME_REASON, diagnostics=diagnostics)
+    if not r.policies and r.everyone:
+        return FamilyResult("sc", "inconclusive", (
+            f"{any_of(list(r.everyone))} changes for everybody at once, so no unit is left to "
+            "build a comparison from"), diagnostics=diagnostics)
+    if not r.policies:
+        return FamilyResult("sc", "needs_input", (
+            "no column records which units took something up and when; name a treated unit and "
+            "the date (treated_unit, t0)"), diagnostics=diagnostics)
+    clean, caveats = separated(r.policies, df)
+    table, results = setting_table(df, s, clean), []
+    for p in clean:
+        found, more = _results(table, df, s, p, fam_rng.spawn(1)[0])
+        results, caveats = results + found, caveats + more
+    diagnostics["caveats"] += caveats
+    n_policies = _correct_for_policies(results)
+    _look_closely(table, s, results)
+    results.sort(key=lambda r: (not np.isfinite(r.corrected_p), r.corrected_p))
+    shown = sorted((r for r in results if r.lead is not None),
+                   key=lambda r: (not r.moved, bool(r.failed), r.corrected_p))
+    best = shown[0] if shown else None
+    status, reason = _verdict(results, best, n_policies)
+    diagnostics["searched"]["n_pairs"] = len(results)
+    diagnostics["pairs"] = [r.row() for r in results[:SHOWN]]
+    if best is not None:
+        e = best.lead["unit_effects"]
+        diagnostics["checks"] = {n: {"passed": p, "detail": d} for n, p, d in best.lead["checks"]}
+        diagnostics["treated_units"] = [u for u, t in zip(e["unit"], e["treated"]) if t]
+        diagnostics["donors"] = best.lead["donors"]
+        artifacts.update(leads=[r.lead for r in shown], pairs=diagnostics["pairs"])
+    return FamilyResult("sc", status, reason, diagnostics=diagnostics,
+                        key_numbers={} if best is None else _key_numbers(best, len(results)))

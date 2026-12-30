@@ -8,7 +8,7 @@ phase-3 balanced-donor rule; dropped candidates are counted in
 treated pre-trajectory (RMSE and Pearson correlation over the common pre
 times), the top ``n_donors`` form the pool, and simplex weights
 (``natex.estimate.simplex.fit_simplex_weights``, the shared deterministic
-SLSQP fitter) build the counterfactual and post-period ATT.
+fitter) build the counterfactual and post-period ATT.
 
 Pre-only honesty: scoring, ranking, and weight fitting read ONLY pre-``t0``
 outcome columns — the post period is the estimation target. This inherent
@@ -27,11 +27,18 @@ RMSPE ratios, +1-rank p-value. Deterministic, no rng anywhere.
 
 DOCUMENTED DEVIATION (same as phase 3): outcome-only pre-fit; Abadie et
 al.'s covariate V-weights are not implemented.
+
+One treated unit is the special case. :class:`SyntheticControls` handles any
+policy: several treated units, different dates, many outcomes at once. It is what
+the survey uses.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import combinations, permutations
+from math import comb
 
 import numpy as np
 import pandas as pd
@@ -431,3 +438,360 @@ def sc_placebo_test(
         n_skipped=n_skipped,
         extras=extras,
     )
+
+
+# ---------------------------------------------------------------------------
+# any number of treated units, dates and outcomes
+# ---------------------------------------------------------------------------
+
+MIN_BEFORE = 5  # periods before the start on which a mix is fitted
+MAX_MISSING = 0.1  # share of the periods a donor may lack, rounded up to whole periods
+MAX_DONORS = 60  # a mix is chosen among the most similar ones; more would only cost time
+LEVEL = 0.90  # of the interval: with 20 units, 95% could rarely be reached
+FITS = 1e4  # synthetic controls per policy, which limits the number of re-assignments
+
+
+@dataclass
+class SyntheticEffect:
+    """What a policy did to one outcome, judged by synthetic controls."""
+
+    effect: float = float("nan")  # mean over treated units of their mean gap after the start
+    ci: tuple[float, float] = (float("nan"), float("nan"))
+    p_value: float = float("nan")  # share of assignments with a statistic at least this large
+    p_corrected: float = float("nan")  # the same, against the largest statistic of all outcomes
+    statistic: float = float("nan")
+    misfit: float = float("nan")  # root mean square gap before the start
+    n_treated: int = 0  # treated units with a synthetic control
+    n_donors: int = 0  # comparison units complete enough to be in a mix
+    n_placebos: int = 0  # other assignments that could be fitted
+    reason: str | None = None  # why there is no effect
+
+
+@dataclass
+class _Series:
+    """One outcome in the periods in which a treated unit is observed."""
+
+    periods: np.ndarray
+    Y: np.ndarray  # units x periods
+    filled: np.ndarray  # the same with gaps bridged, for donors
+    donor: np.ndarray  # complete enough to be in a mix
+    who: np.ndarray  # treated units observed long enough on both sides
+    start: np.ndarray  # for each of them, the first period with the policy
+    alone: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))  # unit x (_measure)
+    sets: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))  # set x (_measure)
+    noise: float = 0.0  # squared effect that a single unit typically shows by chance
+
+
+def _gap(y: np.ndarray, donors: np.ndarray, start: int) -> tuple[np.ndarray, np.ndarray]:
+    """(gap per period, weight per donor): a unit minus the mix that followed it before.
+
+    All series are measured from their own mean before the start, so a unit that is
+    always higher or lower than the others can still be followed.
+    """
+    at = np.flatnonzero(np.isfinite(y[:start]))
+    own = y - y[at].mean()
+    rest = donors - donors[:, at].mean(axis=1, keepdims=True)
+    near = np.argsort(((rest[:, at] - own[at]) ** 2).sum(axis=1), kind="stable")[:MAX_DONORS]
+    w = np.zeros(len(donors))
+    w[near] = fit_simplex_weights(own[at], rest[np.ix_(near, at)].T).weights
+    return own - w[near] @ rest[near], w
+
+
+def _measure(gaps: np.ndarray, start: np.ndarray) -> np.ndarray:
+    """Per unit: [mean gap after, mean squared gap before, what the drift before would add]."""
+    t = np.arange(gaps.shape[1])
+    out = np.empty((start.size, 3))
+    for g, a, row in zip(gaps, start, out, strict=True):
+        seen = np.isfinite(g)
+        before, after = t[seen & (t < a)], t[seen & (t >= a)]
+        x = before - before.mean()
+        slope = (x @ g[before]) / (x @ x)
+        row[:] = g[after].mean(), np.mean(g[before] ** 2), slope * (after.mean() - before.mean())
+    return out
+
+
+def _rank_p(value: float, others: np.ndarray) -> float:
+    if np.isnan(value) or others.size < _MIN_USABLE_PLACEBOS:
+        return float("nan")
+    return float((1 + np.sum(others >= value * (1 - 1e-12))) / (others.size + 1))
+
+
+class SyntheticControls:
+    """Synthetic controls for every outcome of one policy, judged by re-assigning it.
+
+    Every treated unit gets its own mix of untreated units; the effect is the average
+    of their gaps after the start. For the p-value the same starting dates are handed
+    to other sets of as many units and everything is fitted again, with all remaining
+    units as donors. If the policy did nothing, the real set is just one of these, so
+    the p-value has the right size for any number of treated units. The statistic,
+
+        |average gap after| / sqrt(mean squared gap before + squared typical noise),
+
+    has no unit. That allows one correction for all outcomes: each is compared with
+    the largest value a placebo set reaches in any of them, and the smallest p-value
+    stays one over the number of possible sets.
+
+    ``outcomes`` maps names to units x periods arrays (NaN: not observed); ``first``
+    holds the period in which each unit's policy starts (inf: never).
+    """
+
+    def __init__(
+        self, outcomes: dict[str, np.ndarray], first: np.ndarray, periods: np.ndarray,
+        rng: np.random.Generator, draws: int = 299,
+    ) -> None:
+        self.first = np.asarray(first, dtype=float)
+        self.series = {k: self._prepare(np.asarray(Y, dtype=float), np.asarray(periods, float))
+                       for k, Y in outcomes.items()}
+        everybody = [np.union1d(np.flatnonzero(s.donor), s.who) for s in self.series.values()]
+        units = np.unique(np.concatenate(everybody)) if everybody else np.zeros(0, dtype=int)
+        treated = np.isfinite(self.first[units])
+        work = max(1, int(treated.sum()) * len(outcomes))
+        self.sets = self._other_sets(units[treated], units[~treated], rng,
+                                     int(np.clip(FITS / work, 99, draws)))
+        self.effects = {k: self._estimate(s) for k, s in self.series.items()}
+        self._judge()
+
+    def _prepare(self, Y: np.ndarray, periods: np.ndarray) -> _Series:
+        treated = np.flatnonzero(np.isfinite(self.first))
+        used = np.isfinite(Y[treated]).any(axis=0)
+        Y, periods = Y[:, used], periods[used]
+        seen, t = np.isfinite(Y), np.arange(periods.size)
+        donor = ((~seen).sum(axis=1) <= np.ceil(MAX_MISSING * t.size)) & seen.any(axis=1)
+        # a missing value is bridged along the average path of the complete units
+        full = seen.all(axis=1) & donor
+        path = Y[full].mean(axis=0) if full.any() else np.zeros(t.size)
+        filled = np.full(Y.shape, np.nan)
+        for i in np.flatnonzero(donor):
+            filled[i] = path + np.interp(t, t[seen[i]], (Y[i] - path)[seen[i]])
+        start = np.searchsorted(periods, self.first[treated])
+        long = np.array([seen[i, :a].sum() >= MIN_BEFORE and seen[i, a:].any()
+                         for i, a in zip(treated, start, strict=True)], dtype=bool)
+        donor[treated[~long]] = False  # treated, but observed too briefly to be judged
+        return _Series(periods, Y, filled, donor, treated[long], start[long])
+
+    def _other_sets(
+        self, treated: np.ndarray, others: np.ndarray, rng: np.random.Generator, draws: int
+    ) -> list[np.ndarray]:
+        """Who else could have been treated: the j-th unit gets the date of the j-th treated.
+
+        All possibilities when there are few, else random orders of all units, of which
+        the first ones count.
+        """
+        units, k = np.sort(np.concatenate([treated, others])), treated.size
+        if k == 1:
+            return [np.array([i]) for i in others]
+        if 1 < k <= 5 and comb(units.size, k) <= draws:
+            dates, out = self.first[treated], {}
+            for chosen in combinations(units.tolist(), k):
+                for order in permutations(chosen):
+                    out.setdefault(frozenset(zip(order, dates, strict=True)), np.array(order))
+            out.pop(frozenset(zip(treated.tolist(), dates, strict=True)), None)
+            if len(out) <= draws:
+                return list(out.values())
+        return [rng.permutation(units) for _ in range(draws)] if k else []
+
+    @staticmethod
+    def _stand_ins(s: _Series, order: np.ndarray) -> np.ndarray | None:
+        """The units of one set that take the place of the treated ones in this outcome."""
+        usable = s.donor.copy()
+        usable[s.who] = True
+        who = order[usable[order]][: s.who.size]
+        return who if who.size == s.who.size else None
+
+    @staticmethod
+    def _fit(
+        s: _Series, who: np.ndarray | None, start: np.ndarray, end: np.ndarray | None = None
+    ) -> np.ndarray | None:
+        """Gaps of a set of units, each to its own mix of the units outside the set.
+
+        One row per unit, up to ``end`` (else the last period). None when a unit is
+        not observed long enough or fewer than two donors remain.
+        """
+        if who is None:
+            return None
+        pool = s.donor.copy()
+        pool[who] = False
+        if pool.sum() < 2:
+            return None
+        gaps = np.full((who.size, s.periods.size), np.nan)
+        for j, i in enumerate(who):
+            seen, a = np.isfinite(s.Y[i]), start[j]
+            b = s.periods.size if end is None else end[j]
+            if seen[:a].sum() < MIN_BEFORE or not seen[a:b].any():
+                return None
+            gaps[j, :b] = _gap(s.Y[i], s.filled[pool], a)[0][:b]
+        return gaps if np.isfinite(gaps).any(axis=1).all() else None
+
+    def _measure_sets(
+        self, s: _Series, start: np.ndarray, end: np.ndarray | None = None
+    ) -> np.ndarray:
+        out = np.full((len(self.sets), 3), np.nan)
+        for r, order in enumerate(self.sets):
+            gaps = self._fit(s, self._stand_ins(s, order), start, end)
+            if gaps is not None:
+                out[r] = _measure(gaps, start).mean(axis=0)
+        return out
+
+    @staticmethod
+    def _statistic(m: np.ndarray, noise: float) -> np.ndarray:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            size = np.abs(m[..., 0]) / np.sqrt(m[..., 1] + noise)
+        return np.where(m[..., 0] == 0, 0.0, size)  # nothing happened, however good the fit
+
+    def _estimate(self, s: _Series) -> SyntheticEffect:
+        n_donors = int(s.donor.sum() - s.donor[s.who].sum())
+        out = SyntheticEffect(n_treated=s.who.size, n_donors=n_donors)
+        if not s.who.size:
+            out.reason = (f"no treated unit is observed in {MIN_BEFORE} periods before the start "
+                          "and at least one after it")
+            return out
+        gaps = self._fit(s, s.who, s.start)
+        if gaps is None:
+            out.reason = (f"only {n_donors} units without the policy are observed in "
+                          f"{1 - MAX_MISSING:.0%} of the periods, and a mix needs two")
+            return out
+        middle = np.array([int(np.median(s.start))])
+        s.alone = np.full((len(s.Y), 3), np.nan)
+        for i in np.flatnonzero(s.donor):
+            g = self._fit(s, np.array([i]), middle)
+            if g is not None:
+                s.alone[i] = _measure(g, middle)[0]
+        known = s.alone[np.isfinite(s.alone[:, 0]), 0]
+        s.noise = float(np.median(known**2)) if known.size else 0.0
+        real = _measure(gaps, s.start).mean(axis=0)
+        s.sets = self._measure_sets(s, s.start)
+        out.effect, out.misfit = float(real[0]), float(np.sqrt(real[1]))
+        out.statistic = float(self._statistic(real, s.noise))
+        out.n_placebos = int(np.isfinite(s.sets[:, 0]).sum())
+        return out
+
+    def _judge(self) -> None:
+        tested = [(e, self._statistic(self.series[k].sets, self.series[k].noise))
+                  for k, e in self.effects.items() if e.reason is None]
+        largest = np.fmax.reduce([z for _, z in tested]) if tested else np.zeros(0)
+        for e, z in tested:
+            own = np.sort(z[~np.isnan(z)])
+            e.p_value = _rank_p(e.statistic, own)
+            e.p_corrected = _rank_p(e.statistic, largest[~np.isnan(largest)])
+            place = int(np.ceil(LEVEL * (own.size + 1)))
+            if place <= own.size and 0 < e.statistic < np.inf:
+                half = own[place - 1] * abs(e.effect) / e.statistic
+                e.ci = (e.effect - half, e.effect + half)
+            if own.size < _MIN_USABLE_PLACEBOS:
+                e.reason = (f"there are only {own.size} other ways to assign the policy to these "
+                            f"units, and a placebo test needs {_MIN_USABLE_PLACEBOS}")
+
+    # -- a closer look at one outcome ---------------------------------------------------
+
+    def look(self, outcome: str, show: Callable[[float], str] = "{:.3g}".format) -> dict:
+        """The paths a figure needs and what speaks for or against an effect that was estimated.
+
+        ``checks`` holds (name, passed, detail); passed is None when these data cannot
+        answer, and ``show`` writes a difference in the unit of the outcome. Every row of
+        ``placebo_gaps`` is another set of units, treated on paper.
+        """
+        s, e = self.series[outcome], self.effects[outcome]
+        gaps = self._fit(s, s.who, s.start)
+        since = np.arange(-s.start.max(), s.periods.size - s.start.min())
+
+        def by_time_since(gaps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            """(average gap, units in it) by periods since each unit's own start."""
+            rows = np.full((len(gaps), since.size), np.nan)
+            for row, g, a in zip(rows, gaps, s.start, strict=True):
+                row[s.start.max() - a :][: g.size] = g
+            n = np.isfinite(rows).sum(axis=0)
+            return np.where(n > 0, np.nansum(rows, axis=0) / np.maximum(n, 1), np.nan), n
+
+        fitted = (self._fit(s, self._stand_ins(s, order), s.start) for order in self.sets[:99])
+        placebo = [by_time_since(g)[0] for g in fitted if g is not None]
+        gap, n = by_time_since(gaps)
+        seen = np.isfinite(gaps)
+        count = seen.sum(axis=0)
+        treated = np.where(seen, s.Y[s.who], 0.0).sum(axis=0) / count
+        units = s.alone.copy()
+        units[s.who] = _measure(gaps, s.start)
+        untreated = s.donor.copy()
+        untreated[s.who] = False
+        weights, without = self._donors(s, untreated)
+        return {
+            "times": s.periods, "treated": treated,
+            "synthetic": treated - np.nansum(gaps, axis=0) / count,
+            "comparison": s.filled[untreated].mean(axis=0),
+            "dates": s.periods[s.start], "event_time": since, "gap": gap, "gap_n": n,
+            "placebo_gaps": np.array(placebo), "placebo_effects": s.sets[:, 0],
+            "statistic": e.statistic, "placebo_statistics": self._statistic(s.sets, s.noise),
+            "unit_effects": units[:, 0], "unit_misfits": np.sqrt(units[:, 1]),
+            "weights": weights, "checks": self._checks(s, e, units[s.who], without, show),
+        }
+
+    @staticmethod
+    def _donors(s: _Series, pool: np.ndarray) -> tuple[np.ndarray, float]:
+        """(average weight per unit, effect without each treated unit's main donor)."""
+        at, weights, effects = np.flatnonzero(pool), np.zeros(pool.size), []
+        for i, a in zip(s.who, s.start, strict=True):
+            w = _gap(s.Y[i], s.filled[at], a)[1]
+            weights[at] += w / s.who.size
+            if at.size > 2:
+                g, _ = _gap(s.Y[i], s.filled[np.delete(at, np.argmax(w))], a)
+                effects.append(np.nanmean(g[a:]))
+        return weights, float(np.mean(effects)) if effects else float("nan")
+
+    def _checks(
+        self, s: _Series, e: SyntheticEffect, each: np.ndarray, without: float,
+        show: Callable[[float], str],
+    ) -> list[tuple[str, bool | None, str]]:
+        def share(x: float) -> float:
+            return x / e.effect if e.effect else float("nan")
+
+        others = s.sets[np.isfinite(s.sets[:, 1]), 1]
+        usual = float(np.sqrt(np.median(others))) if others.size else float("nan")
+        close = e.misfit <= 2 * usual or e.misfit < abs(e.effect) / 4
+        out: list[tuple[str, bool | None, str]] = [(
+            "followed before", bool(close) if others.size else None,
+            f"before the start the mix misses the treated units by {show(e.misfit)} on average; "
+            f"{show(usual)} is usual among these units")]
+        # the periods a mix was fitted to hide a drift; those between an earlier start on
+        # paper and the real one show it, and a steady drift grows with the time that passes
+        early = self._earlier(s)
+        if early is None:
+            drift = share(float(each[:, 2].mean()))
+        else:
+            drift = share(early[0]) * s.periods.size / float(s.start.mean())
+        out.append((
+            "drift continued", bool(drift < 0.5),
+            "the gap was not growing like this before" if drift < 0.5 else
+            f"the gap was growing before; at that pace it explains {min(drift, 9.99):.0%} of this"))
+        name = "nothing at an earlier date"
+        if early is None:
+            out.append((name, None, "too few periods before the start to pretend an earlier one"))
+        else:
+            gap, p, ahead = early
+            fine = abs(gap) < abs(e.effect) / 4 or p > max(0.05, 1 / (e.n_placebos + 1))
+            judged = f"p = {p:.2g}" if np.isfinite(p) else "too few other units to judge that"
+            out.append((name, bool(fine) if np.isfinite(p) else None,
+                        f"pretending that it started {ahead:.0f} periods earlier gives "
+                        f"{show(gap)} for the time before it really did ({judged})"))
+        if np.isfinite(without):
+            out.append(("no single donor", bool(share(without) >= 0.5),
+                        f"{show(without)} without the most important donor of each treated unit"))
+        if len(each) > 2:
+            rest = (each[:, 0].sum() - each[:, 0]) / (len(each) - 1)
+            least = float(rest[np.argmin(rest * np.sign(e.effect))])
+            out.append(("no single treated unit", bool(share(least) >= 0.5),
+                        f"at least {show(least)} whichever treated unit is left out"))
+        return out
+
+    def _earlier(self, s: _Series) -> tuple[float, float, float] | None:
+        """Pretend that the policy started earlier, and stop looking when it really did.
+
+        (average gap in between, p-value, periods in between), None when the time before
+        the start is too short.
+        """
+        back = s.start - np.maximum(2, s.start // 3)
+        gaps = self._fit(s, s.who, back, s.start)
+        if gaps is None:
+            return None
+        early = _measure(gaps, back).mean(axis=0)
+        others = self._statistic(self._measure_sets(s, back, s.start), s.noise)
+        p = _rank_p(float(self._statistic(early, s.noise)), others[~np.isnan(others)])
+        return float(early[0]), p, float(np.median(s.start - back))

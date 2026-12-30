@@ -164,15 +164,20 @@ def _render_rdd(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
         ))
 
 
+def _gap(lead: dict, fig_dir: Path, stem: str) -> report_figures.FigurePaths:
+    """The reported pair of did or sc: distance to the comparison by time since the start."""
+    since = np.asarray(lead["event_time"], dtype=float)
+    start = (since[since < 0].max(initial=-1.0) + since[since >= 0].min(initial=0.0)) / 2
+    return report_figures.pretrend_plot(
+        since, lead["gap"], start, n=lead["gap_n"], out_dir=fig_dir, stem=stem,
+        ylabel=f"{lead['outcome']}: with the policy − expected without it",
+    )
+
+
 def _render_did(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
     """The reported pair around the policy's start, then every examined pair in its units."""
     lead = art["leads"][0]
-    since = np.asarray(lead["event_time"], dtype=float)
-    start = (since[since < 0].max(initial=-1.0) + since[since >= 0].min(initial=0.0)) / 2
-    _record(figs, "pretrend", report_figures.pretrend_plot(
-        since, lead["gap"], start, n=lead["gap_n"], out_dir=fig_dir, stem="did_pretrend",
-        ylabel=f"{lead['outcome']}: with the policy − expected without it",
-    ))
+    _record(figs, "pretrend", _gap(lead, fig_dir, "did_pretrend"))
     rows = [x["row"] for x in art["leads"]]
     rows = [r for r in rows if r["effect_in"] == lead["row"]["effect_in"]]
     _record(figs, "effect_forest", report_figures.effect_forest(
@@ -216,11 +221,8 @@ def _render_iv(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
 
 
 def _render_sc(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Treated-minus-synthetic gap per period around t0."""
-    _record(figs, "gap_plot", report_figures.pretrend_plot(
-        art["times"], art["gaps"], art["t0"], out_dir=fig_dir, stem="sc_gap",
-        ylabel="treated − synthetic gap",
-    ))
+    """Average distance of the treated units to their synthetic controls."""
+    _record(figs, "gap_plot", _gap(art["leads"][0], fig_dir, "sc_gap"))
 
 
 def _render_bunching(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
