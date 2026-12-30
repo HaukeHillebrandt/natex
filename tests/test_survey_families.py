@@ -35,11 +35,9 @@ Stochastic calibration (>= 5 seeds each during implementation; one pinned):
 
 from __future__ import annotations
 
-import importlib.util
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_iv import make_iv_synthetic
@@ -262,24 +260,6 @@ def test_sc_aggregates_two_ever_treated_units(tmp_path):
 # ---------------------------------------------------------------- dee
 
 
-def test_dee_gate_no_gp_extra(monkeypatch, tmp_path):
-    """find_spec -> None for torch/gpytorch: dee never runs and the reason
-    names the extra. With find_spec real and torch actually absent (core-only
-    CI) the same skip holds through the identical predicate."""
-    real = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util, "find_spec",
-        lambda name, *a: None if name in ("torch", "gpytorch") else real(name, *a),
-    )
-    df = pd.DataFrame(np.random.default_rng(0).normal(size=(250, 4)),
-                      columns=[f"x{i}" for i in range(4)])
-    res = survey(df, rng=np.random.default_rng(1), out_dir=tmp_path / "out")
-    dee = res.families["dee"]
-    assert dee.status == "skipped"
-    assert 'natex-discovery[gp]' in dee.reason
-    assert dee.applicability["heuristic"]["status"] == "inapplicable"
-
-
 def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
     """Issue #34: ``placebo_passed`` is None (not True) for a vacuous battery;
     the rdd gate must not misread that null as a FAILED battery — a scan that
@@ -328,12 +308,7 @@ def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
 def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     """Runtime gate on top of applicability: rdd forced to 'null' => dee is
     skipped with the exact no-validated-discovery reason (cheap unit — no
-    scan, no GP; runs in every environment via the find_spec stub)."""
-    real = importlib.util.find_spec
-    monkeypatch.setattr(  # make dee applicable even without the gp extra
-        importlib.util, "find_spec",
-        lambda name, *a: object() if name in ("torch", "gpytorch") else real(name, *a),
-    )
+    scan, no GP)."""
     monkeypatch.setitem(
         RUNNERS, "rdd",
         lambda *a, **k: FamilyResult(family="rdd", status="null",
@@ -348,18 +323,14 @@ def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     assert dee.reason == "no validated rdd discovery to debias"
 
 
-@pytest.mark.skipif(importlib.util.find_spec("torch") is None
-                    or importlib.util.find_spec("gpytorch") is None,
-                    reason="gp extra not installed")
 def test_dee_runs_after_credible_rdd(tmp_path):
-    """When rdd is credible on the synthetic, dee actually executes and lands
-    on credible|null (a degenerate surface is an honest null, never a crash).
+    """When rdd is credible on the synthetic, dee executes in every environment. On 400
+    rows it finds too few places, and says so instead of calling a number credible.
 
     q must be >= 19: the +1-rank scan p has floor 1/(q+1), so q=9 can never
     clear ALPHA=0.05. Calibrated across survey seeds 0-4 on
     make_synthetic(n=400, px=2, pz=2, zeta=8.0, DGP seed 0) with budget
-    q=19/k=30: rdd credible (p=0.05) on 5/5 seeds; dee reached an honest
-    null (2 usable experiments < 3) on 5/5. Survey seed 0 pinned.
+    q=19/k=30: rdd credible (p=0.05) on 5/5 seeds. Survey seed 0 pinned.
     """
     ds, _ = make_synthetic(n=400, px=2, pz=2, zeta=8.0, kind="binary",
                            rng=np.random.default_rng(0))
@@ -367,10 +338,9 @@ def test_dee_runs_after_credible_rdd(tmp_path):
                  budget={"q": 19, "k": 30})
     assert res.families["rdd"].status == "credible", res.families["rdd"].reason
     dee = res.families["dee"]
-    # a degenerate experiment ensemble is "could not fit", never a null
-    assert dee.status in {"credible", "inconclusive"}, dee.reason
-    assert "w_debias" in dee.key_numbers
-    assert dee.key_numbers["n_experiments"] >= 0
+    assert dee.status == "inconclusive", dee.reason
+    assert "at least 3" in dee.reason
+    assert dee.key_numbers["n_places"] < 3 and "effect" not in dee.key_numbers
 
 
 # ---------------------------------------------------------------- guidance

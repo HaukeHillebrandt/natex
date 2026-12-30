@@ -9,7 +9,6 @@ never over dataset content. No predicate in this module accepts a DataFrame.
 
 from __future__ import annotations
 
-import importlib.util
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Callable
@@ -140,14 +139,6 @@ def _min_rows(n: int) -> Callable[[IntakeProfile, DatasetSpec | None, DeclaredIn
     return check
 
 
-def _gp_extra_installed(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
-    # Environment predicate, still content-blind: checks installed packages only.
-    return (
-        importlib.util.find_spec("torch") is not None
-        and importlib.util.find_spec("gpytorch") is not None
-    )
-
-
 # ---------------------------------------------------------------------------
 # Requirement builders.
 # ---------------------------------------------------------------------------
@@ -219,13 +210,6 @@ _REQ_DECLARED_THRESHOLD = Requirement(
     description="a declared bunching threshold (--threshold COL=VALUE)",
     user_suppliable=True,
     check=_has_declared_threshold,
-)
-
-_REQ_GP_EXTRA = Requirement(
-    key="needs_gp_extra",
-    description='the gp extra is not installed (pip install "natex-discovery[gp]")',
-    user_suppliable=False,
-    check=_gp_extra_installed,
 )
 
 
@@ -364,7 +348,6 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             _REQ_BINARY_TREATMENT,
             _REQ_NUMERIC_FORCING,
             _REQ_OUTCOME,
-            _REQ_GP_EXTRA,
         ),
     ),
 )
