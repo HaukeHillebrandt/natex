@@ -16,6 +16,7 @@ from natex.dee.noise import log_se2_bias, log_se2_measurement_var, smooth_noise
 from natex.dee.observational import (
     ObservationalEstimator,
     TLearner,
+    comparable_rows,
     default_factory,
     experiment_crossfit_cate,
 )
@@ -44,6 +45,7 @@ __all__ = [
     "balance_filter",
     "buffered_folds",
     "buffered_stacking_weights",
+    "comparable_rows",
     "dee_debias",
     "default_factory",
     "experiment_crossfit_cate",

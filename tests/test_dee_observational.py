@@ -20,6 +20,7 @@ from natex.dee.observational import (
     ObservationalEstimator,
     TLearner,
     _assign_folds,
+    comparable_rows,
     default_factory,
     experiment_crossfit_cate,
 )
@@ -324,3 +325,29 @@ def test_crossfit_requires_outcome_and_rng():
     ds = make_dataset(Z, T, rng.normal(size=300))
     with pytest.raises(ValueError, match="Generator"):
         experiment_crossfit_cate(ds, result, default_factory(np.random.default_rng(0)), None)
+
+
+@pytest.mark.parametrize("rule, low, high", [
+    ("every row follows the cutoff", 0.0, 0.05),
+    ("7% break it on either side", 0.85, 1.0),
+    ("nobody below the cutoff, 60% above", 0.35, 0.5),
+    ("a coin", 1.0, 1.0),
+])
+def test_comparable_rows_have_a_counterpart(rule, low, high):
+    """A plain comparison needs treated and untreated rows that look alike. Where the
+    cutoff decides alone there are none, and the learner answers all the same."""
+    rng = np.random.default_rng(0)
+    Z, u = rng.normal(size=(2000, 2)), rng.random(2000)
+    above = Z[:, 0] > 0.2
+    T = {"every row follows the cutoff": above, "7% break it on either side": above ^ (u < 0.07),
+         "nobody below the cutoff, 60% above": above & (u < 0.6), "a coin": u < 0.5}[rule]
+    rows = comparable_rows(make_dataset(Z, T.astype(float), u), rng)
+    assert low <= rows.mean() <= high
+    if rule.startswith("nobody"):
+        assert np.mean(rows == above) > 0.95
+
+
+def test_no_row_is_comparable_when_all_are_untreated():
+    rng = np.random.default_rng(1)
+    Z = rng.normal(size=(300, 2))
+    assert not comparable_rows(make_dataset(Z, np.zeros(300), Z[:, 0]), rng).any()

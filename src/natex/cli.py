@@ -1081,14 +1081,7 @@ def debias(
         nothing = np.full(mean.shape[0], np.nan)
         return {"mean": mean, "sd": nothing if posterior is None else np.sqrt(posterior.var)}
 
-    mix, avg = res.mixture, res.average
-    average = {"raw": res.average_raw}
-    if avg is not None:
-        effect, sd = float(avg.mean[0]), float(np.sqrt(avg.var[0]))
-        average |= {
-            "debiased": float(avg.post_a.mean[0]), "direct": float(avg.post_b.mean[0]),
-            "effect": effect, "sd": sd, "ci": [effect - 1.96 * sd, effect + 1.96 * sd],
-        }
+    mix, average = res.mixture, res.average_effect()
     payload = _clean(
         {
             "params": {"k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
@@ -1141,11 +1134,13 @@ def debias(
         typer.echo("fewer than 3 places have a clear jump: do not trust the corrected effect")
     if "reason" in diag:
         typer.echo(f"degenerate: {diag['reason']}")
+    elif not diag["share_comparable"]:
+        typer.echo("no average effect: the forcing columns settle the treatment of every row")
     else:
         typer.echo(
-            f"average effect over the rows: plain comparison {res.average_raw:.3f}, corrected "
-            f"{average['effect']:.3f} (95% interval {average['ci'][0]:.3f} to "
-            f"{average['ci'][1]:.3f}); w_debias={res.weights.w_debias:.2f} "
+            f"average effect over the rows: plain comparison {average['plain']:.3f}, corrected "
+            f"{average['effect']:.3f} (95% interval {average['ci_low']:.3f} to "
+            f"{average['ci_high']:.3f}); w_debias={res.weights.w_debias:.2f} "
             f"({res.weights.strategy})"
         )
     typer.echo(f"results: {out / 'dee_result.json'}")

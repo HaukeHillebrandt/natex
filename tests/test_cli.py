@@ -483,7 +483,7 @@ def test_debias_smoke(tmp_path):
             assert all(v is not None for v in vals), f"{key}.{stat} not finite"
     assert payload["params"]["m_prime_used"] == 20  # 10 candidates from each half of the rows
     average = payload["average"]
-    assert average["ci"][0] < average["effect"] < average["ci"][1]
+    assert average["ci_low"] < average["effect"] < average["ci_high"]
     assert min(average["debiased"], average["direct"]) <= average["effect"]
     assert average["effect"] <= max(average["debiased"], average["direct"])
 

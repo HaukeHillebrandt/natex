@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from scipy import stats
 
 from natex.data.spec import Dataset
 from natex.dee.bma import (
@@ -68,6 +69,7 @@ from natex.dee.gp import GPPosterior, HeteroskedasticGP, _require_rng
 from natex.dee.noise import smooth_noise
 from natex.dee.observational import (
     ObservationalEstimator,
+    comparable_rows,
     default_factory,
     experiment_crossfit_cate,
 )
@@ -104,9 +106,29 @@ class DEEResult:
     cate_debiased: np.ndarray  # cate_raw - gp_bias posterior mean at query
     cate_direct: np.ndarray  # gp_direct posterior mean at query
     mixture: MixturePosterior | None  # over query points, variances only
-    average_raw: float  # full-fit obs estimator averaged over a sample of observed rows
+    average_raw: float  # full-fit obs estimator averaged over observed, comparable rows
     average: MixturePosterior | None  # the same average as the two models see it (one "point")
     diagnostics: dict[str, Any]
+
+    def average_effect(self, alpha: float = 0.05) -> dict[str, float]:
+        """The average effect over the comparable rows with its ``1 - alpha`` interval; NaN
+        when it could not be computed. ``plain`` is the uncorrected comparison, ``debiased``
+        and ``direct`` are what the two models say, ``effect`` weighs them.
+
+        The interval uses t quantiles: a handful of places says little about how much
+        places differ, and the fit takes its best guess of that for the truth.
+        """
+        out = dict.fromkeys(("effect", "se", "ci_low", "ci_high", "debiased", "direct"),
+                            float("nan"))
+        out["plain"] = self.average_raw
+        if self.average is not None:
+            effect, se = float(self.average.mean[0]), float(np.sqrt(self.average.var[0]))
+            reach = se * float(stats.t.isf(alpha / 2, np.count_nonzero(self.used) - 1))
+            out |= {"effect": effect, "se": se,
+                    "ci_low": effect - reach, "ci_high": effect + reach,
+                    "debiased": float(self.average.post_a.mean[0]),
+                    "direct": float(self.average.post_b.mean[0])}
+        return out
 
 
 def _model_weights(
@@ -154,7 +176,9 @@ def dee_debias(
     Parameters
     ----------
     query : (m, d) query points in RAW forcing units (standardized internally);
-        None for a random sample of at most 500 observed rows.
+        None for a random sample of at most 500 observed rows with a counterpart
+        (:func:`~natex.dee.observational.comparable_rows`), the same rows over
+        which the average effect is taken.
     discoveries : experiments from :func:`~natex.dee.vknn.honest_experiments`,
         used as they are, or a ``LoRD3Result`` or any sequence of ``Discovery``
         objects, which are repaired into experiments here. Discoveries that were
@@ -166,7 +190,8 @@ def dee_debias(
         core-deps T-learner via ``default_factory(rng)``.
     weighting : "stacking" (default; buffered predictive stacking) | "loo" | "mll".
     smooth_noise_stage1 : when True (default), SE^2 pass through the chi-square
-        measurement-model GP (``smooth_noise``, df = n_used - 4); when False,
+        measurement-model GP (``smooth_noise``, df = n_used - 4, with the luck in
+        the treatment jump); when False,
         raw HC1 SE^2 are used directly.
     balance_alpha : placebo-battery level for the balance filter; ``None``
         disables the filter entirely.
@@ -239,7 +264,10 @@ def dee_debias(
     if used.any():
         if smooth_noise_stage1:
             df = np.array([float(e.n_used - 4) for e in effects])
-            noise_var[used] = smooth_noise(centers[used], se2[used], df[used], rng=rng)
+            jump_t = np.array([e.first_stage_t for e in effects])
+            noise_var[used] = smooth_noise(
+                centers[used], se2[used], df[used], rng=rng, first_stage_t=jump_t[used]
+            )
         else:
             noise_var[used] = se2[used]
 
@@ -323,13 +351,19 @@ def dee_debias(
         ]
 
     # --- predictions at the query points and on average ---------------------------
-    model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
-    rows = np.sort(rng.choice(dataset.n, min(dataset.n, _AVERAGED_ROWS), replace=False))
+    comparable = np.flatnonzero(comparable_rows(dataset, rng))
+    diagnostics["share_comparable"] = comparable.size / dataset.n
+    rows = np.sort(rng.choice(comparable, min(comparable.size, _AVERAGED_ROWS), replace=False))
     if query is None:
         res.query = dataset.Z[rows]
+        if rows.size == 0:
+            diagnostics["reason"] = "the forcing columns settle the treatment of every row"
+            return res
+    model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
     at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows]
     res.cate_raw = np.asarray(model.predict_cate(at), dtype=float)
-    res.average_raw = float(np.mean(model.predict_cate(rows_std)))
+    if rows.size:
+        res.average_raw = float(np.mean(model.predict_cate(rows_std)))
     direct = res.gp_direct.posterior(at, full_cov=False)
     res.cate_direct = direct.mean
     if both:
@@ -341,6 +375,7 @@ def dee_debias(
         res.mixture = mixture_posterior(
             GPPosterior(mean=res.cate_debiased.copy(), var=bias.var), direct, w
         )
+    if both and rows.size:
         bias_mean, bias_var = res.gp_bias.average(rows_std)
         direct_mean, direct_var = res.gp_direct.average(rows_std)
         res.average = mixture_posterior(
