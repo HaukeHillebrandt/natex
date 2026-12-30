@@ -264,6 +264,9 @@ time series is answered by the same two questions (an interrupted time series).
 - **One correction** (Benjamini-Hochberg) covers all outcomes, cutoffs and both questions.
 - **Several cutoffs in one column** are told apart: each is judged on the rows between its
   neighbours.
+- **Small tables need a clearer change.** With fewer than 50 rows, or fewer than 20 different
+  values of a measured running variable, chance alone gets below 5% in up to 10% of tables.
+  There a change takes a corrected p of 0.01, and what lies between is `inconclusive`.
 
 A clear change at the point becomes `credible` only if none of this speaks against it:
 
@@ -293,13 +296,24 @@ rows. Declare all results of the policy as outcomes.
 The family tests all rows together. If the policy applies to one group only, use
 `natex kink --design dik --group COL`.
 
-Measured on data without a break at the named point (60 to 100 tables each): `credible` in 0
-to 5% for straight, curved, saturating and exponential relations, wages by experience,
-autocorrelated series, random walks and panels; before, up to 100%. Measured with a real
-one (40 to 60 tables each): 100% for jumps of one standard deviation across people and of
-five along time, 97% for a benefit kink, 73% for a bend of 0.3 standard deviations per month
-in 120 months, 55% for a slope that changes by 0.06 standard deviations per unit in 1,000
-rows over a range of 100. Small bends need many rows.
+How often is it wrong? `credible` came out in 0 to 5% of tables without a break at the named
+point: straight, curved, saturating and exponential relations, wages by experience,
+autocorrelated series, random walks, panels, a jump a few months away, and rows that differ
+between the sides (42 settings, 60 to 100 tables each; before, up to 100%). With 10 to 16
+different values it was 0 to 2%.
+
+How often does it find a real change? (60 tables each unless noted)
+
+| Planted change | Found |
+|---|---|
+| Jump of 1 standard deviation, 1,000 people | 98% |
+| Jump of 5 standard deviations, 120 months | 100% |
+| Claims bend where the benefit is capped: 1.3 standard deviations per 10% of the wage range, 2,000 people | 95% |
+| The same with realistic wages: 1.6 standard deviations per 1,000 of wage, 1,500 people (40 tables) | 80% |
+| Bend of 0.3 standard deviations per month, 120 months | 73% |
+| Bend of 0.06 standard deviations per unit over a range of 100, 1,000 people | 55% |
+
+Small bends need many rows.
 
 ## Bunching: do people pile up at a threshold?
 
