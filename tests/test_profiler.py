@@ -115,7 +115,8 @@ def test_a_number_with_few_values_can_carry_a_cutoff():
     p = profile(df)
     assert p.forcing_candidates == ["age"] and p.treatment_candidates == ["insured"]
     assert set(p.not_scanned) == {"stars", "note", "empty", "same", "topic", "fee"}
-    assert p.not_scanned["stars"].startswith("only 4 different numbers")
+    assert p.not_scanned["stars"] == ("only 4 different numbers: nothing to jump along, used as an "
+                                      "outcome, and as a treatment only if you declare it")
     assert p.not_scanned["fee"] == (
         "only 2 different numbers, one of them in fewer than 5 rows, used as an outcome")
     assert p.not_scanned["note"] == "names or free text"

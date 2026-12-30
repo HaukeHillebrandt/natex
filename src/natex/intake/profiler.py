@@ -231,9 +231,10 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str]) -
             out[c.name] = "the same value in every row"
         elif c.is_numeric and not c.is_code:
             if c.n_unique < FEW_VALUES and not c.is_binary:
-                why = ": nothing to jump along" if c.n_unique > 2 else \
-                    f", one of them in fewer than {FEW} rows"
-                out[c.name] = f"only {c.n_unique} different numbers{why}, used as an outcome"
+                out[c.name] = f"only {c.n_unique} different numbers" + (
+                    ": nothing to jump along, used as an outcome, and as a treatment only if you "
+                    "declare it" if c.n_unique > 2 else
+                    f", one of them in fewer than {FEW} rows, used as an outcome")
             elif c.counts_rows and not c.is_binary:
                 out[c.name] = "numbers the rows in their order, so it is no outcome"
         else:
