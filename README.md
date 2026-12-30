@@ -217,7 +217,8 @@ and the excluded columns with reasons. Plan mode also writes the results bundle 
 `--backend null` is deterministic and offline. `--backend agent` writes each question as
 a JSON file under `out/guidance/requests/` and waits for the answer file, so a coding agent
 can serve as the analyst at no API cost. `--backend anthropic|gemini` use the APIs. Guidance
-orders the search and annotates results; the statistics are identical with and without it.
+chooses and orders what is tested and comments on results; it never computes or changes a
+statistic.
 
 `natex datasets [--root PATH]` (default `NATEX_DATA`) lists the registered benchmark
 datasets with found/missing status and fetch instructions.

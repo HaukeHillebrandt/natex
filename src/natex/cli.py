@@ -1251,21 +1251,22 @@ def instruments(
     ),
     honest: bool = typer.Option(
         True, "--honest/--no-honest",
-        help="select on a discovery half, estimate on the other (post-selection guarantee)",
+        help="select on one half of the rows, estimate on the other",
     ),
     lam: str = typer.Option("plugin", help="plugin|cv|<positive float>"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
-    """Belloni-style instrument selection (+ honest 2SLS/J/AR estimation block).
+    """Choose instruments from many candidates with the Lasso, then estimate with them.
 
-    Runs :func:`natex.iv.pipeline.discover_instruments`: plug-in Lasso
-    first-stage selection over the candidate pool (reads only treatment, pool
-    and controls), then — when ``--outcome`` is given — 2SLS with HC1 SEs,
-    the Anderson-Rubin/Fieller confidence set and the Hansen J diagnostic on
-    the estimation half. Writes ``out/instruments.json`` (NaN serialized as
-    null, never 0). ``--no-honest`` selects and estimates on the full sample
-    and records the post-selection caveat string in the payload.
+    One half of the rows picks the instruments that move the treatment, without reading the
+    outcome. With ``--outcome``, the other half then gives the 2SLS effect, the
+    Anderson-Rubin interval (valid for weak instruments) and, with several instruments, the
+    test whether they agree (Hansen J). Rows that share one draw of an instrument stay in the
+    same half, and errors count such groups instead of rows. A single instrument needs no
+    choice, so all rows are used. ``--no-honest`` picks and estimates on all rows and says so
+    in the file. Writes ``out/instruments.json``. The survey (``--instrument``) does the same
+    for every treatment and outcome, with a verdict.
     """
     df = pd.read_csv(csv)
     controls_list = [c.strip() for c in controls.split(",")] if controls else None
