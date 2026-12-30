@@ -30,6 +30,7 @@ from natex.data.parse import (
     blanks_missing,
     code_text,
     dates_to_decimal_years,
+    decimal_comma,
     decimal_year_to_date,
     is_calendar_counter,
     is_code,
@@ -428,6 +429,7 @@ def build_table(
     support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
     table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
     seen: dict[bytes, Variable] = {}
+    comma = decimal_comma(df)
 
     def add(v: Variable) -> None:
         sig = np.nan_to_num(v.values, nan=-9.87e99).tobytes()
@@ -486,7 +488,7 @@ def build_table(
         if pd.api.types.is_numeric_dtype(s):
             number = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         else:
-            number = parse_numbers(s)
+            number = parse_numbers(s, comma)
         coded = number is not None and distinct > 2 and is_code(name, number)
         if coded:
             if distinct == n_present:

@@ -23,7 +23,7 @@ def format_number(x: float) -> str:
             return f"{x / size:.3g} {word}"
     if x >= 1000:  # four digits stay together: they are often years
         return f"{x:,.0f}" if round(x) >= 10_000 else f"{x:.0f}"
-    if x >= 10 or abs(x - round(x)) < 1e-9:
+    if x >= 10 or abs(x - round(x, 2)) < 1e-9:  # a wage of 4.25 is not 4.2
         return f"{x:.3g}"
     return f"{x:.2g}"
 

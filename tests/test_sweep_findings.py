@@ -306,7 +306,7 @@ def test_round_numbers_inside_the_interval_are_preferred():
 
 
 def test_numbers_and_sentences_are_typeset():
-    assert format_number(-3.21) == "\u22123.2"
+    assert format_number(-3.214) == "\u22123.2"
     assert format_number(-12000) == "\u221212,000"
     df = pd.DataFrame({"district": np.repeat([f"d{i}" for i in range(24)], 12),
                        "year": np.tile(np.arange(2000, 2012), 24)})
