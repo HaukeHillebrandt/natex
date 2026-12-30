@@ -66,8 +66,10 @@ def test_values_are_read_like_columns():
     assert read_value("2022") == 2022.0 and read_value(3) == 3.0
     assert read_value("2020-07-02") == pytest.approx(2020.5)
     assert read_value("2023Q2") == pytest.approx(2023.0 + 90 / 365)
-    with pytest.raises(ValueError, match="neither a number nor a date"):
-        read_value("soon")
+    assert read_value("$1,200") == 1200.0 and read_value("12%") == 12.0  # as in the tables
+    for nothing in ("soon", "nan", float("nan"), "inf", ""):
+        with pytest.raises(ValueError, match="neither a number nor a date"):
+            read_value(nothing)
     assert read_value("202007") == 202007.0  # a sum of money, unless the column holds dates
     assert read_value("202007", date=True) == read_value("2020-07-01")
     assert read_value(20200702, date=True) == pytest.approx(2020.5)

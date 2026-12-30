@@ -531,16 +531,17 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
 
 
 def read_value(raw: object, date: bool = False) -> float:
-    """A number or a date ("2022-11-30", "May 2023", "2023Q2") on the scale of the tables.
+    """A number or a date ("$1,200", "2022-11-30", "2023Q2") on the scale of the tables.
 
     ``date`` says that the column holds dates, so that 202305 is May 2023 there as well.
     """
     try:
         value = float(raw)  # type: ignore[arg-type]
-        when = _coded_dates(np.array([value])) if date else None
-        return value if when is None else float(when[0])
+        read = [_coded_dates(np.array([value]))] if date else []
     except (TypeError, ValueError):
-        when = parse_dates(pd.Series([str(raw)]))
-    if when is None or not np.isfinite(when[0]):
+        value, cell = np.nan, pd.Series([str(raw)])
+        read = [parse_dates(cell), parse_numbers(cell)]
+    value = next((float(x[0]) for x in read if x is not None), value)
+    if not np.isfinite(value):
         raise ValueError(f"neither a number nor a date: {raw!r}")
-    return float(when[0])
+    return value
