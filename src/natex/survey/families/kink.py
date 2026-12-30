@@ -150,7 +150,7 @@ class _Point:
 
     @property
     def unit(self) -> np.ndarray | None:
-        return None if self.timed else self.table.cluster
+        return self.table.repeated(self.column)
 
     def values(self, key: str) -> np.ndarray:
         """A column as it is compared along the running variable."""
