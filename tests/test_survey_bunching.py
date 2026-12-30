@@ -110,6 +110,7 @@ def test_a_lasting_jump_in_the_number_of_rows_is_not_bunching():
     assert "not what bunching looks like" in res.reason
     assert res.key_numbers["jump_p"] <= 0.001
     assert art[0]["finding"].grade in ("strong", "moderate")
+    assert art[0]["headline"] == "The number of rows drops at v = 50"  # and not a pile
 
 
 def test_a_wage_is_no_date_because_month_is_in_its_name():

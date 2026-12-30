@@ -496,15 +496,24 @@ class _Answer:
         return bool(np.isfinite(self.test.p_value))
 
     @property
+    def headline(self) -> str:
+        """What is seen, in one line: the title of a figure."""
+        t, p = self.test, self.point
+        if self.finding is not None:
+            return self.finding.headline
+        if self.changed and t.kind == "kink":
+            sides = "before and after" if p.timed else "below and above"
+            return f"The trend in {t.target} is not the same {sides} {p.words}"
+        here = p.where[0].lower() + p.where[1:]
+        return f"{t.target} changes {here}" if self.changed else (
+            f"No clear change in {t.target} {here}")
+
+    @property
     def sentence(self) -> str:
         if self.finding is None:
-            t, p = self.test, self.point
-            what = f"{t.target} changes at {p.words}" if t.kind == "jump" else (
-                f"The trend in {t.target} is not the same "
-                f"{'before and after' if p.timed else 'below and above'} {p.words} "
-                f"({self.size.left:+.2g} and {self.size.right:+.2g} {self.row()['effect_in']})")
-            return f"{what}, {self.why}."
-        return (f"{self.finding.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
+            sizes = f" ({self.size.left:+.2g} and {self.size.right:+.2g} {self.row()['effect_in']})"
+            return f"{self.headline}{sizes if self.test.kind == 'kink' else ''}, {self.why}."
+        return (f"{self.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
                 f"corrected for all questions {self.q:.2g}; {self.why}.")
 
     def row(self) -> dict:
@@ -545,10 +554,10 @@ class _Answer:
         lines = getattr(self.size, "lines", None) or tuple(
             f.evidence.get("lines", {}).values() if f is not None else ())
         bend = regression_kink(y, x, policy_kink=1.0, cutoff=p.c, bandwidth=h, clusters=p.unit)
-        return {"key": p.key, "column": p.column, "outcome": t.target, "kind": t.kind,
-                "running": x, "outcome_values": y, "cutoff": p.c, "bandwidth": h, "lines": lines,
-                "estimate": bend if t.kind == "kink" else None, "verdict": self.verdict,
-                "corrected_p": self.q, "table": p.table, "finding": f}
+        return {"key": p.key, "headline": self.headline, "column": p.column, "outcome": t.target,
+                "kind": t.kind, "running": x, "outcome_values": y, "cutoff": p.c, "bandwidth": h,
+                "lines": lines, "estimate": bend if t.kind == "kink" else None,
+                "verdict": self.verdict, "corrected_p": self.q, "table": p.table, "finding": f}
 
 
 def _measure(point: _Point, t: Test) -> LocalFit:
