@@ -65,7 +65,10 @@ def test_shuffling_or_deleting_the_outcomes_leaves_the_discovery_unchanged():
     rng = np.random.default_rng(3)
     df = scholarship(2)
     df["scholarship"] = rng.binomial(1, np.where(df["score"] >= 70, 0.9, 0.1))
-    outcomes = ["gpa", "graduated"]
+    # every job is held by grant holders only or by others only, like a school that is treated
+    df["job"] = [f"job {i + 20 * grant}" for i, grant in
+                 zip(rng.integers(0, 20, 300), df["scholarship"], strict=True)]
+    outcomes = ["gpa", "graduated", "job"]
     mixed = df.assign(**{c: rng.permutation(df[c]) for c in outcomes})
 
     def places(table):

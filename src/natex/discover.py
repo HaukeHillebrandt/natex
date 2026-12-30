@@ -473,8 +473,14 @@ class _Discontinuities:
         self.designs: dict[int, Design] = {}  # by the identity of the boundary
 
     @cached_property
+    def older(self) -> pd.DataFrame:
+        """What the search may see: everything but the declared outcomes. A job that only
+        treated people hold would otherwise look like the unit that was treated."""
+        return self.frame.drop(columns=list(self.declared & set(self.frame.columns)))
+
+    @cached_property
     def table(self) -> ColumnTable:
-        return build_table(self.frame)
+        return build_table(self.older)
 
     def _column(self, name: str) -> np.ndarray:
         return pd.to_numeric(self.frame[name], errors="coerce").to_numpy(
@@ -488,7 +494,7 @@ class _Discontinuities:
     def _unit(self, treatment: str, forcing) -> np.ndarray | None:
         t = self._column(treatment)
         if treatment not in self.groups:
-            self.groups[treatment] = groupings(self.table, self.frame, t, self.unit)
+            self.groups[treatment] = groupings(self.table, self.older, t, self.unit)
         if self.unit is not None:
             return next(iter(self.groups[treatment]), None)
         return units(self.groups[treatment], t, [self._variable(z).values for z in forcing])
