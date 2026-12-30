@@ -1,0 +1,106 @@
+"""The whole sweep: planted effects come back, noise stays quiet."""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import natex
+from natex.sweep.runner import sweep
+
+
+def _planted(n=2500, seed=0):
+    """An eligibility rule, a reform that hits one region, and a dozen distractors."""
+    rng = np.random.default_rng(seed)
+    score = rng.uniform(0, 100, n)
+    day = rng.integers(0, 3650, n)
+    year = 2010 + day / 365.25
+    region = rng.choice(list("ABCDE"), n)
+    df = pd.DataFrame({
+        "score": score,
+        "scholarship": np.where(score >= 70, "yes", "no"),
+        "enrolled": pd.to_datetime("2010-01-01") + pd.to_timedelta(day, "D"),
+        "region": region,
+        "earnings": 30 + 0.1 * score + 6 * (score >= 70) + rng.normal(0, 4, n),
+        "commute": 40 + 9.0 * ((region == "B") & (year >= 2015)) + rng.normal(0, 6, n),
+    })
+    for k in range(6):
+        df[f"noise{k}"] = rng.normal(size=n)
+    return df
+
+
+@pytest.fixture(scope="module")
+def planted():
+    return sweep(_planted(), rng=np.random.default_rng(1), replicas=199)
+
+
+def test_nobody_names_a_treatment_and_both_planted_effects_come_back(planted):
+    leads = [(f.test.design, f.test.running, f.test.target, f.test.group) for f in planted.findings]
+    assert ("rd", "score", "earnings", None) in leads
+    assert ("did", "enrolled", "commute", "region = B") in leads
+    rd = next(f for f in planted.findings if f.test.target == "earnings")
+    assert rd.grade == "strong" and rd.headline.endswith("score = 70")
+    assert any("scholarship" in a for a in rd.also)  # the rule behind the cutoff is named
+
+
+def test_an_assignment_rule_is_not_sold_as_an_effect(planted):
+    assert not any(f.test.target == "scholarship" and f.test.running == "score"
+                   for f in planted.findings)
+    assert planted.rules == {("score", "scholarship"): [pytest.approx(70, abs=0.2)]}
+
+
+def test_every_question_is_logged_with_its_answer_or_the_reason_it_has_none(planted):
+    t = planted.tests
+    assert {"design", "running", "target", "kind", "cutoff", "p_value", "q_value", "reason",
+            "stage"} <= set(t.columns)
+    assert len(t) > 400 and t["reason"].notna().eq(t["p_value"].isna()).all()
+    assert (t.loc[t.p_value.notna(), "q_value"] >= t.loc[t.p_value.notna(), "p_value"]).all()
+
+
+def test_distractors_stay_out(planted):
+    noise = [f for f in planted.findings if "noise" in f"{f.test.target} {f.test.running}"]
+    assert len(noise) <= 1
+
+
+def test_pure_noise_yields_nothing_strong():
+    found = 0
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        df = pd.DataFrame(rng.normal(size=(600, 6)), columns=list("uvwxyz"))
+        df["flag"] = rng.integers(0, 2, 600)
+        df["day"] = pd.to_datetime("2020-01-01") + pd.to_timedelta(rng.integers(0, 900, 600), "D")
+        found += len(sweep(df, rng=np.random.default_rng(seed), replicas=199).findings)
+    assert found <= 1
+
+
+def test_a_date_known_in_advance_is_tested_separately():
+    out = sweep(_planted(n=1500, seed=3), rng=np.random.default_rng(1), replicas=199,
+                at=[("enrolled", "2015-01-01", "zoning reform")], designs=["did"])
+    known = out.tests[out.tests.stage == "known"]
+    hit = known.sort_values("p_value").iloc[0]
+    assert (hit.group, hit.target, hit.label) == ("region = B", "commute", "zoning reform")
+    assert hit.q_value < 0.01
+    assert any("zoning reform" in f.sentence for f in out.findings)
+
+
+def test_results_do_not_depend_on_the_number_of_workers():
+    df = _planted(n=500, seed=2).drop(columns=[f"noise{k}" for k in range(5)])
+    a = sweep(df, rng=np.random.default_rng(1), replicas=99, workers=1)
+    b = sweep(df, rng=np.random.default_rng(1), replicas=99, workers=2)
+    pd.testing.assert_frame_equal(a.tests, b.tests)
+
+
+def test_public_entry_point_and_plain_json(planted, tmp_path):
+    assert natex.sweep is sweep
+    path = planted.save(tmp_path)
+    data = json.loads((path / "findings.json").read_text())
+    assert data["findings"][0]["headline"] and data["rows"] == 2500
+    assert (path / "tests.csv").exists()
+
+
+def test_impossible_requests_fail_loudly():
+    with pytest.raises(ValueError, match="no column"):
+        sweep(_planted(n=100), at=[("nonsense", 1, None)])
+    out = sweep(pd.DataFrame({"a": [1, 2, 3]}))
+    assert out.findings == [] and any("nothing" in n for n in out.notes)

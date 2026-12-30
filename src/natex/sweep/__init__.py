@@ -1,1 +1,1 @@
-"""Exhaustive sweep: every column, every running variable, every design."""
+"""Exhaustive search of any table for causal evidence: :func:`natex.sweep.runner.sweep`."""
