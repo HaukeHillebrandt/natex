@@ -246,7 +246,125 @@ def test_an_exact_rule_is_the_policy_and_never_an_outcome():
     assert res.key_numbers["effect_per_unit_of_policy"] == pytest.approx(0.8, abs=0.15)
 
 
+def benefit_rule(rng, noise=1.0):
+    """The benefit is 60% of the wage up to 2,500; it alone drives both outcomes."""
+    wage = np.round(rng.lognormal(np.log(3000), 0.45, 1500))
+    benefit = np.round(0.6 * np.minimum(wage, 2500), 2)
+    length = 10 + 4 * benefit / 1500 - 0.0004 * wage + rng.normal(0, noise, 1500)
+    return table(wage=wage, benefit=benefit, claim_length=length.round(1),
+                 total_paid=np.round(4 * benefit * length + rng.normal(0, 300, 1500)),
+                 age=rng.integers(20, 60, 1500))
+
+
+@pytest.mark.parametrize("declared", [
+    {}, {"treatment": "benefit"}, {"outcomes": ("claim_length", "total_paid")},
+    {"outcomes": ("claim_length", "total_paid"), "treatment": "benefit"}])
+def test_the_policy_is_not_held_against_its_own_effect(declared):
+    """Among people with the same benefit nothing changes at the cutoff: that is what a benefit
+    that causes the change looks like. The other outcome of the same policy is no objection
+    either. Both used to count as failed checks, or even as proof that the rows differ."""
+    found = 0
+    for seed in range(6):
+        res, _ = ask(benefit_rule(np.random.default_rng(seed)), {"wage": 2500.0}, seed, **declared)
+        found += res.status == "credible"
+        for row in res.diagnostics["tests"]:
+            assert "benefit" not in row["why"] and row["checks"].get("other variables", True) is not False
+    assert found >= 5
+
+
+def test_another_outcome_that_explains_the_change_is_named():
+    """Nobody said that age is no outcome. Then its bend counts as a finding, but the reader must
+    hear that the bend in the claims is gone among people of the same age."""
+    rng = np.random.default_rng(4)
+    wage = rng.uniform(0, 100, 2000)
+    age = 30 + 0.3 * np.minimum(wage, 60) + rng.normal(0, 2, 2000)
+    df = table(wage=wage, age=age, claim_length=0.5 * age + rng.normal(size=2000))
+    res, _ = ask(df, {"wage": 60.0})
+    row = next(t for t in res.diagnostics["tests"]
+               if (t["outcome"], t["kind"]) == ("claim_length", "kink"))
+    assert row["verdict"] == "credible", row["why"]
+    assert "mostly gone among rows with the same age" in row["why"]
+
+
+def test_a_change_that_fails_its_checks_is_not_called_no_change():
+    """The report said "no outcome clearly changes" next to a corrected p of 0.0005."""
+    rng = np.random.default_rng(3)
+    wage = rng.uniform(0, 100, 2000)
+    df = table(wage=wage, benefit=np.minimum(0.5 * wage, 30),
+               claim_length=(wage > 40) * 6 - 0.05 * wage + rng.normal(size=2000))
+    res, _ = ask(df, {"wage": 60.0})  # the claims jump at 40, not at 60
+    row = res.diagnostics["tests"][0]
+    assert res.status == "design" and row["changed"] and row["verdict"] == "null", res.reason
+    assert "benefit follows a rule that bends" in res.reason
+    assert "the clearer break in claim_length is at" in res.reason
+    assert "no outcome clearly changes" not in res.reason
+
+
 # ------------------------------------------------------------------ what cannot be asked
+
+
+def test_the_answer_names_the_point_that_was_named():
+    """Grades are whole numbers: the rule starts at 9, and the report said "a jump at 8"."""
+    rng = np.random.default_rng(12)
+    grade = rng.integers(0, 15, 2000)
+    res, art = ask(table(grade=grade, score=0.05 * grade + (grade >= 9) + rng.normal(size=2000)),
+                   {"grade": 9.0})
+    assert res.status == "credible", res.reason
+    assert res.reason.startswith("A jump in score at grade = 9.")
+    assert art["cutoffs"][0]["finding"].headline == "A jump in score at grade = 9"
+
+
+def test_a_change_without_a_measurable_size_is_inconclusive():
+    """With four survey years after the reform no trend fits there: the report said "goes from
+    n/a just before to n/a just after"."""
+    rng = np.random.default_rng(13)
+    year = np.repeat(np.arange(2005, 2015), 80)
+    income = 5 + 0.05 * (year - 2005) + 1.5 * (year >= 2011) + rng.normal(size=800)
+    res, _ = ask(table(year=year, income=income), {"year": 2011.0})
+    assert res.status == "inconclusive", res.reason
+    assert "size cannot be measured" in res.reason and "n/a" not in res.reason
+
+
+@pytest.mark.parametrize("few, values, rows", [("30 rows", None, 30),
+                                               ("12 different values", 12, 1000)])
+def test_small_tables_need_a_clearer_change(few, values, rows):
+    """With 30 rows, or 12 school grades, chance alone was called credible in 6 to 10% of the
+    tables. What is not clear enough there is inconclusive, and a clear jump is still found."""
+    def make(rng, jump=0.0):
+        x = rng.uniform(0, 12, rows) if values is None else rng.integers(0, values, rows)
+        return table(x=x, y=0.05 * x + jump * (x >= 7) + rng.normal(size=rows))
+
+    status = []
+    for seed in range(60):
+        res, _ = ask(make(np.random.default_rng(seed)), {"x": 7.0}, seed)
+        status.append(res.status)
+        if 0.01 < res.key_numbers["corrected_p"] <= 0.05:
+            assert res.status == "inconclusive", res.reason
+            assert f"with only {few}" in res.reason and "it takes 0.01" in res.reason
+    assert status.count("inconclusive") >= 1 and status.count("credible") <= 1
+    jump = 4.0 if values is None else 1.0
+    assert credible(lambda rng: make(rng, jump), {"x": 7.0}, range(10)) >= 8
+
+
+def test_a_column_with_two_values_has_no_cutoff():
+    rng = np.random.default_rng(15)
+    flag = rng.integers(0, 2, 300)
+    res, _ = ask(table(flag=flag, y=flag + rng.normal(size=300)), {"flag": 0.5})
+    assert res.status == "inconclusive" and "only 2 different values" in res.reason
+
+
+def test_a_copy_of_the_running_variable_leaves_nothing_to_test():
+    x = np.random.default_rng(16).uniform(0, 100, 500)
+    res, _ = ask(table(x=x, copy=2 * x + 1), {"x": 50.0})
+    assert res.status == "needs_input"
+    assert "copy follows x exactly" in res.reason
+
+
+def test_the_running_variable_is_not_its_own_policy():
+    """Said by mistake as --treatment x --cutoff x=60; it used to rule out every effect."""
+    x, y = bend(np.random.default_rng(17))
+    res, _ = ask(table(x=x, y=y), {"x": 60.0}, treatment="x")
+    assert res.status == "credible", res.reason
 
 
 def test_unusable_cutoffs_say_why():

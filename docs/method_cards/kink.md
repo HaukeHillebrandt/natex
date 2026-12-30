@@ -272,7 +272,7 @@ A clear change at the point becomes `credible` only if none of this speaks again
 | The outcome does not break more clearly somewhere else (1.5% of the range is close enough) | `null`, with the place of the clearer break |
 | A bend is not just the shadow of a jump at the same point, or the reverse | `null` |
 | The number of rows does not jump at the cutoff (measured variables only) | `null`: rows may have chosen their side |
-| No column that is not an outcome changes there and takes the change with it | `null`, with its name |
+| No column that is neither outcome nor policy changes there and takes the change with it | `null`, with its name |
 | A bend along time is abrupt, not a smooth curve | `inconclusive`: nothing ties it to the date |
 | The checks of the sweep (other bandwidths, placebo cutoffs, held-out half, and more) | `null` when two or more fail; one failure is reported with the verdict |
 
@@ -280,9 +280,15 @@ A clear change at the point becomes `credible` only if none of this speaks again
 schedule, an age limit) is the policy itself and never an outcome. Its own change at the
 cutoff is the first stage. When policy and outcome both bend, the ratio of the two bends is
 reported as the effect of one unit of the policy, with its Fieller interval: this is the
-fuzzy or sharp RKD above. When the policy bends but no outcome moves, the verdict is
+fuzzy or sharp RKD above. When the policy bends but no outcome clearly moves, the verdict is
 `design`. When the column declared as treatment does not change at the cutoff, the change in
 the outcome is not its effect, and the verdict is `null`.
+
+**What is held fixed.** Never the policy: that the change is gone among people with the same
+benefit speaks for the benefit, not against it. Another outcome that takes the change with it
+is named but does not count as a failed check, because the policy may have caused both. When
+you declare outcomes, every column that you do not declare counts as a description of the
+rows. Declare all results of the policy as outcomes.
 
 The family tests all rows together. If the policy applies to one group only, use
 `natex kink --design dik --group COL`.

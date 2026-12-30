@@ -45,6 +45,8 @@ from natex.sweep.runner import sweep
 
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
 SORTED = 0.01  # a jump in the number of rows this clear means that rows chose their side
+FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
+STRICT = 0.01  # under a corrected p of 0.05 in up to 10% of tables: then it takes this
 ENOUGH_UNITS = 20  # with fewer repeatedly observed units their differences look like changes
 MOST = 12  # changes examined per point, clearest first
 NAN = float("nan")
@@ -130,9 +132,11 @@ class _Point:
     close: list[float]  # named cutoffs too near to be told apart from this one
     problem: str | None = None  # why nothing can be said
     sorting: float = NAN  # p-value of a jump in the number of rows (measured variables only)
+    rules: set[str] = field(default_factory=set)  # columns that follow the running variable
+    fixed: list[str] = field(default_factory=list)  # columns that are neither outcome nor policy
     policy: _Policy | None = None  # the first stage
     tests: list[Test] = field(default_factory=list)
-    found: dict[tuple[str, str], tuple[Test, Finding | None]] = field(default_factory=dict)
+    found: dict[tuple[str, str], Test] = field(default_factory=dict)
     left_out: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -156,6 +160,15 @@ class _Point:
     def where(self) -> str:
         return ("In " if self.running.transform == "date" else "At ") + self.words
 
+    def fair(self, t: Test) -> ColumnTable:
+        """The table for checking one change: without the policy and without the other outcomes.
+
+        They change because of the policy. A change that is gone among rows with the same benefit
+        speaks for the benefit, not against it.
+        """
+        keep = {t.running, t.target, t.group, *self.fixed}
+        return replace(self.table, variables=[v for v in self.table.variables if v.key in keep])
+
     def job(self, *targets: str) -> Job:
         return Job("its" if self.timed else "rd", self.running.key, targets, at=self.c)
 
@@ -177,6 +190,9 @@ def _point(
             hi = min(hi, o)
     c = float(np.log10(value)) if r.transform == "log10" and value > 0 else value
     p = _Point(key, column, value, c, table.blank(column, ~((raw >= lo) & (raw < hi))), close)
+    if r.kind == "binary":
+        p.problem = f"{column} has only 2 different values"
+        return p
     here = np.isfinite(p.running.values)
     if not (p.running.values[here] < c).any() or not (p.running.values[here] >= c).any():
         p.problem = "there are no rows on one side of it"
@@ -276,11 +292,10 @@ def _first_stage(
     One level of a text column with several (an age band) is no policy: some band always
     begins there.
     """
-    x, sources = _raw(point.running), [v.source for v in point.table.variables]
+    sources = [v.source for v in point.table.variables]
     columns = [point.table[k] for k in declared] or [
-        v for v in point.table.of_kind("numeric", "binary") if v.source not in design
-        and (v.kind == "numeric" or sources.count(v.source) == 1)
-        and _follows(x, _raw(v)) is not None]
+        v for v in point.table.of_kind("numeric", "binary") if v.key in point.rules
+        and v.source not in design and (v.kind == "numeric" or sources.count(v.source) == 1)]
     tried = [q for q in (_change_in(point, v, rng) for v in columns) if q is not None]
     return next((q for q in tried if q.kind is not None), tried[0] if tried and declared else None)
 
@@ -296,7 +311,7 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
     for k in targets:
         v = point.table[k]
         rel = relations(replace(point.table, variables=[r, v]))
-        if _follows(_raw(r), _raw(v)) is not None or (r.key, k) in rel.rules:
+        if k in point.rules or (r.key, k) in rel.rules:
             point.left_out[k] = f"follows {point.column} exactly: a rule or a copy, not an outcome"
         elif not rel.linked(r.key, k):
             ask.append(k)
@@ -309,15 +324,13 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
                     designs=("rd", "its"), targets=ask, rng=rng)
         names = [f.name for f in fields(Test)]
         point.tests = [Test(**{n: row[n] for n in names}) for row in res.tests.to_dict("records")]
-        lead = {id(f.test): f for f in res.findings}
-        point.found = {(t.target, t.kind): (t, lead.get(id(t)))
-                       for e in res.events for t in e.members}
+        point.found = {(t.target, t.kind): t for e in res.events for t in e.members}
         point.left_out |= {k: "a policy that units adopt one after the other, not an outcome"
                            for k in ask if k not in {t.target for t in point.tests}}
     if rising:
         more = run_job(point.table, point.job(*rising), rng)
         point.tests += more
-        point.found |= {(t.target, t.kind): (t, None) for t in more if t.p_value <= ALPHA}
+        point.found |= {(t.target, t.kind): t for t in more if t.p_value <= ALPHA}
     if point.tests and not any(np.isfinite(t.p_value) for t in point.tests):
         point.problem = point.tests[0].reason
 
@@ -351,7 +364,7 @@ def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
     """
     other = "jump" if t.kind == "kink" else "kink"
     twin = point.found.get((t.target, other))
-    if twin is None or twin[0].p_value > t.p_value or t.design == "did":
+    if twin is None or twin.p_value > t.p_value or t.design == "did":
         return False
     x, y = point.running.values, point.table[t.target].values
     (level, slope), (new_level, new_slope) = _measure(point.table, replace(t, kind="jump")).lines
@@ -362,8 +375,8 @@ def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
 
 
 def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng) -> str | None:
-    """A column that is no outcome, changes at the point too, and takes most of the change in the
-    outcome with it when rows are compared at equal values of that column."""
+    """The column that changes at the point too and takes most of the change in the outcome with
+    it when rows are compared at equal values of that column."""
     if point.timed:  # any other trend would do that
         return None
     x, y = point.running.values, point.table[t.target].values
@@ -383,7 +396,7 @@ def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng
     return worst
 
 
-def _judge(point: _Point, t: Test, f: Finding, fixed: list[str], rng) -> tuple[str, str]:
+def _judge(point: _Point, t: Test, f: Finding, rng: np.random.Generator) -> tuple[str, str]:
     """(verdict, reason) for a change that is there: does it belong to the named point?"""
     failed = {c.name: c.detail for c in f.checks if c.passed is False}
     policy = point.policy
@@ -398,16 +411,22 @@ def _judge(point: _Point, t: Test, f: Finding, fixed: list[str], rng) -> tuple[s
     if point.sorting <= SORTED:
         return "null", (f"but the number of rows jumps there too (p = {point.sorting:.2g}): rows "
                         "may have chosen their side")
-    why = _explained_by(point, t, f.effect.bandwidth, fixed, rng)
+    why = _explained_by(point, t, f.effect.bandwidth, point.fixed, rng)
     if why is not None:
         return "null", (f"but {why} changes there too, and among rows with the same {why} the "
-                        f"change is mostly gone: the rows on the two sides differ (if {why} is the "
-                        "policy, declare it as the treatment)")
+                        "change is mostly gone: the rows on the two sides differ in it (if it is "
+                        "the policy, declare it as the treatment; if it is another result of the "
+                        "policy, as an outcome)")
     if t.design == "its" and t.kind == "kink" and "sharp" in failed:
         return "inconclusive", f"but {failed['sharp']}, so nothing ties the bend to that date"
     if f.grade == "weak":
         return "null", f"but {'; '.join(failed.values())}"
     against = list(failed.values())
+    twins = [k for k, kind in point.found if kind == t.kind and k != t.target]
+    other = _explained_by(point, t, f.effect.bandwidth, twins, rng)
+    if other is not None:
+        against.append(f"mostly gone among rows with the same {other}, which is an objection "
+                       f"unless {other} is a result of the policy as well")
     if policy is not None and (policy.kind, t.kind) == ("kink", "jump"):
         against.append(f"{policy.column} only bends there, which cannot make {t.target} jump")
     return "credible", ("against it: " + "; ".join(against) if against
@@ -498,21 +517,33 @@ def _measure(table: ColumnTable, t: Test) -> LocalFit:
                      rho=t.rho if np.isfinite(t.rho) else 0.0)
 
 
-def _answer(point: _Point, t: Test, q: float, fixed: list[str], rng) -> _Answer:
+def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answer:
     if not np.isfinite(t.p_value):
         return _Answer(point, t, q, Effect(NAN, NAN, (NAN, NAN), NAN, NAN), "inconclusive",
                        f"could not be tested: {t.reason}")
     if (t.target, t.kind) not in point.found or q > ALPHA:
         return _Answer(point, t, q, _measure(point.table, t))
-    clearer = sum(o.p_value < t.p_value for o, _ in point.found.values())
-    t, finding = point.found[t.target, t.kind]
+    x = point.running.values[np.isfinite(point.table[t.target].values)]
+    rows, values = np.isfinite(x).sum(), np.unique(x[np.isfinite(x)]).size
+    if not point.timed and (rows < FEW_ROWS or values < FEW_VALUES) and q > STRICT:
+        few = f"{rows} rows" if rows < FEW_ROWS else f"{values} different values of {point.column}"
+        return _Answer(point, t, q, _measure(point.table, t), "inconclusive", (
+            f"with only {few} chance does that too often (corrected p = {q:.2g}, and here it "
+            f"takes {STRICT:g})"), changed=True)
+    clearer = sum(o.p_value < t.p_value for o in point.found.values())
+    t = point.found[t.target, t.kind]
     a = _Answer(point, t, q, _measure(point.table, t), "inconclusive",
                 f"only the {MOST} clearest changes at a point are examined", changed=True)
     if clearer < MOST:
+        here = (point.c, point.c)  # the words must name this point, not a round one next to it
         try:
-            a.finding = finding or examine(point.table, t, rng)
-            a.size = a.finding.effect
-            a.verdict, a.why = _judge(point, t, a.finding, fixed, rng)
+            f = examine(point.fair(t), replace(t, cutoff_ci=here, gap=here), rng)
+            if np.isfinite(f.effect.estimate):
+                a.finding, a.size = f, f.effect
+                a.verdict, a.why = _judge(point, t, f, rng)
+            else:
+                a.why = ("its size cannot be measured: there are too few different values of "
+                         f"{point.column} on one side")
         except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
             a.why = f"it could not be checked: {e}"
     return a
@@ -538,7 +569,9 @@ def _verdict(points: list[_Point], answers: list[_Answer]) -> tuple[str, str]:
     usable = next((p for p in points if p.problem is None and p.policy is not None
                    and p.policy.kind is not None and not p.sorting <= SORTED), None)
     if usable is not None:
-        return "design", f"{usable.where} {usable.policy.words}, but {none}.{tail}"
+        first = f"{usable.where} {usable.policy.words}"
+        return "design", (f"{first}. {head.sentence}" if head is not None and head.changed
+                          else f"{first}, but {none}.") + tail
     if head is not None and head.changed:
         return head.verdict, head.sentence + tail
     if done:
@@ -576,7 +609,7 @@ def run_kink(
         return list(dict.fromkeys(v.key for n in names for v in table.variables
                                   if n in (v.source, *v.aliases) and v.transform != "reported"))
 
-    policy = keys([declared.treatment] if declared.treatment else [])
+    policy = keys({declared.treatment} - {None, *axes})
     targets = [k for k in keys(outcome_columns(intake, df, declared, exclude=axes))
                if k not in policy]
     design = {*axes, declared.unit, declared.time, table.panel and table.panel.unit}
@@ -590,14 +623,20 @@ def run_kink(
               for key, (col, value) in named.items()]
     for p in points:
         if p.problem is None:
+            x = _raw(p.running)
+            p.rules = {v.key for v in p.table.of_kind("numeric", "binary")
+                       if v.key != p.running.key and _follows(x, _raw(v)) is not None}
+            p.fixed = [k for k in fixed if k not in p.rules]
             p.policy = _first_stage(p, policy, design, fam_rng)
             _ask(p, targets, fam_rng)
-    if not targets and all(p.policy is None or p.policy.kind is None for p in points):
-        return FamilyResult("kink", "needs_input", NO_OUTCOME_REASON, diagnostics=diagnostics)
     asked = [(p, t) for p in points for t in p.tests]
+    if not asked and not any(p.problem or p.policy and p.policy.kind for p in points):
+        why = dict.fromkeys(f"{k} {w}" for p in points for k, w in p.left_out.items())
+        return FamilyResult("kink", "needs_input", "; ".join(why) or NO_OUTCOME_REASON,
+                            diagnostics=diagnostics)
     pooled = benjamini_hochberg(np.array([t.p_value for _, t in asked]))
     order = ("credible", "inconclusive", "null")
-    answers = sorted((_answer(p, t, float(q), fixed, fam_rng) for (p, t), q in zip(asked, pooled)),
+    answers = sorted((_answer(p, t, float(q), fam_rng) for (p, t), q in zip(asked, pooled)),
                      key=lambda a: (not a.tested, not a.changed, order.index(a.verdict),
                                     a.test.p_value if a.tested else 2.0))
     status, reason = _verdict(points, answers)
