@@ -91,11 +91,19 @@ class FirstStage:
     size: float  # what that does to the treatment
 
     @property
-    def relevant(self) -> bool:
-        # A judge whose other cases were treated more often must treat this one more often too.
-        backwards = self.names[0].endswith(OTHER_ROWS) and len(self.names) == 1
-        return (self.relation.f >= _WEAK_F_THRESHOLD and self.relation.p <= 0.01
-                and not (backwards and self.relation.r < 0))
+    def weakness(self) -> str | None:
+        """Why these instruments cannot show an effect of the treatment, or None."""
+        f, p = self.relation.f, self.relation.p
+        if not np.isfinite(f):
+            return "too few rows, or nothing varies"
+        if f < _WEAK_F_THRESHOLD:
+            return f"first stage F = {f:.2g}; at least {_WEAK_F_THRESHOLD:.0f} is needed"
+        if p > 0.01:
+            return (f"first stage F = {f:.2g}, but so few independent draws carry it that it could "
+                    f"be chance, p = {p:.2g}")
+        if self.names[0].endswith(OTHER_ROWS) and len(self.names) == 1 and self.relation.r < 0:
+            return "the more often the others are treated, the less often this one is"
+        return None
 
 
 @dataclass(frozen=True)
@@ -247,11 +255,23 @@ def is_flag(v: np.ndarray) -> bool:
     return bool(np.isin(v[np.isfinite(v)], (0.0, 1.0)).all())
 
 
-def _is_copy(a: np.ndarray, b: np.ndarray) -> bool:
+def _is_copy(a: np.ndarray, b: np.ndarray, bands: bool = False) -> bool:
+    """Is one column only another way to write the other: in other units, or as its logarithm?
+
+    With ``bands`` also as a coarser or finer version of it: passed or failed
+    for a score, hours of attendance for attended.
+    """
     ok = np.isfinite(a) & np.isfinite(b)
     if ok.sum() < 3 or np.ptp(a[ok]) == 0 or np.ptp(b[ok]) == 0:
         return False
-    return bool(abs(np.corrcoef(a[ok], b[ok])[0, 1]) > _COPY)
+    a, b = a[ok], b[ok]
+    r = float(np.corrcoef(a, b)[0, 1])
+    if abs(r) > _COPY or abs(r) < 0.1:
+        return abs(r) > _COPY
+    if bands:
+        a = a if r > 0 else -a
+        return bool(np.all(np.diff(a[np.lexsort((a, b))]) >= 0))
+    return bool(abs(stats.spearmanr(a, b)[0]) > _COPY)
 
 
 def _stage(treatment: str, columns: dict[str, np.ndarray], t: np.ndarray, codes: np.ndarray,
@@ -383,7 +403,7 @@ def study_instruments(
             stages.append(_stage(t, columns, values[t], codes, strata))
     stages.sort(key=lambda s: (-abs(np.nan_to_num(s.relation.r)), s.treatment))
     pairs = []
-    for stage in [s for s in stages if s.relevant][:MAX_TREATMENTS]:
+    for stage in [s for s in stages if s.weakness is None][:MAX_TREATMENTS]:
         t = values[stage.treatment]
         for outcome in outcomes:
             y = values[outcome]
@@ -396,7 +416,7 @@ def study_instruments(
     for pair, q in zip(pairs, benjamini_hochberg([
             _NAN if p.problem else p.estimate.ar_p for p in pairs]), strict=True):
         pair.q = float(q)
-    silent = {*pool, unit, within, *(c for name in pool for c in levels[name].labels)}
+    silent = {*instruments, unit, within, *(c for name in pool for c in levels[name].labels)}
     texts = {str(c): pd.factorize(df[c])[0][rows] for c in df.columns
              if c not in silent and not pd.api.types.is_numeric_dtype(df[c])}
     _check_other_columns(table, texts, pairs, values, silent, rows, strata, set(known_outcomes))
@@ -447,6 +467,7 @@ def _check_other_columns(
     harmless.
     """
     found: dict[tuple, dict[str, Check]] = {}
+    restated: dict[tuple[str, str], bool] = {}
     for pair in pairs:
         names = pair.stage.names
         key = (*names, pair.treatment if any(n.endswith(OTHER_ROWS) for n in names) else "")
@@ -458,13 +479,17 @@ def _check_other_columns(
         pair.checked = {name: c.relation for name, c in checks.items()}
         q = dict(zip(checks, benjamini_hochberg([c.relation.p for c in checks.values()]),
                      strict=True))
-        pair.related = {
-            name: float(q[name]) for name in sorted(q, key=lambda name: (q[name], name))
-            if q[name] <= ALPHA and not any(_is_copy(checks[name].values, values[c]) for c in own)}
-        for name, p in pair.related.items():
+        for name in sorted(q, key=lambda name: (q[name], name)):
             c = checks[name]
-            what = f"whether {c.column} is reported" if c.gaps else c.column
-            pair.related_columns.setdefault(what, p)
+            if not q[name] <= ALPHA:
+                continue
+            for role in own:
+                if (name, role) not in restated:
+                    restated[name, role] = _is_copy(c.values, values[role], bands=True)
+            if not any(restated[name, role] for role in own):
+                pair.related[name] = float(q[name])
+                what = f"whether {c.column} is reported" if c.gaps else c.column
+                pair.related_columns.setdefault(what, float(q[name]))
         others = [c for c in checks.values() if c.column not in own]
         pair.checked_columns = list(dict.fromkeys(
             c.column for c in others if np.isfinite(c.relation.p)))

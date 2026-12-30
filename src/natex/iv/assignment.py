@@ -51,6 +51,8 @@ class Assignment:
 
     def inside(self, other: Assignment) -> bool:
         """Does every group lie within one group of ``other`` (counties within states)?"""
+        if self.by_date and other.by_date and self.column == other.column:
+            return self.n_groups >= other.n_groups  # longer stretches of the same time will do
         known = (self.codes >= 0) & (other.codes >= 0)
         a, b = self.codes[known], other.codes[known]
         return np.unique(a * (other.codes.max() + 1) + b).size == np.unique(a).size
@@ -133,7 +135,8 @@ def find_assignment(
         both = known & (codes >= 0)
         if name == instrument or name in after:
             continue
-        if not 1 < codes.max() + 1 < 0.8 * n or both.sum() < 0.9 * known.sum():
+        # two rows per value at least: a measured figure repeats now and then by chance
+        if not 1 < codes.max() + 1 <= n / 2 or both.sum() < 0.9 * known.sum():
             continue
         fits = _one_draw_each(codes[both], z[both], baseline)
         # Numbers restate a trial arm (1, 2, 3). Next to 40 rainfall figures, 40 incomes do not.
@@ -143,8 +146,8 @@ def find_assignment(
             labels.add(str(name))
         if fits:
             add(codes, name, f"{instrument} is the same for all rows with the same {name}")
-        elif fits is None:
-            varying[name] = codes
+        elif fits is None and (codes.max() > 1 or not pd.api.types.is_numeric_dtype(df[name])):
+            varying[name] = codes  # 0 and 1 are an answer, not the names of two places
     for time in sorted(t for t in times if t in varying):
         for name in (c for c in varying if c not in times):
             a, b = varying[name], varying[time]

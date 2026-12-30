@@ -302,6 +302,37 @@ def test_an_instrument_with_a_national_part_is_compared_within_the_year():
 # ---------------------------------------------------------------------------------------
 
 
+def test_other_ways_to_write_a_role_are_no_second_thing_moved():
+    # The hours behind "attended", the logarithm of the score and its bands move because the
+    # treatment and the outcome do. In a fish market the price stood next to its logarithm and
+    # passed for a second way from the waves to the sales.
+    rng = np.random.default_rng(31)
+    df = _lottery(rng, effect=1.0)
+    df["hours"] = np.where(df.attended == 1, rng.integers(5, 60, len(df)), 0)
+    df["log_math"] = np.log(df.math)
+    df["passed"] = (df.math > 55).astype(float).where(df.math.notna())
+    r = _run(df, ["won_lottery"], **DECLARED)
+    assert r.status == "credible", r.reason
+    # What only winners get is another matter: a second gift is a second way.
+    df["laptop"] = ((df.won_lottery == 1) & (rng.random(len(df)) < 0.5)).astype(int)
+    r = _run(df, ["won_lottery"], **DECLARED)
+    assert r.status == "inconclusive" and "also moves laptop" in r.reason
+
+
+def test_a_strong_first_stage_from_a_handful_of_states_says_what_is_missing():
+    # F = 16 "but at least 10 is needed" was no help.
+    rng = np.random.default_rng(33)
+    df = _states(rng, 40, 30)
+    policy = pd.factorize(df.state)[0] < 3
+    df["d"] = (df.d + 0.9 * policy + rng.normal(size=len(df)) > 1).astype(int)
+    df["z"] = policy.astype(int)
+    r = _run(df, ["z"], treatment="d", outcomes=["y"])
+    first = r.diagnostics["first_stages"][0]
+    assert first["F"] > 10 and first["p"] > 0.01
+    assert r.status == "inconclusive" and "so few independent draws carry it" in r.reason
+    assert "at least 10" not in r.reason
+
+
 @pytest.mark.parametrize("named", [True, False])
 def test_what_else_a_county_has_is_checked(named):
     # Rich counties open the office longer, and riches raise the score; enrolling does nothing.
@@ -411,6 +442,23 @@ def test_instruments_drawn_by_state_and_by_year_do_not_share_one_analysis():
     r = _run(df, ["law", "state_rule"], **OVER_TIME)
     assert r.diagnostics["selected"] == ["state_rule"]
     assert "cut across each other" in r.diagnostics["dropped_instruments"]["law"]
+    assert "law was not used: it has to be declared on its own" in r.reason
+    assert "law" not in r.diagnostics["other_columns"]["moved"]  # it is no covariate either
+
+
+def test_two_series_on_one_clock_are_used_together():
+    # The waves of today and of yesterday share their dates, however fast each of them changes.
+    rng = np.random.default_rng(32)
+    storm = rng.normal(size=401)
+    for i in range(1, 401):
+        storm[i] += 0.5 * storm[i - 1]
+    demand = rng.normal(size=400)
+    price = storm[1:] + storm[:-1] + demand + rng.normal(size=400)
+    df = pd.DataFrame({"week": np.arange(400), "waves": storm[1:] + storm[:-1], "wind": storm[1:],
+                       "price": price, "sales": 2 * demand - 0.5 * price})
+    r = _run(df, ["waves", "wind"], treatment="price", outcomes=["sales"])
+    assert r.diagnostics["selected"] == ["waves", "wind"], r.reason
+    assert r.status == "credible" and r.key_numbers["ar_ci_low"] < -0.5 < r.key_numbers["ar_ci_high"]
 
 
 def test_two_declared_instruments_use_every_state():

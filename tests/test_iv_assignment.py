@@ -113,6 +113,16 @@ def test_a_policy_by_state_and_year_is_grouped_by_state():
     assert "state and year" in found.how
 
 
+def test_years_since_winning_are_drawn_by_person():
+    # Milwaukee's school vouchers: "years since selected" is fixed by who was selected and when
+    # he applied. That made two draws, the winners and the losers, out of 990 children.
+    rng = np.random.default_rng(12)
+    df = _people(rng, 990)
+    df["selected"], df["applied_year"] = rng.integers(0, 2, 990), rng.integers(1990, 1994, 990)
+    df["selected_years"] = df.selected * (1994 - df.applied_year)
+    assert find_assignment(df, "selected_years", times=["applied_year"]).by_row
+
+
 def test_rows_of_one_panel_unit_belong_together():
     rng = np.random.default_rng(5)
     df = pd.DataFrame({"firm": np.repeat([f"f{k}" for k in range(40)], 12),
@@ -159,6 +169,18 @@ def test_a_value_shared_by_everybody_on_a_date_is_drawn_by_date():
         assert found.n_groups <= 2 and "changes so slowly over year" in found.how, name
     # Without knowing what a year is, nobody can see this.
     assert find_assignment(df, "world_price", unit="country").n_groups == 30
+
+
+def test_a_column_that_hardly_repeats_does_not_name_the_draws():
+    # A change in unemployment had 563 values in 714 rows, and equal values never differed in a
+    # rare rule. The rule was not drawn by the change in unemployment for all that.
+    rng = np.random.default_rng(11)
+    df = pd.DataFrame({"change": rng.normal(0, 2.5, 700).round(2)})
+    assert 0.6 < df.change.nunique() / 700 < 0.8
+    single = np.flatnonzero(~df.change.duplicated(keep=False))
+    df["rule"] = 0
+    df.loc[rng.choice(single, 25, replace=False), "rule"] = 1
+    assert find_assignment(df, "rule").by_row
 
 
 def test_numbers_of_the_places_that_drew_do_not_restate_the_draw():

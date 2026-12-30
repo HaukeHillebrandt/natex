@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.estimate.iv2sls import _WEAK_F_THRESHOLD, IVEstimate
 from natex.data.parse import name_words
+from natex.estimate.iv2sls import IVEstimate
 from natex.intake.analyst import IntakeReport
-from natex.iv.assignment import OTHER_ROWS
+from natex.iv.assignment import OTHER_ROWS, clock
 from natex.iv.pipeline import complete
 from natex.iv.study import (
     AS_DECLARED,
@@ -131,7 +131,8 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
                  f"else that acts on {y}. ")
     if moved:
         text += (f"{z} also {moves} {_list(moved)}. " + (
-            f"If that was settled before, {z} {was} not handed out blindly. " if columns else
+            f"If {'that' if len(moved) == 1 else 'any of that'} was settled before, {z} {was} not "
+            "handed out blindly. " if columns else
             "The rows that do report it are then no fair comparison. "))
     text += f"The effect of {t} on {y} that follows, {_estimate(pair.estimate)}, cannot be trusted"
     if apart or columns:
@@ -255,6 +256,8 @@ def run_iv(
     def result(status: str, reason: str, **numbers) -> FamilyResult:
         if dropped:
             diagnostics["dropped_instruments"] = dropped
+            if "level" in diagnostics:  # the others were used
+                reason += "".join(f" {c} was not used: it {why}." for c, why in dropped.items())
         return FamilyResult(
             family="iv", status=status, reason=reason, key_numbers=numbers,
             diagnostics=diagnostics,
@@ -304,7 +307,7 @@ def run_iv(
     diagnostics["first_stages"] = [
         {"treatment": s.treatment, "instruments": s.names, "F": s.relation.f, "p": s.relation.p,
          "r": s.relation.r} for s in study.stages]
-    relevant = [s for s in study.stages if s.relevant]
+    relevant = [s for s in study.stages if s.weakness is None]
     if not relevant:
         target = declared.treatment if given else "any column that could be the treatment"
         text = f"{_list(pool)} {'does' if len(pool) == 1 else 'do'} not clearly move {target}"
@@ -315,10 +318,7 @@ def run_iv(
         if study.stages:
             best = max(study.stages, key=lambda s: np.nan_to_num(s.relation.f, nan=-1.0))
             numbers["first_stage_F"] = best.relation.f
-            if np.isfinite(best.relation.f):
-                text += (f" (first stage F = {best.relation.f:.2g}"
-                         f"{'' if given else f' at best, for {best.treatment}'}; at least "
-                         f"{_WEAK_F_THRESHOLD:.0f} is needed)")
+            text += f" ({'' if given else f'at best {best.treatment}: '}{best.weakness})"
         return result("inconclusive", f"{text}, so nothing follows about its effects.{hint}",
                       **numbers)
     if not study.pairs:
@@ -329,7 +329,7 @@ def run_iv(
 
     others = df.iloc[study.rows].reset_index(drop=True)
     # "parents_years" sounds like a clock, but 12 years of school are no date
-    times = {c for c in times if c in numeric
+    times = {c for c in times if c in numeric and np.isfinite(clock(df[c])).any()
              and not (name_words(c) & {"year", "years"} and df[c].max() < 1000)}
     judged = [(pair, *_judge(pair, others, study, given, known, times)) for pair in study.pairs]
     # A finding first, then what looks like one but fails a check, then a design without an effect.
