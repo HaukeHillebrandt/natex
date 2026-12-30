@@ -17,6 +17,7 @@ _ALLOWED_PROFILE_ATTRS = {
     "panel_candidates",
     "forcing_candidates",
     "treatment_candidates",
+    "level_candidates",
 }
 
 
@@ -54,6 +55,7 @@ class _RecordingProfile:
         "panel_candidates": [],
         "forcing_candidates": [],
         "treatment_candidates": [],
+        "level_candidates": [],
     }
 
     def __init__(self) -> None:
@@ -126,8 +128,19 @@ def test_no_bunching_hyphenation_traps():
 def test_kink_cutoff_requirement_is_user_suppliable():
     req = next(r for r in FAMILIES["kink"].requirements if r.key == "needs_declared_cutoff")
     assert req.user_suppliable is True
-    assert req.description == "no pre-declared cutoff (kink is candidate evaluation, not discovery)"
+    assert "--cutoff COL=VALUE" in req.description
     assert req.check(_dummy_profile(), None, DeclaredInputs(cutoffs={"score": 10.0})) is True
+
+
+def test_the_texts_promise_no_check_that_is_not_made():
+    """Kink spoke of a "clear, robust slope change", iv of a "stable" estimate, bunching of
+    "counts near the threshold", dee of "trustworthy" debiasing: nothing checked these."""
+    text = " ".join(f"{f.title} {f.description} {f.caveat}" for f in FAMILIES.values())
+    for claim in ("robust", "is stable", "trustworthy", "near the threshold", "policy kink",
+                  "guarantee"):
+        assert claim not in text, claim
+    for name in ("kink", "bunching"):  # they test what is known; the search is elsewhere
+        assert "natex sweep" in FAMILIES[name].description
 
 
 def test_gp_requirement_names_install_hint():

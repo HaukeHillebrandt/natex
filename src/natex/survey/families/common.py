@@ -101,16 +101,18 @@ def outcome_columns(
 ) -> list[str]:
     """Every outcome to test, never just the first: the declared ones, else all candidates.
 
-    Candidates are the analyst's guesses that survive the issue-#52 role bans
-    (no clock, no id, no counter, not the declared time or unit), followed by
-    the 0/1 columns, since employment or mortality is an outcome as much as it
-    is a possible treatment. ``exclude`` names the columns that already have a
-    role in the design at hand: its treatment, running variable or instruments.
+    Candidates are the outcomes that the preparation plan names, then the analyst's
+    guesses that survive the issue-#52 role bans (no clock, no id, no counter,
+    not the declared time or unit), then the 0/1 columns, since employment or
+    mortality is an outcome as much as it is a possible treatment. ``exclude``
+    names the columns that already have a role in the design at hand: its
+    treatment, running variable or instruments.
     """
     if declared is not None and declared.outcomes:
         return [c for c in declared.outcomes if c not in exclude]
     roles = () if declared is None else (declared.time, declared.unit, declared.treatment)
-    found = outcome_candidates(intake.profile, intake.understanding, df, extra_banned=roles)
+    found = outcome_candidates(intake.profile, intake.understanding, df, extra_banned=roles,
+                               roles=intake.prep_plan.column_roles)
     flags = [c for c in intake.profile.treatment_candidates
              if c in df.columns and c not in found and c not in roles]
     return [c for c in (*found, *flags) if c not in exclude]

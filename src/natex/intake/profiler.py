@@ -15,6 +15,9 @@ from natex.data.parse import code_text, is_calendar_counter, is_code, typed_fram
 from natex.data.units import PER_CELL, find_panels
 
 
+FEW_VALUES = 6  # different numbers that something to jump along needs
+
+
 @dataclass
 class ColumnProfile:
     name: str
@@ -44,6 +47,12 @@ class IntakeProfile:
     level_candidates: list[str] = field(default_factory=list)
     not_scanned: dict[str, str] = field(default_factory=dict)  # column -> why, or in what part
 
+    def stands_for(self, column: str) -> list[str]:
+        """The columns to use when somebody names one: the yes/no columns made from a
+        category ("arm" -> "arm = treated"), else the column itself."""
+        flags = [c.name for c in self.columns if c.made_from == column and c.is_binary]
+        return flags or [column]
+
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
 
@@ -52,6 +61,38 @@ class IntakeProfile:
         """The profile in a saved report; JSON has lists where the profile has tuples."""
         pairs = {k: [tuple(p) for p in d[k]] for k in ("panel_candidates", "cells_to_average")}
         return cls(**{**d, **pairs, "columns": [ColumnProfile(**c) for c in d["columns"]]})
+
+
+def no_treatment(p: IntakeProfile) -> str:
+    """Why nothing can be the treatment, and the column that comes closest."""
+    text = "no column has exactly two values and no category has a frequent one"
+    few = [c for c in p.columns if 2 < c.n_unique <= 12 and not c.is_time_like]
+    if few:
+        c = min(few, key=lambda c: c.n_unique)
+        text += f" ({c.name} comes closest with {c.n_unique}: a yes/no column made from it would do)"
+    return text
+
+
+def no_running_variable(p: IntakeProfile) -> str:
+    """Why no number can be jumped along, and the column that comes closest."""
+    text = f"no number has {FEW_VALUES} different values"
+    some = [c for c in p.columns if c.is_numeric and not c.is_code and c.n_unique > 2]
+    if some:
+        c = max(some, key=lambda c: c.n_unique)
+        text += f" ({c.name} comes closest with {c.n_unique})"
+    return text
+
+
+def nothing_to_search(p: IntakeProfile) -> str:
+    """Why a table holds no design with a treatment; empty when it can hold one."""
+    why = []
+    if not (p.treatment_candidates or p.level_candidates):
+        why.append(no_treatment(p))
+    if not (p.forcing_candidates or p.panel_candidates):
+        why.append(no_running_variable(p) + " and no unit is seen again and again")
+    return "" if not why else (
+        f"nothing to search with a treatment: {'; '.join(why)}. natex sweep searches every column "
+        "for breaks and needs no treatment")
 
 
 def mechanical_step_column(
@@ -82,9 +123,6 @@ def mechanical_step_column(
         if bool((steps >= 0).all() or (steps <= 0).all()):
             return col
     return None
-
-
-FEW_VALUES = 6  # different numbers that something to jump along needs
 
 
 def profile(df: pd.DataFrame) -> IntakeProfile:

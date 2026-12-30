@@ -32,7 +32,7 @@ from natex.survey import survey
 from natex.survey.registry import FAMILIES, FAMILY_ORDER
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5 convention)
-_KINK_SKIP = "no pre-declared cutoff (kink is candidate evaluation, not discovery)"
+_KINK_SKIP = "needs a cutoff you know (--cutoff COL=VALUE)"
 _STATUSES = ("credible", "null", "inconclusive", "skipped", "needs_input", "failed")
 
 

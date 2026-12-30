@@ -26,7 +26,7 @@ from natex.did.panel import quantile_bins
 ROLES = ("treatment", "outcome", "forcing", "covariate", "time", "unit", "ignore")
 OPS = ("==", "!=", ">", ">=", "<", "<=", "in", "notna")
 
-_SINGLETON_ROLES = ("treatment", "outcome", "time", "unit")
+_SINGLETON_ROLES = ("treatment", "time", "unit")
 
 
 class PrepFilter(BaseModel):

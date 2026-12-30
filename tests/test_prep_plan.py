@@ -181,10 +181,12 @@ def test_rejects_unknown_role_by_name() -> None:
         plan.validate_against(golden_df())
 
 
-def test_rejects_two_outcomes() -> None:
-    plan = PrepPlan(column_roles={"score": "outcome", "pretest": "outcome"})
-    with pytest.raises(ValueError, match="outcome"):
-        plan.validate_against(golden_df())
+def test_several_outcomes_but_one_treatment_time_and_unit() -> None:
+    PrepPlan(column_roles={"score": "outcome", "pretest": "outcome"}).validate_against(golden_df())
+    for role in ("treatment", "time", "unit"):
+        plan = PrepPlan(column_roles={"score": role, "pretest": role})
+        with pytest.raises(ValueError, match=f"role '{role}' assigned to multiple columns"):
+            plan.validate_against(golden_df())
 
 
 def test_rejects_bins_below_two() -> None:

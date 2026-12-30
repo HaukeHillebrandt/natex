@@ -15,8 +15,11 @@ import pandas as pd
 import pytest
 
 from natex import Dataset, IntakeReport, PrepPlan, discover, study
+from natex.data.parse import typed_frame
 from natex.data.synthetic import make_synthetic
 from natex.llm import MockBackend, NullBackend
+from natex.survey.families.common import outcome_columns
+from natex.survey.registry import DeclaredInputs
 
 
 def _write_fake_test_score(root, n=60):
@@ -68,7 +71,10 @@ def test_null_end_to_end_fake_test_score(tmp_path):
     assert report.understanding.shape == "cross-section"
     assert report.source == str(csv)
     assert report.guidance_log_path == str(log_path)
-    assert report.guidance_errors == []
+    note, = report.guidance_errors  # the context was given, and nobody could read it
+    assert "context" in note and "not used" in note
+    assert all(option in note for option in ("--backend", "--treatment", "--outcome", "--cutoff"))
+    assert study(csv, rng=np.random.default_rng(0)).guidance_errors == []
     treatments = [c.treatment for c in report.search_plan.candidates]
     assert "treat" in treatments
 
@@ -214,6 +220,54 @@ def test_null_chain_consistent_when_prepare_drops_guessed_columns(tmp_path):
     assert "T" in [g.column for g in report.understanding.treatments]
     assert {c.treatment for c in report.search_plan.candidates} == {"holiday"}
     assert not any("unknown columns" in e for e in report.guidance_errors)
+
+
+def test_statistical_settings_never_come_from_guidance(tmp_path):
+    """A suggestion of k = 30 changed a p-value from .15 to .40. A backend may say what to
+    look at first; how it is tested is not its business."""
+    csv = _write_synthetic_csv(tmp_path)
+    candidate = {"design": "rdd", "treatment": "T", "outcome": "y", "forcing": ["x0"]}
+    mock = MockBackend([{"shape": "cross-section"}, {}, {
+        "candidates": [candidate], "budget": {"k": 30, "q": 19, "max_configs": 1}}])
+    report = study(csv, context="read by the mock", guidance=mock, rng=np.random.default_rng(0))
+    own = study(csv, rng=np.random.default_rng(0))
+    assert report.search_plan.budget == own.search_plan.budget
+    assert own.search_plan.budget == {"k": 50, "q": 99, "coarse": False, "n_coarse": 2000}
+    note, = report.guidance_errors
+    assert "k, max_configs, q" in note and "not used" in note
+    assert own.guidance_errors == []
+
+
+def test_declared_outcomes_come_first_and_no_guess_removes_them():
+    """An analyst named two outcomes and the whole plan was thrown away; a duration that looks
+    like a year could not be an outcome even when it was the only one named."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({
+        "score": rng.normal(size=80), "treated": rng.integers(0, 2, 80),
+        "year": rng.integers(1990, 2020, 80), "employed": rng.integers(0, 2, 80),
+        "wage": rng.normal(size=80), "country": rng.choice(["fr", "de"], 80)})
+    roles = {"employed": "outcome", "year": "outcome", "country": "outcome"}
+    mock = MockBackend([
+        {"shape": "cross-section", "outcomes": [{"column": "wage"}, {"column": "employed"}]},
+        {"column_roles": roles}, {"candidates": []}])
+    report = study(df, guidance=mock, rng=np.random.default_rng(0))
+    assert report.prep_plan.column_roles == roles
+    frame = typed_frame(df)[0]
+    country, = [c for c in frame if c.startswith("country = ")]
+    assert report.outcome_candidates(frame) == ["employed", "year", country, "wage"]
+    assert outcome_columns(report, frame) == ["employed", "year", country, "wage", "treated"]
+    assert outcome_columns(report, frame, DeclaredInputs(outcomes=["wage"])) == ["wage"]
+
+
+def test_a_table_without_a_treatment_says_what_is_missing():
+    df = pd.DataFrame({"x": np.arange(50.0), "dose": np.arange(50) % 3 * 1.5,
+                       "y": np.random.default_rng(0).normal(size=50)})
+    report = study(df, rng=np.random.default_rng(0))
+    note, = report.guidance_errors
+    assert note.startswith("nothing to search with a treatment: no column has exactly two values")
+    assert "dose comes closest with 3" in note and "natex sweep" in note
+    with pytest.raises(ValueError, match="dose comes closest with 3"):
+        report.prepare()
 
 
 def test_columns_that_an_analyst_drops_are_listed_with_the_reason(tmp_path):

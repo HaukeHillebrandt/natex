@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
@@ -27,18 +28,64 @@ from natex.data.spec import DatasetSpec
 # transport/timeout failures and JSON/schema violations fall back to
 # heuristics — never a crash, never a bare except.
 from natex.intake.analyst import _FALLBACK_EXCEPTIONS
-from natex.intake.profiler import IntakeProfile
+from natex.intake.profiler import IntakeProfile, no_running_variable, no_treatment
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceRequest
-from natex.survey.registry import FAMILIES, DeclaredInputs
+from natex.survey.registry import FAMILIES, DeclaredInputs, Requirement
 
 
 @dataclass
 class FamilyVerdict:
     family: str
     status: str  # "applicable" | "inapplicable" | "needs_input"
-    reason: str  # met: "all requirements met"; unmet: joined requirement descriptions
+    reason: str  # "all requirements met", else what is missing (see _missing)
     unmet: list[str]  # unmet requirement keys, registry order
+
+
+def _example(p: IntakeProfile) -> str:
+    """A number of this table, to show what an option could name."""
+    clocks = {c.name for c in p.columns if c.is_time_like}
+    names = sorted(p.forcing_candidates, key=lambda c: c in clocks)
+    return f", for example in {names[0]}" if names else ""
+
+
+def _no_clock(p: IntakeProfile, d: DeclaredInputs) -> str:
+    return ", but no column tells the time (--time COL names one)"
+
+
+def _no_panel(p: IntakeProfile, d: DeclaredInputs) -> str:
+    clock = d.time or next((c.name for c in p.columns if c.is_time_like), None)
+    return _no_clock(p, d) if clock is None else (
+        f". {clock} tells the time, but no column names units that are seen again and again "
+        "(--unit COL names one)")
+
+
+# What this table has instead of what is needed, and what to do about it. The sentence
+# starts with "needs" and the description of the requirement.
+_INSTEAD: dict[str, Callable[[IntakeProfile, DeclaredInputs], str]] = {
+    "min_rows": lambda p, d: f", but the table has {p.n_rows}",
+    "needs_binary_treatment": lambda p, d: (
+        f", but {no_treatment(p)}. natex sweep needs no treatment"),
+    "needs_numeric_forcing": lambda p, d: f", but {no_running_variable(p)}",
+    "needs_panel": _no_panel,
+    "needs_time": _no_clock,
+    "needs_declared_cutoff": lambda p, d: (
+        f" and tests what changes there{_example(p)}. natex sweep searches all positions for "
+        "jumps and kinks"),
+    "needs_declared_threshold": lambda p, d: (
+        f" and tests whether rows pile up there{_example(p)}. natex sweep searches all positions "
+        "for jumps in the number of rows"),
+    "needs_candidate_instruments": lambda p, d: (
+        ": a column that changes who gets the treatment and has no other way to the outcome, such "
+        "as a lottery. No table can tell which column that is"),
+}
+
+
+def _missing(r: Requirement, p: IntakeProfile, d: DeclaredInputs) -> str:
+    """One sentence on a requirement that is not met: what is missing, what comes closest
+    in this table, and which option or command helps."""
+    instead = _INSTEAD.get(r.key)
+    return f"needs {r.description}{instead(p, d) if instead else ''}"
 
 
 def heuristic_applicability(
@@ -49,8 +96,8 @@ def heuristic_applicability(
     """Evaluate every registry requirement; all requirements met -> ``applicable``.
 
     Otherwise: every unmet requirement ``user_suppliable`` -> ``needs_input``,
-    else ``inapplicable``. Reasons join the unmet requirement descriptions
-    verbatim in registry order (deterministic).
+    else ``inapplicable``. The reason has one sentence per unmet requirement, in
+    registry order (deterministic).
     """
     verdicts: dict[str, FamilyVerdict] = {}
     for name, family in FAMILIES.items():  # insertion order == FAMILY_ORDER
@@ -61,10 +108,11 @@ def heuristic_applicability(
             )
             continue
         status = "needs_input" if all(r.user_suppliable for r in unmet) else "inapplicable"
+        first, *more = (_missing(r, profile, declared) for r in unmet)
         verdicts[name] = FamilyVerdict(
             family=name,
             status=status,
-            reason="; ".join(r.description for r in unmet),
+            reason=". ".join([first, *(s[0].upper() + s[1:] for s in more)]),
             unmet=[r.key for r in unmet],
         )
     return verdicts
@@ -197,16 +245,31 @@ def _merge_declared(declared: DeclaredInputs, plans: dict[str, FamilyPlan]) -> D
     )
 
 
-def _on_table_scale(declared: DeclaredInputs, profile: IntakeProfile) -> DeclaredInputs:
-    """202001 declared for a column of dates is January 2020, as the table itself is read."""
+def _as_read(declared: DeclaredInputs, profile: IntakeProfile) -> DeclaredInputs:
+    """What was declared, in terms of the table as it was read.
+
+    202001 declared for a column of dates is January 2020. A column "arm" with the words
+    treated and control is the yes/no column "arm = treated", and a longer category named
+    as an outcome stands for all its yes/no columns.
+    """
     clocks = {c.name for c in profile.columns if c.is_time_like}
 
     def read(mapping: dict) -> dict:
         return {col: [read_value(v, date=col in clocks) for v in values]
                 for col, values in mapping.items()}
 
+    treatment = declared.treatment
+    if treatment is not None:
+        treatment, *more = profile.stands_for(treatment)
+        if more:
+            values = next(c.n_unique for c in profile.columns if c.name == declared.treatment)
+            raise ValueError(
+                f"the treatment {declared.treatment} has {values} values: name the one that "
+                f"counts as treated, for example {treatment!r}")
     return dataclasses.replace(
-        declared, cutoffs=read(declared.cutoffs), thresholds=read(declared.thresholds)
+        declared, cutoffs=read(declared.cutoffs), thresholds=read(declared.thresholds),
+        treatment=treatment,
+        outcomes=[c for name in declared.outcomes for c in profile.stands_for(name)],
     )
 
 
@@ -236,7 +299,7 @@ def resolve_applicability(
     :class:`DeclaredInputs` used by the runner. Hints feed config ONLY — no
     statistic is touched here.
     """
-    declared = _on_table_scale(declared, profile)
+    declared = _as_read(declared, profile)
     verdicts = heuristic_applicability(profile, spec, declared)
     if guidance is None:
         return {n: _heuristic_plan(v) for n, v in verdicts.items()}, declared
@@ -318,4 +381,4 @@ def resolve_applicability(
                 f"{plan.guidance_error}; {note}" if plan.guidance_error else note
             )
 
-    return plans, _on_table_scale(_merge_declared(declared, plans), profile)
+    return plans, _as_read(_merge_declared(declared, plans), profile)

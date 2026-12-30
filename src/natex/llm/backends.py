@@ -1,10 +1,12 @@
 """Guidance backends: request/response models, protocol, and MockBackend.
 
 Spec 6c contract: guidance PROPOSES and VETOES but never fabricates
-statistics. Every hook is optional — the pipeline produces identical
-statistical output with or without a backend (a veto is only ever a flag in
-the results). Every request+response is appended to the JSONL guidance log
-(see ``natex.llm.log``) for reproducibility.
+statistics. Every hook is optional. A backend can change what is looked at (the
+roles of columns, the order of the search, dropped columns and rows, cutoffs
+and instruments to test), so results can differ from a run without one. It
+cannot change how anything is tested: settings such as k and q are natex's own,
+and a veto is only ever a flag in the results. Every request+response is
+appended to the JSONL guidance log (see ``natex.llm.log``) for reproducibility.
 """
 
 from __future__ import annotations
@@ -67,20 +69,23 @@ TASK_INSTRUCTIONS: dict[str, str] = {
     "understand": (
         "You are given a column-level profile of a tabular dataset plus any user-supplied "
         "context. Describe what each column most likely measures and which columns could serve "
-        "as treatment, outcome, forcing (running) variable, time, or unit identifiers. Answer "
-        "as JSON matching the provided schema; do not invent columns."
+        "as treatment, outcome, forcing (running) variable, time, or unit identifiers. A column "
+        "named like \"tier = gold\" is a yes/no column that natex made from the category tier. "
+        "Answer as JSON matching the provided schema; do not invent columns."
     ),
     "prepare": (
         "Propose a declarative data-preparation plan (column roles, encodings, discretization, "
-        "drops, row filters, optional subsample) for the profiled dataset. You may only name "
-        "existing columns and the allowed operations in the schema; you never write code — the "
-        "plan is executed by natex itself."
+        "drops, row filters, optional subsample) for the profiled dataset. Several columns may "
+        "be outcomes. Gaps are no reason to drop a column or rows: every design uses the rows "
+        "that are complete for its own columns. You may only name existing columns and the "
+        "allowed operations in the schema; you never write code, the plan is executed by natex "
+        "itself."
     ),
     "search_plan": (
         "Rank candidate natural-experiment designs (RDD forcing variables, DiD unit/time "
-        "panels) for the prepared dataset, most promising first, with brief reasons and budget "
-        "hints. Ranked candidates are scanned first; the exhaustive remainder is still scanned "
-        "within budget, so omissions are never silently dropped."
+        "panels) for the prepared dataset, most promising first, with brief reasons. Ranked "
+        "candidates are scanned first and everything else after them, so omissions are never "
+        "silently dropped. Leave the budget empty: the statistical settings are natex's own."
     ),
     "interpret_discovery": (
         "You are shown a validated discovery (location, neighborhood, validation p-values) "
@@ -138,20 +143,17 @@ _AGG_MAX_ROWS = 5000  # "aggregated-cells" only plausible below this row count
 _QUIRK_MISSING = 0.2  # missing_frac above which a column is flagged as a quirk
 _SUB_N = 200_000  # rows drawn from a table with more than _SUB_MAX rows
 _SUB_MAX = 500_000  # below it all rows are used: the coarse scan needs 22 s for 200,000
-_COARSE_MIN = 10000  # rows above which the search-plan budget suggests coarse scan
-_PLAN_K = 50  # search-plan budget hint: neighborhood size
-_PLAN_Q = 99  # search-plan budget hint: randomization-test draws
-_PLAN_N_COARSE = 2000  # search-plan budget hint: coarse-pass centers
 # column names that suggest each row is an aggregated cell, not one observation
 _COUNT_NAME = re.compile(r"^(n|count|n_obs|weight|wt|pop|population|cells?)$", re.IGNORECASE)
 
 
 class NullBackend:
-    """Deterministic profile-only heuristics — the no-LLM degradation path (spec 6a).
+    """Deterministic profile-only rules: what natex does without a language model (spec 6a).
 
     Every answer is derived from the request payload alone: NO rng, NO data
     access, NO network. Identical payload => identical content and bitwise
-    identical ``raw_text``. NullBackend NEVER vetoes. Per-task heuristics:
+    identical ``raw_text``. NullBackend NEVER vetoes, and it cannot read the
+    free text of ``context`` (``natex.study`` notes that it was not used).
 
     ``understand`` (payload ``{"profile": <IntakeProfile dict>, "context": str|None}``):
       * ``shape``: ``"panel"`` if ``panel_candidates`` else ``"aggregated-cells"``
@@ -159,39 +161,27 @@ class NullBackend:
         else ``"time-series"`` if some time-like column has ``n_unique == n_rows``
         else ``"cross-section"``.
       * ``unit_of_observation``: first panel candidate's unit column, else ``"row"``.
-      * ``treatments`` = profile ``treatment_candidates`` (reason "binary 0/1 column").
-      * ``outcomes`` = numeric, non-binary, non-time-like columns (reason
-        "numeric, non-binary").
-      * ``forcing`` = profile ``forcing_candidates`` minus time-like columns
-        (reason "numeric with >= 20 distinct values").
-      * ``did_structures`` from ``panel_candidates`` (reason "unit x time grid
-        covers >= 95% of rows").
+      * ``treatments``: columns with two values, then single values of longer
+        categories ("tier = gold").
+      * ``outcomes``: numbers (no clocks, codes or row counters), then the columns
+        with two values: a yes/no answer can be an outcome as well.
+      * ``forcing``: numbers with six different values or more, except clocks.
+      * ``did_structures``: the ``panel_candidates``.
       * ``quirks``: "<col>: constant column" for ``n_unique <= 1``;
         "<col>: {pct}% missing" for ``missing_frac > _QUIRK_MISSING``.
       * ``notes`` = "NullBackend heuristics (no LLM)".
 
-    ``prepare`` (payload adds ``"understanding"`` and ``"seed"``): PrepPlan dict with
-    ``drop_cols`` = constant columns + columns with ``missing_frac > _DROP_MISSING``,
-    EXCEPT clusters of >= 2 such columns whose missingness is structural (issue #6):
-    >= ``_PREFIX_EXPLAINED`` of it lies in the all-missing row prefix before
-    ``first_valid_index``, the boundary rows agree within ``_BOUNDARY_TOL * n_rows``,
-    a fully observed monotone column can express the shared boundary (profile
-    ``boundary_values``), and every member's post-boundary missing_frac falls
-    below ``_QUIRK_MISSING`` — those columns are kept and ONE shared row filter
-    ``monotone_col >= boundary value`` is emitted instead (still profile-only:
-    all evidence is precomputed by the profiler).
-    ``subsample = {"n": _SUB_N, "seed": payload["seed"]}`` iff ``n_rows > _SUB_MAX``;
-    everything else empty (profile-only degradation, spec 6a).
+    ``prepare`` (payload adds ``"understanding"`` and ``"seed"``): ``drop_cols`` =
+    empty and constant columns, never a column with gaps. ``subsample`` = _SUB_N
+    rows only for tables with more than _SUB_MAX rows that are no panel. Nothing else.
 
     ``search_plan`` (payload ``{"profile": <post-prep profile>, "understanding", "context"}``):
-    understanding guesses naming columns absent from the (post-prep) profile are
-    discarded first (the understanding predates the prep plan's drops); then
-    for each treatment guess ``t`` (profile order) one ``rdd`` candidate — outcome =
-    first outcome guess != t (else None), forcing = all forcing guesses not in
-    {t, outcome}, skipped if forcing empty; then for each (t x did_structure) one
-    ``did`` candidate (unit/time from the structure, outcome as above). ``priority``
-    is the running index; ``rationale`` states the rule that fired. ``budget`` =
-    ``{"k": _PLAN_K, "q": _PLAN_Q, "coarse": n_rows > _COARSE_MIN, "n_coarse": _PLAN_N_COARSE}``.
+    guesses naming columns that the preparation dropped are discarded. Then one
+    ``rdd`` candidate per treatment (outcome = the first guess that leaves a number
+    to jump along, forcing = all other forcing guesses), and one ``did`` candidate
+    per two-valued treatment and did structure. ``priority`` is the running index.
+    The plan only sets the order: ``discover`` tries every combination. ``budget``
+    stays empty, since the statistical settings are ``natex.study``'s own.
 
     ``interpret_discovery``: a deterministic sentence naming the design, the
     dominant forcing column (max |influence|) and the location; ``matched_policies``
@@ -358,12 +348,7 @@ class NullBackend:
                 )
         return {
             "candidates": candidates,
-            "budget": {
-                "k": _PLAN_K,
-                "q": _PLAN_Q,
-                "coarse": int(prof.get("n_rows", 0)) > _COARSE_MIN,
-                "n_coarse": _PLAN_N_COARSE,
-            },
+            "budget": {},
         }
 
     @staticmethod

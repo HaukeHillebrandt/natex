@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -25,9 +25,9 @@ from pydantic import ValidationError
 
 from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec, group_columns
-from natex.intake.plans import DesignCandidate, SearchPlan, Understanding
+from natex.intake.plans import DesignCandidate, SearchPlan, Understanding, own_settings
 from natex.intake.prep import PrepPlan
-from natex.intake.profiler import IntakeProfile, describe
+from natex.intake.profiler import IntakeProfile, describe, nothing_to_search
 from natex.jsonutil import jsonable
 from natex.llm import (
     GuidanceBackend,
@@ -125,7 +125,8 @@ class IntakeReport:
 
     def outcome_candidates(self, df: pd.DataFrame) -> list[str]:
         """See :func:`outcome_candidates`; the frame is the prepared one."""
-        return outcome_candidates(self.profile, self.understanding, df)
+        return outcome_candidates(
+            self.profile, self.understanding, df, roles=self.prep_plan.column_roles)
 
     def prepare(self, df: pd.DataFrame | None = None, candidate: int = 0) -> Dataset:
         """Re-apply the prep plan and build a :class:`Dataset` for one candidate.
@@ -159,6 +160,8 @@ class IntakeReport:
             raise ValueError("no dataframe available; pass df=")
         df2, _ = self.prep_plan.apply(typed_frame(frame)[0])
         ranked = self.search_plan.ranked()
+        if not ranked:
+            raise ValueError(nothing_to_search(self.profile) or "the search plan is empty")
         if not 0 <= candidate < len(ranked):
             raise ValueError(
                 f"candidate index {candidate} out of range for {len(ranked)} ranked candidates"
@@ -206,13 +209,19 @@ def outcome_candidates(
     profile: IntakeProfile,
     understanding: Understanding,
     df: pd.DataFrame,
-    extra_banned=(),
+    extra_banned: Iterable[str | None] = (),
+    roles: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Numeric outcome guesses that survive the issue-#52 role bans, in guess
-    order: never a time-like column, a profiled or proposed panel unit/time
-    column, a monotone integer counter, or anything in ``extra_banned``.
-    These are the outcomes a discovered boundary is estimated against; the
-    scan itself never reads them."""
+    """Every outcome to test in a prepared frame.
+
+    The columns that the preparation plan (``roles``) declares as outcomes come first and
+    are never doubted. Then the numeric guesses that survive the issue-#52 role bans, in
+    guess order: never a time-like column, a profiled or proposed panel unit/time column,
+    a monotone integer counter, or anything in ``extra_banned``. These are the outcomes a
+    discovered boundary is estimated against; the scan itself never reads them.
+    """
+    declared = [c for col, role in (roles or {}).items() if role == "outcome"
+                for c in profile.stands_for(col)]
     numeric = {c.name for c in profile.columns if c.is_numeric}
     banned = {c.name for c in profile.columns if c.is_time_like}
     banned |= {c for c in extra_banned if c is not None}
@@ -225,10 +234,9 @@ def outcome_candidates(
         for c in profile.columns
         if c.is_monotone and str(c.dtype).lower().startswith(("int", "uint"))
     }
-    return [
-        g.column for g in understanding.outcomes
-        if g.column not in banned and g.column in df.columns and g.column in numeric
-    ]
+    guessed = [g.column for g in understanding.outcomes
+               if g.column not in banned and g.column in numeric]
+    return [c for c in dict.fromkeys([*declared, *guessed]) if c in df.columns]
 
 
 def _candidate_columns(c: DesignCandidate) -> list[str]:
@@ -272,6 +280,7 @@ def study(
 
     backend: GuidanceBackend = guidance if guidance is not None else NullBackend()
     fallback: GuidanceBackend = NullBackend()
+    alone = backend.name == fallback.name  # nobody to ask: the rules below decide
     guidance_log_path: str | None = None
     if out is not None:
         log = GuidanceLog(Path(out) / "guidance_log.jsonl")
@@ -280,6 +289,12 @@ def study(
         guidance_log_path = str(log.path)
 
     errors: list[str] = []
+    if alone and (context or "").strip():
+        errors.append(
+            "the context was not used: only a language model can read it (--backend). Without one, "
+            "tell natex survey what you know with --treatment, --outcome, --time, --unit, "
+            "--cutoff COL=VALUE, --threshold COL=VALUE and --instrument"
+        )
 
     def ask(request: GuidanceRequest, validate: Callable):
         """Uniform fallback policy: the failed attempt stays in the log (it was
@@ -362,19 +377,28 @@ def study(
         return SearchPlan(candidates=surviving, budget=plan.budget)
 
     search_plan = keep_known(search_plan)
-    if not search_plan.candidates:
+    if not search_plan.candidates and not alone:
         errors.append(
             "search_plan: no candidates survived column validation "
             "-- fell back to NullBackend heuristics"
         )
-        # The fallback plan is column-validated too: without this, a fallback
-        # that repeats the same invalid candidates (dogfood finding: with the
-        # Null backend the fallback IS the backend that just failed) would put
-        # unknown columns straight back into the final plan.
+        # The fallback plan is column-validated too, so that no unknown column
+        # gets back into the final plan.
         search_plan = keep_known(
             SearchPlan.model_validate(fallback.complete(search_request).content),
             " (fallback)",
         )
+    if not search_plan.candidates and (nothing := nothing_to_search(prof2)):
+        errors.append(nothing)
+
+    settings = own_settings(len(df2))
+    wanted = sorted(k for k, v in search_plan.budget.items() if settings.get(k) != v)
+    if wanted:
+        errors.append(
+            f"search_plan: the suggested settings ({', '.join(wanted)}) were not used: guidance "
+            "decides what is looked at first, never how it is tested"
+        )
+    search_plan.budget = settings
 
     # Snooping guard (audit 1 lineage): prep steps that touch a surviving
     # candidate's outcome column are flagged — warning only, never a failure.

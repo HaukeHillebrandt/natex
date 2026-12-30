@@ -190,7 +190,7 @@ def test_search_plan_fake_test_score():
     treat = [c for c in plan.candidates if c.treatment == "treat" and c.design == "rdd"]
     assert treat and treat[0].forcing  # nonempty forcing, model-validated anyway
     assert [c.priority for c in plan.candidates] == list(range(len(plan.candidates)))
-    assert plan.budget == {"k": 50, "q": 99, "coarse": False, "n_coarse": 2000}
+    assert plan.budget == {}  # settings are natex's own, see tests/test_study.py
     assert plan.ranked()[0].priority == 0
 
 
