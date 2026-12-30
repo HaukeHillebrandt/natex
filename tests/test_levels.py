@@ -87,6 +87,58 @@ def test_a_wide_table_gives_a_bounded_number_of_groups():
     assert "c3" in p.not_scanned and "20 groups" in p.not_scanned["c3"]
 
 
+def _people(n=400, seed=4):
+    rng = np.random.default_rng(seed)
+    df = pd.DataFrame({"age": rng.integers(18, 85, n), "income": rng.gamma(4, 9, n),
+                       "tier": rng.choice(["basic", "silver", "gold"], n), "y": rng.normal(size=n)})
+    df["age_group"] = pd.cut(df["age"], [0, 29, 64, 99], labels=["young", "middle", "old"])
+    df["bracket"] = pd.cut(df["income"], [0, 20, 35, 60, 999], labels=["d", "a", "c", "b"])
+    df["income"] = df["income"].round()  # rounded after it was cut: 20 is in two brackets
+    df.loc[:19, "age"], df.loc[20:29, "bracket"] = np.nan, None
+    return df
+
+
+def test_a_category_cut_from_a_number_is_no_treatment():
+    """An age group changes at 65 by definition. 24 of 24 tables of people without any effect
+    reported that as a natural experiment, and 6 of them as a credible one."""
+    df = _people()
+    p = profile(df)
+    assert [c.cut_from for c in p.columns[:6]] == [None, None, None, None, "age", "income"]
+    assert {c.split(" = ")[0] for c in p.level_candidates} == {"tier"}
+    assert p.not_scanned["age_group"] == (
+        "each value covers one stretch of age, so its steps are there by definition. If it "
+        "decides who gets something, declare the value that counts as treated, for example "
+        "'age_group = middle'")
+    out, _ = typed_frame(df)
+    assert "age_group = old" in out  # for whoever declares it
+    rep = study(df, rng=np.random.default_rng(0))
+    assert not any("age_group" in c.treatment or "bracket" in c.treatment
+                   for c in rep.search_plan.candidates)
+
+
+def test_real_categories_come_before_those_cut_from_a_number():
+    rng = np.random.default_rng(5)
+    x = {f"x{j}": rng.normal(size=300) for j in range(6)}
+    df = pd.DataFrame({**{f"band{j}": pd.cut(v, 4, labels=list("abcd")).astype(str) for j, v in enumerate(x.values())},
+                       **x, "city": rng.choice(list("ABCDE"), 300)})
+    p = profile(df)
+    assert p.level_candidates == [f"city = {c}" for c in df["city"].value_counts().index]
+    assert "city" not in p.not_scanned
+
+
+@pytest.mark.parametrize("layout", ["shuffled", "sorted file", "few units", "one place each"])
+def test_a_category_is_not_cut_from_a_number_by_accident(layout):
+    """Rows sorted by study arm carry a row number that is sorted, too; three regions of
+    seven states can line up along the area of the states; and a mean per arm is one place."""
+    rng = np.random.default_rng(6)
+    arm = np.repeat(["a", "b", "c"], 60)
+    x = {"shuffled": rng.normal(size=180), "sorted file": np.arange(180),
+         "few units": np.repeat([10.5, 11.5, 12.5, 20.5, 21.5, 30.5, 31.5], [20, 20, 20, 30, 30, 30, 30]),
+         "one place each": np.repeat([1.5, 2.5, 3.5], 60)}[layout]
+    p = profile(pd.DataFrame({"Unnamed: 0": x, "arm": arm, "y": rng.normal(size=180)}))
+    assert p.level_candidates == ["arm = a", "arm = b", "arm = c"]
+
+
 def test_the_units_of_a_panel_are_no_treatments():
     rows = [(f"s{i}", 2000 + t, "open" if i < 4 and t > 6 else "closed", "north" if i % 2 else "south")
             for i in range(10) for t in range(12)]

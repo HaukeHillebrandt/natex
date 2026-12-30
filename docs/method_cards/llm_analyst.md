@@ -53,6 +53,7 @@ at how a column goes together with a possible outcome.
 | clocks | Name and values must agree. The name is read as whole words (`week`, `survey_wave`, `days_since_launch`), and the values must count on or lie in the calendar. So `benefit_days`, `training_time`, `sentiment` and `monthly_sales` are measurements. A year and a month column also give one clock, `year + month`. |
 | codes | Whole numbers named after things (`person_id`, `zip`, `state`) and row numbers name rows. They are categories: no running variable and no outcome. |
 | categories | Frequent values become yes/no columns, `tier = gold`: one for a column with two values, else the 5 most frequent ones that have at least 5% of the rows (and 20) on each side, at most 20 per table. |
+| cut from a number | An age group only spells the age: each of its three or more values covers a stretch of its own (too neatly for chance, 1 in 1,000). It changes at 65 by definition, so its values are no treatments unless somebody declares one (`--treatment "tier = gold"` when points decide the tier). `cut_from` in the profile names the number. |
 | running variables | Numbers with at least 6 different values. |
 | treatments and outcomes | Yes/no columns are candidates for both. Values of longer categories are tried as treatments after them. |
 | panels | A unit seen at several times, whatever it is called and also when it is a number. People in states over years are a panel once each state and year is averaged: such pairs are in `cells_to_average`, and their rows are not independent. |

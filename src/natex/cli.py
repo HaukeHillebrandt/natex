@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from natex.data.parse import read_value
+from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset
 from natex.dee.debias import dee_debias
@@ -307,7 +307,9 @@ def survey(
     named = {"--time": [time], "--unit": [unit], "--treatment": [treatment], "--outcome": outcome or []}
     for option, columns in named.items():
         for column in columns:
-            if column is not None and column not in header.columns:
+            if column is None or column in header.columns:
+                continue
+            if column not in typed_frame(header)[0].columns:  # which makes "tier = gold"
                 typer.echo(f"{option}: no column {column!r} in {csv}")
                 raise typer.Exit(code=2)
     guidance = _make_backend(

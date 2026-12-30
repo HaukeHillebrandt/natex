@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import MOST_GROUPS, Category, made_from
-from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
+from natex.data.levels import MOST_GROUPS, Category, cut_from, made_from
+from natex.data.parse import code_text, is_calendar_counter, is_code, measured, typed_frame
 from natex.data.units import PER_CELL, find_panels
 
 
@@ -29,6 +29,7 @@ class ColumnProfile:
     is_time_like: bool
     is_code: bool = False  # a name written in digits, such as person 1007
     made_from: str | None = None  # the category behind a yes/no column "tier = gold"
+    cut_from: str | None = None  # the number behind a category such as an age group
     is_monotone: bool = False  # a complete number that never falls from row to row
 
 
@@ -66,6 +67,9 @@ class IntakeProfile:
 def no_treatment(p: IntakeProfile) -> str:
     """Why nothing can be the treatment, and the column that comes closest."""
     text = "no column has exactly two values and no category has a frequent one"
+    if cut := next((c for c in p.columns if c.cut_from), None):
+        return (f"{text}, apart from {cut.name}, which is cut from {cut.cut_from} (declare the "
+                "value that counts as treated if it decides who gets something)")
     few = [c for c in p.columns if 2 < c.n_unique <= 12 and not c.is_time_like]
     if few:
         c = min(few, key=lambda c: c.n_unique)
@@ -164,6 +168,10 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
         )
     n = len(df)
     by = {c.name: c for c in cols}
+    spelled = [c for c in cols if 2 < c.n_unique < 0.5 * n and (c.is_code or not c.is_numeric)]
+    sizes = measured(df) if spelled else {}
+    for c in spelled:
+        c.cut_from = cut_from(df[c.name], sizes)
     panels = find_panels(df, {c.name: numbers[c.name] for c in cols if c.is_time_like})
     units = {p.unit for p in panels}
     two = [c for c in cols if c.is_binary and c.n_unique == 2 and not c.is_time_like]
@@ -174,7 +182,8 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
         forcing_candidates=[c.name for c in cols if c.is_numeric and not c.is_code
                             and c.n_unique >= FEW_VALUES],
         treatment_candidates=[c.name for c in two if c.name not in levels],
-        level_candidates=[name for name in levels if by[name].made_from not in units],
+        level_candidates=[name for name in levels if by[name].made_from not in units
+                          and not by[by[name].made_from].cut_from],
         not_scanned=_not_scanned(df, cols, units),
     )
 
@@ -202,6 +211,11 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str]) -
                 kind = "a code that names rows" if c.is_code else "names or free text"
                 few = f"no value has {category.support} rows and leaves as many others"
                 out[c.name] = few if c.n_unique < 0.5 * len(category.rows) else kind
+            elif c.cut_from:
+                out[c.name] = (
+                    f"each value covers one stretch of {c.cut_from}, so its steps are there by "
+                    "definition. If it decides who gets something, declare the value that counts "
+                    f"as treated, for example {f'{c.name} = {category.usable[0]}'!r}")
             elif tried == 0:
                 out[c.name] = f"{MOST_GROUPS} groups from categories with fewer values are tried"
             elif not category.two and tried < usable:

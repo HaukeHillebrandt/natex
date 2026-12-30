@@ -4,6 +4,8 @@ A treatment is often written in words: group = treated, tier = gold, status = op
 method here compares 1 with 0, so the frequent values of a category become columns of
 their own, named after the column they come from. A column with two values gives one
 such column; a longer category gives its most frequent values, a bounded number.
+
+An age group is no such category: it only spells the age (:func:`cut_from`).
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from collections.abc import Collection
 
 import numpy as np
 import pandas as pd
+from scipy.special import gammaln
 
 SEPARATORS = (";", "|", "\n", ",")
 MOST_VALUES = 5  # tried per category with three values or more
@@ -74,15 +77,57 @@ def made_from(name: str, columns: Collection[str]) -> str | None:
     return next((head for head in heads if head in columns), None)
 
 
-def level_flags(categories: dict[str, pd.Series], columns: Collection[str]) -> dict[str, np.ndarray]:
-    """New yes/no columns for the values of ``categories``, unless ``columns`` has some already."""
+def _stretches(category: np.ndarray, x: np.ndarray) -> np.ndarray | None:
+    """How many different numbers each value of a category covers, None when two overlap."""
+    order = np.lexsort((x, category))
+    category, x = category[order], x[order]
+    first = np.r_[True, category[1:] != category[:-1]]
+    start = np.flatnonzero(first)
+    low, high = x[start], x[np.r_[start[1:], x.size] - 1]
+    by = np.lexsort((high, low))
+    if np.any(high[by][:-1] > low[by][1:]):
+        return None
+    return np.add.reduceat(first | np.r_[True, x[1:] != x[:-1]], start)
+
+
+def cut_from(s: pd.Series, numbers: dict[str, np.ndarray]) -> str | None:
+    """The number that a category spells in words: an age group is cut from the age.
+
+    Each of its values then covers a stretch of that number of its own, too neatly for
+    chance. It changes at 65 by definition, so a change there is no event. Two values are
+    left alone, since "65 or older: yes" may be the very rule that gives a pension.
+    """
+    code = pd.factorize(s)[0]
+    for name, x in numbers.items():
+        rows = np.flatnonzero((code >= 0) & np.isfinite(x))
+        few = rows[:200]  # most pairs of columns are done after a glance
+        if few.size == 0 or _stretches(code[few], x[few]) is None:
+            continue
+        places = _stretches(code[rows], x[rows])
+        if places is None or places.size < 3:
+            continue
+        chance = gammaln(places.size + 1) + gammaln(places + 1).sum() - gammaln(places.sum() + 1)
+        if chance < np.log(1e-3):
+            return name
+    return None
+
+
+def level_flags(
+    categories: dict[str, pd.Series], columns: Collection[str], numbers: dict[str, np.ndarray],
+) -> dict[str, np.ndarray]:
+    """New yes/no columns for the values of ``categories``, unless ``columns`` has some already.
+
+    Categories cut from one of the ``numbers`` come last when the places are given out.
+    """
     known = Counter(made_from(c, columns) for c in columns)
     read = {name: Category(s) for name, s in categories.items() if name not in known}
-    short = sorted((c for c in read if not read[c].two), key=lambda c: len(read[c].usable))
+    long = [c for c in read if not read[c].two and read[c].usable]
+    cut = {c for c in long if cut_from(categories[c], numbers)}
     chosen = {name: read[name].tried() for name in read if read[name].two}
     left = MOST_GROUPS - sum(k for c, k in known.items()
                              if c in categories and categories[c].nunique() > 2)
-    for name in short:
+    for name in sorted(long, key=lambda c: (c in cut, len(read[c].usable))):
         chosen[name] = read[name].tried()[:left]
         left -= len(chosen[name])
-    return {f"{name} = {value}": read[name].flag(value) for name in read for value in chosen[name]}
+    return {f"{name} = {value}": read[name].flag(value)
+            for name in read for value in chosen.get(name, [])}

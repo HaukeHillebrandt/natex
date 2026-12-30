@@ -346,6 +346,14 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
     return made
 
 
+def measured(df: pd.DataFrame) -> dict[str, np.ndarray]:
+    """The numbers of a table that has been read: no codes and no yes/no columns."""
+    numbers = {str(c): df[c].to_numpy(dtype=float, na_value=np.nan)
+               for c in df.columns if pd.api.types.is_numeric_dtype(df[c])}
+    return {c: x for c, x in numbers.items()
+            if not is_code(c, x) and np.unique(x[np.isfinite(x)]).size > 2}
+
+
 def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     """``df`` with dates, numbers and yes/no answers as numbers, and what was read as what.
 
@@ -392,7 +400,8 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             read_as[str(name)] = f"{values[1]:g} counts as 1, {values[0]:g} as 0"
     for name, clock in joined_clocks(out).items():
         out[name], read_as[name] = clock, "date"
-    return out.assign(**level_flags(categories, [str(c) for c in out.columns])), read_as
+    names = [str(c) for c in out.columns]
+    return out.assign(**level_flags(categories, names, measured(out))), read_as
 
 
 def read_value(raw: object, date: bool = False) -> float:
