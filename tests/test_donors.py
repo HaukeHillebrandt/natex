@@ -265,6 +265,28 @@ def test_no_complete_candidate_nan_everywhere():
     assert "failure" in res.extras
 
 
+def test_a_hole_in_a_series_does_not_cost_the_donor():
+    """One of fifteen early values missing: bridged. Four missing: the donor is left out."""
+    d = make_sc_synthetic(n_units=10, rng=np.random.default_rng(2))
+    Y, units, times = _matrix(d.df)
+    whole = select_donors(Y, units, times, d.treated_unit, d.t0)
+    last = int(np.flatnonzero(times < d.t0)[-1])
+    rows = [int(np.flatnonzero(units == u)[0]) for u in whole.donors]
+    holed = Y.copy()
+    for k, i in enumerate(rows[:-1]):
+        holed[i, last - k] = np.nan  # the first donor misses the last period before the start
+    holed[rows[-1], :4] = np.nan
+    res = select_donors(holed, units, times, d.treated_unit, d.t0)
+    assert set(res.donors) == set(whole.donors[:-1])
+    assert (res.extras["n_dropped_incomplete"], res.extras["n_bridged"]) == (1, len(rows) - 1)
+    assert res.att_post == pytest.approx(whole.att_post, abs=0.5)
+    # what is filled in before the start is never taken from after it
+    later = holed.copy()
+    later[:, times >= d.t0] *= 10.0
+    after = select_donors(later, units, times, d.treated_unit, d.t0)
+    np.testing.assert_array_equal(after.weights, res.weights)
+
+
 def test_no_post_period_nan_att():
     Y, units, times = _matrix(_tiny_panel())
     res = select_donors(Y, units, times, "treated", 10.0)  # t0 beyond max time

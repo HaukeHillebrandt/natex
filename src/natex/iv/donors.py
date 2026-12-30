@@ -1,10 +1,11 @@
 """Synthetic-control donor selection with pre-trend scoring (phase 5).
 
 Abadie, Diamond & Hainmueller (2010) donor selection on a unit-by-time
-outcome matrix: candidates are units (other than the treated) with finite
-outcomes at EVERY pre-``t0`` time where the treated unit is observed (the
-phase-3 balanced-donor rule; dropped candidates are counted in
-``extras["n_dropped_incomplete"]``). Candidates are scored against the
+outcome matrix: candidates are units (other than the treated) observed at
+the pre-``t0`` times where the treated unit is observed. A few holes (a tenth
+of at least five periods) are bridged along the average path of the others,
+reading nothing after ``t0``; donors with more are dropped. Both are counted in
+``extras["n_bridged"]`` and ``["n_dropped_incomplete"]``. Candidates are scored against the
 treated pre-trajectory (RMSE and Pearson correlation over the common pre
 times), the top ``n_donors`` form the pool, and simplex weights
 (``natex.estimate.simplex.fit_simplex_weights``, the shared deterministic
@@ -48,6 +49,8 @@ from natex.estimate.simplex import fit_simplex_weights, weighted_counterfactual
 
 _SCORING = ("rmse", "corr")
 _MIN_USABLE_PLACEBOS = 5  # fewer usable placebos -> p = NaN (phase-3 policy, never a fake 1.0)
+MIN_BEFORE = 5  # periods before the start on which a mix is fitted
+MAX_MISSING = 0.1  # share of the periods a donor may lack, rounded up to whole periods
 
 
 @dataclass
@@ -96,6 +99,20 @@ def unit_time_matrix(
         wide.index.to_numpy(),
         wide.columns.to_numpy(dtype=float),
     )
+
+
+def _holes_allowed(n_periods: int) -> int:
+    """How many values a donor may miss: a tenth, rounded up; none in very short series."""
+    return int(np.ceil(MAX_MISSING * n_periods)) if n_periods >= MIN_BEFORE else 0
+
+
+def _bridged(Y: np.ndarray) -> np.ndarray:
+    """``Y`` with each unit's holes filled along the average path of the complete units."""
+    seen, t = np.isfinite(Y), np.arange(Y.shape[1])
+    full = seen.all(axis=1)
+    path = Y[full].mean(axis=0) if full.any() else np.zeros(t.size)
+    return np.array([path + np.interp(t, t[s], (y - path)[s]) for y, s in zip(Y, seen, strict=True)]
+                    ).reshape(Y.shape)
 
 
 def select_donors(
@@ -190,20 +207,23 @@ def select_donors(
     if not common.any():
         return _fail("treated unit has no finite outcome before t0 (no common pre time)")
 
-    # Balanced-donor rule: complete candidates have finite outcomes at EVERY
-    # common pre time (phase-3 rule; see did/controls.synthetic_control).
-    complete = np.all(np.isfinite(Y[cand_idx][:, common]), axis=1)
-    n_dropped = int(n_candidates - complete.sum())
-    cand_idx = cand_idx[complete]
+    # Balanced-donor rule (phase 3; see did/controls.synthetic_control): the fit needs a
+    # value at every common pre time. One hole is no reason to lose a donor, though.
+    n_common = int(common.sum())
+    holes = (~np.isfinite(Y[cand_idx][:, common])).sum(axis=1)
+    usable = holes <= _holes_allowed(n_common)
+    n_dropped, n_bridged = int(n_candidates - usable.sum()), int((usable & (holes > 0)).sum())
+    cand_idx = cand_idx[usable]
     if cand_idx.size == 0:
         return _fail("no candidate has finite outcomes at every treated pre time", n_dropped)
+    Y = Y.copy()
+    Y[np.ix_(cand_idx, common)] = _bridged(Y[np.ix_(cand_idx, common)])
 
     # ---- pre-period scoring (reads ONLY the common pre columns) ----
     y_pre = y_treated[common]  # (n_common,)
     donors_pre = Y[cand_idx][:, common]  # (n_cand, n_common), all finite
     resid = donors_pre - y_pre[None, :]
     rmse = np.sqrt(np.mean(resid**2, axis=1))
-    n_common = int(common.sum())
     if n_common >= 3:
         yc = y_pre - y_pre.mean()
         dc = donors_pre - donors_pre.mean(axis=1, keepdims=True)
@@ -254,6 +274,7 @@ def select_donors(
         extras={
             "n_candidates": n_candidates,
             "n_dropped_incomplete": n_dropped,
+            "n_bridged": n_bridged,
             "n_common_pre_times": n_common,
             "n_post_times_defined": int(ok_post.sum()),
             "converged": fit.converged,
@@ -444,8 +465,6 @@ def sc_placebo_test(
 # any number of treated units, dates and outcomes
 # ---------------------------------------------------------------------------
 
-MIN_BEFORE = 5  # periods before the start on which a mix is fitted
-MAX_MISSING = 0.1  # share of the periods a donor may lack, rounded up to whole periods
 MAX_DONORS = 60  # a mix is chosen among the most similar ones; more would only cost time
 MAX_DRIFT = 0.4  # share of the effect that a drift from before the start may explain
 LEVEL = 0.90  # of the interval: with 20 units, 95% could rarely be reached
@@ -556,14 +575,10 @@ class SyntheticControls:
         treated = np.flatnonzero(np.isfinite(self.first))
         used = np.isfinite(Y[treated]).any(axis=0)
         Y, periods = Y[:, used], periods[used]
-        seen, t = np.isfinite(Y), np.arange(periods.size)
-        donor = ((~seen).sum(axis=1) <= np.ceil(MAX_MISSING * t.size)) & seen.any(axis=1)
-        # a missing value is bridged along the average path of the complete units
-        full = seen.all(axis=1) & donor
-        path = Y[full].mean(axis=0) if full.any() else np.zeros(t.size)
+        seen = np.isfinite(Y)
+        donor = ((~seen).sum(axis=1) <= _holes_allowed(periods.size)) & seen.any(axis=1)
         filled = np.full(Y.shape, np.nan)
-        for i in np.flatnonzero(donor):
-            filled[i] = path + np.interp(t, t[seen[i]], (Y[i] - path)[seen[i]])
+        filled[donor] = _bridged(Y[donor])
         start = np.searchsorted(periods, self.first[treated])
         long = np.array([seen[i, :a].sum() >= MIN_BEFORE and seen[i, a:].any()
                          for i, a in zip(treated, start, strict=True)], dtype=bool)
