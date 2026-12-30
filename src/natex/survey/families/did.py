@@ -220,6 +220,9 @@ def separated(policies: list[Policy], df: pd.DataFrame) -> tuple[list[Policy], l
         if p.left_out:
             caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
                            "from the start, or on and off)")
+        if p.slips:
+            caveats.append(f"{p.name}: left out {p.slips} single cells ({p.unit} and period) that "
+                           "contradict the periods just before and after")
     return out, caveats
 
 

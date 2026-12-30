@@ -128,6 +128,21 @@ def test_a_law_that_ends_and_one_that_was_always_there():
     assert any("1 of the state values left out" in c for c in r.diagnostics["caveats"])
 
 
+@pytest.mark.parametrize("family", ["did", "sc"])
+@pytest.mark.parametrize("state, year", [("s11", 1990), ("s11", 1998), ("s00", 2003)])
+def test_one_wrong_cell_in_the_policy_column_changes_nothing(family, state, year):
+    """It moved the date, halved the effect, or let the search name another state."""
+    d = _table()
+    clean = run_family(d, family).key_numbers
+    wrong = (d.state == state) & (d.year == year)
+    d.loc[wrong, "law"] = 1 - d.loc[wrong, "law"]
+    r = run_family(d, family)
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["policy"], r.key_numbers["group"]) == ("law", "state = s00")
+    assert r.key_numbers["date"] == "2000"
+    assert r.key_numbers["effect"] == pytest.approx(clean["effect"], abs=0.5)
+
+
 def test_a_declared_state_and_date_need_no_policy_column():
     d = _table().drop(columns="law")
     assert run_family(d, "sc").status == "needs_input"

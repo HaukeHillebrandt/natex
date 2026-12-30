@@ -101,6 +101,65 @@ def test_a_unit_with_the_policy_from_the_start_is_left_out_and_counted():
     assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0)
 
 
+@pytest.mark.parametrize("adopters", [("s01",), ADOPTERS])
+@pytest.mark.parametrize("state, year", [("s09", 1998), ("s09", 2004), ("s01", 2004), ("s01", 1999)])
+@pytest.mark.parametrize("ends", [False, True])
+def test_a_single_wrong_cell_neither_hides_nor_invents_an_adopter(adopters, state, year, ends):
+    """A 1 typed into the wrong row used to count as an adoption, a 0 as going on and off."""
+    d = table()
+    d["law"] *= d["state"].isin(adopters)
+    if ends:
+        d["law"] = 1 - d["law"]
+    wrong = (d["state"] == state) & (d["year"] == year)
+    d.loc[wrong, "law"] = 1 - d.loc[wrong, "law"]
+    (p,) = read(d, ["law"]).policies
+    assert p.name == ("end of law" if ends else "law")
+    assert dates_of(p, d) == dict.fromkeys(adopters, 2002.0)
+    assert (p.left_out, p.slips) == (0, 1)
+    assert np.isnan(p.on[wrong]).all() and np.isfinite(p.on[~wrong]).all()
+
+
+@pytest.mark.parametrize("ends", [False, True])
+def test_a_wrong_first_cell_costs_one_unit_and_not_the_design(ends):
+    d = table()
+    d["law"] *= d["state"] == "s01"
+    d.loc[(d["state"] == "s09") & (d["year"] == 1995), "law"] = 1  # from the start, then gone
+    if ends:
+        d["law"] = 1 - d["law"]
+    (p,) = read(d, ["law"]).policies
+    assert dates_of(p, d) == {"s01": 2002.0} and p.left_out == 1
+
+
+def test_wrong_cells_in_a_group_or_an_after_column():
+    d = table()
+    d.loc[(d["state"] == "s01") & (d["year"] == 2004), "treated"] = 0
+    d.loc[(d["state"] == "s09") & (d["year"] == 1998), "post"] = 1
+    (p,) = read(d, ["treated", "post"]).policies
+    assert p.name == "treated (2002)" and dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0)
+
+
+def test_one_wrong_cell_is_forgiven_in_a_small_table_too():
+    d = table(n_units=5, years=range(1998, 2006))
+    d.loc[(d["state"] == "s03") & (d["year"] == 2000), ["post", "law"]] = 1
+    assert read(d, ["post"]).everyone == {"post": 2002.0}
+    (p,) = read(d, ["law"]).policies
+    assert p.slips == 1 and dates_of(p, d) == {"s01": 2002.0, "s04": 2002.0}
+
+
+def test_an_event_that_lasts_one_period_is_no_slip_when_it_is_all_there_is():
+    d = table()
+    d["flood"] = ((d["state"] == "s04") & (d["year"] == 2003)).astype(int)
+    (p,) = read(d, ["flood"]).policies
+    assert dates_of(p, d) == {"s04": 2003.0} and p.slips == 0
+
+
+def test_a_column_that_goes_on_and_off_is_not_tidied_into_a_policy():
+    d = table()
+    d["festival"] = ((d["year"] + d["state"].str[1:].astype(int)) % 3 == 0).astype(int)
+    r = read(d, ["festival"])
+    assert r.policies == [] and r.take_up == ["festival"]
+
+
 def test_people_in_a_state_are_not_separate_experiments():
     """Interviews of new people every year: the law belongs to the state, not to them."""
     d = pd.concat([table()] * 5, ignore_index=True)

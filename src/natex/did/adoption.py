@@ -17,6 +17,9 @@ search (SuDDDS) can turn into a group and a date.
 Policies are read at the coarsest level at which they are uniform. People in a
 state all get its law at once, so there are as many experiments as states, not as
 people, and that number decides how sure anybody can be.
+
+Tables contain slips. A single cell that contradicts the periods around it is left
+out, and one unit that behaves oddly is set aside; neither hides the policy.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ from natex.data.parse import decimal_year_to_date
 from natex.sweep.did import _gaps, _one_in
 
 ODD = 0.02  # tolerated share of odd rows in a cell, and of odd cells in a table
-MOSTLY = 0.8  # share of the changing units that must change the same way, once
+MOSTLY = 0.8  # share of the changing units (all but one, if few) that must change alike, once
 MAX_PERIODS = 60
 
 
@@ -44,6 +47,7 @@ class Policy:
     unit: str  # the column whose values take it up
     on: np.ndarray  # per row: 1 in force, 0 not (yet), NaN leave this row out
     left_out: int = 0  # units with it from the start, or going back and forth
+    slips: int = 0  # single cells that contradict the periods around them, left out as well
     follows: str | None = None  # a column with only two values that says the same
 
     def dates(self, unit: np.ndarray, time: np.ndarray) -> pd.Series:
@@ -137,6 +141,28 @@ def _first(size: int, who: np.ndarray, when: np.ndarray) -> np.ndarray:
     return out
 
 
+def _slips(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """Rows of cells that contradict the unit's previous and next period, which agree.
+
+    They count as slips while they are rare and the column still says something without
+    them, a date or a group. A flood that lasts one year in one state is no slip.
+    """
+    c = _cells(ids, t, p)
+    u, v = c["u"].to_numpy(), c["mean"].to_numpy()
+    odd = np.zeros(len(c), dtype=bool)
+    odd[1:-1] = (u[2:] == u[:-2]) & (v[2:] == v[:-2]) & (np.abs(v[1:-1] - v[:-2]) == 1)
+    rare = 0 < odd.sum() <= max(1, ODD * len(c))
+    if not rare or c["mean"][~odd].nunique() == 1:
+        return np.zeros(t.size, dtype=bool)
+    cells = pd.MultiIndex.from_arrays([u[odd], c["t"].to_numpy()[odd]])
+    return pd.MultiIndex.from_arrays([ids, t]).isin(cells)
+
+
+def _oddballs(changed: np.ndarray, clean: np.ndarray) -> bool:
+    """Do too many of the units that changed do so in another way than the clean ones?"""
+    return not clean.any() or (changed & ~clean).sum() > max(1, (1 - MOSTLY) * changed.sum())
+
+
 def _step_in_time(t: np.ndarray, p: np.ndarray) -> float | None:
     """The date at which a yes/no column changes for every row at once."""
     d = _cells(np.zeros(t.size, dtype=int), t, p)
@@ -170,23 +196,25 @@ def _switch(ids: np.ndarray, t: np.ndarray, p: np.ndarray) -> tuple[bool, np.nda
     start = np.full(size, -1)
     start[u[::-1]] = v[::-1]
     moved, row = ups + downs > 0, np.where(ids >= 0, ids, 0)
+    ways = []
     for old, to in ((0, ups), (1, downs)):
         once = moved & (start == old) & (to == 1)
-        if not once.any() or once.sum() < MOSTLY * moved.sum():
-            continue
-        begin = _first(size, u, np.where(v != old, when, np.inf))
-        back = _first(size, u, np.where((v == old) & (when > begin[u]), when, np.inf))
-        before = -_first(size, u, np.where(when < begin[u], -when, np.inf))
-        odd_u, odd_t = c["u"].to_numpy()[~pure], c["t"].to_numpy()[~pure]
-        turning = once[odd_u] & (odd_t > before[odd_u]) & (odd_t < begin[odd_u])
-        if (~turning).sum() > ODD * len(c):
-            return None  # rows of one unit and period differ: take-up, not a policy
-        used = once | (~moved & (start == old))
-        on = np.where(once[row] & (t >= begin[row]), 1.0, 0.0)
-        skip = once[row] & (((t > before[row]) & (t < begin[row])) | (t >= back[row]))
-        on[(ids < 0) | ~used[row] | skip] = np.nan
-        return bool(old), on, int(np.unique(u).size - used.sum())
-    return None
+        if not _oddballs(moved, once):
+            ways.append((once | (~moved & (start == old)), once, old))
+    if not ways:
+        return None
+    used, once, old = max(ways, key=lambda way: way[0].sum())  # keeps the most units
+    begin = _first(size, u, np.where(v != old, when, np.inf))
+    back = _first(size, u, np.where((v == old) & (when > begin[u]), when, np.inf))
+    before = -_first(size, u, np.where(when < begin[u], -when, np.inf))
+    odd_u, odd_t = c["u"].to_numpy()[~pure], c["t"].to_numpy()[~pure]
+    turning = once[odd_u] & (odd_t > before[odd_u]) & (odd_t < begin[odd_u])
+    if (~turning).sum() > ODD * len(c):
+        return None  # rows of one unit and period differ: take-up, not a policy
+    on = np.where(once[row] & (t >= begin[row]), 1.0, 0.0)
+    skip = once[row] & (((t > before[row]) & (t < begin[row])) | (t >= back[row]))
+    on[(ids < 0) | ~used[row] | skip] = np.nan
+    return bool(old), on, int(np.unique(u).size - used.sum())
 
 
 def _steps(
@@ -219,7 +247,7 @@ def _steps(
     n = np.bincount(who, minlength=size)
     net = np.bincount(who, weights=sign, minlength=size)
     tidy = (n > 0) & (np.abs(net) == n) & (declared | (n == 1))
-    if not tidy.any() or tidy.sum() < MOSTLY * (n > 0).sum():
+    if _oddballs(n > 0, tidy):
         return []
     begin = _first(size, who, d["b"].to_numpy()[moves])
     row, out = np.where(ids >= 0, ids, 0), []
@@ -247,10 +275,14 @@ def read_policies(
     ids = {u: pd.factorize(df[u])[0] for u in units}
     dates: dict[str, float] = {}
     fixed: dict[str, np.ndarray] = {}
+    slips: dict[str, np.ndarray] = {}  # column -> rows whose value contradicts its neighbours
 
     def add(name: str, column: str, unit: str, on: np.ndarray, left_out: int) -> bool:
         pairs = [u for u in units if u != unit and ids[u].max() == 1]
+        wrong = slips.get(column, np.zeros(t.size, dtype=bool))
+        on = np.where(wrong, np.nan, on)
         p = Policy(name, column, unit, on, left_out,
+                   len(np.unique(np.c_[ids[unit], t][wrong], axis=0)),
                    next((u for u in pairs if _switch(ids[u], t, on) is not None), None))
         first = p.dates(ids[unit], t)
         n1 = int(np.isfinite(first).sum())
@@ -271,6 +303,8 @@ def read_policies(
         if not set(np.unique(p[np.isfinite(p)])) == {0.0, 1.0}:
             continue
         others = [u for u in units if u != c]
+        slips[c] = np.any([_slips(ids[u], t, p) for u in others], axis=0) & np.isfinite(p)
+        p[slips[c]] = np.nan
         if (date := _step_in_time(t, p)) is not None:
             dates[c] = date
         elif any(_is_fixed(ids[u], t, p) for u in others):
