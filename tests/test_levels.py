@@ -7,6 +7,7 @@ import pytest
 from natex.data.parse import typed_frame
 from natex.intake.analyst import study
 from natex.intake.profiler import profile
+from natex.survey.runner import survey
 from natex.sweep.columns import build_table
 
 
@@ -183,3 +184,17 @@ def test_a_treatment_is_found_however_it_is_written(answer):
     name = "arm = treated" if "treated" in answer else "arm"
     assert plan == [(name, "score", ["y"])]  # a guess: discover tries every number as both
     np.testing.assert_array_equal(rep.prepare().T, (x >= 60).astype(float))
+
+
+def test_a_category_that_is_the_outcome_is_no_treatment(tmp_path):
+    """With --outcome tier the survey called it credible that tier = gold jumps at 60 and that
+    tier = tin then falls. That is one fact, and nothing is said about its cause."""
+    rng = np.random.default_rng(1)
+    score = rng.uniform(0, 100, 400)
+    df = pd.DataFrame({
+        "score": score, "member": rng.integers(0, 2, 400),
+        "tier": np.where(score > 60, "gold", rng.choice(["tin", "zinc"], 400))})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, outcomes=["tier"],
+                 budget={"q": 19}).families["rdd"]
+    assert rdd.status not in ("credible", "design")
+    assert not [d for d in rdd.diagnostics["designs"] if "tier" in d["treatment"]]
