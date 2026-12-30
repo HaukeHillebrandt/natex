@@ -274,6 +274,42 @@ def test_only_a_declared_covariate_can_reject_a_design(tmp_path):
     assert "family_income, fixed before the treatment, jumps there, too" in declared.reason
 
 
+def income_limit(effect, seed, n=500):
+    """A subsidy below an income of 45, with the columns that people compute from incomes."""
+    rng = np.random.default_rng(seed)
+    income = rng.gamma(4, 12, n) + 5
+    subsidy = (income < 45).astype(int)
+    return pd.DataFrame({
+        "income": income, "subsidy": subsidy,
+        "spending": 100 + 0.5 * income + 8 * effect * subsidy + rng.normal(0, 8, n),
+        "log_income": np.log(income), "income_group": np.floor(income / 15) * 15,
+        "tax": 0.2 * np.maximum(income - 45, 0), "gap_to_limit": np.abs(income - 45),
+        "band": pd.cut(income, [0, 15, 30, 45, 60, 1e9], labels=list("abcde")).astype(str)})
+
+
+COMPUTED = {"log_income", "income_group", "tax", "gap_to_limit", "band"}
+
+
+def test_columns_computed_from_the_running_variable_are_no_effects(tmp_path):
+    """They have no scatter, so any error of approximation looked like a certain jump:
+    three of four tables without an effect were called credible."""
+    for seed in range(4):
+        found = look(income_limit(0, seed), tmp_path, seed)
+        assert found.status != "credible", found.reason
+        assert not COMPUTED & {r["outcome"] for r in found.diagnostics["effects"] if r["moved"]}
+        changed = {c["column"] for d in found.diagnostics["designs"] for c in d["also_changes"]}
+        assert not COMPUTED & changed
+
+
+@pytest.mark.parametrize("column", sorted(COMPUTED))
+def test_a_computed_covariate_cannot_reject_a_design(tmp_path, column):
+    df = income_limit(2, 0)[["income", "subsidy", "spending", column]]
+    found = look(df, tmp_path, roles={column: "covariate", "income": "forcing"})
+    assert found.status == "credible", found.reason
+    check = found.diagnostics["designs"][0]["checks"]["fixed_before"][column]
+    assert np.isnan(check["p_value"]) and "determined by the running variable" in check["reason"]
+
+
 def test_rows_that_chose_their_side_reject_the_design(tmp_path):
     rng = np.random.default_rng(0)
     df = scholarship(1, n=1500)

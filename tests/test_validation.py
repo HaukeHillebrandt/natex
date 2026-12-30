@@ -74,7 +74,7 @@ def test_a_copy_of_the_running_variable_is_no_placebo():
         df, rng = _coin_flips(300, seed)
         df["fahrenheit"] = 32 + 1.8 * df["z"]
         rep = placebo_tests(*_at_the_median(df, ["fahrenheit"]))
-        assert rep.passed is None and "copy of the running variable" in rep.skipped["fahrenheit"]
+        assert rep.passed is None and "determined by" in rep.skipped["fahrenheit"]
 
 
 def test_untestable_covariates_are_neither_pass_nor_failure():

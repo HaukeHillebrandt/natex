@@ -67,6 +67,39 @@ def copies(variables: list[Variable]) -> dict[str, str]:
     return out
 
 
+def determined(
+    x: np.ndarray, y: np.ndarray, c: float, unit: np.ndarray | None = None, names: bool = False,
+) -> bool:
+    """Is a column computed from the running variable, like its logarithm, an age group, a
+    tax or the distance to the cutoff?
+
+    Neighbours along ``x`` then agree much better than rows five places apart, and there is no
+    scatter with which a jump at ``c`` could be compared. Such a column jumps only if it
+    changes there more than between any other neighbours, in total and per unit of ``x``.
+    ``names`` says that ``y`` holds codes of names: any two of them differ by as much.
+    """
+    ok = np.isfinite(x) & np.isfinite(y)
+    if unit is not None:  # rows of one unit agree for another reason: take one of each
+        rows = np.flatnonzero(ok & (unit >= 0))
+        ok = np.zeros(x.size, dtype=bool)
+        ok[rows[np.unique(unit[rows], return_index=True)[1]]] = True
+    n = int(ok.sum())
+    order = np.lexsort((np.arange(n) * 0.618034 % 1, x[ok]))  # ties: scattered over the file
+    x, y = x[ok][order], y[ok][order]
+    at = int(np.searchsorted(x, c)) - 1
+    if n < 20 or not 0 <= at < n - 1:
+        return False
+    rank = np.unique(y, return_inverse=True)[1].astype(float)
+    near, far = (np.abs(rank[k:] - rank[:-k]) for k in (1, 5))
+    change, gap = np.abs(np.diff(y)), np.diff(x)
+    if names:
+        near, far, change = (np.minimum(v, 1.0) for v in (near, far, change))
+    if not 3 * np.mean(near**2) < np.mean(far**2):
+        return False
+    rate = change / np.where(gap > 0, gap, np.inf)
+    return any(v[at] <= 1.1 * np.delete(v, at).max() for v in (change, rate))
+
+
 def _between(ids: np.ndarray, t: np.ndarray) -> float:
     """Share of the variance of ``t`` between groups, corrected for small groups."""
     count = np.bincount(ids)

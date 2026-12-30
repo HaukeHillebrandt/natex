@@ -98,6 +98,13 @@ def _enough(x: np.ndarray) -> bool:
     return x.size >= MIN_SIDE and np.unique(x).size >= MIN_VALUES
 
 
+def _spread(x: np.ndarray) -> bool:
+    """Do rows differ in ``x``? A tax that nearly everybody on one side does not pay says
+    nothing about how close they are to the cutoff."""
+    count = np.unique(x, return_counts=True)[1]
+    return count.size >= MIN_VALUES and count.max() <= 2 / 3 * x.size
+
+
 def _rule_steps(x: np.ndarray, t: np.ndarray) -> np.ndarray:
     """Cutoffs of a treatment that follows a rule in ``x`` without exception, else none."""
     steps = _steps(x, t)
@@ -448,13 +455,16 @@ def search_across(
     group = None if unit is None or not alone else unit[rows]
     yes_no = set(np.unique(ts)) <= {0.0, 1.0}
 
-    def boundary(near, centre, normal, llr, p, decides=False) -> Boundary:
+    def boundary(near, centre, normal, llr, p, decides=False) -> Boundary | None:
         return _boundary(vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides)
 
     plane = _plane(zs, ts) if yes_no and group is None else None
     if plane is not None:
         normal, offset, llr, p = plane
         found = boundary(ok, offset * normal, normal, llr, (p, p), decides=True)
+        if found is None:
+            return Search([], n, "a rule decides the treatment, but on one side of it the "
+                                 "running variables hardly vary")
         if found.rule:
             return Search([found], n)
     steps = np.array([(v.values[rows] >= c).astype(float) for v in vs
@@ -510,7 +520,9 @@ def search_across(
         sides.append(side)
         away = np.sqrt(((z - centre) ** 2).sum(axis=1))
         near = ok & (away <= away[rows[inside]].max() * (1 + 1e-9))
-        out.append(boundary(near, centre, normal, g / 2, (p, max(p, tail_p_value(steep, g)))))
+        found = boundary(near, centre, normal, g / 2, (p, max(p, tail_p_value(steep, g))))
+        if found is not None:
+            out.append(found)
     return Search(out, n)
 
 
@@ -535,12 +547,15 @@ def _plane(z: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, float, float, floa
             float(min(1.0, np.exp(sortable - ways))))
 
 
-def _boundary(vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides) -> Boundary:
+def _boundary(
+    vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides,
+) -> Boundary | None:
     """The boundary through ``centre`` as a design: the distance from it is the position.
 
     The search tries a few directions and splits through a row that happened to be close.
     Here the direction in which the treatment changes most competes with that one, and
-    the split moves to the place where the treatment jumps most.
+    the split moves to the place where the treatment jumps most. None when a variable that
+    the boundary crosses hardly varies on one side: then nothing there is comparable.
     """
     w = z - centre
     radius = float(np.sqrt((w[near] ** 2).sum(axis=1)).max())
@@ -555,10 +570,15 @@ def _boundary(vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides)
                 continue
             c = float(s[near & (s >= 0)].min())
             gap = interval = (float(s[near & (s < 0)].max()), c)
+        if not all(_spread(z[side, j]) for j in np.flatnonzero(np.abs(way) > 0.3)
+                   for side in (near & (s < c), near & (s >= c))):
+            continue
         scatter = sum(float(((t[side] - t[side].mean()) ** 2).sum())
                       for side in (near & (s < c), near & (s >= c)))
         if best is None or scatter < best[0]:
             best = scatter, way, np.where(near, s, np.nan), c, gap, interval
+    if best is None:
+        return None
     _, way, position, c, gap, interval = best
     below, above, strength = _describe(position, t, c, unit)
     return Boundary(position, c, interval, gap, float(llr), *p, strength == np.inf, below, above,

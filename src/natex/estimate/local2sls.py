@@ -32,8 +32,9 @@ from scipy import stats
 from natex.data.spec import Dataset
 from natex.estimate.iv2sls import ar_confidence_set
 from natex.rdd.lord3 import Discovery
+from natex.rdd.roles import determined
 from natex.sweep.local import _clusters, _design, local_fit
-from natex.validate.placebo import hc1_ols, perfect_split, signed_distance
+from natex.validate.placebo import DETERMINED, hc1_ols, perfect_split, signed_distance
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,8 @@ def outcome_jump(
         fit = replace(fit, estimate=size, se=0.0, robust_ci=(size, size), robust_p=p, left=below,
                       right=above, reason=None, lines=((below, 0.0), (above, 0.0)))
     reason = fit.reason
+    if split is None and determined(x, y, c, unit):
+        reason = DETERMINED
     if reason is None and not np.isfinite(fit.robust_p):
         reason = "too few distinct values around the cutoff to correct for a bend"
     if reason is not None:

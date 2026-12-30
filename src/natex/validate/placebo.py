@@ -17,10 +17,11 @@ from scipy.special import gammaln
 
 from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
+from natex.rdd.roles import determined
 from natex.sweep.local import local_fit, pick_bandwidth
 
 MOST_LEVELS = 10  # of a text column; the rest are counted together
-EXACT = 1e-10  # share of the variation left over by a copy of the running variable
+DETERMINED = "it is determined by the running variable, so it has nothing of its own to compare"
 
 
 def hc1_ols(Xmat: np.ndarray, yvec: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -71,15 +72,13 @@ def covariate_jump(
     split = perfect_split(x, y, c, unit)
     if split is not None:
         return split[2], None
+    if determined(x, y, c, unit, names=not number):
+        return nan, DETERMINED
     if number:
         fit = local_fit(x, y, c, "jump", unit=unit)
         near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
-        if near.sum() < 10:
-            return nan, fit.reason or "too few rows around the cutoff"
-        line = np.polyfit(x[near] - c, y[near], 1)
-        left = float(((y[near] - np.polyval(line, x[near] - c)) ** 2).sum())
-        if not np.ptp(y[near]) or left <= EXACT * float(((y[near] - y[near].mean()) ** 2).sum()):
-            return nan, "it is constant or a copy of the running variable around the cutoff"
+        if near.any() and not np.ptp(y[near]):
+            return nan, "it is constant around the cutoff"
         return fit.robust_p, fit.reason
     known = s.notna().to_numpy()
     top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
@@ -87,20 +86,20 @@ def covariate_jump(
         return nan, "a text with hardly any repeated values"
     dummies = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top],
                        axis=1)
-    splits = [perfect_split(x, column, c, unit) for column in dummies.T]
-    if any(split is not None for split in splits):  # a level that exists on one side only
+    h = float(np.median([pick_bandwidth(x, column, c, "jump") for column in dummies.T]))
+    near = np.where(np.abs(x - c) < h, x, np.nan)
+    splits = [perfect_split(near, column, c, unit) for column in dummies.T]
+    if any(split is not None for split in splits):  # one level fills a side and stops there
         return min(1.0, len(top) * min(split[2] for split in splits if split is not None)), None
-    dummies = dummies[:, :-1]  # the shares add up to one
-    widths = [pick_bandwidth(x, column, c, "jump") for column in dummies.T]
-    fit = jumps(x, dummies, c, float(np.median(widths)), 2, unit)
+    fit = jumps(x, dummies[:, :-1], c, h, 2, unit)  # the shares add up to one
     if fit is None:
         return nan, "too few rows around the cutoff"
     d, V, dof = fit
-    keep = np.diag(V) > 0
+    keep = np.diag(V) > 1e-16  # a level that is absent or alone there does not scatter
     d, V = d[keep], V[np.ix_(keep, keep)]
     k = np.linalg.matrix_rank(V) if keep.any() else 0
     if k == 0 or dof <= k:
-        return nan, "too few rows per category around the cutoff"
+        return nan, "it hardly varies around the cutoff"
     wald = float(d @ np.linalg.pinv(V) @ d)  # Hotelling: the covariance is estimated, too
     return float(stats.f.sf(wald * (dof - k + 1) / (dof * k), k, dof - k + 1)), None
 
