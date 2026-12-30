@@ -1,8 +1,8 @@
 """CLI ``natex survey`` + seeded determinism (phase survey task 9).
 
 Contract under test: one command runs the search and all seven families. It prints
-what the search found, best first, then a fixed-width verdict table (FAMILY 9 /
-STATUS 12 / REASON truncated to 70) followed by the report path and ``survey: <out>/survey.json``; exit 0 whenever
+what the search found, best first, then the verdict of every family with its whole
+reason, then the paths of the report and of ``survey.json``; exit 0 whenever
 survey.json was written (failed families are a recorded outcome, not a CLI
 failure). ``--cutoff/--threshold COL=VALUE`` and ``--instrument COL`` parse in
 the CLI (malformed pair -> exit 2 naming the offending item) and reach the
@@ -62,12 +62,16 @@ def test_cli_survey_smoke(tmp_path):
     )
     assert result.exit_code == 0, result.output
 
-    # 7 fixed-width family lines: FAMILY padded to 9, STATUS padded to 12.
+    # one verdict per family with its whole reason, which used to stop after 70 characters
     lines = result.output.splitlines()
+    survey = json.loads((out / "survey.json").read_text("utf-8"))
+    said = " ".join(result.output.split())
     for name in FAMILY_ORDER:
-        fam_lines = [ln for ln in lines if ln.startswith(f"{name:<9}")]
+        fam_lines = [ln for ln in lines if ln.startswith(f"{name:<10}")]
         assert len(fam_lines) == 1, f"expected one {name} verdict line:\n{result.output}"
-        assert len(fam_lines[0]) <= 9 + 12 + 70  # reason truncated terminal-safe
+        fam = survey["families"][name]
+        assert f"{name} {fam['status']} {' '.join(fam['reason'].split())}" in said
+    assert max(map(len, lines[1:-2])) <= 110
     assert "questions asked" in lines[0]  # the search comes first
     assert f"report: {out / 'report.html'}" in result.output
     assert f"survey: {out / 'survey.json'}" in result.output

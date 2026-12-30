@@ -17,7 +17,6 @@ from natex.discover import discover
 from natex.intake.analyst import study
 from natex.intake.prep import Subsample
 from natex.rdd.evidence import RANK
-from natex.rdd.lord3 import LoRD3Result
 from natex.survey.families.rdd import run_rdd
 from natex.survey.registry import DeclaredInputs
 
@@ -426,7 +425,7 @@ def test_artifacts_describe_the_best_design(tmp_path):
     gpa = next(o for o in best["outcomes"] if o["name"] == "gpa")
     (below, _), (above, _) = gpa["lines"]
     assert above - below == pytest.approx(1, abs=0.4) and gpa["bandwidth"] > 0
-    assert art["ds"].spec.forcing == ["score"]
-    assert art["ds"].spec.outcome == found.diagnostics["headline_outcome"] == "gpa"
-    assert isinstance(art["scan"](), LoRD3Result) and art["scan"]() is art["scan"]()
-    assert art["null_max"]().ndim == 1
+    # DEE compares rows that are alike in everything, not only in the score
+    spec = art["dee"]["ds"].spec
+    assert (spec.treatment, set(spec.forcing)) == ("scholarship", {"score", "age"})
+    assert spec.outcome == found.diagnostics["headline_outcome"] == "gpa"

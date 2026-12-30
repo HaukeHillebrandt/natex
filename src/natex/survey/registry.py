@@ -366,7 +366,7 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "nobody recorded. At the places where a treatment jumps, the jump in the outcome shows "
             "the effect without that problem. DEE measures at many such places how far the plain "
             "comparison of treated and untreated rows is off, and carries a smooth version of "
-            "that error over to all other rows. natex runs it only after a credible "
+            "that error over to all other rows. natex runs it only after a usable "
             "discontinuity, as a check of that result and never as a finding of its own: it says "
             "whether the plain comparison holds up."
         ),

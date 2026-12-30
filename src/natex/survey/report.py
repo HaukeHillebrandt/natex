@@ -16,6 +16,7 @@ from natex.survey.registry import FAMILIES, FAMILY_ORDER
 from natex.words import capitalized, format_number
 
 SURVEY_BANNER = "Automated search — verify before citing"
+CHECKED = "check done"  # DEE has no design of its own
 MISSING = "—"
 MAX_ROWS = 30  # per table on the page; the file of the family has them all
 
@@ -28,7 +29,7 @@ LABELS = {
     "skipped": "does not fit",
     "failed": "stopped with an error",
 }
-_NOT_SHOWN = ("caveats", "traceback")  # told elsewhere
+_NOT_SHOWN = ("caveats", "traceback", "effects_by_outcome")  # told elsewhere
 
 
 def _text(v) -> str:
@@ -52,8 +53,14 @@ def _name(key: object) -> str:
     return str(key).replace("_", " ")
 
 
+def _nested(v) -> bool:
+    return isinstance(v, dict) or isinstance(v, list) and any(isinstance(x, dict) for x in v)
+
+
 def _table(title: str, rows: list[dict]) -> dict:
-    columns = list(dict.fromkeys(k for r in rows for k in r))
+    """Records as a table; what a record itself lists is in the file of the family."""
+    columns = [k for k in dict.fromkeys(k for r in rows for k in r)
+               if not any(_nested(r.get(k)) for r in rows)]
     shown = [[_text(r.get(c)) for c in columns] for r in rows[:MAX_ROWS]]
     if len(rows) > MAX_ROWS:
         title = f"{title} (first {MAX_ROWS} of {len(rows)})"
@@ -100,7 +107,7 @@ def _method(name: str, fam: dict) -> dict:
         "title": known.title if known else name,
         "about": known.description if known else "",
         "status": status,
-        "label": LABELS.get(status, status),
+        "label": CHECKED if (name, status) == ("dee", "design") else LABELS.get(status, status),
         "reason": capitalized(str(fam.get("reason") or MISSING)),
         "figures": figures,
         "numbers": [[_name(k), _text(v)] for k, v in (fam.get("key_numbers") or {}).items()],
@@ -119,8 +126,12 @@ def _dataset_lines(result: dict) -> list[str]:
         if data.get("time_range"):
             line += f" ({' to '.join(map(str, data['time_range']))})"
     out = [line + "."]
-    if data.get("read_as"):
-        out.append("Read as: " + "; ".join(f"{c}: {k}" for c, k in data["read_as"].items()) + ".")
+    for title, pairs in (("Read as", data.get("read_as")),
+                         ("The methods did not look along", data.get("not_searched_along"))):
+        if pairs:
+            out.append(f"{title}: " + "; ".join(f"{c}: {why}" for c, why in pairs.items()) + ".")
+    out += [f"Prepared for the methods: {step}" for step in data.get("preparation") or []]
+    out += [f"Advice that was not used: {why}" for why in data.get("advice_not_used") or []]
     return out + [str(n) for n in (result.get("coverage") or {}).get("notes") or []]
 
 

@@ -10,6 +10,7 @@ import urllib.request
 from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
+from textwrap import fill
 
 import numpy as np
 import pandas as pd
@@ -342,7 +343,8 @@ def survey(
         typer.echo(res.search["summary"])
         _echo_findings((f["grade"], f["headline"]) for f in res.search["findings"])
     for name, fam in res.families.items():
-        typer.echo(f"{name:<9}{fam.status:<12}{fam.reason[:70]}")
+        typer.echo(fill(fam.reason, 110, initial_indent=f"{name:<10}{fam.status:<14}",
+                        subsequent_indent=" " * 24))
     for note in res.coverage.get("notes", []):
         typer.echo(f"note: {note}")
     typer.echo(f"report: {out / (res.report_html or res.report_md)}")
