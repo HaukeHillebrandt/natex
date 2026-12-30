@@ -20,6 +20,7 @@ from natex.rdd.evidence import RANK
 from natex.rdd.lord3 import LoRD3Result
 from natex.survey.families.rdd import run_rdd
 from natex.survey.registry import DeclaredInputs
+from natex.survey.runner import survey
 
 USABLE = {"credible", "design"}
 
@@ -402,6 +403,24 @@ def test_declared_outcomes_are_measured_and_never_searched_along(tmp_path):
     searched = {z for c in found.diagnostics["searched"]["role_space"]["forcing"] for z in [c]}
     assert "gpa" not in searched
     assert {r["outcome"] for r in found.diagnostics["effects"]} == {"gpa"}
+
+
+def test_a_dose_that_is_declared_as_the_treatment_is_searched(tmp_path):
+    """Without a yes/no column nobody can guess the treatment, but somebody named it."""
+    rng = np.random.default_rng(0)
+    age = rng.uniform(20, 80, 800).round(1)
+    dose = (rng.gamma(4, 1, 800) + 4 * (age >= 60)).round(2)
+    df = pd.DataFrame({"age": age, "dose": dose, "weight": rng.normal(75, 12, 800).round(1),
+                       "pressure": (90 + 0.5 * age - 2 * dose + rng.normal(0, 5, 800)).round(1)})
+
+    def ask(**declared):
+        return survey(df, rng=np.random.default_rng(1), out_dir=tmp_path / str(len(declared)),
+                      **declared).families["rdd"]
+
+    assert ask().status == "skipped"
+    found = ask(treatment="dose", outcomes=["pressure"])
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("dose jumps at age = 60"), found.reason
 
 
 def test_the_interval_of_the_effect_narrows_with_the_table(tmp_path):

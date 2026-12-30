@@ -29,7 +29,9 @@ from natex.sweep.local import local_fit
 from natex.validate.randomization import randomization_test
 
 
-def rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
+def rdd_dataset(
+    df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs | None = None,
+) -> Dataset:
     """The prepared table, bound to the roles of the first ranked rdd candidate, else to
     the first treatment, the first outcome guess and every running variable."""
     frame, _ = intake.prep_plan.apply(df)
@@ -38,7 +40,7 @@ def rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
         c = intake.search_plan.ranked()[index]
         treatment, outcome, forcing = c.treatment, c.outcome, list(c.forcing)
     else:
-        treatments = treatment_columns(intake, frame)
+        treatments = treatment_columns(intake, frame, declared)
         if not treatments:
             raise ValueError("no treatment candidate available for a constructed rdd spec")
         treatment = treatments[0]
@@ -128,7 +130,7 @@ def run_rdd(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
-    data = rdd_dataset(df, intake)
+    data = rdd_dataset(df, intake, declared)
     frame, roles = data.df_input, declared_roles(intake, declared)
     known = declared_outcomes(intake) if declared is None or not declared.outcomes else set(
         declared.outcomes)

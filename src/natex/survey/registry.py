@@ -99,6 +99,10 @@ def _has_treatment(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -
     return bool(p.treatment_candidates) or s is not None
 
 
+def _has_or_names_treatment(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
+    return d.treatment is not None or _has_treatment(p, s, d)
+
+
 def _has_numeric_forcing(p: IntakeProfile, s: DatasetSpec | None, d: DeclaredInputs) -> bool:
     return bool(p.forcing_candidates) or bool(s is not None and s.forcing)
 
@@ -176,6 +180,13 @@ _REQ_ANY_TREATMENT = Requirement(
     check=_has_treatment,
 )
 
+_REQ_NAMED_TREATMENT = Requirement(
+    key="needs_yes_no_or_declared_treatment",
+    description="a yes/no treatment column, or a numeric one that is declared as the treatment",
+    user_suppliable=False,
+    check=_has_or_names_treatment,
+)
+
 _REQ_NUMERIC_FORCING = Requirement(
     key="needs_numeric_forcing",
     description="a numeric forcing (running) variable",
@@ -236,21 +247,22 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
         name="rdd",
         title="Regression discontinuity (LoRD3 scan)",
         description=(
-            "Regression discontinuity designs arise when a rule assigns treatment to units on "
-            "one side of a cutoff in a numeric running variable, so units just above and just "
-            "below the cutoff are comparable except for treatment. In a survey run natex applies "
-            "the LoRD3 scan to search local neighborhoods for discontinuity structure, validates "
-            "the strongest candidates with placebo and density checks, and estimates the local "
-            "treatment effect at the boundary. A credible verdict means the scan found a "
-            "discontinuity that survives the validation battery, supporting a local causal "
-            "comparison at the cutoff."
+            "When a rule treats everybody above or below a cutoff in some number, the rows just "
+            "above and just below it are comparable except for the treatment, and their "
+            "difference shows what the treatment does. natex looks for such cutoffs along every "
+            "running variable and, with the LoRD3 scan, along several of them together. A place "
+            "counts only if the treatment jumps there by more than a smooth curve explains, "
+            "after a correction for all places tried, and if nothing shows that rows chose their "
+            "side. The verdict is credible when a measured outcome clearly changes at such a "
+            "place, and design when none does."
         ),
         caveat=(
-            "Scan p-values are fitted-null Monte Carlo p-values, not exact; the density "
-            "diagnostic is valid only on the frozen scan geometry, so oblique projections can "
-            "still hide manipulation."
+            "The p-values compare the table with simulated tables without a cutoff (fitted-null "
+            "Monte Carlo), so they are estimates, not exact. A smooth but very steep selection "
+            "can still look like a cutoff, and no check can prove that rows did not choose "
+            "their side."
         ),
-        requirements=(_req_min_rows(100), _REQ_BINARY_TREATMENT, _REQ_NUMERIC_FORCING),
+        requirements=(_req_min_rows(100), _REQ_NAMED_TREATMENT, _REQ_NUMERIC_FORCING),
     ),
     MethodFamily(
         name="did",
