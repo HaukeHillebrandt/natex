@@ -62,6 +62,17 @@ def test_a_law_without_consequence_is_a_design_without_effect():
     assert r.key_numbers["p_value"] > 0.10 and "no outcome clearly left that path" in r.reason
 
 
+def test_states_seen_too_briefly_before_the_law_are_left_out_and_counted():
+    """Three of five states start after three years, too little to fit a mix to. The report
+    said "the law starts in 2 of 17 states" and nothing about the other three."""
+    r = run_family(_table(starts=(2000, 2000, 1993, 1993, 1993), effect=0.0), "sc")
+    assert r.status == "design" and r.key_numbers["n_treated"] == 2
+    assert r.reason.startswith("law starts in 5 of 20 units (state, 1993 to 2000) and a mix of "
+                               "other units follows 2 of them before")
+    assert any(c.startswith("law: no synthetic control for 3 of its 5 treated units, with fewer "
+                            "than 5 periods before the start") for c in r.diagnostics["caveats"])
+
+
 def test_without_an_effect_the_verdict_rests_on_states_that_can_be_followed():
     """Three laws without effect. The people of the first law's states come and go in a rhythm
     of their own, which no mix of other states has: that comparison is the closest to an
@@ -182,10 +193,13 @@ def test_a_law_for_everybody_leaves_nobody_to_compare_with():
 
 
 def test_of_many_treated_states_a_sample_is_used():
-    r = run_family(_table(starts=(2000,) * 40, n=80), "sc")
+    """It is drawn from those that can have a synthetic control: 20 states start too early."""
+    r = run_family(_table(starts=(2000,) * 40 + (1992,) * 20, n=90), "sc")
     assert r.status == "credible" and r.key_numbers["n_treated"] == 30
     assert r.key_numbers["effect"] == pytest.approx(5.0, abs=0.5)
-    assert any("30 of its 40 treated units" in c for c in r.diagnostics["caveats"])
+    notes = [c for c in r.diagnostics["caveats"] if c.startswith("law: ")]
+    assert "no synthetic control for 20 of its 60 treated units" in notes[0]
+    assert "for 30 of the other 40, drawn at random" in notes[1]
 
 
 def test_an_outcome_on_a_ratio_scale_is_reported_in_percent():

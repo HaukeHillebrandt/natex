@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 import numpy as np
@@ -233,6 +234,9 @@ def test_firms_that_enter_late_do_not_make_the_panel_untestable():
     k = r.key_numbers
     assert k["ci_low"] < -1.5 < k["ci_high"] and k["ci_high"] - k["ci_low"] < 1.0
     assert k["n_treated"] >= 25 and k["n_control"] >= 60
+    lost, = (c for c in r.diagnostics["caveats"] if "not observed before" in c)
+    assert re.match(r"grant: left out \d+ of its \d+ treated firm values and \d+ of the 105 others",
+                    lost)
     alone = next(c for c in r.diagnostics["checks"].items() if c[0] == "no single group")
     assert alone[1]["passed"] is True
 
@@ -265,6 +269,18 @@ def test_the_helper_columns_of_a_published_panel_do_not_get_in_the_way():
     assert set(skipped) == {"since", "age"} and "nowhere by itself" in skipped["age"]
     k = r.key_numbers
     assert (k["date"], k["n_treated"], k["n_control"], k["n_pairs"]) == ("2004", 6, 18, 1)
+
+
+def test_an_outcome_that_exists_only_where_another_policy_always_was_is_compared():
+    """Dues exist only in the 14 states with a union, most of which always had one. In the
+    states without a union they never change, and only those were looked at."""
+    d = panel()
+    union = (d["state"] < "s12") | (d["state"].isin(["s12", "s14"]) & (d["year"] >= 2000))
+    d["union"] = union.astype(int)
+    d["dues"] = d["union"] * d["wage"] / 10
+    r = run_family(d[["state", "year", "law", "union", "dues"]], "did")
+    tried = {(p["policy"], p["outcome"]) for p in r.diagnostics["pairs"]}
+    assert ("law", "dues") in tried and ("union", "dues") not in tried
 
 
 def test_a_second_law_is_kept_apart_only_where_the_comparison_survives():
@@ -474,7 +490,7 @@ def test_a_state_with_the_law_from_the_start_is_set_aside():
     r = run_family(d[["state", "year", "law", "wage"]], "did")
     assert r.status == "credible"
     assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (6, 17)
-    assert any("left out" in c for c in r.diagnostics["caveats"])
+    assert any("1 of the state values left out" in c for c in r.diagnostics["caveats"])
 
 
 def test_a_declared_unit_and_date_compare_with_untreated_units_only():

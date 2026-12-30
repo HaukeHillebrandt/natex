@@ -212,8 +212,14 @@ def test_the_left_out_category_does_not_hide_that_columns_exclude_each_other():
     flags = {name: (region == i).astype(float) for i, name in enumerate(("south", "west", "north"))}
     ban = rng.integers(0, 2, 400).astype(float)
     flags |= {"ban": ban, "smoking": np.where(ban == 1, 0.0, rng.integers(0, 2, 400))}
-    assert one_of(flags) == {"south": {"west", "north"}, "west": {"south", "north"},
-                             "north": {"south", "west"}}
+    regions = {"south": {"west", "north"}, "west": {"south", "north"}, "north": {"south", "west"}}
+    assert one_of(flags) == regions
+    for name in ("south", "west", "north"):
+        flags[name][:100] = np.nan  # a quarter of the people did not say where they live
+    flags["ban"][200:220] = np.nan
+    assert one_of(flags) == regions
+    flags["south"][:300] = np.nan  # hardly anybody did: no reason to believe anything
+    assert "south" not in one_of(flags)
 
 
 def test_months_are_neither_groups_nor_policies():

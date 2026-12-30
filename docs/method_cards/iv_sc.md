@@ -215,8 +215,9 @@ and when. A user can also declare `treated_unit` and `t0`.
 
 1. **One mix per treated unit.** Averaging several treated states into one series that starts
    with the first of them mixes dates and makes an unusually smooth series. Every treated unit
-   gets its own mix of the 60 most similar units without the policy; more than 30 treated units
-   are sampled. A treated unit needs at least five periods before its start and one after it.
+   gets its own mix of the 60 most similar units without the policy. It needs at least five
+   periods before its start and one after it; units with fewer are left out and counted in a
+   caveat. Of more than 30 that qualify, 30 are drawn at random.
 2. **Levels are removed.** Every unit is measured from its own mean before the start, so the
    answer does not depend on offsets: it is the same at a level of 0 and of 100,000.
 3. **Effect**: the average gap after each unit's own start; units count by their periods after it.

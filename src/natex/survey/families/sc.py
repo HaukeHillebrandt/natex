@@ -22,7 +22,7 @@ import pandas as pd
 
 from natex.did.adoption import Policy, smallest_p
 from natex.intake.analyst import IntakeReport
-from natex.iv.donors import LEVEL, SyntheticControls
+from natex.iv.donors import LEVEL, MIN_BEFORE, SyntheticControls
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import NO_OUTCOME_REASON, SC_ALPHA, FamilyResult
 from natex.survey.families.did import (
@@ -57,8 +57,9 @@ class Result:
     unit: str
     date: str
     outcome: str
-    n_treated: int  # units with the policy and a synthetic control
-    n_control: int  # units without it
+    n_started: int  # units with the policy
+    n_treated: int  # of these, with a synthetic control
+    n_control: int  # units without the policy
     n_donors: int  # of these, complete enough to be in a mix
     n_placebos: int  # other ways to assign the policy that were tried
     effect: float = float("nan")
@@ -89,7 +90,7 @@ class Result:
         return bool(self.corrected_p <= SC_ALPHA)
 
     def row(self) -> dict:
-        hidden = ("reachable_p", "variable", "flag", "controls", "names", "lead")
+        hidden = ("n_started", "reachable_p", "variable", "flag", "controls", "names", "lead")
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
@@ -102,6 +103,18 @@ def _amount(v: Variable, x: float) -> str:
     return format_number(x) + unit
 
 
+def _long_enough(
+    grids: dict[str, np.ndarray], first: np.ndarray, periods: np.ndarray
+) -> np.ndarray:
+    """The treated units that are observed long enough before and after their start, in
+    some outcome, to be compared with a mix."""
+    before, out = periods < first[:, None], np.zeros(first.size, dtype=bool)
+    for grid in grids.values():
+        seen = np.isfinite(grid)
+        out |= ((seen & before).sum(axis=1) >= MIN_BEFORE) & (seen & ~before).any(axis=1)
+    return out & np.isfinite(first)
+
+
 def _results(
     table: ColumnTable, df: pd.DataFrame, s: Setting, p: Policy, rng: np.random.Generator
 ) -> tuple[list[Result], list[str]]:
@@ -109,26 +122,33 @@ def _results(
     ids, caveats = table.units[p.unit], []
     dates = p.dates(ids, s.t)
     base = who_and_when(df, s, p, dates)
-    treated = dates.index[np.isfinite(dates)]
-    if treated.size > MAX_TREATED:
-        dates = dates.drop(rng.permutation(treated.to_numpy())[MAX_TREATED:])
-        caveats.append(f"{p.name}: {MAX_TREATED} of its {treated.size} treated units, drawn at "
-                       "random, were given a synthetic control")
-    ok = np.isfinite(p.on) & np.isfinite(s.t) & np.isin(ids, dates.index)
+    ok = np.isfinite(p.on) & np.isfinite(s.t) & (ids >= 0)
     periods = np.unique(s.t[ok])
     outcomes = {v.key: v for v in outcomes_for(table, s, p)}
     rows = pd.DataFrame({"unit": ids, "time": s.t} | {k: v.values for k, v in outcomes.items()})
     cells = rows[ok].groupby(["unit", "time"])[list(outcomes)].mean()
     grids = {k: cells[k].unstack().reindex(index=dates.index, columns=periods).to_numpy()
              for k in outcomes}
-    controls = SyntheticControls(grids, dates.to_numpy(dtype=float), periods, rng)
+    first = dates.to_numpy(dtype=float)
+    long, n = _long_enough(grids, first, periods), int(np.isfinite(first).sum())
+    if 0 < long.sum() < n:
+        caveats.append(f"{p.name}: no synthetic control for {n - long.sum()} of its {n} treated "
+                       f"units, with fewer than {MIN_BEFORE} periods before the start or none "
+                       "after it")
+    if long.sum() > MAX_TREATED:
+        out_of = rng.permutation(np.flatnonzero(long))[MAX_TREATED:]
+        first, dates = np.delete(first, out_of), dates.drop(dates.index[out_of])
+        grids = {k: np.delete(g, out_of, axis=0) for k, g in grids.items()}
+        caveats.append(f"{p.name}: a synthetic control was made for {MAX_TREATED} of the "
+                       f"{'other ' if long.sum() < n else ''}{long.sum()}, drawn at random")
+    controls = SyntheticControls(grids, first, periods, rng)
     names, out = unit_names(df, p.unit)[dates.index], []
     for k, v in outcomes.items():
         e = controls.effects[k]
         least = max(smallest_p(dates), 1.0 / (e.n_placebos + 1))
         out.append(Result(
-            **base | dict(n_treated=e.n_treated), outcome=v.source, n_donors=e.n_donors,
-            n_placebos=e.n_placebos, **show_change(v, e.effect, e.ci),
+            **base | dict(n_treated=e.n_treated), n_started=n, outcome=v.source,
+            n_donors=e.n_donors, n_placebos=e.n_placebos, **show_change(v, e.effect, e.ci),
             misfit_before=show_change(v, e.misfit, e.ci)["effect"], p_value=e.p_value,
             corrected_p=e.p_corrected, reason=e.reason, reachable_p=least, variable=v,
             flag=table[p.name], controls=controls, names=names))
@@ -199,8 +219,9 @@ def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tup
     if best.moved:
         return "null", (f"{best.outcome} left the path of its synthetic control once {best.policy} "
                         f"started in {best.group} ({p}), but {best.failed[0][2]}")
-    lead = (f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units "
+    lead = (f"{best.policy} starts in {best.n_started} of {best.n_started + best.n_control} units "
             f"({best.unit}, {best.date})")
+    them = "them" if best.n_treated == best.n_started else f"{best.n_treated} of them"
     if all(r.reachable_p > SC_ALPHA for r in results if np.isfinite(r.p_value)):
         return "inconclusive", (
             f"{lead}: {best.n_placebos} placebo assignments and {n_policies} "
@@ -208,7 +229,7 @@ def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tup
             f"{best.reachable_p:.2g}, whatever the policy did")
     if best.failed:
         return "null", f"{lead}, but no mix of other units follows them: {best.failed[0][2]}"
-    return "design", (f"{lead} and a mix of other units follows them before, but no outcome "
+    return "design", (f"{lead} and a mix of other units follows {them} before, but no outcome "
                       f"clearly left that path ({p} at best)")
 
 

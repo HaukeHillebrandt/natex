@@ -260,8 +260,9 @@ def separated(
             caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
                            "from the start, or on and off)")
         if p.slips:
-            caveats.append(f"{p.name}: left out {p.slips} single cells ({p.unit} and period) that "
-                           "contradict the periods just before and after")
+            cells = "1 cell" if p.slips == 1 else f"{p.slips} cells"
+            caveats.append(f"{p.name}: left out {cells} ({p.unit} and period) at odds with the "
+                           "periods just before and after")
     return out, caveats
 
 
@@ -579,6 +580,19 @@ def outcomes_for(table: ColumnTable, s: Setting, p: Policy) -> list[Variable]:
             and moves_by_itself(ids, s, v.values, p)]
 
 
+def left_out(table: ColumnTable, s: Setting, p: Policy, pairs: list[Pair]) -> list[str]:
+    """What to say about units that no outcome could be judged with."""
+    dates, parts = p.dates(table.units[p.unit], s.t), []
+    for key, all_of_them, who in (
+            ("n_treated", int(np.isfinite(dates).sum()), "of its {} treated {} values"),
+            ("n_control", int(np.isinf(dates).sum()), "of the {} others")):
+        used = max((getattr(q, key) for q in pairs if np.isfinite(q.p_value)), default=all_of_them)
+        if used < all_of_them:
+            parts.append(f"{all_of_them - used} {who.format(all_of_them, p.unit)}")
+    return [f"{p.name}: left out {' and '.join(parts)}, not observed before it had started "
+            "somewhere"] if parts else []
+
+
 def not_compared(
     s: Setting, policies: list[Policy], tried: Collection[tuple[str, str]]
 ) -> dict[str, dict[str, str]]:
@@ -595,12 +609,12 @@ def not_compared(
 
 
 def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bool:
-    """Does the outcome change where no policy is in force, and not by the same amount in all?
+    """Does the outcome change where no policy starts, and not by the same amount in all?
 
     If not, there is nothing to compare with. The area of a state never changes, age grows
     by one everywhere, and the years since the law are the law itself in other words.
     """
-    free = np.all([q.on == 0 for q in s.reading.policies], axis=0) & (p.on == 0)
+    free = np.all([q.on != 1 for q in s.reading.policies], axis=0) & (p.on == 0)
     for rows in (free, p.on == 0):
         ok = rows & (ids >= 0) & np.isfinite(y) & np.isfinite(s.t)
         Y = pd.DataFrame({"u": ids[ok], "t": s.t[ok], "y": y[ok]}).pivot_table(
@@ -879,7 +893,9 @@ def run_did(
         diagnostics["caveats"] += caveats
         table = setting_table(df, s, clean)
         for p in clean:
-            pairs += _pairs(table, df, s, p, fam_rng)
+            mine = _pairs(table, df, s, p, fam_rng)
+            pairs += mine
+            diagnostics["caveats"] += left_out(table, s, p, mine) if policies else []
         diagnostics["searched"]["not_compared"] = not_compared(
             s, policies, {(p.policy, p.outcome) for p in pairs})
         if guesses:
