@@ -481,7 +481,27 @@ def test_debias_smoke(tmp_path):
             vals = grid[key][stat]
             assert len(vals) == 25
             assert all(v is not None for v in vals), f"{key}.{stat} not finite"
-    assert payload["params"]["m_prime_used"] == 10
+    assert payload["params"]["m_prime_used"] == 20  # 10 candidates from each half of the rows
+    average = payload["average"]
+    assert average["ci"][0] < average["effect"] < average["ci"][1]
+    assert min(average["debiased"], average["direct"]) <= average["effect"]
+    assert average["effect"] <= max(average["debiased"], average["direct"])
+
+
+def test_debias_with_many_forcing_columns_asks_at_the_rows(tmp_path):
+    """25 points in each of 6 directions would be 244 million; the rows are enough."""
+    rng = np.random.default_rng(0)
+    x, trait = rng.normal(size=(600, 6)), rng.normal(size=600)
+    df = pd.DataFrame(x, columns=[f"x{j}" for j in range(6)])
+    df["treated"] = (2.5 * (x[:, 0] > 0) - 1.25 + trait > 0).astype(int)
+    df["y"] = df["treated"] + trait
+    df.to_csv(tmp_path / "wide.csv", index=False)
+    result = CliRunner().invoke(
+        app, ["debias", str(tmp_path / "wide.csv"), "--treatment", "treated", "--outcome", "y",
+              "--k", "40", "--k-prime", "100", "--t-side", "15", "--out", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    grid = json.loads((tmp_path / "out" / "dee_result.json").read_text())["grid"]
+    assert len(grid["query"]) == 500 and len(grid["query"][0]) == 6
 
 
 def test_debias_requires_outcome(tmp_path):

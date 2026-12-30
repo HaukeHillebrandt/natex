@@ -240,9 +240,9 @@ class _PlaneNaNEstimator:
         return out
 
 
-def _bias_thr(cheap_result, n_finite):
-    """Threshold on Z_std[:, 0] leaving exactly ``n_finite`` used centers finite."""
-    c0 = np.array([float(e.projected_center[0]) for e in cheap_result.vknn.experiments])
+def _bias_thr(ds, cheap_result, n_finite):
+    """Threshold on Z_std[:, 0] leaving all rows of exactly ``n_finite`` used experiments finite."""
+    c0 = np.array([ds.Z_std[e.members, 0].max() for e in cheap_result.vknn.experiments])
     lo = np.sort(c0[cheap_result.used])
     assert lo.size > n_finite and lo[n_finite - 1] < lo[n_finite]
     return float((lo[n_finite - 1] + lo[n_finite]) / 2.0)
@@ -276,7 +276,7 @@ def test_issue_23_two_finite_bias_obs_is_degenerate_not_finite(synth, cheap_resu
     """Exactly 2 finite bias observations sit below the documented 3-experiment
     floor: the bias side must degenerate (NaN, never a finite 2-point surface)."""
     ds, truth, scan = synth
-    thr = _bias_thr(cheap_result, 2)
+    thr = _bias_thr(ds, cheap_result, 2)
     res = _cheap_run(ds, truth.query, scan, factory=lambda: _PlaneNaNEstimator(thr))
     assert res.diagnostics["n_experiments_used"] >= 3
     assert res.diagnostics["n_experiments_used_bias"] == 2
@@ -296,7 +296,7 @@ def test_issue_23_partial_nan_obs_gp_bias_fits_only_finite_rows(synth, cheap_res
     gp_direct keeps every tau/se-usable experiment."""
     ds, truth, scan = synth
     assert int(cheap_result.used.sum()) > 3  # ensure the NaN subset is non-empty
-    thr = _bias_thr(cheap_result, 3)
+    thr = _bias_thr(ds, cheap_result, 3)
     res = _cheap_run(ds, truth.query, scan, factory=lambda: _PlaneNaNEstimator(thr))
     assert res.diagnostics["n_experiments_used_bias"] == 3
     assert res.gp_bias is not None and res.gp_direct is not None

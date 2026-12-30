@@ -2,15 +2,14 @@
 
 Audit 9 (docs/math_audit_final.md): fitting the observational estimator on the
 same rows that produced the local-IV effects correlates the two stages, so the
-bias observation ``cate_obs(center_u) - tau_hat_u`` is contaminated. Repair:
-``experiment_crossfit_cate`` assigns experiments to folds and predicts each
-experiment's centroid from a model whose training rows exclude EVERY fold-mate
-experiment's members -- in particular its own.
+bias observation ``cate_obs_u - tau_hat_u`` is contaminated. Repair:
+``experiment_crossfit_cate`` assigns experiments to folds and predicts the
+effect for each experiment's rows from a model whose training rows exclude
+EVERY fold-mate experiment's members -- in particular its own.
 
 Conventions (phase-4 plan):
 
-- Features are ``dataset.Z_std`` (the scan's space); query points are the
-  experiments' ``projected_center`` coordinates, already in Z_std.
+- Features are ``dataset.Z_std`` (the scan's space).
 - The core-deps default is a sklearn T-learner (two GradientBoostingRegressors,
   CATE = mu1_hat - mu0_hat); it requires binary treatment. Continuous or
   multi-valued treatments need the econml ``CausalForestDML`` adapter behind
@@ -140,13 +139,19 @@ def experiment_crossfit_cate(
     rng: np.random.Generator,
     n_folds: int = 5,
 ) -> np.ndarray:
-    """Observational CATE at each experiment's ``projected_center``, cross-fitted.
+    """Observational effect of each experiment, averaged over its rows, cross-fitted.
 
     Experiments are rng-assigned to ``min(n_folds, u)`` folds; the fold-f model
     is fit on every dataset row EXCEPT the union of fold-f experiments' members
-    (audit 9: the bias observation at a center never comes from a model trained
-    on that experiment's own rows). Returns a (u,) array in acceptance order;
-    NaN from an underdetermined arm propagates, never 0.0.
+    (audit 9: the bias observation of an experiment never comes from a model
+    trained on its own rows). Returns a (u,) array in acceptance order; NaN from
+    an underdetermined arm propagates, never 0.0.
+
+    The average is over the rows because the center lies on the boundary, where
+    who is treated changes abruptly and a smooth learner is at its worst: read
+    there, the plain comparison looked less wrong than it is nearly everywhere,
+    and in simulations a fifth of the confounding stayed in the corrected
+    surface; read over the rows, a tenth.
     """
     rng = _require_rng(rng)
     y = dataset.y
@@ -166,8 +171,6 @@ def experiment_crossfit_cate(
         for j in in_fold:
             train[np.asarray(experiments[j].members, dtype=int)] = False
         model = factory().fit(Z[train], T[train], y[train])
-        centers = np.stack(
-            [np.asarray(experiments[j].projected_center, dtype=float) for j in in_fold]
-        )
-        out[in_fold] = model.predict_cate(centers)
+        for j in in_fold:
+            out[j] = float(np.mean(model.predict_cate(Z[experiments[j].members])))
     return out

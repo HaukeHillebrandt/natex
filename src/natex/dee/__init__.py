@@ -25,7 +25,9 @@ from natex.dee.vknn import (
     balance_filter,
     experiment_effects,
     experiment_radius,
+    honest_experiments,
     select_m_prime,
+    strong_experiments,
     voronoi_knn_repair,
 )
 
@@ -47,6 +49,7 @@ __all__ = [
     "experiment_crossfit_cate",
     "experiment_effects",
     "experiment_radius",
+    "honest_experiments",
     "log_se2_bias",
     "log_se2_measurement_var",
     "loo_weights",
@@ -56,5 +59,6 @@ __all__ = [
     "sample_gp_prior",
     "select_m_prime",
     "smooth_noise",
+    "strong_experiments",
     "voronoi_knn_repair",
 ]
