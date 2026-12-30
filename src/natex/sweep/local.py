@@ -1,13 +1,13 @@
 """Effect at a frozen cutoff, and the robustness checks a break must survive.
 
-Estimation is standard regression-discontinuity / regression-kink practice:
-two lines around the cutoff, triangular weights, heteroskedasticity-robust
-errors (HC3, binomial for shares, clustered on the unit of a panel), and a bias-corrected interval from the same window with one more polynomial degree
-(the b = h case of Calonico, Cattaneo and Titiunik 2014). The window is the
-widest one in which both sides still look straight, so the estimate is the gap
-between the two lines a reader sees in the figure. Series ordered in time use the
-same code on their binned means (``weight`` = rows per bin, ``rho`` = residual
-autocorrelation from the scan).
+Estimation is standard regression-discontinuity / regression-kink practice: two lines
+around the cutoff, triangular weights, heteroskedasticity-robust errors (HC3, binomial for
+shares, clustered on the unit of a panel), and a bias-corrected interval from the same
+window with one more polynomial degree (the b = h case of Calonico, Cattaneo and Titiunik
+2014). The window is the widest one in which both sides still look straight, so the
+estimate is the gap between the two lines a reader sees in the figure. Series ordered in
+time use the same code on their binned means (``weight`` = rows per bin, ``rho`` =
+residual autocorrelation from the scan).
 
 Where many rows share a running value (ages, an integer score) the errors are not clustered
 on that value: with a dozen values that gives intervals which miss the truth in half of all
