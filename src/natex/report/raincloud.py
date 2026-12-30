@@ -46,8 +46,14 @@ def thin(x: np.ndarray, most: int) -> np.ndarray:
     return x[np.linspace(0, x.size - 1, most).round().astype(int)]
 
 
-def half_density(x: np.ndarray, points: int = 200) -> tuple[np.ndarray, np.ndarray] | None:
-    """Gaussian kernel density, or None when there is too little to smooth."""
+def half_density(
+    x: np.ndarray, points: int = 200, bounds: tuple[float, float] = (-np.inf, np.inf)
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Gaussian kernel density, or None when there is too little to smooth.
+
+    ``bounds`` are values the quantity cannot leave (0 and 1 for a share); the
+    curve stops there.
+    """
     x = np.asarray(x, dtype=float)
     x = x[np.isfinite(x)]
     if x.size < 8 or np.unique(x).size < 5:
@@ -56,8 +62,9 @@ def half_density(x: np.ndarray, points: int = 200) -> tuple[np.ndarray, np.ndarr
     sd = float(x.std(ddof=1))
     h = 0.9 * min(s for s in (iqr, sd) if s > 0) * x.size ** (-0.2)
     grid = np.linspace(x.min() - 2 * h, x.max() + 2 * h, points)
-    lo, hi = x.min() - 0.2 * np.ptp(x), x.max() + 0.2 * np.ptp(x)
-    grid = grid[(grid >= lo) & (grid <= hi)]
+    lo = max(x.min() - 0.2 * np.ptp(x), bounds[0])
+    hi = min(x.max() + 0.2 * np.ptp(x), bounds[1])
+    grid = np.linspace(max(grid[0], lo), min(grid[-1], hi), points)
     z = (grid[:, None] - thin(x, 4000)[None, :]) / h
     return grid, np.exp(-0.5 * z**2).mean(axis=1) / (h * np.sqrt(2 * np.pi))
 
@@ -71,16 +78,18 @@ def raincloud(
     orientation: str = "vertical",
     max_rain: int = 400,
     marks: Sequence[float] | None = None,
+    bounds: tuple[float, float] = (-np.inf, np.inf),
 ) -> None:
     """Draw one raincloud per group on ``ax``.
 
     ``orientation`` is the direction of the value axis. ``marks`` puts a diamond
     at one value per group (a fitted level, say) instead of the default mean.
+    ``bounds`` are limits the values cannot cross; clouds end there.
     """
     colors = [BLUE, VERMILLION, *OKABE_ITO[2:3]] if colors is None else list(colors)
     up = orientation == "vertical"
     clean = [np.asarray(g, dtype=float)[np.isfinite(np.asarray(g, dtype=float))] for g in groups]
-    clouds = [half_density(g) for g in clean]
+    clouds = [half_density(g, bounds=bounds) for g in clean]
     peak = max((c[1].max() for c in clouds if c is not None), default=1.0)
 
     def pair(value, place):

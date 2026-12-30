@@ -134,12 +134,27 @@ def _over(a: float, b: float) -> float:
 
 
 def cut_words(r: Variable, t: Test) -> str:
+    """The cutoff in words: a round number, but only one that a reader could not tell
+    from the estimated position (inside the empty gap, or within 1.5% of the range)."""
     if r.kind == "time":
         return r.show(t.cutoff)
-    lo, hi = t.cutoff_ci
+    x = r.values[np.isfinite(r.values)]
+    near = 0.015 * float(np.subtract(*np.quantile(x, [0.99, 0.01])))
+    lo = min(max(t.cutoff_ci[0], t.cutoff - near), t.gap[0])
+    hi = max(min(t.cutoff_ci[1], t.cutoff + near), t.gap[1])
     if r.transform == "log10":
         lo, hi = 10.0**lo, 10.0**hi
     return format_number(round_number_in(lo + 1e-12 * abs(lo), hi))
+
+
+def step_name(width: float, r: Variable) -> str:
+    """What one counting step is called: month, year, bin."""
+    if r.kind != "time":
+        return "bin"
+    if r.transform == "date" or "year" in r.key.lower():
+        names = {1.0: "year", 0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}
+        return next((k for w, k in names.items() if abs(w - width) < 1e-6), "period")
+    return "period"
 
 
 def _level(v: Variable | None, x: float) -> str:
@@ -482,9 +497,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     at = cut_words(r, t)
     rows = table.rows_are
     who = rows if group is None else f"{rows} with {group}"
-    width_of = float(edges[1] - edges[0])
-    per = {1 / 12: "per month", 0.25: "per quarter", 0.5: "per half-year", 1.0: "per year"}
-    unit = per.get(width_of, "per period") if timed and r.transform == "date" else "per bin"
+    unit = f"per {step_name(float(edges[1] - edges[0]), r)}"
     up = e.estimate > 0
     where = f"in {at}" if timed else f"at {r.key} = {at}"
     if t.kind == "jump":

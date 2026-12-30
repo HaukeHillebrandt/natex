@@ -17,6 +17,12 @@ def test_density_integrates_to_one_and_stays_inside_the_data_range():
     assert grid[0] >= x.min() - np.ptp(x) * 0.2 and grid[-1] <= x.max() + np.ptp(x) * 0.2
 
 
+def test_the_cloud_of_a_share_stays_between_zero_and_one():
+    x = np.random.default_rng(0).beta(0.5, 0.5, size=300)
+    grid, _ = half_density(x, bounds=(0, 1))
+    assert grid[0] >= 0 and grid[-1] <= 1
+
+
 def test_no_cloud_is_invented_for_a_handful_of_values():
     assert half_density(np.array([1.0, 2.0, 3.0])) is None
     assert half_density(np.full(50, 2.0)) is None

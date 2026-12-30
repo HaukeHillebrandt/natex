@@ -6,7 +6,7 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, run_job
-from natex.sweep.findings import _over, examine, round_number_in
+from natex.sweep.findings import _over, cut_words, examine, round_number_in
 
 
 def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):
@@ -120,6 +120,18 @@ def test_binary_outcomes_are_reported_in_percentage_points():
         f.headline == "A jump in the share of rows with cured at dose = 5")
 
 
+def test_the_label_of_a_cutoff_is_where_the_line_is_drawn():
+    rng = np.random.default_rng(0)
+    x = rng.lognormal(10, 0.6, 4000)
+    m = (x > 50000) & (x < 62000) & (rng.random(x.size) < 0.75)
+    x[m] = 50000 - rng.exponential(1500, m.sum())
+    table, t, f = _find(pd.DataFrame({"turnover": x, "z": rng.normal(size=x.size)}),
+                        design="density", target="number of rows", running="turnover")
+    shown = float(cut_words(table["turnover"], t).replace(",", ""))
+    assert abs(shown - 50000) < 1500 and abs(shown - t.cutoff) < 0.02 * np.ptp(x)
+    assert "drops" in f.headline
+
+
 def test_rows_can_be_called_by_their_name():
     rng = np.random.default_rng(5)
     x = rng.uniform(0, 10, 3000)
@@ -130,10 +142,10 @@ def test_rows_can_be_called_by_their_name():
 
 
 def test_a_column_that_follows_the_rule_exactly_does_not_break_the_checks():
-    df = _grants(n=800)
-    df["grant"] = np.where(df.score >= 60, "yes", "no")
-    _, _, f = _find(df, design="rd", target="grant", running="score")
-    assert f.effect.estimate == pytest.approx(1.0)
+    x = np.random.default_rng(0).uniform(0, 100, 800)
+    df = pd.DataFrame({"score": x, "pay": 5.0 * (x >= 60) + 0.1 * (x % 1 > 0.5), "age": x[::-1]})
+    _, _, f = _find(df, design="rd", target="pay", running="score")
+    assert f.effect.estimate == pytest.approx(5.0, abs=0.05)
     assert np.isnan(_over(1.0, 0.0)) and np.isnan(_over(float("nan"), 1.0))
 
 

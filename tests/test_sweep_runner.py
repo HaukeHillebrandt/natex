@@ -41,13 +41,38 @@ def test_nobody_names_a_treatment_and_both_planted_effects_come_back(planted):
     assert ("did", "enrolled", "commute", "region = B") in leads
     rd = next(f for f in planted.findings if f.test.target == "earnings")
     assert rd.grade == "strong" and rd.headline.endswith("score = 70")
-    assert any("scholarship" in a for a in rd.also)  # the rule behind the cutoff is named
+    assert "exactly where scholarship switches" in rd.sentence  # the rule behind the cutoff
+    assert rd.test.cutoff == pytest.approx(70, abs=0.1)
 
 
 def test_an_assignment_rule_is_not_sold_as_an_effect(planted):
     assert not any(f.test.target == "scholarship" and f.test.running == "score"
                    for f in planted.findings)
     assert planted.rules == {("score", "scholarship"): [pytest.approx(70, abs=0.2)]}
+
+
+def test_the_rule_finds_the_cutoff_so_a_small_effect_needs_no_search():
+    # 4 of 5 such effects are invisible to a search over every position
+    hits = 0
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 1500)
+        df = pd.DataFrame({"score": x, "grant": np.where(x >= 70, "yes", "no"),
+                           "gpa": 0.01 * x + 0.45 * (x >= 70) + rng.normal(size=1500)})
+        out = sweep(df, rng=np.random.default_rng(seed), replicas=199)
+        hits += any(f.test.target == "gpa" and "grant switches" in f.sentence
+                    for f in out.findings)
+        assert not any(f.test.target == "grant" for f in out.findings)
+    assert hits >= 4
+
+
+def test_one_series_gives_one_break():
+    # with a jump at 70, a bend somewhere below fits a yes/no share quite well too
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, 2500)
+    df = pd.DataFrame({"score": x, "college": (rng.random(2500) < 0.3 + 0.3 * (x >= 70)) * 1})
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199, designs=["rd"])
+    assert len(out.findings) == 1 and out.findings[0].test.kind == "jump"
 
 
 def test_every_question_is_logged_with_its_answer_or_the_reason_it_has_none(planted):

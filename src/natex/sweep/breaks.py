@@ -194,10 +194,13 @@ class BreakScanner:
         min_side: int | None = None,
         min_bins: int = 4,
         max_df: int = 12,
+        per_df: int = 6,
         cluster: tuple[np.ndarray, np.ndarray] | None = None,
         at: float | None = None,
     ) -> None:
-        """``max_df`` caps the background flexibility used for discovery; ``p_sharp``
+        """``per_df`` positions are needed for every degree of freedom of the background.
+
+        ``max_df`` caps the background flexibility used for discovery; ``p_sharp``
         always uses the full range (a difference-in-differences assumes a nearly
         parallel gap, so it caps at 2, but should say whether a smooth path would do).
 
@@ -246,7 +249,7 @@ class BreakScanner:
         if "kink" in kinds:
             regressors["kink"] = np.clip(u[None, :] - at[:, None], 0, None)
         rw = self.root_w[:, None]
-        menu = smooth_bases(u, w, max(2, m // 6))
+        menu = smooth_bases(u, w, max(2, m // per_df))
         for rho in RHO_GRID if serial else (0.0,):
             for df, basis in menu:
                 design = np.c_[np.ones(m), basis] * rw

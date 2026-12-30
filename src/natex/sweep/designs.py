@@ -227,7 +227,8 @@ def plan(
 
     for r in axes:
         timed = r.kind == "time"
-        ys = [v for v in goal if eligible(v, r)]
+        # a column that follows a rule along r is the treatment, not an outcome
+        ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules]
         add("its" if timed else "rd", r, [v.key for v in ys])
         if not timed:
             add("density", r, [ROWS])
@@ -366,9 +367,10 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
     if timed and edges.size > 12:
         edges = edges[:-1]  # the newest period is still filling up
     n = np.histogram(x, edges)[0]
+    # a density is a bell, not a trend: it needs a flexible background even over few values
     grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
                         end=edges[1:], serial=timed, kinds=kinds, min_side=5, min_bins=5,
-                        at=job.at)
+                        per_df=6 if timed else 3, at=job.at)
     out = []
     for key in job.targets:
         c = counts(x, edges)

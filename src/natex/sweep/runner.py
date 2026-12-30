@@ -1,15 +1,17 @@
 """Run the whole sweep: every design, every column, one table.
 
-1. *Search.* Every planned test, each p-value already adjusted for having tried
-   every position; Benjamini-Hochberg over all of them.
-2. *Group.* Breaks at the same place of the same running variable are one event.
-3. *Follow up.* The cutoff of an event was found from one column. All other
+1. *Rules.* A column that switches exactly at a value of another one (a grant
+   from score 70 on) is a treatment assigned by a cutoff. No outcome was needed
+   to find that point, so everything else is tested there without a search penalty.
+2. *Search.* Every planned test at unknown positions, each p-value already
+   adjusted for having tried all of them; Benjamini-Hochberg over all tests.
+3. *Group.* Breaks at the same place of the same running variable are one event.
+4. *Follow up.* The cutoff of an event was found from one column. All other
    columns are now tested at exactly that point — their values played no part in
    choosing it — again with a false-discovery-rate correction.
-4. *Check.* Effect size, robustness checks, grade, words.
+5. *Check.* Effect size, robustness checks, grade, words.
 
-Cutoffs known in advance (``at=``) form their own family: they are tested on
-every column without a search penalty.
+Cutoffs known in advance (``at=``) form their own family, like those of the rules.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ class Event:
 
     lead: Test
     members: list[Test]
-    rule: str | None = None  # a column that switches exactly here
+    rule: tuple[str, ...] = ()  # columns that switch exactly here
 
 
 @dataclass
@@ -134,7 +136,7 @@ def _map(table: ColumnTable, tasks: list, workers: int) -> list:
         return list(pool.map(_work, tasks, chunksize=max(1, len(tasks) // (16 * workers))))
 
 
-def _run(table, jobs: list[Job], rng, replicas: int, workers: int, stage: str) -> list[Test]:
+def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]:
     parts = [replace(j, targets=j.targets[i: i + CHUNK]) for j in jobs
              for i in range(0, len(j.targets), CHUNK)]
     tasks = [("job", j, g, replicas) for j, g in zip(parts, rng.spawn(len(parts)))]
@@ -157,28 +159,48 @@ def _with_q(tests: list[Test], family) -> list[Test]:
     return [replace(t, q_value=float(v)) for t, v in zip(tests, q)]
 
 
-def _events(hits: list[Test], rel: Relations) -> list[Event]:
+def _one_break_per_series(hits: list[Test], known: list[Test]) -> tuple[list[Test], int]:
+    """Keep the clearest break of every series: a jump also looks a bit like a bend nearby."""
+    def series(t: Test):
+        return t.running, t.group, t.target
+
+    seen, kept, shadows = {series(t) for t in known}, [], 0
+    placed = {series(t): t for t in known}
+    for t in sorted(hits, key=lambda t: t.p_value):
+        if series(t) not in seen:
+            seen.add(series(t))
+            placed[series(t)] = t
+            kept.append(t)
+        elif not _same_place(placed[series(t)], t):
+            shadows += 1
+    return kept, shadows
+
+
+def _same_place(a: Test, b: Test) -> bool:
+    near = (a.cutoff_ci[0] <= b.cutoff <= a.cutoff_ci[1]
+            or b.cutoff_ci[0] <= a.cutoff <= b.cutoff_ci[1])
+    return near and (a.design, a.running, a.group) == (b.design, b.running, b.group)
+
+
+def _events(hits: list[Test]) -> list[Event]:
     """Merge breaks at the same place; the strongest one leads."""
     events: list[Event] = []
     for t in sorted(hits, key=lambda t: t.p_value):
-        for e in events:
-            a = e.lead
-            same = (a.design, a.running, a.group, a.label) == (t.design, t.running, t.group,
-                                                               t.label)
-            near = (a.cutoff_ci[0] <= t.cutoff <= a.cutoff_ci[1]
-                    or t.cutoff_ci[0] <= a.cutoff <= t.cutoff_ci[1])
-            if same and near:
-                e.members.append(t)
-                break
-        else:
+        home = next((e for e in events if e.lead.label == t.label and _same_place(e.lead, t)), None)
+        if home is None:
             events.append(Event(t, [t]))
-    for e in events:
-        for t in e.members:
-            steps = rel.rules.get((t.running, t.target))
-            if t.design == "rd" and t.kind == "jump" and steps and t.cutoff in steps:
-                e.rule = t.target
-                e.lead = t
+        else:
+            home.members.append(t)
     return events
+
+
+def _rule_points(rel: Relations) -> dict[tuple[str, float], tuple[str, ...]]:
+    """(running variable, cutoff) -> columns that switch there, for every assignment rule."""
+    at: dict[tuple[str, float], tuple[str, ...]] = {}
+    for (running, column), steps in rel.rules.items():
+        for s in steps:
+            at[running, s] = (*at.get((running, s), ()), column)
+    return at
 
 
 def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Event], int]:
@@ -190,7 +212,7 @@ def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Even
     Nothing moves time, so breaks along time are never mirrors.
     """
     def moved(e: Event) -> set[str]:
-        return {table[t.target].source for t in e.members if t.target in table}
+        return {table[k].source for k in (*e.rule, *(t.target for t in e.members)) if k in table}
 
     def involved(e: Event) -> set[str]:
         axes = {table[k].source for k in (e.lead.running, e.lead.group) if k is not None}
@@ -198,7 +220,7 @@ def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Even
 
     keep = []
     for e in events:
-        if e.lead.design == "rd" and not e.lead.label:
+        if e.lead.design == "rd" and e.lead.label is None:
             axis, seen = table[e.lead.running].source, moved(e)
             clearer = [o for o in events if o is not e and axis in moved(o) and (
                 table[o.lead.running].kind == "time" or o.lead.p_value < e.lead.p_value)]
@@ -273,12 +295,26 @@ def sweep(
                      "10 distinct values, and a second column")
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
 
-    searched = _with_q(_run(table, jobs, rng, replicas, workers, "search"),
-                       lambda t: "policy" if t.design == "policy" else "search")
-    named = _with_q(_run(table, plan(table, at=known, **limits), rng, replicas, workers, "known"),
+    along = [d for d in ("rd", "its") if designs is None or d in designs]
+    points = _rule_points(rel)
+    steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
+    ruled = _with_q(_run(table, plan(table, at=steps, **{**limits, "designs": along}),
+                         rng, replicas, workers), lambda t: "rule")
+    named = _with_q(_run(table, plan(table, at=known, **limits), rng, replicas, workers),
                     lambda t: "known") if known else []
-    events = _events([t for t in searched if t.q_value <= fdr], rel)
-    events += _events([t for t in named if t.q_value <= fdr], Relations())
+    searched = _with_q(_run(table, jobs, rng, replicas, workers),
+                       lambda t: "policy" if t.design == "policy" else "search")
+    events = _events([t for t in ruled if t.q_value <= fdr])
+    for e in events:
+        mine = [k for k in points if k[0] == e.lead.running]
+        e.rule = points[min(mine, key=lambda k: abs(k[1] - e.lead.cutoff))]
+    events += _events([t for t in named if t.q_value <= fdr])
+    hits, shadows = _one_break_per_series([t for t in searched if t.q_value <= fdr],
+                                          [t for e in events for t in e.members])
+    events += _events(hits)
+    if shadows:
+        notes.append(f"{shadows} further breaks belong to series that already have a clearer one "
+                     "and are only listed in tests.csv")
     if len(events) > max_findings:
         notes.append(f"{len(events)} separate places with a break; followed up the "
                      f"{max_findings} clearest (all of them are in tests.csv)")
@@ -287,7 +323,7 @@ def sweep(
     # what else changes at a cutoff that was found from one column?
     follow, owner = [], []
     for e in events:
-        if e.lead.design not in ("rd", "its", "did") or e.lead.label:
+        if e.lead.design not in ("rd", "its", "did") or e.lead.label is not None:
             continue
         taken = {table[t.target].source for t in e.members}
         for j in plan(table, at=[(e.lead.running, e.lead.cutoff, e.lead.target)], **limits):
@@ -296,7 +332,7 @@ def sweep(
                 if rest:
                     follow.append(replace(j, targets=rest))
                     owner.append(e)
-    linked = _with_q(_run(table, follow, rng, replicas, workers, "linked"), lambda t: "linked")
+    linked = _with_q(_run(table, follow, rng, replicas, workers), lambda t: "linked")
     by_place = {(j.design, j.running, j.group, j.label): e for j, e in zip(follow, owner)}
     for t in linked:
         if t.q_value <= fdr:
@@ -308,7 +344,8 @@ def sweep(
                      "changed, used as the axis) and are only listed in tests.csv")
     findings = _examine_events(table, events, rng, workers, max_findings, notes)
     tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
-                          (("search", searched), ("known", named), ("linked", linked))
+                          (("rule", ruled), ("known", named), ("search", searched),
+                           ("linked", linked))
                           for t in group])
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
 
@@ -319,8 +356,7 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
     for e in events:
         best: dict[str, Test] = {}
         for t in sorted(e.members, key=lambda t: t.p_value):
-            if t.target != e.rule:
-                best.setdefault(t.target, t)
+            best.setdefault(t.target, t)
         picks += [(e, t) for t in list(best.values())[:3]]
     tasks = [("examine", t, g, 0) for (_, t), g in zip(picks, rng.spawn(len(picks)))]
     done = []
@@ -336,7 +372,9 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
         lead = mine[0]
-        if lead.test.label and e.lead.label:  # a cutoff somebody named in advance
+        if e.rule:
+            lead.sentence = f"{lead.sentence} That is exactly where {lead.test.label} switches."
+        elif lead.test.label and e.lead.label:  # a cutoff somebody named in advance
             lead.sentence = f"{lead.sentence} That is the point named in advance: {lead.test.label}."
         lead.also = _also(table, e, lead, mine[1:])
         findings.append(lead)
@@ -344,11 +382,8 @@ def _examine_events(table, events, rng, workers, most, notes) -> list[Finding]:
 
 
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding]) -> list[str]:
-    out = []
-    if e.rule is not None:
-        out.append(f"{e.rule} switches exactly here: this looks like the rule behind the break")
-    out += [f.headline for f in rest]
-    told = {lead.test.target, e.rule, *(f.test.target for f in rest)}
+    out = [f.headline for f in rest]
+    told = {lead.test.target, *(f.test.target for f in rest)}
     more = [t.target for t in e.members if t.target not in told]
     names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k
                                for k in more))

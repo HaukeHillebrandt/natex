@@ -35,8 +35,9 @@ def test_every_pair_is_planned_and_nothing_is_tested_against_itself():
     table = build_table(_people())
     jobs = plan(table)
     pairs = {(j.running, t) for j in jobs if j.design in ("rd", "its") for t in j.targets}
-    assert {("score", "income"), ("score", "grant"), ("income", "score"), ("joined", "income"),
+    assert {("score", "income"), ("income", "score"), ("joined", "income"), ("income", "grant"),
             ("height", "region = north")} <= pairs
+    assert ("score", "grant") not in pairs  # assigned by the score: the treatment itself
     assert not any(table[r].source == table[t].source for r, t in pairs)
     did = {(j.group, t) for j in jobs if j.design == "did" for t in j.targets}
     assert ("region = north", "income") in did
@@ -63,10 +64,8 @@ def test_an_undeclared_threshold_is_found_with_its_outcome():
     table = build_table(_people())
     jobs = [j for j in plan(table) if j.design == "rd" and j.running == "score"]
     tests = _run(table, jobs)
-    rule = _best(tests, target="grant", kind="jump")
     effect = _best(tests, target="income", kind="jump")
-    assert rule.p_value < 1e-4 and effect.p_value < 1e-4
-    assert abs(rule.cutoff - 60) < 0.5 and abs(effect.cutoff - 60) < 1
+    assert effect.p_value < 1e-4 and abs(effect.cutoff - 60) < 1
     assert _best(tests, target="height").p_value > 0.01
 
 
