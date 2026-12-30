@@ -50,7 +50,7 @@ Run any command as `uv run natex <command> --help` for the full option list.
 | --- | --- | --- | --- |
 | `datasets` | Registry status: one line per benchmark dataset — found/missing, rows, ok, fetch source. Informational only, always exits 0. | `--root` (default: env `NATEX_DATA`) | stdout only |
 | `fetch-data` | Download a dataset with a public direct URL into the data root (atomic rename + verify). Login-gated datasets print instructions and exit 1. | `NAME`, `--root`, `--force` | dataset file under the data root |
-| `sweep` | The exhaustive search: every column against every date and measured variable, for all rows and each group, with every design (regression discontinuity and kink, interrupted time series, difference-in-differences, policies that units adopt or end, bunching, arrivals). Needs no roles. Best first command for any table. | `TABLES...` (files, folders or a plan), `--about`, `--rows`, `--ignore COL`, `--at COL=VALUE[=LABEL]`, `--design`, `--fdr`, `--workers`, `--seed`, `--out` (default `out/sweep`) | `OUT/report.html`, `OUT/report.md`, `OUT/<table>/` with `findings.json`, `tests.csv`, `figures/` |
+| `sweep` | The exhaustive search: every column against every date and measured variable, for all rows and each group, with every design (regression discontinuity and kink, interrupted time series, difference-in-differences, policies that units adopt or end, comparisons of two periods, bunching, arrivals). Needs no roles. Best first command for any table. | `TABLES...` (files, folders or a plan), `--about`, `--rows`, `--units` (what every column is, in tables like `Year, Ohio, Iowa, ...`), `--ignore COL`, `--outcome COL`, `--at COL=VALUE[=LABEL]`, `--design`, `--fdr`, `--workers`, `--seed`, `--out` (default `out/sweep`) | `OUT/report.html`, `OUT/report.md`, `OUT/<table>/` with `findings.json`, `tests.csv`, `figures/` |
 | `study` | Stage-0 analyst pass: profile -> understand -> prep plan -> search plan. Fully offline with the default `--backend null`. | `CSV`, `--context`, `--backend null\|agent\|anthropic\|gemini`, `--workdir` (default `OUT/guidance`), `--seed`, `--out` | `out/intake_report.json`, `out/prep_plan.json`, `out/guidance_log.jsonl` |
 | `discover` | LoRD3 RDD scan / SuDDDS DiD discovery with the validation battery and honest effect estimates; `--plan` consumes an intake report. | `CSV` + `--treatment` (or `--plan intake_report.json`, optionally `--prep-plan prep_plan.json`), `--design`, `--k`, `--q`, `--seed`, `--out` | `out/results.json` (plan mode also: `out/discover_report.json`) |
 | `survey` | The search of `sweep` for one CSV, plus a verdict from each of the seven method families (rdd, did, kink, iv, sc, bunching, dee): credible / design / null / inconclusive / skipped / needs_input / failed. `design` = a usable natural experiment without a clear effect; `inconclusive` = could not be tested properly, never a negative finding. Failed families are a recorded outcome, not a CLI failure. | `CSV`, `--context`, `--backend null\|agent\|anthropic\|gemini`, `--time`/`--unit`, `--cutoff COL=VALUE`/`--instrument COL`/`--threshold COL=VALUE` (repeatable), `--treatment`/`--outcome`, `--k`, `--q`, `--workers`, `--seed`, `--out` (default `out/survey`) | `OUT/report.html`, `OUT/report.md`, `OUT/survey.json`, `OUT/families/`, `OUT/figures/`, `OUT/intake/` |
@@ -84,12 +84,18 @@ table, run with `uv run natex sweep plan.json`. Only `file` is required.
 - `at`: cutoffs and dates known in advance, `[column, value]` or `[column, value, label]`.
   They are tested as named, which is more sensitive than a search. Name only what was known
   before anyone looked at the data.
-- `running`, `targets`, `groups`, `designs`: restrict the search; leave them out by default.
+- `units`: for tables with one column per state, firm or person: what the columns are
+  (`"units": "state"`). Tables with one column per year are recognised without it.
+- `targets`: the outcomes, when they are known (`--outcome` on the command line). Fewer
+  questions are asked then, so weaker effects can be seen.
+- `running`, `groups`, `designs`: restrict the search further; leave them out by default.
 
 Reading the result: `strong` and `moderate` findings are breaks that survived the checks;
-`weak` ones are listed under "Did not hold up". Before you tell anyone that a finding is
-causal, ask what else happened at that point, whether the outcome is partly computed from the
-running variable, and whether the way rows enter the table changed there.
+`weak` ones are listed under "Did not hold up". A break at a value that nothing in the table
+explains is `moderate` at best: look for the law, limit or price list that names this value,
+then run again with `at`. Before you tell anyone that a finding is causal, ask what else
+happened at that point, whether the outcome is partly computed from the running variable, and
+whether the way rows enter the table changed there.
 
 ## The AgentBackend file protocol (normative)
 
