@@ -249,8 +249,11 @@ def _irregular(ids: np.ndarray, t: np.ndarray) -> bool:
 
 
 def _groups_values(ids: np.ndarray, x: np.ndarray) -> bool:
-    """Do the groups occupy separate stretches of ``x``?"""
+    """Do the groups merely cut ``x`` into separate stretches? Every value of ``x`` then
+    belongs to one group; clinics that were founded in the same year are no such groups."""
     ok = np.isfinite(x) & (ids >= 0)
-    order = np.lexsort((ids[ok], x[ok]))
-    changes = int((np.diff(ids[ok][order]) != 0).sum())
-    return changes < 1.1 * np.unique(ids[ok]).size
+    ids, x = ids[ok], x[ok]
+    order = np.lexsort((ids, x))
+    change, step = np.diff(ids[order]) != 0, np.diff(x[order]) != 0
+    return (change.sum() < 1.1 * np.unique(ids).size
+            and (change | step).sum() < 1.1 * np.unique(x).size)

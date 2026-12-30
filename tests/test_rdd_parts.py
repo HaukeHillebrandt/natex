@@ -204,34 +204,50 @@ def test_a_steep_climb_between_two_levels_is_no_cutoff():
 
 
 def clinics(seed, noise=0.0):
-    """600 patients of 40 clinics. Clinics differ in size and in how often they treat."""
+    """600 patients of 40 clinics. Clinics differ in size, in the year in which they were
+    founded and in how often they treat."""
     rng = np.random.default_rng(seed)
     clinic = np.repeat(np.arange(40), 15)
     beds = rng.uniform(20, 200, 40)[clinic] + rng.normal(0, 1, 600) * noise
     often = 1 / (1 + np.exp(-rng.normal(0, 1.5, 40)))[clinic]
     return rng, pd.DataFrame({"clinic": [f"c{i}" for i in clinic], "beds": beds,
                               "age": rng.uniform(20, 90, 600),
-                              "treated": rng.binomial(1, often).astype(float)})
+                              "treated": rng.binomial(1, often).astype(float),
+                              "founded": 1990 + rng.integers(0, 30, 40)[clinic]})
 
 
-def test_habits_of_clinics_are_no_boundary():
+def copied(seed):
+    """150 people, each of them four times, as after a join gone wrong."""
+    rng = np.random.default_rng(seed)
+    df = pd.DataFrame({"age": rng.uniform(20, 80, 150).round(),
+                       "wealth": rng.normal(10, 0.7, 150).round(4),
+                       "treated": rng.binomial(1, 0.4, 150).astype(float)})
+    return rng, pd.concat([df] * 4, ignore_index=True)
+
+
+@pytest.mark.parametrize("table, columns", [
+    (clinics, ("beds", "age")), (clinics, ("beds", "founded")), (copied, ("age", "wealth")),
+])
+def test_rows_that_belong_together_are_no_boundary(table, columns):
     """A neighbourhood of similar clinics and ages holds three or four clinics. Counting their
-    patients one by one, the habits of clinics looked like a boundary in 46 of 100 tables."""
+    patients one by one, the habits of clinics looked like a boundary in 46 of 100 tables.
+    Clinics founded in the same year are still several clinics, and a copied row is no news."""
     found = 0
     for seed in range(20):
-        rng, df = clinics(seed)
-        best = search_across([numeric("beds", df["beds"]), numeric("age", df["age"])],
-                             df["treated"].to_numpy(), None, rng).tests[0]
-        found += best.p_value <= 0.05
+        rng, df = table(seed)
+        places = search_across([numeric(name, df[name]) for name in columns],
+                               df["treated"].to_numpy(), None, rng).tests
+        found += any(place.p_value <= 0.05 for place in places)
     assert found <= 3
 
 
 def test_patients_count_as_clinics_only_where_clinics_differ():
     _, df = clinics(0, noise=5.0)
-    treated, beds, age = (df[name].to_numpy() for name in ("treated", "beds", "age"))
+    treated = df["treated"].to_numpy()
     found = groupings(build_table(df), df, treated)
-    assert np.unique(units(found, treated, [beds])).size == 40
-    assert units(found, treated, [age]) is None  # patients of all ages in every clinic
+    for name in ("beds", "founded"):  # several clinics were founded in the same year
+        assert np.unique(units(found, treated, [df[name].to_numpy(dtype=float)])).size == 40
+    assert units(found, treated, [df["age"].to_numpy()]) is None  # all ages in every clinic
 
 
 def test_a_boundary_needs_different_values_on_both_sides():

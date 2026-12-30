@@ -83,9 +83,11 @@ cleanly. Such a rule decides every row, so all other places of the same treatmen
 explained by it.
 
 **What counts as one observation.** Ten rows of a firm with one treatment are one firm, not
-ten rows. The unit is the declared one, else the column of names or codes that the treatment
-follows. Clinics that merely differ in how often they treat are respected to the degree to
-which their patients are alike, wherever a neighbourhood would hold a few clinics only.
+ten rows, and a row that was copied is still one row. The unit is the declared one, else the
+column of names or codes that the treatment follows. Clinics that merely differ in how often
+they treat are respected to the degree to which their patients are alike, wherever a
+neighbourhood would hold a few clinics only; so are larger units around smaller ones, like
+the villages of households.
 
 **Correction.** All places that were tested, in all configurations, enter one correction
 (Benjamini-Hochberg, 5%). The p-value of a place comes from its rank among the drawn tables
@@ -138,6 +140,7 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | treatment and illness that become likelier with age, trends in all other columns | 11 of 200 |
 | guessed ages, rounded incomes | 2 of 120 |
 | patients of 40 clinics that differ in how often they treat, or treated by whole clinics | 1 of 120 |
+| every row two or three times; households in villages and pupils in schools, with and without their names | 4 of 360 |
 | 30 regions over 20 years with a law that starts at different times | 1 of 60 |
 | people who choose the treatment by skill and motivation | 0 of 60 |
 
