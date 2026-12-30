@@ -245,6 +245,16 @@ def test_habits_of_clinics_are_no_boundary():
     assert found <= 3
 
 
+def test_rows_of_a_single_firm_can_be_searched():
+    """All rows on one side of a first cutoff were of one firm: the search divided by zero."""
+    rng = np.random.default_rng(0)
+    x = np.arange(400.0)
+    firm = np.where(x < 200, 0, 1 + np.arange(400) % 20)
+    t = (rng.random(400) < np.select([x < 100, x < 200], [0.1, 0.9], 0.5)).astype(float)
+    best = search_along(numeric("score", x), t, firm, rng, 99).tests[0]
+    assert best.p_value <= 0.01 and abs(best.cutoff - 100) < 5
+
+
 def test_patients_count_as_clinics_only_where_clinics_differ():
     _, df = clinics(0, noise=5.0)
     treated, beds, age = (df[name].to_numpy() for name in ("treated", "beds", "age"))

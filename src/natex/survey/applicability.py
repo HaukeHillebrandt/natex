@@ -276,11 +276,17 @@ def _as_read(declared: DeclaredInputs, profile: IntakeProfile) -> DeclaredInputs
             raise ValueError(
                 f"the treatment {declared.treatment} has {values} values: name the one that "
                 f"counts as treated, for example {treatment!r}")
-    time = None if declared.time is None else profile.clock(declared.time)
-    if time is None and declared.time is not None:
-        raise ValueError(
-            f"it is not clear which value of {declared.time} comes first: write dates or numbers "
-            "that count up, such as 0 for before and 1 for after")
+    time = declared.time
+    if time is not None:
+        values = next((c.n_unique for c in profile.columns if c.name == time), 2)
+        if values < 2:
+            raise ValueError(f"the time column {time} has {'one' if values else 'no'} value, but "
+                             "a change over time needs two periods")
+        time = profile.clock(time)
+        if time is None:
+            raise ValueError(
+                f"it is not clear which value of {declared.time} comes first: write dates or "
+                "numbers that count up, such as 0 for before and 1 for after")
     return dataclasses.replace(
         declared, cutoffs=read(declared.cutoffs), thresholds=read(declared.thresholds),
         treatment=treatment, time=time,

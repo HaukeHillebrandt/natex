@@ -276,10 +276,13 @@ def test_an_analyst_can_name_a_period_in_words():
     assert any("not clear which value of arm comes first" in e for e in report.guidance_errors)
 
 
-@pytest.mark.parametrize("name, values", [("phase", ["alpha", "beta"]), ("baseline", [1, 0])])
-def test_a_declared_time_has_to_count_up(name, values, tmp_path):
+@pytest.mark.parametrize("name, values, why", [
+    ("phase", ["alpha", "beta"], "not clear which value of phase comes first"),
+    ("baseline", [1, 0], "not clear which value of baseline comes first"),
+    ("visited", [2010, 2010], "visited has one value"), ("day", [None, None], "day has no value")])
+def test_a_declared_time_has_to_count_up(name, values, why, tmp_path):
     """With 1 for the rows before, the effect would have the wrong sign."""
     df = _farms(values, name)
     assert not any(c.is_time_like for c in profile(df).columns)
-    with pytest.raises(ValueError, match=f"not clear which value of {name} comes first"):
+    with pytest.raises(ValueError, match=why):
         survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=name)
