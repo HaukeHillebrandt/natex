@@ -554,6 +554,18 @@ def is_code(name: str, x: np.ndarray) -> bool:
     return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
 
 
+def counts_rows(x: np.ndarray) -> bool:
+    """Whether a column numbers the rows, or equal blocks of rows, in the order of the table.
+
+    A table sorted by its outcome rises from row to row as well, but not in such even steps.
+    """
+    if not np.all(np.isfinite(x)) or np.any(x != np.round(x)) or np.any(np.diff(x) < 0):
+        return False
+    values, count = np.unique(x, return_counts=True)
+    return bool(values.size > 1 and np.ptp(values) < 1.5 * values.size
+                and np.mean(count == np.median(count)) >= 0.9)
+
+
 def is_unit_number(name: str, x: np.ndarray) -> bool:
     """Whether the numbers of a panel's unit only tell the units apart.
 

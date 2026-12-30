@@ -232,7 +232,7 @@ def outcome_candidates(
     The columns that the preparation plan (``roles``) declares as outcomes come first and
     are never doubted. Then the numeric guesses that survive the issue-#52 role bans, in
     guess order: never a time-like column, a profiled or proposed panel unit/time column,
-    a monotone integer counter, or anything in ``extra_banned``. These are the outcomes a
+    a column that numbers the rows, or anything in ``extra_banned``. These are the outcomes a
     discovered boundary is estimated against; the scan itself never reads them.
     """
     declared = [c for col, role in (roles or {}).items() if role == "outcome"
@@ -244,11 +244,7 @@ def outcome_candidates(
         banned |= {unit_col, time_col}
     for structure in understanding.did_structures:
         banned |= {structure.unit, structure.time}
-    banned |= {
-        c.name
-        for c in profile.columns
-        if c.is_monotone and str(c.dtype).lower().startswith(("int", "uint"))
-    }
+    banned |= {c.name for c in profile.columns if c.counts_rows}
     guessed = [c for g in understanding.outcomes for c in profile.stands_for(g.column)
                if c not in banned and c in numeric]
     return [c for c in dict.fromkeys([*declared, *guessed]) if c in df.columns]
