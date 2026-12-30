@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from natex.words import format_number
+
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
 
@@ -243,7 +245,7 @@ def _fmt(x, nd: int = 3) -> str:
         return s if s else _EM
     if not math.isfinite(v):
         return _EM
-    return f"{v:.{nd}g}"
+    return format_number(v) if abs(v) >= 1000 else f"{v:.{nd}g}"  # 2012, never 2.01e+03
 
 
 def _cards_dir(explicit: str | Path | None) -> Path | None:
@@ -456,6 +458,19 @@ def _validation_block(cfg: dict) -> dict:
     return v
 
 
+def _outcome_note(best: dict | None, configs: list[dict]) -> str:
+    """What the scans of this run read of the reported outcome, and what they did not."""
+    note = ("The scan of a configuration sees its treatment, its forcing columns and the "
+            "covariates, never its outcome. The outcome enters when the effect is estimated.")
+    y = ((best or {}).get("candidate") or {}).get("outcome")
+    others = [c.get("candidate") or {} for c in configs if c is not best]
+    k = sum(y in (c.get("treatment"), *(c.get("forcing") or [])) for c in others) if y else 0
+    if k:
+        note += (f" In {k} other configuration{'s' if k > 1 else ''} of the same run {y} was "
+                 "itself scanned as a treatment or a forcing column.")
+    return note
+
+
 def _paper_context(bundle: ResultsBundle, fmt: str,
                    cards_dir: str | Path | None = None) -> dict:
     """Pure template context builder — no jinja2, no inference, no file writes
@@ -552,6 +567,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         "figures": figures,
         "references": references,
         "corrections_note": _CORRECTIONS_NOTE,
+        "outcome_note": _outcome_note(best_cfg, configs),
     }
 
 

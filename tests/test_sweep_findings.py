@@ -4,10 +4,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table, format_number
+from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, run_job
 from natex.sweep.findings import _over, cut_words, examine, round_number_in
 from natex.sweep.runner import sweep
+from natex.words import format_number
 
 
 def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):

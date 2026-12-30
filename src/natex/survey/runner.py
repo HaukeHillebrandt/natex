@@ -50,12 +50,14 @@ from natex.data.parse import decimal_year_to_date, typed_frame
 from natex.intake.analyst import study
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, LoggedBackend
-from natex.report.survey_html import render_survey_html, render_survey_md
 from natex.survey.applicability import FamilyPlan, resolve_applicability
 from natex.survey.families import RUNNERS
 from natex.survey.families.common import FamilyResult
 from natex.survey.figures import missing_matplotlib_reason, render_family_figures
 from natex.survey.registry import FAMILY_ORDER, DeclaredInputs
+from natex.survey.report import write_survey_report
+from natex.sweep.report import sweep_page
+from natex.sweep.runner import sweep
 
 
 @dataclass
@@ -69,7 +71,8 @@ class SurveyResult:
     created: str  # UTC isoformat — the ONLY nondeterministic survey.json field
     context: str | None
     guidance_log_path: str | None
-    report_html: str | None = None  # set by task 8
+    search: dict | None = None  # findings of the sweep, as a page (natex.report.page)
+    report_html: str | None = None
     report_md: str | None = None
 
     def to_json(self) -> str:
@@ -85,6 +88,7 @@ class SurveyResult:
             "created": self.created,
             "context": self.context,
             "guidance_log_path": self.guidance_log_path,
+            "search": self.search,
             "report_html": self.report_html,
             "report_md": self.report_md,
         }
@@ -110,6 +114,7 @@ class SurveyResult:
             created=d["created"],
             context=d.get("context"),
             guidance_log_path=d.get("guidance_log_path"),
+            search=d.get("search"),
             report_html=d.get("report_html"),
             report_md=d.get("report_md"),
         )
@@ -159,6 +164,22 @@ def _dataset_meta(df: pd.DataFrame, source: str, declared: DeclaredInputs, intak
     }
 
 
+def _search(df: pd.DataFrame, declared: DeclaredInputs, out_dir: Path, notes: list[str],
+            **options) -> dict | None:
+    """The exhaustive search; the cutoffs and thresholds somebody named are tested as such."""
+    named = [(column, value, None) for where in (declared.cutoffs, declared.thresholds)
+             for column, values in where.items() for value in values]
+    for at in (named, []) if named else ([],):
+        try:
+            found = sweep(df, at=list(dict.fromkeys(at)), targets=declared.outcomes or None,
+                          **options)
+        except ValueError as exc:  # e.g. a cutoff outside the data: the methods say so too
+            notes.append(f"the search ignored what was named in advance: {exc}")
+            continue
+        return sweep_page([found], out_dir, workers=options["workers"])
+    return None
+
+
 def survey(
     csv_or_df: str | Path | pd.DataFrame,
     *,
@@ -175,6 +196,9 @@ def survey(
     bunching_window: float | None = None,  # issue #42: |x - threshold| <= window
     treatment: str | None = None,  # default: every 0/1 column in turn
     outcomes: Sequence[str] | None = None,  # default: every candidate outcome
+    search: bool = True,  # False runs only the seven methods
+    replicas: int = 499,  # of the search, see natex.sweep
+    workers: int = 1,  # processes of the search; the result does not depend on it
     seed: int | None = None,  # metadata only; rng governs randomness
 ) -> SurveyResult:
     """Run every applicable method family against one dataset; see module docstring."""
@@ -198,8 +222,9 @@ def survey(
     )
 
     # ONE upfront spawn in registry order, BEFORE any other rng use: a skipped
-    # family never shifts another family's stream.
-    fam_rngs = dict(zip(FAMILY_ORDER, rng.spawn(7), strict=True))
+    # family never shifts another family's stream. The last stream is the search's.
+    *streams, search_rng = rng.spawn(len(FAMILY_ORDER) + 1)
+    fam_rngs = dict(zip(FAMILY_ORDER, streams, strict=True))
 
     intake = study(csv_or_df, context=context, guidance=guidance, rng=rng,
                    out=out_dir / "intake")
@@ -214,6 +239,14 @@ def survey(
     plans, declared = resolve_applicability(
         intake.profile, None, declared, wrapped, context=context
     )
+
+    notes: list[str] = []
+    ignored = [c for c, role in intake.prep_plan.column_roles.items() if role == "ignore"]
+    page = _search(
+        df, declared, out_dir, notes, rng=search_rng, ignore=ignored, replicas=replicas,
+        workers=workers, name=Path(source).name if source != "<dataframe>" else "table",
+        about=(context or "").strip(),
+    ) if search else None
 
     families: dict[str, FamilyResult] = {}
     ran: list[str] = []
@@ -299,6 +332,7 @@ def survey(
         "not_run": not_run,
         "rdd": families["rdd"].diagnostics.get("searched"),
         "did": families["did"].diagnostics.get("searched"),
+        "notes": notes,
     }
     result = SurveyResult(
         out_dir=out_dir,
@@ -310,19 +344,11 @@ def survey(
         created=datetime.now(UTC).isoformat(),
         context=context,
         guidance_log_path=guidance_log_path,
+        search=page,
+        report_html="report.html",
+        report_md="report.md",
     )
     result.save()
-
-    # Reports (plan task 8): report.md ALWAYS (pure Python); report.html only
-    # with the report extra — a missing jinja2 degrades to the md report plus
-    # a recorded install message, never an exception. Both renderers consume
-    # the JSON-NATIVE dict, the same path a re-render from survey.json takes.
-    payload = json.loads(result.to_json())
-    result.report_md = render_survey_md(payload, out_dir).name  # out_dir-relative
-    try:
-        result.report_html = render_survey_html(payload, out_dir).name
-    except ImportError as exc:  # message names natex-discovery[report]
-        result.report_html = None
-        coverage.setdefault("notes", []).append(str(exc))
-    result.save()  # re-save with the report paths recorded
+    # written from the saved form, so that the page can be made again from survey.json
+    write_survey_report(json.loads(result.to_json()), out_dir)
     return result

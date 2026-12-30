@@ -17,26 +17,29 @@ from pathlib import Path
 
 import numpy as np
 
-from natex.report.figures import FigurePaths, _mpl
-from natex.report.raincloud import (
+from natex.data.parse import decimal_year_to_date
+from natex.report.raincloud import raincloud, thin
+from natex.report.style import (
     AXIS,
-    BLUE,
     INK,
     MUTED,
+    SIDES,
     SOFT_INK,
     STYLE,
     VERMILLION,
-    raincloud,
-    thin,
+    FigurePaths,
+    cut_line,
+    dots,
+    mpl,
+    save,
 )
 from natex.sweep.breaks import bin_series
-from natex.data.parse import decimal_year_to_date
-from natex.sweep.columns import ColumnTable, Variable, format_number
+from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import ROWS
 from natex.sweep.findings import Finding, cut_words, name_of, policy_words, step_name
+from natex.words import tick_text
 
 DPI = 200
-SIDES = (BLUE, VERMILLION)  # before / after, everywhere
 DESIGN_NAMES = {
     ("rd", "jump"): "Regression discontinuity", ("rd", "kink"): "Regression kink",
     ("its", "jump"): "Interrupted time series", ("its", "kink"): "Interrupted time series",
@@ -78,7 +81,7 @@ def _format_axis(axis, v: Variable | None, label: str) -> None:
             ticks = np.log10([r for r in raw if lo <= np.log10(r) <= hi])
         if len(ticks) >= 2:
             axis.set_ticks(ticks)
-        axis.set_major_formatter(FuncFormatter(lambda x, _: format_number(float(f"{10.0**x:.3g}"))))
+        axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(float(f"{10.0**x:.3g}"))))
     elif v is not None and v.transform == "date":
         if hi - lo >= 3:
             axis.set_major_locator(MaxNLocator(nbins=8, integer=True))
@@ -91,7 +94,7 @@ def _format_axis(axis, v: Variable | None, label: str) -> None:
         axis.set_major_locator(MaxNLocator(nbins=8, integer=True))
         axis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.0f}"))
     else:
-        axis.set_major_formatter(FuncFormatter(lambda x, _: format_number(float(f"{x:.4g}"))))
+        axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
     axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ..."))
 
 
@@ -109,17 +112,6 @@ def _limits(values: np.ndarray, *must: np.ndarray, share: bool = False) -> tuple
     return (max(lo, -0.02), min(hi, 1.03)) if share else (lo, hi)
 
 
-def _cut_line(ax, c: float, text: str) -> None:
-    ax.axvline(c, color=SOFT_INK, linewidth=1.5, dashes=(4, 2.7), zorder=1)
-    ax.annotate(text, (c, 1.0), xycoords=("data", "axes fraction"), xytext=(0, 5),
-                textcoords="offset points", ha="center", va="bottom", color=INK, fontsize=9.5,
-                fontweight="bold")
-
-
-def _dots(ax, x, y, color, size=30) -> None:
-    ax.scatter(x, y, s=size, color=color, edgecolors="white", linewidths=1.0, zorder=3)
-
-
 def _canvas(plt, f: Finding, note: str, ratios=(2.55, 1.0)):
     fig, axes = plt.subplots(1, 2, figsize=(10.4, 5.0), width_ratios=ratios)
     title = textwrap.fill(f.headline, 82)
@@ -132,12 +124,7 @@ def _canvas(plt, f: Finding, note: str, ratios=(2.55, 1.0)):
 
 
 def _store(fig, out_dir: str | Path, stem: str) -> FigurePaths:
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    png, pdf = out / f"{stem}.png", out / f"{stem}.pdf"
-    fig.savefig(png, dpi=DPI, bbox_inches=None)
-    fig.savefig(pdf, bbox_inches=None)
-    return FigurePaths(png=png, pdf=pdf)
+    return save(fig, out_dir, stem, dpi=DPI, bbox=None)
 
 
 # ---------------------------------------------------------------------------------------
@@ -149,7 +136,7 @@ def lead_figure(
     table: ColumnTable, f: Finding, out_dir: str | Path, stem: str = "lead"
 ) -> FigurePaths:
     """The one picture that shows the effect."""
-    plt = _mpl()
+    plt = mpl()
     draw = {"did": _draw_did, "policy": _draw_policy, "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     with plt.rc_context(STYLE):
@@ -189,12 +176,12 @@ def _draw_along(plt, table, f: Finding):
         ax.scatter(x[order], y[order], s=7, color=MUTED, linewidths=0, zorder=2,
                    alpha=float(np.clip(9 / np.sqrt(order.size), 0.12, 0.45)))
     used = np.abs(center - c) < h
-    _dots(ax, center[~used], mean[~used], MUTED, 22)
+    dots(ax, center[~used], mean[~used], MUTED, 22)
     for m, color in ((used & (center < c), SIDES[0]), (used & (center >= c), SIDES[1])):
-        _dots(ax, center[m], mean[m], color)
+        dots(ax, center[m], mean[m], color)
     ax.plot(left_x, left_y, color=SIDES[0], linewidth=2.4, zorder=4, solid_capstyle="round")
     ax.plot(right_x, right_y, color=SIDES[1], linewidth=2.4, zorder=4, solid_capstyle="round")
-    _cut_line(ax, c, cut_words(r, t))
+    cut_line(ax, c, cut_words(r, t))
     ax.set_ylim(*_limits(mean if binary or single else y, mean, left_y, right_y, share=binary))
     pad = 0.02 * np.ptp(x)
     lo, hi = (x.min(), x.max()) if r.kind == "time" else np.quantile(x, [0.002, 0.998])
@@ -274,9 +261,9 @@ def _draw_did(plt, table, f: Finding):
     share = v.kind == "binary"
     if share:
         expected, actual = np.clip(expected, 0, 1), np.clip(actual, 0, 1)
-    _dots(ax, s.center, s.control, MUTED, 20)
-    _dots(ax, s.center[~after], s.treated[~after], SIDES[0], 26)
-    _dots(ax, s.center[after], s.treated[after], SIDES[1], 26)
+    dots(ax, s.center, s.control, MUTED, 20)
+    dots(ax, s.center[~after], s.treated[~after], SIDES[0], 26)
+    dots(ax, s.center[after], s.treated[after], SIDES[1], 26)
     ax.plot(s.center, smooth, color=MUTED, linewidth=2, label="all others", zorder=4)
     ax.plot(s.center[~after], actual[~after], color=SIDES[0], linewidth=2.4, zorder=4,
             label=f"{g.key}, before")
@@ -284,7 +271,7 @@ def _draw_did(plt, table, f: Finding):
             label=f"{g.key}, after")
     ax.plot(s.center[after], expected[after], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
             zorder=4, label=f"{g.key}, if parallel to the others")
-    _cut_line(ax, c, cut_words(r, t))
+    cut_line(ax, c, cut_words(r, t))
     ax.set_ylim(*_limits(np.r_[s.treated, s.control], expected, actual, share=share))
     ax.grid(axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
@@ -332,11 +319,11 @@ def _draw_policy(plt, table, f: Finding):
     ax.plot(when, path["counterfactual"], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
             label="adopting units, if they had not")
     ax.plot(when, path["treated"], color=SIDES[1], linewidth=2.4, label="adopting units")
-    _dots(ax, when, path["treated"], SIDES[1], 26)
+    dots(ax, when, path["treated"], SIDES[1], 26)
     ax.fill_between(when, path["counterfactual"], path["treated"], where=after, color=SIDES[1],
                     alpha=0.12, linewidth=0)
     what, turns = policy_words(p)
-    _cut_line(ax, first - 0.5 * float(np.min(np.diff(when))), f"{what} {turns}, {r.show(first)}")
+    cut_line(ax, first - 0.5 * float(np.min(np.diff(when))), f"{what} {turns}, {r.show(first)}")
     ax.grid(axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
@@ -364,7 +351,7 @@ def _draw_counts(plt, table, f: Finding):
         (max(c - h, edges[0]), c), (c, min(c + h, edges[-1]))))
     ax.plot(left_x, _rows_to_count(_lines(f, left_x, c)[0]), color=SIDES[0], linewidth=2.4)
     ax.plot(right_x, _rows_to_count(_lines(f, right_x, c)[1]), color=SIDES[1], linewidth=2.4)
-    _cut_line(ax, c, cut_words(r, t))
+    cut_line(ax, c, cut_words(r, t))
     ax.grid(axis="y")
     _format_axis(ax.xaxis, r, r.key)
     _format_axis(ax.yaxis, None, t.target.replace("rows", table.rows_are, 1))
@@ -395,7 +382,7 @@ def support_figure(
     widths = {m: w for m, w in sorted((f.evidence.get("widths") or {}).items()) if np.isfinite(w)}
     if fake.size < 3 and len(widths) < 2:
         return None
-    plt = _mpl()
+    plt = mpl()
     where = {"did": "other groups, same date", "policy": "policy re-assigned at random",
              "its": "other dates", "arrivals": "other dates"}.get(f.test.design, "other cutoffs")
     with plt.rc_context(STYLE):

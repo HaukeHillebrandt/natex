@@ -113,11 +113,7 @@ def test_bunching_hist(tmp_path, monkeypatch):
     orig_save = figmod._save
 
     def spy(fig, out_dir, stem):
-        captured["texts"] = [
-            t.get_text()
-            for ax in fig.axes
-            for t in (ax.title, ax.xaxis.label, ax.yaxis.label, *ax.texts)
-        ]
+        captured["texts"] = [t.get_text() for t in fig.findobj(matplotlib.text.Text)]
         return orig_save(fig, out_dir, stem)
 
     monkeypatch.setattr(figmod, "_save", spy)
@@ -138,6 +134,19 @@ def test_bunching_hist(tmp_path, monkeypatch):
     assert p2 == p
     _assert_saved(p2)
     assert not any("nan" in t.lower() for t in captured["texts"] if t)
+
+
+def test_no_bar_straddles_the_cutoff():
+    """A bar with rows from both sides hides exactly the step the figure is about."""
+    from natex.report.figures import _edges_at
+
+    rng = np.random.default_rng(0)
+    for v, cut in ((rng.normal(size=300), 0.0), (rng.normal(size=300), 0.37),
+                   (rng.uniform(5, 9, 100), 9.5), (np.zeros(0), 2.0)):
+        edges = _edges_at(v, cut, 20)
+        assert np.min(np.abs(edges - cut)) < 1e-9
+        assert np.ptp(np.diff(edges)) < 1e-9
+        assert v.size == 0 or (edges[0] <= v.min() and v.max() <= edges[-1])
 
 
 # ---------------------------------------------------------------------------

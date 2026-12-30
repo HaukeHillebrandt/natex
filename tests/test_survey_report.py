@@ -1,21 +1,11 @@
-"""Survey report renderers (phase survey task 8): report.md always + report.html.
+"""The survey page opens with what the search found, figure first; the methods follow.
 
-Contract under test: ``survey()`` ALWAYS writes ``report.md`` (pure Python,
-no jinja2) and records it on the result; ``report.html`` needs the report
-extra — with jinja2 monkeypatched away the survey still completes,
-``report_html`` is None and ``coverage["notes"]`` carries the
-natex-discovery[report] install message. The html is SELF-CONTAINED (inline
-CSS, base64-embedded figures, no external resources), renders one
-``<section id=...>`` per family with status badges, records analyst
-overrides ("heuristic said ...; analyst said ..."), and never renders the
-strings "nan"/"None" (em-dash convention). Both renderers consume the
-JSON-native survey.json dict, so a re-render from a saved file shares one
-path with the live run.
-
-Stochastic notes: reuses the task-5 synthetic rdd recipe at q=9/k=25
-(verdict pinned only to {credible, null}, figures exist either way —
-test_survey_figures precedent); everything else is deterministic
-doctored-dict rendering.
+Contract under test: ``survey()`` runs the exhaustive search and writes one
+self-contained ``report.html`` (no optional template engine needed) and the same
+text as ``report.md``. Below the findings every method family has a verdict, a
+reason and, one click away, its numbers; analyst overrides are recorded. The words
+"nan" and "None" never reach a page, numbers are written for readers (2012, not
+2.01e+03), and both files can be written again from ``survey.json`` alone.
 """
 
 import json
@@ -26,14 +16,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.synthetic import make_synthetic
-from natex.report.survey_html import SURVEY_BANNER, render_survey_html, render_survey_md
 from natex.survey import survey
 from natex.survey.registry import FAMILIES, FAMILY_ORDER
-
-_BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5 convention)
-_KINK_SKIP = "no pre-declared cutoff (kink is candidate evaluation, not discovery)"
-_STATUSES = ("credible", "null", "inconclusive", "skipped", "needs_input", "failed")
+from natex.survey.report import LABELS, SURVEY_BANNER, write_survey_report
+from natex.words import capitalized
 
 
 def _trap_words(text: str) -> list[str]:
@@ -41,23 +27,24 @@ def _trap_words(text: str) -> list[str]:
     return re.findall(r"(?i)\bnan\b", text) + re.findall(r"\bNone\b", text)
 
 
-def _synthetic_csv(root):
-    """make_synthetic(n=300) binary-treatment CSV (tests/test_survey_runner.py recipe)."""
-    ds, _ = make_synthetic(
-        n=300, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
-    )
-    df = ds.df.copy()
-    df.insert(df.columns.get_loc("T"), "holiday",
-              np.random.default_rng(1).integers(0, 2, len(df)))
-    path = root / "synthetic.csv"
-    df.to_csv(path, index=False)
-    return path
-
-
 def _plain_cross_section(seed=0, n=200):
     """Pure rng normals x0..x3: no binary column, no panel, nothing to run."""
     rng = np.random.default_rng(seed)
     return pd.DataFrame(rng.normal(size=(n, 4)), columns=[f"x{i}" for i in range(4)])
+
+
+def _students(n=600, seed=0):
+    rng = np.random.default_rng(seed)
+    score = rng.uniform(0, 100, n)
+    return pd.DataFrame({"score": score, "pay": 20 + 7 * (score >= 60) + rng.normal(0, 3, n)})
+
+
+@pytest.fixture(scope="module")
+def surveyed(tmp_path_factory):
+    out = tmp_path_factory.mktemp("survey")
+    res = survey(_students(), rng=np.random.default_rng(0), out_dir=out, replicas=99,
+                 context="Exam scores and later pay of 600 former students.", seed=0)
+    return res, out
 
 
 def _fam(name, status):
@@ -117,92 +104,69 @@ def _doctored_result():
     }
 
 
-def test_report_md_always(monkeypatch, tmp_path):
-    """No jinja2: report.md still written and recorded; report_html None with
-    the [report]-extra install message in coverage notes."""
-    monkeypatch.setitem(sys.modules, "jinja2", None)
-    out = tmp_path / "out"
-    res = survey(_plain_cross_section(), rng=np.random.default_rng(1), out_dir=out)
-
-    assert res.report_md == "report.md"
-    md = (out / "report.md").read_text(encoding="utf-8")
-    assert SURVEY_BANNER in md
-    for family in FAMILIES.values():
-        assert family.title in md
-    assert _KINK_SKIP in md
-    assert _trap_words(md) == []
-
-    assert res.report_html is None
-    assert any("natex-discovery[report]" in n for n in res.coverage["notes"])
-
-    # the re-saved survey.json carries the report paths
-    d = json.loads((out / "survey.json").read_text(encoding="utf-8"))
-    assert d["report_md"] == "report.md"
-    assert d["report_html"] is None
-
-
-def test_report_html_contract(tmp_path):
-    """rdd synthetic run: self-contained html with all seven sections, at
-    least one embedded base64 PNG, and the banner."""
-    pytest.importorskip("jinja2")
+def test_the_survey_opens_with_the_figure_of_the_clearest_finding(surveyed):
     pytest.importorskip("matplotlib")
-    csv = _synthetic_csv(tmp_path)
-    out = tmp_path / "out"
-    res = survey(str(csv), rng=np.random.default_rng(0), out_dir=out, budget=_BUDGET)
-
-    assert res.report_md == "report.md"
-    assert res.report_html == "report.html"
+    res, out = surveyed
     html = (out / "report.html").read_text(encoding="utf-8")
-    assert SURVEY_BANNER in html
-    for name in FAMILY_ORDER:
-        assert f'<section id="{name}">' in html
-    assert html.count("data:image/png;base64,") >= 1
+    first = html[html.index("<article"):]
+    assert re.findall(r"<(figure|p)\b", first)[:2] == ["figure", "p"]
+    paragraph = re.search(r"</figure>\s*<p>(.*?)</p>", first, re.S).group(1)
+    assert paragraph.startswith("Exam scores and later pay")
+    assert "A jump in pay at score = 60" in html
+    assert html.index("A jump in pay") < html.index("What each method says")
+    assert (out / res.search["findings"][0]["figure"]).is_file()
+    assert res.search["findings"][0]["headline"] == "A jump in pay at score = 60"
 
 
-def test_badges_and_trap_words(tmp_path):
-    """Doctored one-family-per-status render: all five badge classes used in
-    the body; no "nan"/"None" anywhere in the rendered text."""
-    pytest.importorskip("jinja2")
-    html = render_survey_html(_doctored_result(), tmp_path).read_text(encoding="utf-8")
-    for status in _STATUSES:
-        assert re.search(rf'class="badge badge-{status}"', html), status
+def test_the_page_needs_no_template_engine_and_loads_nothing(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "jinja2", None)
+    res = survey(_plain_cross_section(), rng=np.random.default_rng(1), out_dir=tmp_path,
+                 replicas=19)
+    html = (tmp_path / "report.html").read_text(encoding="utf-8")
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert (res.report_html, res.report_md) == ("report.html", "report.md")
+    for text in (html, md):
+        assert SURVEY_BANNER in text and capitalized(res.families["kink"].reason) in text
+        assert all(family.title in text for family in FAMILIES.values())
+        assert _trap_words(text) == []
+    assert not re.search(r"(?:src|href)=[\"']https?:|<link|<script", html)
+    saved = json.loads((tmp_path / "survey.json").read_text(encoding="utf-8"))
+    assert (saved["report_html"], saved["report_md"]) == ("report.html", "report.md")
+
+
+def test_every_status_has_a_label_and_every_family_an_address(tmp_path):
+    html = write_survey_report(_doctored_result(), tmp_path).read_text(encoding="utf-8")
+    for name, fam in _doctored_result()["families"].items():
+        assert f'id="{name}"' in html and LABELS[fam["status"]] in html
     assert _trap_words(html) == []
-    # the kink override is rendered in html too
-    assert "heuristic said" in html and "analyst said" in html
+    assert "doctored failure message" in html
 
 
-def test_html_self_contained(tmp_path):
-    """No external requests: no http(s) img src, no <link>, no <script>."""
-    pytest.importorskip("jinja2")
-    html = render_survey_html(_doctored_result(), tmp_path).read_text(encoding="utf-8")
-    assert '<img src="http' not in html
-    assert "<link" not in html
-    assert "<script" not in html
+def test_an_override_is_told_with_both_opinions(tmp_path):
+    write_survey_report(_doctored_result(), tmp_path)
+    for name in ("report.md", "report.html"):
+        text = (tmp_path / name).read_text(encoding="utf-8")
+        assert "the context names a plausible cutoff" in text
+        assert "The analyst decided to run it although the rules said no" in text
 
 
-def test_override_rendered(tmp_path):
-    """Kink override: both the heuristic and the analyst verdicts appear with
-    the analyst's reason (md path — must work without jinja2)."""
-    md = render_survey_md(_doctored_result(), tmp_path).read_text(encoding="utf-8")
-    assert "heuristic said do not run" in md
-    assert "analyst said run" in md
-    assert "the context names a plausible cutoff" in md
-    assert _trap_words(md) == []
+def test_numbers_are_written_for_readers(tmp_path):
+    result = _doctored_result()
+    result["families"]["rdd"]["key_numbers"] = {
+        "cutoff": 2012, "rows used": 12345, "p_value": 3e-7, "interval": [0.2, 0.61]}
+    write_survey_report(result, tmp_path)
+    md = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "| cutoff | 2012 |" in md and "| rows used | 12,345 |" in md
+    assert "| p value | 3e-7 |" in md and "| interval | 0.2 to 0.61 |" in md
 
 
-def test_md_html_render_from_loaded_json(tmp_path):
-    """Both renderers run off json.loads(survey.json) — JSON-native contract;
-    the re-rendered report.md is byte-identical to the live run's."""
-    pytest.importorskip("jinja2")
-    out = tmp_path / "out"
-    survey(_plain_cross_section(), rng=np.random.default_rng(1), out_dir=out)
-    d = json.loads((out / "survey.json").read_text(encoding="utf-8"))
-
-    re_dir = tmp_path / "rerender"
-    md = render_survey_md(d, re_dir)
-    html = render_survey_html(d, re_dir)
-    assert md.read_text(encoding="utf-8") == (out / "report.md").read_text(encoding="utf-8")
-    assert SURVEY_BANNER in html.read_text(encoding="utf-8")
+def test_both_files_can_be_written_again_from_the_saved_survey(surveyed, tmp_path):
+    _, out = surveyed
+    saved = json.loads((out / "survey.json").read_text(encoding="utf-8"))
+    write_survey_report(saved, tmp_path)
+    assert (tmp_path / "report.md").read_text("utf-8") == (out / "report.md").read_text("utf-8")
+    again = write_survey_report(saved, out).read_text("utf-8")
+    assert again.count("<article") == len(saved["search"]["findings"])
 
 
 def _result_with_effects_by_outcome():
@@ -226,19 +190,15 @@ def _result_with_effects_by_outcome():
     return result
 
 
-def test_effects_by_outcome_render_as_a_table_not_a_blob(tmp_path):
-    """The per-outcome effects table is the payoff of an exhaustive scan: it
-    gets its own table in both renderers, never a one-line dict dump, and
-    missing numbers render as the em dash."""
-    md = render_survey_md(_result_with_effects_by_outcome(), tmp_path).read_text("utf-8")
-    assert "| outcome |" in md
-    assert "| spend |" in md and "| hours |" in md
-    assert "effects_by_outcome: {" not in md  # not dumped through the generic diagnostics
-    assert _trap_words(md) == []
-
-    pytest.importorskip("jinja2")
-    html = render_survey_html(_result_with_effects_by_outcome(), tmp_path).read_text("utf-8")
-    assert "Effects by outcome" in html
+def test_rows_of_details_become_a_table(tmp_path):
+    """A result per outcome is a table, never a one-line dump; missing numbers are a dash."""
+    result = _result_with_effects_by_outcome()
+    result["families"]["rdd"]["diagnostics"]["designs"] = [
+        {"treatment": "grant", "cutoff": 60.0, "effect": None},
+        {"treatment": "loan", "cutoff": 1500.0, "effect": -0.25}]
+    html = write_survey_report(result, tmp_path).read_text("utf-8")
+    md = (tmp_path / "report.md").read_text("utf-8")
+    assert "| spend |" in md and "| hours |" in md and "effects_by_outcome" not in md
+    assert "| grant | 60 | — |" in md and "| loan | 1500 | \u22120.25 |" in md
     assert "<td>spend</td>" in html and "<td>hours</td>" in html
-    assert "effects_by_outcome:" not in html
-    assert _trap_words(html) == []
+    assert _trap_words(html) == [] and _trap_words(md) == []

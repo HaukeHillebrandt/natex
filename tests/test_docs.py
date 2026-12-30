@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 from natex.report.paper import BANNER
-from natex.report.survey_html import SURVEY_BANNER
+from natex.survey.report import SURVEY_BANNER
 from natex.survey.registry import FAMILY_ORDER
 
 ROOT = Path(__file__).resolve().parents[1]

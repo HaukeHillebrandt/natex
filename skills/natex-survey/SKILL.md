@@ -1,6 +1,6 @@
 ---
 name: natex-survey
-description: Run the natex one-command survey to systematically test a tabular dataset against all seven quasi-experimental method families (rdd, did, kink, iv, sc, bunching, dee) and produce one visual report with a reasoned applicability verdict per family. Use when the user says things like "survey this dataset for natural experiments", "run natex against this dataset", "which quasi-experimental designs apply to this data", or "one-command natex report". Covers the natex survey CLI, serving the method_applicability guidance task as the analyst backend, declared-input flags for offline runs, and honest presentation of report.html.
+description: Run the natex one-command survey on one table: an exhaustive search for causal evidence, reported figure first, plus a reasoned verdict from each of the seven quasi-experimental method families (rdd, did, kink, iv, sc, bunching, dee). Use when the user says things like "survey this dataset for natural experiments", "run natex against this dataset", "which quasi-experimental designs apply to this data", or "one-command natex report". Covers the natex survey CLI, serving the method_applicability guidance task as the analyst backend, declared-input flags for offline runs, and honest presentation of report.html.
 ---
 
 # Survey a dataset with natex — one command, one report
@@ -11,9 +11,12 @@ description: Run the natex one-command survey to systematically test a tabular d
 uv run natex survey data.csv --context "<where the data came from, one sentence>" --seed 0 --out out/survey
 ```
 
-This runs the dataset systematically against ALL seven natex method families, in a
-fixed order, and writes one visual report with an applicability verdict per family —
-including reasoned SKIPs. The seven families:
+This does two things and writes one report. First it runs the search of `natex sweep`:
+every column against every date and measured column, for all rows and each group. Its
+findings open the report, figure first (the natex-sweep skill says how to refute and present
+them; use that skill alone when nobody asked about particular methods or there are several
+tables). Then it tries ALL seven method families, in a fixed order, and gives a verdict for
+each, including reasoned SKIPs. The seven families:
 
 - **rdd** — regression discontinuity: a rule assigns treatment at a cutoff in a
   numeric running variable; the LoRD3 scan searches for the discontinuity.
@@ -35,7 +38,7 @@ What lands under `--out out/survey`:
 - `survey.json` — machine-readable verdicts: per-family status (`credible`, `null`,
   `inconclusive`, `skipped`, `needs_input`, `failed`), reason, key numbers, coverage counts
   (for rdd/did: the role space scanned and the columns excluded, with reasons).
-- `report.html` (with the `[report]` extra) and `report.md` (always) — the report.
+- `report.html` (one self-contained page) and `report.md` — the report.
 - `families/<name>.json` — full per-family detail.
 - `figures/` — per-family PNGs (with the `[plot]` extra); a missing figure is
   recorded as `no figure: <reason>`, never silently absent.
@@ -106,8 +109,11 @@ with deterministic heuristics: no files to serve.
 
 ## 3. Present report.html to the user — with the caveats
 
-- Keep the banner: **AI-generated — verify before citing**. Never drop it when
-  summarizing, quoting, or converting the report.
+- Keep the line under the title: **Automated search — verify before citing**. Never drop it
+  when summarizing, quoting, or converting the report. What you write about the report is
+  **AI-generated**: verify every number in it against `survey.json`.
+- Lead with the first finding of the search: show its figure, then its paragraph. The
+  verdicts of the methods come after the findings, as on the page.
 - State each family's caveat line ONCE, in a short "Inference notes" paragraph at the
   end of your summary — not inside every sentence about that family. The report
   already carries the caveats verbatim; your job is the findings.

@@ -33,6 +33,7 @@ SKILL_DIRS = [
     "natex-write-paper",
     "natex-lit-review",
     "natex-survey",
+    "natex-sweep",
 ]
 
 KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -267,6 +268,27 @@ def test_lit_skill_vetting_warning():
     assert "every citation" in low
 
 
+# --- natex-sweep specifics ----------------------------------------------------
+
+
+def test_sweep_skill_teaches_plan_refutation_and_figure_first(tmp_path):
+    """Its example plan must be one the command accepts."""
+    from natex.sweep.tables import find_tables
+
+    meta, body = frontmatter(skill_path("natex-sweep"))
+    for phrase in ("find causal evidence in this data", "go through all these datasets"):
+        assert phrase in meta["description"]
+    (plan,) = json_blocks(body)
+    path = tmp_path / "plan.json"
+    path.write_text(plan)
+    (table,) = find_tables([path])
+    assert table.options["rows"] == "applications" and table.options["at"]
+    low = flat(body).lower()
+    assert low.index("## 3. try to refute") < low.index("## 4. write it up, figure first")
+    for word in ("findings.json", "tests.csv", "report.html", "did not hold up"):
+        assert word in low
+
+
 # --- natex-survey specifics ---------------------------------------------------
 
 
@@ -275,7 +297,7 @@ def test_survey_skill_contract():
     the seven families, the verbatim report banner, and the config-not-
     statistics rule (shared contracts — kebab name, one-line description,
     commands taught, safety phrases — run via SKILL_DIRS)."""
-    from natex.report.survey_html import SURVEY_BANNER
+    from natex.survey.report import SURVEY_BANNER
     from natex.survey.registry import FAMILY_ORDER
 
     meta, body = frontmatter(skill_path(SURVEY))

@@ -6,7 +6,7 @@ summarises them:
 
 ``strong``    at least four checks ran, all passed, and the design has a comparison
 ``moderate``  at most one check failed, or nothing failed but there is no comparison group
-``weak``      two or more checks failed
+``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``)
 
 "Strong" means the pattern is real, abrupt and not explained by the usual
 artefacts. Whether it is causal rests on the assumption printed with it.
@@ -18,8 +18,8 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.sweep.breaks import bin_series
-from natex.sweep.columns import ColumnTable, Variable, any_of, format_number
+from natex.sweep.breaks import SHARP, bin_series
+from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import ROWS, Job, Test, _align, count_grid, counts, run_job
 from natex.sweep.did import (
     AdoptionEffect,
@@ -41,8 +41,10 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
+from natex.words import MINUS, any_of, capitalized, format_number
 
 GRADES = ("strong", "moderate", "weak")
+SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class Check:
     name: str
     passed: bool | None  # None: could not be run on these data
     detail: str
+    decisive: bool = False  # failing this one alone means that the finding does not hold up
 
 
 @dataclass(frozen=True)
@@ -125,10 +128,6 @@ def _average(v: Variable, rows: str) -> str:
         f"the average of {v.key}")
 
 
-def capitalized(s: str) -> str:
-    return s[:1].upper() + s[1:]
-
-
 def _over(a: float, b: float) -> float:
     """a / b, NaN when that is undefined."""
     return float(a / b) if np.isfinite(a) and np.isfinite(b) and b != 0 else float("nan")
@@ -177,7 +176,7 @@ def _ratio(r: float) -> str:
 
 
 def _signed(x: float, spec: str) -> str:
-    return f"{'+' if x >= 0 else chr(0x2212)}{abs(x):{spec}}"
+    return f"{'+' if x >= 0 else MINUS}{abs(x):{spec}}"
 
 
 def _factor(r: float) -> str:
@@ -226,13 +225,17 @@ def _verdict(name: str, value: float | None, passed: bool, yes: str, no: str, na
     return Check(name, bool(passed), yes if passed else no)
 
 
-def _sharp(t: Test) -> Check:
-    return _verdict(
-        "sharp", t.p_sharp, t.p_sharp <= 0.10,
-        f"abrupt: even a very flexible smooth curve does not describe it (p = {t.p_sharp:.2g})",
+def _sharp(t: Test, timed: bool) -> Check:
+    """Along a measured variable steep curves are common and jumps are rare, so a break that
+    only this outcome points to must be told apart from one. Dates of events and cutoffs
+    known from elsewhere are evidence of their own."""
+    check = _verdict(
+        "sharp", t.p_sharp, t.p_sharp <= SHARP,
+        f"abrupt: no smooth curve describes it, however steep (p = {t.p_sharp:.2g})",
         f"a steep but smooth curve describes the data almost as well (p = {t.p_sharp:.2g})",
         "too few points to compare with a steep smooth curve",
     )
+    return replace(check, decisive=not timed and t.label is None)
 
 
 def _window(estimates: dict[float, float], stable: bool) -> Check:
@@ -289,6 +292,8 @@ def _others(name: str, ratios: dict[str, float], what: str) -> Check:
 def grade_of(checks: list[Check], comparison: bool) -> str:
     failed = sum(c.passed is False for c in checks)
     ran = sum(c.passed is not None for c in checks)
+    if any(c.decisive and c.passed is False for c in checks):
+        return "weak"
     if failed == 0 and ran >= 4 and comparison:
         return "strong"
     return "moderate" if failed <= 1 and ran >= 2 else "weak"
@@ -317,7 +322,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     timed = r.kind == "time"
     x, y, c = r.values, v.values, t.cutoff
     ok = np.isfinite(x) & np.isfinite(y)
-    unit = None if timed else table.cluster
+    unit = None if timed else table.dependent(r.key, v.key)
     if timed:
         b = bin_series(x[ok], split=c)
         series = dict(weight=b.count, rho=t.rho)
@@ -332,7 +337,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
     checks = [
-        _sharp(t), _window(width.estimates, width.stable),
+        _sharp(t, r.kind == "time"), _window(width.estimates, width.stable),
         _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
                  1 / (fake.effects.size + 1)),
         _held_out(held.confirmed, held.n_halves, held.effect),
@@ -353,7 +358,10 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
             both = ok & np.isfinite(a.values)
             base = with_control(x[both], y[both], c, t.kind, h, rng.random(int(both.sum())))
             kept[a.key] = _over(with_control(x, y, c, t.kind, h, a.values), base)
-        checks.append(_others("other variables", kept, "other variables"))
+        # two series that both drift are related at any value: only what remains when the
+        # calendar is held fixed can be more than that
+        checks.append(replace(_others("other variables", kept, "other variables"),
+                              decisive=table.series is not None))
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
     at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
@@ -397,6 +405,20 @@ def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: floa
         return ""
     k, m = best
     return f" It is there only for {k} = {any_of(m.moved)}, not for {k} = {any_of(m.still)}."
+
+
+def switches(table: ColumnTable, f: Finding) -> bool:
+    """A yes/no column that flips for a large part of the rows: the mark of a rule."""
+    return (f.test.kind == "jump" and f.test.design in ("rd", "its", "did")
+            and f.test.target in table and table[f.test.target].transform in ("flag", "level")
+            and abs(f.effect.estimate) >= SWITCH)
+
+
+def switch_words(table: ColumnTable, f: Finding) -> str:
+    v = table[f.test.target]
+    whose = "" if f.test.design != "did" else ", compared with the others,"
+    return (f"That is exactly where {_average(v, table.rows_are)}{whose} goes from "
+            f"{_level(v, f.effect.left)} to {_level(v, f.effect.right)}.")
 
 
 def _jump(e: Effect) -> str:
@@ -459,7 +481,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
         _placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)),
-        _sharp(t),
+        _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
         _one_group(drop),
@@ -511,7 +533,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     checks = [
-        _sharp(t), _window(width.estimates, width.stable),
+        _sharp(t, r.kind == "time"), _window(width.estimates, width.stable),
         _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
                  1 / (fake.effects.size + 1)),
     ]

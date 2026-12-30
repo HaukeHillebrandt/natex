@@ -17,19 +17,17 @@ from pathlib import Path
 
 import numpy as np
 
-from natex.report.figures import _RC, OKABE_ITO, FigurePaths, _mpl, _save
+from natex.report.style import (
+    BLUE,
+    OKABE_ITO,
+    STYLE,
+    VERMILLION,
+    FigurePaths,
+    cut_line,
+    mpl,
+    save,
+)
 
-BLUE, VERMILLION = OKABE_ITO[0], OKABE_ITO[3]
-INK, SOFT_INK, AXIS, GRID = "#191919", "#666666", "#c2c2c2", "#e7e7e7"
-MUTED = "#8a8a8a"  # context marks that carry no identity
-STYLE = {
-    **_RC,
-    "axes.edgecolor": AXIS, "axes.labelcolor": SOFT_INK, "axes.linewidth": 0.8,
-    "xtick.color": AXIS, "ytick.color": AXIS, "xtick.labelcolor": SOFT_INK,
-    "ytick.labelcolor": SOFT_INK, "text.color": INK, "axes.titlecolor": INK,
-    "grid.color": GRID, "grid.linewidth": 0.8, "axes.axisbelow": True,
-    "font.size": 10, "axes.titlesize": 10, "axes.labelsize": 10,
-}
 _GOLDEN = 0.6180339887498949
 
 
@@ -144,19 +142,16 @@ def raincloud_plot(
     """Horizontal rainclouds as a figure of their own; ``mark`` = (value, name) to compare."""
     if not any(np.isfinite(np.asarray(g, dtype=float)).any() for g in groups):
         raise ValueError("no finite values to draw")
-    plt = _mpl()
+    plt = mpl()
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(7.2, 1.2 + 1.05 * len(groups)))
         try:
             raincloud(ax, groups, labels=labels, colors=colors, orientation="horizontal",
                       max_rain=max_rain)
             if mark is not None and np.isfinite(mark[0]):
-                ax.axvline(mark[0], color=SOFT_INK, linewidth=1.5, dashes=(4, 2.7))
-                ax.annotate(mark[1], (mark[0], 1.0), xycoords=("data", "axes fraction"),
-                            xytext=(0, 4), textcoords="offset points", ha="center",
-                            va="bottom", color=INK, fontsize=9)
+                cut_line(ax, mark[0], mark[1])
             ax.set_xlabel(xlabel)
             ax.set_title(title, loc="left", fontweight="bold", pad=22 if mark else 10)
-            return _save(fig, out_dir, stem)
+            return save(fig, out_dir, stem)
         finally:
             plt.close(fig)
