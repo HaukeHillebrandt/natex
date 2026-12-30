@@ -515,11 +515,24 @@ class BreakScanner:
         margin = min(1.0, RHO_MARGIN / m) ** 2
         return float(min(rho + margin * np.sqrt((1.0 - rho**2) / room), 0.97))
 
-    def _null_gain(self, y, kind: str, i: int, rng, b: int, use: np.ndarray, **null):
-        drawn, more = self._replicas(y, i, rng, b, **null)
-        smooth, broken, _, total = self._ssr(drawn, (kind,), more)
+    def _gain(self, y: np.ndarray, kind: str, use: np.ndarray, more=0.0) -> np.ndarray:
+        smooth, broken, _, total = self._ssr(y, (kind,), more)
         best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
+
+    def gains(self, shares: np.ndarray, kind: str) -> np.ndarray:
+        """The gain that the last ``scan`` of a yes/no column would report for every column of
+        binned ``shares``: to compare a break with null data that the caller draws from a model
+        of its own."""
+        z, n, more = self._inside, self.count[:, None], 0.0
+        if z is not None:
+            more = z.weight * (n * shares * (1 - shares)).sum(axis=0) / z.df / n.mean()
+        y = (shares - shares.mean(axis=0)) * self.root_w[:, None]
+        return self._gain(y, kind, self._easy, more)
+
+    def _null_gain(self, y, kind: str, i: int, rng, b: int, use: np.ndarray, **null):
+        drawn, more = self._replicas(y, i, rng, b, **null)
+        return self._gain(drawn, kind, use, more)
 
     def _looser(self, i: int) -> int:
         """The background for null data: model ``i`` with one step more flexibility."""

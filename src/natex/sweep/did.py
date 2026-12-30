@@ -207,14 +207,14 @@ def gap_effect(
 
 
 def _gls(X, y, w, rho, j):
-    """One coefficient of an AR(1)-GLS regression with HC1 errors: (b, se, p, ci)."""
+    """One coefficient of an AR(1)-GLS regression with jackknife errors: (b, se, p, ci)."""
     nan = float("nan")
     r = np.sqrt(w / w.mean())[:, None]
     A, v = X * r, y * r[:, 0]
     if rho > 0:
         A = np.r_[A[:1] * np.sqrt(1 - rho**2), A[1:] - rho * A[:-1]]
         v = np.r_[v[:1] * np.sqrt(1 - rho**2), v[1:] - rho * v[:-1]]
-    fit = _wls(A, v, np.ones(v.size), None)
+    fit = _wls(A, v, np.ones(v.size))
     if fit is None:
         return nan, nan, nan, (nan, nan)
     beta, cov, dof = fit

@@ -44,7 +44,6 @@ from natex.llm import MockBackend
 from natex.survey import survey
 from natex.survey.registry import FAMILY_ORDER
 from natex.survey.families import RUNNERS
-from natex.survey.families import rdd as rdd_family
 from natex.survey.families.common import ALPHA, FamilyResult
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5 convention)
@@ -253,49 +252,17 @@ def test_sc_gives_each_of_two_treated_units_its_own_comparison(tmp_path):
 # ---------------------------------------------------------------- dee
 
 
-def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
-    """Issue #34: ``placebo_passed`` is None (not True) for a vacuous battery;
-    the rdd gate must not misread that null as a FAILED battery — a scan that
-    clears every other gate stays credible, with the vacuity named in the
-    reason instead of the old unconditional 'placebo battery passed'."""
-    from types import SimpleNamespace
-
+def test_issue_34_a_check_that_could_not_be_made_is_no_failed_check(tmp_path):
+    """Issue #34: no column is declared as fixed before the treatment, so the balance of the
+    two sides cannot be tested. The design stays usable and the caveats name the gap."""
     rng = np.random.default_rng(0)
-    n = 120
-    z = rng.normal(size=n)
-    df = pd.DataFrame({"z": z, "T": (z >= 0).astype(float), "y": rng.normal(size=n)})
-    intake = SimpleNamespace(
-        search_plan=SimpleNamespace(ranked=lambda: [], budget={}),
-        prep_plan=SimpleNamespace(apply=lambda frame: (frame, []), column_roles={}),
-        profile=SimpleNamespace(
-            treatment_candidates=["T"], forcing_candidates=["z"], columns=[],
-            panel_candidates=[],
-        ),
-        understanding=SimpleNamespace(
-            outcomes=[SimpleNamespace(column="y")], did_structures=[]
-        ),
-    )
-    summary = {
-        "placebo_passed": None,
-        "placebo_note": "no non-forcing covariate was testable; placebo battery vacuous",
-        "placebo_holm": {},
-        "density_p": 0.5,
-        "effects": {},
-    }
-    best = SimpleNamespace(
-        summary=summary, p_value=0.01, llr=5.0,
-        candidate=SimpleNamespace(
-            model_dump=lambda: {"design": "rdd"}, treatment="T"
-        ),
-    )
-    rep = SimpleNamespace(searched={"n_scanned": 1}, best=lambda: best, configs=[])
-    monkeypatch.setattr(rdd_family, "discover", lambda *a, **k: rep)
-    res = rdd_family.run_rdd(
-        df, intake, None, None, None, np.random.default_rng(0), tmp_path, {},
-    )
-    assert res.status == "credible", res.reason
-    assert "placebo battery failed" not in res.reason
-    assert "vacuous" in res.reason
+    z = rng.normal(size=300)
+    treated = (z >= 0).astype(float)
+    df = pd.DataFrame({"z": z, "T": treated, "y": 2 * treated + rng.normal(size=300)})
+    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
+                 budget=_BUDGET).families["rdd"]
+    assert rdd.status == "credible", rdd.reason
+    assert any("declared as fixed before the treatment" in c for c in rdd.diagnostics["caveats"])
 
 
 def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):

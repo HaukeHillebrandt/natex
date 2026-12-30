@@ -78,6 +78,43 @@ def test_intervals_hold_when_the_running_variable_has_a_dozen_values(draw, jump)
     assert covered >= 0.90
 
 
+def test_noise_along_whole_numbers_does_not_jump():
+    """Each value of a rounded score fills many rows. Counting every value as one observation
+    leaves so few of them that their error comes out too small: noise jumped in one of five."""
+    jumped = []
+    for seed in range(120):
+        rng = np.random.default_rng(seed)
+        age = rng.integers(18, 39, 1000).astype(float)
+        jumped.append(local_fit(age, rng.normal(size=1000), 30.0, "jump").robust_p <= 0.05)
+    assert np.mean(jumped) < 0.1
+
+
+@pytest.mark.parametrize(("units", "rows"), [(100, 1), (40, 10)])
+def test_noise_seldom_jumps_when_few_observations_carry_the_fit(units, rows):
+    """100 rows, or 40 schools with ten pupils each: ordinary robust errors are too small
+    near the edge of a window, so that noise jumped in 11% and 18% of such tables."""
+    jumped = []
+    for seed in range(200):
+        rng = np.random.default_rng(seed)
+        school = np.repeat(np.arange(units), rows)
+        x = rng.uniform(0, 100, units)[school]
+        y = rng.normal(0, 0.6, units)[school] + rng.normal(0, 0.8, school.size)
+        jumped.append(local_fit(x, y, 50.0, "jump", unit=school).robust_p <= 0.05)
+    assert np.mean(jumped) < 0.09
+
+
+def test_a_side_that_rests_on_too_few_units_has_no_error():
+    """Three schools above the cutoff: a bent line runs through all three of them, so nothing
+    is left to tell how far off it is. That used to count as no error at all."""
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        school = np.repeat(np.arange(33), 20)
+        x = np.r_[rng.uniform(0, 50, 30), rng.uniform(50, 80, 3)][school]
+        y = rng.normal(size=33)[school] + rng.normal(size=school.size)
+        f = local_fit(x, y, 50.0, "jump", unit=school)
+        assert np.isnan(f.robust_p) and np.all(np.isnan(f.robust_ci))
+
+
 def test_placebo_cutoffs_rank_a_real_jump_first():
     x, y = _rd(tau=1.5)
     f = local_fit(x, y, 0.5, "jump")

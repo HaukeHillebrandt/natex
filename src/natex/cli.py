@@ -17,12 +17,13 @@ import typer
 
 from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
-from natex.data.spec import Dataset
+from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.vknn import honest_experiments, strong_experiments
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
 from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.discover import DiscoverReport
 from natex.discover import discover as run_discover
 from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
@@ -525,23 +526,59 @@ def _discover_plan(
     if fallback_inference is not None:
         budget["fallback_inference"] = fallback_inference
     # The intake profile drives exhaustive role enumeration (every treatment
-    # x forcing pair, coverage recorded) and every scanned boundary is
-    # estimated against every candidate outcome; only prep-plan-declared
-    # outcomes are reserved from the forcing space.
+    # x forcing pair, coverage recorded) and every design is measured against
+    # every candidate outcome; the prep plan's roles are declarations.
     rep = run_discover(
         ds, design=plan_design, guidance=guidance, search_plan=report.search_plan,
         rng=np.random.default_rng(seed), budget=budget, out=out,
         profile=report.profile, outcome_candidates=report.outcome_candidates(ds.df_input),
-        known_outcomes=report.known_outcomes(),
+        known_outcomes=report.known_outcomes(), roles=report.prep_plan.column_roles,
     )
+    _finish_discover(rep, out, ds, report, seed)
+
+
+def _discover_rdd(
+    csv: Path, *, treatment: str, outcome: str | None, forcing: list[str],
+    covariates: list[str], k: int, q: int, seed: int, out: Path,
+) -> None:
+    """Direct CSV mode: the search and the verdict of ``natex survey`` for one treatment.
+
+    With ``forcing`` only the named running variables are searched, alone and together;
+    otherwise every one that the intake finds. ``covariates`` limits the table to the
+    named columns.
+    """
+    frame, _ = typed_frame(pd.read_csv(csv))
+    named = [c for c in (treatment, outcome, *forcing) if c]
+    missing = [c for c in (*named, *covariates) if c not in frame.columns]
+    if missing:
+        typer.echo(f"columns not in {csv}: {', '.join(missing)}")
+        raise typer.Exit(code=2)
+    if covariates:
+        frame = frame[[c for c in frame.columns if c in {*named, *covariates}]]
+    rng = np.random.default_rng(seed)
+    ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
+                                    covariates=[]))
+    intake, found = None, {}
+    if not forcing:
+        intake = run_study(frame, rng=rng)
+        found = {"profile": intake.profile, "known_outcomes": set(),
+                 "outcome_candidates": intake.outcome_candidates(frame),
+                 "roles": {treatment: "treatment"} | ({outcome: "outcome"} if outcome else {})}
+    rep = run_discover(ds, design="rdd", rng=rng, budget={"k": k, "q": q}, out=out, **found)
+    params = {"treatment": treatment, "outcome": outcome, "forcing": forcing,
+              "covariates": covariates, "k": k, "q": q, "seed": seed, "csv": str(csv)}
+    _finish_discover(rep, out, ds, intake, seed, params)
+
+
+def _finish_discover(
+    rep: DiscoverReport, out: Path, ds: Dataset, intake: IntakeReport | None, seed: int,
+    params: dict | None = None,
+) -> None:
+    """Save the report and the results bundle that ``paper`` and ``brief`` read, and say
+    what was found."""
     path = rep.save(out)
-    # Issue #2: also save the full ResultsBundle — seed, natex version, the
-    # prepared dataset's data block and the intake provenance — so paper/brief
-    # stop rendering "seed —" / "No dataset metadata was recorded".
-    # discover_report.json above stays: it is a documented output and the
-    # compat load path for pre-bundle directories.
     bundle_path = ResultsBundle.from_discover(
-        rep, out, dataset=ds, intake=report, seed=seed
+        rep, out, dataset=ds, intake=intake, seed=seed, params=params
     ).save()
     s = rep.searched
     typer.echo(
@@ -552,10 +589,13 @@ def _discover_plan(
     if best is None:
         typer.echo(f"no configuration scanned successfully; report: {path}")
         raise typer.Exit(code=1)
+    corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.3f}"
     typer.echo(
         f"best: {_candidate_line(best.candidate)}  "
-        f"llr={best.llr:.2f}  p={best.p_value:.3f}"
+        f"llr={best.llr:.2f}  p={best.p_value:.3f}{corrected}"
     )
+    if rep.status is not None:
+        typer.echo(f"{rep.status}: {rep.reason}")
     typer.echo(f"report: {path}")
     typer.echo(f"results: {bundle_path}")
 
@@ -579,11 +619,16 @@ def discover(
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
-    degree: int = typer.Option(1, help="background polynomial degree of the treatment model"),
+    degree: int = typer.Option(
+        1, help="background polynomial degree of the treatment model (did, lord3)"
+    ),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
-                                help="coarse-to-fine scan (large datasets)"),
-    n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size"),
-    design: str = typer.Option("rdd", help="rdd (LoRD3 scan) | did (SuDDDS panel scan)"),
+                                help="coarse-to-fine scan of large tables (--design lord3)"),
+    n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size (lord3)"),
+    design: str = typer.Option(
+        "rdd", help="rdd (cutoffs, with the verdict of `natex survey`) | did (SuDDDS panel "
+                    "scan) | lord3 (the scan of the LoRD3 paper with fixed --k, one test)"
+    ),
     time: str = typer.Option(None, help="panel time column (required for --design did)"),
     unit: str = typer.Option(None, help="panel unit column (optional; --design did)"),
     bins: int = typer.Option(4, help="quantile bins per numeric covariate (--design did)"),
@@ -625,12 +670,14 @@ def discover(
     ),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
-    """Scan for natural experiments: LoRD3 RDD scan or SuDDDS DiD scan, with
-    the validation battery and honest effect estimates.
+    """Search one table for natural experiments: cutoffs of a treatment (rdd; one running
+    variable or several, the latter with LoRD3) or its adoption by a group (did), with
+    checks and effect estimates.
 
     Requires CSV + --treatment, or --plan intake_report.json from `natex study`
     (plan candidates scan first, the exhaustive remainder runs within budget).
-    Writes OUT/results.json; plan mode also writes OUT/discover_report.json.
+    Writes OUT/results.json, and for rdd and with --plan also OUT/discover_report.json
+    and OUT/discover_report.md.
     """
     if fallback_inference not in ("none", "permutation"):
         typer.echo(
@@ -667,9 +714,17 @@ def discover(
             "(or --plan intake_report.json from `natex study`)"
         )
         raise typer.Exit(code=2)
-    if design not in ("rdd", "did"):
-        typer.echo(f"--design must be 'rdd' or 'did', got {design!r}")
+    if design not in ("rdd", "did", "lord3"):
+        typer.echo(f"--design must be 'rdd', 'did' or 'lord3', got {design!r}")
         raise typer.Exit(code=2)
+    if design == "rdd":
+        _discover_rdd(
+            csv, treatment=treatment, outcome=outcome,
+            forcing=forcing.split(",") if forcing else [],
+            covariates=covariates.split(",") if covariates else [],
+            k=k, q=q, seed=seed, out=out,
+        )
+        return
     if design == "did":
         _discover_did(
             csv, treatment=treatment, outcome=outcome, forcing=forcing,
@@ -720,7 +775,7 @@ def discover(
                               geometry=geometry, search=search)
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
-    dens = density_test(ds, top)
+    dens = density_test(ds, top, rng)
     effects = {}
     if ds.y is not None:
         for est in (local_2sls(ds, top), wald_estimate(ds, top)):
