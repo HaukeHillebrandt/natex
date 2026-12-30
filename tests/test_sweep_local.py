@@ -89,6 +89,18 @@ def test_noise_seldom_jumps_when_few_observations_carry_the_fit(units, rows):
     assert np.mean(jumped) < 0.09
 
 
+def test_a_side_that_rests_on_too_few_units_has_no_error():
+    """Three schools above the cutoff: a bent line runs through all three of them, so nothing
+    is left to tell how far off it is. That used to count as no error at all."""
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        school = np.repeat(np.arange(33), 20)
+        x = np.r_[rng.uniform(0, 50, 30), rng.uniform(50, 80, 3)][school]
+        y = rng.normal(size=33)[school] + rng.normal(size=school.size)
+        f = local_fit(x, y, 50.0, "jump", unit=school)
+        assert np.isnan(f.robust_p) and np.all(np.isnan(f.robust_ci))
+
+
 def test_placebo_cutoffs_rank_a_real_jump_first():
     x, y = _rd(tau=1.5)
     f = local_fit(x, y, 0.5, "jump")

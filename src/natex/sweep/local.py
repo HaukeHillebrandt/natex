@@ -98,10 +98,10 @@ def leave_one_out(
     """Weighted least squares for the columns of ``Y``, and what each observation does to it.
 
     Returns the coefficients and their changes when one observation is left out [left out,
-    coefficient, column]; None when rank-deficient. An observation is a row, or all rows of
-    one unit or one running value ``u`` (see ``_together``). The spread of the changes is the
-    jackknife error (HC3 and CR3). Unlike HC1 and CR1 it stays large enough when few
-    observations carry the fit, and at a cutoff the ones right next to it do.
+    coefficient, column]; None when rank-deficient, also without some unit. An observation is
+    a row, or all rows of one unit or one running value ``u`` (see ``_together``). The spread
+    of the changes is the jackknife error (HC3 and CR3). Unlike HC1 and CR1 it stays large
+    enough when few observations carry the fit, and at a cutoff the ones next to it do.
     """
     n, p = X.shape
     Xw = X * w[:, None]
@@ -122,7 +122,11 @@ def leave_one_out(
         return None
     grams = _totals(Xw[:, :, None] * X[:, None, :], labels, g).reshape(g, p, p)
     scores = _totals(Xw[:, :, None] * rest[:, None, :], labels, g).reshape(g, p, -1)
-    return beta, np.linalg.solve(gram * (1 + 1e-9) - grams, scores)
+    share = inverse @ grams  # of the fit; where it is complete, nobody else could replace it
+    heavy = np.einsum("gii->g", share) > 0.99
+    if heavy.any() and np.linalg.eigvals(share[heavy]).real.max() > 1 - 1e-6:
+        return None
+    return beta, np.linalg.solve(gram - grams, scores)
 
 
 def spread(change: np.ndarray, p: int) -> tuple[np.ndarray, int]:
