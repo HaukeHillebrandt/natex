@@ -89,6 +89,19 @@ def test_a_law_in_force_for_part_of_a_year_is_a_policy_and_so_is_a_limit_that_mo
     assert not any(j.group in ("zerotol", "minage rises") for j in jobs if j.design == "did")
 
 
+def test_a_law_with_kinds_that_come_and_go_is_one_policy_per_kind():
+    """No seat belt law, one for drivers only, one that the police may enforce on its own."""
+    df = _laws()
+    late = np.where(df.year < 1986, 0, np.where(df.year < 1993, 2, 1))
+    early = np.where(df.year < 1990, 1, 2)
+    even = df.state.str[1:].astype(int) % 2 == 0
+    df["seatbelt"] = np.where(even, late, early)
+    table = build_table(df)
+    kinds = [v for v in table.variables if v.source == "seatbelt"]
+    assert {v.key for v in kinds} == {"seatbelt = 0", "seatbelt = 1", "seatbelt = 2"}
+    assert all(v.law for v in kinds) and "seatbelt" not in table
+
+
 def test_the_effect_of_such_a_law_is_found():
     out = sweep(_laws(), replicas=199)
     lead = out.findings[0]

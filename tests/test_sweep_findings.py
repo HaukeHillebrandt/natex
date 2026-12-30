@@ -4,9 +4,19 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table
-from natex.sweep.designs import plan, run_job
-from natex.sweep.findings import Check, _over, cut_words, examine, grade_of, round_number_in
+from natex.sweep.columns import Variable, build_table
+from natex.sweep.designs import Job, plan, run_job
+from natex.sweep.findings import (
+    Check,
+    Effect,
+    _change,
+    _over,
+    _slope,
+    cut_words,
+    examine,
+    grade_of,
+    round_number_in,
+)
 from natex.sweep.runner import sweep
 from natex.words import format_number
 
@@ -243,6 +253,43 @@ def test_an_interval_that_includes_no_change_is_no_clear_change_in_the_sentence(
     v = Variable("y", "y", "numeric", np.zeros(1), "identity")
     assert _change(v, Effect(3.0, 1, (1.0, 5.0), 1, 4))[1] == "1 to 5"
     assert _change(v, Effect(3.0, 2, (-1.0, 7.0), 1, 4))[1].endswith("7, so maybe no change")
+
+
+def test_slopes_and_shares_of_a_value_are_written_so_that_they_can_be_read():
+    worth = Variable("worth", "worth", "numeric", np.linspace(-50, 850, 200))
+    year = Variable("year", "year", "time", np.arange(200.0))
+    margin = Variable("margin", "margin", "numeric", np.linspace(-0.4, 0.4, 200))
+    sales = Variable("sales", "sales", "numeric", np.ones(200), "log10")
+    owns = Variable("owns", "owns", "binary", np.ones(200), "flag")
+    assert _slope(owns, worth, 0.0004) == "+4.0 points per 100 units of worth"
+    assert _slope(sales, year, np.log10(1.034)) == "+3.4% per year"
+    assert _slope(sales, year, np.log10(2.5)) == "2.5x per year"
+    assert _slope(sales, worth, np.log10(0.9) / 100) == "−10% per 100 units of worth"
+    assert _slope(worth, margin, 40.0) == "+4 per 0.1 of margin"
+
+    def told(low, mid, high):
+        return _change(sales, Effect(np.log10(mid), 0.1, (np.log10(low), np.log10(high)), 0, 0))
+    assert told(1.112, 1.18, 1.25) == ("18% higher", "+11% to +25%")
+    assert told(0.9, 1.034, 1.2) == ("3.4% higher", "−10% to +20%, so maybe no change")
+    assert told(1.8, 2.3, 3.0) == ("2.3 times higher", "1.8x to 3x")
+
+
+def test_what_other_groups_do_as_well_is_not_special_to_one():
+    """A finding about one state must beat the other states, not only the noise of its own."""
+    rng = np.random.default_rng(4)
+    walk = np.cumsum(rng.normal(0, 1.0, (12, 30)), axis=1)  # every state wanders
+    df = pd.DataFrame({"state": np.repeat([f"S{i:02d}" for i in range(12)], 30),
+                       "year": np.tile(np.arange(1980, 2010), 12), "rate": walk.ravel()})
+    table = build_table(df)
+    grades = {}
+    for g in [v.key for v in table.variables if v.source == "state"][:6]:
+        job = Job("did", "year", ("rate",), g, at=1995.0)
+        test = next(t for t in run_job(table, job, rng, replicas=99) if t.kind == "jump")
+        found = examine(table, test, np.random.default_rng(0))
+        placebo = next(c for c in found.checks if c.name == "placebo groups")
+        assert placebo.decisive
+        grades[placebo.passed] = grades.get(placebo.passed, []) + [found.grade]
+    assert set(grades[False]) == {"weak"}
 
 
 def test_round_numbers_inside_the_interval_are_preferred():

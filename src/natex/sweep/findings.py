@@ -212,20 +212,28 @@ def _level(v: Variable | None, x: float) -> str:
     return format_number(10.0**x) if v.transform == "log10" else format_number(x)
 
 
+def _percent(r: float) -> str:
+    x = 100 * abs(r - 1)
+    return f"{x:.0f}%" if x >= 9.95 else f"{x:.1f}%"
+
+
 def _ratio(r: float) -> str:
     if r >= 2:
         return f"{r:.1f} times higher"
     if r <= 0.1:
         return f"{1 / max(r, 1e-300):.0f} times lower"
-    return f"{abs(r - 1) * 100:.0f}% {'higher' if r >= 1 else 'lower'}"
+    return f"{_percent(r)} {'higher' if r >= 1 else 'lower'}"
 
 
 def _signed(x: float, spec: str) -> str:
     return f"{'+' if x >= 0 else MINUS}{abs(x):{spec}}"
 
 
-def _factor(r: float) -> str:
-    return f"{r:.2g}x" if r < 100 else f"{r:.0f}x"
+def _factors(*r: float) -> list[str]:
+    """Shares of a value: +12% while they are small, 3.4x when one of them is not."""
+    if all(0.1 < q < 2 for q in r):
+        return [f"{'+' if q >= 1 else MINUS}{_percent(q)}" for q in r]
+    return [f"{q:.2g}x" if q < 100 else f"{q:.0f}x" for q in r]
 
 
 def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
@@ -241,21 +249,27 @@ def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
                 f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points{unsure}")
     if v.transform == "log10":
         return (_ratio(10.0**e.estimate),
-                f"{_factor(10.0**lo)} to {_factor(10.0**hi)}{unsure}")
+                f"{' to '.join(_factors(10.0**lo, 10.0**hi))}{unsure}")
     return (f"{format_number(abs(e.estimate))} {'higher' if e.estimate > 0 else 'lower'}",
             f"{format_number(lo)} to {format_number(hi)}{unsure}")
 
 
 def _slope(v: Variable | None, r: Variable, s: float) -> str:
+    """How steep a trend is, in steps that a reader can picture: per year, per 100 units."""
     if r.kind == "time":
         yearly = r.transform == "date" or "year" in r.key.lower()
         per = "per year" if yearly else f"per {r.key}"
     elif r.transform == "log10":
         per = f"per tenfold increase in {r.key}"
     else:
-        per = f"per unit of {r.key}"
+        x = r.values[np.isfinite(r.values)]
+        spread = float(np.subtract(*np.quantile(x, [0.75, 0.25]))) if x.size else 0.0
+        step = 10.0 ** np.floor(np.log10(spread)) if spread > 0 else 1.0
+        many = "unit" if step == 1 else f"{format_number(step)} units"
+        per = f"per {many if step >= 1 else format_number(step)} of {r.key}"
+        s *= step
     if v is not None and v.transform == "log10":
-        return f"{_factor(10.0**s)} {per}"
+        return f"{_factors(10.0**s)[0]} {per}"
     if v is not None and v.kind == "binary":
         return f"{_signed(100 * s, '.1f')} points {per}"
     return f"{'+' if s >= 0 else ''}{format_number(s)} {per}"
@@ -654,7 +668,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  f"the gap to the others was not already drifting before (p = {gap.pretrend_p:.2g})",
                  f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
-        _placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)),
+        # "but not for the others": the others have to stay calmer than this group
+        replace(_placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)), decisive=True),
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
