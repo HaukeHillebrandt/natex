@@ -11,7 +11,7 @@ search took place.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import stats
@@ -19,13 +19,14 @@ from scipy import stats
 from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import steady
-from natex.sweep.breaks import BreakScanner, smooth_bases
+from natex.sweep.breaks import BreakScanner, smooth_bases, tail_p_value
 from natex.sweep.designs import _align, count_grid, counts
 from natex.validate.placebo import across
 
 ALPHA = 0.05
 MATERIAL = 1.25  # a smaller imbalance than this does not disqualify a cutoff
 SIZEABLE = 2.0  # a check that cannot rule out this imbalance has not shown anything
+EMPTY = 2 * np.sqrt(3 / 8)  # the transformed count of an empty bin
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,9 @@ class RowJump:
             return False
         seen = np.isfinite(self.p_value) and 1 / SIZEABLE < self.low and self.high < SIZEABLE
         return True if seen else None
+
+
+NOTHING = RowJump(*[float("nan")] * 4, "too few distinct or round values beside the cutoff")
 
 
 def lattice_step(x: np.ndarray) -> float | None:
@@ -94,44 +98,116 @@ def countable(x: np.ndarray, c: float, unit: np.ndarray | None = None) -> np.nda
     return x if heap is None else c + np.floor((x - c) / heap + 1e-6) * heap
 
 
+def _bases(m: int) -> list[np.ndarray]:
+    """Orthonormal columns of every smooth curve considered for the counts in ``m`` bins."""
+    out = []
+    for _, B in smooth_bases(np.linspace(0, 1, m), np.ones(m), max(2, m // 3)):
+        q, r = np.linalg.qr(np.c_[np.ones(m), B])
+        size = np.abs(np.diag(r))
+        q = q[:, size > 1e-9 * size.max()]
+        if q.shape[1] <= m - 4:
+            out.append(q)
+    return out
+
+
+def _level(v: np.ndarray, bases: list[np.ndarray], first: int, p: float) -> RowJump:
+    """Rows above over rows below when the level shifts at bin ``first`` and stays there."""
+    m = v.size
+    above = (np.arange(m) >= first).astype(float)
+    fits = []
+    for q in bases:
+        X = np.c_[q, above]
+        if np.linalg.matrix_rank(X) == X.shape[1]:
+            b = np.linalg.lstsq(X, v, rcond=None)[0]
+            rss = float(((v - X @ b) ** 2).sum())
+            fits.append((m * np.log(rss / m + 1e-12) + X.shape[1] * np.log(m), X, b, rss))
+    if not fits:
+        return NOTHING
+    best = int(np.argmin([f[0] for f in fits]))  # one step looser than the best smooth curve
+    _, X, b, rss = fits[min(best + 1, len(fits) - 1)]
+    cov = np.linalg.inv(X.T @ X) * max(1.0, rss / (m - X.shape[1]))
+    at = np.r_[(X[first, :-1] + X[first - 1, :-1]) / 2, 0.0]
+    left, right = max(float(at @ b), EMPTY), max(float(at @ b + b[-1]), EMPTY)
+    slope = -2 / left * at + 2 / right * np.r_[at[:-1], 1.0]
+    middle, width = 2 * np.log(right / left), float(np.sqrt(slope @ cov @ slope))
+    return RowJump(p, *_interval(middle, width, m - X.shape[1]))
+
+
+def _interval(log_ratio: float, se: float, dof: int) -> tuple[float, float, float]:
+    reach = stats.t.ppf(0.975, dof) * se
+    return tuple(float(np.exp(log_ratio + s * reach)) for s in (0, -1, 1))
+
+
+def _moved(
+    v: np.ndarray, bases: list[np.ndarray], first: int, rng: np.random.Generator, replicas: int,
+) -> RowJump:
+    """Did rows close to the cutoff move across it?
+
+    They leave a dip on one side, a bump on the other and nothing farther away. So rows are
+    compared in windows of equal width just below and just above, after the best smooth curve
+    has been taken out, and the largest difference of all widths is calibrated with counts
+    drawn from that curve.
+    """
+    m = v.size
+    widths = [h for h in (1, 2, 3, 4, 6, 8, 12, 16, 24) if h <= min(first, m - first, m // 4)]
+    place = np.arange(m) - first
+    sides = np.stack([(np.where(place < 0, -1.0, 1.0) * ((place >= -h) & (place < h)))
+                      for h in widths], axis=1)
+    apart = [sides - q @ (q.T @ sides) for q in bases]
+    k = np.array([q.shape[1] for q in bases])[:, None]
+
+    def largest(V: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(largest squared difference, its width, best curve) for every column of counts."""
+        rss = (V**2).sum(axis=0) - np.stack([((q.T @ V) ** 2).sum(axis=0) for q in bases])
+        rss = np.maximum(rss, 1e-9)
+        best = np.argmin(m * np.log(rss / m) + k * np.log(m), axis=0)
+        gain = np.stack([(a.T @ V) ** 2 / (a**2).sum(axis=0)[:, None] for a in apart])
+        noise = np.maximum(rss / (m - k), 1.0)
+        column = np.arange(V.shape[1])
+        z = gain[best, :, column] / noise[best, column][:, None]
+        return z.max(axis=1), z.argmax(axis=1), best
+
+    z, widest, best = (r[0] for r in largest(v[:, None]))
+    q, h = bases[best], widths[widest]
+    fitted = q @ (q.T @ v)
+    expected = np.maximum((fitted / 2) ** 2 - 3 / 8, 0.05)
+    drawn = 2 * np.sqrt(rng.poisson(expected[:, None], (m, replicas)) + 3 / 8)
+    p = tail_p_value(largest(drawn)[0], float(z))
+    rows = np.array([((v[i] / 2) ** 2 - 3 / 8).sum() + 0.5 for i in (
+        slice(first - h, first), slice(first, first + h))])
+    usual = np.array([expected[first - h:first].sum(), expected[first:first + h].sum()])
+    noise = max(1.0, float(((v - fitted) ** 2).sum()) / (m - q.shape[1]))
+    return RowJump(p, *_interval(float(np.diff(np.log(rows / usual))[0]),
+                                 float(np.sqrt(noise * (1 / rows).sum())), m - q.shape[1]))
+
+
 def row_jump(
     x: np.ndarray, c: float, rng: np.random.Generator, unit: np.ndarray | None = None,
     replicas: int = 199,
 ) -> RowJump:
-    """Test whether the number of rows jumps at the frozen cutoff ``c``."""
+    """Test whether the number of rows jumps at the frozen cutoff ``c``.
+
+    Two questions share the p-value: does the number of rows change there for good, and did
+    rows close to it move across? The ratio belongs to the clearer answer.
+    """
     nan = float("nan")
     x = countable(x, c, unit)
     if x.size < 50 or np.unique(x).size < 8:
         return RowJump(nan, nan, nan, nan, "too few rows or distinct values to count them")
     edges = _align(count_grid(x, False), c)
     v, middle, m = counts(x, edges), (edges[1:] + edges[:-1]) / 2, edges.size - 1
-    above = (edges[:-1] >= c - 1e-9 * (edges[1] - edges[0])).astype(float)
-    if min(above.sum(), m - above.sum()) < 4 or m < 10:
-        return RowJump(nan, nan, nan, nan, "too few distinct or round values beside the cutoff")
+    first = int(np.searchsorted(edges[:-1], c - 1e-9 * (edges[1] - edges[0])))
+    if min(first, m - first) < 4 or m < 10:
+        return NOTHING
     scanner = BreakScanner(middle, edges[:-1], np.ones(m), end=edges[1:], kinds=("jump",),
                            min_side=5, min_bins=5, per_df=3, at=c)
-    p = scanner.scan(v, rng, replicas=replicas)["jump"].p_value
-    fits = []
-    for _, B in smooth_bases((middle - middle[0]) / np.ptp(middle), np.ones(m), max(2, m // 3)):
-        X = np.c_[np.ones(m), B, above]
-        if X.shape[1] <= m - 3 and np.linalg.matrix_rank(X) == X.shape[1]:
-            b = np.linalg.lstsq(X, v, rcond=None)[0]
-            rss = float(((v - X @ b) ** 2).sum())
-            fits.append((m * np.log(rss / m + 1e-12) + X.shape[1] * np.log(m), X, b, rss))
-    if not fits:
-        return RowJump(p, nan, nan, nan, "too few distinct or round values beside the cutoff")
-    best = int(np.argmin([f[0] for f in fits]))  # one step looser than the best smooth curve
-    _, X, b, rss = fits[min(best + 1, len(fits) - 1)]
-    cov = np.linalg.inv(X.T @ X) * max(1.0, rss / (m - X.shape[1]))
-    first = int(np.argmax(above > 0))
-    at = np.r_[(X[first, :-1] + X[first - 1, :-1]) / 2, 0.0]
-    floor = 2 * np.sqrt(3 / 8)  # the transformed count of an empty bin
-    left, right = max(float(at @ b), floor), max(float(at @ b + b[-1]), floor)
-    slope = -2 / left * at + 2 / right * np.r_[at[:-1], 1.0]
-    middle_log, width = 2 * np.log(right / left), float(np.sqrt(slope @ cov @ slope))
-    q = stats.t.ppf(0.975, m - X.shape[1])
-    return RowJump(float(p), float(np.exp(middle_log)), float(np.exp(middle_log - q * width)),
-                   float(np.exp(middle_log + q * width)))
+    bases = _bases(m)
+    level = _level(v, bases, first, scanner.scan(v, rng, replicas=replicas)["jump"].p_value)
+    if not np.isfinite(level.p_value):
+        return NOTHING
+    moved = _moved(v, bases, first, rng, replicas)
+    clearer = moved if moved.p_value < min(level.p_value, ALPHA / 2) else level
+    return replace(clearer, p_value=min(1.0, 2 * min(level.p_value, moved.p_value)))
 
 
 def density_test(

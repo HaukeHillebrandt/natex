@@ -109,14 +109,16 @@ def test_a_covariate_is_rejected_when_it_jumps_and_seldom_otherwise():
 
 @pytest.mark.parametrize("whole", [False, True])
 def test_moved_rows_are_noticed_and_honest_rows_seldom_accused(whole):
+    """Half of the rows within 3 points below the cutoff get themselves above it. That leaves
+    a dip and a bump but no lasting change, so a test for a new level saw it in 1 of 3."""
     accused = noticed = 0
     for rng, x in draws(1000, 30):
         x = np.floor(x) if whole else x
         accused += row_jump(x, 70.0, rng, replicas=99).passed is False
-        moved = (x >= 64) & (x < 70) & (rng.random(1000) < 0.5)
-        x[moved] += 6
-        noticed += row_jump(x, 70.0, rng, replicas=99).passed is False
-    assert accused <= 4 and noticed >= 20
+        x[(x >= 67) & (x < 70) & (rng.random(1000) < 0.5)] += 3
+        jump = row_jump(x, 70.0, rng, replicas=99)
+        noticed += jump.passed is False and jump.ratio > 1.5
+    assert accused <= 4 and noticed >= 26
 
 
 def test_too_few_rows_to_count_are_no_pass():
