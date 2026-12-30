@@ -304,7 +304,7 @@ def read_policies(
             continue
         others = [u for u in units if u != c]
         slips[c] = np.any([_slips(ids[u], t, p) for u in others], axis=0) & np.isfinite(p)
-        p[slips[c]] = np.nan
+        p = np.where(slips[c], np.nan, p)
         if (date := _step_in_time(t, p)) is not None:
             dates[c] = date
         elif any(_is_fixed(ids[u], t, p) for u in others):

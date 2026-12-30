@@ -92,6 +92,17 @@ def test_a_repealed_law_counts_until_its_repeal():
     assert np.isnan(p.on[gone]).all() and np.isfinite(p.on[~gone]).all()
 
 
+@pytest.mark.parametrize("dtype", [int, float, bool, "Int64", "boolean"])
+def test_the_storage_type_of_a_policy_column_does_not_matter(dtype):
+    """A yes/no column with one empty cell is stored as decimals; the table stays untouched."""
+    d = table()
+    d["law"] = d["law"].astype(dtype)
+    before = d["law"].copy()
+    (p,) = read(d, ["law"]).policies
+    assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0)
+    pd.testing.assert_series_equal(d["law"], before)
+
+
 def test_a_unit_with_the_policy_from_the_start_is_left_out_and_counted():
     d = table()
     d.loc[d["state"] == "s11", "law"] = 1
