@@ -119,11 +119,12 @@ class Relations:
     """Pairs that are the same quantity, and columns that follow a rule."""
 
     same: set[tuple[str, str]] = field(default_factory=set)  # (finer, coarser or equal)
+    apart: set[tuple[str, str]] = field(default_factory=set)  # yes/no columns, never both yes
     rules: dict[tuple[str, str], list[float]] = field(default_factory=dict)
     schedules: set[tuple[str, str]] = field(default_factory=set)  # rules that bend, not switch
 
     def linked(self, a: str, b: str) -> bool:
-        return (a, b) in self.same or (b, a) in self.same
+        return any((a, b) in s or (b, a) in s for s in (self.same, self.apart))
 
 
 def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
@@ -143,9 +144,33 @@ def _recurring(table: ColumnTable, v: Variable) -> bool:
     return int((y[1:] != y[:-1]).sum()) >= 4
 
 
+def _alternatives(table: ColumnTable, least: int = 10) -> set[tuple[str, str]]:
+    """Yes/no columns that are never both yes, though chance would make it happen often.
+
+    A primary and a secondary seat belt law, or one column per brand: where one begins the
+    other ends by definition.
+    """
+    flags = [v for v in table.of_kind("binary") if v.transform in ("flag", "level")]
+    if len(flags) < 2:
+        return set()
+    k = len(flags)
+    both, known, ones = np.zeros((k, k)), np.zeros((k, k)), np.zeros((k, k))
+    for rows in np.array_split(np.arange(table.n), max(1, table.n // 20_000)):
+        y = np.stack([v.values[rows] for v in flags]).astype(np.float32)
+        seen = np.isfinite(y).astype(np.float32)
+        yes = np.where(seen > 0, y, 0)
+        both += yes @ yes.T
+        known += seen @ seen.T
+        ones += yes @ seen.T  # yes in the first, known in the second
+    with np.errstate(invalid="ignore"):
+        chance = ones * ones.T / known
+    pairs = np.argwhere(np.triu((both == 0) & (chance >= least), 1))
+    return {(flags[i].key, flags[j].key) for i, j in pairs if flags[i].source != flags[j].source}
+
+
 def relations(table: ColumnTable) -> Relations:
     """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
-    rel = Relations()
+    rel = Relations(apart=_alternatives(table))
     axes = table.of_kind("time", "numeric")
     for a in axes:
         for b in table.variables:
@@ -370,7 +395,7 @@ def plan(
         for late, g in _waves(table, rel):
             if groups is None or g in flags:
                 keys = tuple(v.key for v in goal if v.key not in declared
-                             and (targets is not None or not _tells_time(v))
+                             and (targets is not None or v.outcome and not _tells_time(v))
                              and v.source not in (late.source, g.source)
                              and not rel.linked(v.key, g.key))
                 if keys and (wanted is None or "waves" in wanted):
@@ -383,7 +408,7 @@ def plan(
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
               and v.key not in policies and v.key not in declared
-              and (targets is not None or not (v.law or _tells_time(v)))]
+              and (targets is not None or v.outcome and not _tells_time(v))]
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
             # rows are events, unless there is one per period, or one per unit and period
@@ -410,7 +435,7 @@ def plan(
                 unit, policy = policies[g.key]
                 add("policy", r, [k for k in keys if table[k].source != unit], unit=unit,
                     group=policy)
-            elif r not in short and not g.law:
+            elif r not in short and not g.law and table.fixed(g):
                 add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
         for g in table.unit_flags:
             if groups is None and r not in short:
@@ -455,9 +480,18 @@ def _align(edges: np.ndarray, at: float | None) -> np.ndarray:
     return edges + (at - near)
 
 
-def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
-    """Rows per bin on a variance-stabilised scale (roughly normal with variance one)."""
-    c = np.histogram(x if keep is None else x[keep], edges)[0]
+def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
+           unit: np.ndarray | None = None) -> np.ndarray:
+    """Rows per bin on a variance-stabilised scale (roughly normal with variance one).
+
+    With ``unit``, how many different units a bin has seen."""
+    x, unit = (x, unit) if keep is None else (x[keep], None if unit is None else unit[keep])
+    if unit is None:
+        c = np.histogram(x, edges)[0]
+    else:
+        inside = np.isfinite(x) & (x >= edges[0]) & (x <= edges[-1])
+        at = np.minimum(np.searchsorted(edges, x[inside], side="right") - 1, edges.size - 2)
+        c = np.bincount(np.unique(np.c_[unit[inside], at], axis=0)[:, 1], minlength=edges.size - 1)
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
 
 
@@ -588,13 +622,15 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
                         end=edges[1:], serial=clumped, kinds=kinds, min_side=5, min_bins=5,
                         counted=True,
                         per_df=6 if timed else 3, at=job.at)
-    out = []
+    out, known = [], np.isfinite(table[job.running].values)
+    unit = table.repeated(job.running)
+    unit = None if unit is None else unit[known]
     for key in job.targets:
-        c = counts(x, edges)
+        c = counts(x, edges, unit=unit)
         total = int(n.sum())
         if key != ROWS:
-            g = table[key.removeprefix(f"{ROWS}: ")].values[np.isfinite(table[job.running].values)]
-            c, total = counts(x, edges, g == 1), int((g == 1).sum())
+            g = table[key.removeprefix(f"{ROWS}: ")].values[known]
+            c, total = counts(x, edges, g == 1, unit), int((g == 1).sum())
         c = without_season(table[job.running], edges, c)[0]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
             k: untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
@@ -605,8 +641,9 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
 
 
 def _waves_test(table, job, key) -> Test:
-    e = two_periods(table[key].values, table[job.running].values, table[job.group].values,
-                    table.pairs)
+    late, group = table[job.running], table[job.group]
+    e = two_periods(table[key].values, late.values, group.values, table.pairs,
+                    table.made_of(group, late))
     nan = float("nan")
     return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),

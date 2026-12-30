@@ -5,7 +5,16 @@ import pandas as pd
 import pytest
 
 from natex.sweep.columns import build_table
-from natex.sweep.designs import benjamini_hochberg, count_grid, plan, relations, run_job
+from natex.sweep.designs import (
+    ROWS,
+    Job,
+    benjamini_hochberg,
+    count_grid,
+    counts,
+    plan,
+    relations,
+    run_job,
+)
 
 
 def _run(table, jobs, seed=0, replicas=199):
@@ -209,6 +218,63 @@ def _districts(seed=0, ban=None):
              - 4 * (i < 8 and t >= 6) + rng.normal(0, 1.2)) for i in range(30) for t in range(18)]
     df = pd.DataFrame(rows, columns=["district", "year", "ban", "admissions"])
     return df if ban is None else df.assign(ban=ban(rng, len(df)))
+
+
+def test_units_and_codes_are_groups_but_never_outcomes():
+    """Every state has one row per year, so its share of the rows cannot change."""
+    df = _districts()
+    rng = np.random.default_rng(1)
+    df["income"] = rng.normal(30, 5, len(df))
+    jobs = plan(build_table(df))
+    assert {"rd", "did"} <= {j.design for j in jobs}
+    assert not any(t.startswith("district = ") for j in jobs for t in j.targets)
+    assert any(j.group and j.group.startswith("district = ") for j in jobs if j.design == "did")
+    schools = pd.DataFrame({"district_id": rng.integers(1, 9, 900) * 1000, "year": rng.integers(
+        1990, 2010, 900), "score": rng.normal(60, 9, 900), "income": rng.normal(30, 5, 900)})
+    jobs = plan(build_table(schools))
+    assert not any(t.startswith("district_id") for j in jobs for t in j.targets)
+    assert any(j.group and j.group.startswith("district_id = ") for j in jobs)
+
+
+def test_alternatives_are_no_effects_of_each_other():
+    """The police may stop a car for a missing belt (primary) or not (secondary): one law
+    replaces the other by definition."""
+    df = _districts()
+    i, t = df.district.str[1:].astype(int), df.year - 2000
+    df["primary"] = ((i < 14) & (t >= 5 + i % 5)).astype(int)
+    df["secondary"] = ((i < 26) & (t >= 2) & (df.primary == 0)).astype(int)
+    df["other"] = ((i % 2 == 0) & (t >= 4)).astype(int)
+    table = build_table(df.drop(columns="ban"))
+    jobs = plan(table, targets=["secondary", "other", "admissions"])
+    asked = {(j.group, t) for j in jobs for t in j.targets}
+    assert ("primary", "admissions") in asked and ("other", "secondary") in asked
+    assert ("primary", "secondary") not in asked
+
+
+def test_in_a_panel_a_group_keeps_its_members():
+    """States with a law in force are not the same states every year; that is a policy."""
+    df = _districts(ban=lambda rng, n: rng.integers(0, 2, n))
+    df["south"] = df.district.str[1:].astype(int) < 12
+    groups = {j.group for j in plan(build_table(df), designs=["did"])}
+    assert "south" in groups and "ban" not in groups
+
+
+def test_a_unit_counts_once_wherever_it_stays():
+    """Countries grow slowly: their 40 years in one bin are one country, not 40 rows."""
+    rng = np.random.default_rng(2)
+    size = np.repeat(rng.normal(0, 1, 150), 40) + np.cumsum(rng.normal(0.01, 0.01, (150, 40)),
+                                                            axis=1).ravel()
+    df = pd.DataFrame({"country": np.repeat(np.arange(150), 40), "year": np.tile(
+        np.arange(1970, 2010), 150), "size": size})
+    table = build_table(df)
+    edges = np.linspace(-3, 3, 41)
+    once = counts(size, edges, unit=table.repeated("size"))
+    assert (once <= counts(size, edges) + 1e-9).all() and once.sum() < 0.5 * counts(size, edges).sum()
+    p = [next(iter(run_job(build_table(df.assign(size=np.repeat(rng.normal(0, 1, 150), 40)
+                                                 + rng.normal(0, 0.02, 6000))),
+                           Job("density", "size", (ROWS,)), rng, replicas=99))).p_value
+         for _ in range(25)]
+    assert np.mean(np.array(p) <= 0.05) <= 0.16
 
 
 def test_the_introduction_of_a_policy_is_not_an_outcome():

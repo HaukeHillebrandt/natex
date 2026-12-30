@@ -304,12 +304,15 @@ def _unit_marks(flags, ids: np.ndarray) -> dict[str, np.ndarray]:
     return out
 
 
-def _switch_marks(flags, order: np.ndarray, group: np.ndarray) -> dict[str, str]:
-    """1 only in the period in which a policy starts: the change of another yes/no column."""
+def _switch_marks(flags, numbers, order: np.ndarray, group: np.ndarray) -> dict[str, str]:
+    """1 only in the period in which a policy starts, and -1 where it ends: the change of
+    another yes/no column."""
     out = {}
     same = group[1:] == group[:-1]
-    past = {b.key: b.values[order] for b in flags}
-    for c in flags:
+    signs = [v for v in numbers if v.kind == "numeric" and v.transform == "identity"
+             and set(np.unique(v.values[np.isfinite(v.values)])) == {-1.0, 0.0, 1.0}]
+    past = {b.key: b.values[order] for b in (*flags, *signs)}
+    for c in (*flags, *signs):
         now = past[c.key][1:]
         for b in flags:
             if b is c or b.key in out:
@@ -418,8 +421,8 @@ def find_copies(
         for key, on in _unit_marks(flags, group).items():
             level = "" if names is None else f" = {names[on][0]}"
             drop(next(v for v in flags if v.key == key), f"a mark for {unit}{level}")
-        for key, words in _switch_marks(flags, order, who).items():
-            drop(next(v for v in flags if v.key == key), words)
+        for key, words in _switch_marks(flags, numbers, order, who).items():
+            drop(next(v for v in variables if v.key == key), words)
     flags = [v for v in flags if v.key not in out.reasons]
     out.opposites = {k: o for k, o in _opposites(flags).items() if k not in keep}
     out.products = _crossed([v for v in flags if v.key not in out.opposites], support)

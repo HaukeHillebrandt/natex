@@ -52,6 +52,7 @@ from natex.sweep.designs import (
 )
 from natex.sweep.did import movers
 from natex.sweep.findings import (
+    RULE,
     GRADES,
     Finding,
     after_search,
@@ -598,12 +599,12 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes) -> lis
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
         switch = next((f for f in mine if switches(table, f)), None)
         if switch is not None and one_sided(table, switch):
-            for f in mine:  # a rule that some rows do not follow
-                if f is not switch and not e.rule and f.test.design == "rd":
-                    f.checks = [c for c in f.checks if c.name != "known rule"]
-                    f.add(known_rule(switch_words(table, switch).removeprefix("That is ")
-                                     .removesuffix(".")), first=True)
-            mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
+            words = switch_words(table, switch).removeprefix("That is ").removesuffix(".")
+            for f in mine:  # perhaps a rule that some rows do not follow
+                if f is not switch and _why_there(table, rel, e) is None and (
+                        f.test.design == "rd"):
+                    f.checks = [c for c in f.checks if c.name != RULE]
+                    f.add(known_rule(None, words), first=True)
         moved = [f for f in mine if f is not switch and f.grade != "weak"]
         if switch is not None and moved:  # the outcome is the story, the switch its reason
             mine = [*moved, *(f for f in mine if f is not switch and f.grade == "weak")]

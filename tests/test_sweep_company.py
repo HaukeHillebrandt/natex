@@ -119,8 +119,13 @@ def test_a_column_that_flips_and_flips_back_is_no_rule():
     def flip(column):
         return SimpleNamespace(test=SimpleNamespace(running="wage", target=column, cutoff=245.0))
     assert one_sided(table, flip("grant")) and not one_sided(table, flip("kentucky"))
+    # but it may also be a brand that is never cheap: whether it is a rule, somebody has to say
     lead = next(f for f in sweep(df, replicas=199).findings if f.test.target == "saved")
-    assert "grant goes from 0%" in _check(lead, "known rule").detail and lead.grade == "strong"
+    why = _check(lead, "known rule")
+    assert why.passed is None and "grant goes from 0%" in why.detail and "--at" in why.detail
+    assert lead.grade == "moderate"
+    named = sweep(df, replicas=199, at=[("wage", 245, "the grant starts")]).findings
+    assert next(f for f in named if f.test.target == "saved").grade == "strong"
 
 
 def test_a_threshold_that_only_reflects_the_year_does_not_hold():

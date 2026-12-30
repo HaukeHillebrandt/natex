@@ -88,3 +88,19 @@ def test_the_figure_shows_all_four_groups_of_values(tmp_path):
     paths = lead_figure(out.table, lead, tmp_path)
     assert paths.png.stat().st_size > 20_000
     mpl().close("all")
+
+
+def test_one_city_is_compared_with_the_other_cities_not_with_the_noise_of_its_rows():
+    """Every city has a year of its own, shared by all of its shops: 24 shops are not 24 cities."""
+    rng = np.random.default_rng(6)
+    city, year, shop = (g.ravel() for g in np.meshgrid(np.arange(30), [82, 87], np.arange(24)))
+    own = rng.normal(0, 3, (30, 2))
+    df = pd.DataFrame({"town": [f"T{c:02d}" for c in city], "year": year,
+                       "sales": 50 + own[city, (year == 87) * 1] + rng.normal(0, 1, city.size)})
+    quiet = [f for f in sweep(df, replicas=99).findings if f.grade != "weak"]
+    assert quiet == []
+    df.loc[(df.town == "T07") & (df.year == 87), "sales"] += 25
+    lead = sweep(df, replicas=99).findings[0]
+    assert (lead.test.design, lead.test.group, lead.test.target) == ("waves", "town = T07", "sales")
+    placebo = next(c for c in lead.checks if c.name == "placebo groups")
+    assert placebo.passed and "29 other groups" in placebo.detail and lead.grade == "moderate"

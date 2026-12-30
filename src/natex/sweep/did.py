@@ -28,7 +28,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -342,18 +342,64 @@ class TwoPeriods:
     means: np.ndarray  # rows: the others, the group; columns: before, after
     counts: np.ndarray
     reason: str | None = None
+    others: np.ndarray = field(default_factory=lambda: np.zeros(0))  # changes of the other towns
+
+
+def _by_cluster(y, after, group, cluster) -> tuple[float, float, float, np.ndarray] | None:
+    """(estimate, se, degrees of freedom, the others) from the changes of whole towns."""
+    ok = np.isfinite(y) & np.isfinite(after) & np.isfinite(group) & (cluster >= 0)
+    if not ok.any():
+        return None
+    k, late = cluster[ok].astype(int), after[ok] == 1
+    n = np.stack([np.bincount(k[late == a], minlength=k.max() + 1) for a in (False, True)])
+    total = np.stack([np.bincount(k[late == a], y[ok][late == a], minlength=k.max() + 1)
+                      for a in (False, True)])
+    both = n.min(axis=0) > 0
+    change = total[1, both] / n[1, both] - total[0, both] / n[0, both]
+    on = (np.bincount(k, group[ok], minlength=k.max() + 1) / np.maximum(n.sum(axis=0), 1))[both]
+    parts = [change[on < 0.5], change[on >= 0.5]]
+    size = np.array([p.size for p in parts])
+    if size.min() < 1 or size.max() < 2:
+        return None
+    var = np.array([p.var(ddof=1) if p.size > 1 else np.nan for p in parts])
+    alone = np.isnan(var)
+    var[alone] = var[~alone]  # a single town varies as the others do
+    share = var / size
+    df = float(size.max() - 1) if alone.any() else float(
+        share.sum() ** 2 / max((share**2 / (size - 1)).sum(), 1e-300))
+    others = parts[0] - parts[0].mean() if size[1] == 1 else np.zeros(0)
+    return float(parts[1].mean() - parts[0].mean()), float(np.sqrt(share.sum())), df, others
 
 
 def two_periods(
     y: np.ndarray, after: np.ndarray, group: np.ndarray, unit: np.ndarray | None = None,
-    least: int = 8,
+    cluster: np.ndarray | None = None, least: int = 8,
 ) -> TwoPeriods:
     """(after - before) in the group minus (after - before) among the others.
 
     Variances may differ between the four cells (Welch). With ``unit`` (an id per row, -1
     unknown) of units seen in both periods only their own changes are compared, which
     removes everything that is fixed about them.
+
+    ``cluster`` numbers what the groups are made of, such as towns when the group is one
+    town or the towns with a law. A town has good and bad years that all of its shops share,
+    so the group is compared with the towns, and the less certain answer of the two counts.
     """
+    rows = _rows_twice(y, after, group, unit, least)
+    if cluster is None or not np.isfinite(rows.p_value):
+        return rows
+    towns = _by_cluster(*(np.asarray(v, dtype=float) for v in (y, after, group)), cluster)
+    if towns is None or towns[1] <= 0:
+        return rows
+    estimate, se, df, others = towns
+    p, q = float(2 * stats.t.sf(abs(estimate / se), df)), float(stats.t.ppf(0.975, df))
+    if p < rows.p_value:
+        return replace(rows, others=others)
+    return replace(rows, estimate=estimate, se=se, ci=(estimate - q * se, estimate + q * se),
+                   p_value=p, others=others)
+
+
+def _rows_twice(y, after, group, unit, least: int) -> TwoPeriods:
     nan = float("nan")
     y, after, group = (np.asarray(v, dtype=float) for v in (y, after, group))
     ok = np.isfinite(y) & np.isfinite(after) & np.isfinite(group)
@@ -375,7 +421,7 @@ def two_periods(
         g = wide["g"][0.0].to_numpy()
         parts = [change[same & (g == k)] for k in (0, 1)]
         if min(p.size for p in parts) < least:
-            return two_periods(y, after, group, None, least)
+            return _rows_twice(y, after, group, None, least)
         estimate = float(parts[1].mean() - parts[0].mean())
     share = np.array([p.var(ddof=1) / p.size for p in parts])
     se = float(np.sqrt(share.sum()))

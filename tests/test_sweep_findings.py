@@ -231,6 +231,9 @@ def test_strong_needs_a_replication_and_every_needed_answer():
     lucky = Check("clear after the search", None, "", needed=True)  # one of many questions
     assert grade_of([*fine, lucky], comparison=True) == "moderate"
     assert grade_of([*fine, Check("sharp", False, ""), lucky], comparison=True) == "weak"
+    # a curve that may be steep, at a value that nothing explains
+    assert grade_of([*fine[:-1], Check("sharp", False, ""), unknown], comparison=True) == "weak"
+    assert grade_of([*fine[:-1], Check("window", False, ""), unknown], comparison=True) == "moderate"
 
 
 def test_an_outcome_that_follows_from_the_rule_by_definition_says_so():
@@ -266,6 +269,7 @@ def test_slopes_and_shares_of_a_value_are_written_so_that_they_can_be_read():
     assert _slope(sales, year, np.log10(2.5)) == "2.5x per year"
     assert _slope(sales, worth, np.log10(0.9) / 100) == "−10% per 100 units of worth"
     assert _slope(worth, margin, 40.0) == "+4 per 0.1 of margin"
+    assert _slope(worth, worth, 0.5, window=30.0) == "+5 per 10 units of worth"
 
     def told(low, mid, high):
         return _change(sales, Effect(np.log10(mid), 0.1, (np.log10(low), np.log10(high)), 0, 0))
@@ -327,3 +331,34 @@ def test_a_policy_that_ends_is_a_policy_too():
     assert f.sentence.startswith("Fuel subsidy ends in 9 of 24 units (state), first in 2005.")
     assert 3 < f.effect.estimate < 5
     assert set(res.tests["target"]) == {"price"}
+
+
+@pytest.mark.parametrize("kind", ["jump", "kink"])
+def test_a_break_close_to_the_end_still_has_a_level_to_tell(kind):
+    """Four years are enough to see a group leave the others, though not for a local line."""
+    rng = np.random.default_rng(3)
+    town, year = (g.ravel() for g in np.meshgrid(np.arange(60), np.arange(1980, 1997)))
+    state = town // 5
+    moved = (state == 4) * ((year >= 1993) * 9.0 if kind == "jump" else 6.0 * (year - 1992).clip(0))
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "town": town, "year": year,
+                       "rate": 40 + state + 0.2 * (year - 1980) + moved + rng.normal(0, 0.4, 1020)})
+    out = sweep(df, replicas=99, designs=["did"]).findings
+    lead = next(f for f in out if f.test.kind == kind)
+    assert lead.test.group == "state = S04" and abs(lead.test.cutoff - 1993) <= 1
+    assert not any("n/a" in f.sentence for f in out)
+    assert lead.effect.right - lead.effect.left == pytest.approx(9 if kind == "jump" else 6, abs=1.5)
+
+
+def test_a_group_that_only_follows_the_others_less_is_no_finding():
+    """Men are counted in another way from 1993 on. One state gains 7 points, the others 9."""
+    rng = np.random.default_rng(5)
+    state, year = (g.ravel() for g in np.meshgrid(np.arange(20), np.arange(1970, 2010)))
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": year,
+                       "men": 41 + state / 9 + (year >= 1993) * np.where(state == 4, 7.0, 9.0)
+                       + rng.normal(0, 0.1, 800)})
+    out = sweep(df, replicas=99).findings
+    assert out[0].test.group is None and out[0].test.cutoff == 1993  # it happens to everybody
+    mine = [f for f in out if f.test.group == "state = S04"]
+    assert mine and "but not for the others" not in mine[0].headline
+    check = next(c for c in mine[0].checks if c.name == "others stay calm")
+    assert check.passed is False and "9" in check.detail

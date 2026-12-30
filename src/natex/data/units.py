@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import is_code
+from natex.data.parse import clock_parts, is_code
 
 PER_CELL = 1 / 0.95  # more rows than this per unit and time: people in states, not states
 
@@ -58,7 +58,7 @@ def find_panels(df: pd.DataFrame, clocks: Mapping[str, np.ndarray]) -> list[Unit
     whole numbers are units if they are seen at four times or more and nothing with a
     name does the same.
     """
-    names = {c: str(c) for c in df.columns if str(c) not in clocks}
+    names = {c: str(c) for c in df.columns if str(c) not in {*clocks, *clock_parts(clocks)}}
     numbers = df[[c for c in names if pd.api.types.is_numeric_dtype(df[c])]].astype(float)
     flags = numbers[[c for c in numbers if set(numbers[c].dropna().unique()) == {0.0, 1.0}]]
     clean: list[tuple[bool, UnitTime]] = []

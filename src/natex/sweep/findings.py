@@ -65,7 +65,7 @@ from natex.words import MINUS, any_of, capitalized, format_number
 
 GRADES = ("strong", "moderate", "weak")
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
-SEARCHED = "clear after the search"
+SEARCHED, RULE = "clear after the search", "known rule"
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 
 
@@ -254,8 +254,10 @@ def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
             f"{format_number(lo)} to {format_number(hi)}{unsure}")
 
 
-def _slope(v: Variable | None, r: Variable, s: float) -> str:
-    """How steep a trend is, in steps that a reader can picture: per year, per 100 units."""
+def _slope(v: Variable | None, r: Variable, s: float, window: float = np.inf) -> str:
+    """How steep a trend is, in steps that a reader can picture: per year, per 100 units.
+
+    A trend that was measured within ``window`` is not told for a longer stretch."""
     if r.kind == "time":
         yearly = r.transform == "date" or "year" in r.key.lower()
         per = "per year" if yearly else f"per {r.key}"
@@ -264,6 +266,7 @@ def _slope(v: Variable | None, r: Variable, s: float) -> str:
     else:
         x = r.values[np.isfinite(r.values)]
         spread = float(np.subtract(*np.quantile(x, [0.75, 0.25]))) if x.size else 0.0
+        spread = min(spread, window) if window > 0 else spread
         step = 10.0 ** np.floor(np.log10(spread)) if spread > 0 else 1.0
         many = "unit" if step == 1 else f"{format_number(step)} units"
         per = f"per {many if step >= 1 else format_number(step)} of {r.key}"
@@ -344,9 +347,15 @@ def other_columns(table: ColumnTable, t: Test, there: list[Test], known) -> Chec
     )
 
 
-def known_rule(why: str | None) -> Check:
-    """Does anything say why it happens at this value? A discontinuity needs a rule."""
-    return Check("known rule", None if why is None else True, why or (
+def known_rule(why: str | None, perhaps: str | None = None) -> Check:
+    """Does anything say why it happens at this value? A discontinuity needs a rule.
+
+    ``perhaps`` is a yes/no column that starts there for a part of the rows. That may be a
+    grant which not everybody takes up, or a brand that is never cheaper."""
+    if why is None and perhaps is not None:
+        return Check(RULE, None, f"{perhaps}: if that is a rule (from this value on ...), "
+                     "name the cutoff with --at", needed=True)
+    return Check(RULE, None if why is None else True, why or (
         "nothing in this table says why it should happen at this value: look for a law, a limit "
         "or a rule there"), needed=True)
 
@@ -434,8 +443,11 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
     if failed == 0 and ran >= 4 and comparison and repeated and all(
             c.passed for c in checks if c.needed):
         return "strong"
-    lucky = any(c.name == SEARCHED and not c.passed for c in checks)
-    return "moderate" if failed + lucky <= 1 and ran >= 2 else "weak"
+    state = {c.name: c.passed for c in checks}
+    lucky = state.get(SEARCHED, True) is not True
+    steep = state.get("sharp") is False and state.get(RULE, True) is None and not state.get(
+        "held-out halves")  # nothing says that it is more than a steep curve
+    return "moderate" if failed + lucky <= 1 and ran >= 2 and not steep else "weak"
 
 
 # ---------------------------------------------------------------------------------------
@@ -524,8 +536,8 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                     f"({size}; 95% interval {interval}).")
     else:
         headline = f"The trend in {_the(v, rows)} bends {_bend(e)} {where}"
-        sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left)} to "
-                    f"{_slope(v, r, e.right)}.")
+        sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left, h)} to "
+                    f"{_slope(v, r, e.right, h)}.")
     if not alone:
         sentence += _for_whom(table, t, r, v, h, rng)
     sentence += season_words(v.season)
@@ -658,6 +670,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
     # the others no longer show what would have happened
     drifting = drift and gap.pretrend_p <= 0.05
+    both = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, t.kind, rho=t.rho)
+    together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
+    common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
+    at, rows = cut_words(r, t), table.rows_are
     checks = [
         _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
                  "the gap to the others was drifting before, but steadily, and that drift is taken "
@@ -670,6 +686,11 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  "too few earlier periods to check the trend"),
         # "but not for the others": the others have to stay calmer than this group
         replace(_placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)), decisive=True),
+        _verdict("others stay calm", both.p_value, not together,
+                 f"all other {rows} change less at that moment, or not at all",
+                 f"all other {rows} change at the same moment"
+                 f"{f' ({common})' if t.kind == 'jump' else ''}: something happened to everybody",
+                 f"too few periods to see what all other {rows} do"),
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
@@ -677,9 +698,11 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     ]
     treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
     right = treated.right
+    if not np.isfinite(right):  # a few periods after the break: the line through all of them
+        whole = gap_effect(replace(s, control=0 * s.control), c, t.kind, rho=t.rho)
+        right = whole.line[t.kind == "kink"] + whole.estimate
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
-    at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
     if t.kind == "jump":
         headline = f"A {_jump(e)} in {_the(v, rows)} for {g.key} in {at}, but not for the others"
@@ -692,6 +715,11 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
                     f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
                     f"other {rows} imply.")
+    if together:
+        verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
+        headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} in {at}, and for "
+                    f"{g.key} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
+                    "the others")
     sentence += season_words(v.season)
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving in parallel with the other {rows}")
@@ -721,8 +749,10 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     edges = edges[:-1] if timed and edges.size > 12 else edges
     center = edges[:-1] + np.diff(edges) / 2
     u = edges[:-1] - t.cutoff
+    unit = table.repeated(r.key)
+    unit = None if unit is None else unit[np.isfinite(r.values)]
     z, season = without_season(
-        r, edges, counts(x, edges, keep),
+        r, edges, counts(x, edges, keep, unit),
         shape=(u >= -1e-9).astype(float) if t.kind == "jump" else np.clip(u, 0, None))
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
     fit = local_fit(center, z, t.cutoff, t.kind, **series)
@@ -736,7 +766,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)
-    rows = table.rows_are
+    rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
     who = rows if group is None else f"{rows} with {group}"
     unit = f"per {step_name(float(edges[1] - edges[0]), r)}"
     up = e.estimate > 0
@@ -778,21 +808,20 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     """Two groups before and after: did one change by more than the other?"""
     v, late, g = table[t.target], table[t.running], table[t.group]
     y, a, on = v.values, late.values, g.values
-    e = two_periods(y, a, on, table.pairs)
-    size_of = e.estimate / e.se
-    rivals = {}
-    for o in table.of_kind("binary"):  # the same comparison for every other group
-        if o.transform in ("flag", "level") and o.source not in (v.source, late.source, g.source) \
-                and o.key not in table.products:
-            r = two_periods(y, a, o.values, table.pairs)
-            if np.isfinite(r.p_value):
-                rivals[o.key] = r.estimate / r.se
-    others = np.array(list(rivals.values()))
-    p = float((1 + (np.abs(others) >= abs(size_of)).sum()) / (others.size + 1)) \
+    towns = table.made_of(g, late)
+    e = two_periods(y, a, on, table.pairs, towns)
+    others = e.others  # one town among many: how much did every other town change?
+    if others.size < 3:
+        rivals = [two_periods(y, a, o.values, table.pairs, table.made_of(o, late))
+                  for o in table.of_kind("binary")  # the same comparison for every other group
+                  if o.transform in ("flag", "level") and o.key not in table.products
+                  and o.source not in (v.source, late.source, g.source)]
+        others = np.array([r.estimate / r.se * e.se for r in rivals if np.isfinite(r.p_value)])
+    p = float((1 + (np.abs(others) >= abs(e.estimate)).sum()) / (others.size + 1)) \
         if others.size >= 3 else float("nan")
     known = np.isfinite(y) & np.isfinite(a) & np.isfinite(on)
     drop = drop_groups(lambda keep: two_periods(
-        np.where(keep, y, np.nan), a, on, table.pairs).estimate, known,
+        np.where(keep, y, np.nan), a, on, table.pairs, towns).estimate, known,
         {k: c for k, c in table.categories.items() if k not in (v.source, g.source)})
     alike = [x for x in table.of_kind("numeric") if x.source not in (v.source, g.source)
              and x.key not in table.products and np.isfinite(x.values[known]).mean() > 0.9]
@@ -807,7 +836,8 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     checks = [
         Check("parallel before", None, "only two periods: nobody can see whether the groups moved "
               "in parallel before"),
-        _placebo(p, others.size, "groups", 1 / (others.size + 1)),
+        replace(_placebo(p, others.size, "groups", 1 / (others.size + 1)),
+                decisive=e.others.size >= 3),
         _one_group(drop),
         _verdict("other variables", ratio, ratio > 0.4,
                  f"remains when {len(alike)} other variables are held fixed",
@@ -828,7 +858,7 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         f"This is causal if {g.key} and the others would otherwise have changed alike, which "
         "two periods cannot show.",
         comparison=False,
-        evidence={"placebo": others * e.se, "waves": e})
+        evidence={"placebo": others, "waves": e})
 
 
 def policy_words(v: Variable) -> tuple[str, str]:

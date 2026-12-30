@@ -106,11 +106,14 @@ def test_marks_for_single_units_and_the_change_of_a_policy_repeat_the_panel():
                        "claims": rng.normal(50, 9, 200), "city": np.repeat(np.arange(1, 21), 10)})
     df["zone"] = ((df["city"] % 3 == 0) & (df["year"] >= 1983 + df["city"] % 2)).astype(int)
     df["czone"] = df.groupby("city")["zone"].diff()
+    df["grant"] = (df["year"] == 1984 + df["city"] % 3).astype(int)  # for one year only
+    df["cgrant"] = df.groupby("city")["grant"].diff().fillna(0)  # 1, then -1
     for k in (1, 2, 20):
         df[f"c{k}"] = (df["city"] == k).astype(int)
     table = build_table(df)
     assert table.skipped["c2"] == "a mark for city = 2"
     assert table.skipped["czone"] == "the change in zone"
+    assert table.skipped["cgrant"] == "the change in grant"
     assert "zone" in table and "claims" in table
 
 

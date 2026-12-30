@@ -92,7 +92,8 @@ def test_a_cutoff_is_declared_the_way_the_column_is_written():
     plans, on_scale = resolve_applicability(profile(df), None, declared, None)
     assert on_scale.cutoffs == {"month": (2020.0,), "rent": (202001.0,)}
     assert on_scale.thresholds == {"month": (2020.0,)}
-    assert _cutoffs(df, build_table(df), [("month", "202001", None)]) == [("month", 2020.0, None)]
+    assert _cutoffs(df, build_table(df), [("month", "202001", None)]) == [
+        ("month", 2020.0, "month = 202001")]
 
 
 def test_study_reads_dates_and_a_saved_report_replays(tmp_path):
@@ -154,6 +155,7 @@ _RNG = np.random.default_rng(0)
     ("yr", np.tile([0, 1], 50)), ("Time", np.tile([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21], 9)),
     ("model year", 70 + _RNG.integers(0, 13, 300)), ("YrSold", _RNG.integers(2006, 2011, 300)),
     ("time (hours)", np.repeat(np.arange(24), 5)), ("year", 1950 + np.round(np.arange(120) / 12, 3)),
+    ("weeks", np.tile(np.arange(20), 10)), ("days", np.arange(120)),
 ])
 def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     assert is_calendar_counter(name, np.asarray(values, dtype=float))
@@ -184,6 +186,9 @@ def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     # the values do not count: scores and money stay measurements under any name
     ("t", _RNG.lognormal(3, 1, 200)), ("weeks_z", _RNG.normal(size=200)),
     ("elo", _RNG.integers(1820, 2090, 200)), ("sqft", _RNG.integers(1800, 2100, 200)),
+    # weeks worked in a year and years in a league: some lengths are common, others rare
+    ("weeks", np.r_[np.zeros(300), np.full(200, 52), np.arange(53)]),
+    ("years", _RNG.geometric(0.2, 300)),
 ])
 def test_a_measurement_is_not_a_clock_because_of_its_name_or_range(name, values):
     assert not is_calendar_counter(name, np.asarray(values, dtype=float))
@@ -222,6 +227,60 @@ def test_every_spelling_of_a_month_is_the_same_clock_everywhere(spell):
     clock = build_table(df)["when"]
     assert (clock.kind, clock.transform) == ("time", "date")
     np.testing.assert_allclose(clock.values, want, atol=1e-9)
+
+
+def _days_since(origin):
+    return lambda m: (m - pd.Timestamp(origin)).dt.days
+
+
+@pytest.mark.parametrize("name, spell", [
+    ("when", _days_since("1960-01-01")), ("when", _days_since("1970-01-01")),  # Stata, R
+    ("when", _days_since("1899-12-30")),  # Excel
+    ("when", lambda m: m.dt.year + m.dt.month / 100), ("when", lambda m: m.dt.strftime("%b-%y")),
+    ("when", lambda m: m.dt.strftime("%b '%y")), ("sold_date", lambda m: m.dt.strftime("%-m%d%y").astype(int)),
+    ("timestamp", lambda m: (m - pd.Timestamp("1970-01-01")).dt.total_seconds()),
+    ("created", lambda m: (m - pd.Timestamp("1970-01-01")).dt.total_seconds() * 1000),
+], ids=["1960", "1970", "1900", "2018.03", "Mar-18", "Mar '18", "30118", "seconds", "milliseconds"])
+def test_dates_written_as_numbers_by_other_programs(name, spell):
+    df = pd.DataFrame({name: spell(_MONTHS), "y": np.arange(120.0)})
+    clock = build_table(df)[name]
+    assert (clock.kind, clock.transform) == ("time", "date")
+    np.testing.assert_allclose(clock.values, dates_to_decimal_years(_MONTHS), atol=1e-9)
+    np.testing.assert_allclose(typed_frame(df)[0][name], clock.values)
+
+
+def test_numbers_that_are_no_dates_stay_numbers():
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"zip": rng.integers(10101, 10130, 90), "price": rng.uniform(1, 9, 90),
+                       "revenue": rng.integers(1_500_000_000, 1_700_000_000, 90),
+                       "steps": np.arange(90) * 30, "wage": 1800 + rng.integers(1, 99, 90) / 100})
+    assert not [v.key for v in build_table(df).of_kind("time")]
+    days = pd.DataFrame({"date": np.arange(10775, 11075), "y": 1.0})  # 10775 is no 7 January 1975
+    assert build_table(days)["date"].transform == "identity"
+
+
+@pytest.mark.parametrize("spell, start", [
+    ("{q}Q{s}", "Q"), ("{q}Q{y}", "Q"), ("Q{q} '{s}", "Q"), ("{y}H{h}", "H"), ("H{h} {y}", "H"),
+    ("{h}H{s}", "H"), ("FY{y}", "Y"), ("FY{s}", "Y"), ("{y}/{t}", "Y"), ("{y}-{t}", "Y"),
+    ("{y}–{z}", "Y")])
+def test_quarters_half_years_and_seasons_begin_with_their_first_day(spell, start):
+    cells = [spell.format(y=m.year, s=f"{m.year % 100:02d}", q=m.quarter, h=1 + (m.month > 6),
+                          t=f"{m.year % 100 + 1:02d}", z=m.year + 1) for m in _MONTHS]
+    month = {"Q": 3 * (_MONTHS.dt.quarter - 1) + 1, "H": 1 + 6 * (_MONTHS.dt.month > 6), "Y": 1}[start]
+    want = pd.to_datetime(pd.DataFrame({"year": _MONTHS.dt.year, "month": month, "day": 1}))
+    clock = build_table(pd.DataFrame({"when": cells, "y": np.arange(120.0)}))["when"]
+    np.testing.assert_allclose(clock.values, dates_to_decimal_years(want))
+    assert clock.show(clock.values[0]) == ("2018" if start == "Y" else "Jan 2018")
+
+
+def test_weeks_of_a_year_and_months_with_a_common_beginning():
+    weeks = pd.Series(pd.date_range("2019-01-07", periods=60, freq="7D"))
+    iso = weeks.dt.isocalendar()
+    for spell in ("{}-W{:02d}", "{}w{}"):
+        s = pd.Series([spell.format(y, w) for y, w in zip(iso.year, iso.week)])
+        np.testing.assert_allclose(typed_frame(pd.DataFrame({"w": s}))[0]["w"], dates_to_decimal_years(weeks))
+    november = pd.Series(["2010-11", "2010-12", "2011-01"] * 20)  # months, not seasons
+    assert typed_frame(pd.DataFrame({"m": november}))[0]["m"][0] == read_value("2010-11-01")
 
 
 @pytest.mark.parametrize("spell", ["{y}Q{q}", "{y}-Q{q}", "Q{q} {y}", "Q{q}-{y}", "Q{q}/{y}"])
@@ -278,6 +337,28 @@ def test_year_and_month_columns_join_to_one_clock():
     dated = pd.DataFrame({"sold": when, "year": years, "month": first})
     for df in (apart, dated):
         assert not [c for c in typed_frame(df)[0] if " + " in c]
+
+
+def test_year_month_and_day_columns_join_too_and_a_month_is_no_unit():
+    days = pd.Series(pd.date_range("1929-07-01", periods=400))
+    df = pd.DataFrame({"year": days.dt.year, "month": days.dt.month, "day": days.dt.day,
+                       "banks": np.random.default_rng(0).normal(100, 5, 400),
+                       "date": 10775 + np.arange(400)})
+    out, read_as = typed_frame(df)
+    np.testing.assert_allclose(out["year + month + day"], dates_to_decimal_years(days))
+    assert "year + month" not in read_as
+    table = build_table(df)
+    assert table.series == "year + month + day" and table.panel is None
+    assert table.skipped["date"] == "counts the same periods as year + month + day"
+    assert _cutoffs(df, table, [("date", 10776 + 183, "crash")])[0][:2] == (
+        "year + month + day", pytest.approx(1930.0, abs=1e-3))
+    monthly = df[df.day == 1].drop(columns="day").reset_index(drop=True)
+    long = pd.concat([monthly.assign(year=monthly.year + k) for k in range(20)])
+    table = build_table(long)
+    assert table.panel is None and "month" not in table.categories
+    names = long.assign(month=pd.to_datetime(long.month, format="%m").dt.strftime("%b").str.upper())
+    assert "month" not in build_table(names).categories
+    assert profile(typed_frame(long)[0]).panel_candidates == []
 
 
 @pytest.mark.parametrize("digits", [3, 12])

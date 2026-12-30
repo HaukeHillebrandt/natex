@@ -60,7 +60,8 @@ class Variable:
     aliases: list[str] = field(default_factory=list)
     level: str | None = None
     season: str | None = None  # "year" when what repeats every year has been taken out
-    law: bool = False  # a rule recorded per unit and period: a treatment, never an outcome
+    outcome: bool = True  # False for rules, codes and the units of a panel: nothing moves them
+    law: bool = False  # a rule recorded per unit and period: a policy, and no group of units
 
     @property
     def n(self) -> int:
@@ -160,6 +161,40 @@ class ColumnTable:
         length = int(np.ceil(2 * (1 + r) / max(1 - r, 1e-9)))
         return None if r < 0.1 else rank // min(length, int(np.ceil(self.n / 8)))
 
+    def repeated(self, key: str) -> np.ndarray | None:
+        """In a panel, the unit of every row for counting along a measured variable: a country
+        that stays where it is for ten years is one country (None: every row counts)."""
+        return None if self.panel is None or self[key].kind == "time" else \
+            self.units[self.panel.unit]
+
+    def fixed(self, v: Variable) -> bool:
+        """Do units keep their value of a yes/no column? Else it is no group of units."""
+        if self.panel is None:
+            return True
+        ids = self.units[self.panel.unit]
+        ok = (ids >= 0) & np.isfinite(v.values)
+        size, ones = np.bincount(ids[ok]), np.bincount(ids[ok], v.values[ok])
+        return bool(np.mean(((ones == 0) | (ones == size))[size > 0]) >= 0.95)
+
+    def made_of(self, group: Variable, late: Variable) -> np.ndarray | None:
+        """What a group of rows is made of: the towns with a law, or one town among many.
+
+        The coarsest category whose members all lie on one side of the group and are seen in
+        both periods, if there are at least three (an id per row, None when there is none)."""
+        best, fewest = None, np.inf
+        known = np.isfinite(group.values) & np.isfinite(late.values)
+        for ids in self.units.values():
+            ok = known & (ids >= 0)
+            if ok.sum() < 0.8 * known.sum() or not ok.any():
+                continue
+            size = np.bincount(ids[ok])
+            ones, after = (np.bincount(ids[ok], v.values[ok]) for v in (group, late))
+            both = (after > 0) & (after < size)
+            if both.sum() >= 3 and size[both].sum() >= 0.8 * known.sum() and (
+                    (ones == 0) | (ones == size)).all() and both.sum() < fewest:
+                best, fewest = ids, both.sum()
+        return best
+
     def serial(self, key: str) -> bool:
         """Do rows hang together with their neighbours along this axis? They do along time, and
         along the whole numbers of a series, which may count periods under another name."""
@@ -242,6 +277,24 @@ def _wants_log(v: np.ndarray) -> bool:
     return bool((hi / lo > 20 and logged < raw) or (hi / lo > 4 and raw > 1 and logged < raw / 2))
 
 
+def _one_clock(table: ColumnTable) -> None:
+    """Months numbered from 1 on, next to a column of dates, are the same clock without names."""
+    for v in list(table.of_kind("time")):
+        if v.transform == "date":
+            continue
+        for o in table.of_kind("time"):
+            ok = np.isfinite(v.values) & np.isfinite(o.values)
+            if o.transform != "date" or ok.sum() < max(12, 0.95 * v.n):
+                continue
+            a, b = v.values[ok], o.values[ok]
+            sizes = {np.unique(z).size for z in (a, b)} | {np.unique(np.c_[a, b], axis=0).shape[0]}
+            if len(sizes) == 1 and sizes.pop() >= 12 and np.corrcoef(a, b)[0, 1] > 0.9999:
+                table.variables.remove(v)
+                table.copies[v.key] = (o.key, v.values, o.values)
+                table.skipped[v.source] = f"counts the same periods as {o.key}"
+                break
+
+
 def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
     """A unit and a time that identify the rows: rows of one unit are not independent."""
     used = df[[c for c in df.columns if "ignored" not in table.skipped.get(str(c), "")]]
@@ -273,7 +326,7 @@ def _read_laws(table: ColumnTable, keep) -> None:
             continue
         if known.min() == 0 and known.max() == 1 and np.isin(known, (0, 1)).mean() >= 0.9:
             v.values = np.where(np.isfinite(v.values), (raw(v) >= 0.5) * 1.0, np.nan)
-            v.kind, v.transform, v.law = "binary", "flag", True
+            v.kind, v.transform, v.law, v.outcome = "binary", "flag", True, False
             continue
         levels = np.unique(known)
         if levels.size > LEVELS_OF_A_LIMIT:
@@ -293,7 +346,7 @@ def _read_laws(table: ColumnTable, keep) -> None:
                 table.variables[at: at + 1] = [Variable(
                     f"{v.key} = {format_number(q)}", v.source, "binary",
                     np.where(np.isfinite(v.values), (raw(v) == q) * 1.0, np.nan), "level",
-                    level=format_number(q), law=True) for q in levels]
+                    level=format_number(q), law=True, outcome=False) for q in levels]
                 table.notes.append(note + "read as kinds of a rule, not as an outcome")
             continue
         for u, (start, d) in change.items():
@@ -304,7 +357,8 @@ def _read_laws(table: ColumnTable, keep) -> None:
                 flag[rows] = np.where(np.isfinite(v.values[rows]), (
                     (raw(v)[rows] - start) / d >= 0.5) * 1.0, np.nan)
         name = f"{v.key} {'rises' if up >= down else 'falls'}"
-        table.variables[at] = Variable(name, v.source, "binary", flag, "flag", law=True)
+        table.variables[at] = Variable(name, v.source, "binary", flag, "flag", law=True,
+                                       outcome=False)
         table.notes.append(note + "read as a rule that changes, not as an outcome")
 
 
@@ -413,13 +467,15 @@ def build_table(
 
         when = parse_dates(s)
         if when is not None:
-            add(Variable(name, name, "time", when, "date"))
+            years = np.all(when[np.isfinite(when)] % 1 == 0)  # one number per year needs no month
+            add(Variable(name, name, "time", when, "identity" if years else "date"))
             continue
         if pd.api.types.is_numeric_dtype(s):
             number = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         else:
             number = parse_numbers(s)
-        if number is not None and distinct > 2 and is_code(name, number):
+        coded = number is not None and distinct > 2 and is_code(name, number)
+        if coded:
             if distinct == n_present:
                 if not made:
                     table.skipped[name] = "row identifier"
@@ -485,15 +541,20 @@ def build_table(
         for level, _ in usable:
             ind = np.full(n, np.nan)
             ind[where] = [float(level in row) for row in rows]
-            add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level))
+            add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level,
+                         outcome=not coded))
 
     clocks = {v.source: v.values for v in table.of_kind("time")}
     for name, clock in joined_clocks(df.drop(columns=list(ignore)).assign(**clocks)).items():
         add(Variable(name, name, "time", clock, "date"))
-        part = name.split(" + ")[1]
-        for v in table.variables:
-            if v.source == part and v.kind == "time":
-                v.kind = "numeric"  # the month of the year comes round again
+        for part in name.split(" + ")[1:]:
+            if table.categories.pop(part, None) is not None:  # January is no group of rows
+                table.variables = [v for v in table.variables if v.source != part]
+                table.skipped[part] = f"a part of {name}"
+            for v in table.variables:
+                if v.source == part and v.kind == "time":
+                    v.kind = "numeric"  # the month of the year comes round again
+    _one_clock(table)
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():
         table.units[name] = _level_ids(cat)
@@ -563,7 +624,10 @@ def _add_units(df: pd.DataFrame, table: ColumnTable, most: int = 200) -> None:
     column = next(c for c in df.columns if str(c) == name)
     values = np.array([None if pd.isna(v) else str(v) for v in df[column]], dtype=object)
     table.units[name] = _level_ids(values)
-    have = {v.level for v in table.variables if v.source == name}
+    mine = [v for v in table.variables if v.source == name and v.kind == "binary"]
+    for v in mine:
+        v.outcome = False  # one row per year: its share of the rows cannot change
+    have = {v.level for v in mine}
     levels, counts = np.unique(values[values != None].astype(str), return_counts=True)  # noqa: E711
     order = np.argsort(-counts, kind="stable")
     if levels.size > most:
@@ -572,5 +636,6 @@ def _add_units(df: pd.DataFrame, table: ColumnTable, most: int = 200) -> None:
         if level not in have:
             flag = np.array([np.nan if v is None else float(v == level) for v in values])
             table.unit_flags.append(
-                Variable(f"{name} = {level}", name, "binary", flag, "level", level=str(level))
+                Variable(f"{name} = {level}", name, "binary", flag, "level", level=str(level),
+                         outcome=False)
             )
