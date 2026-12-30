@@ -1,10 +1,10 @@
 """kink, iv, sc, bunching and dee family runners (phase survey task 6).
 
 Contract under test: the five remaining families run REUSING the existing
-modules (regression_kink/sensitivity_grid, discover_instruments,
-unit_time_matrix/select_donors/sc_placebo_test, binned_poisson_jump,
-lord3_scan + dee_debias); verdicts follow the plan's gates (Holm over
-declared cutoffs/thresholds at ALPHA, SC placebo at SC_ALPHA, weak-IV
+modules (natex.sweep for kinks and jumps, discover_instruments,
+unit_time_matrix/select_donors/sc_placebo_test, natex.estimate.bunching,
+lord3_scan + dee_debias); verdicts follow the plan's gates (one correction
+over all questions at ALPHA, SC placebo at SC_ALPHA, weak-IV
 demotion per audit 10, dee's runtime gate on a credible rdd); ambiguous sc
 treated units and missing outcomes surface as ``needs_input`` — never a
 crash; guidance config hints flow into the declared inputs and the recorded
@@ -18,9 +18,8 @@ Stochastic calibration (>= 5 seeds each during implementation; one pinned):
   n_used = 11 always); did null with finite p in [0.3, 0.8] on 5/5 at q=9;
   rdd lands on the honest "no rdd configuration could be scanned" null.
   Survey seed 0 pinned.
-- kink DGP (n=800, slopes 0.5 -> 2.5 at z=2, noise 0.3, DGP seeds 0-4,
-  rng-free): tau in [1.88, 2.19] (gate [1.0, 3.0]), p <= 1e-43; no-kink p
-  in [0.078, 0.975] (all above ALPHA). Seed 0 pinned (tau 2.19).
+- kink DGP (n=800, slopes 0.5 -> 2.5 at z=2, noise 0.3): the rates of the
+  kink family are in tests/test_survey_kink.py. Seed 0 pinned.
 - iv DGP (make_iv_synthetic n=96, p=8, s=3, mu2=180, binarized T, DGP seed
   base 100 per napkin): through the survey, DGP seeds 100-104 at survey
   seed 0 were all credible with estimation-half F in [14.5, 39.9]; survey
@@ -28,14 +27,12 @@ Stochastic calibration (>= 5 seeds each during implementation; one pinned):
   null — the n=96 honest split halves to 48 rows). Pinned pair (DGP 100,
   survey 0): F = 24.0. The mu2=0 pure-noise pool refused selection on 3/3
   survey seeds.
-- bunching reuses the task-4 calibration (tests/test_validation.py,
-  recalibrated for issue #42's mean-initialized IRLS): seed-0 tripled-mass
-  p < 1e-7, untouched-uniform p > 0.4 (rng-free given the draw).
+- bunching: the rates are in tests/test_bunching.py. Seed-0 uniform draw with
+  the mass on [0, 0.1) tripled, and untouched, pinned.
 """
 
 from __future__ import annotations
 
-import importlib.util
 
 import numpy as np
 import pandas as pd
@@ -114,9 +111,9 @@ def test_panel_shape_end_to_end(tmp_path):
     assert np.isfinite(p)
     # +1-rank granularity: p is an integer multiple of 1/(n_used+1)
     assert abs(p * (n_placebos + 1) - round(p * (n_placebos + 1))) < 1e-9
-    assert sc.diagnostics["treated_unit"] == "u03"  # auto-derived from T
-    assert sc.diagnostics["t0"] == 2000.0
-    assert np.isfinite(sc.key_numbers["att_post"])
+    assert sc.diagnostics["treated_units"] == ["u03"]  # auto-derived from T
+    assert sc.key_numbers["date"] == "2000"
+    assert sc.key_numbers["effect"] == pytest.approx(10.0, abs=1.0)
 
     # 192 rows < 200: dee under its row floor regardless of extras
     assert res.families["dee"].status in {"skipped", "needs_input"}
@@ -130,13 +127,12 @@ def test_kink_declared_cutoff(tmp_path):
                  out_dir=tmp_path / "out", cutoffs={"z": 2.0})
     kink = res.families["kink"]
     assert kink.status == "credible", kink.reason
-    assert 1.0 <= kink.key_numbers["tau"] <= 3.0  # true slope change 2.0
-    assert kink.key_numbers["min_holm_p"] <= ALPHA
+    assert kink.key_numbers["kind"] == "kink" and kink.key_numbers["outcome"] == "y"
+    assert 1.0 <= kink.key_numbers["effect"] <= 3.0  # true slope change 2.0
+    assert kink.key_numbers["corrected_p"] <= ALPHA
     assert np.isfinite(kink.key_numbers["bandwidth"])
-    assert kink.key_numbers["n_used"] > 0
-    rows = kink.diagnostics["sensitivity"]["z"]
-    assert len(rows) == 3  # bandwidths {0.5, 1, 2} x bw
-    assert all(set(r) == {"bandwidth", "tau", "se"} for r in rows)
+    assert kink.key_numbers["n"] > 0
+    assert kink.diagnostics["tests"][0]["checks"]["window"]  # stable over bandwidths
 
     res0 = survey(_kink_df(seed=0, kink=False), rng=np.random.default_rng(0),
                   out_dir=tmp_path / "out0", cutoffs={"z": 2.0})
@@ -149,7 +145,7 @@ def test_kink_declared_cutoff(tmp_path):
 def test_iv_declared_instruments(tmp_path):
     df, pool = _iv_df(seed=100, mu2=180.0)
     res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
-                 instruments=pool)
+                 instruments=pool, treatment="T", outcomes=["y"])
     iv = res.families["iv"]
     assert iv.status == "credible", iv.reason
     assert iv.key_numbers["n_selected"] >= 1
@@ -161,8 +157,9 @@ def test_iv_declared_instruments(tmp_path):
     res0 = survey(df0, rng=np.random.default_rng(0), out_dir=tmp_path / "out0",
                   instruments=pool0)
     iv0 = res0.families["iv"]
-    assert iv0.status == "null"
-    assert "no instrument selected" in iv0.reason
+    # Instruments that move nothing say nothing about effects: not a null result.
+    assert iv0.status == "inconclusive"
+    assert "do not clearly move" in iv0.reason
 
 
 # ---------------------------------------------------------------- bunching
@@ -178,10 +175,10 @@ def test_bunching_declared_threshold(tmp_path):
                  out_dir=tmp_path / "gap", thresholds={"v": 0.0})
     b = res.families["bunching"]
     assert b.status == "credible", b.reason
-    assert b.key_numbers["min_holm_p"] <= ALPHA
-    assert b.key_numbers["n_finite"] == len(gap)
-    assert np.isfinite(b.key_numbers["theta"])
-    # issue #41: the per-threshold detail carries the Wald SE alongside theta
+    assert b.key_numbers["corrected_p"] <= ALPHA
+    assert b.key_numbers["n"] == len(gap)
+    assert b.key_numbers["ci_low"] < 2 * len(bump) < b.key_numbers["ci_high"]
+    # issue #41: the per-threshold detail carries the standard error alongside the size
     se = b.diagnostics["per_threshold"]["v"]["se"]
     assert se is not None and np.isfinite(se) and se > 0
 
@@ -202,60 +199,55 @@ def test_bunching_small_side_refusal_surfaces_counts(tmp_path):
     """Issue #44: a declared threshold with almost all mass on one side
     (67/3, above the family's 60-row applicability floor) must refuse with
     NaN — surfaced per threshold as n_left/n_right and a note — and the
-    family lands on the degenerate-fit inconclusive verdict (a refusal is
-    not a null result), never a fabricated verdict from a 4-parameter GLM on
-    <= 2 informative bins."""
+    family says inconclusive with the reason (a refusal is not a null
+    result), never a fabricated verdict from three rows."""
     rng = np.random.default_rng(2)
     x = np.concatenate([rng.uniform(20.0, 24.9, 67), rng.uniform(25.0, 26.0, 3)])
     res = survey(pd.DataFrame({"v": x}), rng=np.random.default_rng(0),
                  out_dir=tmp_path / "small", thresholds={"v": 25.0})
     b = res.families["bunching"]
     assert b.status == "inconclusive"
-    assert "degenerate" in b.reason
+    assert "too close to the edge" in b.reason
     detail = b.diagnostics["per_threshold"]["v"]
     assert detail["p_value"] is None  # NaN -> None via jsonable
     assert detail["n_left"] == 67 and detail["n_right"] == 3
-    assert "side" in detail["note"]
+    assert "too close to the edge" in detail["note"]
 
 
 def test_bunching_window_threads_through_survey(tmp_path):
-    """Issue #42: ``bunching_window`` restricts every declared-threshold
-    density fit to |x - threshold| <= window (the EU-AI-Act shape: a wide
-    support dilutes a local sub-threshold excess). The per-threshold detail
-    must match a direct windowed binned_poisson_jump call bitwise and record
-    the window used."""
-    from natex.validate.density import binned_poisson_jump
-
+    """Issue #42: ``bunching_window`` restricts every declared-threshold fit to
+    |x - threshold| <= window (the EU-AI-Act shape: a local sub-threshold excess in a wide
+    support). The bins then lie inside the window, and the pile is still found and measured."""
     rng = np.random.default_rng(3)
     x = 25.0 + np.concatenate(
         [rng.uniform(-10.0, 10.0, 4000), rng.uniform(-0.4, 0.0, 300)]
     )
     res = survey(pd.DataFrame({"log10_flops": x}), rng=np.random.default_rng(0),
                  out_dir=tmp_path / "win", thresholds={"log10_flops": 25.0},
-                 bunching_window=1.0)
+                 bunching_window=2.0)
     b = res.families["bunching"]
     assert b.status == "credible", b.reason
     detail = b.diagnostics["per_threshold"]["log10_flops"]
-    assert detail["window"] == 1.0
-    direct = binned_poisson_jump(x - 25.0, window=1.0)
-    assert detail["p_value"] == direct.p_value  # bitwise
-    assert detail["theta"] == direct.theta
+    low, high = detail["window"]
+    assert 23.0 <= low < 25.0 < high <= 27.0
+    assert detail["ci_low"] < 300 < detail["ci_high"] and detail["side"] == "below"
 
 
 # ---------------------------------------------------------------- sc
 
 
-def test_sc_aggregates_two_ever_treated_units(tmp_path):
-    """Issue #50: TWO ever-treated units aggregate into one treated series
-    (per-time mean) instead of the former needs_input refusal."""
+def test_sc_gives_each_of_two_treated_units_its_own_comparison(tmp_path):
+    """Issue #50: two treated units are no reason to refuse. They are not pooled either:
+    a pooled series has less noise than any single placebo unit and looks special."""
     df = _panel_df(seed=0, treated=("u03", "u07"))
     res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out",
                  budget=_BUDGET)
     sc = res.families["sc"]
-    assert sc.status in ("credible", "null"), (sc.status, sc.reason)
-    assert sc.diagnostics["treated_units_aggregated"] == ["u03", "u07"]
-    assert "aggregate" in str(sc.diagnostics["treated_unit"])
-    assert any("aggregat" in c for c in sc.diagnostics["caveats"])
+    assert sc.status == "credible", (sc.status, sc.reason)
+    assert sc.diagnostics["treated_units"] == ["u03", "u07"]
+    assert sc.key_numbers["n_treated"] == 2 and sc.key_numbers["n_donors"] == 10
+    assert sc.key_numbers["n_placebos"] == 65  # all other pairs of the twelve units
+    assert sc.key_numbers["effect"] == pytest.approx(10.0, abs=1.0)
 
 
 # ---------------------------------------------------------------- dee
@@ -309,12 +301,7 @@ def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
 def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     """Runtime gate on top of applicability: rdd forced to 'null' => dee is
     skipped with the exact no-validated-discovery reason (cheap unit — no
-    scan, no GP; runs in every environment via the find_spec stub)."""
-    real = importlib.util.find_spec
-    monkeypatch.setattr(  # make dee applicable even without the gp extra
-        importlib.util, "find_spec",
-        lambda name, *a: object() if name in ("torch", "gpytorch") else real(name, *a),
-    )
+    scan, no GP)."""
     monkeypatch.setitem(
         RUNNERS, "rdd",
         lambda *a, **k: FamilyResult(family="rdd", status="null",
@@ -329,18 +316,14 @@ def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     assert dee.reason == "no validated rdd discovery to debias"
 
 
-@pytest.mark.skipif(importlib.util.find_spec("torch") is None
-                    or importlib.util.find_spec("gpytorch") is None,
-                    reason="gp extra not installed")
 def test_dee_runs_after_credible_rdd(tmp_path):
-    """When rdd is credible on the synthetic, dee actually executes and lands
-    on credible|null (a degenerate surface is an honest null, never a crash).
+    """When rdd is credible on the synthetic, dee executes in every environment. On 400
+    rows it finds too few places, and says so instead of calling a number credible.
 
     q must be >= 19: the +1-rank scan p has floor 1/(q+1), so q=9 can never
     clear ALPHA=0.05. Calibrated across survey seeds 0-4 on
     make_synthetic(n=400, px=2, pz=2, zeta=8.0, DGP seed 0) with budget
-    q=19/k=30: rdd credible (p=0.05) on 5/5 seeds; dee reached an honest
-    null (2 usable experiments < 3) on 5/5. Survey seed 0 pinned.
+    q=19/k=30: rdd credible (p=0.05) on 5/5 seeds. Survey seed 0 pinned.
     """
     ds, _ = make_synthetic(n=400, px=2, pz=2, zeta=8.0, kind="binary",
                            rng=np.random.default_rng(0))
@@ -348,10 +331,9 @@ def test_dee_runs_after_credible_rdd(tmp_path):
                  budget={"q": 19, "k": 30})
     assert res.families["rdd"].status == "credible", res.families["rdd"].reason
     dee = res.families["dee"]
-    # a degenerate experiment ensemble is "could not fit", never a null
-    assert dee.status in {"credible", "inconclusive"}, dee.reason
-    assert "w_debias" in dee.key_numbers
-    assert dee.key_numbers["n_experiments"] >= 0
+    assert dee.status == "inconclusive", dee.reason
+    assert "at least 3" in dee.reason
+    assert dee.key_numbers["n_places"] < 3 and "effect" not in dee.key_numbers
 
 
 # ---------------------------------------------------------------- guidance

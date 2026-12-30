@@ -53,13 +53,6 @@ def _no_clock(p: IntakeProfile, d: DeclaredInputs) -> str:
     return ", but no column tells the time (--time COL names one)"
 
 
-def _no_panel(p: IntakeProfile, d: DeclaredInputs) -> str:
-    clock = d.time or next((c.name for c in p.columns if c.is_time_like), None)
-    return _no_clock(p, d) if clock is None else (
-        f". {clock} tells the time, but no column names units that are seen again and again "
-        "(--unit COL names one)")
-
-
 # What this table has instead of what is needed, and what to do about it. The sentence
 # starts with "needs" and the description of the requirement.
 _INSTEAD: dict[str, Callable[[IntakeProfile, DeclaredInputs], str]] = {
@@ -67,7 +60,6 @@ _INSTEAD: dict[str, Callable[[IntakeProfile, DeclaredInputs], str]] = {
     "needs_binary_treatment": lambda p, d: (
         f", but {no_treatment(p)}. natex sweep needs no treatment"),
     "needs_numeric_forcing": lambda p, d: f", but {no_running_variable(p)}",
-    "needs_panel": _no_panel,
     "needs_time": _no_clock,
     "needs_declared_cutoff": lambda p, d: (
         f" and tests what changes there{_example(p)}. natex sweep searches all positions for "

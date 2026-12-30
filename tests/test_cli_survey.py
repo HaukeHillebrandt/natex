@@ -17,10 +17,11 @@ different-seed check needs a statistic that actually moves with the seed: with
 the plain synthetic CSV every executed number happens to be seed-pinned (the
 scan llr is deterministic, rdd p sits at the replica ceiling, and the plugin
 lasso refuses the weak x1 instrument, leaving only split-size constants), so
-the determinism fixture adds a strong constructed instrument column iv1 —
-then the iv family's F/tau/partial_r2 ride on the honest split drawn from the
-family sub-generator (calibrated through the CLI across seeds 0-3: iv tau
-0.221/0.222/0.272/0.240, first-stage F 579/696/607/610 — all distinct).
+the determinism fixture adds two strong constructed instruments, iv1 and iv2 —
+then the iv family's F/tau/partial_r2 ride on the honest split, drawn from the
+family sub-generator, that picks among them. One instrument alone would not
+do: it is not picked from anything, so the family uses all rows and gives the
+same answer for every seed.
 """
 
 import json
@@ -130,18 +131,17 @@ def _key_numbers(payload):
 
 
 def test_cli_survey_deterministic(tmp_path):
-    # Strong constructed instrument for T: selected at every seed, and its
-    # estimates ride on the rng-drawn honest split (module docstring
-    # calibration). NO decoy column here — the intake ranks the decoy as the
-    # treatment, which would starve iv1 of its first stage.
+    # Two strong constructed instruments for T: picked at every seed, and their
+    # estimates ride on the rng-drawn honest split (module docstring).
     ds, _ = make_synthetic(
         n=300, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
     )
     df = ds.df.copy()
     df["iv1"] = 2.0 * df["T"] + np.random.default_rng(2).normal(0, 0.5, len(df))
+    df["iv2"] = df["T"] + np.random.default_rng(3).normal(0, 0.5, len(df))
     csv = tmp_path / "synthetic_iv.csv"
     df.to_csv(csv, index=False)
-    flags = [*_FAST, "--instrument", "iv1"]
+    flags = [*_FAST, "--instrument", "iv1", "--instrument", "iv2"]
     outs = {}
     for label, seed in (("a", 0), ("b", 0), ("c", 1)):
         out = tmp_path / label

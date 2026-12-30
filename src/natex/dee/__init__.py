@@ -16,6 +16,7 @@ from natex.dee.noise import log_se2_bias, log_se2_measurement_var, smooth_noise
 from natex.dee.observational import (
     ObservationalEstimator,
     TLearner,
+    comparable_rows,
     default_factory,
     experiment_crossfit_cate,
 )
@@ -25,7 +26,9 @@ from natex.dee.vknn import (
     balance_filter,
     experiment_effects,
     experiment_radius,
+    honest_experiments,
     select_m_prime,
+    strong_experiments,
     voronoi_knn_repair,
 )
 
@@ -42,11 +45,13 @@ __all__ = [
     "balance_filter",
     "buffered_folds",
     "buffered_stacking_weights",
+    "comparable_rows",
     "dee_debias",
     "default_factory",
     "experiment_crossfit_cate",
     "experiment_effects",
     "experiment_radius",
+    "honest_experiments",
     "log_se2_bias",
     "log_se2_measurement_var",
     "loo_weights",
@@ -56,5 +61,6 @@ __all__ = [
     "sample_gp_prior",
     "select_m_prime",
     "smooth_noise",
+    "strong_experiments",
     "voronoi_knn_repair",
 ]

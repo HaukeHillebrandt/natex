@@ -26,7 +26,7 @@ import pandas as pd
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
+from natex.did.panel import build_panel, fixed_attributes
 from natex.did.suddds import resolve_default_model, suddds_scan
 from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.plans import DesignCandidate, SearchPlan
@@ -394,6 +394,10 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
     from ``data.df`` would keep rows deleted for a foreign outcome the new
     spec no longer declares — truncating the scan sample and defeating the
     issue-#1 row bookkeeping (``n_rows_input`` counted the truncated frame).
+
+    A did candidate with a unit keeps only the lasting attributes of its units:
+    nothing else can name a group (:func:`natex.did.panel.fixed_attributes`), so
+    gaps in an unrelated column must not shorten the panel either.
     """
     spec = data.spec
     same_roles = c.treatment == spec.treatment and c.outcome == spec.outcome
@@ -403,14 +407,20 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
         bound = same_roles and c.time == spec.time and c.unit == spec.unit
     own_roles = {col for col in (*c.forcing, c.time, c.unit) if col is not None}
     foreign_outcomes = known_outcomes - own_roles - {c.outcome}
+    lasting = c.design == "did" and c.unit is not None
     if bound:
-        leaked = foreign_outcomes & set(spec.covariates)
-        if not leaked:
+        kept = [col for col in spec.covariates if col not in foreign_outcomes]
+        if lasting:
+            kept = fixed_attributes(data.df_input, c.unit, kept)
+        if kept == list(spec.covariates):
             return data
-        kept = [col for col in spec.covariates if col not in leaked]
-        return Dataset(data.df_input, spec.model_copy(update={"covariates": kept}))
+        forcing = [col for col in spec.forcing if col in kept]
+        return Dataset(data.df_input,
+                       spec.model_copy(update={"covariates": kept, "forcing": forcing}))
     reserved = {c.treatment} | ({c.outcome} if c.outcome else set()) | foreign_outcomes
     covariates = [col for col in data.df_input.columns if col not in reserved]
+    if lasting:
+        covariates = fixed_attributes(data.df_input, c.unit, covariates)
     if c.design == "rdd":
         new_spec = DatasetSpec(treatment=c.treatment, outcome=c.outcome,
                                forcing=list(c.forcing), covariates=covariates)
@@ -529,7 +539,9 @@ def _run_rdd(ds: Dataset, budget: dict, rng: np.random.Generator,
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
              hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
     """SuDDDS scan + panel randomization/composition/anticipation + effects."""
-    q, degree, bins = int(budget["q"]), int(budget["degree"]), int(budget["bins"])
+    q, bins = int(budget["q"]), int(budget["bins"])
+    # a yes/no policy is a step: a fitted trend would absorb part of it
+    degree = 0 if ds.treatment_is_binary else int(budget["degree"])
     windows = budget["windows"]
     if windows is not None:
         windows = tuple(float(w) for w in windows)
@@ -545,7 +557,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
                       model=model, method=method,
                       bins=bins, degree=degree, rng=rng, panel=panel)
     if not res.discoveries:
-        raise ValueError("no qualifying discovery")
+        raise ValueError("no group whose treatment changed differently from the others'")
     rand = panel_randomization_test(ds, res, Q=q, rng=rng,
                                     scan_kwargs={"bins": bins, "degree": degree})
     top = res.discoveries[0]
@@ -578,6 +590,10 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         {"subset_values": d.subset_values, "t0": d.t0, "window": d.window, "llr": d.llr}
         for d in res.top(int(budget["report_top_m"]))
     ]
+    summary["degree"] = degree
+    # what a check says beyond passed / failed / None (not computable)
+    summary["check_notes"] = {name: check.note for name, check in
+                              (("composition", comp), ("anticipation", antic)) if check.note}
     effects: dict = {}
     if ds.y is not None:
         # gess control precomputed ONCE: review_control_group slots between

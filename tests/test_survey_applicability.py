@@ -46,7 +46,7 @@ def _panel() -> pd.DataFrame:
     )
 
 
-def test_cross_section_skips_did_and_kink_in_time():
+def test_a_table_without_time_skips_did_and_sc():
     verdicts = heuristic_applicability(profile(_cross_section()), None, DeclaredInputs())
 
     assert verdicts["rdd"].status == "applicable"
@@ -54,9 +54,8 @@ def test_cross_section_skips_did_and_kink_in_time():
     assert verdicts["rdd"].unmet == []
 
     assert verdicts["did"].status == "inapplicable"
-    assert "panel" in verdicts["did"].reason
-    assert "unit and time" in verdicts["did"].reason
-    assert verdicts["did"].unmet == ["needs_panel"]
+    assert "a time column" in verdicts["did"].reason
+    assert verdicts["did"].unmet == ["needs_time"]
 
     assert verdicts["kink"].status == "needs_input"
     assert verdicts["kink"].reason == (
@@ -65,7 +64,7 @@ def test_cross_section_skips_did_and_kink_in_time():
     assert verdicts["kink"].unmet == ["needs_declared_cutoff"]
 
     assert verdicts["sc"].status == "inapplicable"
-    assert verdicts["sc"].unmet == ["needs_panel"]
+    assert verdicts["sc"].unmet == ["needs_time"]
 
     assert verdicts["bunching"].status == "needs_input"
     assert verdicts["bunching"].unmet == ["needs_declared_threshold"]
@@ -80,6 +79,18 @@ def test_panel_enables_did_and_sc():
     assert verdicts["did"].reason == "all requirements met"
     assert verdicts["sc"].status == "applicable"
     assert verdicts["sc"].reason == "all requirements met"
+
+
+@pytest.mark.parametrize("columns", [
+    ["state", "year", "y"],  # no policy column: a group may still leave the common path
+    ["year", "T", "y"],  # interviewed once each: nobody is followed, states and years are
+    ["T", "post", "y"],  # the textbook table: treated, post, outcome
+])
+def test_did_needs_only_a_time_column(columns):
+    df = _panel().assign(post=lambda d: (d["year"] >= 1998).astype(int))
+    verdicts = heuristic_applicability(profile(df[columns]), None, DeclaredInputs())
+    assert verdicts["did"].status == "applicable"
+    assert verdicts["sc"].status == "applicable"
 
 
 def test_declared_cutoff_enables_kink():
@@ -164,13 +175,6 @@ def test_every_reason_says_what_is_missing_what_comes_closest_and_what_to_do():
     assert "--instrument COL" in plain["iv"]
     assert _reasons(_cross_section(20))["bunching"].startswith(
         "needs at least 60 rows, but the table has 20. Needs a threshold you know")
-
-
-def test_a_clock_without_units_is_named():
-    """"a panel structure: unit and time columns" did not say that a year was found."""
-    assert _reasons(_no_answers())["did"].endswith(
-        "Needs a panel structure: unit and time columns. year tells the time, but no column "
-        "names units that are seen again and again (--unit COL names one)")
 
 
 def test_instruments_serve_treatments_in_numbers():

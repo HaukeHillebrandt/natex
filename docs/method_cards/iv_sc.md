@@ -6,29 +6,127 @@ selection and in-space placebo inference ("ADH"). The Chen et al. (2026) Springe
 chapter that motivates this phase is **conceptual only** (its own notes warn it "cannot
 adjudicate implementation details") — see [Out of scope](#out-of-scope-springer-roadmap-and-deviations).
 **Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the audit wins every
-conflict. **Modules:** `natex.iv.*` (search, pipeline, donors), `natex.estimate.iv2sls`,
-`natex.estimate.simplex` (shared with `did/controls`), `natex.data.synthetic_iv`,
+conflict. **Modules:** `natex.iv.*` (assignment, search, pipeline, study, donors),
+`natex.estimate.iv2sls`, `natex.estimate.simplex` (shared with `did/controls`),
+`natex.survey.families.iv`, `natex.survey.families.sc`, `natex.data.synthetic_iv`,
 `natex.data.synthetic_sc`. **Benchmark:** `benchmarks/run_iv_selection.py` (CI-small slices in
 `tests/test_iv_benchmarks_small.py`). **Backtest:** `tests/backtests/test_prop99_donors.py`
 (run of record in [docs/status/phase-5.md](../status/phase-5.md)).
 
 ## What it does
 
-1. **Instrument search** (`iv.search.select_instruments`): Belloni-style iterated plug-in
-   Lasso first-stage selection over a candidate instrument pool, post-Lasso OLS first stage,
-   HC1 first-stage F / partial R² / `weak` flag. Selection reads only `(T, pool, controls)` —
-   the signature cannot even receive an outcome (the phase's discovery-honesty analog).
-2. **General k-instrument 2SLS** (`estimate.iv2sls.iv_2sls`): HC1-sandwich 2SLS, Hansen J
-   overidentification diagnostic, and closed-form Anderson–Rubin/Fieller confidence sets —
-   also wired additively into `estimate.local2sls.local_2sls` (`ar_ci`/`ar_kind` on
-   `EffectEstimate`) at discovered RD cutoffs.
-3. **Honest pipeline** (`iv.pipeline.discover_instruments`): select on a discovery half,
-   estimate + J + AR on the disjoint estimation half.
-4. **SC donor selection** (`iv.donors`): unit×time outcome matrix, per-donor pre-trend
-   scores, top-k pool, simplex weights, counterfactual + post-period ATT, and ADH in-space
-   RMSPE-ratio placebo inference with +1-rank p-values.
+An instrument pushes people into a treatment and touches the outcome in no other way: a lottery
+for places in a program. If the lottery moves enrolment, and winners later earn more, the program
+is the only explanation left.
 
-CLI: `natex instruments` (1 + 3) and `natex donors` (4).
+1. **Who drew it** (`iv.assignment.find_assignment`): reads off the table which rows share one
+   draw of the instrument, because rows that share a draw are one observation.
+2. **Instrument search** (`iv.search.select_instruments`): Belloni-style iterated plug-in
+   Lasso first-stage selection over a candidate instrument pool, post-Lasso OLS first stage,
+   first-stage F / partial R² / `weak` flag. Selection reads only `(T, pool, controls)` —
+   the signature cannot even receive an outcome (the phase's discovery-honesty analog).
+   **2SLS** (`estimate.iv2sls.iv_2sls`): the effect, Hansen J, and the Anderson–Rubin set, for
+   independent rows or for groups of rows (`cluster=`); also wired additively into
+   `estimate.local2sls.local_2sls` (`ar_ci`/`ar_kind` on `EffectEstimate`) at discovered RD
+   cutoffs.
+3. **Pipeline** (`iv.pipeline.discover_instruments`) for one treatment and one outcome: picks
+   among several instruments on one half of the draws, estimates on the other; takes a single
+   instrument as it is and uses all rows. **Study** (`iv.study.study_instruments`) for the survey:
+   every treatment and every outcome in the table, plus every other column as a check.
+4. **Synthetic control for one named unit and date** (`iv.donors.select_donors`,
+   `sc_placebo_test`): unit×time outcome matrix, per-donor pre-trend scores, top-k pool, simplex
+   weights, counterfactual + post-period ATT, and ADH in-space RMSPE-ratio placebo inference with
+   +1-rank p-values.
+5. **Synthetic controls for every policy and outcome of a table**
+   (`iv.donors.SyntheticControls`, the survey family `sc`): any number of treated units, each with
+   its own date and its own mix.
+
+CLI: `natex instruments` (3), `natex donors` (4), and the `iv` (3) and `sc` (5) families of
+`natex survey`.
+
+## Who drew the instrument
+
+Fifty states with one policy value each are fifty draws, however many people live in them, and
+each draw comes with everything else that is special about the state. Counting the people instead
+called a pure-noise instrument credible in up to 0.50 of simulated tables (20 states with 250
+people), with a "treatment effect" five times the true one. `find_assignment` takes the reading
+with the fewest groups among
+
+* a column within which the instrument never varies (county or state: the coarser one);
+* a column within which it only varies over time — a policy by state and year is grouped by state;
+* repeated exact values: 25 rainfall figures in a table of 5,000 people are 25 draws, also when no
+  column names the county;
+* the panel unit, always;
+* 15 consecutive stretches, for an instrument that drifts over the dates of a single series.
+
+A column that only says the instrument over again ("offered" and "control" for 1 and 0; the
+counselor that winners got, with "none" for everybody else) does not count as a group. Where a
+label and a group cannot be told apart — seven states with seven values, or seven arms — the
+groups count. That costs precision or an answer, never honesty; declaring the column as an outcome
+(it came after the draw) or leaving it out of the table settles it.
+
+With fewer than 10 groups, or fewer than 3 that differ from the most common value, the instrument
+is refused: nothing tells it apart from whatever else sets the groups apart.
+
+**Categories become columns** (`iv.assignment.encode`). A category with fewer than 10 levels (the
+arm of a trial) becomes one yes/no column per level. One with more levels (the judge who got the
+case) becomes one number, the mean of the treatment among the *other* rows of that category, and
+the category itself is the group. Leaving out the row itself keeps its own reasons for treatment
+out of the instrument. Whole numbers are read the same way when the number does not move the
+treatment but the groups it names do (judge 17). In 200 tables with 25, 60 or 100 judges who do not
+differ, none passed the first stage; with judges who differ, the 95% interval covered the truth in
+0.94 to 0.98 of tables.
+
+**Inference by group** (`iv2sls.grouped_fit`). First stage and reduced form are one joint
+regression whose covariance is the jackknife over groups; tests use the F distribution with
+*effective* groups − 1 degrees of freedom, where a group counts by its share of the instrument's
+variation (fifty states of which two have the policy count as about two). The usual cluster formula
+called noise "significant at 5%" in up to 24% of simulated tables with 10 to 50 groups; this one
+stays below 7%. From 2,000 groups on the usual formula takes over, being as good and faster.
+
+## What the survey concludes
+
+Treatments are the declared one, or else every yes/no and measured column; outcomes likewise. For
+each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
+
+| verdict | when |
+|---------|------|
+| `credible` | the Anderson–Rubin test finds an effect at 5% after Benjamini–Hochberg over all pairs, and no check speaks against it |
+| `design` | the checks pass, but no outcome clearly moved; the interval says which effects remain possible |
+| `null` | a check refutes the instrument: several instruments contradict each other (Hansen J ≤ .05 or an empty Anderson–Rubin set), or even the smallest compatible effect exceeds all the variation of the outcome |
+| `inconclusive` | the instruments move no treatment clearly; too few draws; no outcome in the table; or the instruments also move another column |
+
+*The other columns.* Every column of the table is tested against the instrument, corrected by Holm,
+and so is whether the outcome is reported at all. A lottery that is related to the parents'
+education was not drawn blindly. The verdict names the column and adds the estimate among rows that
+share its value. If the column came after the treatment, declaring it as an outcome resolves it.
+
+*Undeclared roles.* Without a declared treatment, a yes/no column counts as the treatment of a
+measured one, and between two of a kind the treatment is the one that moves more. If the outcome
+moves more than the treatment, the verdict asks for the treatment instead of guessing. Without
+declared outcomes exactly one other column may move; with two, the verdict asks which of them were
+measured after the treatment. The order of the columns never matters.
+
+*What no table can show* is that the treatment is the only way from the instrument to the outcome.
+Every verdict says so, and a credible one states the direct effect that would be enough to explain
+the result away: the lower end of the 95% interval of the instrument's effect on the outcome
+(`direct_effect_to_explain`, and `direct_effect_to_explain_sd` in standard deviations).
+
+**Measured rates** (share called credible; 1,000 to 5,000 rows, 40 to 200 tables each):
+
+| table | before | now |
+|-------|--------|-----|
+| valid lottery, no effect | 1.00 | 0.02 |
+| valid instrument, effect 0.5 sd | 1.00 | 0.95 |
+| instrument shares the confounder, no effect | 1.00 | 0.00 |
+| valid lottery and invalid distance, no effect | 1.00 | 0.00 |
+| lottery with unequal odds by group, no effect | 1.00 | 0.00 |
+| noise by state, 20 × 250 | 0.50 | 0.00 |
+| second instrument with a direct effect of 0.1 / 0.2 / 0.4 sd, no effect | 1.00 | 0.10 / 0.25 / 0.00 |
+| invalid instrument, treatment declared, nothing else in the table | 1.00 | 0.72 |
+
+The last row is the limit of the method: with one instrument and no other column there is nothing
+to check, and the verdict rests on the word of whoever declared the instrument.
 
 ## Instrument selection — pinned BCCH plug-in formulas
 
@@ -42,7 +140,9 @@ min_pi (1/n) ||d − Z pi||²  +  (lam/n) Σ_j psi_j |pi_j|
 * **Penalty (pinned):** `lam = 2 c √n Φ⁻¹(1 − gamma/(2p))` with `c = 1.1` and
   `gamma = 0.1 / log(max(n, p))` (documented natex choice of BCCH's admissible range;
   `p` is the pool size *after* the zero-variance drop below, and `n` the finite-row count).
-* **Loadings (pinned):** heteroskedasticity-robust `psi_j = sqrt((1/n) Σ_i z_ij² eps_i²)`.
+* **Loadings (pinned):** heteroskedasticity-robust `psi_j = sqrt((1/n) Σ_i z_ij² eps_i²)`; for
+  rows that share a draw, `sqrt((1/n) Σ_g (Σ_{i∈g} z_ij eps_i)²)`, which lets a useless county-level
+  instrument through in 0 instead of 11% of tables.
 * **Iteration (pinned):** `eps⁰` = residual of `d` on the 5 pool columns most correlated
   with it (BCCH-style init; plain partialled `d` when p < 5); after each Lasso fit `eps` is
   refreshed from the **post-Lasso** residual on the current support; stop when the support
@@ -80,7 +180,8 @@ controls are **always computed**, and `weak = F < 10 or F = NaN`. The 10 is docu
 homoskedastic, k-dependent, and calibrated to 2SLS bias/size targets) and not the
 Montiel Olea–Pflueger effective F (out of scope, below). The honest pipeline re-checks F on
 the estimation half — discovery-half selection never implies estimation-half relevance. Weak
-does not gate estimation; it gates *trust*, and the AR set is the weak-robust answer.
+does not gate estimation; it gates *trust*, and the AR set is the weak-robust answer. With few
+groups the F is corrected for its estimated covariance, and the survey also asks for p ≤ .01.
 
 ## 2SLS (audit item 4)
 
@@ -98,7 +199,8 @@ regressor) tests **only the overidentifying restrictions, given at least one val
 instrument**: it can detect mutually inconsistent instruments, and it can never certify
 exclusion itself — a full set of instruments sharing the same violation passes J. natex never
 claims more. When the model is just-identified (k = 1), `j_stat`/`j_p` are `None` — never a
-fabricated 1.0 — and `j_df = 0`.
+fabricated 1.0 — and `j_df = 0`. For grouped rows J is the smallest Wald statistic that any effect
+can reach, compared with F(k − 1, effective groups − k + 1).
 
 ## Anderson–Rubin / Fieller confidence sets (audit §3 adopted)
 
@@ -136,6 +238,9 @@ endogeneity 0.95, 200 reps; `tests/test_ar_ci.py`): Wald covers 170–185/200 vs
 (nominal 190/200); Wald undercoverage needs *high* endogeneity — at 0.6 it covers 189/200. AR
 set kinds at μ² ≈ 4 split ≈ 50% interval / 30% disjoint / 20% unbounded (implementation-time
 calibration); at zero first-stage strength every calibrated seed lands unbounded/disjoint.
+For grouped rows the test of an effect tau is the joint Wald test that the instruments do not move
+`y − tau T`; the set is read off a grid over the whole line and refined at its ends (coverage 0.94
+to 0.98 with 12 to 3,000 groups). `ar_p` is the test of no effect.
 Full-sample AR is bounded whenever the homoskedastic F > F_crit ≈ 2 (n = 500, k ≥ 5), so on
 the benchmark DGP the AR-vs-Wald gap shows on the **honest estimation half** (F halves there):
 at explicit lam = 60 on μ² = 8, `honest_ar_kind` is unbounded/disjoint in 17/20 seeds while
@@ -144,41 +249,50 @@ every Wald CI (full and half) stays finite. `iv_2sls` reports `ar_ci` (interval 
 
 ## Honest discovery/estimation split (audit item 1 lineage)
 
-`discover_instruments` splits rows with `validate.honest.honest_split`:
-`select_instruments` sees **only** the discovery half; `iv_2sls` (2SLS + J + AR on the
-selected columns) sees **only** the estimation half. Because the halves are disjoint, the
-selection event is a function of the discovery half alone and is independent of the
+With several instruments `discover_instruments` deals out the *groups* that drew them with
+`validate.honest.honest_split`: `select_instruments` sees **only** the discovery half; `iv_2sls`
+(2SLS + J + AR on the selected columns) sees **only** the estimation half. Because no group is on
+both sides, the selection event is a function of the discovery half alone and is independent of the
 estimation noise — the estimation-half J/AR/Wald p-values retain their nominal distributions
 with **no post-selection correction**. `honest=False` selects and estimates on the full
 sample and sets an explicit caveat string in `extras` (and the CLI payload): the same noise
 that picked the instruments enters the p-values, which are optimistic to an uncontrolled
 degree. `outcome=None` runs selection only — discovery never reads the outcome.
 
-## SC donor selection protocol (ADH 2010)
+**A single instrument is not split.** It is not selected from anything, so all rows serve both
+steps. The split used to make the verdict a matter of the seed: with a full-sample F of 23 to 34 the
+same table was credible for 45 to 88% of seeds.
+
+## Synthetic control for one named unit (`natex donors`, ADH 2010)
 
 On a unit×time outcome matrix (`unit_time_matrix`: duplicate cells mean-aggregate, empty
 cells are NaN — never 0):
 
-1. **Balanced-donor rule (phase-3 rule):** candidates are units with finite outcomes at
-   **every** pre-`t0` time where the treated unit is observed; dropped candidates are counted
-   in `extras["n_dropped_incomplete"]`.
-2. **Pre-only scoring:** every complete candidate is scored against the treated
+1. **Donor rule:** candidates are units observed at the pre-`t0` times where the treated unit is
+   observed. A few holes (a tenth of the periods, rounded up; none with fewer than five periods)
+   are bridged along the average path of the complete units, using nothing from after `t0`, and
+   counted in `extras["n_bridged"]`. Units with more holes are dropped and counted in
+   `extras["n_dropped_incomplete"]`. With 5% of the cells missing, 20 to 22 of 22 donors stay;
+   asking for complete series left 10 to 14.
+2. **Pre-only scoring:** every remaining candidate is scored against the treated
    pre-trajectory over the common pre times — RMSE (default) or Pearson correlation
    (NaN when < 3 common points, never fabricated). Scoring, ranking, and weight fitting read
    **only pre-`t0` columns**; the post period is the estimation target. This inherent SC use
    of pre-period outcomes is a documented method property, enforced by mutation tests
    (multiplying every post outcome by 10 leaves scores/donors/weights bitwise unchanged).
-3. **Simplex fit:** the top `n_donors` (default: all complete candidates) get weights from
-   `estimate.simplex.fit_simplex_weights` — the deterministic SLSQP fitter extracted verbatim
-   from `did/controls.py`, keeping the phase-3 **scale-normalized SSE** objective (audit
-   item 24: SLSQP's absolute accuracy threshold stalls on raw-scale outcomes) and the
-   `MISSING_W_TOL = 0.1` counterfactual convention (missing-donor weight mass ≤ 0.1 →
-   renormalize; beyond → NaN, never a silently zeroed time).
+3. **Simplex fit:** the top `n_donors` (default: all candidates) get weights `w ≥ 0`, `Σw = 1`
+   from `estimate.simplex.fit_simplex_weights`, the fitter shared with `did/controls.py`:
+   non-negative least squares after the donors' average of each period has been subtracted from
+   target and donors. Because the weights add up to one, that changes nothing in the problem, and
+   neither units nor the common level can stall the solver any more. (The earlier SLSQP fit
+   stopped at equal weights when levels were large: squared error 53 instead of 3.4 at a level of
+   10,000.) Counterfactuals keep the `MISSING_W_TOL = 0.1` convention (missing-donor weight mass
+   ≤ 0.1 → renormalize; beyond → NaN, never a silently zeroed time).
 4. **Effect:** counterfactual over all times, gap `y_treated − y0_hat`, pre/post RMSPE and
-   post-period mean ATT. Failure paths: no complete candidate / treated unobserved pre-`t0`
+   post-period mean ATT. Failure paths: no usable candidate / treated unobserved pre-`t0`
    → `att_post = NaN`, `pre_rmspe = +inf` (never 0), reason in `extras["failure"]`; no
    defined post period → NaN ATT, `post_rmspe = +inf`.
-5. **In-space placebo (`sc_placebo_test`):** every complete donor candidate is refit as
+5. **In-space placebo (`sc_placebo_test`):** every usable donor candidate is refit as
    pseudo-treated under the **identical selection rule** (same `n_donors`, same scoring —
    audit item 5 matched shapes), with the treated unit's row deleted from every placebo panel
    so its real post-period effect never contaminates a placebo counterfactual. The statistic
@@ -197,6 +311,66 @@ cells are NaN — never 0):
    usable placebos — or an undefined treated ratio — gives `p = NaN`, never a fake 1.0.
    The whole donor path is deterministic: no rng anywhere.
 
+Here the mix must match the treated unit's *level* as well as its movements, as in ADH.
+
+## Synthetic controls for a whole table (`natex survey`, family `sc`)
+
+The policies are read as in the [difference-in-differences family](suddds.md): who took up what,
+and when. A user can also declare `treated_unit` and `t0`.
+
+1. **One mix per treated unit.** Averaging several treated states into one series that starts
+   with the first of them mixes dates and makes an unusually smooth series. Every treated unit
+   gets its own mix of the 60 most similar units without the policy. It needs at least five
+   periods before its start and one after it; units with fewer are left out and counted in a
+   caveat. Of more than 30 that qualify, 30 are drawn at random.
+2. **Levels are removed.** Every unit is measured from its own mean before the start, so the
+   answer does not depend on offsets: it is the same at a level of 0 and of 100,000.
+3. **Effect**: the average gap after each unit's own start; units count by their periods after it.
+4. **p-value.** The same dates are handed to other sets of as many units, treated and untreated
+   alike, and everything is fitted again with all remaining units as donors. If the policy did
+   nothing, the real set is just one of these, so the size is right for any number of treated
+   units. The statistic is
+
+   ```
+   |average gap after| / sqrt(mean squared gap before + squared typical noise)
+   ```
+
+   where the typical noise is the median gap of single untreated units. All other sets are tried
+   when there are few, else 99 to 299 random ones (at most 10,000 fits per policy).
+5. **Corrections.** The statistic has no unit, so each outcome is compared with the largest value
+   a placebo set reaches in *any* outcome; policies are then corrected with Benjamini-Hochberg.
+   The threshold is .10, because with 20 units nothing smaller than 1/20 exists; the interval
+   covers 90% for the same reason.
+6. **Checks**, each passed, failed, or not computable:
+   * *followed before*: the mix misses the treated units before the start by no more than twice
+     what is usual, or by less than a quarter of the effect;
+   * *drift continued*: the drift of the gap before the start, measured on early periods left out
+     of the fit, explains at most 40% of the effect if it goes on;
+   * *nothing at an earlier date*: pretending an earlier start finds nothing;
+   * *no single donor* and *no single treated unit*: half of the effect stays without the most
+     important one.
+
+| Verdict | When |
+|---|---|
+| credible | corrected p ≤ .10 and none of the first four checks failed |
+| design | the mix follows the treated units before the start, but no outcome clearly left it |
+| null | an outcome left its path but a check speaks against it, or no mix follows the treated units |
+| inconclusive | too few units for a p-value of .10, fewer than five placebos, or no unit with five periods before its start |
+
+**How well does it work?** Share of simulated tables without an effect at p ≤ .10 (22 units × 24
+periods, 300 to 600 tables each): .10 for one treated unit, .12 if the units wander, .11 for three
+treated units, .11 for eight; staggered dates .10 and .11. The family it replaces gave .09, .31
+and .61 for one, three and eight. The verdict "credible" adds the checks: .05 for one or three
+treated units, .08 for eight (20 to 26 units × 16 periods). In the same tables (every unit follows
+two common movements in its own way, plus noise with standard deviation .5) an effect of 2 in one
+unit is called credible in .69, of 3 in .83, and of 2 in three units in .86. The weak spot is a
+slow drift of the treated units that has nothing to do with the policy: .13 to .17 of such tables
+still pass with one treated unit.
+
+**For figures**: `artifacts["leads"]` as in the [did family](suddds.md), plus `placebo_gaps` (one
+row per other set of units), `statistic` and `placebo_statistics`, `donors` with their average
+weights, and `misfit_before` per unit in `unit_effects`.
+
 ## Hyperparameters and defaults
 
 | Parameter | Default | Notes |
@@ -207,12 +381,18 @@ cells are NaN — never 0):
 | `lam` | `"plugin"` | `"cv"` (rng-seeded; voids the sparsity guarantee) or explicit float. |
 | weak-F threshold | 10.0 | Heuristic convention, not Stock–Yogo (see above). |
 | `alpha` (2SLS/AR) | 0.05 | One α for Wald CI, J, and the AR set. |
-| `frac_discovery` | 0.5 | Honest split fraction. |
-| `n_donors` | `None` (all complete) | Top-k by pre-trend score otherwise. |
+| `frac_discovery` | 0.5 | Honest split fraction (of groups; pools of two or more). |
+| `MIN_GROUPS` | 10 | Independent draws below which an instrument is refused. |
+| `MANY_VALUES` | 10 | Repeated values, or levels of a category, from which on they name groups. |
+| `MAX_TREATMENTS` | 10 | Undeclared treatments followed up, the most moved first. |
+| `n_donors` | `None` (all candidates) | Top-k by pre-trend score otherwise. |
 | `scoring` | `"rmse"` | `"corr"` available; NaN keys rank last. |
 | `exclude_poor_fit` | `None` | Opt-in ADH poor-pre-fit exclusion multiplier. |
 | min usable placebos | 5 | Below it `p = NaN` (phase-3 policy). |
 | `MISSING_W_TOL` | 0.1 | Counterfactual missing-mass renormalization tolerance. |
+| `MIN_BEFORE`, `MAX_MISSING` | 5 periods, 0.1 | Early periods needed for a mix; share of holes a donor may have. |
+| `MAX_DONORS`, `MAX_TREATED` | 60, 30 | Survey family: donors per mix, treated units that get one. |
+| `LEVEL`, `MAX_DRIFT` | 0.90, 0.4 | Survey family: interval, share of the effect a continued drift may explain. |
 
 ## Out of scope (Springer roadmap) and deviations
 
@@ -229,8 +409,8 @@ Documented, never silently dropped:
 4. **No covariate V-weights in SC** (same deviation as phase 3): outcome-only pre fit. On
    Prop 99 the fit still concentrates on ADH's published donors (below), but the placebo
    ranking differs from ADH's figure (below).
-5. **Matrix-completion / elastic-net SC variants and staggered adoption** — out of scope
-   (spec non-goals this phase).
+5. **Matrix-completion / elastic-net SC variants** — out of scope. Staggered adoption is handled
+   by the survey family: every treated unit has its own date and mix.
 6. **`lam="cv"`** is provided but caveated (voids the plug-in sparsity guarantee).
 
 ## Prop 99 backtest — reconciliation notes (2026-07-11)
@@ -244,13 +424,16 @@ California, t0 = 1989, scoring = "rmse", deterministic).
   Utah (~65) match California's *shape* but not its *level*, so raw pre-RMSE screens them
   out; the **simplex fit, which can mix levels, recovers them**: full-pool nonzero weights
   Utah .394, Montana .232, Nevada .205, Connecticut .109, New Hampshire .045, Colorado .015 —
-  summed weight on the ADH five = 0.955, and the same four heavyweights as the phase-3 SuDDDS
-  synthetic control. Screening and weighting answer different questions; use `n_donors=None`
-  when the pool is small enough to fit whole.
+  summed weight on the ADH five = 0.955. Screening and weighting answer different questions; use
+  `n_donors=None` when the pool is small enough to fit whole.
 * **Effect:** `att_post = −19.51` (full pool; −22.65 at n_donors = 8), matching the canonical
-  ADH average gap through 2000 (~−19) and the phase-3 finding. The thesis Table 6.1 value
-  −8.96 reflects a shorter effective post window — the same reconciliation as
-  [the SuDDDS card](suddds.md).
+  ADH average gap through 2000 (~−19). The thesis Table 6.1 value −8.96 reflects a shorter
+  effective post window — the same reconciliation as [the SuDDDS card](suddds.md).
+* **The survey's family on the same table** (measured 2026-12-30) removes levels first and gets
+  −11.1 packs (90% interval −26 to 4; p = .21): a design, but no clear effect on sales, and the
+  drift from before 1989 would explain half of it. Matching the level or only the movements is a
+  choice, and on this panel it matters. Over all five outcomes the price of cigarettes stands
+  out: +33 cents (18 to 49, corrected p = .026); the law itself raised the tax by 25 cents.
 * **Placebo:** all 38 placebos usable, 0 skipped; California's RMSPE ratio ranks 3/39 in both
   variants → p = 3/39 ≈ 0.077, vs ADH's 1/39. The gap is our protocol's `exclude_poor_fit =
   None` plus the outcome-only fit: Missouri (ratio 23.9) and Virginia (19.8) out-rank CA

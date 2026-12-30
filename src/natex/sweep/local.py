@@ -27,7 +27,8 @@ from scipy import stats
 from natex.sweep.breaks import row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
-MIN_SIDE = 10
+MIN_SIDE = 10  # rows
+MIN_VALUES = 5  # different values: ten people of one age do not show a trend
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,9 @@ def pick_bandwidth(
     if min(dl.size, dr.size) < least:
         return float("nan")
     need = min(2 * least, dl.size, dr.size)
-    narrow = float(max(dl[need - 1], dr[need - 1])) * (1 + 1e-9)
+    vl, vr = np.unique(dl), np.unique(dr)
+    few = min(MIN_VALUES, vl.size, vr.size)
+    narrow = float(max(dl[need - 1], dr[need - 1], vl[few - 1], vr[few - 1])) * (1 + 1e-9)
     wide = max(float(min(dl[-1], dr[-1])) * (1 + 1e-9), narrow)
     widest = max(wide, 0.5 * float(max(dl[-1], dr[-1])))
     if widest <= narrow * 1.01:

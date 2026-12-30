@@ -414,3 +414,30 @@ def test_placebo_kink_grid_reports_its_minimum_attainable_calibrated_p():
     nothing = placebo_kinks(y, x, (9.0,), bandwidth=0.6)  # no data near the cutoff
     assert nothing.n_evaluated == 0
     assert np.isnan(nothing.min_attainable_p)
+
+
+def test_placebo_windows_can_be_kept_clear_of_the_true_kink():
+    """A window that contains the declared date sees its kink: about a third of the "false"
+    rejections were true ones, and they beat the headline in short series."""
+    t = np.arange(120.0)
+    shifted = np.r_[np.arange(12.0, 52.0, 4.0), np.arange(68.0, 108.0, 4.0)]
+    across, clear = [], []
+    for seed in range(12):
+        y = 0.05 * t + 0.3 * np.maximum(t - 60, 0) + np.random.default_rng(seed).normal(size=120)
+        across.append(placebo_kinks(y, t, shifted, bandwidth=30.0).empirical_size)
+        clear.append(placebo_kinks(y, t, shifted, bandwidth=30.0, true_cutoff=60.0).empirical_size)
+    assert np.mean(across) > 0.25
+    assert np.mean(clear) < 0.13
+    on_it = placebo_kinks(y, t, (60.0,), bandwidth=30.0, true_cutoff=60.0).placebos[0]
+    assert np.isnan(on_it.estimate) and on_it.reason  # nothing on its other side
+
+
+def test_exact_zero_placebos_count_as_no_change():
+    """An exact schedule: nothing at the shifted cutoffs is the strongest contrast there is."""
+    wage = np.arange(0.0, 100.0, 0.25)
+    benefit = 2 + 0.5 * wage + 1.5 * np.maximum(wage - 40, 0)
+    headline = regression_kink(benefit, wage, policy_kink=1.0, cutoff=40.0, bandwidth=15.0)
+    grid = placebo_kinks(benefit, wage, (15.0, 20.0, 60.0, 70.0), bandwidth=15.0)
+    assert headline.reduced_form == pytest.approx(1.5) and headline.reduced_form_se == 0.0
+    assert [p.estimate for p in grid.placebos] == [0.0] * 4
+    assert placebo_calibrated_p(headline, grid) == pytest.approx(1 / 5)

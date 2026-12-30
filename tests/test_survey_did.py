@@ -1,0 +1,528 @@
+"""The difference-in-differences family: every layout, every policy, every outcome."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+
+import numpy as np
+import pandas as pd
+import pytest
+from survey_helpers import run_family
+
+from natex.survey.figures import render_family_figures
+
+STATES = [f"s{i:02d}" for i in range(24)]
+ADOPTERS = STATES[1:18:3]  # six of 24
+YEARS = np.arange(1995, 2011)
+
+
+def panel(effect: float = 3.0, seed: int = 0, drift: float = 0.0, start: int = 2004,
+          persistent: float = 0.0) -> pd.DataFrame:
+    """24 states, 16 years; six get a law in 2004 and their wages rise by ``effect``."""
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(scale=0.8, size=(24, 16))
+    for j in range(1, 16):
+        noise[:, j] = persistent * noise[:, j - 1] + np.sqrt(1 - persistent**2) * noise[:, j]
+    ever = np.isin(STATES, ADOPTERS)[:, None]
+    law = ever & (YEARS >= start)
+    wage = (rng.normal(20, 2.5, 24)[:, None] + np.cumsum(rng.normal(0.3, 0.5, 16)) + noise
+            + effect * law + drift * ever * (YEARS - 1995))
+    d = pd.DataFrame({"state": np.repeat(STATES, 16), "year": np.tile(YEARS, 24)})
+    return d.assign(treated=np.repeat(ever, 16).astype(int),
+                    post=(d["year"] >= start).astype(int), law=law.ravel().astype(int),
+                    wage=wage.ravel())
+
+
+# ---------------------------------------------------------------------------------------
+# the same experiment written down in different ways
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("columns, policy", [
+    (["state", "year", "law"], "law"),
+    (["state", "year", "treated", "post", "law"], "law"),
+    (["state", "year", "treated", "post"], "treated (2004)"),
+    (["state", "year", "exempt"], "end of exempt"),
+    (["state", "year", "treated"], "(none recorded)"),  # who, but not when: searched
+    (["year", "treated", "post", "law"], "law"),  # no state names: two groups over time
+])
+def test_the_same_law_is_found_in_every_layout(columns, policy):
+    d = panel().assign(exempt=lambda x: 1 - x["law"])
+    r = run_family(d[[*columns, "wage"]], "did")
+    k = r.key_numbers
+    assert r.status == "credible", r.reason
+    assert (k["policy"], k["outcome"], k["date"]) == (policy, "wage", "2004")
+    assert k["ci_low"] < 3.0 < k["ci_high"] and k["p_value"] < 0.01
+
+
+def test_two_waves_of_shops():
+    """The textbook table: 60 shops, one state raises the minimum wage between two visits."""
+    rng = np.random.default_rng(1)
+    d = pd.DataFrame([(f"shop{i:02d}", "NJ" if i < 20 else "PA", w)
+                      for i in range(60) for w in (1992, 1993)], columns=["shop", "state", "wave"])
+    d["law"] = ((d["state"] == "NJ") & (d["wave"] == 1993)).astype(int)
+    d["staff"] = np.repeat(rng.normal(20, 3, 60), 2) + 4 * d["law"] + rng.normal(0, 1.5, 120)
+    r = run_family(d, "did")
+    assert r.status == "credible", r.reason
+    assert r.key_numbers["ci_low"] < 4.0 < r.key_numbers["ci_high"]
+    # sixty shops, but only two states: that must be said
+    assert any("only two values" in c for c in r.diagnostics["caveats"])
+
+
+@pytest.mark.parametrize("columns", [
+    ["year", "near", "y81", "near_y81"],  # with the product, as in regression tables
+    ["year", "near"],  # only the place: the later wave is "after"
+])
+def test_two_groups_and_two_waves_give_the_textbook_number_and_its_limits(columns, tmp_path):
+    """Houses near a planned incinerator and elsewhere, sold in 1978 and 1981. The classical
+    difference in differences is reported, but two places cannot prove anything."""
+    rng = np.random.default_rng(4)
+    d = pd.DataFrame({"year": rng.choice([1978, 1981], 320), "near": rng.integers(0, 2, 320)})
+    d["y81"] = (d["year"] == 1981).astype(int)
+    d["near_y81"] = d["near"] * d["y81"]
+    d["price"] = 80 - 18 * d["near"] + 20 * d["y81"] - 12 * d["near_y81"] + rng.normal(0, 9, 320)
+    d["rooms"] = rng.normal(6, 1, 320)
+    d["y81_rooms"] = d["y81"] * d["rooms"]  # another regression column: no outcome
+    kept = {}
+    r = run_family(d[[*columns, "price", "rooms", "y81_rooms"]], "did", artifacts=kept)
+    assert r.diagnostics["searched"]["outcomes"] == ["price", "rooms"]
+    assert r.diagnostics["columns"]["y81_rooms"] == "rooms, set to zero in other periods"
+    cells = d.groupby(["near", "y81"])["price"].agg(["mean", "var", "size"])
+    m = cells["mean"]
+    number = (m[1, 1] - m[1, 0]) - (m[0, 1] - m[0, 0])
+    se = np.sqrt((cells["var"] / cells["size"]).sum())
+    k = r.key_numbers
+    assert (k["outcome"], k["n_treated"], k["n_control"]) == ("price", 1, 1)
+    assert k["effect"] == pytest.approx(number)
+    assert (k["ci_low"], k["ci_high"]) == pytest.approx((number - 1.96 * se, number + 1.96 * se))
+    assert r.status == "inconclusive" and np.isnan(k["p_value"])
+    assert "only two groups" in r.reason and "lower in near = 1" in r.reason
+    figs, _ = render_family_figures("did", kept, tmp_path)
+    assert figs and all((tmp_path / f).exists() for f in figs.values())
+
+
+def _two_waves(group: str) -> pd.DataFrame:
+    """200 people asked twice; the wages of one group catch up in between."""
+    rng = np.random.default_rng(3)
+    d = pd.DataFrame({"person": np.repeat(np.arange(200), 2), "year": np.tile([1978, 1985], 200)})
+    member = np.repeat(rng.integers(0, 2, 200), 2)
+    later = (d["year"] == 1985).to_numpy()
+    d[group], d["south"] = member, np.repeat(rng.integers(0, 2, 200), 2)
+    d["wage"] = (np.repeat(rng.normal(20, 3, 200), 2) + 1.5 * later - 2 * member
+                 + 1.2 * member * later + rng.normal(0, 1, 400))
+    return d
+
+
+def test_a_gap_that_changed_between_two_waves_is_no_experiment_by_itself():
+    """Women caught up with men between two interviews: true, but nobody treated the women.
+    With a column that names a treated group, or a declared one, it is the textbook design."""
+    r = run_family(_two_waves("female"), "did")
+    k = r.key_numbers
+    assert r.status == "inconclusive", r.reason
+    assert (k["group"], k["outcome"], k["policy"]) == ("female = 1", "wage", "(none recorded)")
+    assert k["ci_low"] < 1.2 < k["ci_high"] and k["p_value"] < 0.05
+    assert "nothing in the table says" in r.reason and "declare it as the treatment" in r.reason
+    assert r.reason.startswith("From 1985 on, the average of wage is 1 higher in female = 1")
+    assert r.diagnostics["columns"]["female"] == "a fixed group: says who, but not when"
+    for d, how in ((_two_waves("treated"), {}), (_two_waves("female"), {"treatment": "female"})):
+        r = run_family(d, "did", **how)
+        assert r.status == "credible", r.reason
+        assert r.key_numbers["policy"].endswith("(1985)")
+        assert "too few earlier periods" in r.reason
+        # the other attributes are not tried as policies when one column is the treatment
+        assert {p["policy"] for p in r.diagnostics["pairs"]} == {r.key_numbers["policy"]}
+
+
+def _workers(rng: np.random.Generator) -> pd.DataFrame:
+    """150 people over 8 years. Everybody works in one of three branches and sometimes changes;
+    nothing ever happens to the wages."""
+    branch = rng.integers(0, 3, (150, 1)) * np.ones((1, 8), dtype=int)
+    for j in range(1, 8):
+        move = rng.random(150) < (0.25 if j == 3 else 0.05)  # many leave in 1983
+        branch[:, j] = np.where(move, (branch[:, j - 1] + rng.integers(1, 3, 150)) % 3,
+                                branch[:, j - 1])
+    d = pd.DataFrame({"person": np.repeat(np.arange(150), 8), "year": np.tile(range(1980, 1988), 150)})
+    for i, name in enumerate(("farm", "public", "trade")):
+        d[name] = (branch.ravel() == i).astype(int)
+    return d.assign(wage=(rng.normal(20, 3, (150, 1)) + rng.normal(size=(150, 8))).ravel())
+
+
+def test_a_change_of_job_has_no_effect_on_the_job():
+    """Who starts to work in trade stops working on a farm. That was "credible" once."""
+    r = run_family(_workers(np.random.default_rng(0)), "did")
+    assert r.status in ("design", "null", "inconclusive"), r.reason
+    assert not any({p["policy"].removeprefix("change in "), p["outcome"]} <= {"farm", "public", "trade"}
+                   for p in r.diagnostics.get("pairs", []))
+
+
+def test_people_who_switch_by_themselves_are_no_group_to_search_for():
+    """The scan would list exactly those who left the farms: nobody chose them but themselves.
+    With their villages in the table, a village where take-up changed is a group."""
+    rng = np.random.default_rng(1)
+    d = _workers(rng)
+    r = run_family(d, "did")
+    assert r.diagnostics["searched"]["take_up_scans"] == []
+    assert any("farm" in c and "own decision" in c for c in r.diagnostics["caveats"])
+    d["village"] = "v" + (d["person"] % 15).astype(str).str.zfill(2)
+    hit = (d["village"] < "v03") & (d["year"] >= 1984)
+    d["farm"] = np.where(hit, 1, d["farm"])  # everybody there has to work on the farm
+    r = run_family(d[["person", "village", "year", "farm", "wage"]], "did", q=39)
+    scan, = r.diagnostics["searched"]["take_up_scans"]
+    assert (scan["group"], scan["date"]) == ("village = v00, v01 or v02", 1984)
+    r = run_family(d[["person", "year", "farm", "wage"]], "did", treatment="farm")
+    assert len(r.diagnostics["searched"]["take_up_scans"]) == 1  # because the user asks for it
+
+    # asked for or not, the villages are the group; and what a job is not compared with is said
+    for job in ("farm", "public", "trade"):
+        d[job] = np.where(hit, int(job == "farm"), d[job])
+    searched = run_family(d, "did", treatment="farm", q=39).diagnostics["searched"]
+    assert searched["take_up_scans"][0]["group"] == "village = v00, v01 or v02"
+    assert searched["not_compared"] == {
+        "change in farm": dict.fromkeys(("public", "trade"), "another answer to the same question")}
+
+
+def test_a_short_table_without_a_policy_says_what_is_missing():
+    """Ten districts, seven years, no column about any policy: nothing to test."""
+    d = panel()[lambda x: x["state"].isin(STATES[:10]) & (x["year"] < 2002)][["state", "year"]]
+    d["wage"] = np.random.default_rng(0).normal(20, 1, len(d))
+    r = run_family(d, "did")
+    assert r.status == "inconclusive"
+    assert r.reason.startswith("no column records a policy that some units took up, and the table")
+
+
+def test_a_before_and_after_column_is_called_by_its_name():
+    """The published table of benefit increases knows no year, only a column 'afchnge'."""
+    rng = np.random.default_rng(5)
+    d = pd.DataFrame({"afchnge": rng.integers(0, 2, 400), "highearn": rng.integers(0, 2, 400)})
+    d["afhigh"] = d["afchnge"] * d["highearn"]
+    d["ky"] = 1  # one state only: a column without any difference is no policy
+    d["ldurat"] = 1 + 0.3 * d["highearn"] + 0.2 * d["afhigh"] + rng.normal(0, 0.5, 400)
+    r = run_family(d, "did", time="afchnge", outcomes=("ldurat",))
+    assert r.status == "inconclusive" and np.isfinite(r.key_numbers["effect"])
+    assert r.key_numbers["date"] == "afchnge = 1" and "From afchnge = 1 on" in r.reason
+    assert r.diagnostics["columns"]["ky"] == "the same in every row"
+    assert not r.diagnostics["searched"]["take_up_scans"]
+
+
+def test_interviews_with_new_people_every_year():
+    """Nobody is followed, but their states are: averaged to one number per state and year."""
+    rng = np.random.default_rng(2)
+    d = panel(effect=0.0)
+    d = d.loc[d.index.repeat(4)].reset_index(drop=True)
+    d["wage"] = d["wage"] + 3 * d["law"] + rng.normal(0, 2, len(d))
+    d.insert(0, "person", [f"p{i:04d}" for i in range(len(d))])
+    r = run_family(d[["person", "state", "year", "law", "wage"]], "did")
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (6, 18)
+    assert r.key_numbers["ci_low"] < 3.0 < r.key_numbers["ci_high"]
+
+
+def test_firms_that_enter_late_do_not_make_the_panel_untestable():
+    """A third of 150 firms appears only later. Handing the grant to other firms at random then
+    always hits one that was not there before, and no p-value could be computed."""
+    rng = np.random.default_rng(3)
+    firm, year = np.repeat(np.arange(150), 6), np.tile(np.arange(1990, 1996), 150)
+    start = np.where(np.arange(150) < 45, 1992 + np.arange(150) % 3, 9999)
+    d = pd.DataFrame({"firm": firm, "year": year, "grant": (year >= start[firm]).astype(int)})
+    d["scrap"] = (rng.normal(8, 2, 150)[firm] + 0.4 * (year - 1990) + rng.normal(0, 1, len(d))
+                  - 1.5 * d["grant"])
+    enters = np.where(rng.random(150) < 0.35, rng.integers(1991, 1994, 150), 1990)
+    d = d[year >= enters[firm]]
+    r = run_family(d, "did")
+    assert r.status == "credible", r.reason
+    k = r.key_numbers
+    assert k["ci_low"] < -1.5 < k["ci_high"] and k["ci_high"] - k["ci_low"] < 1.0
+    assert k["n_treated"] >= 25 and k["n_control"] >= 60
+    lost, = (c for c in r.diagnostics["caveats"] if "not observed before" in c)
+    assert re.match(r"grant: left out \d+ of its \d+ treated firm values and \d+ of the 105 others",
+                    lost)
+    alone = next(c for c in r.diagnostics["checks"].items() if c[0] == "no single group")
+    assert alone[1]["passed"] is True
+
+
+def test_a_dose_set_by_rule_gives_the_effect_per_unit_of_dose():
+    d = panel(effect=-5.0)
+    d["min_wage"] = 5 + 0.1 * (d["year"] - 1995) + 2.5 * d["law"]
+    r = run_family(d[["state", "year", "min_wage", "wage"]], "did")
+    assert r.status == "credible", r.reason
+    assert r.key_numbers["policy"] == "higher min_wage"
+    assert r.key_numbers["dose"] == pytest.approx(2.5)
+    assert r.key_numbers["effect_per_dose"] == pytest.approx(-2.0, abs=0.25)
+
+
+def test_the_helper_columns_of_a_published_panel_do_not_get_in_the_way():
+    """Such tables carry dummies for every year and state, the change and the lag of the
+    policy, logs and trends. All of them used to be crossed and tested as policies."""
+    d = panel()
+    by = d.groupby("state")["law"]
+    d = d.assign(claw=by.diff(), law_1=by.shift(1), t=d["year"] - 1994,
+                 since=(d["year"] - 2003).clip(lower=0) * d["law"], area=d["state"].str[1:],
+                 age=d["year"] - 1950 + d["state"].str[1:].astype(int), code=3 + 4 * d["law"],
+                 **{f"y{y}": (d["year"] == y).astype(int) for y in YEARS[1:]},
+                 **{f"d_{s}": (d["state"] == s).astype(int) for s in STATES})
+    r = run_family(d.drop(columns=["treated", "post"]), "did")
+    assert r.status == "credible", r.reason
+    assert r.diagnostics["searched"]["policies"] == ["law"]
+    assert [p["outcome"] for p in r.diagnostics["pairs"]] == ["wage"]
+    skipped = r.diagnostics["searched"]["not_compared"]["law"]
+    assert set(skipped) == {"since", "age"} and "nowhere by itself" in skipped["age"]
+    k = r.key_numbers
+    assert (k["date"], k["n_treated"], k["n_control"], k["n_pairs"]) == ("2004", 6, 18, 1)
+
+
+def test_an_outcome_that_exists_only_where_another_policy_always_was_is_compared():
+    """Dues exist only in the 14 states with a union, most of which always had one. In the
+    states without a union they never change, and only those were looked at."""
+    d = panel()
+    union = (d["state"] < "s12") | (d["state"].isin(["s12", "s14"]) & (d["year"] >= 2000))
+    d["union"] = union.astype(int)
+    d["dues"] = d["union"] * d["wage"] / 10
+    r = run_family(d[["state", "year", "law", "union", "dues"]], "did")
+    tried = {(p["policy"], p["outcome"]) for p in r.diagnostics["pairs"]}
+    assert ("law", "dues") in tried and ("union", "dues") not in tried
+
+
+def test_a_second_law_is_kept_apart_only_where_the_comparison_survives():
+    d = panel()
+    late = d["state"].isin(ADOPTERS[:2]) & (d["year"] >= 2008)  # a later law in two adopters
+    d["late"] = late.astype(int)
+    d["wage"] += 9 * late
+    r = run_family(d[["state", "year", "law", "late", "wage"]], "did")
+    k = next(p for p in r.diagnostics["pairs"] if p["policy"] == "law")
+    assert (k["date"], k["n_treated"], k["n_control"]) == ("2004", 6, 18)
+    assert k["ci_low"] < 3.0 < k["ci_high"]
+    assert not any(c.startswith("law:") and "overlaps" in c for c in r.diagnostics["caveats"])
+
+    # nearly every state without the law gets another one instead: nobody is left to compare
+    # with after 2004, so that law stays in the comparison, and the report says so
+    d = panel()
+    other = ~d["state"].isin([*ADOPTERS, "s00", "s02"]) & (d["year"] >= 2000)
+    d["other"] = other.astype(int)
+    r = run_family(d[["state", "year", "law", "other", "wage"]], "did")
+    k = next(p for p in r.diagnostics["pairs"] if p["policy"] == "law")
+    assert (k["n_treated"], k["n_control"]) == (6, 18)
+    assert any("law: overlaps with other" in c for c in r.diagnostics["caveats"])
+
+
+def test_two_laws_on_the_same_day_cannot_be_told_apart_and_that_is_said():
+    d = panel()
+    d["ban"] = d["law"]
+    r = run_family(d[["state", "year", "law", "ban", "wage"]], "did")
+    assert r.key_numbers["n_pairs"] == 1
+    assert any("ban starts in the same units" in c for c in r.diagnostics["caveats"])
+
+
+def test_take_up_without_a_recorded_policy_is_searched():
+    """Only take-up is recorded, by some people and not others: the scan names who and when."""
+    rng = np.random.default_rng(3)
+    d = panel(effect=0.0)
+    d = d.loc[d.index.repeat(6)].reset_index(drop=True)
+    d["insured"] = (rng.random(len(d)) < 0.2 + 0.6 * d["law"]).astype(int)
+    d["wage"] = d["wage"] + 5 * d["insured"] + rng.normal(0, 1, len(d))
+    r = run_family(d[["state", "year", "insured", "wage"]], "did", q=19)
+    k = r.key_numbers
+    assert r.status == "credible", r.reason
+    assert (k["policy"], k["date"], k["n_treated"]) == ("change in insured", "2004", 6)
+    assert k["dose"] == pytest.approx(0.6, abs=0.05)
+    assert k["effect_per_dose"] == pytest.approx(5.0, abs=0.8)
+
+
+def test_many_columns_of_take_up_get_the_repetitions_their_correction_needs():
+    """Six yes/no columns that go on and off, one of them because of an unrecorded law."""
+    rng = np.random.default_rng(3)
+    d = panel(effect=0.0)[["state", "year", "law", "wage"]].query("2000 <= year <= 2007")
+    d = d.loc[d.index.repeat(6)].reset_index(drop=True)
+    for j in range(6):
+        d[f"yes{j}"] = (rng.random(len(d)) < 0.2 + 0.6 * d["law"] * (j == 5)).astype(int)
+    d = d.drop(columns="law")
+    found = {q: run_family(d, "did", q=q).diagnostics for q in (None, 19)}
+    assert found[None]["searched"]["policies"] == ["change in yes5"]
+    assert found[19]["searched"]["policies"] == []  # six times 1/20 is above 5%
+    assert not any("repetitions" in c for c in found[None]["caveats"])
+    assert any("at least 120 repetitions" in c for c in found[19]["caveats"])
+
+
+@pytest.mark.parametrize("time, unit", [("year", "wage per year"), ("week", "wage per week")])
+@pytest.mark.parametrize("recorded", [True, False])
+def test_a_change_of_slope_is_given_per_unit_of_time(time, unit, recorded):
+    """One of nine regions starts to pull away in period 12, by 1.5 more in every period."""
+    rng = np.random.default_rng(5)
+    regions, t = [f"r{i}" for i in range(9)], np.arange(1995, 2021) - (0 if time == "year" else 1994)
+    since = np.clip(np.arange(t.size) - 11, 0, None)
+    y = (rng.normal(20, 2, 9)[:, None] + np.cumsum(rng.normal(0.3, 0.3, t.size))
+         + rng.normal(scale=0.5, size=(9, t.size)))
+    y[4] += 1.5 * since
+    d = pd.DataFrame({"region": np.repeat(regions, t.size), time: np.tile(t, 9), "wage": y.ravel()})
+    if recorded:
+        d["law"] = ((d["region"] == "r4") & (np.tile(since, 9) > 0)).astype(int)
+    r = run_family(d, "did")
+    trend = next(p for p in r.diagnostics["pairs"] if p["kind"] == "trend"
+                 and p["group"] == "region = r4" and np.isfinite(p["effect"]))
+    assert trend["effect"] == pytest.approx(1.5, abs=0.4)
+    assert trend["effect_in"] == unit
+
+
+# ---------------------------------------------------------------------------------------
+# what is no evidence
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_law_without_consequence_is_a_design_without_effect():
+    r = run_family(panel(effect=0.0)[["state", "year", "law", "wage"]], "did")
+    assert r.status == "design" and "no outcome clearly moved" in r.reason
+    assert r.key_numbers["p_value"] > 0.05
+
+
+def test_without_an_effect_the_verdict_rests_on_a_usable_comparison():
+    """The closest of four outcomes drifted apart before the law; the next one did not."""
+    d = panel(effect=0.0, seed=24)[["state", "year", "law"]]
+    rng = np.random.default_rng(24)
+    for k in range(4):
+        d[f"y{k}"] = (rng.normal(20, 2, (24, 1)) + np.cumsum(rng.normal(0.2, 0.4, 16))
+                      + rng.normal(size=(24, 16))).ravel()
+    kept = {}
+    r = run_family(d, "did", artifacts=kept)
+    assert r.status == "design", r.reason
+    assert r.diagnostics["pairs"][0]["outcome"] == "y3"
+    assert "parallel before: FAILED" in r.diagnostics["pairs"][0]["checks"]
+    assert (r.key_numbers["outcome"], kept["leads"][0]["outcome"]) == ("y1", "y1")
+    assert r.diagnostics["checks"]["parallel before"]["passed"] is True
+
+
+def test_a_change_for_everybody_has_nobody_to_compare_with():
+    d = panel(effect=0.0)
+    d["wage"] += 3.0 * d["post"]
+    r = run_family(d[["state", "year", "post", "wage"]], "did")
+    assert r.status == "inconclusive" and "no comparison group" in r.reason
+
+
+def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():
+    """No policy is recorded and no state broke away: that is a result, not a missing test."""
+    kept = {}
+    r = run_family(panel(effect=0.0)[["state", "year", "wage"]], "did", q=None, artifacts=kept)
+    assert r.status == "null" and "no group's outcome left the path" in r.reason
+    assert r.key_numbers["n_pairs"] == 48  # 24 states, a jump or a change of slope
+    assert np.isfinite(r.key_numbers["effect"]) and len(kept["leads"]) == 1
+
+
+@pytest.mark.parametrize("seed", [234, 151, 187])
+def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
+    """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
+    history and still be of a size that many states show."""
+    rng = np.random.default_rng(seed)
+    growth = 0.03 + 0.01 * rng.normal(size=(24, 1)) + np.cumsum(
+        0.004 * rng.normal(size=(24, 16)), axis=1)
+    d = panel()[["state", "year"]].assign(
+        capital=np.exp(np.cumsum(growth, axis=1) + rng.normal(9, 1, (24, 1))).ravel())
+    r = run_family(d, "did", q=None)
+    assert r.status == "null" and r.key_numbers["p_value"] <= 0.05
+    assert r.diagnostics["checks"]["placebo groups"]["passed"] is False
+    assert "left the path of the others in" in r.reason
+
+
+def test_groups_that_drift_apart_are_not_an_effect():
+    r = run_family(panel(effect=0.0, drift=0.3)[["state", "year", "law", "wage"]], "did")
+    assert r.status == "null", r.reason
+    assert "drifting away before" in r.reason
+
+
+@pytest.mark.parametrize("n_units, words", [(12, "with so few units"), (6, "too few units")])
+def test_too_few_units_say_nothing_either_way(n_units, words):
+    """One of 12 units: the largest effect of all is still only p = 1/12. The size of the
+    change is reported all the same."""
+    d = panel(effect=6.0)
+    keep = [ADOPTERS[0], *[s for s in STATES if s not in ADOPTERS][: n_units - 1]]
+    d = d[d["state"].isin(keep) & d["year"].between(2000, 2007)]
+    d = pd.concat([d, d], ignore_index=True)  # two people each, to have enough rows
+    r = run_family(d[["state", "year", "law", "wage"]], "did")
+    assert r.status == "inconclusive" and words in r.reason
+    assert r.key_numbers["effect"] == pytest.approx(6.0, abs=1.5)
+
+
+def test_noise_policies_are_rarely_credible():
+    """Six policies without any effect in each of 12 tables: at most two false alarms."""
+    status = Counter()
+    for seed in range(12):
+        rng = np.random.default_rng(100 + seed)
+        d = panel(effect=0.0, seed=seed, persistent=0.7)[["state", "year", "wage"]]
+        for j in range(6):
+            who = rng.choice(STATES, 7, replace=False)
+            d[f"law{j}"] = (d["state"].isin(who) & (d["year"] >= rng.integers(1999, 2008))
+                            ).astype(int)
+        status[run_family(d, "did", seed=seed).status] += 1
+    assert status["credible"] <= 2 and status["failed"] == 0
+
+
+# ---------------------------------------------------------------------------------------
+# all pairs, one correction, and what the user declared
+# ---------------------------------------------------------------------------------------
+
+
+def test_every_policy_meets_every_outcome_with_one_correction():
+    rng = np.random.default_rng(4)
+    d = panel()
+    d["ban"] = (d["state"].isin(STATES[0:20:4]) & (d["year"] >= 2001)).astype(int)
+    for j in range(4):
+        d[f"other{j}"] = rng.normal(size=len(d))
+    r = run_family(d[["state", "year", "ban", "law", "other0", "other1", "other2", "other3",
+                      "wage"]], "did")
+    rows = pd.DataFrame(r.diagnostics["pairs"])
+    assert set(zip(rows["policy"], rows["outcome"], strict=True)) == {
+        (p, o) for p in ("law", "ban") for o in ("other0", "other1", "other2", "other3", "wage")}
+    assert np.all(rows["corrected_p"] >= rows["p_value"] - 1e-12)
+    assert r.status == "credible"
+    assert (r.key_numbers["policy"], r.key_numbers["outcome"]) == ("law", "wage")
+    assert r.key_numbers["n_pairs"] == 10
+
+
+def test_policies_and_groups_are_read_without_the_outcome():
+    d = panel()[["state", "year", "treated", "post", "wage"]]
+    shuffled = d.assign(wage=np.random.default_rng(5).permutation(d["wage"]))
+    a, b = (run_family(x, "did").diagnostics for x in (d, shuffled))
+    assert a["searched"]["policies"] == b["searched"]["policies"]
+    assert a["columns"] == b["columns"]
+
+
+def test_a_state_with_the_law_from_the_start_is_set_aside():
+    d = panel()
+    d.loc[d["state"] == "s23", "law"] = 1
+    r = run_family(d[["state", "year", "law", "wage"]], "did")
+    assert r.status == "credible"
+    assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (6, 17)
+    assert any("1 of the state values left out" in c for c in r.diagnostics["caveats"])
+
+
+def test_a_declared_unit_and_date_compare_with_untreated_units_only():
+    """s01 is declared; the five other adopters must not serve as its comparison."""
+    d = panel()[["state", "year", "law", "wage"]]
+    r = run_family(d, "did", treated_unit="s01", t0=2004.0, unit="state", time="year")
+    assert r.key_numbers["n_treated"] == 1
+    assert r.key_numbers["policy"] == "declared treatment"
+    assert r.key_numbers["group"] == "state = s01" and r.key_numbers["date"] == "2004"
+    assert r.key_numbers["effect"] == pytest.approx(3.0, abs=1.0)
+
+
+def test_the_figure_data_belong_to_the_reported_pair():
+    art: dict = {}
+    r = run_family(panel()[["state", "year", "law", "wage"]], "did", artifacts=art)
+    lead = art["leads"][0]
+    assert lead["row"]["policy"] == r.key_numbers["policy"] == "law"
+    assert lead["effect"] == r.key_numbers["effect"]
+    after = lead["event_time"] >= 0
+    gap = np.average(lead["gap"][after], weights=lead["gap_n"][after])
+    assert gap == pytest.approx(r.key_numbers["effect"])
+    np.testing.assert_allclose(lead["treated"] - lead["expected"], lead["gap"], atol=1e-9)
+    units = lead["unit_effects"]
+    assert np.sum(units["treated"]) == 6 and len(units["unit"]) == 24
+    assert np.mean(units["effect"][units["treated"]]) == pytest.approx(gap)
+    assert abs(np.mean(units["effect"][~units["treated"]])) < 0.5
+
+
+def test_figures_are_drawn_from_the_reported_pair(tmp_path):
+    pytest.importorskip("matplotlib")
+    art: dict = {}
+    run_family(panel()[["state", "year", "law", "wage"]], "did", artifacts=art)
+    figures, reason = render_family_figures("did", art, tmp_path)
+    assert reason is None and set(figures) == {"pretrend", "effect_forest"}
+    assert all((tmp_path / f).exists() for f in figures.values())

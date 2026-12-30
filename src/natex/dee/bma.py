@@ -225,12 +225,10 @@ def buffered_stacking_weights(
         gp_direct = HeteroskedasticGP.fit(
             Xf[tr], tauf[tr], nvf[tr], rng=rng, n_restarts=n_restarts
         )
-        post_bias = gp_bias.posterior(Xf[te])
-        post_dir = gp_direct.posterior(Xf[te])
-        var_bias = np.maximum(np.diag(post_bias.cov), 0.0) + nvf[te]
-        var_dir = np.maximum(np.diag(post_dir.cov), 0.0) + nvf[te]
-        log_a[te] = _normal_logpdf(tauf[te], obsf[te] - post_bias.mean, var_bias)
-        log_b[te] = _normal_logpdf(tauf[te], post_dir.mean, var_dir)
+        post_bias = gp_bias.posterior(Xf[te], full_cov=False)
+        post_dir = gp_direct.posterior(Xf[te], full_cov=False)
+        log_a[te] = _normal_logpdf(tauf[te], obsf[te] - post_bias.mean, post_bias.var + nvf[te])
+        log_b[te] = _normal_logpdf(tauf[te], post_dir.mean, post_dir.var + nvf[te])
         fold_records.append(
             {
                 "fold": k,
@@ -268,7 +266,8 @@ class MixturePosterior:
     """Two-component mixture of GP posteriors with the audit-8 covariance."""
 
     mean: np.ndarray  # (m,) w mu_a + (1-w) mu_b
-    cov: np.ndarray  # (m, m) w Sa + (1-w) Sb + w(1-w)(mu_a-mu_b)(mu_a-mu_b)^T
+    var: np.ndarray  # (m,) the diagonal of ``cov``
+    cov: np.ndarray | None  # (m, m) w Sa + (1-w) Sb + w(1-w)(mu_a-mu_b)(mu_a-mu_b)^T
     w: float
     post_a: GPPosterior = field(repr=False)
     post_b: GPPosterior = field(repr=False)
@@ -296,7 +295,8 @@ def mixture_posterior(post_a: GPPosterior, post_b: GPPosterior, w: float) -> Mix
     """Analytic two-component mixture of ``post_a`` (debias) and ``post_b`` (direct).
 
     ``w`` is the weight on model A. NaN ``w`` (degenerate weighting upstream)
-    propagates NaN mean/cov -- never 0.0. Finite ``w`` outside [0, 1] raises.
+    propagates NaN mean/var/cov -- never 0.0. Finite ``w`` outside [0, 1]
+    raises. ``cov`` stays None when the components came without theirs.
     """
     w = float(w)
     if np.isfinite(w) and not 0.0 <= w <= 1.0:
@@ -305,19 +305,13 @@ def mixture_posterior(post_a: GPPosterior, post_b: GPPosterior, w: float) -> Mix
     mu_b = np.asarray(post_b.mean, dtype=float).ravel()
     if mu_a.shape != mu_b.shape:
         raise ValueError(f"posterior sizes differ: {mu_a.shape} vs {mu_b.shape}")
-    m = mu_a.shape[0]
-    if not np.isfinite(w):
-        return MixturePosterior(
-            mean=np.full(m, np.nan),
-            cov=np.full((m, m), np.nan),
-            w=w,
-            post_a=post_a,
-            post_b=post_b,
-        )
     diff = mu_a - mu_b
-    cov = w * post_a.cov + (1.0 - w) * post_b.cov + w * (1.0 - w) * np.outer(diff, diff)
+    cov = None
+    if post_a.cov is not None and post_b.cov is not None:
+        cov = w * post_a.cov + (1.0 - w) * post_b.cov + w * (1.0 - w) * np.outer(diff, diff)
     return MixturePosterior(
         mean=w * mu_a + (1.0 - w) * mu_b,
+        var=w * post_a.var + (1.0 - w) * post_b.var + w * (1.0 - w) * diff**2,
         cov=cov,
         w=w,
         post_a=post_a,
