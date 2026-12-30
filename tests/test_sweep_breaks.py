@@ -173,11 +173,56 @@ def test_tail_p_values_go_below_the_replica_grid_smoothly():
     assert 1 / 200 > far[0] > far[1] > far[2] > 0
 
 
+def _levels(x_levels, per_level, f, rng, sd=1.0):
+    x = np.repeat(np.arange(float(x_levels)), per_level)
+    return x, f(x) + rng.normal(0, sd, x.size)
+
+
+def test_a_dozen_averages_in_a_neat_row_are_no_proof():
+    """School years against anything: the averages may fall on a line with a small step by luck.
+    How much the people behind every average differ says that it is luck."""
+    rng = np.random.default_rng(0)
+    x, y = _levels(14, 40, lambda x: 0 * x, rng)
+    y -= np.repeat([y[x == v].mean() for v in range(14)], 40)  # averages without any noise ...
+    y += 0.02 * x + 0.15 * (x >= 8)  # ... but a step that 560 people cannot show
+    t = scan_breaks(x, y, rng, kinds=("jump",))["jump"]
+    assert t.p_value > 0.05
+
+
+def test_many_people_at_few_values_show_a_jump_clearly():
+    rng = np.random.default_rng(1)
+    clear = 0
+    for _ in range(12):
+        x, y = _levels(14, 150, lambda x: 0.03 * x + 0.5 * (x >= 8), rng)
+        t = scan_breaks(x, y, rng, kinds=("jump",), replicas=199)["jump"]
+        clear += t.p_value < 1e-4 and t.cutoff == 8
+    assert clear >= 9
+
+
+@pytest.mark.parametrize("kind", ["rows", "shares", "rare", "classes"])
+def test_few_values_give_no_false_alarms(kind):
+    """``classes``: everybody at one value shares a shock, so the rows are not independent."""
+    rng = np.random.default_rng(2)
+    false, runs = 0, 120
+    size = np.array([4, 8, 15, 40, 70, 110, 90, 60, 30, 15, 8, 5, 4])
+    x = np.repeat(np.arange(size.size, dtype=float), size)
+    for _ in range(runs):
+        if kind == "rows":
+            y = rng.standard_t(4, x.size)
+        elif kind == "classes":
+            y = np.repeat(rng.normal(0, 0.7, size.size), size) + rng.normal(size=x.size)
+        else:
+            y = (rng.random(x.size) < (0.4 if kind == "shares" else 0.05)).astype(float)
+        t = scan_breaks(x, y, rng, kinds=("jump",), replicas=99)["jump"]
+        false += t.p_value <= 0.05
+    assert false <= 0.12 * runs
+
+
 def test_scanner_is_reusable_for_many_outcomes_on_one_running_variable():
     x, y = _jump(n=500)
     b = bin_series(x)
-    scanner = BreakScanner(b.center, b.start, b.count)
-    one = scanner.scan(b.mean(y), np.random.default_rng(1))["jump"]
+    scanner = BreakScanner(b.center, b.start, b.count, index=b.index)
+    one = scanner.scan(b.mean(y), np.random.default_rng(1), rows=y)["jump"]
     two = scan_breaks(x, y, np.random.default_rng(1))["jump"]
     assert one.cutoff == two.cutoff and one.p_value == two.p_value
 

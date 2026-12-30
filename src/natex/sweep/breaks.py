@@ -18,10 +18,19 @@ break at every admissible position. The statistic is the information gain
 i.e. how much better the best curve WITH a break explains the data than the
 best curve of ANY flexibility without one.
 
-Null distribution. Wild bootstrap: replicas are drawn from a smooth curve plus
-sign-flipped residuals (heteroskedasticity-robust; AR recursion for serial
-data) and the ENTIRE search — smoothness, autocorrelation, position — is redone
-on every replica, so the p-value covers all of it. The curve is one step more
+The noise. The rows inside a position say how uncertain its average is. With a dozen
+positions (school years, ages, an integer score) this is most of what is known about the
+noise: twelve averages can fall on a line with a small step by luck. So the scatter inside
+the positions enters the residual sum of squares, as if it came from ``INSIDE`` more
+positions, unless the averages scatter more than it can explain (rows that share a shock
+are not independent); then, and for data ordered in time, only the averages count.
+
+Null distribution. Bootstrap: replicas are drawn from a smooth curve plus noise and the
+ENTIRE search — smoothness, autocorrelation, position — is redone
+on every replica, so the p-value covers all of it. The noise has the variance of the
+rows inside each position; it is binomial for shares, Poisson for counts, and made of
+sign-flipped residuals where only the averages count (heteroskedasticity-robust; with an
+AR recursion for serial data). The curve is one step more
 flexible than BIC chooses for the model that allows a break (choosing it
 without the break would let a real jump inflate the background and hide
 itself). For a jump the curve is that model with its jump taken out; for a kink,
@@ -59,6 +68,7 @@ MAX_BINS = 120
 # shares of the rows (going from 10% to 90% takes 4.4 times as many)
 S_WIDTHS = (0.035, 0.05, 0.07, 0.11)
 SHARP = 0.02  # p_sharp up to here: abrupt. Of S-curves that take 22% of the rows 1 to 4% pass
+INSIDE = MAX_BINS  # most weight of the scatter inside the positions, in positions
 LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
 
 
@@ -194,6 +204,24 @@ def _residualised(z: np.ndarray, q: np.ndarray, tolerance: float) -> np.ndarray:
     return np.where(good[:, None], res / np.where(good, norm, 1.0)[:, None], 0.0)
 
 
+@dataclass(frozen=True)
+class _Inside:
+    """What is known about the noise from within the positions, on the scale of the scan."""
+
+    kind: str  # "rows" | "shares" | "counts"
+    sums: np.ndarray  # squared deviations from the average of the position, per position
+    variance: float  # noise variance of a position with average weight
+    df: float  # degrees of freedom behind it
+    center: float  # raw value = center + spread * scaled value / root_w
+    spread: float
+    excess: float = 1.0  # scatter of the averages beyond that noise (variance ratio, >= 1)
+
+    @property
+    def weight(self) -> float:
+        """How many more positions this knowledge is worth."""
+        return float(min(self.df, INSIDE))
+
+
 @dataclass
 class _Model:
     """One smooth background; either with a possible break or with one S-curve added."""
@@ -225,6 +253,8 @@ class BreakScanner:
         max_df: int = 12,
         per_df: int = 6,
         cluster: tuple[np.ndarray, np.ndarray] | None = None,
+        index: np.ndarray | None = None,
+        counted: bool = False,
         at: float | None = None,
     ) -> None:
         """``per_df`` positions are needed for every degree of freedom of the background.
@@ -238,6 +268,10 @@ class BreakScanner:
         lasting differences between units are not mistaken for breaks. ``scan``
         needs the raw rows for that (``rows=``).
 
+        ``index`` is the bin of every row, for independent rows: ``scan`` then learns from
+        the raw rows how uncertain every average is. ``counted`` says that the values are
+        2 sqrt(count + 3/8), whose noise is known.
+
         ``at`` freezes the cutoff (chosen without looking at this outcome): the
         same test without a search over positions."""
         self.center = np.asarray(center, dtype=float)
@@ -247,6 +281,9 @@ class BreakScanner:
         self.kinds = kinds
         self.serial = serial
         self.cluster = cluster
+        self.index = index if cluster is None and not serial else None
+        self.counted = counted and not serial
+        self._inside: _Inside | None = None
         m = self.m = self.center.size
         n = self.n = float(self.count.sum())
         w = self.count if weights is None else np.asarray(weights, dtype=float)
@@ -302,8 +339,16 @@ class BreakScanner:
                             for mod in self.models], dtype=float)
 
     # -- likelihoods ---------------------------------------------------------------
-    def _ssr(self, y: np.ndarray, kinds: tuple[str, ...] | None = None):
-        """Residual sums of squares of every model with and without its best break."""
+    @property
+    def _size(self) -> float:
+        """Positions behind a likelihood, those that the scatter inside them is worth included."""
+        return self.m + (0.0 if self._inside is None else self._inside.weight)
+
+    def _ssr(self, y: np.ndarray, kinds: tuple[str, ...] | None = None,
+             more: float | np.ndarray = 0.0):
+        """Residual sums of squares of every model with and without its best break.
+
+        ``more`` is what the scatter inside the positions adds, a number per column of y."""
         kinds = self.kinds if kinds is None else kinds
         b = y.shape[1]
         shape = (len(self.models), b)
@@ -326,10 +371,11 @@ class BreakScanner:
                 j = g.argmax(axis=0)
                 where[kind][i] = j
                 broken[kind][i] = smooth[i] - g[j, cols]
-        return smooth, broken, where, (y**2).sum(axis=0)
+        return smooth + more, {k: v + more for k, v in broken.items()}, where, (
+            y**2).sum(axis=0) + more
 
     def _ic(self, ssr: np.ndarray, total: np.ndarray, extra: int, criterion: str) -> np.ndarray:
-        m = self.m
+        m = self._size
         k = self._k + extra
         if criterion == "bic":
             penalty = k * np.log(m)
@@ -350,12 +396,15 @@ class BreakScanner:
     def _replicas(
         self, y: np.ndarray, i: int, rng: np.random.Generator, b: int,
         broken: tuple[str, int] | None = None, curve: int | None = None,
-    ) -> np.ndarray:
-        """Null data: a smooth curve plus sign-flipped (AR-filtered or unit-wise) residuals.
+    ) -> tuple[np.ndarray, float | np.ndarray]:
+        """Null data, and the scatter inside its positions: a smooth curve plus noise.
+
+        The noise is that of the rows inside the positions if it is known; otherwise it is
+        made of sign-flipped (AR-filtered or unit-wise) residuals.
 
         The curve is model ``i``. With ``broken`` = (kind, index of the position) the model is
-        fitted together with that break, which is then taken out of the curve but not out of
-        the residuals. ``curve`` takes the curve from another model, fitted without a break.
+        fitted together with that break, which is then taken out of the curve (leaving the
+        average as it is) but not out of the residuals. ``curve`` takes the curve from another model, fitted without a break.
         """
         mod = self.models[i]
         design = self._design(y, i)
@@ -368,6 +417,10 @@ class BreakScanner:
         beta = np.linalg.lstsq(r, q.T @ v, rcond=None)[0]
         if curve is None:
             mean = design[:, :smooth] @ beta[:smooth]
+            if broken is not None:  # halfway between the two sides: the noise of shares and
+                w = self.root_w**2  # counts depends on their level
+                share = float(w @ self.regressors[kind][j]) / w.sum()
+                mean = mean + share * beta[smooth:] * self.root_w[:, None]
         else:
             other, rho = self._design(y, curve), self.models[curve].rho
             mean = other @ np.linalg.lstsq(_lag(other, rho), _lag(y, rho), rcond=None)[0]
@@ -379,10 +432,12 @@ class BreakScanner:
             np.add.at(parts, (at, unit), self._rows - fitted[at])
             parts *= (self.root_w * inflate / self.count)[:, None]
             signs = rng.integers(0, 2, size=(parts.shape[1], b)) * 2.0 - 1.0
-            return mean + parts @ signs
+            return mean + parts @ signs, 0.0
+        if self._inside is not None:
+            return self._noisy(mean[:, 0], ((v - lagged @ beta)[:, 0] * inflate) ** 2, rng, b)
         flips = rng.integers(0, 2, size=(self.m, b)) * 2.0 - 1.0
         if not self.serial:
-            return mean + (v - lagged @ beta) * inflate[:, None] * flips
+            return mean + (v - lagged @ beta) * inflate[:, None] * flips, 0.0
         left = y - design @ beta
         rho = self._autocorrelation(left[:, 0], design.shape[1] + (broken is not None))
         shocks = _lag(left, rho) * inflate[:, None] * flips
@@ -390,7 +445,57 @@ class BreakScanner:
         noise[0] = shocks[0] / np.sqrt(1.0 - rho**2)
         for t in range(1, self.m):
             noise[t] = rho * noise[t - 1] + shocks[t]
-        return mean + noise
+        return mean + noise, 0.0
+
+    def _noisy(self, mean: np.ndarray, left: np.ndarray, rng, b: int):
+        """Averages around ``mean`` with the noise of independent rows, and the scatter
+        inside. ``left`` are squared residuals of the observed averages: all there is to
+        learn from where a position has a single row."""
+        z, n = self._inside, self.count
+        if z.kind == "rows":
+            sd = np.sqrt((z.sums + left) / n)
+            draws = (np.sqrt(1 - 1 / n)[:, None] * rng.normal(size=(self.m, b))
+                     + np.sqrt(1 / n)[:, None] * (rng.integers(0, 2, (self.m, b)) * 2.0 - 1.0))
+            noise = sd[:, None] * draws * np.sqrt(z.excess)
+            return mean[:, None] + noise, z.weight * z.variance * rng.chisquare(z.df, b) / z.df
+        raw = z.center + z.spread * mean / self.root_w
+        if z.kind == "counts":
+            rate = np.clip((np.maximum(raw, 0) / 2) ** 2 - 3 / 8, 0, None)
+            drawn = 2 * np.sqrt(rng.poisson(rate[:, None], (self.m, b)) + 3 / 8)
+            base, inside = 2 * np.sqrt(rate + 3 / 8), z.variance
+        else:
+            base = np.clip(raw, 0, 1)
+            drawn = rng.binomial(n.astype(int)[:, None], base[:, None], (self.m, b)) / n[:, None]
+            inside = (n[:, None] * drawn * (1 - drawn)).sum(axis=0) / z.df / n.mean() / z.spread**2
+        drawn = base[:, None] + (drawn - base[:, None]) * np.sqrt(z.excess)
+        scaled = (drawn - z.center) / z.spread * self.root_w[:, None]
+        return scaled, z.weight * inside
+
+    def _look_inside(self, y: np.ndarray, rows: np.ndarray | None, center: float,
+                     spread: float) -> _Inside | None:
+        """The noise as the rows inside the positions show it, or None if it is unknown or
+        the averages scatter more than that."""
+        if self.counted:
+            z = _Inside("counts", np.zeros(self.m), 1.0 / spread**2, np.inf, center, spread)
+        elif self.index is None or rows is None or self.n - self.m < 30:
+            return None
+        else:
+            raw = np.asarray(rows, dtype=float)
+            mean = np.bincount(self.index, raw, self.m) / self.count
+            sums = np.bincount(self.index, (raw - mean[self.index]) ** 2, self.m)
+            unit = self.count.mean() * spread**2
+            df = self.n - self.m
+            z = _Inside("shares" if ((raw == 0) | (raw == 1)).all() else "rows", sums / unit,
+                        float(sums.sum()) / df / unit, df, center, spread)
+            if not z.variance > 1e-12:
+                return None  # everybody at one value gives the same answer
+        smooth, broken, _, total = self._ssr(y)
+        fits = [self._ic(b, total, 1, "bic")[:, 0] for b in broken.values()]
+        best = min(range(len(fits)), key=lambda i: np.where(self._easy, fits[i], np.inf).min())
+        i = int(np.where(self._easy, fits[best], np.inf).argmin())
+        left = max(self.m - self._k[i] - 2, 1.0)
+        excess = float(list(broken.values())[best][i, 0]) / left / z.variance
+        return None if excess > 1 + 2 * np.sqrt(2 / left) else replace(z, excess=max(1.0, excess))
 
     def _autocorrelation(self, e: np.ndarray, k: int) -> float:
         """Lag-one autocorrelation of residuals from ``k`` fitted terms, corrected for bias.
@@ -411,7 +516,8 @@ class BreakScanner:
         return float(min(rho + margin * np.sqrt((1.0 - rho**2) / room), 0.97))
 
     def _null_gain(self, y, kind: str, i: int, rng, b: int, use: np.ndarray, **null):
-        smooth, broken, _, total = self._ssr(self._replicas(y, i, rng, b, **null), (kind,))
+        drawn, more = self._replicas(y, i, rng, b, **null)
+        smooth, broken, _, total = self._ssr(drawn, (kind,), more)
         best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
 
@@ -436,8 +542,11 @@ class BreakScanner:
             return {k: untestable(k, "constant outcome", int(self.n)) for k in self.kinds}
         use_rows = self.cluster is not None and rows is not None
         self._rows = (np.asarray(rows, dtype=float) - y.mean()) / spread if use_rows else None
-        y = ((y - y.mean()) / spread * self.root_w)[:, None]
-        smooth, broken, where, total = self._ssr(y)
+        self._inside = None
+        center = float(y.mean())
+        y = ((y - center) / spread * self.root_w)[:, None]
+        self._inside = z = self._look_inside(y, rows, center, spread)
+        smooth, broken, where, total = self._ssr(y, more=0.0 if z is None else z.weight * z.variance)
         bic0, aic0 = (self._ic(smooth, total, 0, c)[:, 0] for c in ("bic", "aicc"))
         hidden = np.where(self._easy, 0.0, np.inf)  # models reserved for the sharpness check
         first = min(99, replicas)
@@ -458,7 +567,7 @@ class BreakScanner:
                         break
                     sup = np.r_[sup, self._null_gain(y, rng=rng, b=total_b - sup.size, **null)]
                 used = self._k[best] + 2
-                stretch = self.m / max(self.m - used, 1.0)
+                stretch = self._size / max(self._size - used, 1.0)
                 p = p_sharp = tail_p_value(sup, gain, stretch)
                 if p <= 0.05:
                     # the noise comes from the model with the break: around a smooth curve
@@ -476,6 +585,7 @@ class BreakScanner:
         y = np.asarray(ybar, dtype=float)
         if self.reason is not None or not np.ptp(y) > 0:
             return float("nan"), float("nan")
+        self._inside = None
         y = ((y - y.mean()) / np.ptp(y) * self.root_w)[:, None]
         _, broken, where, total = self._ssr(y)
         bic = self._ic(broken[kind], total, 1, "bic")[:, 0]
@@ -489,7 +599,9 @@ class BreakScanner:
         v = _lag(y, mod.rho)[:, 0]
         res = v - mod.q @ (mod.q.T @ v)
         profile = (res**2).sum() - (mod.breaks[kind] @ v) ** 2
-        s2 = max(float(profile[j]) / max(self.m - mod.q.shape[1] - 1, 1), 1e-300)
+        z = self._inside
+        more = 0.0 if z is None else z.weight * z.variance
+        s2 = max((float(profile[j]) + more) / max(self._size - mod.q.shape[1] - 1, 1), 1e-300)
         inside = np.flatnonzero((profile - profile[j]) / s2 <= LR_CRIT_95)
         at = self.position[j]
         left = int(self.count[:at].sum())
@@ -600,5 +712,5 @@ def row_scanner(
     if unit is not None and not serial:
         cluster = (b.index, np.unique(unit, return_inverse=True)[1])
     scanner = BreakScanner(b.center, b.start, b.count, end=b.end, serial=serial, kinds=kinds,
-                           cluster=cluster, at=at)
+                           cluster=cluster, index=b.index if unit is None else None, at=at)
     return scanner, b
