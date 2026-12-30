@@ -1,0 +1,135 @@
+"""The unknown-break scanner: finds planted jumps and kinks, stays quiet on smooth curves.
+
+The p-value must pay for everything that was searched: every cutoff AND every
+smoothness of the background curve. Sizes here are deliberately small; the
+calibration table in the method card was produced with the same functions.
+"""
+
+import numpy as np
+import pytest
+
+from natex.sweep.breaks import BreakScanner, bin_series, scan_breaks, tail_p_value
+
+
+def _jump(n=600, size=1.2, c=0.6, seed=0):
+    rng = np.random.default_rng(seed)
+    x = rng.random(n)
+    return x, 2 * x + size * (x >= c) + rng.normal(size=n)
+
+
+def test_bins_never_split_ties_and_keep_every_row():
+    x = np.r_[np.repeat([1.0, 2.0, 3.0], 50), np.linspace(4, 9, 400)]
+    b = bin_series(x, max_bins=40)
+    assert b.count.sum() == x.size
+    for v in (1.0, 2.0, 3.0):
+        assert np.unique(b.index[x == v]).size == 1
+    assert np.all(np.diff(b.center) > 0) and np.all(np.diff(b.start) > 0)
+    np.testing.assert_allclose(b.mean(x), b.center)
+
+
+def test_planted_jump_is_found_at_the_right_place():
+    x, y = _jump()
+    out = scan_breaks(x, y, np.random.default_rng(1))["jump"]
+    assert out.p_value < 0.001
+    assert abs(out.cutoff - 0.6) < 0.02
+    assert out.gap[0] < out.cutoff <= out.gap[1] + 1e-12
+    assert out.cutoff_ci[0] <= 0.6 <= out.cutoff_ci[1]
+    assert out.n_left + out.n_right == x.size
+
+
+def test_planted_kink_is_found_and_is_not_called_a_jump():
+    rng = np.random.default_rng(2)
+    x = rng.random(1500)
+    y = 9 * np.clip(x - 0.5, 0, None) + 0.7 * rng.normal(size=x.size)
+    out = scan_breaks(x, y, np.random.default_rng(3))
+    assert out["kink"].p_value < 0.01
+    assert abs(out["kink"].cutoff - 0.5) < 0.06
+    assert out["kink"].gain > out["jump"].gain
+
+
+def test_binary_outcome_jump_is_found():
+    rng = np.random.default_rng(4)
+    x = rng.normal(size=1500)
+    y = (rng.random(x.size) < 0.25 + 0.35 * (x >= 0.4)).astype(float)
+    out = scan_breaks(x, y, np.random.default_rng(5))["jump"]
+    assert out.p_value < 0.001 and abs(out.cutoff - 0.4) < 0.1
+
+
+@pytest.mark.parametrize("curve", ["flat", "quadratic", "exponential", "s-curve"])
+def test_smooth_curves_are_not_breaks(curve):
+    f = {
+        "flat": lambda x: 0 * x,
+        "quadratic": lambda x: 6 * (x - 0.3) ** 2,
+        "exponential": lambda x: np.exp(3 * x) / 3,
+        "s-curve": lambda x: 2 / (1 + np.exp(-(x - 0.5) / 0.1)),
+    }[curve]
+    rng = np.random.default_rng(6)
+    hits = 0
+    for _ in range(12):
+        x = rng.random(400)
+        out = scan_breaks(x, f(x) + rng.normal(size=x.size), rng)
+        hits += out["jump"].p_value < 0.01 or out["kink"].p_value < 0.01
+    assert hits <= 2  # nominal 2% per dataset; the old mean-shift scan rejected 5 of 5
+
+
+def test_random_walks_are_not_breaks_when_order_is_time():
+    rng = np.random.default_rng(7)
+    t = np.arange(80.0)
+    p = [scan_breaks(t, np.cumsum(rng.normal(size=80)), rng, serial=True)["jump"].p_value
+         for _ in range(12)]
+    assert np.mean(np.array(p) < 0.01) <= 0.17
+
+
+def test_level_shifts_in_autocorrelated_series_are_found_and_dated():
+    rng = np.random.default_rng(8)
+    t = np.arange(150.0)
+    found = 0
+    for _ in range(8):  # power, not one lucky draw: a 3.7-SD shift in an AR(1) series
+        e = np.zeros(150)
+        for i in range(1, 150):
+            e[i] = 0.4 * e[i - 1] + rng.normal()
+        out = scan_breaks(t, 0.01 * t + 4.0 * (t >= 90) + e, rng, serial=True)["jump"]
+        found += out.p_value < 0.05 and abs(out.cutoff - 90) <= 1
+    assert found >= 6
+
+
+def test_the_same_generator_gives_the_same_answer():
+    x, y = _jump(n=300)
+    a = scan_breaks(x, y, np.random.default_rng(9))["jump"]
+    b = scan_breaks(x, y, np.random.default_rng(9))["jump"]
+    assert a == b
+
+
+def test_too_little_data_is_nan_with_a_reason_never_zero():
+    out = scan_breaks(np.arange(9.0), np.arange(9.0), np.random.default_rng(0))
+    for r in out.values():
+        assert np.isnan(r.p_value) and np.isnan(r.cutoff) and r.reason
+    x = np.linspace(0, 1, 200)
+    const = scan_breaks(x, np.ones(200), np.random.default_rng(0))["jump"]
+    assert np.isnan(const.p_value) and "constant" in const.reason
+
+
+def test_missing_values_are_ignored_not_imputed():
+    x, y = _jump(n=500)
+    y2 = np.r_[y, np.full(50, np.nan)]
+    x2 = np.r_[x, np.linspace(0, 1, 50)]
+    a = scan_breaks(x, y, np.random.default_rng(1))["jump"]
+    b = scan_breaks(x2, y2, np.random.default_rng(1))["jump"]
+    assert a == b
+
+
+def test_tail_p_values_go_below_the_replica_grid_smoothly():
+    rng = np.random.default_rng(0)
+    sup = rng.chisquare(3, size=199)
+    assert tail_p_value(sup, float(np.median(sup))) == pytest.approx(0.5, abs=0.03)
+    far = [tail_p_value(sup, s) for s in (15.0, 30.0, 60.0)]
+    assert 1 / 200 > far[0] > far[1] > far[2] > 0
+
+
+def test_scanner_is_reusable_for_many_outcomes_on_one_running_variable():
+    x, y = _jump(n=500)
+    b = bin_series(x)
+    scanner = BreakScanner(b.center, b.start, b.count)
+    one = scanner.scan(b.mean(y), np.random.default_rng(1))["jump"]
+    two = scan_breaks(x, y, np.random.default_rng(1))["jump"]
+    assert one.cutoff == two.cutoff and one.p_value == two.p_value
