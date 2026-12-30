@@ -108,7 +108,8 @@ def test_a_treatment_in_words_is_read_like_one_in_numbers(command, tmp_path):
 
     assert run(words) == run(numbers) and run(words)[0] == 0
     for wrong, why in ((["school"], "name one, for example 'school = north'"),
-                       (["label"], "label holds names or free text"), (["grant", "label"], "numeric")):
+                       (["label"], "label is text, and none of its values is frequent"),
+                       (["empty"], "empty has no value"), (["grant", "label"], "numeric")):
         code, said = run(words, *wrong)
         assert code == 2 and why in said, said
 

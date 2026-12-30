@@ -93,6 +93,25 @@ def test_did_needs_only_a_time_column(columns):
     assert verdicts["sc"].status == "applicable"
 
 
+@pytest.mark.parametrize("role, column, why", [
+    ("treatment", "gap", "the treatment gap has no value"),
+    ("treatment", "same", "the treatment same has one value, so there is nothing to compare"),
+    ("treatment", "note", "the treatment note is text, and none of its values is frequent"),
+    ("outcomes", "same", "the outcome same has one value"),
+    ("outcomes", "note", "the outcome note is text"),
+    ("time", "same", "the time column same has one value"),
+    ("unit", "gap", "the unit gap has no value"),
+])
+def test_a_declared_column_that_cannot_play_its_part_ends_with_a_sentence(role, column, why):
+    """An empty treatment was dropped without a word, and the survey reported the effect of
+    another column instead."""
+    df = _cross_section().assign(gap=np.nan, same=3, note=lambda d: [f"n{i}" for i in d.index])
+    declared = DeclaredInputs(**{role: [column] if role == "outcomes" else column})
+    with pytest.raises(ValueError, match=why):
+        resolve_applicability(profile(df), None, declared, None)
+    resolve_applicability(profile(df), None, DeclaredInputs(unit="same"), None)  # one firm alone
+
+
 def test_declared_cutoff_enables_kink():
     declared = DeclaredInputs(cutoffs={"z": 1.5})
     verdicts = heuristic_applicability(profile(_cross_section()), None, declared)

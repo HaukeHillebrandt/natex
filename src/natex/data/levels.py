@@ -113,12 +113,17 @@ def made_from(name: str, columns: Collection[str]) -> str | None:
 def in_numbers(name: str, df: pd.DataFrame) -> str:
     """The column to use when somebody names ``name`` in a table that was read: the yes/no
     column of a category with two values ("arm = treated" for arm), else the column itself."""
+    if name not in df.columns:
+        return name
+    n = df[name].nunique()
+    if n < 2:
+        raise ValueError(f"{name} has {'one' if n else 'no'} value, so there is nothing to compare")
     flags = [c for c in df.columns if c.startswith(f"{name} = ") and made_from(c, df.columns) == name]
     if len(flags) > 1:
-        raise ValueError(f"{name} has {df[name].nunique()} values: name one, for example {flags[0]!r}")
-    if not flags and name in df.columns and not pd.api.types.is_numeric_dtype(df[name]):
-        raise ValueError(f"{name} holds names or free text: a treatment or an outcome needs numbers "
-                         "or words that repeat")
+        raise ValueError(f"{name} has {n} values: name one, for example {flags[0]!r}")
+    if not flags and not pd.api.types.is_numeric_dtype(df[name]):
+        raise ValueError(f"{name} is text, and none of its values is frequent enough to compare the "
+                         "rows with it to the others")
     return flags[0] if flags else name
 
 
