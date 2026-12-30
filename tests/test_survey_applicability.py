@@ -152,3 +152,16 @@ def test_all_seven_always_present():
 
 if __name__ == "__main__":  # pragma: no cover
     pytest.main([__file__, "-q"])
+
+
+def test_every_hint_for_one_column_is_kept_unless_the_user_declared_it():
+    from natex.survey.applicability import ConfigHints, FamilyPlan, FamilyVerdict, _merge_declared
+    from natex.survey.registry import DeclaredInputs
+
+    hints = ConfigHints.model_validate({"cutoffs": [{"column": "z", "value": 30},
+                                                    {"column": "z", "value": 70},
+                                                    {"column": "w", "value": 5}]})
+    plan = FamilyPlan("kink", True, "r", FamilyVerdict("kink", "needs_input", "r", []), hints, None,
+                      None)
+    merged = _merge_declared(DeclaredInputs(cutoffs={"w": 1.0}), {"kink": plan})
+    assert merged.cutoffs == {"z": (30.0, 70.0), "w": (1.0,)}

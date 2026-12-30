@@ -1,12 +1,16 @@
 """Shared JSON coercion for results payloads (house rule: NaN never 0.0).
 
 Extracted from ``cli._clean`` verbatim: ndarray -> list, numpy scalars ->
-python scalars, non-finite floats -> None (JSON null), recurse dict/list/tuple.
+python scalars, non-finite floats and NaT -> None (JSON null), dates -> ISO text,
+recurse dict/list/tuple.
 """
 
 from __future__ import annotations
 
+from datetime import date
+
 import numpy as np
+import pandas as pd
 
 
 def jsonable(obj):
@@ -24,4 +28,10 @@ def jsonable(obj):
         return f if np.isfinite(f) else None
     if isinstance(obj, (np.integer, int)):
         return int(obj)
+    if obj is pd.NaT or obj is pd.NA:
+        return None
+    if isinstance(obj, np.datetime64):
+        obj = pd.Timestamp(obj)
+    if isinstance(obj, (date, pd.Period)):  # Timestamp and datetime are dates
+        return str(obj) if isinstance(obj, pd.Period) else obj.isoformat()
     return obj

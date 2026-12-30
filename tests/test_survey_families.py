@@ -46,7 +46,9 @@ from natex.data.synthetic_iv import make_iv_synthetic
 from natex.llm import MockBackend
 from natex.survey import survey
 from natex.survey.registry import FAMILY_ORDER
-from natex.survey.runner import ALPHA, FamilyResult
+from natex.survey.families import RUNNERS
+from natex.survey.families import rdd as rdd_family
+from natex.survey.families.common import ALPHA, FamilyResult
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5 convention)
 
@@ -284,8 +286,6 @@ def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
     reason instead of the old unconditional 'placebo battery passed'."""
     from types import SimpleNamespace
 
-    from natex.survey import runner as runner_mod
-
     rng = np.random.default_rng(0)
     n = 120
     z = rng.normal(size=n)
@@ -315,8 +315,8 @@ def test_issue_34_vacuous_placebo_battery_not_demoted(monkeypatch, tmp_path):
         ),
     )
     rep = SimpleNamespace(searched={"n_scanned": 1}, best=lambda: best, configs=[])
-    monkeypatch.setattr(runner_mod, "discover", lambda *a, **k: rep)
-    res = runner_mod._run_rdd(
+    monkeypatch.setattr(rdd_family, "discover", lambda *a, **k: rep)
+    res = rdd_family.run_rdd(
         df, intake, None, None, None, np.random.default_rng(0), tmp_path, {},
     )
     assert res.status == "credible", res.reason
@@ -328,15 +328,13 @@ def test_dee_skipped_without_credible_rdd(monkeypatch, tmp_path):
     """Runtime gate on top of applicability: rdd forced to 'null' => dee is
     skipped with the exact no-validated-discovery reason (cheap unit — no
     scan, no GP; runs in every environment via the find_spec stub)."""
-    from natex.survey import runner as runner_mod
-
     real = importlib.util.find_spec
     monkeypatch.setattr(  # make dee applicable even without the gp extra
         importlib.util, "find_spec",
         lambda name, *a: object() if name in ("torch", "gpytorch") else real(name, *a),
     )
-    monkeypatch.setattr(
-        runner_mod, "_run_rdd",
+    monkeypatch.setitem(
+        RUNNERS, "rdd",
         lambda *a, **k: FamilyResult(family="rdd", status="null",
                                      reason="forced null (test)"),
     )

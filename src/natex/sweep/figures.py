@@ -30,7 +30,8 @@ from natex.report.raincloud import (
     thin,
 )
 from natex.sweep.breaks import bin_series
-from natex.sweep.columns import ColumnTable, Variable, decimal_year_to_date, format_number
+from natex.data.parse import decimal_year_to_date
+from natex.sweep.columns import ColumnTable, Variable, format_number
 from natex.sweep.designs import ROWS
 from natex.sweep.findings import Finding, cut_words, name_of, step_name
 

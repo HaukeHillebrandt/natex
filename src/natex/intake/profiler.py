@@ -5,10 +5,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+
+from natex.data.parse import typed_frame
 
 # Calendar-time columns by name: dates and calendar units anywhere in the
 # name, plus elapsed-time running variables ("days", "days_since_o1", "wave",
@@ -104,7 +107,14 @@ def mechanical_step_column(
     return None
 
 
-def profile(df: pd.DataFrame) -> IntakeProfile:
+def profile(df: pd.DataFrame, dates: Collection[str] = ()) -> IntakeProfile:
+    """Describe every column and what it could be used for.
+
+    ``dates`` names the numeric columns that hold decimal years, see
+    :func:`natex.data.parse.typed_frame`; other date columns are read here.
+    """
+    df, read_as = typed_frame(df)
+    dates = set(dates) | {c for c, kind in read_as.items() if kind == "date"}
     cols: list[ColumnProfile] = []
     for name in df.columns:
         s = df[name]
@@ -125,7 +135,7 @@ def profile(df: pd.DataFrame) -> IntakeProfile:
                 missing_frac=float(s.isna().mean()),
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and vals <= {0, 1, 0.0, 1.0}),
-                is_time_like=_is_time_like(s, str(name)),
+                is_time_like=str(name) in dates or _is_time_like(s, str(name)),
                 first_valid_index=first_valid,
                 prefix_missing_frac=prefix_frac,
                 is_monotone=bool(

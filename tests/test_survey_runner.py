@@ -25,7 +25,8 @@ from natex.data.synthetic import make_synthetic
 from natex.llm import MockBackend
 from natex.survey import SurveyResult, survey
 from natex.survey.registry import FAMILY_ORDER
-from natex.survey.runner import ALPHA
+from natex.survey.families import RUNNERS
+from natex.survey.families.common import ALPHA, scanless_result
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5)
 
@@ -102,15 +103,10 @@ def test_plain_cross_section_lists_all_seven(tmp_path):
 
 
 def test_failure_isolation(monkeypatch, tmp_path):
-    # NOTE: ``import natex.survey.runner`` would fail here — natex/__init__
-    # binds the name ``survey`` to the function (discover precedent), so the
-    # attribute path is shadowed; go through the subpackage module instead.
-    from natex.survey import runner as runner_mod
-
     def boom(*args, **kwargs):
         raise RuntimeError("boom-xyzzy")
 
-    monkeypatch.setattr(runner_mod, "_run_rdd", boom)
+    monkeypatch.setitem(RUNNERS, "rdd", boom)
     csv = _write_synthetic_csv(tmp_path)
     out = tmp_path / "out"
     res = survey(str(csv), rng=np.random.default_rng(0), out_dir=out, budget=_BUDGET)
@@ -395,8 +391,6 @@ def test_sc_family_with_too_few_placebos_is_inconclusive_not_null(tmp_path):
 def test_scanless_rdd_family_is_inconclusive_not_null(tmp_path):
     """Every enumerated rdd configuration invalid: nothing was tested, so the
     verdict is inconclusive with the coverage count in the reason."""
-    from natex.survey import runner as runner_mod
-
     class _Rep:
         searched = {"n_invalid": 2, "n_total": 2, "n_scanned": 0}
         configs = []
@@ -405,7 +399,7 @@ def test_scanless_rdd_family_is_inconclusive_not_null(tmp_path):
         def best():
             return None
 
-    res = runner_mod._scanless_result("rdd", _Rep(), {"caveats": []})
+    res = scanless_result("rdd", _Rep(), {"caveats": []})
     assert res.status == "inconclusive"
     assert "2 invalid of 2 enumerated" in res.reason
 
@@ -462,3 +456,34 @@ def test_calendar_time_kink_with_too_few_placebo_positions_is_inconclusive(tmp_p
     assert pc["min_attainable_p"] > ALPHA
     assert kink.status == "inconclusive", (kink.status, kink.reason)
     assert "placebo" in kink.reason
+
+
+def test_dates_and_answers_survive_the_whole_survey(tmp_path):
+    """A datetime column used to stop the survey after hours of work, on saving."""
+    rng = np.random.default_rng(0)
+    n = 120
+    day = pd.date_range("2015-01-01", periods=n, freq="MS")
+    df = pd.DataFrame({"month": day, "opened": day.strftime("%Y-%m-%d"),
+                       "sales": 5 + 0.02 * np.arange(n) + rng.normal(0, 0.1, n),
+                       "member": np.where(rng.random(n) < 0.5, "Yes", "No")})
+    res = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path / "out", budget=_BUDGET,
+                 cutoffs={"month": "2020-01-01"})
+    assert res.dataset["read_as"] == {"month": "date", "opened": "date", "member": "yes/no"}
+    assert res.dataset["time_range"] == ["2015-01-01", "2024-12-01"]
+    assert res.families["kink"].status in {"credible", "design", "null", "inconclusive"}
+    assert res.families["kink"].diagnostics["cutoffs"] == {"month": 2020.0}
+    saved = json.loads((tmp_path / "out" / "survey.json").read_text())
+    assert saved["dataset"]["read_as"]["month"] == "date"
+
+
+def test_declared_roles_must_exist(tmp_path):
+    with pytest.raises(ValueError, match="nowhere"):
+        survey(pd.DataFrame({"x": np.arange(30.0)}), rng=np.random.default_rng(0),
+               out_dir=tmp_path, outcomes=["nowhere"])
+
+
+def test_every_family_uses_the_same_verdicts():
+    from natex.survey.families.common import STATUSES
+
+    assert list(STATUSES) == ["credible", "design", "null", "inconclusive", "needs_input", "skipped",
+                              "failed"]

@@ -229,3 +229,17 @@ def test_impossible_requests_fail_loudly():
         sweep(_planted(n=100), at=[("nonsense", 1, None)])
     out = sweep(pd.DataFrame({"a": [1, 2, 3]}))
     assert out.findings == [] and any("nothing" in n for n in out.notes)
+
+
+def test_only_the_named_cutoffs_when_not_searching():
+    rng = np.random.default_rng(3)
+    n = 400
+    x = rng.uniform(0, 100, n)
+    df = pd.DataFrame({"score": x, "pay": 2.0 * (x >= 60) + rng.normal(0, 1, n),
+                       "grant": (x >= 30).astype(int), "noise": rng.normal(size=n)})
+    res = sweep(df, rng=np.random.default_rng(0), at=[("score", 60, "the pass mark")],
+                search=False, replicas=199)
+    assert set(res.tests["stage"]) == {"known"}
+    assert set(res.tests["label"]) == {"the pass mark"}
+    assert [f.test.target for f in res.findings] == ["pay"]
+    assert res.findings[0].headline == "A jump in pay at score = 60"

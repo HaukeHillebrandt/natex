@@ -162,7 +162,10 @@ def _clean_hints(
 
 
 def _merge_declared(declared: DeclaredInputs, plans: dict[str, FamilyPlan]) -> DeclaredInputs:
-    """Fold cleaned hints into the declared inputs; explicit declarations WIN."""
+    """Fold cleaned hints into the declared inputs; explicit declarations WIN.
+
+    Several hints for one column are all kept, like several declared values.
+    """
     cutoffs = dict(declared.cutoffs)
     thresholds = dict(declared.thresholds)
     instruments = list(declared.instruments)
@@ -171,9 +174,11 @@ def _merge_declared(declared: DeclaredInputs, plans: dict[str, FamilyPlan]) -> D
     for plan in plans.values():  # FAMILY_ORDER
         hints = plan.config_hints
         for h in hints.cutoffs:
-            cutoffs.setdefault(h.column, (h.value,))
+            if h.column not in declared.cutoffs:
+                cutoffs[h.column] = (*cutoffs.get(h.column, ()), h.value)
         for h in hints.thresholds:
-            thresholds.setdefault(h.column, (h.value,))
+            if h.column not in declared.thresholds:
+                thresholds[h.column] = (*thresholds.get(h.column, ()), h.value)
         for col in hints.instruments:
             if col not in instruments:
                 instruments.append(col)

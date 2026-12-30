@@ -30,9 +30,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.parse import read_value
 from natex.jsonutil import jsonable
 from natex.sweep.breaks import bin_series
-from natex.sweep.columns import ColumnTable, build_table, dates_to_decimal_years
+from natex.sweep.columns import ColumnTable, build_table
 from natex.sweep.designs import (
     Job,
     Relations,
@@ -369,11 +370,8 @@ def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float,
         if key not in table or table[key].kind == "binary":
             raise ValueError(f"no column to look for a cutoff in: {key!r}")
         v = table[key]
-        if v.transform == "date":
-            c = float(dates_to_decimal_years(pd.Series([pd.Timestamp(value)]))[0])
-        else:
-            c = float(np.log10(float(value))) if v.transform == "log10" else float(value)
-        out.append((v.key, c, label))
+        c = read_value(value)
+        out.append((v.key, float(np.log10(c)) if v.transform == "log10" else c, label))
     return out
 
 
@@ -387,6 +385,7 @@ def sweep(
     groups: Sequence[str] | None = None,
     designs: Sequence[str] | None = None,
     at: Sequence[tuple[str, object, str | None]] = (),
+    search: bool = True,
     fdr: float = 0.05,
     max_findings: int = 40,
     replicas: int = 499,
@@ -404,6 +403,7 @@ def sweep(
     running, targets, groups, designs : restrict the search (default: everything).
     at : cutoffs known in advance as (column, value, label), e.g.
         ``("published", "2022-11-30", "ChatGPT is released")``.
+    search : False tests only the cutoffs of ``at``, and nothing else.
     fdr : expected share of false alarms among the reported breaks.
     workers : processes; the result does not depend on it.
     rows : what one row is, in the plural, for the sentences ("models", "patients").
@@ -420,7 +420,7 @@ def sweep(
     rel = relations(table)
     known = _cutoffs(df, table, at)
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
-    jobs = plan(table, running=running, **limits)
+    jobs = plan(table, running=running, **limits) if search else []
     notes = list(table.notes)
     if not jobs and not known:
         notes.append("nothing to test: a sweep needs a date or a measured variable with at least "
@@ -428,7 +428,7 @@ def sweep(
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
 
     along = [d for d in ("rd", "its") if designs is None or d in designs]
-    points = _rule_points(rel)
+    points = _rule_points(rel) if search else {}
     steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
     ruled = _with_q(_run(table, plan(table, at=steps, **{**limits, "designs": along}),
                          rng, replicas, workers), lambda t: "rule")

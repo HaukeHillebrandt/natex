@@ -10,9 +10,11 @@ never over dataset content. No predicate in this module accepts a DataFrame.
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Callable
 
+from natex.data.parse import read_value
 from natex.data.spec import DatasetSpec
 from natex.intake.profiler import IntakeProfile
 
@@ -22,18 +24,16 @@ def _declared_value_tuples(
 ) -> dict[str, tuple[float, ...]]:
     """Normalize ``col -> value | values`` into ``col -> (float, ...)``.
 
-    Scalars become a one-tuple (the pre-#48 shape stays constructible);
-    sequences keep declaration order with exact duplicates removed. An empty
-    value sequence is rejected rather than silently declaring nothing.
+    A value is a number or a date (``"2022-11-30"``, on the decimal-year scale
+    of the tables). Scalars become a one-tuple (the pre-#48 shape stays
+    constructible); sequences keep declaration order with exact duplicates
+    removed. An empty value sequence is rejected rather than silently
+    declaring nothing.
     """
     out: dict[str, tuple[float, ...]] = {}
     for col, raw in (mapping or {}).items():
-        try:
-            iterator = iter(raw)  # type: ignore[call-overload]
-        except TypeError:
-            values = [float(raw)]  # type: ignore[arg-type]
-        else:
-            values = [float(v) for v in iterator]
+        several = isinstance(raw, Iterable) and not isinstance(raw, str)
+        values = [read_value(v) for v in (raw if several else [raw])]
         if not values:
             raise ValueError(f"{name}[{col!r}] declares no values")
         out[col] = tuple(dict.fromkeys(values))
@@ -56,6 +56,8 @@ class DeclaredInputs:
     treated_unit: str | None = None  # sc hint (guidance/config only)
     t0: float | None = None  # sc hint
     bunching_window: float | None = None  # bunching: restrict fits to |x - threshold| <= window
+    treatment: str | None = None  # the policy or treatment column, instead of a guess
+    outcomes: tuple[str, ...] = ()  # the outcomes to test, instead of every candidate
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -64,6 +66,9 @@ class DeclaredInputs:
         object.__setattr__(
             self, "thresholds", _declared_value_tuples(self.thresholds, "thresholds")
         )
+        object.__setattr__(self, "outcomes", tuple(self.outcomes))
+        if self.t0 is not None:
+            object.__setattr__(self, "t0", read_value(self.t0))
 
 
 @dataclass(frozen=True)

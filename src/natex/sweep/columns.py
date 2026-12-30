@@ -18,42 +18,24 @@ relation between columns, so it cannot leak an outcome into the search.
 
 from __future__ import annotations
 
-import re
-import warnings
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
 
-TRUE_WORDS = {"yes", "true", "y", "t"}
-FALSE_WORDS = {"no", "false", "n", "f"}
-
-_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
-_TIME_WORDS = {
-    "year", "years", "yr", "fy", "date", "month", "quarter", "week", "day", "time", "t",
-    "period", "wave", "timestamp", "round",
-}
-# A duration, rate or duration-like quantity is a measurement, not a calendar.
-_NOT_CALENDAR = {
-    "hours", "minutes", "seconds", "duration", "training", "lifetime", "per", "count", "value",
-    "remaining", "elapsed", "age",
-}
-_ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", "doi", "unnamed"}
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
-_DATE_TEXT = re.compile(
-    r"^\s*(?:"
-    r"\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?(?:[T ]\d{1,2}:\d{2}.*)?"  # 2023-05, 2023-05-04, ...
-    r"|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}(?:[T ]\d{1,2}:\d{2}.*)?"  # 5/4/2023
-    rf"|{_MONTH}\.?,?\s+\d{{4}}"  # May 2023
-    rf"|{_MONTH}\.?\s+\d{{1,2}},?\s+\d{{4}}"  # May 4, 2023
-    rf"|\d{{1,2}}\.?[-\s]{_MONTH}\.?,?[-\s]\d{{2,4}}"  # 4 May 2023
-    r"|\d{4}[-\s]?q[1-4]"  # 2023Q2
-    r")\s*$",
-    re.IGNORECASE,
+from natex.data.parse import (
+    ID_WORDS,
+    blanks_missing,
+    dates_to_decimal_years,
+    decimal_year_to_date,
+    is_calendar_counter,
+    name_words,
+    parse_dates,
+    parse_numbers,
+    yes_no,
 )
-_QUARTER = re.compile(r"^\s*(\d{4})[-\s]?q([1-4])\s*$", re.IGNORECASE)
-_NUMBER_TEXT = re.compile(r"^\s*[-+]?[$€£]?\s*[-+]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*%?\s*$")
+
 _SEPARATORS = (";", "|", "\n", ",")
 
 
@@ -188,64 +170,6 @@ def format_number(x: float) -> str:
     return f"{x:.2g}"
 
 
-def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
-    """Datetimes -> decimal years (2020.5 = 2 July 2020); NaT -> NaN."""
-    year = d.dt.year.to_numpy(dtype=float)
-    day = d.dt.dayofyear.to_numpy(dtype=float) - 1.0
-    leap = d.dt.is_leap_year.to_numpy()
-    out = year + day / np.where(leap, 366.0, 365.0)
-    out[d.isna().to_numpy()] = np.nan
-    return out
-
-
-def decimal_year_to_date(x: float) -> pd.Timestamp:
-    year = int(np.floor(x))
-    days = 366 if pd.Timestamp(year=year, month=1, day=1).is_leap_year else 365
-    return pd.Timestamp(year=year, month=1, day=1) + pd.Timedelta(days=round((x - year) * days))
-
-
-def _words(name: str) -> set[str]:
-    return {w.lower() for w in _WORD.findall(str(name))}
-
-
-def _parse_dates(s: pd.Series) -> np.ndarray | None:
-    text = s.dropna().astype(str)
-    if text.empty or text.str.match(_DATE_TEXT).mean() < 0.85:
-        return None
-    clean = s.astype("string").str.replace(
-        _QUARTER, lambda m: f"{m.group(1)}-{3 * int(m.group(2)) - 2:02d}-01", regex=True
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True)
-    if parsed.notna().sum() < 0.85 * len(text):
-        return None
-    return dates_to_decimal_years(parsed.dt.tz_localize(None))
-
-
-def _parse_numbers(s: pd.Series) -> np.ndarray | None:
-    text = s.dropna().astype(str)
-    if text.empty or text.str.match(_NUMBER_TEXT).mean() < 0.9:
-        return None
-    clean = s.astype("string").str.replace(r"[$€£,%\s]", "", regex=True)
-    return pd.to_numeric(clean, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-
-
-def _is_calendar_counter(name: str, x: np.ndarray) -> bool:
-    """Integer-valued column whose NAME says calendar (whole words) — years, weeks, waves."""
-    words = _words(name)
-    if not words & _TIME_WORDS or words & _NOT_CALENDAR:
-        return False
-    v = x[np.isfinite(x)]
-    if v.size == 0 or np.any(v != np.round(v)):
-        return False
-    if words & {"year", "years", "yr", "fy"}:
-        return bool(v.min() >= 1000 and v.max() <= 2300) or np.unique(v).size <= 200
-    distinct = np.unique(v)
-    # a counter is dense: most integers between its ends occur
-    return bool(distinct.size >= 0.5 * (distinct[-1] - distinct[0] + 1))
-
-
 def _skew(v: np.ndarray) -> float:
     sd = v.std()
     return 0.0 if sd == 0 else float(np.mean(((v - v.mean()) / sd) ** 3))
@@ -306,7 +230,7 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
             if (pairs.groupby("t")["u"].transform("size") >= 2).mean() < 0.5:
                 continue
             found = Panel(str(col), tv.source, int(n_units), int(np.unique(tv.values[keep]).size))
-            named = not pd.api.types.is_numeric_dtype(s) or bool(_words(col) & _ID_WORDS)
+            named = not pd.api.types.is_numeric_dtype(s) or bool(name_words(col) & ID_WORDS)
             if (named, found.n_units) > rank:
                 best, rank = found, (named, found.n_units)
     return best
@@ -356,9 +280,7 @@ def build_table(
         if col in ignore:
             table.skipped[name] = "ignored on request"
             continue
-        s = df[col]
-        if s.map(lambda c: isinstance(c, str) and not c.strip()).any():
-            s = s.where(~s.map(lambda c: isinstance(c, str) and not c.strip()))
+        s = blanks_missing(df[col])
         present = s.notna().to_numpy()
         n_present = int(present.sum())
         made = 0
@@ -378,25 +300,24 @@ def build_table(
                 table.skipped[name] = "constant"
             continue
 
-        words = {str(v).strip().lower() for v in values.unique()} if distinct <= 4 else set()
         if pd.api.types.is_datetime64_any_dtype(s):
             stamp = s.dt.tz_localize(None) if getattr(s.dt, "tz", None) is not None else s
             add(Variable(name, name, "time", dates_to_decimal_years(stamp), "date"))
             continue
-        if words and words <= TRUE_WORDS | FALSE_WORDS and words & TRUE_WORDS and words & FALSE_WORDS:
-            flag = s.map(lambda c: np.nan if pd.isna(c) else float(str(c).strip().lower() in TRUE_WORDS))
-            add(Variable(name, name, "binary", flag.to_numpy(dtype=float), "flag"))
+        answer = yes_no(s)
+        if answer is not None:
+            add(Variable(name, name, "binary", answer, "flag"))
             continue
 
         number = None
         if pd.api.types.is_numeric_dtype(s):
             number = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         else:
-            when = _parse_dates(s)
+            when = parse_dates(s)
             if when is not None:
                 add(Variable(name, name, "time", when, "date"))
                 continue
-            number = _parse_numbers(s)
+            number = parse_numbers(s)
         if number is not None:
             number = np.where(np.isfinite(number), number, np.nan)
             v = number[np.isfinite(number)]
@@ -414,11 +335,11 @@ def build_table(
                 key = name if plain else f"{name} = {format_number(levels[1])}"
                 add(Variable(key, name, "binary", flag, "flag"))
                 continue
-            if _words(name) & _ID_WORDS and levels.size == v.size:
+            if name_words(name) & ID_WORDS and levels.size == v.size:
                 if not made:
                     table.skipped[name] = "row identifier"
                 continue
-            if _is_calendar_counter(name, number):
+            if is_calendar_counter(name, number):
                 add(Variable(name, name, "time", number, "identity"))
                 continue
             if _wants_log(v):

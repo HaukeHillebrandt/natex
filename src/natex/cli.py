@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import typer
 
+from natex.data.parse import read_value
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset
 from natex.dee.debias import dee_debias
@@ -231,9 +232,9 @@ def _parse_col_value_pairs(
         try:
             if not col or not sep:
                 raise ValueError(item)
-            value = float(raw)
+            value = read_value(raw)
         except ValueError:
-            typer.echo(f"{option} expects COL=VALUE with a numeric VALUE, got {item!r}")
+            typer.echo(f"{option} expects COL=VALUE with a numeric VALUE or a date, got {item!r}")
             raise typer.Exit(code=2) from None
         values = pairs.setdefault(col, [])
         if value not in values:
@@ -255,10 +256,16 @@ def survey(
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
     time: str = typer.Option(None, help="panel time column (did/sc families)"),
     unit: str = typer.Option(None, help="panel unit column (did/sc families)"),
+    treatment: str = typer.Option(
+        None, help="treatment or policy column (default: every 0/1 column in turn)"
+    ),
+    outcome: list[str] = typer.Option(
+        None, "--outcome", help="outcome column (repeatable; default: every candidate)"
+    ),
     cutoff: list[str] = typer.Option(
         None,
         "--cutoff",
-        help="declared kink cutoff COL=VALUE (repeatable, incl. several per column)",
+        help="declared cutoff COL=VALUE, a number or a date (repeatable, incl. several per column)",
     ),
     instrument: list[str] = typer.Option(
         None, "--instrument", help="candidate instrument column (repeatable)"
@@ -292,11 +299,17 @@ def survey(
     cutoffs = _parse_col_value_pairs(cutoff, "--cutoff")
     thresholds = _parse_col_value_pairs(threshold, "--threshold")
     try:
-        pd.read_csv(csv)  # readability check only; survey() re-reads and records the path
+        header = pd.read_csv(csv)  # survey() re-reads and records the path
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         # ValueError covers pandas ParserError/EmptyDataError
         typer.echo(f"could not read {csv}: {exc}")
         raise typer.Exit(code=2) from None
+    named = {"--time": [time], "--unit": [unit], "--treatment": [treatment], "--outcome": outcome or []}
+    for option, columns in named.items():
+        for column in columns:
+            if column is not None and column not in header.columns:
+                typer.echo(f"{option}: no column {column!r} in {csv}")
+                raise typer.Exit(code=2)
     guidance = _make_backend(
         backend, model, workdir if workdir is not None else out / "guidance"
     )
@@ -310,7 +323,7 @@ def survey(
         csv, context=context, guidance=guidance, rng=np.random.default_rng(seed),
         out_dir=out, budget=budget or None, time=time, unit=unit,
         cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
-        thresholds=thresholds or None, seed=seed,
+        thresholds=thresholds or None, treatment=treatment, outcomes=outcome or None, seed=seed,
     )
     for name, fam in res.families.items():
         typer.echo(f"{name:<9}{fam.status:<12}{fam.reason[:70]}")

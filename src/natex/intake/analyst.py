@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
+from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec
 from natex.intake.plans import DesignCandidate, SearchPlan, Understanding
 from natex.intake.prep import PrepPlan
@@ -60,6 +61,9 @@ class IntakeReport:
     # LATER working directory, so ``prepare()`` prefers this over ``source``.
     # None for dataframe input and for reports saved by older natex versions.
     source_resolved: str | None = None
+    # What was not a plain number in the file: column -> "date" (now decimal years),
+    # "number" ("$1,200") or "yes/no" (now 1/0). See ``natex.data.parse``.
+    read_as: dict[str, str] = field(default_factory=dict)
     _df: pd.DataFrame | None = field(default=None, repr=False, compare=False)  # not serialized
 
     def to_json(self) -> str:
@@ -74,6 +78,7 @@ class IntakeReport:
             "source_resolved": self.source_resolved,
             "guidance_errors": list(self.guidance_errors),
             "prep_log": list(self.prep_log),
+            "read_as": dict(self.read_as),
         }
         return json.dumps(jsonable(payload), indent=1)
 
@@ -115,6 +120,7 @@ class IntakeReport:
             source_resolved=d.get("source_resolved"),
             guidance_errors=list(d.get("guidance_errors", [])),
             prep_log=list(d.get("prep_log", [])),
+            read_as=dict(d.get("read_as", {})),
         )
 
     def known_outcomes(self) -> set[str]:
@@ -157,7 +163,7 @@ class IntakeReport:
                     break
         if frame is None:
             raise ValueError("no dataframe available; pass df=")
-        df2, _ = self.prep_plan.apply(frame)
+        df2, _ = self.prep_plan.apply(typed_frame(frame)[0])
         ranked = self.search_plan.ranked()
         if not 0 <= candidate < len(ranked):
             raise ValueError(
@@ -267,6 +273,8 @@ def study(
         source = "<dataframe>"
         source_resolved = None
         df = csv_or_df
+    df, read_as = typed_frame(df)
+    dates = [c for c, kind in read_as.items() if kind == "date"]
 
     backend: GuidanceBackend = guidance if guidance is not None else NullBackend()
     fallback: GuidanceBackend = NullBackend()
@@ -290,7 +298,7 @@ def study(
             errors.append(f"{request.task}: {exc} -- fell back to NullBackend heuristics")
             return validate(fallback.complete(request).content)
 
-    prof = profile(df)
+    prof = profile(df, dates)
     prof_dict = json.loads(prof.to_json())
 
     understanding: Understanding = ask(
@@ -328,7 +336,7 @@ def study(
         prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
 
     df2, prep_log = prep_plan.apply(df)
-    prof2 = profile(df2)
+    prof2 = profile(df2, dates)
 
     search_request = GuidanceRequest(
         task="search_plan",
@@ -397,6 +405,7 @@ def study(
         source_resolved=source_resolved,
         guidance_errors=errors,
         prep_log=prep_log,
+        read_as=read_as,
         _df=df,
     )
     if out is not None:

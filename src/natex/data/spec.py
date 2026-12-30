@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, model_validator
 
+from natex.data.parse import typed_frame
+
 
 class DatasetSpec(BaseModel):
     """Column-role mapping bound to a :class:`Dataset`.
@@ -114,7 +116,7 @@ class Dataset:
         time: str | None = None,
         unit: str | None = None,
     ) -> "Dataset":
-        df = pd.read_csv(path)
+        df, _ = typed_frame(pd.read_csv(path))
         reserved = {treatment} | ({outcome} if outcome else set())
         if covariates == "auto":
             covariates = [c for c in df.columns if c not in reserved]
