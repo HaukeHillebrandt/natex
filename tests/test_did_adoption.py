@@ -536,6 +536,19 @@ def test_a_law_for_the_young_only_is_still_decided_by_states(marked):
         assert (p.unit, p.shared) == ("cell", ("fips", 20)) and not r.combined
 
 
+def test_what_nobody_has_at_first_is_no_fixed_group():
+    """New people are interviewed every year. Being a woman is a lasting trait; being covered
+    by a law for the young that some states pass in 2002 is not, so a later date of another law
+    is no "covered people against others, before and after"."""
+    d = in_ten_ages(table(years=range(1999, 2013)))
+    rng = np.random.default_rng(0)
+    d["age"], d["woman"] = rng.integers(16, 66, len(d)), rng.integers(0, 2, len(d))
+    d["covered"] = d["law"] * (d["age"] < 26)
+    d["reform"] = (d["year"] >= 2007).astype(int)
+    r = read(d, ["covered", "woman", "reform"], units=["covered", "woman"], levels=["age", "fips"])
+    assert [p.name for p in r.policies] == ["woman (2007)"] and r.take_up == ["covered"]
+
+
 def test_a_declared_unit_is_kept_and_the_coarser_decision_is_named():
     d = in_ten_ages(table())
     (p,) = read(d, ["law"], units=["cell"], levels=["age", "state"], keep_units=True).policies
