@@ -58,13 +58,13 @@ def drawn(request, tmp_path_factory):
                 designs=[CASES[request.param]], rows="cases")
     f = out.findings[0]
     kept = {}
-    real, figures._store = figures._store, lambda fig, *a: kept.setdefault("fig", fig)
+    real, figures.store = figures.store, lambda fig, *a: kept.setdefault("fig", fig)
     try:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(plt, "close", lambda *a: None)
             lead_figure(out.table, f, tmp_path_factory.mktemp("x"))
     finally:
-        figures._store = real
+        figures.store = real
     yield request.param, f, out, kept["fig"].axes
     plt.close("all")
 

@@ -343,24 +343,30 @@ def _method_cards(designs: list[str], cards_dir: str | Path | None) -> list[dict
 def _effects_rows(design: str, effects) -> list[dict]:
     """Effects table rows: estimator | tau | SE | 95% CI | flags (all strings).
 
-    rdd flags carry the weak-IV first-stage diagnostic (audit 3/10); did rows
-    compute the CI as tau +/- 1.96 se and carry the placebo p in the flags
-    (the SE footnote lives in the template)."""
+    rdd: the jump of the outcome, then the same per treated row, whose flags carry the
+    first-stage diagnostic (audit 3/10). The Wald ratio ignores every trend and has no error,
+    so it stays in results.json as a diagnostic. did: the CI is tau +/- 1.96 se, and the flags
+    carry the placebo p (the SE footnote lives in the template)."""
     rows: list[dict] = []
     if not isinstance(effects, dict):
         return rows
     if design == "rdd":
-        for name in ("2sls", "wald"):
-            block = effects.get(name)
-            if not isinstance(block, dict):
-                continue
+        jump = effects.get("jump")
+        if isinstance(jump, dict):
+            ci = jump.get("ci") or [None, None]
+            rows.append({
+                "estimator": "jump at the cutoff", "tau": _fmt(jump.get("estimate")),
+                "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
+                "flags": _EM})
+        block = effects.get("2sls")
+        if isinstance(block, dict):
             ci = block.get("ci") or [None, None]
             if block.get("weak_instrument"):
                 flags = f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})"
             else:
                 flags = _EM
             rows.append({
-                "estimator": name,
+                "estimator": "2sls",
                 "tau": _fmt(block.get("tau")),
                 "se": _fmt(block.get("se")),
                 "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",

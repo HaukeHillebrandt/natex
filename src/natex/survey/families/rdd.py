@@ -84,6 +84,9 @@ def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
         "running_scale": "distance" if not one else
         "log10" if b.running[0].transform == "log10" else "linear",
         "cutoff": b.cutoff, "cutoff_interval": b.interval, "where": d.where,
+        # in two variables the place is a line, normal . (row - center) / scale = 0
+        "line": {"values": [v.values for v in b.running], "normal": b.normal, "scale": b.scale,
+                 "center": b.center} if len(b.running) == 2 else None,
         "outcomes": [{
             "name": o.outcome, "values": values(o.outcome), "lines": o.lines,
             "bandwidth": o.bandwidth, "effect": o.estimate, "low": o.low, "high": o.high,
