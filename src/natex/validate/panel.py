@@ -73,8 +73,30 @@ class PanelRandomizationReport:
     p_value: float
     observed_max_llr: float
     null_max_llrs: np.ndarray
-    q: int
+    q: int  # replicas drawn: fewer than asked for once the answer was clear
     null_kind: str  # "shifted" | "iid" | "bernoulli" | "order" (exact, q = 0)
+
+
+_SETTLED = 10  # replicas at least as extreme as the data that end the draws
+
+
+def _monte_carlo_p(
+    observed: float, replica: Callable[[], float], Q: int
+) -> tuple[float, np.ndarray]:
+    """(p-value, statistics drawn) from at most ``Q`` replicas without a policy.
+
+    With ``Q`` replicas the p-value is the rank ``(1 + #{null >= observed}) / (Q + 1)``.
+    Once ten replicas have reached the observation there is nothing left to find: the
+    p-value is then ten over the number drawn, which is just as valid (Besag and
+    Clifford 1991) and saves most of the work where nothing happened.
+    """
+    null, reached = [], 0
+    while len(null) < Q:
+        null.append(replica())
+        reached += null[-1] >= observed
+        if reached == _SETTLED:
+            return _SETTLED / len(null), np.array(null)
+    return (1.0 + reached) / (Q + 1.0), np.array(null)
 
 
 def _own_histories(
@@ -160,8 +182,8 @@ def panel_randomization_test(
     resolved configuration the observed scan recorded on ``scan_result`` —
     windows/method/restarts plus bins/degree/dims/min_side/n_rho/
     exhaustive_max_values (issue #13; ``scan_kwargs`` overrides explicitly) —
-    and the shared ``rng``; the p-value is the +1-rank
-    ``(1 + #{null >= observed}) / (Q + 1)``.
+    and the shared ``rng``. The p-value is the rank of the observation among at
+    most ``Q`` replicas (:func:`_monte_carlo_p`).
 
     A policy that switches once per unit is not a noisy series: its dates are in
     the data. ``null="auto"`` then returns the exact :func:`switches_once_p`
@@ -228,8 +250,7 @@ def panel_randomization_test(
         assert shifted is not None
         return shifted()
 
-    null_max = np.empty(Q)
-    for q_i in range(Q):
+    def replica() -> float:
         theta_star = draw()
         if null_kind == "bernoulli" and np.unique(theta_star).size < 2:
             # Issue #14: a one-class Bernoulli(p_hat) draw (likely when p_hat
@@ -238,20 +259,19 @@ def panel_randomization_test(
             # the documented convention above (the exact limit of the clipped
             # LLR). Keeping the draw preserves i.i.d. sampling from the
             # fitted null; redrawing would bias the null distribution.
-            null_max[q_i] = 0.0
-            continue
+            return 0.0
         # audit item 1: every replica refits its own background inside the
         # scan (background=None) — only the coded panel structure is reused.
         panel_star = replace(panel, theta=theta_star)
         res_star = suddds_scan(dataset, rng=rng, panel=panel_star, **kwargs)
-        null_max[q_i] = res_star.discoveries[0].llr if res_star.discoveries else 0.0
+        return float(res_star.discoveries[0].llr) if res_star.discoveries else 0.0
 
-    p = (1.0 + float(np.sum(null_max >= observed))) / (Q + 1.0)
+    p, null_max = _monte_carlo_p(observed, replica, Q)
     return PanelRandomizationReport(
         p_value=p,
         observed_max_llr=observed,
         null_max_llrs=null_max,
-        q=Q,
+        q=null_max.size,
         null_kind=null_kind,
     )
 

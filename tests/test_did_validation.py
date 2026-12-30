@@ -16,6 +16,7 @@ from natex.data.synthetic_did import make_did_synthetic
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.suddds import DiDDiscovery, SuDDDSResult, suddds_scan
 from natex.validate.panel import (
+    _monte_carlo_p,
     _own_histories,
     anticipation_test,
     composition_test,
@@ -173,6 +174,18 @@ def test_null_calibration_zeta0():
         ds, res, Q=19, rng=np.random.default_rng(7), scan_kwargs=SCAN
     )
     assert rep.p_value >= 0.2
+
+
+def test_replicas_stop_when_the_answer_is_clear_and_the_p_value_stays_valid():
+    """Statistics without any effect, 4000 times: p <= a must not come up in more than a."""
+    rng = np.random.default_rng(0)
+    runs = [_monte_carlo_p(rng.random(), rng.random, 199) for _ in range(4000)]
+    p, drawn = np.array([r[0] for r in runs]), np.array([r[1].size for r in runs])
+    for a in (0.01, 0.05, 0.1, 0.2, 0.5, 0.9):
+        assert np.mean(p <= a) <= a + 3 * np.sqrt(a * (1 - a) / 4000)
+    assert np.mean(p <= 0.05) >= 0.04  # and not wasteful
+    assert drawn.mean() < 50 and drawn.max() == 199
+    assert _monte_carlo_p(1.0, rng.random, 399)[0] == 1 / 400  # nothing ever beats it
 
 
 def slow_units(kind: str, rng: np.random.Generator, n_units: int = 16, T: int = 14):

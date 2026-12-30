@@ -105,6 +105,21 @@ def test_take_up_without_a_recorded_policy_is_searched():
     assert k["effect_per_dose"] == pytest.approx(5.0, abs=0.8)
 
 
+def test_many_columns_of_take_up_get_the_repetitions_their_correction_needs():
+    """Six yes/no columns that go on and off, one of them because of an unrecorded law."""
+    rng = np.random.default_rng(3)
+    d = panel(effect=0.0)[["state", "year", "law", "wage"]].query("2000 <= year <= 2007")
+    d = d.loc[d.index.repeat(6)].reset_index(drop=True)
+    for j in range(6):
+        d[f"yes{j}"] = (rng.random(len(d)) < 0.2 + 0.6 * d["law"] * (j == 5)).astype(int)
+    d = d.drop(columns="law")
+    found = {q: run_family(d, "did", q=q).diagnostics for q in (None, 19)}
+    assert found[None]["searched"]["policies"] == ["change in yes5"]
+    assert found[19]["searched"]["policies"] == []  # six times 1/20 is above 5%
+    assert not any("repetitions" in c for c in found[None]["caveats"])
+    assert any("at least 120 repetitions" in c for c in found[19]["caveats"])
+
+
 # ---------------------------------------------------------------------------------------
 # what is no evidence
 # ---------------------------------------------------------------------------------------

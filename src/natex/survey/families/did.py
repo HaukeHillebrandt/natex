@@ -255,18 +255,30 @@ def who_and_when(df: pd.DataFrame, p: Policy, dates: pd.Series) -> dict:
 
 def _searched_policies(
     df: pd.DataFrame, s: Setting, budget: dict | None, rng: np.random.Generator, out: Path
-) -> tuple[list[Policy], list[dict]]:
+) -> tuple[list[Policy], list[dict], list[str]]:
     """Groups whose take-up of some column changed at some date, unlike everybody else's.
 
-    The scan never sees an outcome. Its p-value counts all groups, dates and columns
-    searched, and a find is used only if it holds and its checks do not fail.
+    Returns (policies found, one row per column, caveats). The scan never sees an
+    outcome. Its p-value counts all groups, dates and columns searched, and a find is
+    used only if it holds and its checks do not fail. The more columns, the smaller the
+    p-value has to be, so the more repetitions a scan gets unless the user fixed them.
     """
-    if not s.units:
-        return [], []
+    columns = s.reading.take_up[:MAX_SCANS] if s.units else []
+    if not columns:
+        return [], [], []
+    enough, caveats = int(np.ceil(len(columns) / ALPHA)), []
+    budget = {"q": max(99, enough)} | (budget or {})
+    if budget["q"] < enough - 1:
+        caveats.append(f"{len(columns)} columns were searched for a change of take-up with only "
+                       f"{budget['q']} repetitions each, so no change could be significant; it "
+                       f"takes at least {enough} repetitions")
+    if left := s.reading.take_up[MAX_SCANS:]:
+        caveats.append(f"take-up was searched in the first {MAX_SCANS} columns only, not in "
+                       f"{', '.join(left)}")
     unit = max(s.units, key=lambda u: df[u].nunique())
     attributes = fixed_attributes(df, unit, [c for c in s.units if c != unit])
     scans, found = [], {}
-    for column in s.reading.take_up[:MAX_SCANS]:
+    for column in columns:
         frame = df[[*attributes, unit, column]].assign(**{s.time: s.t})
         spec = DatasetSpec(treatment=column, outcome=None, forcing=[], covariates=attributes,
                            time=s.time, unit=unit)
@@ -293,7 +305,7 @@ def _searched_policies(
     keep = [found[r["column"]] for r in scans if r.get("corrected_p") is not None
             and r["corrected_p"] <= ALPHA and r["composition"] is not False
             and r["quiet_before"] is not False]
-    return keep, scans
+    return keep, scans, caveats
 
 
 # ---------------------------------------------------------------------------------------
@@ -641,7 +653,8 @@ def run_did(
     if s is None:
         return FamilyResult("did", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
-    found, scans = _searched_policies(df, s, budget, fam_rng, fam_dir)
+    found, scans, notes = _searched_policies(df, s, budget, fam_rng, fam_dir)
+    diagnostics["caveats"] += notes
     r, policies = s.reading, [*s.reading.policies, *found]
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,

@@ -16,7 +16,7 @@ from natex.survey.families.common import FamilyResult
 from natex.survey.registry import DeclaredInputs
 
 
-def run_family(df: pd.DataFrame, name: str, *, seed: int = 0, q: int = 19,
+def run_family(df: pd.DataFrame, name: str, *, seed: int = 0, q: int | None = 19,
                artifacts: dict | None = None, **declared) -> FamilyResult:
     rng = np.random.default_rng(seed)
     frame, _ = typed_frame(df)
@@ -25,5 +25,5 @@ def run_family(df: pd.DataFrame, name: str, *, seed: int = 0, q: int = 19,
     if not plans[name].run:
         return FamilyResult(name, "skipped", plans[name].reason)
     with tempfile.TemporaryDirectory() as out:
-        return RUNNERS[name](frame, intake, inputs, plans[name], {"q": q}, rng, Path(out),
-                             {} if artifacts is None else artifacts)
+        return RUNNERS[name](frame, intake, inputs, plans[name], None if q is None else {"q": q},
+                             rng, Path(out), {} if artifacts is None else artifacts)
