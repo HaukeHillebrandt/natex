@@ -37,6 +37,9 @@ from natex.sweep.did import _gaps, _one_in
 ODD = 0.02  # tolerated share of odd rows in a cell, and of odd cells in a table
 MOSTLY = 0.8  # share of the changing units (all but one, if few) that must change alike, once
 MAX_PERIODS = 60
+_CALENDAR = set("""january february march april may june july august september october november
+    december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday
+    friday saturday sunday mon tue tues wed thu thur thurs fri sat sun""".split())
 
 
 @dataclass(frozen=True)
@@ -140,17 +143,24 @@ def periods_of(t: np.ndarray) -> np.ndarray:
     return np.floor(t / width + 1e-9) * width
 
 
+def _seasons(columns: Collection[str]) -> list[str]:
+    """Yes/no columns for months or weekdays, if there are at least three of them."""
+    found = [c for c in columns if c.lower() in _CALENDAR]
+    return found if len(found) >= 3 else []
+
+
 def unit_columns(df: pd.DataFrame, t: np.ndarray, candidates: Sequence[str]) -> list[str]:
-    """Columns whose values are followed over time, fewest values first.
+    """Columns whose values are followed over time side by side, fewest values first.
 
     Columns with only two values come last: they often name the arms of the
-    comparison ("treated", "control") and not the units that were treated.
+    comparison ("treated", "control") and not the units that were treated. A column
+    that has one value for everybody at a time (a law for all) names no units.
     """
-    size = {}
-    for c in dict.fromkeys(candidates):
+    size, seasons = {}, _seasons(candidates)
+    for c in dict.fromkeys(c for c in candidates if c not in seasons):
         d = pd.DataFrame({"u": df[c].to_numpy(), "t": t}).dropna().drop_duplicates()
-        seen = d.groupby("u").size()
-        if 2 <= seen.size <= len(df) / 2 and seen.median() >= 2:
+        seen, at_once = d.groupby("u").size(), d.groupby("t").size()
+        if 2 <= seen.size <= len(df) / 2 and seen.median() >= 2 and at_once.median() >= 2:
             size[c] = int(seen.size)
     return sorted(size, key=lambda c: (size[c] == 2, size[c]))
 
@@ -214,7 +224,7 @@ def _dummies(
     A single one may be a design: the year of a reform, the treated state. Two for
     different periods, or three for different units, are a way to write down years and units.
     """
-    out = {}
+    out = {c: "marks a month or a day of the week" for c in _seasons(flags)}
     for name, key, enough in [("period", t, 2), *((u, ids, 3) for u, ids in units.items())]:
         ok, marks = np.isfinite(key) & (key >= 0) if name != "period" else np.isfinite(t), {}
         for c, p in flags.items():
@@ -230,16 +240,21 @@ def _dummies(
 
 
 def one_of(flags: dict[str, np.ndarray]) -> dict[str, set[str]]:
-    """Yes/no columns of which exactly one is 1 in every row, each with the other answers.
+    """Yes/no columns that are answers to one question, each with the other answers.
 
     A branch of industry or a region is often spread over such columns. Whoever changes to
-    one of them leaves another, so a rise in one is not an effect on the others.
+    one of them leaves another, so a rise in one is not an effect on the others. Either
+    exactly one is 1 in every row, or (one category is often left out) three or more never
+    occur together although chance alone would make each two of them meet three times.
     """
     names = [c for c, x in flags.items() if np.isfinite(x).all()]
     if len(names) < 2:
         return {}
-    rows = np.unique(np.column_stack([flags[c] for c in names]), axis=0) == 1
+    X = np.column_stack([flags[c] for c in names])
+    share, rows = X.mean(axis=0), np.unique(X, axis=0) == 1
     together, out = rows.T.astype(int) @ rows.astype(int) > 0, {}
+    apart = (~together & (np.outer(share, share) * len(X) >= 3)).astype(int)
+    trio = (apart == 1) & (apart @ apart > 0)
 
     def complete(chosen: list[int], unanswered: np.ndarray, tries: list[int]) -> list[int]:
         """Add columns that never overlap until every row has its answer; [] if none fit."""
@@ -258,6 +273,8 @@ def one_of(flags: dict[str, np.ndarray]) -> dict[str, set[str]]:
         found = [] if name in out else complete([j], ~rows[:, j], [1000])
         if len(found) > 1:
             out |= {names[k]: {names[i] for i in found if i != k} for k in found}
+        if trio[j].any():
+            out[name] = out.get(name, set()) | {names[i] for i in np.flatnonzero(trio[j])}
     return out
 
 

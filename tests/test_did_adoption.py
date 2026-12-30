@@ -203,6 +203,33 @@ def test_columns_of_which_one_is_always_true_answer_one_question():
                      **{f"j{i}": {f"j{j}" for j in range(4)} - {f"j{i}"} for i in range(4)}}
 
 
+def test_the_left_out_category_does_not_hide_that_columns_exclude_each_other():
+    """Regressions need one region less. The other three still never occur together, which
+    unrelated columns of this size would do dozens of times. A ban and what it ends are only
+    two such columns: that is an effect, not a definition."""
+    rng = np.random.default_rng(1)
+    region = rng.integers(0, 4, 400)
+    flags = {name: (region == i).astype(float) for i, name in enumerate(("south", "west", "north"))}
+    ban = rng.integers(0, 2, 400).astype(float)
+    flags |= {"ban": ban, "smoking": np.where(ban == 1, 0.0, rng.integers(0, 2, 400))}
+    assert one_of(flags) == {"south": {"west", "north"}, "west": {"south", "north"},
+                             "north": {"south", "west"}}
+
+
+def test_months_are_neither_groups_nor_policies():
+    """One state by month, eight years, two laws for everybody: "higher in August since the
+    law" is no comparison of treated and untreated."""
+    names = ["feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    d = pd.DataFrame({"year": np.repeat(np.arange(1981, 1989), 12), "m": np.tile(range(12), 8)})
+    for i, name in enumerate(names, start=1):
+        d[name] = (d["m"] == i).astype(int)
+    d["beltlaw"] = (d["year"] >= 1986).astype(int)
+    d["spdlaw"] = (d["year"] + d["m"] / 12 >= 1987 + 4 / 12).astype(int)
+    r = read(d, [*names, "beltlaw", "spdlaw"], units=[*names, "beltlaw", "spdlaw"])
+    assert not (r.policies or r.groups) and list(r.everyone) == ["beltlaw"]
+    assert r.roles["aug"] == "marks a month or a day of the week"
+
+
 def test_two_waves_and_a_group_are_a_policy():
     d = table(years=(1992, 1993), start=1993)
     r = read(d, ["treated"])
