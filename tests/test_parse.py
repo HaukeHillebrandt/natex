@@ -35,7 +35,7 @@ def test_dates_numbers_and_answers_become_numbers_and_names_stay():
     df = _messy()
     out, read_as = typed_frame(df)
     assert read_as == {"opened": "date", "closed": "date", "price": "number", "member": "yes/no",
-                       "arm": "yes/no"}
+                       "arm": "2 counts as 1, 1 as 0"}
     assert out["closed"].iloc[12] - out["closed"].iloc[0] == pytest.approx(1.0, abs=0.01)
     assert out["price"].iloc[1] == 1010.0
     assert set(out["member"]) == {0.0, 1.0} == set(out["arm"])

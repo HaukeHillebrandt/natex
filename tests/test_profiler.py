@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.intake.profiler import profile
+from natex.intake.profiler import IntakeProfile, profile
 
 
 def test_profile_panel_dataset():
@@ -15,14 +15,16 @@ def test_profile_panel_dataset():
             "state": np.repeat([f"s{i}" for i in range(units)], years),
             "year": np.tile(np.arange(1990, 1990 + years), units),
             "smoking": rng.normal(50, 5, units * years),
-            "treated": np.zeros(units * years, dtype=int),
+            "treated": [int(i % 4 == 0 and j >= 6) for i in range(units) for j in range(years)],
+            "always": np.zeros(units * years, dtype=int),
         }
     )
     prof = profile(df)
     assert prof.n_rows == 400
     assert ("state", "year") in prof.panel_candidates
     assert "smoking" in prof.forcing_candidates
-    assert "treated" in prof.treatment_candidates
+    assert prof.treatment_candidates == ["treated"]  # a column with one value treats nobody
+    assert prof.not_scanned == {"always": "the same value in every row"}
     parsed = json.loads(prof.to_json())
     assert parsed["n_rows"] == 400
 
@@ -122,3 +124,18 @@ def test_text_that_is_no_date_is_no_clock():
     by = {c.name: c for c in profile(df).columns}
     assert not any(c.is_time_like for c in by.values())
     assert by["income"].is_numeric
+
+
+def test_a_number_with_few_values_can_carry_a_cutoff():
+    """Eligibility at 65 shows along ages 58 to 72, which are only 15 different numbers."""
+    age = np.tile(np.arange(58, 73), 20)
+    df = pd.DataFrame({"age": age, "insured": (age >= 65).astype(int), "stars": age % 4,
+                       "note": [f"text {i}" for i in range(300)], "empty": np.nan, "same": "x",
+                       "topic": [f"t{i % 60}" for i in range(300)]})
+    p = profile(df)
+    assert p.forcing_candidates == ["age"] and p.treatment_candidates == ["insured"]
+    assert set(p.not_scanned) == {"stars", "note", "empty", "same", "topic"}
+    assert p.not_scanned["stars"].startswith("only 4 different numbers")
+    assert p.not_scanned["note"] == "names or free text"
+    assert p.not_scanned["topic"] == "no value has 20 rows and leaves as many others"
+    assert IntakeProfile.from_dict(json.loads(p.to_json())) == p

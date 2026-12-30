@@ -3,7 +3,8 @@
 Every command reads a table through :func:`typed_frame`, so that "2022-11-30",
 "$1,200" and "Yes" mean the same thing everywhere. Dates become decimal years
 (2020.5 is 2 July 2020): one numeric scale, slopes per year, no special cases.
-Reading looks at one column at a time, never at the relation between columns.
+What a column is (a clock, a code, an answer) is read from its own values and from whole
+words of its name, never from how it goes together with a possible outcome.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import warnings
 
 import numpy as np
 import pandas as pd
+
+from natex.data.levels import FEW, level_flags
 
 TRUE_WORDS = {"yes", "true", "y", "t"}
 FALSE_WORDS = {"no", "false", "n", "f"}
@@ -34,6 +37,21 @@ _SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
 _PREPOSITIONS = {"of", "to", "in", "per", "for", "by", "from", "on", "at"}
 _NUMBERED = {"id", "index", "idx", "no", "nr", "num", "number"}
 ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", "doi", "unnamed"}
+# Whole numbers under these words tell things apart: person_id, zip code, state.
+_ID = {"id", "ids", "uuid"}
+_CODE = {
+    "code", "codes", "url", "link", "links", "doi", "isbn", "fips", "zip", "zipcode", "postcode",
+    "msa", "sic", "naics", "permno", "gvkey", "cusip",
+}
+_THING = {
+    "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
+    "village", "zone", "station", "tract", "precinct", "firm", "company", "store", "shop", "plant",
+    "school", "hospital", "clinic", "bank", "branch", "site", "household", "person", "individual",
+    "patient", "participant", "respondent", "subject", "student", "pupil", "teacher", "judge",
+    "officer", "user", "customer", "client", "worker", "employee", "player", "team", "product",
+    "brand", "sku", "unit", "entity",
+}
+_ROW = ID_WORDS | {"row", "no", "nr", "num", "number"}
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
 _CLOCK_TIME = r"(?:[T ]\d{1,2}:\d{2}.*)?"
 _DATE_TEXT = re.compile(
@@ -237,6 +255,30 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
     return said != "part" and (_counts(v) or _in_order(v))
 
 
+def is_code(name: str, x: np.ndarray) -> bool:
+    """Whether a column of numbers names things: person_id 1007, state 36, numbered rows.
+
+    A code measures nothing, so nothing can jump along it and it is no outcome either.
+    The last word of the name decides, so patient_age and class_size are measured. An
+    "index" is a code only where it numbers the rows; a price index is not.
+    """
+    v = x[np.isfinite(x)]
+    words, rest = name_parts(name)
+    words = [w for w in words if not w.isdigit()]
+    if v.size == 0 or not words or np.any(v != np.round(v)):
+        return False
+    if _ID & set(words) or words[-1] in _CODE | _THING:
+        return True
+    if rest or not _ROW & set(words) or np.unique(v).size < v.size:
+        return False  # the number of patients is a number, and row numbers never repeat
+    return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
+
+
+def code_text(x: np.ndarray) -> pd.Series:
+    """Codes as the names they are: 36.0 -> "36"."""
+    return pd.Series(x, dtype=object).map("{:.0f}".format, na_action="ignore")
+
+
 def blanks_missing(s: pd.Series) -> pd.Series:
     """Empty text cells as missing values."""
     if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_datetime64_any_dtype(s):
@@ -302,31 +344,50 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
 def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     """``df`` with dates, numbers and yes/no answers as numbers, and what was read as what.
 
-    The second value maps each converted column to "date" (decimal years),
-    "number" or "yes/no" (1/0; also for a column coded 1/2, where 2 becomes 1,
-    unless it counts periods). A year and a month column give one clock more, "year + month".
-    Names, categories and free text stay as they are. Reading a frame twice changes nothing.
+    The second value maps each converted column to "date" (decimal years), "number",
+    "yes/no" (1/0), or, for a column with two other numbers, to what counts as 1
+    ("5.05 counts as 1, 4.25 as 0"), unless it counts periods or names things. Names,
+    categories and free text stay as they are.
+
+    Columns are added at the end: one clock for a year and a month column ("year + month"),
+    and yes/no columns for the frequent values of categories ("tier = gold", see
+    :mod:`natex.data.levels`). Reading a frame twice changes nothing.
     """
     out = df.copy()
     read_as: dict[str, str] = {}
+    categories: dict[str, pd.Series] = {}
     for name in df.columns:
         s = blanks_missing(df[name])
         if pd.api.types.is_datetime64_any_dtype(s):
             stamp = s.dt.tz_localize(None) if getattr(s.dt, "tz", None) is not None else s
             out[name], read_as[str(name)] = dates_to_decimal_years(stamp), "date"
-        elif (flag := yes_no(s)) is not None:
+            continue
+        if (flag := yes_no(s)) is not None:
             out[name], read_as[str(name)] = flag, "yes/no"
-        elif (when := parse_dates(s)) is not None:
+            continue
+        if (when := parse_dates(s)) is not None:
             out[name], read_as[str(name)] = when, "date"
-        elif pd.api.types.is_numeric_dtype(s):
+            continue
+        if pd.api.types.is_numeric_dtype(s):
             x = s.to_numpy(dtype=float, na_value=np.nan)
-            if set(np.unique(x[np.isfinite(x)])) == {1.0, 2.0} and not is_calendar_counter(name, x):
-                out[name], read_as[str(name)] = x - 1, "yes/no"
-        elif (number := parse_numbers(s)) is not None:
-            out[name], read_as[str(name)] = number, "number"
+        elif (x := parse_numbers(s)) is not None:
+            out[name], read_as[str(name)] = x, "number"
+        elif s.notna().any():
+            categories[str(name)] = s
+            continue
+        else:
+            continue
+        if is_code(name, x):
+            categories[str(name)] = code_text(x)
+            continue
+        values, count = np.unique(x[np.isfinite(x)], return_counts=True)
+        if values.size == 2 and count.min() >= FEW and set(values) != {0.0, 1.0} \
+                and not is_calendar_counter(name, x):
+            out[name] = np.where(np.isfinite(x), (x == values[1]).astype(float), np.nan)
+            read_as[str(name)] = f"{values[1]:g} counts as 1, {values[0]:g} as 0"
     for name, clock in joined_clocks(out).items():
         out[name], read_as[name] = clock, "date"
-    return out, read_as
+    return out.assign(**level_flags(categories, [str(c) for c in out.columns])), read_as
 
 
 def read_value(raw: object, date: bool = False) -> float:

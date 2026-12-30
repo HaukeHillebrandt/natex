@@ -9,7 +9,21 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, model_validator
 
-from natex.data.parse import typed_frame
+from natex.data.levels import made_from
+from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
+
+MOST_VALUES = 10  # of a category among the controls; and at least 20 rows per value
+
+
+def group_columns(df: pd.DataFrame, columns: list[str], time: str, unit: str | None) -> list[str]:
+    """The columns that can say who was treated: known for every row, and telling no time."""
+    clocks = {*time.split(" + ")}
+    for c in columns:
+        if pd.api.types.is_numeric_dtype(df[c]) and is_calendar_counter(
+            c, df[c].to_numpy(dtype=float, na_value=np.nan)
+        ):
+            clocks.add(c)
+    return [c for c in columns if c in (time, unit) or c not in clocks and df[c].notna().all()]
 
 
 class DatasetSpec(BaseModel):
@@ -68,14 +82,33 @@ class Dataset:
                 raise ValueError(f"time column must be numeric: {spec.time}")
         if spec.unit is not None and spec.unit not in df.columns:
             raise ValueError(f"unit column not in dataframe: {spec.unit}")
-        # Drop rows with missing values in scan-relevant columns only (never the
-        # outcome: discovery uses only (x, z, T) and must tolerate NaN in y).
+        # A yes/no column made from another covariate adds nothing to it. The column that the
+        # treatment was made from would explain the treatment completely, and the one that
+        # the outcome was made from would let the search read the outcome.
+        self._left_out: dict[str, str] = {}
+        for c in spec.covariates:
+            parent = made_from(c, df.columns)
+            if parent in spec.covariates:
+                self._left_out[c] = f"made from {parent}"
+            for role, name in (("outcome", spec.outcome), ("treatment", spec.treatment)):
+                source = made_from(name, df.columns)
+                if source is not None and source in (c, parent):
+                    self._left_out[c] = f"the {role} is one of its values"
+        if self._left_out:
+            kept = [c for c in spec.covariates if c not in self._left_out
+                    or c in (*spec.forcing, spec.time, spec.unit)]
+            spec = spec.model_copy(update={"covariates": kept})
+        # Rows are dropped only where a column that defines the design is unknown: the
+        # treatment, the running variables, time and unit, and, in a search for a treated
+        # group (a time but no running variable), the covariates that define groups. Never
+        # for the outcome, which discovery does not read, or a control: X fills its gaps.
         # +/-inf counts as missing too (issue #20): dropna leaves inf through,
         # after which Z_std is all-NaN (mean/std over inf), build_geometry
         # crashes far from the cause, and inf in the treatment silently flips
         # treatment_is_binary. Same silent-drop remedy as the NaN policy.
         extra = [c for c in (spec.time, spec.unit) if c is not None]
-        scan_cols = list(dict.fromkeys([spec.treatment, *spec.forcing, *spec.covariates, *extra]))
+        groups = spec.covariates if spec.time is not None and not spec.forcing else []
+        scan_cols = list(dict.fromkeys([spec.treatment, *spec.forcing, *groups, *extra]))
         # Row-loss bookkeeping (issue #1): the deletion policy is by design,
         # but it must never be silent. Every row with a missing/non-finite scan
         # value IS dropped, so each column's bad count among the INPUT rows is
@@ -117,11 +150,13 @@ class Dataset:
         unit: str | None = None,
     ) -> "Dataset":
         df, _ = typed_frame(pd.read_csv(path))
-        reserved = {treatment} | ({outcome} if outcome else set())
         if covariates == "auto":
-            covariates = [c for c in df.columns if c not in reserved]
+            covariates = [c for c in df.columns if c not in (treatment, outcome)]
+            if time is not None and not forcing:
+                covariates = group_columns(df, covariates, time, unit)
         if forcing is None:
-            forcing = [c for c in covariates if pd.api.types.is_numeric_dtype(df[c])]
+            forcing = [c for c in covariates if pd.api.types.is_numeric_dtype(df[c])
+                       and df[c].nunique() > 2 and not is_code(c, df[c].to_numpy(dtype=float))]
         spec = DatasetSpec(
             treatment=treatment,
             outcome=outcome,
@@ -196,9 +231,51 @@ class Dataset:
         sd[sd == 0] = 1.0
         return (z - Z.mean(axis=0)) / sd
 
+    def covariate_table(self) -> tuple[pd.DataFrame, dict[str, str]]:
+        """The covariates in numbers, and the ones left out with the reason.
+
+        A category becomes one yes/no column per value; missing cells stay missing.
+        Left out are names, ids and free text (one column per row would explain any
+        treatment), categories with too many values for the number of rows, columns
+        made from another covariate, and the column the treatment was made from.
+        """
+        excluded = dict(self._left_out)
+        numbers: dict[str, np.ndarray] = {}
+        dummies: list[pd.DataFrame] = []
+        for c in self.spec.covariates:
+            s = self.df[c]
+            x = (s.to_numpy(dtype=float, na_value=np.nan)
+                 if pd.api.types.is_numeric_dtype(s) else None)
+            if s.notna().sum() == 0:
+                excluded[c] = "empty"
+            elif x is not None and (c in self.spec.forcing or not is_code(c, x)):
+                numbers[c] = np.where(np.isfinite(x), x, np.nan)
+            else:
+                s = s if x is None else code_text(x)
+                values, known = s.nunique(), int(s.notna().sum())
+                if values > 0.5 * known and values > 2:
+                    excluded[c] = "names, ids or free text"
+                elif values > max(2, min(MOST_VALUES, self.n // 20)):
+                    excluded[c] = f"{values} different values, too many for {self.n} rows"
+                else:
+                    one = pd.get_dummies(s, prefix=c, dtype=float).reset_index(drop=True)
+                    one[s.isna().to_numpy()] = np.nan
+                    dummies.append(one)
+        return pd.concat([pd.DataFrame(numbers, index=range(self.n)), *dummies], axis=1), excluded
+
+    @property
+    def excluded(self) -> dict[str, str]:
+        """Covariates that the background model of the treatment does not use, and why."""
+        return self.covariate_table()[1]
+
     @property
     def X(self) -> np.ndarray:
-        return pd.get_dummies(self.df[self.spec.covariates], dtype=float).to_numpy(dtype=float)
+        """Covariates of the background model: gaps in a number are filled with its median,
+        and one more column says where they were."""
+        table = self.covariate_table()[0]
+        gaps = table[[c for c in table if c in self.spec.covariates and table[c].isna().any()]]
+        filled = table.fillna(gaps.median()).fillna(0.0)
+        return pd.concat([filled, gaps.isna().astype(float)], axis=1).to_numpy(dtype=float)
 
     @property
     def treatment_is_binary(self) -> bool:

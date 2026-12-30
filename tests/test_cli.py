@@ -241,20 +241,21 @@ def test_issue_29_did_params_record_roles(tmp_path):
 
 
 def test_issue_35_covariates_flag_restricts_rdd_scan_space(tmp_path):
-    """Issue #35: dims default to ALL non-reserved columns, so an extra
-    NaN-bearing metric listwise-deletes rows (here: every row) with no CLI way
-    to exclude it. ``--covariates`` restricts the scan space; the resolved
-    covariates are recorded in params (issue-29 pattern)."""
+    """Issue #35: covariates default to ALL non-reserved columns. An empty extra
+    metric used to delete every row; now it costs none. ``--covariates`` restricts
+    the scan space; the resolved covariates are recorded in params (issue-29 pattern)."""
     ds, _ = make_synthetic(n=300, zeta=4.0, kind="real", rng=np.random.default_rng(0))
     df = ds.df.copy()
     df["label"] = [f"q{i % 4}" for i in range(len(df))]  # string decoy
-    df["extra_metric"] = np.nan  # would listwise-delete EVERY row
+    df["extra_metric"] = np.nan
     csv = tmp_path / "d.csv"
     df.to_csv(csv, index=False)
     args = ["discover", str(csv), "--treatment", "T", "--outcome", "y",
             "--k", "25", "--q", "9", "--seed", "0", "--out", str(tmp_path / "out")]
-    # without the flag the NaN column silently deletes every scan row
-    assert CliRunner().invoke(app, args).exit_code != 0
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    payload = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert payload["params"]["covariates"] == ["x0", "x1", "label", "extra_metric"]
     result = CliRunner().invoke(app, args + ["--covariates", "x0,x1"])
     assert result.exit_code == 0, result.output
     payload = json.loads((tmp_path / "out" / "results.json").read_text())

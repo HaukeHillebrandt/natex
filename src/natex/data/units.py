@@ -1,9 +1,8 @@
-"""Which numbers are names, and which columns follow the same units over time.
+"""Which columns follow the same units over time.
 
-A number can be a name written in digits: person 1007, state 36. Such a code tells rows
-apart and measures nothing, so nothing can jump along it and it is no outcome either.
-A panel is a pair of columns, a unit and a time, where each unit is observed again
-and again. Both are read from the values and from whole words of the column names.
+A panel is a pair of columns, a unit and a time, where each unit is observed again and
+again: states over years, people asked in three waves. Rows of people in states over years
+are one as well, once the rows of a state and year are averaged.
 """
 
 from __future__ import annotations
@@ -14,41 +13,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import ID_WORDS, name_parts
+from natex.data.parse import is_code
 
-_ID = {"id", "ids", "uuid"}
-_CODE = {
-    "code", "codes", "url", "link", "links", "doi", "isbn", "fips", "zip", "zipcode", "postcode",
-    "msa", "sic", "naics", "permno", "gvkey", "cusip",
-}
-_THING = {
-    "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
-    "village", "zone", "station", "tract", "precinct", "firm", "company", "store", "shop", "plant",
-    "school", "hospital", "clinic", "bank", "branch", "site", "household", "person", "individual",
-    "patient", "participant", "respondent", "subject", "student", "pupil", "teacher", "judge",
-    "officer", "user", "customer", "client", "worker", "employee", "player", "team", "product",
-    "brand", "sku", "unit", "entity",
-}
-_ROW = ID_WORDS | {"row", "no", "nr", "num", "number"}
 PER_CELL = 1 / 0.95  # more rows than this per unit and time: people in states, not states
-
-
-def is_code(name: str, x: np.ndarray) -> bool:
-    """Whole numbers that name things: person_id 1007, state 36, or numbered rows.
-
-    The last word of the name decides, so patient_age and class_size are measured. An
-    "index" is a code only where it numbers the rows; a price index is not.
-    """
-    v = x[np.isfinite(x)]
-    words, rest = name_parts(name)
-    words = [w for w in words if not w.isdigit()]
-    if v.size == 0 or not words or np.any(v != np.round(v)):
-        return False
-    if _ID & set(words) or words[-1] in _CODE | _THING:
-        return True
-    if rest or not _ROW & set(words) or np.unique(v).size < v.size:
-        return False  # the number of patients is a number, and row numbers never repeat
-    return set(words) <= _ROW or float(np.ptp(v)) < 1.5 * v.size
 
 
 @dataclass(frozen=True)

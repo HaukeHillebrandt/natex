@@ -110,9 +110,8 @@ def lord3_scan(
         classes = np.unique(dataset.T[~np.isnan(dataset.T)])
         if classes.size < 2:
             # Diagnose instead of surfacing sklearn's raw "needs samples of at
-            # least 2 classes" error (dogfood finding): Dataset listwise-deletes
-            # rows with NaN in any forcing/covariate column, which can silently
-            # remove every row on one side of a cutoff.
+            # least 2 classes" error (dogfood finding): rows without a value for the
+            # running variable are not used, which can remove one side of a cutoff.
             top_loss = dataset.top_row_loss()  # issue #1: name the offenders
             detail = ""
             if top_loss:
@@ -122,11 +121,8 @@ def lord3_scan(
                 )
             raise ValueError(
                 f"treatment '{dataset.spec.treatment}' has a single class "
-                f"({classes.tolist()}) across the {dataset.n} scan rows -- "
-                "Dataset drops rows with NaN/inf in any forcing/covariate "
-                "column, which can delete every row on one side of a cutoff; "
-                "check covariate missingness (or drop the offending "
-                f"covariates){detail}"
+                f"({classes.tolist()}) across the {dataset.n} scan rows; rows without a "
+                f"value for the treatment or a running variable are not used{detail}"
             )
     X, T, Z = dataset.X, dataset.T, dataset.Z_std
     predict, kind = fit_treatment_model(X, T, model, degree)

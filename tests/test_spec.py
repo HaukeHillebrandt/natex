@@ -2,7 +2,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec
+from natex.intake.analyst import study
+from natex.rdd.lord3 import lord3_scan
 
 
 def toy_df():
@@ -164,8 +167,9 @@ def test_issue_20_nonfinite_scan_values_drop_the_row(col, val):
     df = _scan_df()
     df.loc[2, col] = val
     ds = Dataset(df, _scan_spec())
-    assert ds.n == 4  # the poisoned row is dropped, like a NaN would be
-    assert np.isfinite(ds.Z_std).all()
+    # the poisoned row is dropped, like a NaN would be; a control costs no row
+    assert ds.n == (5 if col == "w" else 4)
+    assert np.isfinite(ds.Z_std).all() and np.isfinite(ds.X).all()
     assert ds.treatment_is_binary is True
 
 
@@ -181,9 +185,9 @@ def test_issue_20_nonfinite_outcome_rows_preserved(val):
 
 def test_issue_1_row_loss_bookkeeping_recorded():
     """Issue #1: listwise deletion was silent — no input row count, no
-    per-column attribution. Every row with a bad scan value IS dropped, so the
-    per-column non-finite counts among input rows are exactly the losses
-    attributable to each column."""
+    per-column attribution. Every row with a bad value in the treatment or a
+    running variable IS dropped, so the per-column counts among input rows are
+    exactly the losses attributable to each column. Gaps in a control cost nothing."""
     df = _scan_df()
     df.loc[0, "x"] = np.nan
     df.loc[[0, 1], "w"] = np.nan
@@ -191,8 +195,8 @@ def test_issue_1_row_loss_bookkeeping_recorded():
     df.loc[4, "y"] = np.nan  # outcome: never dropped, never attributed
     ds = Dataset(df, _scan_spec())
     assert ds.n_rows_input == 5
-    assert ds.n == ds.n_rows_used == 2
-    assert ds.nan_dropped_by_column == {"x": 1, "w": 3}
+    assert ds.n == ds.n_rows_used == 4
+    assert ds.nan_dropped_by_column == {"x": 1}
 
 
 def test_issue_1_no_loss_bookkeeping_empty():
@@ -210,3 +214,92 @@ def test_standardize_shape_errors():
         ds.standardize(np.zeros((3, 5)))
     with pytest.raises(ValueError, match="shape"):
         ds.standardize(np.zeros(4))
+
+
+def _mixed(n=400):
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, n)
+    p = 0.05 + 0.9 * (x >= 60)
+    df = pd.DataFrame({
+        "score": x, "group": np.where(rng.random(n) < p, "treated", "control"),
+        "region": rng.choice(list("abc"), n), "org": rng.choice([f"o{j}" for j in range(60)], n),
+        "name": [f"person {i}" for i in range(n)], "firm_id": rng.integers(1, 90, n),
+        "industry_code": rng.choice([11, 21, 31], n), "age": rng.normal(40, 9, n)})
+    df.loc[rng.choice(n, 180, replace=False), "age"] = np.nan
+    return df
+
+
+def _with_everything(df, treatment="group = treated"):
+    others = [c for c in df.columns if c != treatment]
+    return Dataset(df, DatasetSpec(treatment=treatment, forcing=["score"], covariates=others))
+
+
+def test_a_gap_in_a_control_costs_no_row_and_is_marked():
+    df = typed_frame(_mixed())[0]
+    ds = _with_everything(df)
+    assert ds.n == 400 and ds.nan_dropped_by_column == {}
+    table = ds.covariate_table()[0]
+    assert table["age"].isna().sum() == 180  # known only where it was measured
+    assert np.isfinite(ds.X).all() and ds.X.shape[1] == table.shape[1] + 1  # one column says "missing"
+
+
+def test_a_group_search_needs_every_covariate_it_searches():
+    df = typed_frame(_mixed())[0].assign(year=np.arange(400) % 10)
+    spec = DatasetSpec(treatment="group = treated", forcing=[], covariates=["age", "region"], time="year")
+    assert Dataset(df, spec).n == 220 and Dataset(df, spec).nan_dropped_by_column == {"age": 180}
+
+
+def test_the_background_has_no_names_no_long_categories_and_not_the_treatment():
+    ds = _with_everything(typed_frame(_mixed())[0])
+    table, excluded = ds.covariate_table()
+    assert list(table.columns) == ["score", "age", "region_a", "region_b", "region_c",
+                                   "industry_code_11", "industry_code_21", "industry_code_31"]
+    assert excluded["name"] == "names, ids or free text"
+    assert excluded["org"].endswith(" different values, too many for 400 rows")
+    assert excluded["firm_id"].endswith(" different values, too many for 400 rows")
+    assert excluded["group"] == "the treatment is one of its values"
+    assert excluded["region = a"] == "made from region"
+    assert ds.excluded == excluded
+    # the same columns for another treatment: group is an ordinary control then
+    other = _with_everything(ds.df, "region = a").covariate_table()[0]
+    assert "group_treated" in other and not any(c.startswith("region") for c in other)
+
+
+def test_the_search_never_reads_the_outcome_through_the_column_it_was_made_from():
+    df = typed_frame(_mixed())[0]
+    others = [c for c in df.columns if c not in ("region = a", "group = treated")]
+    ds = Dataset(df, DatasetSpec(treatment="group = treated", outcome="region = a",
+                                 forcing=["score"], covariates=others))
+    assert not any(c.startswith("region") for c in ds.spec.covariates)
+    assert ds.excluded["region"] == ds.excluded["region = b"] == "the outcome is one of its values"
+
+
+def test_groups_are_searched_in_complete_columns_that_tell_no_time():
+    rows = [(f"s{i}", 2015 + k // 12, k % 12 + 1, "north" if i < 5 else "south", i * k,
+             int(i < 5 and k > 20)) for i in range(10) for k in range(36)]
+    df = pd.DataFrame(rows, columns=["state", "year", "month", "region", "sales", "law"])
+    df.loc[3, "sales"] = np.nan
+    rep = study(df, rng=np.random.default_rng(0))
+    did = next(i for i, c in enumerate(rep.search_plan.ranked()) if c.design == "did")
+    ds = rep.prepare(candidate=did)
+    assert (ds.spec.unit, ds.spec.time, ds.n) == ("state", "year + month", 360)
+    assert set(ds.spec.covariates) == {"state", "year + month", "region"}
+
+
+def test_a_textbook_cutoff_is_found_next_to_names_and_gaps():
+    """A name per row used to explain the treatment, so that the jump at 60 was gone."""
+    df = typed_frame(_mixed())[0]
+    alone = Dataset(df, DatasetSpec(treatment="group = treated", forcing=["score"], covariates=[]))
+    best = [lord3_scan(ds, k=50).discoveries[0].llr for ds in (alone, _with_everything(df))]
+    assert best[0] > 8 and best[1] > 0.8 * best[0]
+
+
+def test_from_csv_reads_the_same_roles(tmp_path):
+    df = _mixed().drop(columns=["industry_code"])
+    df.to_csv(tmp_path / "t.csv", index=False)
+    ds = Dataset.from_csv(tmp_path / "t.csv", treatment="group = treated")
+    assert ds.spec.forcing == ["score", "age"]
+    assert ds.spec.covariates == ["score", "region", "org", "name", "firm_id", "age"]
+    # a search for the treated group takes the complete columns, so that no row is lost
+    did = Dataset.from_csv(tmp_path / "t.csv", treatment="group = treated", forcing=[], time="score")
+    assert did.n == 400 and did.spec.covariates == ["score", "region", "org", "name", "firm_id"]

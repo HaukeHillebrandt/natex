@@ -24,10 +24,10 @@ import pandas as pd
 from pydantic import ValidationError
 
 from natex.data.parse import typed_frame
-from natex.data.spec import Dataset, DatasetSpec
+from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.intake.plans import DesignCandidate, SearchPlan, Understanding
 from natex.intake.prep import PrepPlan
-from natex.intake.profiler import ColumnProfile, IntakeProfile, profile
+from natex.intake.profiler import IntakeProfile, describe
 from natex.jsonutil import jsonable
 from natex.llm import (
     GuidanceBackend,
@@ -97,20 +97,8 @@ class IntakeReport:
     @classmethod
     def load(cls, path: str | Path) -> IntakeReport:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
-        p = d["profile"]
-        prof = IntakeProfile(
-            n_rows=int(p["n_rows"]),
-            columns=[ColumnProfile(**c) for c in p["columns"]],
-            panel_candidates=[tuple(pair) for pair in p.get("panel_candidates", [])],
-            forcing_candidates=list(p.get("forcing_candidates", [])),
-            treatment_candidates=list(p.get("treatment_candidates", [])),
-            # JSON stringifies the int row-boundary keys; restore them
-            boundary_values={
-                int(b): dict(v) for b, v in (p.get("boundary_values") or {}).items()
-            },
-        )
         return cls(
-            profile=prof,
+            profile=IntakeProfile.from_dict(d["profile"]),
             understanding=Understanding.model_validate(d["understanding"]),
             prep_plan=PrepPlan.model_validate(d["prep_plan"]),
             search_plan=SearchPlan.model_validate(d["search_plan"]),
@@ -198,6 +186,7 @@ class IntakeReport:
                 forcing=list(c.forcing), covariates=covariates,
             )
         else:  # did
+            covariates = group_columns(df2, covariates, c.time, c.unit)
             spec = DatasetSpec(
                 treatment=c.treatment, outcome=c.outcome, forcing=[],
                 covariates=covariates, time=c.time, unit=c.unit,
@@ -297,7 +286,7 @@ def study(
             errors.append(f"{request.task}: {exc} -- fell back to NullBackend heuristics")
             return validate(fallback.complete(request).content)
 
-    prof = profile(df)
+    prof = describe(df)
     prof_dict = json.loads(prof.to_json())
 
     understanding: Understanding = ask(
@@ -335,7 +324,7 @@ def study(
         prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
 
     df2, prep_log = prep_plan.apply(df)
-    prof2 = profile(df2)
+    prof2 = describe(df2)
 
     search_request = GuidanceRequest(
         task="search_plan",

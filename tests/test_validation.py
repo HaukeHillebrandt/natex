@@ -51,30 +51,28 @@ def test_placebo_holm_exact_values_with_nan():
 
 
 def test_placebo_holm_nan_aware_regression():
-    """F-A1: a covariate with a non-finite value among the neighborhood
-    members yields a NaN placebo p (the HC1 regression returns se = NaN, so t
-    and p are NaN); that NaN must stay NaN under Holm and must not inflate the
-    multiplier for the finite p-values. Dataset now drops non-finite scan rows
-    at construction (issue #20), so the inf is planted post-construction —
-    standing in for any degenerate regression that yields a NaN p."""
+    """F-A1: a covariate whose regression breaks down (here an absurd value that
+    overflows, so that the standard error is NaN) has a NaN placebo p; that NaN must
+    stay NaN under Holm and must not inflate the multiplier for the finite p-values."""
     rng = np.random.default_rng(2)
     ds, _ = make_synthetic(n=1500, zeta=4.0, kind="real", px=3, pz=2, rng=rng)
     res = lord3_scan(ds, k=40, rng=np.random.default_rng(3))
     d = res.discoveries[0]
     df = ds.df.copy()
-    df["withinf"] = rng.normal(size=len(df))
+    df["absurd"] = rng.normal(size=len(df))
+    df.loc[int(d.members[0]), "absurd"] = 1e200
     spec = DatasetSpec(
         treatment=ds.spec.treatment,
         outcome=ds.spec.outcome,
         forcing=list(ds.spec.forcing),
-        covariates=[*ds.spec.covariates, "withinf"],
+        covariates=[*ds.spec.covariates, "absurd"],
     )
     ds2 = Dataset(df, spec)
     assert ds2.n == ds.n  # no drops: member indices from the scan stay valid
-    ds2.df.loc[int(d.members[0]), "withinf"] = np.inf  # one non-finite member value
-    rep = placebo_tests(ds2, d)
-    assert np.isnan(rep.p_values["withinf"])
-    assert np.isnan(rep.p_holm["withinf"])  # legacy code fabricated a finite value
+    with np.errstate(all="ignore"):
+        rep = placebo_tests(ds2, d)
+    assert np.isnan(rep.p_values["absurd"])
+    assert np.isnan(rep.p_holm["absurd"])  # legacy code fabricated a finite value
     finite = {k: v for k, v in rep.p_values.items() if not np.isnan(v)}
     assert finite, "clean synthetic must keep testable covariates"
     m = len(finite)  # the Holm multiplier counts ONLY the finite p-values
@@ -85,11 +83,25 @@ def test_placebo_holm_nan_aware_regression():
     assert rep.passed  # NaN excluded from the decision; battery not vacuous
 
 
+def test_a_covariate_with_gaps_is_tested_on_the_rows_that_report_it():
+    rng = np.random.default_rng(8)
+    n = 200
+    z = np.sort(rng.normal(size=n))
+    jump = 2.0 * (z >= 0) + rng.normal(size=n)
+    df = pd.DataFrame({"z": z, "T": (z >= 0).astype(float), "jumps": jump,
+                       "gappy": np.where(rng.random(n) < 0.4, np.nan, jump)})
+    ds = Dataset(df, DatasetSpec(treatment="T", forcing=["z"], covariates=["jumps", "gappy"]))
+    assert ds.n == n
+    center = int(np.argmin(np.abs(z)))
+    d = Discovery(center_index=center, k=n, llr=1.0, normal=np.array([1.0]),
+                  members=np.arange(n), group1=z >= 0)
+    rep = placebo_tests(ds, d)
+    assert rep.passed is False and max(rep.p_values.values()) < 0.01
+
+
 def test_placebo_all_nan_fails_loud():
     """F-A1 corner: when EVERY testable covariate yields a NaN p, the battery
-    fails loudly (passed = False) and reports NaN, never 0.0. Dataset now
-    drops non-finite scan rows at construction (issue #20), so the inf is
-    planted post-construction to force the NaN-p path."""
+    fails loudly (passed = False) and reports NaN, never 0.0."""
     rng = np.random.default_rng(7)
     n = 80
     z = rng.normal(size=n)
@@ -98,15 +110,16 @@ def test_placebo_all_nan_fails_loud():
         {"z": z, "T": rng.binomial(1, 0.5, size=n).astype(float), "c": rng.normal(size=n)}
     )
     spec = DatasetSpec(treatment="T", outcome=None, forcing=["z"], covariates=["z", "c"])
+    df.loc[0, "c"] = 1e200  # the regression of the ONLY non-forcing covariate overflows
     ds = Dataset(df, spec)
-    ds.df.loc[0, "c"] = np.inf  # the ONLY non-forcing covariate has a non-finite member value
     normal = np.array([1.0])
     group1 = ((ds.Z_std - ds.Z_std[center]) @ normal) >= 0
     d = Discovery(
         center_index=center, k=n, llr=1.0, normal=normal,
         members=np.arange(n), group1=group1,
     )
-    rep = placebo_tests(ds, d)
+    with np.errstate(all="ignore"):
+        rep = placebo_tests(ds, d)
     assert np.isnan(rep.p_values["c"])
     assert np.isnan(rep.p_holm["c"])
     assert rep.passed is False

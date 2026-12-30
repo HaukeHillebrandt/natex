@@ -24,20 +24,21 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import split_cells
 from natex.data.parse import (
     are_dates,
     blanks_missing,
+    code_text,
     dates_to_decimal_years,
     decimal_year_to_date,
     is_calendar_counter,
+    is_code,
     joined_clocks,
     parse_dates,
     parse_numbers,
     yes_no,
 )
-from natex.data.units import PER_CELL, find_panels, is_code
-
-_SEPARATORS = (";", "|", "\n", ",")
+from natex.data.units import PER_CELL, find_panels
 
 
 @dataclass
@@ -183,22 +184,6 @@ def _wants_log(v: np.ndarray) -> bool:
     return bool(hi / lo > 20 and abs(_skew(np.log10(v))) < abs(_skew(v)))
 
 
-def _split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
-    """Detect list-valued cells ("Google, OpenAI") and return their tokens per row."""
-    for sep in _SEPARATORS:
-        has = text.str.contains(sep, regex=False)
-        if has.mean() < 0.03:
-            continue
-        rows = [[t.strip() for t in cell.split(sep) if t.strip()] for cell in text]
-        tokens = Counter(t for row in rows for t in set(row))
-        total = sum(tokens.values())
-        singles = {cell.strip() for cell in text[~has]}
-        reused = sum(1 for t in tokens if t in singles and tokens[t] > 1)
-        if len(tokens) < 0.5 * total and reused >= 1 and max(map(len, tokens)) <= 60:
-            return sep, rows
-    return None
-
-
 def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
     """A unit and a time that identify the rows: rows of one unit are not independent."""
     used = df[[c for c in df.columns if "ignored" not in table.skipped.get(str(c), "")]]
@@ -237,7 +222,8 @@ def build_table(
         sig = np.nan_to_num(v.values, nan=-9.87e99).tobytes()
         twin = seen.get(sig)
         if twin is not None:
-            twin.aliases.append(v.key)
+            if v.key != twin.key:
+                twin.aliases.append(v.key)
             return
         seen[sig] = v
         table.variables.append(v)
@@ -294,8 +280,7 @@ def build_table(
                 if not made:
                     table.skipped[name] = "row identifier"
                 continue
-            # a name written in digits: state 36 is a category
-            df[col] = pd.Series(number, dtype=object).map("{:.0f}".format, na_action="ignore")
+            df[col] = code_text(number)  # state 36 is a category
             values, number = df[col][present], None
         if number is not None:
             number = np.where(np.isfinite(number), number, np.nan)
@@ -326,7 +311,7 @@ def build_table(
 
         # ---- text: categories, lists of categories, or free text / names ----
         text = values.astype(str).str.strip()
-        split = _split_cells(text)
+        split = split_cells(text)
         if split is not None:
             _, rows = split
             counts = Counter(t for row in rows for t in set(row))

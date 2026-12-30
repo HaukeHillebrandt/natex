@@ -734,18 +734,19 @@ def test_guidance_log_one_line_per_hook(rdd_hook_run):
 
 
 def test_issue_1_failed_config_record_carries_row_counts():
-    """Issue #1: a rebuilt config poisoned by a one-sided-missing covariate
-    fails with no trace of the listwise deletion that caused it. The row
+    """Issue #1: a config whose running variable is unknown on one side of the
+    treatment fails, and the record says which column took the rows. The row
     bookkeeping is stamped at Dataset construction — before the runner — so
-    FAILED records carry it too (they need it most)."""
+    FAILED records carry it too (they need it most). As a control the same
+    column costs no row."""
     df = _rdd_dataset().df.copy()
-    df["bad"] = np.where(df["T"].to_numpy() == 1.0, np.nan, 1.0)
+    df["bad"] = np.where(df["T"].to_numpy() == 1.0, np.nan, df["x0"])
     n, n_lost = len(df), int((df["T"] == 1.0).sum())
     data = Dataset(df, DatasetSpec(treatment="T", outcome="y",
                                    forcing=["x0", "x1"], covariates=["x0", "x1"]))
     plan = SearchPlan(candidates=[
         DesignCandidate(design="rdd", treatment="T", outcome="y",
-                        forcing=["x0"], priority=0),  # unbound: rebuilt covs pull in "bad"
+                        forcing=["bad"], priority=0),
     ])
     rep = discover(data, search_plan=plan, rng=np.random.default_rng(0), budget=SMALL)
     failed, scanned = rep.configs
@@ -772,8 +773,7 @@ def test_issue_1_row_loss_reports_top3_columns():
         col[:lost] = np.nan  # overlapping rows: 4 rows dropped in total
         df[name] = col
     data = Dataset(df, DatasetSpec(
-        treatment="T", outcome="y", forcing=["x0", "x1"],
-        covariates=["x0", "x1", "c1", "c2", "c3", "c4"]))
+        treatment="T", outcome="y", forcing=["x0", "x1", "c1", "c2", "c3", "c4"], covariates=[]))
     rep = discover(data, rng=np.random.default_rng(0), budget=SMALL, design="rdd")
     rec = rep.configs[0]
     assert rec.status == "scanned"

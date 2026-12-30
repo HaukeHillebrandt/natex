@@ -28,7 +28,7 @@ def _panel_df():
             "state": np.repeat([f"s{i}" for i in range(units)], years),
             "year": np.tile(np.arange(1990, 1990 + years), units),
             "smoking": rng.normal(50, 5, units * years),
-            "treated": np.zeros(units * years, dtype=int),
+            "treated": [int(i % 4 == 0 and j >= 6) for i in range(units) for j in range(years)],
         }
     )
 
@@ -117,9 +117,8 @@ def test_shape_cross_section_fallback():
     u = Understanding.model_validate(_understand(df))
     assert u.shape == "cross-section"
     assert [g.column for g in u.treatments] == ["T"]
-    assert u.treatments[0].reason == "binary 0/1 column"
-    outcome_cols = [g.column for g in u.outcomes]
-    assert "x" in outcome_cols and "y" in outcome_cols and "T" not in outcome_cols
+    assert u.treatments[0].reason == "two values"
+    assert [g.column for g in u.outcomes] == ["x", "y", "T"]  # an answer can be the outcome too
     assert [g.column for g in u.forcing] == ["x", "y"]
 
 
@@ -285,8 +284,9 @@ def test_search_plan_panel_yields_did_candidate():
     dids = [c for c in plan.candidates if c.design == "did"]
     assert dids and dids[0].unit == "state" and dids[0].time == "year"
     assert dids[0].treatment == "treated"
-    # the only forcing guess (smoking) is consumed as outcome -> the rdd candidate is skipped
-    assert all(c.design == "did" for c in plan.candidates)
+    # smoking is the only number: the treatment may jump along it, and it may be the outcome
+    rdd = [(c.treatment, c.outcome, c.forcing) for c in plan.candidates if c.design == "rdd"]
+    assert rdd == [("treated", None, ["smoking"])]
     assert [c.priority for c in plan.candidates] == list(range(len(plan.candidates)))
 
 

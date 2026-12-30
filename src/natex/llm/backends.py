@@ -259,11 +259,13 @@ class NullBackend:
             "shape": shape,
             "unit_of_observation": panel[0][0] if panel else "row",
             "treatments": [
-                {"column": t, "reason": "binary 0/1 column"}
-                for t in prof.get("treatment_candidates", [])
+                {"column": t, "reason": "two values"} for t in prof.get("treatment_candidates", [])
+            ] + [
+                {"column": t, "reason": "one value of a category against the others"}
+                for t in prof.get("level_candidates", [])
             ],
             "outcomes": [
-                {"column": c["name"], "reason": "numeric, non-binary"}
+                {"column": c["name"], "reason": "a number"}
                 for c in cols
                 if c.get("is_numeric") and not c.get("is_binary")
                 and not c.get("is_time_like") and not c.get("is_code")
@@ -273,9 +275,13 @@ class NullBackend:
                     c.get("is_monotone")
                     and str(c.get("dtype", "")).lower().startswith(("int", "uint"))
                 )
+                and c["n_unique"] > 1
+            ] + [
+                {"column": t, "reason": "a yes/no answer"}
+                for t in prof.get("treatment_candidates", [])
             ],
             "forcing": [
-                {"column": f, "reason": "numeric with >= 20 distinct values"}
+                {"column": f, "reason": "a number with six values or more"}
                 for f in prof.get("forcing_candidates", [])
                 if f not in time_like
             ],
@@ -390,30 +396,27 @@ class NullBackend:
             if s["unit"] in known and s["time"] in known
         ]
 
-        def first_outcome(t: str) -> str | None:
-            return next((o for o in outcome_guesses if o != t), None)
-
+        levels = set(prof.get("level_candidates", []))
         candidates: list[dict] = []
         for t in treatments:
-            outcome = first_outcome(t)
-            forcing = [f for f in forcing_guesses if f != t and f != outcome]
-            if not forcing:
-                continue  # rdd needs a forcing variable; nothing left after t/outcome
+            # The first outcome that leaves a number for the treatment to jump along.
+            for outcome in [o for o in outcome_guesses if o != t] + [None]:
+                if forcing := [f for f in forcing_guesses if f not in (t, outcome)]:
+                    break
+            else:
+                continue
             candidates.append(
                 {
                     "design": "rdd",
                     "treatment": t,
                     "outcome": outcome,
                     "forcing": forcing,
-                    "rationale": (
-                        f"NullBackend: binary treatment '{t}' with numeric forcing "
-                        f"candidates {forcing}"
-                    ),
+                    "rationale": f"NullBackend: does '{t}' jump along {' or '.join(forcing)}?",
                     "priority": len(candidates),
                 }
             )
-        for t in treatments:
-            outcome = first_outcome(t)
+        for t in [t for t in treatments if t not in levels]:
+            outcome = next((o for o in outcome_guesses if o != t), None)
             for s in structures:
                 candidates.append(
                     {
@@ -422,10 +425,7 @@ class NullBackend:
                         "outcome": outcome,
                         "unit": s["unit"],
                         "time": s["time"],
-                        "rationale": (
-                            f"NullBackend: binary treatment '{t}' on panel "
-                            f"({s['unit']} x {s['time']})"
-                        ),
+                        "rationale": f"NullBackend: does '{t}' start in some {s['unit']} only?",
                         "priority": len(candidates),
                     }
                 )

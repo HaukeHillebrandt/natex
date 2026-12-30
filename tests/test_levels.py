@@ -1,0 +1,123 @@
+"""One value of a category against all others is a yes/no column: "tier = gold"."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.data.parse import typed_frame
+from natex.intake.analyst import study
+from natex.intake.profiler import profile
+from natex.sweep.columns import build_table
+
+
+def _table(n=400, seed=0):
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame({
+        "group": rng.permutation(np.repeat(["control", "treated"], n // 2)),
+        "sex": rng.choice(["female", "male"], n, p=[0.4, 0.6]),
+        "wage_floor": rng.choice([4.25, 5.05], n),
+        "tier": rng.choice(["basic", "silver", "gold"], n, p=[0.6, 0.3, 0.1]),
+        "country": rng.choice([f"c{j}" for j in range(12)], n),
+        "makers": rng.choice(["Google", "OpenAI", "Google, OpenAI", "Meta"], n),
+        "name": [f"model {i}" for i in range(n)],
+        "spend": rng.normal(100, 20, n), "y": rng.normal(size=n),
+    })
+
+
+def test_two_groups_in_words_are_a_yes_no_column():
+    df = _table()
+    df.loc[:9, "sex"] = None
+    out, read_as = typed_frame(df)
+    np.testing.assert_array_equal(out["group = treated"], (df["group"] == "treated").astype(float))
+    assert out["sex = female"][:10].isna().all() and "sex = male" not in out  # the rarer one
+    np.testing.assert_array_equal(out["sex = female"][10:], (df["sex"][10:] == "female").astype(float))
+    assert out["group"].equals(df["group"]) and "group = treated" not in read_as
+    p = profile(df)
+    assert p.treatment_candidates == ["wage_floor", "group = treated", "sex = female"]
+    by = {c.name: c for c in p.columns}
+    assert by["sex = female"].made_from == "sex" and by["sex"].made_from is None
+
+
+def test_two_numbers_are_low_and_high_and_the_code_is_kept_in_the_record():
+    df = _table().assign(sign=lambda d: np.where(d["spend"] > 100, 1, -1), percent=lambda d: 100 * (d["y"] > 0))
+    out, read_as = typed_frame(df)
+    np.testing.assert_array_equal(out["wage_floor"], (df["wage_floor"] == 5.05).astype(float))
+    assert read_as["wage_floor"] == "5.05 counts as 1, 4.25 as 0"
+    assert read_as["sign"] == "1 counts as 1, -1 as 0"
+    assert set(out["percent"]) == {0.0, 1.0}
+    rare = pd.DataFrame({"x": [3.0] * 50 + [7.0] * 4})  # four rows cannot be compared
+    assert typed_frame(rare)[0].equals(rare) and profile(rare).treatment_candidates == []
+
+
+def test_frequent_values_of_longer_categories_are_tried_and_the_cut_is_told():
+    df = _table()
+    p = profile(df)
+    assert {"tier = gold", "tier = silver", "tier = basic"} <= set(p.level_candidates)
+    assert {"makers = Google", "makers = OpenAI"} <= set(p.level_candidates)
+    out, _ = typed_frame(df)
+    np.testing.assert_array_equal(out["makers = Google"], df["makers"].str.contains("Google").astype(float))
+    countries = [c for c in p.level_candidates if c.startswith("country = ")]
+    assert len(countries) == 5
+    top = df["country"].value_counts().index[:5]
+    assert {c.removeprefix("country = ") for c in countries} == set(top)
+    assert p.not_scanned["country"] == "only its 5 most frequent values are tried as groups, of 12"
+    assert "makers" not in p.not_scanned and "tier" not in p.not_scanned
+    assert not any(c.startswith("name = ") for c in out)
+    assert "free text" in p.not_scanned["name"]
+
+
+def test_reading_twice_adds_nothing_and_the_sweep_sees_no_new_columns():
+    df = _table()
+    once, _ = typed_frame(df)
+    twice, read_as = typed_frame(once)
+    pd.testing.assert_frame_equal(twice, once)
+    assert read_as == {}
+    raw, typed = build_table(df), build_table(once)
+    assert [v.key.split(" = 5")[0] for v in raw.variables] == [v.key for v in typed.variables]
+    assert not any(v.key in v.aliases for v in typed.variables)
+
+
+def test_a_wide_table_gives_a_bounded_number_of_groups():
+    rng = np.random.default_rng(1)
+    wide = pd.DataFrame({f"c{j}": rng.choice(list("abcdef"[:3 + j % 4]), 600) for j in range(12)})
+    p = profile(wide)
+    assert len(p.level_candidates) == 20
+    short = [f"c{j}" for j in range(12) if j % 4 == 0]  # three values each: tried before longer ones
+    assert all(f"{c} = a" in p.level_candidates for c in short)
+    assert "c3" in p.not_scanned and "20 groups" in p.not_scanned["c3"]
+
+
+def test_the_units_of_a_panel_are_no_treatments():
+    rows = [(f"s{i}", 2000 + t, "open" if i < 4 and t > 6 else "closed", "north" if i % 2 else "south")
+            for i in range(10) for t in range(12)]
+    p = profile(pd.DataFrame(rows, columns=["state", "year", "border", "region"]))
+    assert p.panel_candidates == [("state", "year")]
+    assert p.treatment_candidates == ["border = open", "region = south"]
+    assert p.level_candidates == []
+
+
+def test_an_answer_can_be_the_outcome():
+    """Graduated yes or no is what a scholarship is meant to change."""
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"score": rng.normal(60, 9, 300)})
+    df["scholarship"] = np.where(df["score"] >= 60, "Yes", "No")
+    df["graduated"] = np.where(rng.random(300) < 0.4 + 0.3 * (df["score"] >= 60), "Yes", "No")
+    df["exam"] = np.where(rng.random(300) < 0.5, "passed", "failed")
+    rep = study(df, rng=np.random.default_rng(0))
+    assert [g.column for g in rep.understanding.outcomes] == [
+        "score", "scholarship", "graduated", "exam = passed"]
+    assert rep.outcome_candidates(rep._df) == ["score", "scholarship", "graduated", "exam = passed"]
+    c = next(c for c in rep.search_plan.ranked() if c.treatment == "scholarship")
+    assert (c.outcome, c.forcing) == ("graduated", ["score"])
+
+
+@pytest.mark.parametrize("answer", [("Yes", "No"), (True, False), ("treated", "control"), (2, 1), ("Y", "N")])
+def test_a_treatment_is_found_however_it_is_written(answer):
+    rng = np.random.default_rng(3)
+    x = rng.normal(60, 9, 300)
+    df = pd.DataFrame({"score": x, "arm": np.where(x >= 60, *answer), "y": rng.normal(size=300)})
+    rep = study(df, rng=np.random.default_rng(0))
+    plan = [(c.treatment, c.outcome, c.forcing) for c in rep.search_plan.ranked()]
+    name = "arm = treated" if "treated" in answer else "arm"
+    assert plan == [(name, "score", ["y"])]  # a guess: discover tries every number as both
+    np.testing.assert_array_equal(rep.prepare().T, (x >= 60).astype(float))

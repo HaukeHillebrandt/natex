@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.units import is_code
+from natex.data.parse import is_code
 from natex.intake.analyst import study
 from natex.intake.profiler import profile
 from natex.sweep.columns import build_table
@@ -70,7 +70,7 @@ def test_a_panel_is_found_whatever_its_units_are_called(df):
 def test_codes_are_no_outcomes_whatever_the_order_of_the_rows():
     df = _panel(lambda s: 1001 + 7 * s, "firm_id").sample(frac=1.0, random_state=0)
     guess = study(df, rng=np.random.default_rng(0)).understanding
-    assert [g.column for g in guess.outcomes] == ["sales"]
+    assert [g.column for g in guess.outcomes] == ["sales", "policy"]
     assert [g.column for g in guess.forcing] == ["sales"]
 
 
