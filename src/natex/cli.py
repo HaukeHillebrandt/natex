@@ -741,7 +741,7 @@ def discover(
                               geometry=geometry, search=search)
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
-    dens = density_test(ds, top)
+    dens = density_test(ds, top, rng)
     effects = {}
     if ds.y is not None:
         for est in (local_2sls(ds, top), wald_estimate(ds, top)):

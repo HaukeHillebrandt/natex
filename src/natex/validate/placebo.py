@@ -1,13 +1,10 @@
 """Placebo tests: what was fixed before the treatment must not jump at the cutoff.
 
-:func:`covariate_jump` is the check used by the discontinuity search: all rows, a
-data-driven window, categories tested jointly. :func:`placebo_tests` tests the members of
-one LoRD3 neighbourhood (audit item 3) and serves the replications and DEE.
-
-There the printed side-mean placebo mechanically rejects valid designs (the running
-variable itself has different side means by construction). We instead test the
-INTERCEPT jump at the boundary after allowing side-specific linear trends in
-the signed distance, with HC1 errors and Holm correction.
+:func:`covariate_jump` asks this of one column: all rows, a data-driven window, categories
+tested jointly. :func:`placebo_tests` asks it of every covariate at the boundary of a LoRD3
+discovery (audit item 3). The comparison of plain side means that the paper prints would
+reject every valid design, because the running variable itself differs between the sides;
+here the INTERCEPT must jump, after a trend on either side.
 """
 
 from __future__ import annotations
@@ -81,15 +78,19 @@ def covariate_jump(
             return nan, fit.reason or "too few rows around the cutoff"
         line = np.polyfit(x[near] - c, y[near], 1)
         left = float(((y[near] - np.polyval(line, x[near] - c)) ** 2).sum())
-        if left <= EXACT * float(((y[near] - y[near].mean()) ** 2).sum()):
+        if not np.ptp(y[near]) or left <= EXACT * float(((y[near] - y[near].mean()) ** 2).sum()):
             return nan, "it is constant or a copy of the running variable around the cutoff"
         return fit.robust_p, fit.reason
     known = s.notna().to_numpy()
     top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
     if s.nunique() > 0.5 * known.sum() or len(top) < 2:
         return nan, "a text with hardly any repeated values"
-    dummies = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top[:-1]],
+    dummies = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top],
                        axis=1)
+    splits = [perfect_split(x, column, c, unit) for column in dummies.T]
+    if any(split is not None for split in splits):  # a level that exists on one side only
+        return min(1.0, len(top) * min(split[2] for split in splits if split is not None)), None
+    dummies = dummies[:, :-1]  # the shares add up to one
     widths = [pick_bandwidth(x, column, c, "jump") for column in dummies.T]
     fit = jumps(x, dummies, c, float(np.median(widths)), 2, unit)
     if fit is None:
@@ -138,60 +139,37 @@ def _holm(p_values: dict[str, float]) -> dict[str, float]:
     return out
 
 
-def placebo_tests(dataset: Dataset, d: Discovery, alpha: float = 0.05) -> PlaceboReport:
-    import pandas as pd
+def across(dataset: Dataset, d: Discovery) -> tuple[np.ndarray, float]:
+    """Every row's place across the frozen boundary of a LoRD3 discovery, and the cutoff.
 
-    skipped: dict[str, str] = {}
-    usable_cols: list[str] = []
-    for c in dataset.spec.covariates:
-        col = dataset.df[c]
-        if not pd.api.types.is_numeric_dtype(col) and col.nunique() == len(col):
-            # covariates="auto" sweeps in string date/ID columns; a row-unique
-            # column can never be a placebo, and its one-hot levels would each
-            # enter the Holm family as a powerless support-<=1 test, silently
-            # diluting genuine placebo failures (issue #3).
-            skipped[c] = "row-unique non-numeric column (ID/date); excluded before one-hot"
-            continue
-        usable_cols.append(c)
-    Xdf = pd.get_dummies(dataset.df[usable_cols], dtype=float)
-    non_forcing = [c for c in Xdf.columns if c not in dataset.spec.forcing]
-    s = signed_distance(dataset, d)
-    side = d.group1.astype(float)
-    design = np.c_[np.ones(s.size), side, s, s * side]
-    p_values: dict[str, float] = {}
-    for c in non_forcing:
-        yv = Xdf[c].to_numpy(dtype=float)[d.members]
-        if np.var(yv) == 0:
-            skipped[c] = "constant within the neighborhood"
-            continue
-        vals = np.unique(yv)
-        if vals.size == 2 and set(vals.tolist()) <= {0.0, 1.0}:
-            s1 = float(yv.sum())
-            if min(s1, yv.size - s1) < 2:
-                # A minority-count-<2 indicator's intercept jump is pure noise;
-                # testing it only dilutes the Holm family (generalizes the
-                # var == 0 guard, which is the minority-count-0 case).
-                skipped[c] = "degenerate 0/1 level (minority count < 2 in the neighborhood)"
-                continue
-        beta, se = hc1_ols(design, yv)
-        t = beta[1] / se[1] if se[1] > 0 else np.nan
-        dof = max(s.size - 4, 1)
-        p_values[c] = float(2 * stats.t.sf(abs(t), dof)) if np.isfinite(t) else float("nan")
-    p_holm = _holm(p_values)
-    m = sum(1 for p in p_values.values() if not np.isnan(p))
-    note = None
-    if p_values:
-        usable = [v for v in p_holm.values() if not np.isnan(v)]
-        # NaN entries stay visible in the report but never decide the battery;
-        # if EVERY p is NaN there is nothing usable -> fail loudly (F-A1).
-        passed = bool(usable) and all(v > alpha for v in usable)
+    Along one running variable all rows have a place. In several the boundary is known only
+    inside the neighbourhood; the other rows are NaN.
+    """
+    if dataset.Z.shape[1] == 1:
+        s = dataset.Z[:, 0] * (1.0 if d.normal[0] >= 0 else -1.0)
     else:
-        # Issue #34: an empty family must never be recorded as a real pass —
-        # passed is None (JSON null downstream) plus an explicit note, so a
-        # vacuous battery is machine-distinguishable from a tested one
-        # (mirrors the did placebo_dimension_tests vacuous-note precedent).
-        passed = None
-        note = "no non-forcing covariate was testable; placebo battery vacuous"
+        s = np.full(len(dataset.Z), np.nan)
+        s[d.members] = signed_distance(dataset, d)
+    return s, float(s[d.members[d.group1]].min())
+
+
+def placebo_tests(dataset: Dataset, d: Discovery, alpha: float = 0.05) -> PlaceboReport:
+    """:func:`covariate_jump` for every covariate that is no running variable, with Holm
+    correction. A covariate that cannot be tested is listed with the reason; when none can,
+    ``passed`` is None: neither a pass nor a failure (issue #34)."""
+    s, cutoff = across(dataset, d)
+    p_values: dict[str, float] = {}
+    skipped: dict[str, str] = {}
+    for c in dataset.spec.covariates:
+        if c in dataset.spec.forcing:
+            continue
+        p, reason = covariate_jump(s, dataset.df[c], cutoff)
+        if np.isfinite(p):
+            p_values[c] = p
+        else:
+            skipped[c] = reason or "too few distinct values around the cutoff"
+    p_holm = _holm(p_values)
     return PlaceboReport(
-        p_values=p_values, p_holm=p_holm, passed=passed, m=m, skipped=skipped, note=note
-    )
+        p_values, p_holm, all(p > alpha for p in p_holm.values()) if p_values else None,
+        len(p_values), skipped, None if p_values else
+        "no non-forcing covariate was testable; placebo battery vacuous")

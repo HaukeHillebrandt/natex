@@ -1,14 +1,12 @@
 """Could rows have chosen their side of a cutoff? Then their number jumps there.
 
-:func:`row_jump` is the check used by the discontinuity search: all rows, counted on the
-lattice of the data, with the calibrated jump test of ``natex.sweep`` at the frozen
-cutoff, and the ratio of rows on the two sides with an interval, so that "no jump seen"
-can be told from "could not have seen one".
+:func:`row_jump` counts all rows on the lattice of the data and applies the calibrated jump
+test of ``natex.sweep`` at the frozen cutoff. The ratio of rows on the two sides comes with
+an interval, so that "no jump seen" can be told from "could not have seen one".
+:func:`density_test` does this at the boundary of a LoRD3 discovery.
 
-:func:`density_test` applies a binned Poisson regression to one LoRD3 neighbourhood
-(McCrary-style, audit item 6: valid for the frozen geometry only) and
-:func:`binned_poisson_jump` exposes the identical statistic for DECLARED thresholds
-(bunching), where no search took place.
+:func:`binned_poisson_jump` is the statistic for DECLARED thresholds (bunching), where no
+search took place.
 """
 
 from __future__ import annotations
@@ -23,7 +21,7 @@ from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import steady
 from natex.sweep.breaks import BreakScanner, smooth_bases
 from natex.sweep.designs import _align, count_grid, counts
-from natex.validate.placebo import signed_distance
+from natex.validate.placebo import across
 
 ALPHA = 0.05
 MATERIAL = 1.25  # a smaller imbalance than this does not disqualify a cutoff
@@ -136,6 +134,16 @@ def row_jump(
                    float(np.exp(middle_log + q * width)))
 
 
+def density_test(
+    dataset: Dataset, d: Discovery, rng: np.random.Generator | None = None,
+) -> RowJump:
+    """:func:`row_jump` at the frozen boundary of a LoRD3 discovery. It can speak against a
+    design, never for it (audit item 6)."""
+    if rng is None:
+        raise ValueError("pass an explicit numpy Generator")
+    return row_jump(*across(dataset, d), rng)
+
+
 @dataclass
 class DensityReport:
     p_value: float
@@ -157,11 +165,7 @@ def binned_poisson_jump(
 ) -> DensityReport:
     """Binned-Poisson intercept-jump test on signed distances ``s`` (cutoff at 0).
 
-    Extracted from ``density_test`` (phase survey, task 4) so declared-
-    threshold bunching reuses the identical statistic; ``density_test``
-    delegates: ``density_test(ds, d, n_bins) ==
-    binned_poisson_jump(signed_distance(ds, d), n_bins)``. Non-finite ``s``
-    are dropped; ``window`` (issue #42) then restricts the fit to
+    Non-finite ``s`` are dropped; ``window`` (issue #42) then restricts the fit to
     ``|s| <= window`` so the GLM tests the LOCAL density jump instead of
     binning the full data range. ``s`` with fewer than 2 distinct finite
     values AFTER those subsets yields ``DensityReport(nan, nan, nan)`` —
@@ -268,13 +272,3 @@ def binned_poisson_jump(
         p_value=p, theta=theta, se=se if se > 0 else nan,
         n_left=n_left, n_right=n_right,
     )
-
-
-def density_test(
-    dataset: Dataset,
-    d: Discovery,
-    n_bins: int = 20,
-    *,
-    window: float | None = None,
-) -> DensityReport:
-    return binned_poisson_jump(signed_distance(dataset, d), n_bins, window=window)
