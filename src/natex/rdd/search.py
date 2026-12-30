@@ -321,7 +321,8 @@ def search_along(
         else:
             continue
         todo += [rows & (xs < at), rows & (xs >= at)]
-    cuts = np.sort([f[0] for f in found if f[4] <= ALPHA])
+    # only a neighbour that is clear among all places tried here may narrow the view of another
+    cuts = np.sort([f[0] for f in found if f[5] * len(found) <= ALPHA])
     out = []
     for c, interval, gap, llr, p, p_sharp, rule in found:
         lo, hi = cuts[cuts < c], cuts[cuts > c]
