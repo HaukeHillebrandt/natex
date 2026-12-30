@@ -274,7 +274,7 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "in the data can prove it, and other changes in the same units at the same time would "
             "look the same."
         ),
-        requirements=(_req_min_rows(60), _REQ_TIME),
+        requirements=(_req_min_rows(20), _REQ_TIME),
     ),
     MethodFamily(
         name="kink",

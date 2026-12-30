@@ -114,8 +114,9 @@ def test_thresholds_enable_bunching():
 
 
 def test_min_rows_gate():
-    floors = {"rdd": 100, "did": 60, "kink": 60, "iv": 80, "sc": 40, "bunching": 60, "dee": 200}
-    verdicts = heuristic_applicability(profile(_cross_section(n=20)), None, DeclaredInputs())
+    # did: ten units seen twice, five of them treated, can be re-assigned in 252 ways
+    floors = {"rdd": 100, "did": 20, "kink": 60, "iv": 80, "sc": 40, "bunching": 60, "dee": 200}
+    verdicts = heuristic_applicability(profile(_cross_section(n=16)), None, DeclaredInputs())
     for family, floor in floors.items():
         assert verdicts[family].status == "inapplicable", family
         assert f"at least {floor} rows" in verdicts[family].reason, family

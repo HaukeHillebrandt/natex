@@ -817,12 +817,32 @@ def staircase(n_units=20, periods=16, treated=6, t0=8, effect=3.0):
     lambda d: (d["unit"] >= 14) & (d["t"] < 8),  # high-level comparison units enter at T0
     lambda d: (d["unit"] < 3) & (d["t"] >= 11),  # half of the group leaves early
 ])
-def test_who_is_observed_when_does_not_move_the_estimate(gone):
+@pytest.mark.parametrize("control", ["dd", "synthetic", "gess"])
+def test_who_is_observed_when_does_not_move_the_estimate(gone, control):
     # The old counterfactual compared raw means: 1.50, 4.50, -5.57 instead of 3.
     df = staircase()
     df = df[~gone(df)]
     panel, disc = unit_discovery(df, range(6), 8.0)
-    assert did_effect(panel, disc).tau == pytest.approx(3.0, abs=1e-6)
+    tau = did_effect(panel, disc, control=control).tau
+    if control == "synthetic" and df["t"].min() < df.loc[df["unit"] >= 6, "t"].min():
+        assert np.isnan(tau)  # no donor was there from the start
+    else:
+        assert tau == pytest.approx(3.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("control,slopes,most", [("synthetic", 0.0, 0.2), ("gess", 0.3, 0.7)])
+def test_a_group_that_grows_does_not_look_like_a_movement(control, slopes, most):
+    """Two of six treated units enter late, on a level 8 higher. The group's plain mean jumps
+    then, and donors chosen for following that jump predict badly (error .64 and 1.09)."""
+    errors = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        df = staircase()
+        df["y"] += slopes * rng.normal(size=20)[df["unit"]] * df["t"] + rng.normal(0, 0.3, len(df))
+        df.loc[df["unit"] < 2, "y"] += 8.0
+        df = df[~((df["unit"] < 2) & (df["t"] < 5))]
+        errors.append(did_effect(*unit_discovery(df, range(6), 8.0), control=control).tau - 3.0)
+    assert np.sqrt(np.mean(np.square(errors))) < most
 
 
 def test_a_later_adopter_is_a_comparison_only_until_it_adopts():

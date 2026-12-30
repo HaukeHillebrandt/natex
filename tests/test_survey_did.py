@@ -70,6 +70,14 @@ def test_two_waves_of_shops():
     assert any("only two values" in c for c in r.diagnostics["caveats"])
 
 
+def test_states_in_two_years_are_enough_for_a_test():
+    """24 states before and after a law are 48 rows: the re-assignments decide, not the rows."""
+    d = panel()[["state", "year", "law", "wage"]]
+    r = run_family(d[d["year"].isin([2002, 2008])], "did")
+    assert r.status == "credible", r.reason
+    assert r.key_numbers["ci_low"] < 3.0 < r.key_numbers["ci_high"]
+
+
 @pytest.mark.parametrize("columns", [
     ["year", "near", "y81", "near_y81"],  # with the product, as in regression tables
     ["year", "near"],  # only the place: the later wave is "after"
