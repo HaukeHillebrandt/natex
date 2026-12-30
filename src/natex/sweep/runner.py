@@ -298,7 +298,9 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
     exactly the comparison an interrupted time series lacks, so the event
     becomes a difference-in-differences. The same step merges groups that were
     found one by one but moved together, and exposes "jumps" of a group that
-    stayed where it was while the average around it dropped.
+    stayed where it was while the average around it dropped. Groups join another
+    one only if their common break is clearer than its own: two neighbours that
+    fell by a little would blur it.
     """
     out: list[Event] = []
     for e in events:
@@ -332,6 +334,9 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
             job = Job("did", m.running, (m.target,), group.key, at=t.cutoff, label=m.label)
             again = next(a for a in run_job(table, job, rng.spawn(1)[0], replicas=199)
                          if a.kind == m.kind)
+            if t.group is not None and m is t and not again.gain >= t.gain:
+                named = []
+                break
             if again.p_value <= 0.05:  # the date and its evidence are those of the search
                 named.append(replace(again, cutoff_ci=m.cutoff_ci, gap=m.gap, p_value=m.p_value,
                                      q_value=m.q_value))

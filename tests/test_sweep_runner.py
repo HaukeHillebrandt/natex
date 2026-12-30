@@ -1,5 +1,6 @@
 """The whole sweep: planted effects come back, noise stays quiet."""
 
+import importlib
 import json
 
 import numpy as np
@@ -7,6 +8,7 @@ import pandas as pd
 import pytest
 
 import natex
+from natex.sweep.did import Movers
 from natex.sweep.runner import sweep
 
 
@@ -140,6 +142,22 @@ def test_groups_that_move_together_are_compared_with_those_that_do_not(seed):
     assert f.effect.estimate == pytest.approx(-60, abs=15)
     assert all(c.passed is not False for c in f.checks)
     assert "but not for the others" in f.headline
+
+
+def test_a_clear_break_is_not_diluted_by_groups_that_moved_a_little(monkeypatch):
+    # a tax in Indiana; the split by size puts two states next to it that fell by a little
+    rng = np.random.default_rng(0)
+    states = ["Indiana", "Kentucky", "Ohio", *(f"State {i}" for i in range(17))]
+    size = {"Indiana": 24.0, "Kentucky": 1.0, "Ohio": 1.0}
+    df = pd.DataFrame([(s, 1970 + t, 120 + 3 * i - 0.5 * t - size.get(s, 0) * (t >= 12) + rng.normal(0, 2))
+                       for i, s in enumerate(states) for t in range(31)],
+                      columns=["state", "year", "packs"])
+    monkeypatch.setattr(importlib.import_module("natex.sweep.runner"), "movers",
+                        lambda *a, **k: Movers(states[:3], states[3:], 0.001, 0.05))
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199)
+    f = out.findings[0]
+    assert f.test.group == "state = Indiana" and f.test.cutoff == 1982, [f.headline for f in out.findings]
+    assert f.grade != "weak" and f.effect.estimate == pytest.approx(-23, abs=4)
 
 
 def test_two_groups_with_effects_at_different_times_are_both_reported():
