@@ -26,7 +26,6 @@ import pandas as pd
 
 from natex.data.levels import split_cells
 from natex.data.parse import (
-    are_dates,
     blanks_missing,
     code_text,
     dates_to_decimal_years,
@@ -300,7 +299,8 @@ def build_table(
                 add(Variable(key, name, "binary", flag, "flag"))
                 continue
             if is_calendar_counter(name, number):
-                add(Variable(name, name, "time", number, "date" if are_dates(v) else "identity"))
+                dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
+                add(Variable(name, name, "time", number, "date" if dated else "identity"))
                 continue
             if _wants_log(v):
                 with np.errstate(divide="ignore", invalid="ignore"):

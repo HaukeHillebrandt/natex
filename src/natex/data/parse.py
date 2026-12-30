@@ -87,9 +87,14 @@ def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
 
 
 def decimal_year_to_date(x: float) -> pd.Timestamp:
+    """The nearest day. A twelfth of a year that is no whole day is the first of a month:
+    series of months are often written 2005.0, 2005.083, 2005.167."""
     year = int(np.floor(x))
-    days = 366 if pd.Timestamp(year=year, month=1, day=1).is_leap_year else 365
-    return pd.Timestamp(year=year, month=1, day=1) + pd.Timedelta(days=round((x - year) * days))
+    first = pd.Timestamp(year=year, month=1, day=1)
+    day, month = (x - year) * (366 if first.is_leap_year else 365), (x - year) * 12
+    if abs(day - round(day)) > 1e-6 and abs(month - round(month)) < 0.01:
+        return first + pd.DateOffset(months=round(month))
+    return first + pd.Timedelta(days=round(day))
 
 
 def name_words(name: str) -> set[str]:

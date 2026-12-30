@@ -6,7 +6,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.parse import dates_to_decimal_years, is_calendar_counter, read_value, typed_frame
+from natex.data.parse import (
+    dates_to_decimal_years,
+    decimal_year_to_date,
+    is_calendar_counter,
+    read_value,
+    typed_frame,
+)
 from natex.data.spec import Dataset
 from natex.intake.analyst import IntakeReport, study
 from natex.intake.profiler import profile
@@ -272,3 +278,16 @@ def test_year_and_month_columns_join_to_one_clock():
     dated = pd.DataFrame({"sold": when, "year": years, "month": first})
     for df in (apart, dated):
         assert not [c for c in typed_frame(df)[0] if " + " in c]
+
+
+@pytest.mark.parametrize("digits", [3, 12])
+def test_twelfths_of_a_year_are_months(digits):
+    """R writes February 2005 as 2005.083, which is 31 January when days are counted."""
+    months = np.round(2005 + np.arange(48) / 12, digits)
+    for i, x in enumerate(months):
+        when = decimal_year_to_date(x)
+        assert (when.year, when.month) == (2005 + i // 12, 1 + i % 12) and when.day <= 2
+    clock = build_table(pd.DataFrame({"year": months, "y": np.arange(48.0) ** 2}))["year"]
+    assert clock.kind == "time" and clock.show(months[13]) == "Feb 2006"
+    days = pd.Series(pd.date_range("2019-01-01", "2020-12-31"))  # whole days stay what they are
+    assert [decimal_year_to_date(x) for x in dates_to_decimal_years(days)] == list(days)
