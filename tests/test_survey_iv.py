@@ -162,14 +162,14 @@ def test_instruments_that_contradict_each_other_are_no_finding():
     assert fine.status == "design" and "2 instruments agree" in fine.reason
 
 
-def test_an_impossible_effect_and_an_open_direction_are_no_finding():
+def test_an_implausible_effect_and_an_open_direction_are_no_finding():
     # z follows the same hidden cause as d and y; d does nothing. Old: credible always.
     rng = np.random.default_rng(11)
     u = rng.normal(size=1000)
     df = pd.DataFrame({"y": 1.5 * u + rng.normal(size=1000), "z": u + rng.normal(size=1000),
                        "d": (u + rng.normal(size=1000) > 0).astype(int)})
     r = _run(df, ["z"], treatment="d", outcomes=["y"])
-    assert r.status == "null" and "more than all the variation of y" in r.reason
+    assert r.status == "inconclusive" and "more than all the variation of y" in r.reason
     r = _run(df, ["z"])
     assert r.status == "inconclusive" and "Declare the treatment" in r.reason
     verdicts = {(q["treatment"], q["outcome"]): q["verdict"] for q in r.diagnostics["pairs"]}
@@ -229,3 +229,215 @@ def test_a_weak_or_outcomeless_instrument_says_nothing_either_way():
     assert r.no_figure_reason
     r = _run(df, ["nowhere"], **DECLARED)
     assert r.status == "needs_input" and "nowhere is not in the table" in r.reason
+
+
+# ---------------------------------------------------------------------------------------
+# instruments that change over time
+# ---------------------------------------------------------------------------------------
+
+
+def _years(rng, law, n_years=30, each=40, countries=False, own=0.0, pull=0.0, effect=0.0, trend=0.0):
+    """People (or the same countries) seen year after year, with shocks that hit everybody in a year.
+
+    ``law`` turns the years 0, 1, 2, ... into the instrument, ``own`` adds a part per row.
+    """
+    t = np.repeat(np.arange(n_years), each)
+    shock, u = rng.normal(0, 0.5, n_years)[t] + trend * t / n_years, rng.normal(size=t.size)
+    z = np.asarray(law(np.arange(n_years)), dtype=float)[t] + own * rng.normal(size=t.size)
+    x = pull * z + shock + 0.7 * u + rng.normal(size=t.size)
+    df = pd.DataFrame({"year": 1980 + t, "law": z, "schooling": x, "age": rng.integers(20, 60, t.size),
+                       "wage": effect * x + 0.8 * shock + 0.7 * u + rng.normal(size=t.size)})
+    if countries:
+        df.insert(0, "country", [f"c{k:02d}" for k in np.tile(np.arange(each), n_years)])
+    return df
+
+
+OVER_TIME = {"treatment": "schooling", "outcomes": ["wage"]}
+
+
+@pytest.mark.parametrize("countries", [False, True])
+@pytest.mark.parametrize("law", [lambda y: y >= 15, lambda y: y / 10 + np.sin(y) / 5])
+def test_a_law_that_starts_or_creeps_up_is_about_one_draw(countries, law):
+    # Everything trends and nothing has an effect. Counting years or countries as draws, 0.92 to
+    # 0.96 of these tables were credible.
+    df = _years(np.random.default_rng(20), law, countries=countries, trend=2.0)
+    r = _run(df, ["law"], **OVER_TIME)
+    assert r.status == "inconclusive", r.reason
+    assert "changes so slowly over year that its 30 values count as about" in r.reason
+
+
+def test_a_yearly_price_is_drawn_by_year_and_not_by_country():
+    # The same for all 20 countries of a year. Counting countries: 0.12 of noise prices credible.
+    rng = np.random.default_rng(21)
+    results = [_run(_years(rng, lambda y: rng.normal(size=y.size), each=20, countries=True),
+                    ["law"], **OVER_TIME) for _ in range(20)]
+    assert {r.status for r in results} == {"inconclusive"}
+    assert sum(r.diagnostics["level"]["column"] == "year" for r in results) >= 17  # else in stretches
+    assert max(r.diagnostics["level"]["n_groups"] for r in results) == 30
+
+
+def test_an_instrument_with_a_national_part_is_compared_within_the_year():
+    # Rain differs by country, but some years are wet everywhere, and those years are special in
+    # other ways too. Without comparing within the year the interval covered the truth in 0.75 of
+    # tables without an effect, and 0.08 were credible.
+    rng = np.random.default_rng(22)
+    def rain(years):
+        return rng.normal(0, 0.8, years.size)
+    quiet = [_run(_years(rng, rain, 18, 40, True, own=1.0, pull=0.6), ["law"], **OVER_TIME)
+             for _ in range(30)]
+    covers = [r.key_numbers["ar_ci_low"] < 0 < r.key_numbers["ar_ci_high"] for r in quiet]
+    assert np.mean(covers) >= 0.86 and [r.status for r in quiet].count("credible") <= 4
+    loud = _run(_years(rng, rain, 18, 40, True, own=1.0, pull=0.6, effect=0.7), ["law"], **OVER_TIME)
+    assert loud.status == "credible" and "in the same year" in loud.reason
+    assert loud.diagnostics["level"]["within"] == "year"
+    # People asked once: the table does not say that "year" is its clock, so the year is named.
+    people = _years(rng, rain, 18, 200, own=1.0, pull=0.6)
+    r = _run(people, ["law"], **OVER_TIME)
+    assert r.status == "inconclusive" and "differs from one year to another" in r.reason
+    assert _run(people, ["law"], time="year", **OVER_TIME).diagnostics["level"]["within"] == "year"
+
+
+# ---------------------------------------------------------------------------------------
+# what else moves, how large an effect can be, and what cannot be computed
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_what_else_a_county_has_is_checked(named):
+    # Rich counties open the office longer, and riches raise the score; enrolling does nothing.
+    # The county's income was taken for another name of its office hours: 0.90 credible.
+    rng = np.random.default_rng(23)
+    i, rich = np.repeat(np.arange(40), 40), rng.normal(size=40)
+    office, u = 0.8 * rich + 0.6 * rng.normal(size=40), rng.normal(size=i.size)
+    df = pd.DataFrame({
+        "score": 0.8 * rich[i] + u + rng.normal(size=i.size), "county_income": 50 + 9 * rich[i],
+        "enrolled": (0.8 * office[i] + u + rng.normal(size=i.size) > 0).astype(int),
+        "office_hours": 40 + 5 * office[i], "age": rng.integers(20, 60, i.size)})
+    if named:
+        df["county"] = [f"county {k}" for k in i]
+    r = _run(df, ["office_hours"], treatment="enrolled", outcomes=["score"])
+    assert r.status == "inconclusive" and "also moves county_income" in r.reason
+    assert r.diagnostics["level"]["n_groups"] == 40
+
+
+def test_places_with_few_rows_are_compared_too():
+    # Rain is measured at the house, so every house has its own figure, but a village shares
+    # nearly all of it. Eleven rows per village are too few for a yes/no column per village, and
+    # the column was not compared at all: 0.08 of 300 tables without any effect were credible.
+    rng = np.random.default_rng(29)
+    seen = []
+    for _ in range(12):
+        village = np.repeat(np.arange(60), 11)
+        shared, u = rng.normal(size=60)[village], rng.normal(size=village.size)
+        rain = rng.normal(100, 20, 60)[village] + rng.normal(size=village.size)
+        treated = shared + 0.03 * (rain - 100) + u + rng.normal(size=village.size) > 0
+        df = pd.DataFrame({"y": shared + u + rng.normal(size=village.size), "rain": rain,
+                           "treated": treated.astype(int), "village": [f"v{k}" for k in village]})
+        r = _run(df, ["rain"], treatment="treated", outcomes=["y"])
+        assert r.status == "inconclusive", r.reason
+        seen.append(r.reason)
+    assert sum("rain differs from one village to another" in reason for reason in seen) >= 10
+    assert any("among rows with the same village" in reason for reason in seen)
+
+
+def test_any_pattern_in_another_column_counts_not_only_a_line():
+    # The odds of winning are best for the youngest and the oldest; so are the scores.
+    rng = np.random.default_rng(24)
+    df = _lottery(rng, n=2000)
+    far = np.abs(df.age - 12.5) - 1.5
+    df["won_lottery"] = (rng.random(2000) < 0.5 + 0.12 * far).astype(int)
+    df["attended"] = (1.3 * df.won_lottery + rng.normal(size=2000) > 0.7).astype(int)
+    r = _run(df, ["won_lottery"], **DECLARED)
+    assert r.status == "inconclusive" and "also moves age" in r.reason
+
+
+def test_a_large_effect_is_questioned_and_only_an_impossible_one_refuted():
+    # A market: storms raise the price, and dear fish sells less (elasticity -2.5). The effect
+    # exceeds the spread of the quantity because demand pushes price and quantity up together.
+    # Such valid instruments were "refuted" in 0.96 of tables.
+    rng = np.random.default_rng(35)
+    demand, supply, storm = rng.normal(0, [[0.5], [0.3], [0.5]], (3, 600))
+    price = (demand + storm + supply) / 3.5
+    df = pd.DataFrame({"log_price": price, "log_quantity": demand - 2.5 * price, "storm": storm,
+                       "temperature": rng.normal(20, 5, 600)})
+    r = _run(df, ["storm"], treatment="log_price", outcomes=["log_quantity"])
+    assert r.status == "inconclusive"
+    assert r.key_numbers["ar_ci_low"] < -2.5 < r.key_numbers["ar_ci_high"]
+    assert "more than all the variation of log_quantity" in r.reason and "refuted" not in r.reason
+    # Nobody can be employed with a probability of more than 1.
+    z, u = rng.integers(0, 2, 3000), rng.normal(size=3000)
+    trained = (0.3 * z + u + rng.normal(size=3000) > 0.5).astype(int)
+    df = pd.DataFrame({"employed": (u + 0.9 * z + rng.normal(size=3000) > 0).astype(int),
+                       "trained": trained, "letter": z})
+    r = _run(df, ["letter"], treatment="trained", outcomes=["employed"])
+    assert r.status == "null" and "no yes/no treatment can" in r.reason
+
+
+def test_an_effect_that_cannot_be_computed_is_no_design():
+    rng = np.random.default_rng(26)
+    df = _lottery(rng, effect=1.0)
+    winners = df.assign(math=df.math.where(df.won_lottery == 1))
+    r = _run(winners, ["won_lottery"], **DECLARED)
+    assert r.status == "inconclusive" and "n/a" not in r.reason
+    assert "math is reported only where won_lottery has one and the same value" in r.reason
+    assert np.isnan(r.key_numbers["tau"])
+    r = _run(df.assign(math=df.math.where(df.index < 9)), ["won_lottery"], **DECLARED)
+    assert r.status == "inconclusive" and "report math" in r.reason
+    r = _run(df.assign(math=3.0), ["won_lottery"], **DECLARED)  # stopped with an error
+    assert r.status == "inconclusive" and "math has the same value in every row" in r.reason
+
+
+def test_a_column_that_cannot_be_compared_has_not_passed_the_check():
+    df = _lottery(np.random.default_rng(27), effect=1.0)
+    df["baseline"] = df.income.where(df.won_lottery == 1)  # asked of winners only
+    r = _run(df, ["won_lottery"], **DECLARED)
+    assert r.status == "credible", r.reason
+    assert "None of the 5 other columns moves with won_lottery" in r.reason
+    assert "baseline cannot be compared" in r.reason
+    r = _run(df[["won_lottery", "attended", "math", "baseline"]], ["won_lottery"], **DECLARED)
+    assert "no other column to check won_lottery against" in r.reason
+
+
+# ---------------------------------------------------------------------------------------
+# several instruments
+# ---------------------------------------------------------------------------------------
+
+
+def test_instruments_drawn_by_state_and_by_year_do_not_share_one_analysis():
+    rng = np.random.default_rng(28)
+    df = _years(rng, lambda y: rng.normal(size=y.size), 24, 40, True, pull=0.8)
+    df["state_rule"] = rng.normal(size=40)[pd.factorize(df.country)[0]]
+    df["schooling"] += 0.8 * df.state_rule
+    r = _run(df, ["law", "state_rule"], **OVER_TIME)
+    assert r.diagnostics["selected"] == ["state_rule"]
+    assert "cut across each other" in r.diagnostics["dropped_instruments"]["law"]
+
+
+def test_two_declared_instruments_use_every_state():
+    # Choosing between two instruments in 15 of 30 states found neither, in all of 60 tables,
+    # though each alone was found in most of them. What the user declared needs no choosing.
+    rng = np.random.default_rng(30)
+    verdicts = []
+    for seed in range(8):
+        state = np.repeat(np.arange(30), 50)
+        z, u = rng.normal(size=(30, 2))[state], rng.normal(size=state.size)
+        shared = rng.normal(0, 0.3, 30)[state]
+        d = (1.2 * z.sum(axis=1) + shared + u + rng.normal(size=state.size) > 0).astype(int)
+        df = pd.DataFrame({"y": d + shared + u + rng.normal(size=state.size), "d": d,
+                           "rain": z[:, 0], "wind": z[:, 1], "state": [f"s{k}" for k in state]})
+        r = _run(df, ["rain", "wind"], seed=seed, treatment="d", outcomes=["y"])
+        assert r.key_numbers["n_estimation"] == 1500 and r.key_numbers["n_discovery"] == 0
+        verdicts.append(r.status)
+    assert verdicts.count("credible") >= 5, verdicts
+
+
+def test_fourteen_states_cannot_choose_among_many_and_test_at_once():
+    # Seven states to pick instruments and seven to test them are too few of both.
+    rng = np.random.default_rng(29)
+    df = _states(rng, 14, 60)
+    names = ["z", *(f"z{j}" for j in range(2, 6))]
+    for name in names[1:]:
+        df[name] = rng.normal(size=14)[pd.factorize(df.state)[0]]
+    r = _run(df, names, treatment="d", outcomes=["y"])
+    assert r.status == "inconclusive" and "14 independent draws" in r.reason
+    assert "Declare at most 3 of them" in r.reason and "at least 10" not in r.reason

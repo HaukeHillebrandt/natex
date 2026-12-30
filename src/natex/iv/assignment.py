@@ -3,9 +3,10 @@
 A lottery drawn person by person gives as many independent draws as persons.
 Rainfall gives as many as there are counties, however many people live in
 them: everybody in a county shares one draw, together with everything else
-that is special about the county. :func:`find_assignment` finds the groups that
-share one value of the instrument. The first stage, every standard error and
-every sample split then work with those groups.
+that is special about the county. A law in force from 2005 on gives about one,
+however many years and countries the table lists. :func:`find_assignment` finds
+the groups that share one draw. The first stage, every standard error and every
+sample split then work with those groups.
 
 :func:`encode` turns an instrument into columns. A quantity stays as it is. A
 category with a few levels (the arm of a trial) becomes one yes/no column per
@@ -28,8 +29,6 @@ import pandas as pd
 MIN_GROUPS = 10
 # From this many repeated values on, a value names a group (a judge, a county's rainfall).
 MANY_VALUES = 10
-# A series of dates counts as this many consecutive stretches.
-DATE_BLOCKS = 15
 # How the leave-one-out mean of a category is called: "judge (other rows)".
 OTHER_ROWS = " (other rows)"
 
@@ -44,10 +43,17 @@ class Assignment:
     how: str = "every row has its own draw"
     # columns that restate the instrument (a trial arm's label) or only name its groups
     labels: frozenset[str] = frozenset()
+    by_date: bool = False  # one value per date, the same for everybody
 
     @property
     def by_row(self) -> bool:
         return self.n_groups == self.codes.size
+
+    def inside(self, other: Assignment) -> bool:
+        """Does every group lie within one group of ``other`` (counties within states)?"""
+        known = (self.codes >= 0) & (other.codes >= 0)
+        a, b = self.codes[known], other.codes[known]
+        return np.unique(a * (other.codes.max() + 1) + b).size == np.unique(a).size
 
 
 def _codes(s: pd.Series) -> np.ndarray:
@@ -91,15 +97,15 @@ def find_assignment(
     df: pd.DataFrame, instrument: str, unit: str | None = None, times: Collection[str] = (),
     after: Collection[str] = (),
 ) -> Assignment:
-    """The coarsest groups of rows that share one draw of ``instrument``.
+    """The groups of rows that share one draw of ``instrument``.
 
-    In turn: columns within which the instrument never varies; columns within
-    which it only varies over time (a state policy that changes by year: the
-    years of one state are not independent, so the state is the group);
-    repeated exact values of a many-valued instrument (25 rainfall figures in
-    a table of 5,000 people); the panel ``unit``, always; and for an instrument
-    that drifts over the dates of a single series, consecutive stretches of
-    it. The reading with the fewest groups wins, which can only cost precision.
+    An instrument with one value per date is drawn by date (:func:`_by_date`).
+    Otherwise, in turn: the panel ``unit``, always; columns within which the
+    instrument never varies; columns within which it only varies over time (a
+    state policy that changes by year: the years of one state are not
+    independent, so the state is the group); and repeated exact values of a
+    many-valued instrument (25 rainfall figures in a table of 5,000 people).
+    The reading with the fewest groups wins, which can only cost precision.
     Columns measured ``after`` the draw cannot name its groups.
     """
     n, column = len(df), df[instrument]
@@ -117,6 +123,7 @@ def find_assignment(
     def add(codes: np.ndarray, name: str | None, how: str) -> None:
         found.append(Assignment(codes, int(np.unique(codes[known]).size), name, how))
 
+    dated = _by_date(df, instrument, z, times)
     if unit is not None and unit in df.columns:
         add(_codes(df[unit]), unit, f"rows of the same {unit} belong together")
     varying: dict[str, np.ndarray] = {}
@@ -129,14 +136,16 @@ def find_assignment(
         if not 1 < codes.max() + 1 < 0.8 * n or both.sum() < 0.9 * known.sum():
             continue
         fits = _one_draw_each(codes[both], z[both], baseline)
-        one_to_one = codes.max() + 1 == values
-        if fits is not None and (one_to_one or not pd.api.types.is_numeric_dtype(df[name])):
+        # Numbers restate a trial arm (1, 2, 3). Next to 40 rainfall figures, 40 incomes do not.
+        restates = values < MANY_VALUES and codes.max() + 1 == values
+        if fits is not None and name not in times and (
+                restates or not pd.api.types.is_numeric_dtype(df[name])):
             labels.add(str(name))
         if fits:
             add(codes, name, f"{instrument} is the same for all rows with the same {name}")
         elif fits is None:
             varying[name] = codes
-    for time in (t for t in times if t in varying):
+    for time in sorted(t for t in times if t in varying):
         for name in (c for c in varying if c not in times):
             a, b = varying[name], varying[time]
             both = known & (a >= 0) & (b >= 0)
@@ -147,10 +156,8 @@ def find_assignment(
     if repeats and (values >= MANY_VALUES or _is_measured(column)):
         add(z, None, f"{instrument} takes only {values:,} different values" if number
             else f"all rows with the same {instrument} count as one")
-    if not found:
-        found = _date_blocks(df, known, times, instrument)
-    if not found:
-        return Assignment(np.arange(n), n, labels=frozenset(labels))
+    if dated is not None or not found:
+        return replace(dated or Assignment(np.arange(n), n), labels=frozenset(labels))
 
     def preference(a: Assignment) -> tuple:  # fewest groups, then a name, whatever the column order
         named = a.column is not None and not pd.api.types.is_numeric_dtype(df[a.column])
@@ -159,30 +166,72 @@ def find_assignment(
     return replace(min(found, key=preference), labels=frozenset(labels))
 
 
-def _date_blocks(
-    df: pd.DataFrame, known: np.ndarray, times: Collection[str], instrument: str
-) -> list[Assignment]:
-    """Stretches of a single series in which neighbouring dates have similar instrument values."""
-    if not pd.api.types.is_numeric_dtype(df[instrument]):
-        return []
+def clock(s: pd.Series) -> np.ndarray:
+    """Dates or whole-number periods as numbers; all NaN when the column holds neither."""
+    v = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    known = v[np.isfinite(v)]
+    years = known.size and known.min() >= 1000 and known.max() <= 2300
+    # 12.3 years of schooling are no date
+    return v if years or np.all(known == np.round(known)) else np.full(v.size, np.nan)
+
+
+def _by_date(
+    df: pd.DataFrame, instrument: str, z: np.ndarray, times: Collection[str]
+) -> Assignment | None:
+    """The draws of an instrument with one value per date, None when it has more or no pattern.
+
+    A world price is the same for everybody, so neither people nor countries
+    count, only dates. Nor do dates that repeat their neighbours: when each
+    correlates with the next by r, T dates say as much as T (1 - r) / (1 + r)
+    independent ones, and are cut into that many stretches. A law in force
+    from some date on is one event, however long it lasts.
+    """
+    readings = []
     for time in (t for t in times if t in df.columns and t != instrument):
-        when = pd.to_numeric(df[time], errors="coerce").to_numpy(dtype=float)
-        ok = known & np.isfinite(when)
-        if ok.sum() < 5 * DATE_BLOCKS or np.unique(when[ok]).size < 0.8 * ok.sum():
+        when = clock(df[time])
+        rows = np.flatnonzero((z >= 0) & np.isfinite(when))
+        if rows.size < 0.9 * np.count_nonzero(z >= 0):
             continue
-        years = when[ok].min() >= 1000 and when[ok].max() <= 2300
-        if not years and np.any(when[ok] != np.round(when[ok])):
-            continue  # neither dates nor a counter: 12.3 years of schooling
-        order = np.flatnonzero(ok)[np.argsort(when[ok], kind="stable")]
-        v = df[instrument].to_numpy(dtype=float)[order]
+        dates, date = np.unique(when[rows], return_inverse=True)
+        path = np.unique(date * (z.max() + 1) + z[rows], return_index=True)[1]  # in order of time
+        if path.size <= 1.05 * dates.size:
+            readings.append((dates.size, str(time), rows, date, rows[path]))
+    if not readings:
+        return None
+    n_dates, time, rows, date, path = min(readings, key=lambda reading: reading[:2])
+    if pd.api.types.is_numeric_dtype(df[instrument]):
+        v = df[instrument].to_numpy(dtype=float)[path]
         v = v - v.mean()
-        if (v[1:] @ v[:-1]) > 3 / np.sqrt(v.size) * (v @ v):
-            codes = np.zeros(len(df), dtype=np.int64)
-            codes[order] = np.arange(v.size) * DATE_BLOCKS // v.size
-            return [Assignment(codes, DATE_BLOCKS, None,
-                               f"{instrument} drifts over {time}, so neighbouring rows are not "
-                               f"independent and the table counts as {DATE_BLOCKS} stretches of it")]
-    return []
+        r = float(v[1:] @ v[:-1] / max(v @ v, 1e-300))
+    else:  # how much more often than by chance a date repeats the one before
+        share = np.bincount(z[path]) / path.size
+        chance = float(share @ share)
+        r = float(((z[path][1:] == z[path][:-1]).mean() - chance) / max(1 - chance, 1e-300))
+    draws, how = n_dates, f"{instrument} is the same for all rows with the same {time}"
+    if r > 1.64 / np.sqrt(n_dates):  # more than chance
+        draws = max(round(n_dates * (1 - r) / (1 + r)), 1)
+        how = (f"{instrument} changes so slowly over {time} that its {n_dates:,} values count as "
+               f"about {draws:,}")
+    elif n_dates > 0.95 * rows.size:
+        return None  # every row has a date, and a draw, of its own
+    codes = np.full(len(df), -1)
+    codes[rows] = date * draws // n_dates
+    return Assignment(codes, draws, time, how, by_date=True)
+
+
+def common_level(levels: dict[str, Assignment]) -> tuple[Assignment, dict[str, str]]:
+    """The groups that keep the draws of all instruments whole, and who has no place in them.
+
+    Rain by county and a lottery by person go together: counties hold the
+    draws of both. Rain by county and a price by year cut across each other,
+    so no grouping serves both. Then the reading that suits most instruments
+    is kept (in doubt the one with more draws) and the others are left out.
+    """
+    fit = {name: [m for m in levels if levels[m].inside(level)] for name, level in levels.items()}
+    best = max(levels, key=lambda name: (len(fit[name]), levels[name].n_groups))
+    return levels[best], {
+        m: f"has to be declared on its own: its draws and those of {best} cut across each other "
+           f"({levels[m].how}; {levels[best].how})" for m in levels if m not in fit[best]}
 
 
 def leave_one_out(codes: np.ndarray, t: np.ndarray) -> np.ndarray:

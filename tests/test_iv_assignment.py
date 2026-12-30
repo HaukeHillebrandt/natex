@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.iv.assignment import encode, find_assignment, leave_one_out
+from natex.iv.assignment import common_level, encode, find_assignment, leave_one_out
 
 
 def _people(rng, n=1200):
@@ -131,14 +131,65 @@ def test_a_drifting_series_is_not_many_independent_dates():
         drift[i] = 0.9 * drift[i - 1] + rng.normal()
     df = pd.DataFrame({"month": np.arange(n) / 12 + 1990, "oil_price": drift,
                        "surprise": rng.normal(size=n)}).sample(frac=1, random_state=1)
+    # Each month repeats 0.9 of the month before: 300 (1 - .9) / (1 + .9) = 16 independent
+    # values, give or take. A fixed number of 15 stretches ignored how strong the drift is.
     blocks = find_assignment(df, "oil_price", times=["month"])
-    assert blocks.n_groups == 15 and "drifts over month" in blocks.how
+    assert 10 <= blocks.n_groups <= 20 and blocks.column == "month"
+    assert f"its 300 values count as about {blocks.n_groups}" in blocks.how
     first = df.month[blocks.codes == 0]
     assert first.max() == np.sort(df.month)[len(first) - 1]  # consecutive months
     assert find_assignment(df, "surprise", times=["month"]).by_row
     # Years of schooling carry a calendar word, but they are no dates.
     df["educ_years"] = 12 + df.oil_price + rng.normal(size=n)
     assert find_assignment(df, "oil_price", times=["educ_years"]).by_row
+
+
+def test_a_value_shared_by_everybody_on_a_date_is_drawn_by_date():
+    rng = np.random.default_rng(8)
+    year = np.repeat(np.arange(1980, 2010), 50)
+    df = pd.DataFrame({"country": np.tile([f"c{k}" for k in range(50)], 30), "year": year,
+                       "world_price": rng.normal(size=30)[year - 1980],
+                       "law": (year >= 1995).astype(int),
+                       "party": np.where(year < 1992, "left", "right")})
+    price = find_assignment(df, "world_price", unit="country", times=["year"])
+    assert (price.column, price.n_groups, price.by_date) == ("year", 30, True)
+    # A law that starts once is one event, or two stretches; so is a party in office, as text.
+    for name in ("law", "party"):
+        found = find_assignment(df, name, unit="country", times=["year"])
+        assert found.n_groups <= 2 and "changes so slowly over year" in found.how, name
+    # Without knowing what a year is, nobody can see this.
+    assert find_assignment(df, "world_price", unit="country").n_groups == 30
+
+
+def test_numbers_of_the_places_that_drew_do_not_restate_the_draw():
+    # 40 counties with 40 distances and 40 incomes: the income is another fact about the county,
+    # so it can and must be compared with the distance. The county's name need not be.
+    rng = np.random.default_rng(9)
+    county = np.repeat(np.arange(40), 30)
+    df = pd.DataFrame({"county": [f"c{k}" for k in county], "distance": rng.normal(size=40)[county],
+                       "income": rng.normal(size=40)[county], "age": rng.integers(20, 60, 1200)})
+    found = find_assignment(df, "distance")
+    assert found.n_groups == 40 and found.labels == {"county"}
+    # The number of a trial arm says nothing that the arm does not say.
+    df["arm"] = rng.choice(["control", "letter", "call"], 1200)
+    df["arm_id"] = df.arm.map({"control": 1, "letter": 2, "call": 3})
+    assert find_assignment(df, "arm").labels == {"arm_id"}
+
+
+def test_common_level_keeps_every_draw_whole():
+    rng = np.random.default_rng(10)
+    n = 2000
+    county, year = rng.integers(0, 40, n), rng.integers(1980, 2010, n)
+    df = pd.DataFrame({"county": [f"c{k}" for k in county], "year": year,
+                       "rain": rng.normal(size=40)[county], "price": rng.normal(size=30)[year - 1980],
+                       "lottery": rng.integers(0, 2, n), "x": rng.normal(size=n)})
+    df.loc[rng.random(n) < 0.05, "rain"] = np.nan  # a gap is no second county
+    levels = {name: find_assignment(df, name, times=["year"]) for name in ("rain", "lottery", "price")}
+    level, dropped = common_level({name: levels[name] for name in ("lottery", "rain")})
+    assert level.column == "county" and not dropped
+    level, dropped = common_level(levels)
+    assert level.column == "county" and list(dropped) == ["price"]
+    assert "cut across each other" in dropped["price"]
 
 
 def test_leave_one_out_never_uses_the_rows_own_treatment():

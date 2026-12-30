@@ -47,6 +47,7 @@ from natex.estimate.iv2sls import IVEstimate, iv_2sls
 from natex.iv.assignment import (
     MANY_VALUES,
     Assignment,
+    common_level,
     encode,
     find_assignment,
 )
@@ -80,6 +81,26 @@ def split_groups(
     return np.flatnonzero(chosen), np.flatnonzero(~chosen)
 
 
+def complete(
+    strata: np.ndarray | None, *columns: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Which rows have no gap, the columns over these rows, and how many means were taken out.
+
+    With ``strata`` (the date of every row) the columns show how a row differs
+    from the others of its date; the overall mean stays, so levels are readable.
+    """
+    m = np.column_stack(columns)
+    ok = np.isfinite(m).all(axis=1)
+    m = m[ok]
+    if strata is None or not ok.any():
+        return ok, m, 0
+    s = np.unique(strata[ok], return_inverse=True)[1]
+    mean = np.column_stack([np.bincount(s, c) for c in m.T]) / np.bincount(s)[:, None]
+    left = m - mean[s]
+    left[np.abs(left) <= 1e-9 * np.abs(m).max(axis=0)] = 0.0  # rounding is no difference
+    return ok, left + m.mean(axis=0), int(s.max())
+
+
 def _names_groups(s: pd.Series, t: np.ndarray, group: np.ndarray | None) -> bool:
     """Is this whole number a name (judge 17) and not a quantity?
 
@@ -98,14 +119,16 @@ def _names_groups(s: pd.Series, t: np.ndarray, group: np.ndarray | None) -> bool
 
 def choose_instruments(
     df: pd.DataFrame, treatment: str, pool: list[str], level: Assignment,
-    first: np.ndarray, rows: np.ndarray, controls: np.ndarray | None = None,
+    first: np.ndarray, rows: np.ndarray, search: bool, controls: np.ndarray | None = None,
     lam: float | str = "plugin", rng: np.random.Generator | None = None,
+    strata: np.ndarray | None = None,
 ) -> tuple[InstrumentSearchResult, dict[str, np.ndarray]]:
     """The instruments that move ``treatment``, judged by the rows ``first``, as columns over ``rows``.
 
-    A single instrument is taken as it is, several go through the Lasso. Each
-    set of rows builds its own leave-one-out means, so nothing of the rows used
-    for choosing enters the rows used for estimating.
+    With ``search`` a Lasso picks them from the pool (within the values of
+    ``strata``, if given), otherwise all are taken as they are. Each set of
+    rows builds its own leave-one-out means, so nothing of the rows used for
+    choosing enters the rows used for estimating.
     """
     t = df[treatment].to_numpy(dtype=float)
     group = None if level.by_row else level.codes
@@ -120,14 +143,18 @@ def choose_instruments(
 
     offered = columns(first)
     matrix = np.column_stack([*offered.values()]) if offered else np.empty((first.size, 0))
+    seen, moved = t[first], matrix
+    if strata is not None:
+        ok, m, _ = complete(strata[first], seen, matrix)
+        first, seen, moved = first[ok], m[:, 0], m[:, 1:]
     part = {"controls": None if controls is None else controls[first],
             "cluster": None if group is None else group[first]}
-    if len(pool) > 1:
-        search = select_instruments(t[first], matrix, pool_names=[*offered], lam=lam, rng=rng, **part)
+    if search:
+        found = select_instruments(seen, moved, pool_names=[*offered], lam=lam, rng=rng, **part)
     else:
-        search = take_instruments(t[first], matrix, [*offered], **part)
+        found = take_instruments(seen, moved, [*offered], **part)
     kept = columns(rows)
-    return search, {name: kept[name] for name in search.selected if name in kept}
+    return found, {name: kept[name] for name in found.selected if name in kept}
 
 
 def discover_instruments(
@@ -170,8 +197,11 @@ def discover_instruments(
         raise ValueError("pass an explicit numpy Generator (honest=True draws the row split)")
 
     if level is None:
-        level = min((find_assignment(df, name) for name in pool), key=lambda a: a.n_groups,
-                    default=Assignment(np.arange(len(df)), len(df)))
+        level = Assignment(np.arange(len(df)), len(df))
+        if pool:
+            level, misfits = common_level({name: find_assignment(df, name) for name in pool})
+            if misfits:
+                raise ValueError("; ".join(f"{name} {why}" for name, why in misfits.items()))
     c_full = df[list(controls)].to_numpy(dtype=float) if controls else None
 
     extras: dict = {"level": level}
@@ -183,7 +213,8 @@ def discover_instruments(
     extras["idx_discovery"] = idx_d
     extras["idx_estimation"] = idx_e
 
-    search, columns = choose_instruments(df, treatment, pool, level, idx_d, idx_e, c_full, lam, rng)
+    search, columns = choose_instruments(df, treatment, pool, level, idx_d, idx_e, select, c_full,
+                                         lam, rng)
     estimate: IVEstimate | None = None
     if outcome is not None:
         estimate = iv_2sls(
