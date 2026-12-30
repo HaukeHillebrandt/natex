@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import MOST_GROUPS, Category, cut_from, made_from
+from natex.data.levels import FEW, MOST_GROUPS, Category, cut_from, made_from
 from natex.data.parse import (
     code_text,
     is_calendar_counter,
@@ -148,7 +148,7 @@ def profile(df: pd.DataFrame) -> IntakeProfile:
 def describe(df: pd.DataFrame) -> IntakeProfile:
     """:func:`profile` of a frame that ``typed_frame`` has read: adds no columns to it."""
     names = [str(c) for c in df.columns]
-    part_of_year = {name.split(" + ")[1] for name in names if " + " in name}
+    part_of_year = {part for name in names for part in name.split(" + ")[1:]}
     cols: list[ColumnProfile] = []
     numbers: dict[str, np.ndarray] = {}
     for name in names:
@@ -209,9 +209,10 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str]) -
         elif c.n_unique == 1:
             out[c.name] = "the same value in every row"
         elif c.is_numeric and not c.is_code:
-            if 2 < c.n_unique < FEW_VALUES:
-                out[c.name] = (f"only {c.n_unique} different numbers: nothing to jump along, "
-                               "used as an outcome")
+            if c.n_unique < FEW_VALUES and not c.is_binary:
+                why = ": nothing to jump along" if c.n_unique > 2 else \
+                    f", one of them in fewer than {FEW} rows"
+                out[c.name] = (f"only {c.n_unique} different numbers{why}, used as an outcome")
         else:
             category = Category(code_text(df[c.name].to_numpy(dtype=float, na_value=np.nan))
                                 if c.is_code else df[c.name])

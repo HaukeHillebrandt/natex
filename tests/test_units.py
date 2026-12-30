@@ -210,3 +210,9 @@ def test_a_year_and_a_month_column_are_one_clock():
     assert (table.panel.unit, table.panel.time) == ("store", "year + month")
     assert table["year + month"].show(2019.5) == "Jul 2019"
     assert table["month"].kind == "numeric"  # the month of the year comes round again
+    day = pd.date_range("2019-01-01", periods=500)
+    df = pd.concat([pd.DataFrame({"store": f"s{u}", "year": day.year, "month": day.month,
+                                  "day": day.day, "sales": u + day.day}) for u in range(4)])
+    p = profile(df)
+    assert [c.name for c in p.columns if c.is_time_like] == ["year", "year + month + day"]
+    assert p.panel_candidates == [("store", "year + month + day")]
