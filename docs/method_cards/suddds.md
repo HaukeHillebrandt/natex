@@ -310,14 +310,30 @@ in `diagnostics["columns"]` what it took it for. It understands
   (`end of exempt`); a **dose** that steps once and is set by rule (`higher min_wage`, with the
   effect per unit of dose); a share for the part of the first year in which a law was in force;
 * a fixed group plus a before/after column, or the same without unit names; two waves plus a
-  group that is declared or called treated;
+  group that is declared or called treated. Both sides must be there from the start: being
+  covered by a law is no lasting trait;
 * programmes that end, single wrong cells (left out and counted), units that go back and forth or
   had the policy from the start (left out and counted).
 
-What is **no** policy of its own: dummies for years, months, weekdays or states; lags, leads and
-changes of another policy; a change for everybody at once (nobody to compare with). Columns that
-exclude each other, such as branches of industry, are answers to one question: a rise in one is
-no effect on another.
+**Who decided?** The number of independent decisions sets how sure anybody can be. So a policy is
+read at the coarsest level at which units start together. A law that all counties, age groups or
+interviewed people of a state get at once was decided by the state, even if the state is only
+given by a number (`fips = 7, 22`). That column must be known for nearly all rows, some of its
+values must hold several treated units, and it must not just repeat the start date. If the law
+covers only the young of each state, "state and young" is the unit. If no column says who is
+covered, the cells stay the units and a caveat names the number of decisions behind them. A
+declared unit is always kept, with the same caveat.
+
+What is **no** policy of its own:
+
+* dummies for years, months, weekdays, states, or a region in one year; "education in 1984, else
+  0"; flags for how a value was recorded;
+* lags, leads and changes of another policy, also the full set around the start (an event study);
+* a change for everybody at once, also in the middle of a year: nobody to compare with. That the
+  months from July on had it in the first year does not make them a treated group.
+
+Columns that exclude each other, such as branches of industry, are answers to one question: a rise
+in one is no effect on another.
 
 Take-up that differs between the rows of one unit and period, or goes on and off, is searched
 with the SuDDDS scan: at most 20 columns, Holm-corrected, by the finest unit that somebody else
@@ -333,13 +349,19 @@ state or village is searched instead), unless the column is declared as the trea
   unit when one is treated). With so few units that chance alone cannot reach 5%, or with only two
   groups behind the policy, the gap between them has to jump by more than it usually moves in
   other periods (ten periods or more).
-* **Correction**: Benjamini-Hochberg over all pairs of policy and outcome.
+* **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for
+  everybody turns every trait into a candidate ("women since the reform", "the married since the
+  reform"). Those are corrected on their own, or a policy that the table records would be lost
+  among them; each side then gets half of the 5%.
 * **Kept apart**: rows in which another policy is in force are left out as long as half of the
   treated units and half of the others keep their before and after; otherwise a caveat names the
-  policy that cannot be separated. Units that enter the table only after the policy has started
-  somewhere are left out when they would make re-assignment impossible.
+  policy that cannot be separated. What reached both sides alike stays in, because it explains no
+  difference between them: "women since the tax reform" are half of the people in every state.
+  Units that enter the table only after the policy has started somewhere are left out when they
+  would make re-assignment impossible.
 * **Outcomes** must move by themselves where no policy is in force. A state's area, age, or
-  "years since the law" cannot show an effect.
+  "years since the law" cannot show an effect, nor can a trend made for a regression (a straight
+  line in one state, zero elsewhere).
 
 ### 3. Checks and verdict
 
@@ -374,6 +396,12 @@ of tables called credible **without** an effect: .02 to .03 for 1, 3 or 8 treate
 .93 (60 to 100 tables each). The weak spot is a slow drift of the treated units that has nothing
 to do with the policy: .05 or .1 per period still passes as credible in about a quarter of the
 tables; .3 per period did in none of 60.
+
+States given only by a number (30 states × 16 years, eight rows per state and year that share the
+state's good and bad years): p ≤ .05 in .06 of 180 tables without an effect; counting the eight
+age groups of a state one by one gave .40. Credible without an effect: .05, and .03 when eight new
+people are interviewed every year. A true effect of one standard deviation of the noise was found
+in .88 and .86 of the tables.
 
 ### 6. What the report gets
 
