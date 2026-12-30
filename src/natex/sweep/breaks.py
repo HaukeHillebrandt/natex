@@ -337,6 +337,18 @@ class BreakScanner:
             out[kind] = self._result(kind, best, y, where[kind][best, 0], gain, p, p_sharp)
         return out
 
+    def locate(self, ybar: np.ndarray, kind: str) -> tuple[float, float]:
+        """Position and sign of the best break, without a p-value (for sample splitting)."""
+        y = np.asarray(ybar, dtype=float)
+        if self.reason is not None or not np.ptp(y) > 0:
+            return float("nan"), float("nan")
+        y = ((y - y.mean()) / np.ptp(y) * self.root_w)[:, None]
+        _, broken, where, total = self._ssr(y)
+        best = int(self._ic(broken[kind], total, 1, "bic")[:, 0].argmin())
+        mod, j = self.models[best], where[kind][best, 0]
+        sign = float(np.sign(mod.breaks[kind][j] @ _lag(y, mod.rho)[:, 0]))
+        return float(self.start[self.position[j]]), sign
+
     def _result(self, kind, best, y, j, gain, p, p_sharp) -> BreakTest:
         mod = self.models[best]
         v = _lag(y, mod.rho)[:, 0]

@@ -1,0 +1,120 @@
+"""Effect size at a frozen cutoff, and the checks a discovered break must survive."""
+
+import numpy as np
+import pytest
+
+from natex.sweep.local import (
+    held_out_check,
+    leave_one_group_out,
+    local_fit,
+    placebo_cutoffs,
+    pick_bandwidth,
+    width_check,
+    with_control,
+)
+
+
+def _rd(n=1200, tau=1.0, c=0.5, seed=0, curve=0.0):
+    rng = np.random.default_rng(seed)
+    x = rng.random(n)
+    return x, 1.5 * x + curve * (x - c) ** 2 + tau * (x >= c) + rng.normal(size=n)
+
+
+def test_jump_estimate_covers_the_truth_and_reports_both_sides():
+    hits = 0
+    for seed in range(20):
+        x, y = _rd(seed=seed)
+        f = local_fit(x, y, 0.5, "jump")
+        hits += f.ci[0] <= 1.0 <= f.ci[1]
+        assert f.estimate == pytest.approx(f.right - f.left)
+    assert hits >= 17  # nominal 95%
+
+
+def test_robust_interval_survives_curvature():
+    hits = 0
+    for seed in range(20):
+        x, y = _rd(seed=seed, curve=12.0)
+        f = local_fit(x, y, 0.5, "jump")
+        hits += f.robust_ci[0] <= 1.0 <= f.robust_ci[1]
+    assert hits >= 17
+
+
+def test_kink_estimate_is_the_slope_change():
+    rng = np.random.default_rng(1)
+    x = rng.random(3000)
+    y = 2 * x + 5 * np.clip(x - 0.5, 0, None) + 0.3 * rng.normal(size=x.size)
+    f = local_fit(x, y, 0.5, "kink")
+    assert f.ci[0] <= 5.0 <= f.ci[1] and f.ci[1] - f.ci[0] < 1.5
+    assert f.estimate == pytest.approx(f.right - f.left)
+
+
+def test_bandwidth_is_wide_for_straight_lines_and_narrow_for_curves():
+    x, y = _rd(n=3000)
+    xc, yc = _rd(n=3000, curve=40.0)
+    assert pick_bandwidth(x, y, 0.5, "jump") > pick_bandwidth(xc, yc, 0.5, "jump")
+
+
+def test_tied_running_values_are_clusters():
+    rng = np.random.default_rng(2)
+    level = np.repeat(np.arange(30.0), 40)
+    shock = rng.normal(size=30)[level.astype(int)]
+    y = shock + 0.2 * rng.normal(size=level.size)
+    f = local_fit(level, y, 15.0, "jump")
+    naive = 2 * 0.2 / np.sqrt(level.size / 4)
+    assert f.se > 5 * naive  # 30 independent values, not 1200 rows
+
+
+def test_placebo_cutoffs_rank_a_real_jump_first():
+    x, y = _rd(tau=1.5)
+    f = local_fit(x, y, 0.5, "jump")
+    p = placebo_cutoffs(x, y, 0.5, "jump", f.bandwidth, f.estimate)
+    assert p.effects.size >= 10 and p.p_value <= 1 / (p.effects.size + 1) + 1e-12
+    assert np.abs(p.effects).max() < 1.5
+    assert not np.any(np.isclose(p.cutoffs, 0.5, atol=1e-3))
+
+
+def test_held_out_halves_confirm_a_real_break_and_not_noise():
+    rng = np.random.default_rng(3)
+    x, y = _rd(tau=1.0)
+    real = held_out_check(x, y, "jump", rng)
+    assert real.confirmed >= 0.8 and real.n_halves == 10
+    assert real.effect == pytest.approx(1.0, abs=0.4)
+    noise = held_out_check(x, rng.normal(size=x.size), "jump", rng)
+    assert noise.confirmed <= 0.4
+
+
+def test_width_check_flags_an_effect_that_needs_one_bandwidth():
+    x, y = _rd(tau=1.0)
+    w = width_check(x, y, 0.5, "jump", 0.3)
+    assert w.stable and set(w.estimates) == {0.5, 0.75, 1.0, 1.5, 2.0}
+    bend = 3 / (1 + np.exp(-(x - 0.5) / 0.08)) + 0.2 * np.random.default_rng(0).normal(size=x.size)
+    assert not width_check(x, bend, 0.5, "jump", 0.3).stable
+
+
+def test_one_group_carrying_the_whole_jump_is_exposed():
+    rng = np.random.default_rng(4)
+    x = rng.random(1000)
+    who = rng.choice(["a", "b", "c"], 1000)
+    y = 3.0 * ((x >= 0.5) & (who == "a")) + rng.normal(size=1000)
+    one = leave_one_group_out(x, y, 0.5, "jump", 0.5, {"who": who})
+    assert not one.stable and one.worst == ("who", "a")
+    every = leave_one_group_out(
+        x, 1.0 * (x >= 0.5) + rng.normal(size=1000), 0.5, "jump", 0.5, {"who": who}
+    )
+    assert every.stable
+
+
+def test_a_jump_caused_by_another_variable_disappears_under_control():
+    rng = np.random.default_rng(5)
+    size = rng.random(1500)
+    date = 0.5 * size + 0.4 * (size >= 0.5) + 0.1 * rng.normal(size=1500)  # big ones are newer
+    y = 3.0 * date + 0.3 * rng.normal(size=1500)  # only the date matters
+    raw = local_fit(size, y, 0.5, "jump")
+    kept = with_control(size, y, 0.5, "jump", raw.bandwidth, date)
+    assert raw.robust_p < 0.01 and raw.estimate == pytest.approx(1.2, abs=0.2)
+    assert abs(kept) < 0.25 * abs(raw.estimate)
+
+
+def test_impossible_fits_are_nan_with_a_reason():
+    f = local_fit(np.arange(10.0), np.arange(10.0), 50.0, "jump")
+    assert np.isnan(f.estimate) and np.isnan(f.p_value) and f.reason
