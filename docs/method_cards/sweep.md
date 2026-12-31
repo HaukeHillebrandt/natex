@@ -175,7 +175,7 @@ policies are corrected as families of their own.
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
 | window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
-| placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over a third of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough | all |
+| placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting | `did` |
 | held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did` |
@@ -209,12 +209,14 @@ And a break in one group must be larger than the breaks of the other groups at t
 
 What the comparison of a bend with the other points achieves was measured where it matters most,
 with the point at the sharpest place of a smooth curve: 156 settings with humps, waves, growth and
-saturation, in 1,000 rows or 120 months. Of 3,900 tables 4 pass, at most 1 in 25 in any setting.
-Bends pass when they are clear. If a straight line misses them with a t-value of 40, 95 to 100 in
-100 pass, with 20 it is 52 to 71, and with 10 there are 4 to 17. Turns, where a rise becomes a
-fall, need more: 67 to 85 in 100 pass at 40, and 11 to 21 at 20. Close to an end of the data there
-is little to compare with on one side: in the outer fifth of 1,000 rows 68 to 93 in 100 bends pass
-at 40, but only 3 to 17 at 20.
+saturation, in 1,000 rows or 120 months. Of 3,900 tables 11 pass, 5 of them among 25 with
+exponential growth over the months; of 2,880 more tables of such growth, tested at late points, 12
+pass. The start of an S-curve is the hardest case when the data end before it levels off: 8 to 18
+in 100 pass. Bends pass when they are clear. If a straight line misses them with a t-value of 40,
+97 to 100 in 100 pass, with 20 it is 79 to 89, and with 10 there are 29 to 44. Turns, where a rise
+becomes a fall, need more: 67 to 85 in 100 pass at 40, and 11 to 21 at 20. Close to an end of the
+data there is little to compare with on one side: in the outer sixth of 1,000 rows nearly all
+bends pass at 40, but only 35 to 47 in 100 at 20.
 
 Sizes and intervals of jumps come from local linear fits next to the cutoff with a triangular kernel
 and robust standard errors (HC3, binomial for shares; the side with fewer rows gives the degrees of
@@ -223,11 +225,12 @@ curve too weak to notice moves their slopes by more than their own error, and wh
 was curved their interval held the true bend in 3 to 65 of 100 cases. The size of a bend comes from
 the smooth curve with a bend that describes the data best, and its interval holds every size that
 leaves an ordinary smooth curve once it is taken out. It held the truth in 96 of 100 cases over 24
-settings, 76 in the worst (shares on a curved background). Clustering on the values of x, a common remedy where they repeat, gave intervals that missed the
-truth in up to half of all cases with a dozen values (as Kolesár and Rothe 2018 warn); these miss it
-in 2 to 8 of 100. They are measured on the data that located the break, so just above the detection
-limit they are too large on average. `held_out_effect` in `findings.json` is the size in halves of
-the data that were not used to find it.
+settings, 76 in the worst (shares on a curved background). Clustering on the values of x, a common
+remedy where they repeat, gave intervals that missed the truth in up to half of all cases with a
+dozen values (as Kolesár and Rothe 2018 warn); these miss it in 2 to 8 of 100. They are measured on
+the data that located the break, so just above the detection limit they are too large on average.
+`held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
+it.
 
 ## How often it errs
 

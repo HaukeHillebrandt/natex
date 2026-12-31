@@ -426,10 +426,11 @@ def test_a_dose_that_rises_and_falls_smoothly_is_no_policy_that_bends():
     assert "inconclusive" in changed  # it may be an effect of the dose, which nobody can tell here
 
 
-def test_a_bend_where_a_policy_bends_needs_less_than_one_that_somebody_points_at():
-    """A cap on the benefit was not put where the curve of an outcome is sharpest. That such a bend
-    had to be three times as large as the changes of the trend elsewhere left 9 in 10 of these
-    tables open. Without the benefit in the table nothing says why it should be at 2,500."""
+def test_a_turn_where_a_policy_bends_needs_less_than_one_that_somebody_points_at():
+    """The claims get longer up to the cap on the benefit and shorter beyond it, as around the top
+    of a hump. But nobody put the cap there because of the claims: judged like the top of a hump,
+    9 in 10 of these tables stayed open. Without the benefit in the table nothing says why the
+    turn should be at 2,500."""
     tables = [benefit_rule(np.random.default_rng(seed)).drop(columns="total_paid")
               for seed in range(12)]
     verdicts = [ask(df, {"wage": 2500.0}, seed)[0].status for seed, df in enumerate(tables)]
