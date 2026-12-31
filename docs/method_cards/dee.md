@@ -187,7 +187,10 @@ is from about 600 rows on (93% of tables), one of 0.25 to 0.4 not even with 1,50
 
 `natex debias` runs with a fixed number of candidates per half (`--m-prime`) unless `--q-null` is
 given. It leaves out places where a covariate jumps too, keeps those with a weak jump of the
-treatment, counts the clear ones, and warns below three.
+treatment, counts the clear ones, and warns below three. Its scan cuts between rows, so equal
+values of a running variable, like the age in years, are first moved apart by less than half a
+step (`Dataset.spread_ties`; see the LoRD3 card). Without that a table of whole numbers had no
+place at all.
 
 ## Corrected Algorithm 1 (Voronoi–KNN repair)
 

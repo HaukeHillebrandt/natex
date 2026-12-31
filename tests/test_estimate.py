@@ -132,6 +132,44 @@ def test_issue_32_wald_se_matches_monte_carlo_sd_with_correlated_numerator():
     assert ratio == pytest.approx(1.0, abs=0.12)
 
 
+def _whole_years(ages, rows=10):
+    """Ages in whole years, treated from the second one on; the effect is 5."""
+    rng = np.random.default_rng(0)
+    x = np.repeat(np.asarray(ages, dtype=float), rows)
+    above = x >= ages[1]
+    T = np.where(np.arange(x.size) % 5 == 4, ~above, above).astype(float)
+    df = pd.DataFrame({"age": x, "T": T, "y": 5.0 * T + rng.normal(size=x.size)})
+    ds = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["age"], covariates=[]))
+    return ds, Discovery(center_index=rows, k=x.size, llr=1.0, normal=np.array([1.0]),
+                         members=np.arange(x.size), group1=above)
+
+
+@pytest.mark.parametrize("ages", [(59, 60), (59, 60, 61), (59, 60, 61, 62)])
+@pytest.mark.parametrize("spread", [False, True])
+def test_one_value_on_a_side_has_no_slope(ages, spread):
+    """It ended with "instruments collinear with controls". Values that were moved apart at
+    random are no slope either. The plain ratio needs none."""
+    ds, d = _whole_years(ages)
+    if spread:
+        moved = ds.df.assign(age=ds.df["age"] + np.random.default_rng(1).uniform(-0.4, 0.4, ds.n))
+        ds._recorded, ds.df = ds.with_outcome("y"), moved
+    est = local_2sls(ds, d)
+    assert np.isnan([est.tau, est.se, *est.ci, est.first_stage_jump, est.first_stage_t]).all()
+    assert est.weak_instrument and est.ar_ci is None and est.n_used == ds.n
+    assert "one side of the cutoff has a single value" in est.reason
+    wald = wald_estimate(ds, d)
+    assert wald.reason is None and wald.ci[0] < 5.0 < wald.ci[1]
+
+
+def test_two_values_on_both_sides_give_a_slope():
+    ds, d = _whole_years((58, 59, 60, 61))
+    d.group1 = ds.Z[:, 0] >= 60
+    ds.df["T"] = np.where(np.arange(ds.n) % 5 == 4, ~d.group1, d.group1).astype(float)
+    ds.df["y"] = 5.0 * ds.df["T"] + np.random.default_rng(0).normal(size=ds.n)
+    est = local_2sls(ds, d)
+    assert est.reason is None and est.ci[0] < 5.0 < est.ci[1]
+
+
 def test_issue_4_constant_treatment_keeps_nan_t_and_weak_flag():
     # No first stage at all (constant T): the t stays NaN — a zero se must
     # not be promoted to inf when there is no jump — and both flags are weak.

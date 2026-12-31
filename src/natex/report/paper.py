@@ -399,8 +399,9 @@ def _effect_rows(design: str | None, effects) -> list[dict]:
 
     rdd: the jump of the outcome, whose flags carry its p-value, then the same per treated row,
     whose flags carry the first-stage diagnostic (audit 3/10). The Wald ratio ignores every
-    trend and has no error, so it stays in results.json as a diagnostic. did: the CI is tau +/-
-    1.96 se, and the flags carry the placebo p (the SE footnote lives in the template)."""
+    trend, so it stays in results.json as a diagnostic, unless no trend could be estimated.
+    did: the CI is tau +/- 1.96 se, and the flags carry the placebo p (the SE footnote lives
+    in the template)."""
     rows: list[dict] = []
     if not isinstance(effects, dict):
         return rows
@@ -416,19 +417,23 @@ def _effect_rows(design: str | None, effects) -> list[dict]:
                 "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
                 "flags": f"p = {_fmt(jump.get('p'))} ({_fmt(jump.get('p_corrected'))} "
                          "corrected for all outcomes)"})
-        block = effects.get("2sls")
-        if isinstance(block, dict):
+        slopes, wald = effects.get("2sls"), effects.get("wald")
+        missing = isinstance(slopes, dict) and slopes.get("reason")
+        for block in (slopes, wald if missing else None):
+            if not isinstance(block, dict):
+                continue
             ci = block.get("ci") or [None, None]
-            if block.get("weak_instrument"):
-                flags = f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})"
-            else:
-                flags = _EM
+            flags = ["ignores the trends on both sides"] if block is wald else []
+            if block.get("reason"):
+                flags.append(str(block["reason"]))
+            elif block.get("weak_instrument"):
+                flags.append(f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})")
             rows.append({
-                "estimator": "2sls",
+                "estimator": "wald" if block is wald else "2sls",
                 "tau": _fmt(block.get("tau")),
                 "se": _fmt(block.get("se")),
                 "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
-                "flags": flags,
+                "flags": "; ".join(flags) or _EM,
             })
         return rows
     for name in ("dd", "synthetic", "gess"):

@@ -40,7 +40,7 @@ the others are listed, so a bad design never hides a good one.
 | Part | If declared | Else |
 |---|---|---|
 | treatment | the declared columns | every yes/no column |
-| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 20 different values |
+| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 6 different values (a cutoff needs 4 on both sides) |
 | outcome | the declared columns, always measured | the columns that the intake takes for outcomes, and every yes/no column |
 | fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason |
 
@@ -215,11 +215,19 @@ minute.
 published, with the corrections below. It serves the replications in `tests/backtests/`,
 DEE, and `natex discover --design lord3` (with `--degree`, `--coarse`, `--n-coarse`). It
 uses one neighbourhood size k and one global model of the treatment. Therefore more rows do
-not show smaller jumps, a wavy background can pass for a cutoff, and running variables with
-few different values often give nothing, because rows that tie with the centre all fall on
-one side. The logistic background is shrunk (ridge penalty): without that it would follow a
-rule without exceptions exactly, and every drawn table would be a copy of the data. The
-price is a gap that can look like a cutoff when selection is steep.
+not show smaller jumps, and a wavy background can pass for a cutoff. The logistic background
+is shrunk (ridge penalty): without that it would follow a rule without exceptions exactly, so
+that every drawn table would be a copy of the data. The price is a gap that can look like a
+cutoff when selection is steep.
+
+The scan cuts between rows. Where many rows share a value of the running variable (age in
+years, exam marks) there is little to cut, and the cutoff stays hidden. This command and
+`natex debias` therefore move equal values apart at random, by less than half a step, so that
+14 stays below 15. In Python, call `Dataset.spread_ties` once before `lord3_scan` and give its
+copy to every step. A column with fewer than ten different values stays as it is: its few steps
+make a smooth rise look like a jump (7 of 40 tables with six values, 1 of 40 with ten). Places
+are reported by the recorded value. Where one side of a place has a single recorded value, 2SLS
+stays empty and says why: no slope was recorded there.
 
 ### Corrected math (audit items in parentheses)
 

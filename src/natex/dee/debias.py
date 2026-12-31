@@ -235,7 +235,7 @@ def dee_debias(
         {
             "experiment": int(i),
             "center_index": int(vknn.experiments[i].center_index),
-            "reason": "non-finite 2SLS tau/se",
+            "reason": effects[i].reason or "non-finite 2SLS tau/se",
         }
         for i in np.flatnonzero(~used)
     ]

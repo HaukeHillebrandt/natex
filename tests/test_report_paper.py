@@ -313,6 +313,24 @@ def test_render_md_plain_scan_bundle(tmp_path):
     assert re.search(r"\bnan\b|\bNone\b", text) is None
 
 
+def test_a_missing_slope_is_explained_and_the_plain_ratio_takes_its_place(tmp_path):
+    """The paper's scan on whole years: only 14 on one side, so there is no 2SLS estimate.
+    The draft called that "weak IV (first-stage t = —)" and showed no effect at all."""
+    bundle, payload = make_scan_payload_bundle(tmp_path)
+    effects = payload["effects"]
+    empty = {"tau": None, "se": None, "ci": [None, None], "first_stage_t": None,
+             "weak_instrument": True, "reason": "one side has a single value"}
+    (cfg,) = bundle.results["configs"]
+    cfg["summary"]["effects"] = {"2sls": empty, "wald": effects["wald"]}
+    slopes, wald = _paper_context(bundle, "md")["effects_rows"]
+    assert (slopes["estimator"], slopes["tau"], slopes["flags"]) == (
+        "2sls", "—", "one side has a single value")
+    assert (wald["estimator"], wald["tau"], wald["flags"]) == (
+        "wald", "2.1", "ignores the trends on both sides")
+    cfg["summary"]["effects"] = effects
+    assert [r["estimator"] for r in _paper_context(bundle, "md")["effects_rows"]] == ["2sls"]
+
+
 # ---------------------------------------------------------------------------
 # 6. did bundle renders; bad format raises ValueError naming the value
 # ---------------------------------------------------------------------------
