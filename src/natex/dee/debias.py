@@ -176,6 +176,7 @@ def dee_debias(
     discoveries: VKNNResult | LoRD3Result | Sequence[Discovery],
     *,
     cutoffs: Sequence[Cutoff] = (),
+    over: Sequence[int] | None = None,
     m_prime: int | None = None,
     k_prime: int = 200,
     t_side: int = 30,
@@ -206,6 +207,11 @@ def dee_debias(
         which side of each cutoff a row lies, the bias surface goes through the
         middle between the two sides, and every row is corrected by the error of
         its own side. Without them one smooth surface has to do for both sides.
+    over : positions of the forcing columns on which the two surfaces depend; None for
+        all of them. Leaving one out assumes that, among rows alike in the others, neither
+        the effect nor the error of the plain comparison depends on it (the paper's
+        Assumption 5). The intervals then no longer widen with the distance from the
+        places in that column, and are too narrow where this is wrong.
     m_prime : number of top-LLR candidates offered to the VKNN repair
         (``select_m_prime`` supplies it from the randomization-test null);
         required unless the experiments are given.
@@ -281,12 +287,9 @@ def dee_debias(
     )
 
     # --- stage-1 noise ---------------------------------------------------------
-    if u:
-        centers = np.stack(
-            [np.asarray(e.projected_center, dtype=float) for e in vknn.experiments]
-        )
-    else:
-        centers = np.empty((0, dataset.Z_std.shape[1]))
+    over = list(range(dataset.Z.shape[1]) if over is None else over)
+    centers = np.array([e.projected_center for e in vknn.experiments], dtype=float).reshape(
+        u, dataset.Z.shape[1])[:, over]
     se2 = se**2
     noise_var = np.full(u, np.nan)
     if used.any():
@@ -404,8 +407,9 @@ def dee_debias(
             diagnostics["reason"] = "the forcing columns settle the treatment of every row"
             return res
     model = factory().fit(X, dataset.T, dataset.y)
-    at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows]
+    at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows][:, over]
     asked = X[rows] if query is None else np.c_[at, _above(query, cutoffs)]
+    at = at[:, over]
     res.cate_raw = np.asarray(model.predict_cate(asked), dtype=float)
     if rows.size:
         res.average_raw = float(np.mean(model.predict_cate(X[rows])))

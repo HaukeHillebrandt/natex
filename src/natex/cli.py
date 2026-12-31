@@ -1274,6 +1274,9 @@ def debias(
     grid: int = typer.Option(
         None, help="points per forcing column at which the effect is predicted; default: at "
                    "500 rows of the table"),
+    over: str = typer.Option(
+        None, "--map", help="comma-separated columns on which the effect may depend, of those that "
+                            "cross a cutoff or tell its places apart; default: all of these"),
     k: int = typer.Option(None, help="scan: rows in a neighborhood (50; the paper takes 200)"),
     degree: int = typer.Option(
         None, help="scan: degree of the background model of the treatment (1; the paper takes 4)"),
@@ -1330,7 +1333,12 @@ def debias(
             why = (f"{tested.kept.n_places} of {at.found.n_places} places passed these tests; "
                    f"{NEEDED}")
         # --- the correction ----------------------------------------------------------
-        how = {"cutoffs": p.cutoffs if p else (), "weighting": weighting, "balance_alpha": None}
+        mapped = over.split(",") if over else at.axes
+        if unknown := [c for c in mapped if c not in at.axes]:
+            typer.echo(f"--map cannot use {listed(unknown)}: choose from {', '.join(at.axes)}")
+            raise typer.Exit(code=2)
+        how = {"cutoffs": p.cutoffs if p else (), "weighting": weighting, "balance_alpha": None,
+               "over": [at.axes.index(c) for c in mapped]}
         res = on_map = dee_debias(at.data, None, tested.kept, **how, rng=rng)
         diagnostics = res.diagnostics | {"places_dropped": tested.dropped}
         why = why or settled(diagnostics.get("share_comparable", 1.0), at.axes, at.treatment)
@@ -1359,6 +1367,11 @@ def debias(
     if why is None:
         divided = p.along[0].name if p and p.along[0] else None
         result = [where_it_differs(by_cutoffs, p_same, divided, average["plain"], yes_no).strip()]
+        if others := [c for c in at.axes if c not in mapped]:
+            result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that it does "
+                          f"not depend on {listed(others)} among rows alike in {listed(mapped)}.")
+        elif p and p.assumes:
+            result.append(p.assumes)
         result += [f"{name} changes at the cutoff as well, so rows were not made alike in it. If "
                    f"it is no result of {at.treatment}, it may be what moves the outcome."
                    for name in (p.moved if p else ()) if name not in (at.outcome, *tested.moved)]
@@ -1379,8 +1392,8 @@ def debias(
         return {"mean": mean, "sd": nothing if posterior is None else np.sqrt(posterior.var)}
 
     payload = {
-        "params": {**at.params, "grid": grid, "weighting": weighting, "seed": seed,
-                   "csv": str(csv)},
+        "params": {**at.params, "map": over.split(",") if over else at.axes, "grid": grid,
+                   "weighting": weighting, "seed": seed, "csv": str(csv)},
         "average": average, "p_same_effect": p_same, "cutoffs": by_cutoffs,
         "said": [*said, *result], "diagnostics": diagnostics, "experiments": [],
         "weights": {"w_debias": float("nan"), "strategy": weighting, "detail": {"reason": why}},

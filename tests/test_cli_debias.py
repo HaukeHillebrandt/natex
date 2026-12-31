@@ -128,6 +128,26 @@ def test_the_scan_uses_clear_places_only(tmp_path):
     assert all(e["first_stage_t"] ** 2 >= 10 for e in found["experiments"])
 
 
+def test_the_columns_of_the_map_and_what_they_assume(tmp_path):
+    """All places lie at one value of x0, so nothing shows whether the effect depends on it."""
+    said, every = debias(rule(), tmp_path)
+    assert ("All places lie at x0 = 0: if the effect depends on x0, the average is off and its "
+            "interval too narrow. Only another cutoff could show that.") in said
+    second = every["grid"]["columns"][1]
+    said, one = debias(rule(), tmp_path, "--map", second)
+    assert (f"The effect was mapped over {second} alone, assuming that it does not depend on x0 "
+            f"among rows alike in {second}.") in said
+    assert one["params"]["map"] == [second]
+    wide, narrow = (r["average"]["ci_high"] - r["average"]["ci_low"] for r in (every, one))
+    assert narrow < wide
+    direct = dict(zip([q[1] for q in one["grid"]["query"]], one["grid"]["cate_direct"]["mean"],
+                      strict=True))
+    assert len(set(direct.values())) > 1
+    done = CliRunner().invoke(app, ["debias", str(tmp_path / "table.csv"), "--treatment", "T",
+                                    "--outcome", "y", "--map", "age", "--out", str(tmp_path)])
+    assert done.exit_code == 2 and f"choose from x0, {second}" in " ".join(done.output.split())
+
+
 def test_nothing_left_to_test_is_said(tmp_path):
     df = rule().drop(columns="trait")
     said, _ = debias(df[["x0", "T", "y"]], tmp_path)
@@ -144,5 +164,6 @@ def test_two_cutoffs_in_two_columns_are_compared(tmp_path):
     said, found = debias(df, tmp_path)
     assert {c.split(" = ")[0] for c in found["params"]["cutoffs"]} == {"s1", "s2"}
     assert "The effect is" in said and "The cutoffs agree (p = " in said
+    assert "All places lie at" not in said
     assert len(found["cutoffs"]) == 2 and found["cutoffs"][0]["places"] >= 3
     assert found["average"]["ci_low"] < 0.94 < found["average"]["ci_high"] + 0.1

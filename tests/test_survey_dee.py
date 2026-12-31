@@ -116,6 +116,13 @@ def test_a_treatment_of_ones_and_twos_says_which_of_them_is_yes():
     assert r.reason.endswith("In grant the value 2 counts as yes and 1 as no.")
 
 
+def test_a_single_cutoff_says_what_it_takes_for_granted(corrected):
+    """With a cutoff one standard deviation off the middle and an effect that rises by .6 per
+    standard deviation of the score, the interval was right in 71% of the tables."""
+    says = "All places lie at score = 0.2: if the effect depends on score, the average is off"
+    assert any(says in c for c in corrected[0].diagnostics["caveats"])
+
+
 def test_the_headline_is_the_estimate_the_model_weights_choose(corrected):
     # Before: the mean of the debiasing model alone, without an interval, whatever its weight.
     k = corrected[0].key_numbers
@@ -417,6 +424,9 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
     assert k["n_places"] >= 6 and k["n_rows"] == 2000
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
+    assert ("All places lie at score + distance = 0.3: if the effect depends on the distance from "
+            "it, the average is off and its interval too narrow. Only another cutoff could show "
+            "that.") in r.diagnostics["caveats"]
 
 
 def test_a_second_column_with_gaps_still_tells_the_places_apart():
@@ -529,6 +539,7 @@ def test_cutoffs_in_two_columns_are_used_together():
     assert abs(cutoffs[1]["effect"] - 0.85) < 3 * cutoffs[1]["se"]
     assert re.search(r"The effect is \S+ at score = 1 and \S+ at age = 0", r.reason)
     assert 0 <= k["p_same_effect"] <= 1
+    assert not any("All places lie at" in c for c in r.diagnostics["caveats"])
 
 
 def test_a_cutoff_in_a_column_that_the_grant_moves_is_not_used():

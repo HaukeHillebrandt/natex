@@ -28,12 +28,14 @@ Seed 4 pinned; thresholds carry the margins visible above.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 
-from natex.data.spec import Dataset
+from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic_dee import make_dee_synthetic
 from natex.dee.debias import DEEResult, dee_debias
 from natex.dee.observational import TLearner
+from natex.dee.vknn import Cutoff, VKNNResult, places_along
 from natex.rdd.lord3 import lord3_scan
 
 DATA_SEED = 4  # pinned after calibration (docstring above)
@@ -372,3 +374,29 @@ def test_package_exports():
     from natex import voronoi_knn_repair as vkr
 
     assert callable(vkr) and callable(mds)
+
+
+def test_the_map_can_leave_out_a_forcing_column():
+    """The paper searches in three columns and maps the effect over two of them, assuming that it
+    does not depend on the third. The surfaces are then the same wherever a row lies in that one."""
+    rng = np.random.default_rng(3)
+    x, u = rng.uniform(-1, 1, (2000, 2)), rng.normal(size=2000)
+    T = (np.where(x[:, 0] >= 0, 1.2, -1.2) + u > 0) * 1.0
+    y = (1 + x[:, 1]) * T + 1.5 * u + rng.normal(size=2000)
+    ds = Dataset(pd.DataFrame({"x0": x[:, 0], "x1": x[:, 1], "T": T, "y": y}), DatasetSpec(
+        treatment="T", outcome="y", forcing=["x0", "x1"], covariates=["x0", "x1"]))
+    places = places_along(ds, 0.0, np.arange(ds.n))
+    found = VKNNResult(places, np.arange(len(places)), np.empty(0, int), 0, 0)
+    query = np.array([[-0.9, 0.5], [0.0, 0.5], [0.9, 0.5], [0.0, -0.5]])
+
+    def run(**more):
+        return dee_debias(ds, query, found, cutoffs=[Cutoff(0.0, 0, 1)], balance_alpha=None,
+                          rng=np.random.default_rng(0), **more)
+
+    every, both, one = run(), run(over=[0, 1]), run(over=[1])
+    np.testing.assert_array_equal(every.cate_debiased, both.cate_debiased)
+    assert np.ptp(every.cate_direct[:3]) > 0 and np.ptp(one.cate_direct[:3]) == 0
+    assert one.cate_direct[0] != one.cate_direct[3]
+    assert one.gp_bias.X.shape == (len(places), 1)
+    # rows far from the cutoff are no longer far from every place
+    assert np.sqrt(one.average.var[0]) < np.sqrt(every.average.var[0])

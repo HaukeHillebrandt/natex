@@ -135,6 +135,7 @@ def run_dee(
     data, where = p.data, p.where
     divided = [None if a is None else a.name for a in p.along]
     key_numbers |= {"n_rows": data.n, "n_outcomes": len(outcomes)}
+    diagnostics["caveats"] += [p.assumes] if p.assumes else []
     diagnostics |= {"treatment": treatment, "cutoffs": [d.where for d in p.designs],
                     "not_used": p.not_used, "places_along": divided[0], "alike_in": p.alike,
                     "left_out": p.moved}

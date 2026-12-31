@@ -97,6 +97,16 @@ class Pool:
             return f"the {len(self.designs)} cutoffs of {self.designs[0].running[0]}"
         return f"the cutoffs {listed([_short(d) for d in self.designs])}"
 
+    @property
+    def assumes(self) -> str | None:
+        """What an average over all rows takes for granted when all places lie along one cutoff."""
+        if len(self.designs) > 1:
+            return None
+        one = len(self.running) == 1
+        return (f"All places lie at {self.where}: if the effect depends on "
+                f"{self.running[0] if one else 'the distance from it'}, the average is off and its "
+                "interval too narrow. Only another cutoff could show that.")
+
     def comparable(self, rng: np.random.Generator) -> tuple[float, str | None]:
         """The share of the rows that have a counterpart with the other treatment, and why
         these are too few, if they are."""
