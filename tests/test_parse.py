@@ -279,7 +279,12 @@ _MONTHS = pd.Series(pd.date_range("2018-03-01", periods=30, freq="MS").repeat(4)
     lambda m: m.dt.strftime("%b-%Y"), lambda m: m.dt.strftime("%m/%Y"),
     lambda m: m.dt.strftime("%d.%m.%Y"), lambda m: m.dt.strftime("%d/%m/%Y"),
     lambda m: m.dt.strftime("%m/%d/%Y"), lambda m: m.dt.strftime("%a %b %d %Y"),
-    lambda m: m.dt.strftime("%YM%m"),
+    lambda m: m.dt.strftime("%YM%m"), lambda m: m.dt.strftime("%Y:%m"),
+    lambda m: m.dt.strftime("%d%b%Y").str.upper(), lambda m: m.dt.strftime("%d%b%Y:%H:%M:%S"),  # SAS
+    lambda m: m.dt.strftime("%b%Y").str.upper(), lambda m: m.dt.strftime("%Y %b").str.upper(),
+    lambda m: m.dt.strftime("%b%y").str.upper(), lambda m: m.dt.strftime("%b %y"),
+    lambda m: m.dt.strftime("%m.%Y"), lambda m: m.dt.strftime("%m.%Y").astype(float),
+    lambda m: m.dt.strftime("%B 1st, %Y"), lambda m: m.dt.strftime("%Y\u5e74%m\u6708%d\u65e5"),
     lambda m: m.dt.year * 100 + m.dt.month, lambda m: (m.dt.year * 100 + m.dt.month).astype(str),
     lambda m: m.dt.year * 10_000 + m.dt.month * 100 + m.dt.day,
 ])
@@ -315,11 +320,21 @@ def test_dates_written_as_numbers_by_other_programs(name, spell):
     np.testing.assert_allclose(typed_frame(df)[0][name], clock.values)
 
 
+def test_a_day_without_a_year_is_no_month_of_a_year():
+    """"Mar 18" is a month of 2018 only where 18, 19 and 20 come with many months each."""
+    days = pd.Series(pd.date_range("2018-01-01", periods=300, freq="D")).dt.strftime("%b %d")
+    assert typed_frame(pd.DataFrame({"day": days, "party": days.str[:4] + "14"}))[1] == {}
+    weeks = pd.DataFrame({"week": [f"Week {i}" for i in range(100, 160)]})  # none of 2000 to 2059
+    assert typed_frame(weeks)[0]["week"].tolist() == list(range(100, 160))
+
+
 def test_numbers_that_are_no_dates_stay_numbers():
     rng = np.random.default_rng(3)
     df = pd.DataFrame({"zip": rng.integers(10101, 10130, 90), "price": rng.uniform(1, 9, 90),
                        "revenue": rng.integers(1_500_000_000, 1_700_000_000, 90),
-                       "steps": np.arange(90) * 30, "wage": 1800 + rng.integers(1, 99, 90) / 100})
+                       "steps": np.arange(90) * 30, "wage": 1800 + rng.integers(1, 99, 90) / 100,
+                       "rate": np.arange(90) % 12 + 1.2, "race": [f"Marathon{i}" for i in range(1930, 2020)],
+                       "weight": 1800 + np.arange(90) // 9 + (np.arange(90) % 9 + 1) / 10})
     assert not [v.key for v in build_table(df).of_kind("time")]
     days = pd.DataFrame({"date": np.arange(10775, 11075), "y": 1.0})  # 10775 is no 7 January 1975
     assert build_table(days)["date"].transform == "identity"
@@ -328,7 +343,8 @@ def test_numbers_that_are_no_dates_stay_numbers():
 @pytest.mark.parametrize("spell, start", [
     ("{q}Q{s}", "Q"), ("{q}Q{y}", "Q"), ("Q{q} '{s}", "Q"), ("{y}H{h}", "H"), ("H{h} {y}", "H"),
     ("{h}H{s}", "H"), ("FY{y}", "Y"), ("FY{s}", "Y"), ("{y}/{t}", "Y"), ("{y}-{t}", "Y"),
-    ("{y}–{z}", "Y"), ("{season} {y}", "Q"), ("{y} {season}", "Q")])
+    ("{y}–{z}", "Y"), ("{season} {y}", "Q"), ("{y} {season}", "Q"), ("{y}:{q}", "Q"),
+    ("Q{q}, {y}", "Q"), ("Quarter {q} {y}", "Q"), ("{y} quarter {q}", "Q"), ("AY {y}-{t}", "Y")])
 def test_quarters_half_years_and_seasons_begin_with_their_first_day(spell, start):
     cells = [spell.format(y=m.year, s=f"{m.year % 100:02d}", q=m.quarter, h=1 + (m.month > 6),
                           t=f"{m.year % 100 + 1:02d}", z=m.year + 1,
@@ -351,6 +367,9 @@ def test_a_year_and_its_quarter_or_week_in_one_number(name, letter, base, most):
     np.testing.assert_allclose(read, want)
     assert is_calendar_counter(name, read.to_numpy())
     assert "date" not in typed_frame(pd.DataFrame({"revenue": codes}))[1].values()
+    if letter == "Q":  # 2018.4, under any name
+        read = typed_frame(pd.DataFrame({"x": np.array(codes) / 10}))[0]["x"]
+        np.testing.assert_allclose(read, want)
 
 
 def test_weeks_of_a_year_and_months_with_a_common_beginning():

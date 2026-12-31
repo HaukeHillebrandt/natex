@@ -118,7 +118,8 @@ _NO_ANSWER = np.array([6, 7, 8, 9, *(10.0**d - k for d in range(2, 11) for k in 
                        *(10.0**d - k for d in (2, 3, 4) for k in (0.1, 0.01)), 99991231]).round(3)
 _NO_DATE = (1900.0, 1970.0, 2099 + 364 / 365)  # 1900-01-01, 1970-01-01 and 2099-12-31
 _NO_DAY = (0, "0", "0000-00-00", "0000-00-00 00:00:00")
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+          r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
 _NAMED_PERIODS = {
     "baseline": 0, "pre": 0, "pretest": 0, "midline": 1, "post": 1, "posttest": 1, "endline": 2,
     "followup": 2} | {month[:letters]: i for letters in (3, 4, 9) for i, month in enumerate((
@@ -141,12 +142,17 @@ _DATE_TEXT = re.compile(
 # Spellings that pandas does not know. A period is read as its first day.
 _Y = r"(?P<y>\d{4}|\d{2})"
 _PERIODS = [re.compile(rf"\s*(?:{p})\s*", re.IGNORECASE) for p in (
-    r"(?P<y>\d{4})[-\s/]?(?:q(?P<q>[1-4])|h(?P<h>[12])|m(?P<m>\d{1,2})|w(?P<w>\d{1,2}))",  # 2023Q2
-    rf"(?:q(?P<q>[1-4])|h(?P<h>[12])|w(?P<w>\d{{1,2}}))[-/\s']*{_Y}",  # Q2 2023, H1'23
+    r"(?P<y>\d{4})[-\s/]?(?:q(?:uarter\s)?(?P<q>[1-4])|h(?P<h>[12])|m(?P<m>\d{1,2})|w(?P<w>\d{1,2}))",
+    rf"(?:q(?:uarter\s)?(?P<q>[1-4])|h(?P<h>[12]))[-/\s',]*{_Y}",  # Q2 2023, H1'23
+    rf"w(?:eek\s)?(?P<w>\d{{1,2}})[-/\s',]+{_Y}",  # Week 12, 2023, but week 104 is none of 2004
     rf"(?:(?P<q>[1-4])q|(?P<h>[12])h)[-/\s']*{_Y}",  # 2Q23
     rf"(?P<b>{_MONTH})\.?\s*[-']\s*(?P<y>\d{{2}})",  # May-23
+    rf"(?P<b>{_MONTH})(?P<y>\d{{4}})", rf"(?P<y>\d{{4}})[-/\s]*(?P<b>{_MONTH})\.?",  # MAY2023, 2023 May
+    rf"(?P<d>\d{{1,2}})(?P<b>{_MONTH})(?P<y>\d{{4}}|\d{{2}})(?:[:\s]\d{{2}}:.*)?",  # 04MAY2023:00:00:00
+    r"(?P<m>\d{1,2})\.(?P<y>(?:1[89]|2[01])\d{2})",  # 05.2023
+    "(?P<y>\\d{4})\u5e74(?P<m>\\d{1,2})\u6708(?:(?P<d>\\d{1,2})\u65e5)?",
     rf"{_SEASON}[-/\s']*{_Y}", rf"(?P<y>\d{{4}})[-/\s]*{_SEASON}",  # Fall 2010
-    rf"fy[-\s']*{_Y}(?:[-/]\d{{2,4}})?",  # FY2023
+    rf"[afs]y[-\s']*{_Y}(?:[-/]\d{{2,4}})?",  # FY2023
 )]
 _SPAN = r"^\s*(\d{4})\s*[-/–]\s*(\d{4}|\d{2})\s*$"  # the season 2023/24
 _DAY_ONE = ("1960-01-01", "1970-01-01", "1899-12-30")  # of Stata and SAS, of R, of Excel
@@ -325,7 +331,8 @@ def _coded_dates(x: np.ndarray, words: set[str] = frozenset()) -> np.ndarray | N
 
 
 def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
-    """1997.11 for November 1997, and dates counted in days or seconds from some day one.
+    """1997.11 and 11.1997 for November 1997, 1997.4 for its last quarter, and dates counted in
+    days or seconds from some day one.
 
     That a dozen different numbers of days all lead to the first (or the last) day of a
     month is no accident. Seconds need a name that speaks of a date or a time.
@@ -337,6 +344,13 @@ def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
     if 1800 < v[0] and v[-1] < 2201 and np.abs(100 * v - month).max() < 0.02 and np.all(
             (month % 100 >= 1) & (month % 100 <= 12)):
         return _coded_dates(np.round(100 * x))
+    quarter, year = np.round(10 * v), np.round(1e4 * (v % 1))
+    if 1800 < v[0] and v[-1] < 2201 and np.abs(10 * v - quarter).max() < 0.01 and set(
+            quarter % 10) == {1, 2, 3, 4}:
+        return _coded_dates(np.round(10 * x), {"quarter"})
+    if 1 <= v[0] and v[-1] < 13 and np.abs(1e4 * v - np.round(1e4 * v)).max() < 1e-4 and np.all(
+            (year >= 1800) & (year < 2201)) and np.any(year % 100):
+        return _coded_dates(100 * np.round(1e4 * (x % 1)) + np.floor(x))
     if np.any(v != np.round(v)):
         return None
     nat = np.where(np.isfinite(x), x, 0)
@@ -357,10 +371,11 @@ def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
 
 def _first_day(cell: str) -> str:
     """The first day of "Q2 2023", "1H23", "May-23", "2023-W12", "FY2023" or "Fall 2023", which
-    is the last quarter; else as it was.
+    is the last quarter, and the day in "04MAY2023"; else as it was, but "4th May" as "4 May".
 
     Two digits of a year mean 1969 to 2068, as in spreadsheets.
     """
+    cell = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", cell)
     found = next((m for p in _PERIODS if (m := p.fullmatch(cell))), None)
     if found is None:
         return cell
@@ -377,7 +392,24 @@ def _first_day(cell: str) -> str:
         part["q"] = _SEASONS[part["s"].lower()]
     month = 3 * int(part["q"]) - 2 if "q" in part else 6 * int(part["h"]) - 5 if "h" in part \
         else int(part.get("m", 1))
-    return f"{part['b'][:3]} 1 {year}" if "b" in part else f"{year}-{month:02d}-01"
+    day = int(part.get("d", 1))
+    return f"{part['b'][:3]} {day} {year}" if "b" in part else f"{year}-{month:02d}-{day:02d}"
+
+
+def _one_way(text: pd.Series) -> pd.Series:
+    """Spellings that only the whole column explains, in another one: "2023:2" as "2023Q2", but
+    as "2023M2" if there is a 5, too, and "Mar 18" as "Mar-18" if 18 is a year, for it comes with
+    many months, and so does 19. Numbers from 1 to 28 or more are the days of the months."""
+    if text.str.fullmatch(r"\s*\d{4}:\d{1,2}\s*").mean() > 0.85:
+        quarters = text.str.fullmatch(r"\s*\d{4}:[1-4]\s*").all()
+        return text.str.replace(":", "Q" if quarters else "M")
+    parts = text.str.extract(rf"(?i)^\s*({_MONTH})\.?\s*(\d{{2}})\s*$").dropna()
+    months = parts.groupby(parts[1].astype(int))[0].nunique()
+    days = months.size > 0 and months.index.min() == 1 and months.index.max() >= 28
+    if len(parts) > 0.85 * len(text) and np.ptp(months.index) == months.size - 1 > 0 \
+            and months.median() >= 6 and not days:
+        return text.str.replace(r"\.?\s*(\d\d)\s*$", r"-\1", regex=True)
+    return text
 
 
 def _seasons(text: pd.Series) -> bool:
@@ -406,6 +438,8 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
     numeric = pd.api.types.is_numeric_dtype(s)
     clean = s if numeric else s.where(s.isna(), s.astype(str))
     if not numeric:
+        known = clean.notna().to_numpy()
+        clean[known] = _one_way(clean[known]).to_numpy()
         clean = clean.map({c: _first_day(c) for c in clean.dropna().unique()})
         if _seasons(clean.dropna()):
             clean = clean.str.strip().str[:4] + "-01-01"
