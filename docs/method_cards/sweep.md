@@ -1,10 +1,10 @@
 # Method card: the exhaustive search (`natex sweep`)
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `season`, `did`, `subset`,
-`feasts`, `trial`, `local`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`,
-pages in `natex.sweep.report`.
+`dose`, `amounts`, `feasts`, `trial`, `local`, `per_unit`, `findings`, `refusals`, `runner`), figures
+in `natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
-[--outcome COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
+[--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
 **Error rates:** `benchmarks/run_sweep_calibration.py`, results [below](#how-often-it-errs).
 
@@ -45,6 +45,7 @@ reason. `designs.plan` then writes down every question:
 | `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while? Three periods are enough. | units that never switch or switch later |
+| `dose` | By how much does y move for every unit of an amount that units change in steps, each at its own date and by its own size: a minimum wage, a tax rate, a price, a speed limit? | units that had kept theirs until then |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
@@ -107,10 +108,11 @@ said so, a note in the report asks.
 measurement. A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the
 yes/no column that it stands for. If only the year of its start is recorded, `first.treat = 2004`
 in all rows of a county, it becomes `first.treat = reached`. A limit that moves, such as a
-drinking age of 18, then 21, becomes "minage rises". A yes/no column is a law where the units are places (states, counties,
-countries) and at most one step in seven changes it; people and firms also choose such things
-for themselves. All of these are treatments for the `policy` design and never outcomes, and
-they are no groups for `did`: a group is made of units that belong to it all the time.
+drinking age of 18, then 21, becomes "minage rises", and it stays an amount as well (below). A
+yes/no column is a law where the units are places (states, counties, countries) and at most one
+step in seven changes it; people and firms also choose such things for themselves. All of these
+are treatments for the `policy` design and never outcomes, and they are no groups for `did`: a
+group is made of units that belong to it all the time.
 A tax holiday or a lockdown starts and ends, in the same periods wherever it applies. The effect
 is then the average while it is in force, later periods serve as no comparison, and what is left
 after the end is a check of its own ("gone afterwards"). A column that comes and goes at any
@@ -119,6 +121,20 @@ panels without an effect 3.3% of the p-values are at most .05 and 0.4% at most .
 (`benchmarks/run_test_calibration.py`).
 An outcome that never moves by itself where no policy is in force cannot show an effect either:
 executions per head are zero wherever nobody is executed, so they "rise once executions rise".
+
+**Amounts.** A minimum wage is no yes or no. `dose` asks what happens for every dollar of it. A
+column of a panel counts as an amount if it stays as it is in at least 85% of the periods, moves in
+three units or more, and has more than two values that do not look like numbers for kinds of
+something (0, 1, 2). An income that changes every year is none, unless somebody names it
+(`--group income`). The amount belongs to the units that set it: where all shops of a state share
+one wage, states are compared. Set by places it is a law, and so no outcome. A firm sets its price
+itself, so its price can also respond to something. If higher values take larger steps, as prices
+do, the effect is told for every doubling or every 10%, and otherwise for every unit: a tax goes up
+by a point wherever it was before. A unit that has taken a step serves as a comparison no more. So
+a step that all take together, such as a federal minimum wage, ends the comparison, and the
+sentence says after when. Both "minage rises" and the amount are asked about, and every outcome is
+told once: per unit if larger steps did more, as a mere switch if they did not, and in the clearer
+version if the data cannot tell.
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
@@ -193,6 +209,23 @@ has to be paid for the search. They are tested as a family of their own:
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
 
+**The size per unit.** From 60 points on a school gets a grant of 5,000, and its results jump by
+4.4. Who thinks of a grant of 2,000 wants to know what 1,000 do. Where a column follows a rule exactly,
+the finding says so: "There grant goes from 0 to 5000: for every 1000 more, the average of results
+is 0.87 higher". It is jump by jump, or bend by bend where an amount stops rising, which is what a
+regression kink design estimates (Card, Lee, Pei and Weber 2015). A rule has no error, so the
+interval is that of the finding, divided by the same number. Where only a part of the rows follows
+("the share of rows with insured goes from 0% to 53%"), the ratio is the effect on those that switch
+because of the cutoff (Hahn, Todd and van der Klaauw 2001). Its interval holds every ratio that the
+rows near the cutoff do not contradict (Fieller 1954; Anderson and Rubin 1949), so it has no end if
+too few of them switch, and then the sentence says that nobody can tell. A size per unit needs a
+reason at this very point: a rule, a cutoff named with `--at`, or a switch that the finding names
+itself. `--at points=60=insured`, with the name of a column as label, says that this is the
+treatment. Where two amounts change at once nobody can tell what one unit of each does. And the
+number is right only if the rule works through nothing but this column. No table can show that, so
+it stands in the assumption of the finding. In `findings.json` it is `effect.per_unit`, with
+`estimate`, `interval`, `of` (which column), `unit` and `holds_if`.
+
 Three things the search cannot see. A cutoff that holds only for a combination of groups (the
 young in the North), or for fewer than 100 rows, is found only if it is still visible in a larger
 group. An instrument is an argument about how something was
@@ -249,6 +282,20 @@ the difference of two differences with a Welch test, within units when the same 
 twice. Shops of one town share its good and bad years, so where a group is made of towns, or is
 one town, towns are compared with towns and not rows with rows.
 
+For `dose` every period after the first step of a unit is compared with what its own level and the
+common movement of the units that had kept their amount imply. With `gap` the difference and `A`
+how far the amount is from where it began,
+
+```text
+effect per unit = sum of w * sign(A) * gap  /  sum of w * |A|,    w = share of units that kept theirs
+```
+
+That is an average of the slopes `gap / A` with weights that are never negative, so it stays right
+where units respond differently, or later (de Chaisemartin, D'Haultfoeuille, Pasquier, Sow and
+Vazquez-Bare 2024). The p-value hands the whole path of the amount (when, how far, up or down) to
+other units, as for policies. The interval holds every effect per unit that this test would not
+reject, so it is as wide with few units as it has to be.
+
 **Seasons** are taken out before any of this. Accidents peak every December, and a season that
 is not modelled hides a law and invents others. A pattern that repeats every year (or every
 week in daily data) is recognised by a repeated-measures F test at the 1% level on what is left
@@ -263,7 +310,7 @@ Over all questions of the search the Benjamini-Hochberg procedure keeps the expe
 false alarms among the reported breaks at 5%. Every design gets an equal part of these 5%
 (weighted Benjamini-Hochberg; Genovese, Roeder and Wasserman 2006), so that thousands of
 questions about groups do not drown the few about dates. Rules, cutoffs named in advance,
-policies and feasts are corrected as families of their own.
+policies, amounts and feasts are corrected as families of their own.
 
 ## From a break to a finding
 
@@ -285,7 +332,7 @@ policies and feasts are corrected as families of their own.
 | known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `within`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
-| window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
+| window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
 | placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting. At a feast: by half as much or more | `did`, `feast` |
@@ -297,13 +344,15 @@ policies and feasts are corrected as families of their own.
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. For a policy every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `policy`, `waves`, `trial` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `policy`, `dose`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open | `rd`, `within`, `its`, `waves` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
-| parallel before | the gap to the others already changed course before; for `policy`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy` |
-| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet | `policy` |
-| gone afterwards | half of the change or more is still there after the rule has ended | `policy`, rules that end |
+| parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy`, `dose` |
+| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose` |
+| the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
+| back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
+| gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.

@@ -7,8 +7,10 @@ description: Search any table, or a whole folder of tables, for causal evidence 
 
 `natex sweep` compares every column with every date and every measured column, for all rows
 and for each group. It reports where something changes abruptly although everything around it
-changes smoothly, and what happens at feasts whose date moves every year. You add what the data cannot say about themselves: what a row is, which
-columns are computed from others, what happened when, and whether a finding makes sense.
+changes smoothly, what an outcome does for every unit of an amount that units change in steps (a
+minimum wage, a tax, a price), and what happens at feasts whose date moves every year. You add what
+the data cannot say about themselves: what a row is, which columns are computed from others, what
+happened when, and whether a finding makes sense.
 
 ## 1. Look before you search
 
@@ -20,12 +22,14 @@ Open every table and answer these questions.
   computed from others. They go into `ignore`.
 - **Which dates or cutoffs are known in advance?** Laws, launches, eligibility limits. They go
   into `at` and need much less evidence than a searched one. Name only what you would have
-  named without seeing the outcomes.
+  named without seeing the outcomes. With the name of the treated column as label
+  (`["points", 60, "insured"]`) the effect on those that switch there is told as well.
 - **Was anything assigned?** A lottery, a trial arm, a setting at which the same model was run.
   It goes into `assigned` (`["arm"]`, `["effort within model"]`) and is then measured as an
   experiment. What people chose for themselves was not assigned.
 - **Is there one outcome that matters?** Name it in `targets`. Hundreds of questions fall away,
-  and a smaller effect becomes visible. Leave it out for a first look.
+  and a smaller effect becomes visible. Leave it out for a first look. One treatment that matters,
+  a law or an amount such as a minimum wage, goes into `groups`.
 - **Is every column a state, a firm or a person?** Say so with `units`.
 - **Can tables be joined?** Findings often live between two files.
 
