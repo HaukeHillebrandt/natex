@@ -6,6 +6,8 @@
 ``did``       one group against all others, date unknown: difference-in-differences
 ``subset``    several units against the others, units and date unknown: the scan of SuDDDS
 ``policy``    a yes/no column that switches on or off for some units: difference-in-differences
+``dose``      an amount that units change in steps, such as a minimum wage or a tax rate: what
+              happens for every unit of it, against the units that kept theirs
 ``waves``     two groups before and after, for tables with two periods or a column
               ``treated × after``: the textbook difference-in-differences
 ``density``   the number of rows along a measured variable: a jump, or a pile at a round
@@ -57,7 +59,7 @@ from natex.sweep.did import (
     two_periods,
     with_rows,
 )
-from natex.sweep.dose import unit_of
+from natex.sweep.dose import DoseEffect, dose_effect, unit_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
@@ -65,7 +67,7 @@ from natex.sweep.trial import compare
 
 KINDS = ("jump", "kink")
 KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",), "subset": ("jump",),
-            "feast": ("jump",), "density": ("jump", "pile")}
+            "feast": ("jump",), "dose": ("jump",), "density": ("jump", "pile")}
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
@@ -94,8 +96,8 @@ class Job:
     design: str
     running: str
     targets: tuple[str, ...]
-    group: str | None = None  # the group (did) or the policy column (policy)
-    unit: str | None = None  # panel unit of a policy job
+    group: str | None = None  # the group (did), the policy column (policy) or the amount (dose)
+    unit: str | None = None  # panel unit of a policy job, or of one about an amount
     at: float | None = None  # cutoff fixed in advance, on the variable's own scale
     label: str | None = None  # what fixed it
     groups: tuple[str, ...] = ()  # the groups that are searched one by one (within)
@@ -132,7 +134,7 @@ class Test:
     counts: str = "rows"  # what n, n_left and n_right are a number of
     rows: int = 0  # of the table, with all values that the question needs
     named: float = float("nan")  # the place that a person named, on the scale of ``running``
-    adoption: AdoptionEffect | None = field(default=None, repr=False, compare=False)
+    adoption: AdoptionEffect | DoseEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
 
     @property
@@ -391,7 +393,7 @@ def _axes(table: ColumnTable, rel: Relations) -> list[Variable]:
         return [table[table.series]]
     out: list[Variable] = []
     for v in table.of_kind("time", "numeric"):
-        if _distinct(v) < AXIS:
+        if _distinct(v) < AXIS or v.law:  # where a law stands is a treatment, and no place
             continue
         if any((o.key, v.key) in rel.same for o in table.variables if o is not v and
                ((v.key, o.key) not in rel.same or o in out)):
@@ -625,9 +627,11 @@ def plan(
     ]
     flags, amounts = [v for v in table.of_kind("binary") if v.transform in ("level", "flag")], \
         table.amounts
+    treated: list[Variable] = []  # whoever names an amount does not ask what changes it
     if groups is not None:
         flags, amounts = ([v for v in map(table.__getitem__, groups) if v.kind == kind]
                           for kind in ("binary", "numeric"))
+        treated = amounts
     where = {v.key: [(None, None)] for v in (*axes, *short)}
     if at is not None:
         where = {v.key: [(c, lab) for k, c, lab in at if table[k] is v] for v in axes}
@@ -678,7 +682,7 @@ def plan(
         # a column that follows a rule along r, or that units adopt, is a treatment: its own
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
-              and v.key not in policies and v.key not in declared
+              and v.key not in policies and v.key not in declared and v not in treated
               and not (timed and table.still(v))
               and (targets is not None or v.outcome and not _tells_time(v))]
         if r not in short:
@@ -928,7 +932,7 @@ def run_job(
     if job.design == "density":
         return [*count_tests(table, job, rng, replicas=replicas),
                 _pile_test(table, job, rng, replicas)]
-    if job.design == "policy":
+    if job.design in ("policy", "dose"):
         return [_policy_test(table, job, key, rng, replicas) for key in job.targets]
     if job.design == "waves":
         return [_waves_test(table, job, key) for key in job.targets]
@@ -1261,14 +1265,16 @@ def _feast_tests(table, job, rng, replicas) -> list[Test]:
 
 
 def _policy_test(table, job, key, rng, replicas) -> Test:
-    ids = table.units[job.unit]
+    """What a policy did, or an amount that units change in steps."""
+    ids, draws = table.units[job.unit], min(replicas, 299)
     use = ids >= 0
     columns = [table[k].values[use] for k in (job.running, job.group, key)]
-    e = adoption_effect(ids[use], *columns, rng, permutations=min(replicas, 299), spells=True)
+    e = dose_effect(ids[use], *columns, rng, permutations=draws) if job.design == "dose" else (
+        adoption_effect(ids[use], *columns, rng, permutations=draws, spells=True))
     nan = float("nan")
     when = e.trajectories["adoption"] if e.trajectories else np.array([nan])
     first, last = float(when[0]), float(when[-1])
-    return Test("policy", job.running, key, "jump", job.group, job.unit, float(np.median(when)),
+    return Test(job.design, job.running, key, "jump", job.group, job.unit, float(np.median(when)),
                 (first, last), (first, last), nan, e.p_value, e.p_value, nan, 0,
                 int(use.sum()), e.n_control, e.n_treated, job.label, e.reason,
                 counts="rows (n), units without and with it (n_left, n_right)",

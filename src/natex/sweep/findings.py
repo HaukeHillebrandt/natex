@@ -61,6 +61,7 @@ from natex.sweep.did import (
     movers,
     two_periods,
 )
+from natex.sweep.dose import DoseEffect
 from natex.sweep.feasts import FEASTS, Moved, around, calendars, course, days_of
 from natex.sweep.local import (
     ITSELF,
@@ -120,6 +121,19 @@ class Check:
 
 
 @dataclass(frozen=True)
+class PerUnit:
+    """What an outcome does for every unit of a treatment that is an amount, or that not every
+    row takes up."""
+
+    estimate: float  # for a treatment that is higher by one unit
+    interval: tuple[float, float]  # 95%; without end where the data cannot tell
+    of: str  # the column that holds the treatment
+    unit: str  # one unit of it: "1 of minwage"
+    told: str = ""  # the step of the sentence: "for every 1 by which minwage goes up"
+    holds_if: str = ""  # what has to be true for this number, beyond the assumption of the finding
+
+
+@dataclass(frozen=True)
 class Effect:
     """Size of the break on the variable's own scale; levels (jump) or slopes (kink)."""
 
@@ -134,6 +148,7 @@ class Effect:
     levels: tuple[float, float] = (float("nan"), float("nan"))  # of a jump: left and right as rows,
     percent: float = float("nan")  # dollars, ...; and the change in percent of the left one
     percent_ci: tuple[float, float] = (float("nan"), float("nan"))
+    per_unit: PerUnit | None = None  # the same per unit of the treatment, where that is known
 
 
 @dataclass
@@ -610,6 +625,7 @@ def _despite(t: Test, what: str) -> str:
         return "belongs to this question alone"
     often = f"comes up in about {t.p_value:.0%} of all draws"
     why = {"policy": f"when other units get the switch at random, a change as large {often}",
+           "dose": f"when other units get these steps at random, a change as large {often}",
            "trial": f"when the lot is drawn again, a difference as large {often}",
            "feast": f"when the feast is moved to other days, a change as large {often}"}.get(
         t.design, "a smooth curve describes the data as well")
@@ -983,6 +999,7 @@ def _on_a_scale(table: ColumnTable, f: Finding) -> Effect:
     else:
         scale = f"share of the {table.rows_are}, from 0 to 1" if v.kind == "binary" else (
             f"as in the table, from 0 to {v.top:.0f}")
+    scale += f", {f.evidence['per']}" if "per" in f.evidence else ""
     if t.kind == "kink":  # a slope has no level that could be turned back
         return replace(e, scale=f"{scale}; slopes per {'year' if r.transform == 'date' else r.key}"
                        if r.kind == "time" else f"{scale}; slopes per unit of {r.key}")
@@ -1042,6 +1059,10 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
     r = table[test.running]
     if test.design == "policy":
         return _policy(table, test, r, rng)
+    if test.design == "dose":
+        from natex.sweep.amounts import about_an_amount  # it needs the words of this module
+
+        return about_an_amount(table, test, r, rng)
     if test.design == "did":
         return _did(table, test, r, rng)
     if test.design == "waves":
@@ -1908,25 +1929,25 @@ def _until(r: Variable, times: np.ndarray, end: float) -> str:
     return r.show(min(end, last + float(np.median(np.diff(times)))) - 1 / 365)
 
 
-def _no_single_unit(e: AdoptionEffect, ids: np.ndarray, names: np.ndarray) -> Check:
+def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.ndarray,
+                    mine: str = "adopting units") -> Check:
     """Does the effect of a policy remain without each unit, with the policy or without it?
 
     One unit without the policy that falls at the right moment makes an effect as well."""
     left = {u: _over(estimate, e.estimate) for u, estimate in e.without.items()}
     worst = min(left, key=lambda u: np.nan_to_num(left[u], nan=-np.inf))
     name = next((q for q in names[ids == worst] if q is not None), None)
-    whose = "adopting units" if worst in e.trajectories["treated_units"] else (
-        "units they are compared with")
+    whose = mine if worst in e.trajectories["treated_units"] else "units they are compared with"
     who = f"one of the {whose}" if name is None else f"{name}, one of the {whose}"
     if np.isnan(left[worst]):
         return Check("no single group", False, f"nothing is left to compare with without {who}")
     if left[worst] <= 0.4:
         return Check("no single group", False, f"mostly gone without {who}")
     if e.n_treated == 1:
-        return Check("no single group", None, "only one unit adopts")
+        did = "adopts" if mine == "adopting units" else mine.removeprefix("units that ")
+        return Check("no single group", None, f"only one unit {did}")
     others = f" and {e.n_control} others" if e.n_control else ""
-    return Check("no single group", True,
-                 f"remains without any one of {e.n_treated} adopting units{others}")
+    return Check("no single group", True, f"remains without any one of {e.n_treated} {mine}{others}")
 
 
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:

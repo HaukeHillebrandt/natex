@@ -1,0 +1,330 @@
+"""How a treatment that is an amount is checked, told and drawn (statistics: ``natex.sweep.dose``).
+
+States raise a minimum wage, each by its own step. The finding says what an outcome did for every
+unit of the amount, "for every 1 by which a state raised minwage", in steps that a quarter of the
+units took. Two checks are for amounts only. Larger steps should do more, which no yes/no column
+can show, and where the amount goes the other way the outcome should, too.
+
+An amount with a few values is also a yes/no column ("minage rises"). Both are asked, and
+:func:`told_once` keeps the version that says more for every outcome.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+import numpy as np
+
+from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.designs import Test
+from natex.sweep.dose import DoseEffect, Part, dose_effect
+from natex.sweep.findings import (
+    CAUSAL,
+    CLEAR,
+    NAMED,
+    UNITS,
+    Check,
+    Effect,
+    Finding,
+    PerUnit,
+    _answer,
+    _average,
+    _left_out,
+    _many,
+    _no_single_unit,
+    _over,
+    _percent,
+    _placebo,
+    _size,
+    _steepness,
+    _the,
+    _title,
+    _told,
+    _verdict,
+    grade_of,
+)
+from natex.words import format_number
+
+MORE, BACK, GONE = "the more, the more", "back when it goes back", "gone afterwards"
+TWICE = np.log10(2)
+
+
+# ---------------------------------------------------------------------------------------
+# one story per column
+# ---------------------------------------------------------------------------------------
+
+
+def same_as(part: Part, whole: float) -> bool | None:
+    """Does a part of the data say what all of it says? None if it cannot tell.
+
+    Yes if its 95% interval lies on the same side of zero, no if it leaves out half of the whole
+    and everything beyond, but not zero.
+    """
+    low, high = sorted((part.estimate + k * part.se) / whole for k in (-2, 2))
+    if not np.isfinite(high - low):
+        return None
+    return True if low > 0 else False if high < 0.5 else None
+
+
+def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list:
+    """An amount and the yes/no column that was made of it are one event, and every outcome is told
+    in one of the two versions.
+
+    Per unit of the amount if larger steps did more, as a mere switch if they did not. If nobody
+    can tell, the version with the lower p-value counts, and the amount if both are as clear.
+    Nothing is told that events in ``said`` tell already.
+    """
+    def column(e) -> tuple[str, str] | None:
+        t = e.lead
+        return (t.running, table[t.group].source) if t.design in ("dose", "policy") else None
+
+    known = {(column(e), t.target) for e in said if column(e) for t in e.members}
+    out, homes = [], {}
+    for e in events:
+        mine = column(e)
+        if mine is not None:
+            e.members = [t for t in e.members if (mine, t.target) not in known]
+            if not e.members:
+                continue
+            home = homes.setdefault(mine, e)
+            if home is not e:
+                home.members = _one_version(home.members + e.members)
+                home.given = home.given or e.given
+                home.lead = min(home.members, key=lambda t: t.p_value)
+                continue
+            e.lead = min(e.members, key=lambda t: t.p_value)
+        out.append(e)
+    return out
+
+
+def _one_version(tests: list[Test]) -> list[Test]:
+    """For every outcome what the amount did, or what the switch did."""
+    dose, switch = ({t.target: t for t in tests if t.design == d} for d in ("dose", "policy"))
+    for target in dose.keys() & switch.keys():
+        a, b = dose[target], switch[target]
+        more = None if a.adoption is None else same_as(a.adoption.more, a.adoption.estimate)
+        del (dose if more is False or more is None and b.p_value < a.p_value else switch)[target]
+    return sorted((*dose.values(), *switch.values()), key=lambda t: t.p_value)
+
+
+# ---------------------------------------------------------------------------------------
+# words
+# ---------------------------------------------------------------------------------------
+
+
+def unit_words(unit: str) -> tuple[str, str]:
+    """One of them, and several: "a state" and "states". A name that says nothing to a reader is
+    put behind a word that does: "a unit (fcode)"."""
+    word = unit.lower()
+    if word not in NAMED:
+        return f"a unit ({unit})", f"units ({unit})"
+    many = word[:-1] + "ies" if word[-1] == "y" and word[-2] not in "aeiou" else (
+        word if word[-1] == "s" else f"{word}s")
+    return f"{'an' if word[0] in 'aeio' else 'a'} {word}", many
+
+
+@dataclass(frozen=True)
+class Step:
+    """The change of an amount for which the effect is told."""
+
+    size: float  # on the scale of the column; negative if most units lowered it
+    amount: Variable
+
+    @property
+    def up(self) -> bool:
+        return self.size > 0
+
+    @property
+    def twice(self) -> bool:
+        """Told for every doubling, or halving?"""
+        return self.amount.transform == "log10" and np.isclose(abs(self.size), TWICE)
+
+    @property
+    def much(self) -> str:
+        """"10%", "dollar", "10 points", "0.1"."""
+        if self.amount.transform == "log10":
+            return "10%"
+        size, words = abs(self.size), [w for w in UNITS if w in self.amount.key.lower().replace(
+            "_", " ").split()]
+        if words or self.amount.top == 100:
+            return _many(size, words[0] if words else "points")
+        return format_number(size)
+
+    def for_every(self, one: str) -> str:
+        """"For every 1 by which a state raised minwage"."""
+        if self.twice:
+            return f"Each time {one} {'doubled' if self.up else 'halved'} {self.amount.key}"
+        return (f"For every {self.much} by which {one} {'raised' if self.up else 'lowered'} "
+                f"{self.amount.key}")
+
+    @property
+    def per(self) -> str:
+        """"for every 1 by which minwage goes up"."""
+        if self.twice:
+            return f"for every {'doubling' if self.up else 'halving'} of {self.amount.key}"
+        return f"for every {self.much} by which {self.amount.key} goes {'up' if self.up else 'down'}"
+
+    @property
+    def with_it(self) -> str:
+        """"With minwage higher by 1"."""
+        way = "higher" if self.up else "lower"
+        if self.twice:
+            return f"With {self.amount.key} {'twice' if self.up else 'half'} as high"
+        one = self.much if self.much[0].isdigit() else f"one {self.much}"
+        return f"With {self.amount.key} {way} by {one}"
+
+
+def told_step(amount: Variable, change: np.ndarray) -> Step:
+    """The largest round step that a quarter of the units went, in the direction of most of them.
+    ``change``: how far each unit went, on the scale of the column."""
+    way = 1 if (change > 0).sum() >= (change < 0).sum() else -1
+    far = float(np.quantile(np.abs(change), 0.75))
+    if amount.transform != "log10":
+        return Step(way * 10.0 ** np.floor(np.log10(far) + 1e-9), amount)
+    if far >= 0.75 * TWICE:
+        return Step(way * TWICE, amount)
+    return Step(float(np.log10(1 + way * 0.1)), amount)
+
+
+def how_far(amount: Variable, change: np.ndarray) -> str:
+    """"all raised it, by 0.5 to 4", "10 raised it and 4 lowered it, by 3 each"."""
+    up, down = int((change > 0).sum()), int((change < 0).sum())
+    who = f"{up} raised it and {down} lowered it" if up and down else (
+        f"{'all' if max(up, down) > 1 else 'it'} {'raised' if up else 'lowered'} it")
+    size = np.abs(change)
+    show = (lambda s: _percent(10.0**s)) if amount.transform == "log10" else format_number
+    low, high = show(float(size.min())), show(float(size.max()))
+    each = " each" if size.size > 1 else ""
+    return f"{who}, by {low}{each}" if low == high else f"{who}, by {low} to {high}"
+
+
+def _went(size: str) -> str:
+    """"2.0 lower" as what happened: "fell by 2.0"."""
+    for word, verb in ((" higher", "rose by "), (" lower", "fell by ")):
+        if size.endswith(word):
+            return verb + size.removesuffix(word)
+    return "did not change" if size.startswith("equally") else f"became {size}"
+
+
+# ---------------------------------------------------------------------------------------
+# the finding
+# ---------------------------------------------------------------------------------------
+
+
+def _larger_steps(e: DoseEffect, v: Variable, step: Step) -> Check:
+    """Did the outcome change more where the step was larger?"""
+    more, alike = e.more, same_as(e.more, e.estimate)
+    if alike is None:
+        return Check(MORE, None, "all units went about as far" if np.isnan(more.estimate) else
+                     "too few units, or steps that are too much alike, to see whether larger ones do "
+                     "more")
+    low, high = sorted(step.size * (more.estimate + k * more.se) for k in (-2, 2))
+    size = (f"({_steepness(v, step.size * more.estimate)} {step.per}; 95% interval "
+            f"{_steepness(v, low)} to {_steepness(v, high)})")
+    return Check(MORE, alike, f"among the units that changed it, those that went further changed more "
+                 f"{size}" if alike else
+                 f"among the units that changed it, those that went further did not change more {size}:"
+                 " it may count that the amount changed, and not how far")
+
+
+def _other_way(e: DoseEffect, v: Variable, step: Step) -> Check:
+    """Did the outcome go the other way where the amount did?"""
+    fewer, way = (e.down, "down") if e.up.n >= e.down.n else (e.up, "up")
+    who = "one unit" if fewer.n == 1 else f"{fewer.n} units"
+    if not fewer.n:
+        return Check(BACK, None, f"no unit went {way}, so nobody can see whether the outcome goes "
+                     "back when the amount does")
+    alike = same_as(fewer, e.estimate)
+    if alike is None:
+        return Check(BACK, None, f"only {who} went {way}: too few to see whether the outcome goes "
+                     "back when the amount does")
+    back = _steepness(v, -step.size * fewer.estimate)
+    return Check(BACK, alike, f"where the amount went {way} ({who}) the outcome "
+                 f"{'went' if alike else 'did not go'} the other way{', too' if alike else ''} "
+                 f"({back} for as large a step)")
+
+
+def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+    """What an outcome does for every unit of an amount that units change in steps."""
+    v, amount, ids = table[t.target], table[t.group], table.units[t.unit]
+    e, known = t.adoption, ids >= 0
+    if e is None:
+        e = dose_effect(*(x[known] for x in (ids, r.values, amount.values, v.values)), rng)
+    if e.reason is not None:
+        raise ValueError(e.reason)
+    change, n = e.steps["last"], e.n_treated + e.n_control
+    step = told_step(amount, change)
+    larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())
+    lowest = f"; with {n} units p cannot be lower than {e.smallest_p:.2g}" \
+        if e.smallest_p > CLEAR else ""
+    before = e.path["gap"][e.path["event_time"] < 0]
+    checks = [
+        _verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
+                 "before their first step the units that changed it were not already drifting that "
+                 f"way (p = {e.pretrend_p:.2g})",
+                 "before their first step the units that changed it were already drifting away "
+                 f"(p = {e.pretrend_p:.2g})", "too few earlier periods to check the trend"),
+        _placebo(e.p_value, e.placebo.size, "assignments", larger, lowest),
+        _no_single_unit(e, ids, table.labels(t.unit), "units that changed it"),
+        _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
+                 before.size > 0 and np.abs(before).max() < abs(e.estimate),
+                 "no earlier period shows a gap as large as the effect",
+                 "an earlier period already shows a gap as large as the effect",
+                 "no earlier periods"),
+        _larger_steps(e, v, step),
+        _other_way(e, v, step),
+        _size(e.ci),
+    ]
+    if np.isfinite(e.remains):
+        left = _over(e.remains, e.estimate)
+        checks.append(Check(
+            GONE, left < 0.5,
+            f"when the amount is back where it was, {max(100 * left, 0):.0f}% of the change is left"
+            if left < 0.5 else
+            f"when the amount is back where it was, {100 * left:.0f}% of the change is still there: "
+            "something that stays explains it as well"))
+    ends = sorted(step.size * q for q in e.ci)
+    move = step.size * e.estimate
+    eff = Effect(move, abs(step.size) * e.se, (ends[0], ends[1]), e.level, e.level + move,
+                 per_unit=PerUnit(e.estimate, e.ci, amount.key, _one_unit(amount), step.per))
+    (one, many), rows = unit_words(t.unit), table.rows_are
+    told, average, the = _told(v, eff), _average(v, rows), _the(v, rows)
+    others = f"{many} that kept theirs" if e.n_control else f"{many} that had not changed theirs yet"
+    goes = f"when {amount.key} goes {'up' if step.up else 'down'}"
+    sure = checks[4].passed
+    yes = f"A {'rise' if move > 0 else 'fall'} in {the} {goes}"
+    if sure:
+        yes = (f"The more {amount.key} goes {'up' if step.up else 'down'}, the "
+               f"{'higher' if move > 0 else 'lower'} {the}")
+    went = _went(told.size) if told.size else f"went from {told.left} to {told.right}"
+    interval = "" if told.rough else f" (95% interval {told.interval})"
+    first = r.show(float(e.trajectories["adoption"][0]))
+    facts = (f"{e.n_treated} of {n} {many} changed {amount.key}, first in {first}: "
+             f"{how_far(amount, change)}.")
+    doubt = {True: "", None: " Whether larger steps do more cannot be told from these data.",
+             False: " Larger steps did not do more: it may count that it changed, not how far."}[sure]
+    sentence = _answer(
+        t, eff, told, f"{step.for_every(one)}, {average} {went}{interval}, compared with {others}. "
+        f"{facts}{doubt}",
+        f"{step.with_it}, {average} is {told.right}, and {others} imply {told.left}", "change")
+    if not t.clear:  # the answer comes first
+        sentence += f" {facts}"
+    least = e.smallest_p
+    if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
+        sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "
+                     "change is.")
+    seen = np.unique(ids[known & np.all([np.isfinite(x.values) for x in (r, amount, v)],
+                                        axis=0)]).size
+    sentence += _left_out(seen - n, seen, many, "no before and after can be compared there")
+    return Finding(
+        t, eff, checks, grade_of(checks, comparison=True),
+        _title(t, yes, f"change in {the} {goes}"), sentence,
+        f"{CAUSAL} the {many} that changed {amount.key} would otherwise have moved in parallel with "
+        "the others, whether their steps were small or large.",
+        evidence={"placebo": step.size * e.placebo, "dose": e, "step": step, "per": step.per})
+
+
+def _one_unit(amount: Variable) -> str:
+    """What a slope is measured per: 1 on the scale of the column."""
+    return f"tenfold increase in {amount.key}" if amount.transform == "log10" else f"1 of {amount.key}"

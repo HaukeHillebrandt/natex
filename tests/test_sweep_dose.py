@@ -11,6 +11,7 @@ import pytest
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan
 from natex.sweep.dose import dose_effect, unit_of
+from natex.sweep.runner import sweep
 
 
 def _wages(effect=-2.0, units=30, movers=14, periods=16, seed=0, noise=1.0, sizes=(0.5, 1.0, 2.0),
@@ -285,3 +286,91 @@ def test_whoever_names_an_amount_decides():
     assert not build_table(d).amounts
     table = build_table(d, keep=["rate"])
     assert _asked(table, groups=["rate"]) == {("rate", "state"): ("jobs",)}
+
+
+# ---------------------------------------------------------------------------------------
+# the whole sweep
+# ---------------------------------------------------------------------------------------
+
+
+def _ages(per_year=0.0, switch=0.0, units=40, movers=26, periods=18, seed=0, noise=1.0):
+    """States raise a drinking age of 18, 19 or 20 to 21, or not all the way."""
+    rng = np.random.default_rng(seed)
+    age = np.repeat(rng.choice([18, 18, 19, 20], units)[:, None], periods, axis=1)
+    for i in range(movers):
+        start = rng.integers(5, 12)
+        age[i, start:] = rng.integers(age[i, 0] + 1, 22)
+    age[movers:, :] = rng.choice([18, 19, 20, 21], units - movers)[:, None]
+    rise = age - age[:, :1]
+    deaths = rng.normal(20, 3, units)[:, None] + rng.normal(0, 1, periods).cumsum() + rng.normal(
+        0, noise, (units, periods)) + per_year * rise + switch * (rise > 0)
+    unit, year = (x.ravel() for x in np.indices((units, periods)))
+    return pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": 1980 + year,
+                         "minage": age.ravel(), "deaths": deaths.ravel()})
+
+
+def _sweep(d, seed=0, **kw):
+    return sweep(d, rng=np.random.default_rng(seed), **kw)
+
+
+def test_a_minimum_wage_is_found_by_a_sweep_that_is_told_nothing():
+    r = _sweep(_fine(_wages()))
+    f = r.found[0]
+    assert (f.test.design, f.test.group, f.test.target, f.grade) == (
+        "dose", "minwage", "jobs", "strong")
+    assert f.headline == "The more minwage goes up, the lower jobs"
+    assert f.sentence.startswith("For every 1 by which a state raised minwage, the average of jobs "
+                                 "fell by ")
+    assert "compared with states that kept theirs. 14 of 30 states changed minwage" in f.sentence
+    assert f.effect.per_unit.estimate == pytest.approx(-2, abs=0.35)
+    assert f.effect.per_unit.interval[0] < -2 < f.effect.per_unit.interval[1]
+    said = r.describe(f)["effect"]["per_unit"]
+    assert (said["of"], said["unit"]) == ("minwage", "1 of minwage")
+    assert len([g for g in r.found if g.test.target == "jobs"]) == 1
+
+
+def test_the_other_answers_do_not_depend_on_the_questions_about_amounts():
+    d = _fine(_wages(effect=0.0))
+    with_it, without = _sweep(d).tests, _sweep(d, designs=[
+        "rd", "its", "did", "subset", "policy", "density", "arrivals", "feast"]).tests
+    rest = with_it[with_it["design"] != "dose"].reset_index(drop=True)
+    assert (with_it["design"] == "dose").sum() == 1
+    pd.testing.assert_series_equal(rest["p_value"], without["p_value"])
+
+
+def test_a_column_is_told_once_in_the_version_that_says_more():
+    """Deaths fall by 2 for every year of the drinking age, or by 4 wherever it rises at all."""
+    more = _sweep(_ages(per_year=-2.0), designs=["dose", "policy"])
+    assert {t for t in more.tests["design"]} == {"dose", "policy"}
+    assert (more.tests["p_value"] < 1e-3).all()  # both versions are clear
+    assert [(f.test.design, f.test.group) for f in more.found] == [("dose", "minage")]
+    assert more.found[0].headline == "The more minage goes up, the lower deaths"
+    switch = _sweep(_ages(switch=-4.0), designs=["dose", "policy"])
+    assert [(f.test.design, f.test.group) for f in switch.found] == [("policy", "minage rises")]
+
+
+def test_the_answer_of_no_is_told_once_too():
+    r = _sweep(_ages(), designs=["dose", "policy"], fdr=1)
+    assert len(r.tests) == 2 and len(r.findings) == 1 and not r.found
+
+
+def test_a_named_amount_is_asked_about_and_no_outcome():
+    d = _fine(_wages())
+    r = _sweep(d, groups=["minwage"])
+    assert "minwage" not in set(r.tests["target"])
+    assert [f.test.design for f in r.found if f.test.group == "minwage"] == ["dose"]
+
+
+@pytest.mark.parametrize("change, why", [
+    (lambda d: d.assign(minwage=d["state"].str[1:].astype(float) * 1.37), "never changes within"),
+    (lambda d: d.assign(minwage=d["minwage"] + (d["year"] >= 1997) * d["state"].str[1:].astype(
+        float).add(1)).assign(minwage=lambda q: np.where(q["year"] < 1997, 5.0, q["minwage"])),
+     "all units"),
+    (lambda d: d.assign(minwage=np.random.default_rng(0).normal(5, 1, len(d))), "all units"),
+    (lambda d: pd.DataFrame({"year": np.arange(1960, 2020), "minwage": np.arange(60) // 7 * 0.35 + 1,
+                             "jobs": np.random.default_rng(0).normal(size=60)}),
+     "takes a date and several units"),
+])
+def test_a_named_number_that_is_no_treatment_says_why(change, why):
+    with pytest.raises(ValueError, match=why):
+        _sweep(change(_fine(_wages())), groups=["minwage"])

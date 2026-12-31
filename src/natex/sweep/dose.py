@@ -191,6 +191,7 @@ class DoseEffect:
     n_treated: int  # units that changed the amount
     n_control: int  # units that kept theirs
     n_periods: int
+    level: float = float("nan")  # where the outcome of those that changed it would have been
     more: Part = Part()  # among units that changed it: how much more do larger steps do, per unit?
     up: Part = Part()  # from units above their first amount
     down: Part = Part()  # from units below it
@@ -368,6 +369,8 @@ def dose_effect(
     stray = float(restless(np.float64(beta), gap, before, w, A, begin))
     slope, added = map(float, drifting(gap, before, w, A, begin, sign, seen))
 
+    final = periods.size - 1 - (w[:, ::-1] > 0).argmax(axis=1)  # the last cell that counts
+
     # The effect that is taken out for the interval: as large per unit as it was that long after
     since = index - np.where(changed, begin, 0.0)[:, None]
     on = index >= begin[:, None]
@@ -476,6 +479,7 @@ def dose_effect(
     return DoseEffect(
         estimate=beta, se=spread(noise[0]), ci=(beta + low, beta + high), p_value=float(p),
         drift=added, pretrend_p=pre_p, n_treated=n1, n_control=n0, n_periods=int(periods.size),
+        level=float((w * np.where(w > 0, Y - gap, 0.0)).sum() / w.sum()),
         more=part(_slope(size, change, n), noise[3], n1),
         up=part(_per_unit(gap, A, np.where(A > 0, w, 0.0)), noise[4], (sign > 0).sum()),
         down=part(_per_unit(gap, A, np.where(A < 0, w, 0.0)), noise[5], (sign < 0).sum()),
@@ -483,7 +487,7 @@ def dose_effect(
         path=_course(whole_gaps(Y, seen, begin, index, places), A, w, size, n, since, changed),
         steps={"unit": names[changed], "size": size[changed], "change": (sign * change)[changed],
                "weight": n[changed], "first": periods[begin[changed].astype(int)],
-               "by": A[changed, begin[changed].astype(int)]},
+               "by": A[changed, begin[changed].astype(int)], "last": A[changed, final[changed]]},
         stayed=_without_a_step(gap, seen, changed, begin, index),
         trajectories={"time": periods, "treated_units": names[changed],
                       "adoption": np.sort(periods[begin[changed].astype(int)])},

@@ -39,8 +39,10 @@ import pandas as pd
 from natex.data.parse import date_in, plain_columns, read_value
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
+from natex.sweep.amounts import told_once
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
+from natex.sweep.derived import raw
 from natex.sweep.designs import (
     KINDS_OF_ROWS,
     LEVEL,
@@ -60,6 +62,7 @@ from natex.sweep.designs import (
     run_job,
 )
 from natex.sweep.did import apart, movers
+from natex.sweep.dose import unit_of
 from natex.sweep.findings import (
     CURVED,
     FILLED_IN,
@@ -99,6 +102,7 @@ from natex.words import capitalized
 CHUNK = {"within": 40}  # targets per unit of work, when not 12: groups get a cheap look first
 CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
 ALONG = ("rd", "within")  # along a measured variable, where only a rule explains a break
+LATER = ("within", "dose")  # asked last, so that the other answers are the same without them
 
 
 @dataclass
@@ -213,12 +217,12 @@ def _map(table: ColumnTable, tasks: list, workers: int) -> list:
 
 
 def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]:
-    """All answers. What happens inside groups is asked last, with generators of its own, so that
-    the other answers are the same with and without these questions."""
+    """All answers. What happens inside groups, and what amounts do, is asked last, with generators
+    of its own, so that the other answers are the same with and without these questions."""
     parts = [replace(j, targets=j.targets[i: i + size])
-             for j in sorted(jobs, key=lambda j: j.design == "within")
+             for j in sorted(jobs, key=lambda j: j.design in LATER and 1 + LATER.index(j.design))
              for size in [CHUNK.get(j.design, 12)] for i in range(0, len(j.targets), size)]
-    inside = sum(j.design == "within" for j in parts)
+    inside = sum(j.design in LATER for j in parts)
     rngs = rng.spawn(len(parts) - inside)
     rngs += (rngs[0] if rngs else rng).spawn(inside)
     tasks = [("job", j, g, replicas) for j, g in zip(parts, rngs)]
@@ -652,6 +656,8 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
 
 def _leavers(table: ColumnTable, t: Test) -> np.ndarray:
     """Rows of the group, or of the adopting units, that left the common path."""
+    if t.design == "dose":
+        return np.isin(table.units[t.unit], t.adoption.trajectories["treated_units"])
     on = table[t.group].values == 1
     if t.design == "policy":
         ids = table.units[t.unit]
@@ -691,9 +697,9 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
             if left and len(left) < len(e.members):
                 e.lead, e.members = min(left, key=lambda m: m.p_value), left
             drop = not left
-        if t.design in ("within", "its", "did", "policy"):
+        if t.design in ("within", "its", "did", "policy", "dose"):
             mine = np.ones(table.n, dtype=bool) if t.group is None else _leavers(table, t)
-            for o in [o for o in kept if o.lead.design in ("within", "did", "policy")
+            for o in [o for o in kept if o.lead.design in ("within", "did", "policy", "dose")
                       and o.lead.running == t.running
                       and t.target in {m.target for m in o.members}]:
                 theirs = _leavers(table, o.lead)
@@ -813,9 +819,10 @@ def sweep(
     running, targets, groups = (_keys(table, names, None if df is table else df)
                                 for names in (running, targets, groups))
     for g in groups or ():
-        if table[g].kind != "binary":
+        if table[g].kind != "binary" and table[g] not in table.amounts:
             raise ValueError(f"{g!r} is no group: it is neither a yes/no column nor one value of a "
-                             "column, such as 'town = Ash'")
+                             f"column, such as 'town = Ash', and no amount that units change in "
+                             f"steps: {_no_amount(table, table[g])}")
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
     asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
@@ -850,7 +857,8 @@ def sweep(
     signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: t.design if t.design in ("policy", "trial") else "search" if
+                       lambda t: "policy" if t.design in ("policy", "dose") else t.design if
+                       t.design == "trial" else "search" if
                        t.design != "feast" else f"feast, {t.target in table}", level)
     if fdr >= 1:  # every answer is wanted, also why there is none
         searched = [explained(table, t) for t in searched]
@@ -878,7 +886,8 @@ def sweep(
     clear = _as_groups(table, [t for t in searched if t.clear], rng)
     hits, shadows = _one_break_per_series([t for t in clear if not _told_by_a_pile(t, clear)],
                                           [t for e in events for t in e.members])
-    events, common = _whose(table, events + _events(hits), {g for j in jobs for g in j.groups}, rng)
+    events, common = _whose(table, events + told_once(table, _events(hits)),
+                            {g for j in jobs for g in j.groups}, rng)
     if shadows:
         notes.append(f"{shadows} further breaks belong to series that already have a clearer one "
                      "and are only listed in tests.csv")
@@ -890,6 +899,7 @@ def sweep(
         table, [*ruled, *[t for t in named if t.design != "within" or groups or designs], *signs,
                 *(t for t in searched if groups or t.design != "feast" or _of_all_rows(t))],
         events, max_findings, rng) if fdr >= 1 else []
+    quiet = told_once(table, quiet, said=events)
     for e in quiet:
         e.rule = rule_at(e.lead) if any(t is e.lead for t in ruled) else ()
         e.given = e.lead.label if any(t is e.lead for t in named) else ""
@@ -973,10 +983,19 @@ def _keys(
     return list(dict.fromkeys(out))
 
 
+def _no_amount(table: ColumnTable, v: Variable) -> str:
+    """Why a number that somebody named as a group is no treatment."""
+    times = table.of_kind("time")
+    if table.series is not None or not times:
+        return "that takes a date and several units"
+    return next(why for t in times for why in [unit_of(table, t.values, raw(v), named=True)[1]]
+                if why is not None or t is times[-1]) or "it is set aside"
+
+
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
     """The break of ``t``, looked for in the notes, links and sources at the same place."""
     design = {"arrivals": "its", "density": "rd"}.get(t.design, t.design)
-    if design not in ("its", *ALONG, "did", "policy", "waves") or t.kind == "pile":
+    if design not in ("its", *ALONG, "did", "policy", "dose", "waves") or t.kind == "pile":
         return []
     group = None if t.group is None else table[t.group].source
     rows = table.within(t.group) if design == "within" else table
