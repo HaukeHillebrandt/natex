@@ -123,9 +123,10 @@ speak against a design, none can prove it (audit item 6).
 
 The place is frozen before any outcome is read. Each outcome gets a straight line on both
 sides, triangular weights and a window chosen from the data, among all rows with a value.
-The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), which
-keeps them honest in small samples; interval and p-value are corrected for a bend that
-straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
+The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), and the
+side with fewer of them gives the degrees of freedom: with 12 rows below a cutoff and 900
+above, the error is only known from the 12. Interval and p-value are corrected for a bend
+that straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
 divides the jump of the outcome by that of the treatment, with the Anderson-Rubin interval,
 which stays right when the treatment jump is imprecise (audit item 10). The ratio of plain
 means (Wald) ignores every trend; it is kept as a diagnostic without an error.

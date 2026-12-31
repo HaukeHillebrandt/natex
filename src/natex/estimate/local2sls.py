@@ -92,7 +92,7 @@ def jumps(
     X, j = _design(u, "jump", degree)
     w = np.ones(u.size) if flat else 1.0 - np.abs(u)
     fit = leave_one_out(X, Y, w, u, None if unit is None else unit[m])
-    return None if fit is None else (fit[0][j], *spread(fit[1][:, j], X.shape[1]))
+    return None if fit is None else (fit[0][j], spread(fit[1][:, j]), fit[2])
 
 
 def ratio_interval(d: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float]:

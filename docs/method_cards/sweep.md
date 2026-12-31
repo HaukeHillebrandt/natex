@@ -207,13 +207,13 @@ date is held fixed: above a price of 98,000 often only means "sold later". And a
 group must be larger than the breaks of the other groups at the same date.
 
 Sizes and intervals come from local linear fits next to the cutoff with a triangular kernel
-and robust standard errors (HC3, binomial for shares), for `did` from the gap between the
-groups. Clustering on the values of x, a common remedy where they repeat, gave intervals that
-missed the truth in up to half of all cases with a dozen values (as Kolesár and Rothe 2018
-warn); these miss it in 2 to 8 of 100. They are measured on
-the data that located the break, so just above the detection limit they are too large on
-average. `held_out_effect` in `findings.json` is the size in halves of the data that were not
-used to find it.
+and robust standard errors (HC3, binomial for shares; the side with fewer rows gives the
+degrees of freedom), for `did` from the gap between the groups. Clustering on the values of
+x, a common remedy where they repeat, gave intervals that missed the truth in up to half of
+all cases with a dozen values (as Kolesár and Rothe 2018 warn); these miss it in 2 to 8 of
+100. They are measured on the data that located the break, so just above the detection limit
+they are too large on average. `held_out_effect` in `findings.json` is the size in halves of
+the data that were not used to find it.
 
 ## How often it errs
 
