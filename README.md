@@ -12,7 +12,7 @@ open out/sweep/report.html
 
 | Question asked of every pair of columns | Design |
 |---|---|
-| Does a column jump or bend at some value of another one, for everybody or in one group only? | regression discontinuity, regression kink |
+| Does a column jump or bend at some value of another one, for everybody, in one group only, or only among the rows below or above some value of a third column? | regression discontinuity, regression kink |
 | Does it jump or bend at some date? | interrupted time series |
 | Does one group leave the path of the others at some date, or several units that nobody named? | difference-in-differences, subset scan |
 | Does an outcome move when units adopt or end a policy, each at its own date, or for a while? | difference-in-differences with staggered adoption |
@@ -129,7 +129,7 @@ uv run natex sweep pay.csv --rows employees \
 
 Nothing after the file name is required. `--rows` and `--about` are used in the sentences,
 `--at` names a cutoff or date you know in advance (tested as such, without the price of a
-search), `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
+search), `--group "income < 20000"` looks only into these rows and compares them with the others, `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
 effect on every other column is measured; no table shows that by itself), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
 columns computed from others, and `--units state` reads a table with one column per state. CSV,
 TSV, Parquet and Excel files are read; dates, "$1,200", Yes/No and lists in a cell are
@@ -455,7 +455,7 @@ Does it work on tables whose answer is known? Three scripts say how often:
 |---|---|---|
 | `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | 8 of 13 found, two of them graded strong; [table](benchmarks/README.md) |
 | `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
-| `run_sweep_calibration.py` | Thirteen kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
+| `run_sweep_calibration.py` | Sixteen kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
 
 Older ones reproduce the KDD-2018 evaluation protocol for the LoRD3 scan (power against
 discontinuity strength across polynomial orders, estimator convergence, Bernoulli against

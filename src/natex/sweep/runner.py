@@ -927,13 +927,13 @@ def sweep(
         events += found
     events, shown = without_other_axis(table, events, rng)
     if more := more + shown:
-        notes.append(f"{more} breaks among the rows below or above a value of another column are "
-                     "a finding seen from another side, or may be there in all rows, and are only "
-                     "listed in tests.csv")
+        notes.append(f"{more} break{'s' if more > 1 else ''} among the rows below or above a value of "
+                     f"another column {'are' if more > 1 else 'is'} a finding seen from another side, "
+                     "or may be there in all rows, and only listed in tests.csv")
     events, again = told_once(table, events, two, rng) if two else (events, 0)
     if again:
-        notes.append(f"{again} breaks are those of a rule that needs two columns, seen along one of "
-                     "them, and are only listed in tests.csv")
+        notes.append(f"{again} break{'s are those' if again > 1 else ' is that'} of a rule that needs "
+                     "two columns, seen along one of them, and only listed in tests.csv")
     if shadows:
         notes.append(f"{shadows} further breaks belong to series that already have a clearer one "
                      "and are only listed in tests.csv")
