@@ -291,7 +291,8 @@ def test_people_who_switch_by_themselves_are_no_group_to_search_for():
     searched = run_family(d, "did", treatment="farm", q=39).diagnostics["searched"]
     assert searched["take_up_scans"][0]["group"] == "village = v00, v01 or v02"
     assert searched["not_compared"] == {
-        "change in farm": dict.fromkeys(("public", "trade"), "another answer to the same question")}
+        "change in farm": dict.fromkeys(("public", "trade"),
+                                        "is another answer to the same question")}
 
 
 def test_a_short_table_without_a_policy_says_what_is_missing():
@@ -814,11 +815,39 @@ def test_without_an_effect_the_verdict_rests_on_a_usable_comparison():
     assert r.diagnostics["checks"]["parallel before"]["passed"] is True
 
 
+@pytest.mark.parametrize("family", ["did", "sc"])
+def test_a_policy_without_an_outcome_to_judge_it_by_is_still_named(family):
+    """A law and the days of arrest it demands. The days are zero wherever the law is not in
+    force, so they cannot show what it did. "No column records a policy" was the answer."""
+    start = np.where(np.arange(24) < 8, 2003 + np.arange(24) % 3, 9999)
+    state, year = np.repeat(np.arange(24), 10), np.tile(np.arange(2000, 2010), 24)
+    since = year - start[state]
+    d = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": year,
+                      "law": (since >= 0).astype(int), "recession": (year >= 2006).astype(int),
+                      "days": 30 * (since >= 0) * (1 + (state + (since >= 3)) % 4)})
+    r = run_family(d, family)
+    assert r.status == "inconclusive" and r.diagnostics["searched"]["policies"] == ["law"]
+    assert r.reason == ("law was taken up, but no outcome can show what it did: days changes "
+                        "nowhere by itself, so there is nothing to compare with")
+
+
 def test_a_change_for_everybody_has_nobody_to_compare_with():
     d = panel(effect=0.0)
     d["wage"] += 3.0 * d["post"]
     r = run_family(d[["state", "year", "post", "wage"]], "did")
     assert r.status == "inconclusive" and "no comparison group" in r.reason
+    assert "no group's outcome left the path of the others" in r.reason
+
+
+def test_a_change_for_everybody_does_not_end_the_search():
+    """Every table with a column for the recession, or one per year, was sent back with "no
+    comparison group", whatever else had happened in it."""
+    d = panel(effect=0.0)
+    d["wage"] += 8.0 * ((d["state"] == "s05") & (d["year"] >= 2001))
+    r = run_family(d[["state", "year", "post", "wage"]], "did", q=None)
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["group"], r.key_numbers["date"]) == ("state = s05", "2001")
+    assert r.diagnostics["searched"]["changed_for_everybody"] == ["post"]
 
 
 def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():
