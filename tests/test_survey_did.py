@@ -522,11 +522,26 @@ def test_firms_that_enter_late_do_not_make_the_panel_untestable():
     k = r.key_numbers
     assert k["ci_low"] < -1.5 < k["ci_high"] and k["ci_high"] - k["ci_low"] < 1.0
     assert k["n_treated"] >= 25 and k["n_control"] >= 60
-    lost, = (c for c in r.diagnostics["caveats"] if "not observed before" in c)
+    lost, = (c for c in r.diagnostics["caveats"] if "after it had started" in c)
     assert re.match(r"grant: left out \d+ of its \d+ treated firm values and \d+ of the 105 others",
                     lost)
     alone = next(c for c in r.diagnostics["checks"].items() if c[0] == "no single group")
     assert alone[1]["passed"] is True
+
+
+def test_a_unit_without_outcomes_after_the_start_is_not_said_to_lack_a_past():
+    d = panel(effect=-5.0)
+    after = d["law"] == 1
+    d.loc[after & (d["state"] == d.loc[after, "state"].iloc[0]), "wage"] = np.nan
+    r = run_family(d, "did")
+    assert r.status == "credible", r.reason
+    n = r.key_numbers["n_treated"] + 1
+    assert (f"law: left out 1 of its {n} treated state values, with no outcome before or none "
+            "after it had started somewhere") in r.diagnostics["caveats"]
+    d.loc[after, "wage"] = np.nan
+    r = run_family(d, "did")
+    assert r.status == "inconclusive"
+    assert "no unit that takes up the policy has an outcome both before and after" in r.reason
 
 
 def test_a_dose_set_by_rule_gives_the_effect_per_unit_of_dose():

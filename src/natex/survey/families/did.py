@@ -728,8 +728,8 @@ def left_out(table: ColumnTable, s: Setting, p: Policy, pairs: list[Pair]) -> li
         used = max((getattr(q, key) for q in pairs if np.isfinite(q.p_value)), default=all_of_them)
         if used < all_of_them:
             parts.append(f"{all_of_them - used} {who.format(all_of_them, p.unit)}")
-    return [f"{p.name}: left out {' and '.join(parts)}, not observed before it had started "
-            "somewhere"] if parts else []
+    return [f"{p.name}: left out {' and '.join(parts)}, with no outcome before or none after it "
+            "had started somewhere"] if parts else []
 
 
 def not_compared(
