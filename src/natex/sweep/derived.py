@@ -148,7 +148,9 @@ def straight_lines(
     uy, m = (low + high) / 2, ux.size
     if m < 3 * short or np.abs(high - low).max() > 0.01 * spread:
         return None
-    if exact or round_y > 0.01 * spread:  # whole years since a reform: exact or not at all
+    # next to one huge value all others look rounded to the same number, as if they were on a line
+    usual = float(np.diff(np.quantile(np.unique(y), [0.25, 0.75]))[0])
+    if exact or round_y > min(0.01 * spread, 0.25 * usual):  # years since a reform: exact or not
         round_x = round_y = 0.0
 
     def line(i: int, j: int) -> tuple[float, float, float] | None:
