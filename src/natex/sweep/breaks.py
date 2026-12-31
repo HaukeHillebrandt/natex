@@ -56,7 +56,7 @@ Failed computations are NaN with a ``reason``, never 0.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -76,6 +76,12 @@ INSIDE = MAX_BINS  # most weight of the scatter inside the positions, in positio
 # describes every curve, and with 0.01 in 4%
 RULED_OUT = 0.01
 LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
+SECOND = 2  # parameters that a second break counts for: its size and its place
+TURNS = 3  # how often one of two breaks is placed anew while the other one stays
+# where two breaks are allowed, one and two are held against their own kind each. Both had their
+# chance, so their p-values are divided by the parts of the allowed false alarms that they get
+TRIED = {1: (1.0,), 2: (1.25, 5.0)}
+TWO_GAIN = 3.0  # what two breaks have to gain over every smooth curve to be worth a test
 
 
 @dataclass(frozen=True)
@@ -95,6 +101,9 @@ class BreakTest:
     n_left: int
     n_right: int
     reason: str | None = None
+    # the two breaks that describe the data better than this one alone. Their p-value says whether
+    # one is not enough
+    pair: tuple[BreakTest, BreakTest] | None = None
 
 
 @dataclass(frozen=True)
@@ -268,6 +277,7 @@ class _Model:
     breaks: dict[str, np.ndarray]  # kind -> unit-norm residualised break regressors (C x M)
     curves: np.ndarray | None = None  # sqrt(w)-scaled S-curves to choose from (S x M)
     bends: np.ndarray | None = None  # the same, lagged and residualised like ``breaks``
+    alike: dict[str, np.ndarray] = field(default_factory=dict)  # products of the rows of ``breaks``
 
 
 class BreakScanner:
@@ -292,6 +302,7 @@ class BreakScanner:
         index: np.ndarray | None = None,
         counted: bool = False,
         at: float | None = None,
+        most: int = 1,
     ) -> None:
         """``per_df`` positions are needed for every degree of freedom of the background.
 
@@ -309,7 +320,11 @@ class BreakScanner:
         2 sqrt(count + 3/8), whose noise is known.
 
         ``at`` freezes the cutoff (chosen without looking at this outcome): the
-        same test without a search over positions."""
+        same test without a search over positions.
+
+        ``most`` = 2 allows for two breaks of one kind. A crisis has a beginning and an end, and
+        next to the one no curve with a break at the other alone describes the data well: two
+        breaks hide each other from a search that can only imagine one."""
         self.center = np.asarray(center, dtype=float)
         self.start = np.asarray(start, dtype=float)
         self.end = self.center if end is None else np.asarray(end, dtype=float)
@@ -327,6 +342,7 @@ class BreakScanner:
         self.models: list[_Model] = []
         self.regressors: dict[str, np.ndarray] = {}  # kind -> one row per admissible position
         self.position = np.zeros(0, dtype=int)
+        self.most = most if at is None else 1
         self.reason: str | None = None
         self._rows: np.ndarray | None = None
         if m < fewest:
@@ -343,6 +359,10 @@ class BreakScanner:
         if self.position.size == 0:
             self.reason = f"no cutoff leaves {min_side} rows and {min_bins} positions on both sides"
             return
+        gap = np.abs(np.subtract.outer(self.position, self.position)) < min_bins
+        self._close = gap | (np.abs(np.subtract.outer(left[ok], left[ok])) < min_side)
+        if self._close.all():
+            self.most = 1  # no room for two
         lo, hi = self.center[0], self.center[-1]
         u = (self.center - lo) / (hi - lo)
         at = (self.start[self.position] - lo) / (hi - lo)
@@ -381,17 +401,20 @@ class BreakScanner:
         return self.m + (0.0 if self._inside is None else self._inside.weight)
 
     def _ssr(self, y: np.ndarray, kinds: tuple[str, ...] | None = None,
-             more: float | np.ndarray = 0.0, use: np.ndarray | None = None):
-        """Residual sums of squares of every model with and without its best break.
+             more: float | np.ndarray = 0.0, use: np.ndarray | None = None,
+             most: int | None = None):
+        """Residual sums of squares of every model without a break and with its best ones: for
+        every kind a list, first with one break, then with two. Also where they are.
 
         ``more`` is what the scatter inside the positions adds, a number per column of y.
-        Models that are not in ``use`` are left out: infinity."""
-        kinds = self.kinds if kinds is None else kinds
+        Models that are not in ``use`` are left out: infinity. ``most`` breaks are tried."""
+        kinds, most = self.kinds if kinds is None else kinds, most or self.most
         b = y.shape[1]
         shape = (len(self.models), b)
         smooth = np.full(shape, np.inf)
-        broken = {k: np.full(shape, np.inf) for k in kinds}
-        where = {k: np.zeros(shape, dtype=int) for k in kinds}
+        broken = {k: [np.full(shape, np.inf) for _ in range(most)] for k in kinds}
+        where = {k: [np.zeros((len(self.models), i + 1, b), dtype=int) for i in range(most)]
+                 for k in kinds}
         lagged = {rho: _lag(y, rho) for rho in set(self._rho.tolist())}
         total = {rho: (v**2).sum(axis=0) for rho, v in lagged.items()}
         cols = np.arange(b)
@@ -404,12 +427,36 @@ class BreakScanner:
                 smooth[i] -= ((mod.bends @ v) ** 2).max(axis=0)
                 continue
             for kind in kinds:
-                g = (mod.breaks[kind] @ v) ** 2
-                j = g.argmax(axis=0)
-                where[kind][i] = j
-                broken[kind][i] = smooth[i] - g[j, cols]
-        return smooth + more, {k: v + more for k, v in broken.items()}, where, (
+                a = mod.breaks[kind] @ v
+                j = np.abs(a).argmax(axis=0)
+                where[kind][0][i, 0] = j
+                broken[kind][0][i] = smooth[i] - a[j, cols] ** 2
+                if most > 1:
+                    gain, where[kind][1][i] = self._two(mod, kind, a.T, j)
+                    broken[kind][1][i] = smooth[i] - gain
+        return smooth + more, {k: [v + more for v in some] for k, some in broken.items()}, where, (
             y**2).sum(axis=0) + more
+
+    def _two(self, mod: _Model, kind: str, a: np.ndarray, j: np.ndarray) -> tuple[
+            np.ndarray, np.ndarray]:
+        """What the best two breaks explain, and where they are, for every row of ``a``: the
+        products of a series with all break regressors. Starts from the best single one at ``j``
+        and places each anew, given the other."""
+        z, rows = mod.breaks[kind], np.arange(j.size)
+        if kind not in mod.alike and j.size >= 0.3 * z.shape[0]:  # else only what is needed
+            mod.alike[kind] = np.where(self._close, 1.0, z @ z.T)
+        for _ in range(TURNS):
+            other = j
+            k = mod.alike[kind][other] if kind in mod.alike else (
+                np.where(self._close[other], 1.0, z[other] @ z.T))
+            best = a[rows, other]
+            left = 1.0 - k * k
+            rest = a - k * best[:, None]
+            rest *= rest
+            rest[left <= 1e-6] = 0.0
+            rest /= np.maximum(left, 1e-6, out=left)
+            j = rest.argmax(axis=1)
+        return best**2 + rest[rows, j], np.sort(np.stack([other, j]), axis=0)
 
     def _ic(self, ssr: np.ndarray, total: np.ndarray, extra: int, criterion: str) -> np.ndarray:
         m = self._size
@@ -422,6 +469,12 @@ class BreakScanner:
         fit = m * np.log(np.maximum(ssr, floor) / m)
         return fit + (penalty - np.log(1 - self._rho**2))[:, None]
 
+    def _with_breaks(self, ssr: list[np.ndarray], total: np.ndarray, criterion: str = "bic"
+                     ) -> np.ndarray:
+        """The criterion for one break and for two (axis 0), every model and every series."""
+        return np.stack([self._ic(v, total, 1 + SECOND * i, criterion)
+                         for i, v in enumerate(ssr)])
+
     def _design(self, y: np.ndarray, i: int) -> np.ndarray:
         """The columns of model ``i``, with the S-curve that suits ``y`` best if it has one."""
         mod = self.models[i]
@@ -430,25 +483,30 @@ class BreakScanner:
         best = int(((mod.bends @ _lag(y, mod.rho)[:, 0]) ** 2).argmax())
         return np.c_[mod.design, mod.curves[best]]
 
+    def _shapes(self, kind: str, places: np.ndarray) -> np.ndarray:
+        """The breaks at some positions as columns."""
+        return self.regressors[kind][np.asarray(places)].T
+
     def _replicas(
         self, y: np.ndarray, i: int, rng: np.random.Generator, b: int,
-        broken: tuple[str, int] | None = None, curve: int | None = None,
+        broken: tuple[str, np.ndarray] | None = None,
+        curve: tuple[int, np.ndarray | None] | None = None,
     ) -> tuple[np.ndarray, float | np.ndarray]:
         """Null data, and the scatter inside its positions: a smooth curve plus noise.
 
         The noise is that of the rows inside the positions if it is known; otherwise it is
         made of sign-flipped (AR-filtered or unit-wise) residuals.
 
-        The curve is model ``i``. With ``broken`` = (kind, index of the position) the model is
-        fitted together with that break, which is then taken out of the curve (leaving the
-        average as it is) but not out of the residuals. ``curve`` takes the curve from another model, fitted without a break.
+        The curve is model ``i``. With ``broken`` = (kind, indices of the positions) the model is
+        fitted together with these breaks, which are then taken out of the curve (leaving the
+        average as it is) but not out of the residuals. ``curve`` takes the curve from another
+        model, fitted without a break or with the one that is named and stays in.
         """
         mod = self.models[i]
         design = self._design(y, i)
         smooth = design.shape[1]
         if broken is not None:
-            kind, j = broken
-            design = np.c_[design, self.regressors[kind][j] * self.root_w]
+            design = np.c_[design, self._shapes(*broken) * self.root_w[:, None]]
         lagged, v = _lag(design, mod.rho), _lag(y, mod.rho)
         q, r = np.linalg.qr(lagged)
         beta = np.linalg.lstsq(r, q.T @ v, rcond=None)[0]
@@ -456,10 +514,12 @@ class BreakScanner:
             mean = design[:, :smooth] @ beta[:smooth]
             if broken is not None:  # halfway between the two sides: the noise of shares and
                 w = self.root_w**2  # counts depends on their level
-                share = float(w @ self.regressors[kind][j]) / w.sum()
-                mean = mean + share * beta[smooth:] * self.root_w[:, None]
+                share = w @ self._shapes(*broken) / w.sum()
+                mean = mean + share @ beta[smooth:] * self.root_w[:, None]
         else:
-            other, rho = self._design(y, curve), self.models[curve].rho
+            other, rho = self._design(y, curve[0]), self.models[curve[0]].rho
+            if curve[1] is not None:
+                other = np.c_[other, self._shapes(broken[0], curve[1]) * self.root_w[:, None]]
             mean = other @ np.linalg.lstsq(_lag(other, rho), _lag(y, rho), rcond=None)[0]
         inflate = 1.0 / np.sqrt(np.clip(1.0 - (q**2).sum(axis=1), 0.05, None))
         if self._rows is not None:
@@ -476,7 +536,8 @@ class BreakScanner:
         if not self.serial:
             return mean + (v - lagged @ beta) * inflate[:, None] * flips, 0.0
         left = y - design @ beta
-        rho = autocorrelation(left[:, 0], design.shape[1] + (broken is not None))
+        rho = autocorrelation(left[:, 0], design.shape[1] + (0 if broken is None else len(
+            broken[1])))
         shocks = _lag(left, rho) * inflate[:, None] * flips
         noise = np.empty_like(shocks)
         noise[0] = shocks[0] / np.sqrt(1.0 - rho**2)
@@ -532,20 +593,34 @@ class BreakScanner:
                         float(sums.sum()) / df / unit, df, center, spread)
             if not z.variance > 1e-12:
                 return None  # everybody at one value gives the same answer
-        smooth, broken, _, total = self._ssr(y)
-        fits = [self._ic(b, total, 1, "bic")[:, 0] for b in broken.values()]
-        best = min(range(len(fits)), key=lambda i: np.where(self._easy, fits[i], np.inf).min())
-        i = int(np.where(self._easy, fits[best], np.inf).argmin())
-        left = max(self.m - self._k[i] - 2, 1.0)
-        excess = float(list(broken.values())[best][i, 0]) / left / z.variance
+        _, broken, _, total = self._ssr(y)
+        fits = {k: self._with_breaks(v, total)[:, self._easy, 0] for k, v in broken.items()}
+        best = min(fits, key=lambda k: fits[k].min())
+        breaks, i = np.unravel_index(int(fits[best].argmin()), fits[best].shape)
+        i = int(np.flatnonzero(self._easy)[i])
+        left = max(self.m - self._k[i] - 2 * (breaks + 1), 1.0)
+        excess = float(broken[best][breaks][i, 0]) / left / z.variance
         if excess > 1 + 2 * np.sqrt(2 / left) or noise is not None and self._rho[i] > 0:
             return None
         return replace(z, excess=max(1.0, excess))
 
-    def _gain(self, y: np.ndarray, kind: str, use: np.ndarray, more=0.0) -> np.ndarray:
-        smooth, broken, _, total = self._ssr(y, (kind,), more, use)
-        best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
+    def _gain(self, y: np.ndarray, kind: str, use: np.ndarray, more=0.0,
+              most: int | None = None) -> np.ndarray:
+        """What the best break, and the best two, gain over a smooth curve in every column."""
+        smooth, broken, _, total = self._ssr(y, (kind,), more, use, most)
+        best = self._with_breaks(broken[kind], total)[:, use].min(axis=1)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
+
+    def _p(self, null: np.ndarray, gains: np.ndarray, k: float, tail: bool = True) -> float:
+        """The p-value of the better answer, with one break or with two. ``k`` parameters are
+        those of the curve; without ``tail`` it is only the share of ``null`` that gains more."""
+        out = [1.0]
+        for i, (sup, gain, tried) in enumerate(zip(null, gains, TRIED[self.most])):
+            if gain > 0:
+                stretch = self._size / max(self._size - k - 2 * (i + 1), 1.0)
+                out.append(tried * tail_p_value(sup, gain, stretch) if tail else (
+                    1 + int((sup >= gain).sum())) / (sup.size + 1))
+        return min(out)
 
     def first_gains(self, ybars: np.ndarray) -> dict[str, np.ndarray]:
         """The gain of the best jump and of the best kink for every column of averages, from
@@ -554,7 +629,8 @@ class BreakScanner:
         spread = np.ptp(ybars, axis=0)
         flat = ~(spread > 1e-12 * np.maximum(np.abs(ybars).max(axis=0), 1e-300))
         y = (ybars - ybars.mean(axis=0)) / np.where(flat, 1.0, spread) * self.root_w[:, None]
-        return {k: np.where(flat, np.inf, self._gain(y, k, self._easy)) for k in self.kinds}
+        return {k: np.where(flat, np.inf, self._gain(y, k, self._easy).max(axis=0))
+                for k in self.kinds}
 
     def gains(self, rows: np.ndarray, kind: str) -> np.ndarray:
         """The gain that the last ``scan`` would report for every column of raw ``rows``: to
@@ -567,11 +643,29 @@ class BreakScanner:
             scatter = np.maximum((rows**2).sum(axis=0) - (total * mean).sum(axis=0), 0.0)
             more = z.weight * scatter / z.df / self.count.mean()
         y = (mean - mean.mean(axis=0)) * self.root_w[:, None]
-        return self._gain(y, kind, self._easy, more)
+        return self._gain(y, kind, self._easy, more).max(axis=0)
 
-    def _null_gain(self, y, kind: str, i: int, rng, b: int, use: np.ndarray, **null):
+    def _not_enough(self, y: np.ndarray, kind: str, one, two, rng, b: int, more=0.0) -> float:
+        """p-value of "one break is enough". ``one`` and ``two`` are the best model with one break
+        and with two, each as (number of the model, indices of the positions).
+
+        The null data have the one break and a curve that is one step looser. Their noise is
+        that of the model with two, since a break that is left out would pass for noise."""
+        def gain(z, more):
+            _, broken, _, total = self._ssr(z, (kind,), more, self._easy)
+            single, pair = self._with_breaks(broken[kind], total)[:, self._easy].min(axis=1)
+            return single - pair
+
+        drawn = self._replicas(y, two[0], rng, b, broken=(kind, two[1]),
+                               curve=(self._looser(one[0]), one[1]))
+        used = self._k[two[0]] + 4
+        return tail_p_value(gain(*drawn), float(gain(y, more)[0]),
+                            self._size / max(self._size - used, 1.0))
+
+    def _null_gain(self, y, kind: str, i: int, rng, b: int, use: np.ndarray, most: int = 1,
+                   **null) -> np.ndarray:
         drawn, more = self._replicas(y, i, rng, b, **null)
-        return self._gain(drawn, kind, use, more)
+        return self._gain(drawn, kind, use, more, most)
 
     def _looser(self, i: int) -> int:
         """The background for null data: model ``i`` with one step more flexibility."""
@@ -618,33 +712,53 @@ class BreakScanner:
         hidden = np.where(self._easy, 0.0, np.inf)  # models reserved for the sharpness check
         first = min(99, replicas)
         out: dict[str, BreakTest] = {}
+
+        def best_of(fits: np.ndarray, breaks: int) -> tuple[int, np.ndarray]:
+            """The best model with so many breaks, and where they are."""
+            i = int(fits[breaks - 1].argmin())
+            return i, where[kind][breaks - 1][i, :, 0]
+
         for kind in kinds:
-            bic1, aic1 = (self._ic(broken[kind], total, 1, c)[:, 0] for c in ("bic", "aicc"))
-            best = int((bic1 + hidden).argmin())
-            gain = float((bic0 + hidden).min() - bic1[best])
+            bic1, aic1 = (self._with_breaks(broken[kind], total, c)[:, :, 0]
+                          for c in ("bic", "aicc"))
+            bic1 = bic1 + hidden
+            gains = (bic0 + hidden).min() - bic1.min(axis=1)  # of one break and of two
+            # an S-curve has two bends, but it is one story
+            many = 2 if self.most == 2 and gains[1] > gains[0] and (
+                bic0.min() - bic1[1].min() > TWO_GAIN) else 1
+            gains = gains[:many]
+            best, at = best_of(bic1, many)
+            gain = float(gains.max())
             p = p_sharp = 1.0  # a smooth curve is already the better description
+            pair = None
             if gain > 0:
-                out_of = (kind, int(where[kind][best, 0])) if kind == "jump" else None
-                null = dict(kind=kind, i=self._looser(best), use=self._easy, broken=out_of)
+                null = dict(kind=kind, i=self._looser(best), use=self._easy, most=many,
+                            broken=(kind, at) if kind == "jump" else None)
                 sup = self._null_gain(y, rng=rng, b=first, **null)
                 # more replicas for promising breaks, so that the tail is anchored far out
                 for enough, total_b in ((0.15, replicas), (0.02, 4 * replicas)):
-                    p = (1 + int((sup >= gain).sum())) / (sup.size + 1)
-                    if p > enough or total_b <= sup.size:
+                    p, b = self._p(sup, gains, self._k[best], tail=False), sup.shape[1]
+                    if p > enough or total_b <= b:
                         break
-                    sup = np.r_[sup, self._null_gain(y, rng=rng, b=total_b - sup.size, **null)]
-                used = self._k[best] + 2
-                stretch = self._size / max(self._size - used, 1.0)
-                p = p_sharp = tail_p_value(sup, gain, stretch)
+                    sup = np.c_[sup, self._null_gain(y, rng=rng, b=total_b - b, **null)]
+                p = p_sharp = min(1.0, self._p(sup, gains, self._k[best]))
                 if p <= 0.05:
                     # the noise comes from the model with the break: around a smooth curve
                     # that does not fit, the misfit itself would pass for noise
-                    i = int(aic1.argmin())
+                    i, there = best_of(aic1, many)
                     hard = self._null_gain(y, kind, i, rng, max(199, first),
-                                           np.ones_like(self._easy), curve=int(aic0.argmin()),
-                                           broken=(kind, int(where[kind][i, 0])))
-                    p_sharp = max(p, tail_p_value(hard, float(bic0.min() - bic1.min()), stretch))
-            out[kind] = self._result(kind, best, y, where[kind][best, 0], gain, p, p_sharp)
+                                           np.ones_like(self._easy), many,
+                                           curve=(int(aic0.argmin()), None), broken=(kind, there))
+                    still = bic0.min() - self._with_breaks(broken[kind], total)[:many, :, 0].min(
+                        axis=1)
+                    p_sharp = min(1.0, max(p, self._p(hard, still, self._k[best])))
+                    if many == 2:
+                        q = max(p, self._not_enough(y, kind, best_of(bic1, 1), (best, at), rng,
+                                                    max(replicas, 199), more))
+                        pair = tuple(self._result(kind, best, y, a, gain, q, p_sharp, beside=b)
+                                     for a, b in (at, at[::-1]))
+            best, at = best_of(bic1, 1)
+            out[kind] = replace(self._result(kind, best, y, at[0], gain, p, p_sharp), pair=pair)
         return out
 
     def size(
@@ -664,7 +778,8 @@ class BreakScanner:
         y, more, center, spread = scaled
         shape = self.regressors[kind][0]
         _, broken, _, total = self._ssr(y, (kind,), more, self._easy)
-        fit = self._ic(broken[kind], total, 1, "bic")[:, 0]
+        single = broken[kind][0][:, 0]
+        fit = self._with_breaks(broken[kind], total)[0, :, 0]
         best = int(np.where(self._easy, fit, np.inf).argmin())
         mod = self.models[best]
         X = np.c_[mod.design, shape * self.root_w]
@@ -672,13 +787,13 @@ class BreakScanner:
         if self._rows is not None:
             self._rows = self._rows - beta[-1] * shape[self.cluster[0]]
         null = self._null_gain(y - beta[-1] * X[:, -1:], kind, self._looser(best), rng, replicas,
-                               self._easy)
+                               self._easy)[0]
         m = self._size
         most = fit[best] + max(float(np.quantile(null, 1 - RULED_OUT)), 0.0)
         price = self._ic(np.full((len(self.models), 1), m), np.zeros(1), 0, "bic")[:, 0]
         ends = []
         for i in np.flatnonzero(self._easy):
-            o, room = self.models[i], m * np.exp((most - price[i]) / m) - broken[kind][i, 0]
+            o, room = self.models[i], m * np.exp((most - price[i]) / m) - single[i]
             along = o.breaks[kind][0]
             length = float(along @ _lag(X[:, -1], o.rho))  # what is left of the break beside it
             if room > 0 and length > 0:
@@ -704,20 +819,29 @@ class BreakScanner:
         self._inside = None
         y = ((y - y.mean()) / np.ptp(y) * self.root_w)[:, None]
         _, broken, where, total = self._ssr(y)
-        bic = self._ic(broken[kind], total, 1, "bic")[:, 0]
+        bic = self._with_breaks(broken[kind], total)[0, :, 0]
         best = int(np.where(self._easy, bic, np.inf).argmin())
-        mod, j = self.models[best], where[kind][best, 0]
+        mod, j = self.models[best], where[kind][0][best, 0, 0]
         sign = float(np.sign(mod.breaks[kind][j] @ _lag(y, mod.rho)[:, 0]))
         return float(self.start[self.position[j]]), sign
 
-    def _result(self, kind, best, y, j, gain, p, p_sharp) -> BreakTest:
+    def _result(self, kind, best, y, j, gain, p, p_sharp, beside=None) -> BreakTest:
+        """The break at index ``j`` of the positions in words of ``x``; ``beside`` is that of
+        another break of the same model, which stays where it is."""
         mod = self.models[best]
         v = _lag(y, mod.rho)[:, 0]
         res = v - mod.q @ (mod.q.T @ v)
-        profile = (res**2).sum() - (mod.breaks[kind] @ v) ** 2
+        rows, used = mod.breaks[kind], mod.q.shape[1] + 1
+        along, left = rows @ res, np.ones(rows.shape[0])
+        if beside is not None:
+            other, used = rows[beside], used + 1
+            k = np.where(self._close[beside], 1.0, rows @ other)
+            res = res - other * along[beside]
+            along, left = along - k * along[beside], 1.0 - k**2
+        profile = (res**2).sum() - np.where(left > 1e-6, along**2 / np.maximum(left, 1e-6), 0.0)
         z = self._inside
         more = 0.0 if z is None else z.weight * z.variance
-        s2 = max((float(profile[j]) + more) / max(self._size - mod.q.shape[1] - 1, 1), 1e-300)
+        s2 = max((float(profile[j]) + more) / max(self._size - used, 1), 1e-300)
         inside = np.flatnonzero((profile - profile[j]) / s2 <= LR_CRIT_95)
         at = self.position[j]
         left = int(self.count[:at].sum())
@@ -800,11 +924,13 @@ def scan_breaks(
     replicas: int = 499,
     unit: np.ndarray | None = None,
     at: float | None = None,
+    most: int = 1,
 ) -> dict[str, BreakTest]:
     """Scan raw rows (x, y) for a jump and a kink at an unknown position (or ``at`` one).
 
     ``serial=True`` when x is time: residuals may then be autocorrelated.
-    ``unit`` labels rows that belong to the same repeatedly observed unit.
+    ``unit`` labels rows that belong to the same repeatedly observed unit. ``most`` = 2 allows
+    for two breaks, so that they do not hide each other.
     Rows with a missing x or y are dropped.
     """
     x = np.asarray(x, dtype=float)
@@ -814,14 +940,15 @@ def scan_breaks(
         return {k: untestable(k, f"only {int(ok.sum())} complete rows (need 20)", int(ok.sum()))
                 for k in kinds}
     scanner, b = row_scanner(x[ok], serial=serial, kinds=kinds, max_bins=max_bins,
-                             unit=None if unit is None else np.asarray(unit)[ok], at=at)
+                             unit=None if unit is None else np.asarray(unit)[ok], at=at,
+                             most=most)
     return scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
 
 
 def row_scanner(
     x: np.ndarray, *, serial: bool = False, kinds: tuple[str, ...] = ("jump", "kink"),
     max_bins: int = MAX_BINS, unit: np.ndarray | None = None, at: float | None = None,
-    few: bool = False,
+    few: bool = False, most: int = 1,
 ) -> tuple[BreakScanner, Bins]:
     """Scanner and bins for complete rows ``x``; reuse them for every outcome. ``few`` accepts
     five values, and two on one side of a break: there, a jump and a slope look the same."""
@@ -831,5 +958,6 @@ def row_scanner(
         cluster = (b.index, np.unique(unit, return_inverse=True)[1])
     scanner = BreakScanner(b.center, b.start, b.count, end=b.end, serial=serial, kinds=kinds,
                            cluster=cluster, index=b.index if unit is None else None, at=at,
+                           most=most,
                            **({"min_bins": 2, "fewest": 5} if few else {}))
     return scanner, b
