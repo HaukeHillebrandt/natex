@@ -673,7 +673,8 @@ def _use_conditions(table, v, f: _Found, p: _Parts):
         up = sign == ">="
         below, above = (outside.max(), inside.min()) if up else (inside.max(), outside.min())
         s, limit = limit_between(below, above, up == (f.kind == "both"))
-        told, rest = (cut(table, p.axes[i].key, q, limit, (below, above)) for q in (s, OTHER[s]))
+        told, rest = (cut(table, p.axes[i].key, q, limit) for q in (s, OTHER[s]))
+        told.around["", ""] = rest.around["", ""] = below, above
         ready.append((told if f.kind == "both" else rest, told.words, (i, strip, up)))
     edges = []
     for (_, _, edge), (group, *_) in zip(ready, reversed(ready)):
@@ -785,13 +786,13 @@ def _own_bends(table: ColumnTable, rel, p: _Parts) -> list[TwoColumns]:
 
 def _bends(x: np.ndarray, y: np.ndarray, who: np.ndarray, size: np.ndarray) -> dict[int, float]:
     """The one bend of an amount in every group with enough rows; none if a group has another
-    number of them, or if the amount is no such function there."""
+    number of them, if the amount jumps, or if it is no such function there."""
     out: dict[int, float] = {}
     for g in np.argsort(-size, kind="stable"):
         mine = (who == g) & np.isfinite(y) & np.isfinite(x)
         if mine.sum() < 20 or np.unique(y[mine]).size < 5:
             continue
-        found = schedule(x[mine], y[mine])
+        found = schedule(x[mine], y[mine], bends=True)
         if found is None or len(found) != 1:
             return {}
         out[int(g)] = found[0]

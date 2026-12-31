@@ -17,13 +17,17 @@ count after all the groups, or whose jump the others share, gets no further.
 *The second limit.* A cut at a quantile is not the limit. Once a jump is found, the limit is
 where the jump stops: the value of the other column that parts those who jump from those who do
 not (:func:`limit_of`), with the range in which it may lie (Hansen 2000).
+
+*Two edges.* Where the limit is a real one, y jumps back along the other column. A steep but smooth
+curve may look like one of the two jumps. It explains a corner only if curves can look like both of
+them (:func:`both_smooth`).
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -57,11 +61,19 @@ class Cut(Variable):
     of: str = ""  # the column
     sign: str = ">="
     limit: float = float("nan")  # in the units of the table
-    around: tuple[float, float] = (float("nan"), float("nan"))  # where the limit may lie as well
     words: str = ""  # "income is 20,000 or less"
     among: str = ""  # "income up to 20,000"
     tried: int = 0  # how many groups were looked at to find this one; 0: somebody named it
-    back: object = None  # the test that finds the jump back at the limit, along the column itself
+    # what is known about the limit, for every (running variable, outcome): the values between which
+    # it may lie, of a recorded rule under ("", ""), and the test for a jump back there along the
+    # column itself. The p-value of that is 1 if there is none; it is missing where nobody can ask
+    around: dict[tuple[str, str], tuple[float, float]] = field(default_factory=dict)
+    back: dict[tuple[str, str], object] = field(default_factory=dict)
+
+    def range_of(self, t) -> tuple[float, float]:
+        """Where the limit may lie, as far as the break ``t`` tells, or another one at its place."""
+        near = [v for (running, _), v in self.around.items() if running in ("", t.running)]
+        return self.around.get((t.running, t.target), near[0] if near else (self.limit, self.limit))
 
 
 # ---------------------------------------------------------------------------------------
@@ -106,7 +118,7 @@ def meets(x: np.ndarray, sign: str, limit: float) -> np.ndarray:
 
 def condition(v: Variable, sign: str, limit: float) -> tuple[str, str]:
     """A limit as a sentence ("income is 20,000 or less") and as a group ("income up to 20,000")."""
-    n = v.place(limit) if v.kind == "time" else value_text(limit)
+    n = v.place(limit).removeprefix(f"{v.key} ") if v.kind == "time" else value_text(limit)
     if v.kind == "time":
         text = {">=": "or later", ">": "later than", "<=": "or earlier", "<": "earlier than"}[sign]
         among = {">=": "from {} on", ">": "after {}", "<=": "up to {}", "<": "before {}"}[sign]
@@ -117,16 +129,30 @@ def condition(v: Variable, sign: str, limit: float) -> tuple[str, str]:
     return f"{v.key} is {said}", f"{v.key} {among.format(n)}"
 
 
-def cut(table: ColumnTable, key: str, sign: str, limit: float,
-        around: tuple[float, float] | None = None, tried: int = 0) -> Cut:
-    """The rows on one side of a value of a column, as a group. ``limit`` and ``around`` are in the
-    units of the table."""
+def cut(table: ColumnTable, key: str, sign: str, limit: float, tried: int = 0) -> Cut:
+    """The rows on one side of a value of a column, as a group. ``limit`` is in the units of the
+    table."""
     v = table[key]
     words, among = condition(v, sign, limit)
     new = Cut(cut_name(v, sign, limit), v.source, "binary", meets(as_written(v), sign, limit),
-              "level", outcome=False, of=v.key, sign=sign, limit=limit,
-              around=around or (limit, limit), words=words, among=among, tried=tried)
-    return table._made(new)
+              "level", outcome=False, of=v.key, sign=sign, limit=limit, words=words, among=among)
+    new = table._made(new)
+    new.tried = max(new.tried, tried)
+    return new
+
+
+def halves(table: ColumnTable, t) -> tuple[Cut, Cut]:
+    """The rows from the cutoff of ``t`` on, and those before it, as groups. They are cut at the
+    number that names the cutoff in a headline."""
+    from natex.sweep.designs import natural
+    from natex.sweep.findings import _roundest
+
+    r = table[t.running]
+    if r.kind == "time":
+        c = float(as_written(r)[r.values >= t.cutoff].min())
+    else:
+        c = natural(r, t.named) if np.isfinite(t.named) else _roundest(r, t)
+    return cut(table, r.key, ">=", c), cut(table, r.key, "<", c)
 
 
 def other_side(table: ColumnTable, g: Cut) -> str:
@@ -433,7 +459,6 @@ def corner_tests(table: ColumnTable, job, rng: np.random.Generator, replicas: in
     return out
 
 
-
 # ---------------------------------------------------------------------------------------
 # after a find: where is the limit, and whose break is it?
 # ---------------------------------------------------------------------------------------
@@ -507,24 +532,23 @@ def _sign(table: ColumnTable, t, width: float) -> float:
 
 def _jump_back(table: ColumnTable, t, way: float, rng):
     """Where the jump stops, y jumps along the column that was cut as well: among those from the
-    cutoff on, or among those before it. The clearest such jump of the right sign, if there is one."""
+    cutoff on, or among those before it. The clearest such jump of the right sign; with a p-value
+    of 1 if there is none, and None if the column has too few values to ask."""
     from natex.sweep.designs import AXIS, Job, _distinct, run_job
 
-    g, r = table[t.group], table[t.running]
+    g = table[t.group]
     z = table[g.of]
     if z.kind == "time" or _distinct(z) < AXIS:
         return None
-    c = float(as_written(r)[np.flatnonzero(r.values == np.min(r.values[r.values >= t.cutoff]))[0]])
-    lower, found = g.sign in ("<=", "<"), []
-    for sign, side in ((">=", 1), ("<", -1)):
-        half = cut(table, r.key, sign, c)
+    lower, asked = g.sign in ("<=", "<"), []
+    for half, side in zip(halves(table, t), (1, -1)):
         back = next(q for q in run_job(table, Job("within", z.key, (t.target,), half.key),
                                        rng.spawn(1)[0], replicas=199) if q.kind == "jump")
-        if 2 * back.p_value <= 0.05:
-            turn = _sign(table, back, _reach(table, back))
-            if turn == way * side * (-1 if lower else 1):
-                found.append(replace(back, p_value=2 * back.p_value))
-    return min(found, key=lambda q: q.p_value, default=None)
+        there = 2 * back.p_value <= 0.05 and _sign(table, back, _reach(table, back)) == (
+            way * side * (-1 if lower else 1))
+        asked.append(replace(back, p_value=2 * back.p_value, p_sharp=min(1.0, 2 * back.p_sharp))
+                     if there else replace(back, p_value=1.0, p_sharp=1.0))
+    return min(asked, key=lambda q: q.p_value)
 
 
 def _reach(table: ColumnTable, t) -> float:
@@ -533,10 +557,10 @@ def _reach(table: ColumnTable, t) -> float:
     return _width(table, t)
 
 
-def _limited(table: ColumnTable, t, rng) -> Cut | None:
+def _limited(table: ColumnTable, t, rng) -> tuple[Cut | None, object]:
     """The group of ``t`` once more, cut where the jump stops: at the place that fits best near the
     cutoff, or at the jump back along the other column, whichever is known more exactly. If the two
-    contradict each other the limit may lie anywhere from one to the other."""
+    contradict each other the limit may lie anywhere from one to the other. Also the jump back."""
     g, width = table[t.group], _reach(table, t)
     z, way = table[g.of], _sign(table, t, width)
     known = z.values[np.isfinite(z.values)]
@@ -545,28 +569,35 @@ def _limited(table: ColumnTable, t, rng) -> Cut | None:
                      unit=table.dependent(t.running, t.target))
     back = _jump_back(table, t, way, rng)
     places = [] if found is None else [found]
-    if back is not None and (found is None or (
-            back.cutoff_ci[0] <= found.around[1] and found.around[0] <= back.cutoff_ci[1])):
-        places.append(Limit(back.gap, back.cutoff_ci))
-    elif back is not None:
-        places = [Limit(found.gap, (min(found.around[0], back.cutoff_ci[0]),
-                                    max(found.around[1], back.cutoff_ci[1])))]
-        back = None
+    if back is not None and back.p_value <= 0.05:
+        if found is None or back.cutoff_ci[0] <= found.around[1] and (
+                found.around[0] <= back.cutoff_ci[1]):
+            places.append(Limit(back.gap, back.cutoff_ci))
+        else:
+            places = [Limit(found.gap, (min(found.around[0], back.cutoff_ci[0]),
+                                        max(found.around[1], back.cutoff_ci[1])))]
+            back = replace(back, p_value=1.0, p_sharp=1.0)
     if not places:
-        return None
+        return None, back
     best = min(places, key=lambda q: ((known > q.around[0]) & (known < q.around[1])).sum())
-    # the roundest number that is about as good as the best one, and close to it
+    return _side(table, t, z, best, g.sign in (">=", ">"), g.tried), back
+
+
+def _side(table: ColumnTable, t, z: Variable, place: Limit, upper: bool, tried: int) -> Cut:
+    """The rows on one side of the limit that a search has found for the break ``t``: at the roundest
+    number that is about as good as the best one, and close to it."""
+    known = z.values[np.isfinite(z.values)]
     near = 0.03 * float(np.subtract(*np.quantile(known, [0.99, 0.01])))
-    ends = (max(best.around[0], best.gap[0] - near), min(best.around[1], best.gap[1] + near),
-            *best.around)
+    ends = (max(place.around[0], place.gap[0] - near), min(place.around[1], place.gap[1] + near),
+            *place.around)
     written = as_written(z)
     lo, hi, first, last = (float(written[np.flatnonzero(z.values == np.min(
         known[known >= q]))[0]]) for q in ends)
-    sign, limit = limit_between(lo, hi, g.sign in (">=", ">"))
+    sign, limit = limit_between(lo, hi, upper)
     if sign in ("<", ">") and lo < limit < hi:
         sign += "="
-    new = cut(table, z.key, sign, limit, (first, last), g.tried)
-    new.back = new.back or back
+    new = cut(table, z.key, sign, limit, tried)
+    new.around[t.running, t.target] = first, last
     return new
 
 
@@ -587,11 +618,8 @@ def corner_events(table: ColumnTable, tests: Sequence, events: Sequence, rng) ->
     how many breaks are left out.
 
     A break belongs to these rows only if the others clearly do not break: with a smaller jump, or
-    too few rows to tell, it may be one of all rows. It is told once: not next
-    to a rule that says the same, and not again along the other column. A column that jumps there
-    itself makes no groups: other rows are above its limit then than before."""
-    from natex.sweep.edges import nothing_like_it
-    from natex.sweep.findings import only_there
+    too few rows to tell, it may be one of all rows. It is told once: not next to a rule that says
+    the same, and not again along the other column."""
     from natex.sweep.runner import Event, _ask_at, _found_by, _near
 
     out: list = []
@@ -608,41 +636,112 @@ def corner_events(table: ColumnTable, tests: Sequence, events: Sequence, rng) ->
                 return True  # the same picture with y as the axis
             r = table[t.running]
             here = t.running in pair and (_close(r, t.cutoff_ci, e.lead.cutoff_ci) if (
-                t.running == e.lead.running) else _in_range(r, t, o))
+                t.running == e.lead.running) else _in_range(r, t, o, e.lead))
             if here and (g.of in moved or t.target in moved and g.of in pair):
                 return True  # cut by what jumps there, or the same corner along the other column
         return False
 
     for t in todo:
-        if told(t):
+        if told(t) or not table[t.group].tried * _ask_at(
+                table, t, rng.spawn(1)[0], design="did").p_value <= 0.05 or _moves_itself(
+                table, t, rng.spawn(1)[0]):
             continue
-        g = table[t.group]
         at = None if t.label is None else t.cutoff
-        if not g.tried * _ask_at(table, t, rng.spawn(1)[0], design="did").p_value <= 0.05:
-            continue
-        if _ask_at(table, t, rng.spawn(1)[0], design="rd", group=None, targets=(g.of,),
-                   ).p_value <= ITSELF:
-            continue
-        home = next((e for e in out if e.lead.running == t.running and _near(e.lead, t)
-                     and table[e.lead.group].of == g.of), None)
-        for group in (None if home is None else table[home.lead.group],
-                      _limited(table, t, rng.spawn(1)[0]) if home is None else None, g):
-            if group is None:
+        home = next((e for e in out if _at_corner(table, t, e)), None)
+        if home is not None:  # another column jumps at the same corner
+            m = home.lead
+            again = _ask_at(table, replace(m, target=t.target, label=t.label), rng.spawn(1)[0],
+                            at=None if at is None else m.cutoff)
+            new = _found_by(t, again, p_sharp=max(t.p_value, again.p_sharp))
+            if again.p_value <= 0.05 and _near(again, m) and _alone(table, new, rng.spawn(1)[0]):
+                home.members.append(_as_abrupt(table, new, rng.spawn(1)[0]))
                 continue
-            again = _ask_at(table, t, rng.spawn(1)[0], group=group.key, at=at)
-            if again.p_value <= 0.05 and _near(again, t):
-                break
+        limited, back = _limited(table, t, rng.spawn(1)[0])
+        for group in (limited, table[t.group]):
+            if group is not None:
+                again = _ask_at(table, t, rng.spawn(1)[0], group=group.key, at=at)
+                if again.p_value <= 0.05 and _near(again, t):
+                    break
         else:
             continue
         new = _found_by(t, again, p_sharp=max(t.p_value, again.p_sharp))
-        check, rest = only_there(table, new, rng.spawn(1)[0])
-        if not (check.passed and nothing_like_it(rest, _size(table, new, rng.spawn(1)[0]))):
-            continue
-        if home is not None and new.group == home.lead.group:
-            home.members.append(new)
-        else:
+        if _alone(table, new, rng.spawn(1)[0]):
+            new = new if back is None else _by_both_edges(table, new, back, rng.spawn(1)[0])
             out.append(Event(new, [new], given=t.label or ""))
     return out, len(todo) - sum(len(e.members) for e in out)
+
+
+def _at_corner(table: ColumnTable, t, e) -> bool:
+    """Is a break at the corner of the event ``e``, along either of its columns?"""
+    from natex.sweep.runner import _near
+
+    g, o, r = table[t.group], table[e.lead.group], table[t.running]
+    if t.running == e.lead.running:
+        return g.of == o.of and _near(e.lead, t)
+    return (g.of, t.running) == (e.lead.running, o.of) and _in_range(r, t, o, e.lead)
+
+
+def _moves_itself(table: ColumnTable, t, rng) -> bool:
+    """Does the column that was cut jump at the place itself? Then other rows are above its limit
+    than before, and the group is not the same on both sides."""
+    from natex.sweep.runner import _ask_at
+
+    return _ask_at(table, t, rng, design="rd", group=None, targets=(table[t.group].of,)
+                   ).p_value <= ITSELF
+
+
+def _alone(table: ColumnTable, t, rng) -> bool:
+    """Do the others clearly stand still where the group of ``t`` jumps?"""
+    from natex.sweep.edges import nothing_like_it
+    from natex.sweep.findings import only_there
+
+    check, rest = only_there(table, t, rng.spawn(1)[0])
+    return bool(check.passed and nothing_like_it(rest, _size(table, t, rng.spawn(1)[0])))
+
+
+def both_smooth(one: float, two: float) -> float:
+    """The chance that steep but smooth curves look like both edges of a corner, when it is ``one``
+    and ``two`` for each of them alone (Fisher 1932). Few rows are near both. An edge that a search
+    does not find counts as one that a curve describes: 1."""
+    return float(chi2.sf(-2 * sum(np.log(max(p, 1e-300)) for p in (one, two)), 4))
+
+
+def _by_both_edges(table: ColumnTable, t, back, rng):
+    """A corner has two edges: y jumps along x below the limit of z, and jumps back along z beyond the
+    cutoff of x. A steep curve may look like one of them, so ``p_sharp`` becomes that of both. The
+    more abrupt one is told, unless somebody has named its place."""
+    table[t.group].back[t.running, t.target] = back
+    if t.label is not None:
+        return t
+    p = both_smooth(t.p_sharp, back.p_sharp)
+    if back.p_sharp < t.p_sharp:
+        t, first = _from_the_other_side(table, t, back), t
+        if _moves_itself(table, t, rng.spawn(1)[0]) or not _alone(table, t, rng.spawn(1)[0]):
+            return first
+    return replace(t, p_sharp=max(t.p_value, p))
+
+
+def _as_abrupt(table: ColumnTable, t, rng):
+    """Another column that jumps at a corner which is told already, judged by both edges as well."""
+    g = table[t.group]
+    back = _jump_back(table, t, _sign(table, t, _reach(table, t)), rng)
+    if back is None or t.label is not None:
+        return t
+    if not _in_range(table[g.of], back, g, t):  # that is another place
+        back = replace(back, p_value=1.0, p_sharp=1.0)
+    g.back[t.running, t.target] = back
+    return replace(t, p_sharp=max(t.p_value, both_smooth(t.p_sharp, back.p_sharp)))
+
+
+def _from_the_other_side(table: ColumnTable, t, back):
+    """The same corner along the column that was cut: among the rows beyond the cutoff of ``t``, y
+    jumps where its group ends."""
+    from natex.sweep.runner import _found_by
+
+    side = _side(table, back, table[t.running], Limit(t.gap, t.cutoff_ci),
+                 table[back.group].sign in (">=", ">"), table[t.group].tried)
+    side.back[back.running, back.target] = t
+    return replace(_found_by(t, back), group=side.key)
 
 
 def _size(table: ColumnTable, t, rng):
@@ -654,9 +753,10 @@ def _size(table: ColumnTable, t, rng):
                    unit=table.dependent(t.running, t.target))
 
 
-def _in_range(r: Variable, t, o: Cut) -> bool:
-    """Does a break along the column that ``o`` was cut from lie where its limit may be?"""
-    lo, hi = o.around
+def _in_range(r: Variable, t, o: Cut, m) -> bool:
+    """Does a break along the column that ``o`` was cut from lie where the limit of ``o`` may be, as
+    far as the break ``m`` among its rows tells?"""
+    lo, hi = o.range_of(m)
     if r.transform == "log10":
         lo, hi = np.log10(max(lo, 1e-300)), np.log10(max(hi, 1e-300))
     return _close(r, t.cutoff_ci, (lo, hi))
@@ -684,7 +784,8 @@ def without_other_axis(table: ColumnTable, events: list, rng) -> tuple[list, int
             if e is o or e.lead.running != g.of or e.lead.label is not None or (
                     e.lead.design not in ("rd", "within", "its")):
                 continue
-            for m in [m for m in e.members if m.target in moved and _in_range(table[g.of], m, g)]:
+            for m in [m for m in e.members if m.target in moved and _in_range(
+                    table[g.of], m, g, o.lead)]:
                 if any(not _ask_at(table.blank(m.target, rows), m, rng.spawn(1)[0], 99).p_value
                        <= 0.05 for rows in (after, ~after)):
                     e.members = [q for q in e.members if q is not m]

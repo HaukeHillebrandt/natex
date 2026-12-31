@@ -191,10 +191,12 @@ def straight_lines(
     return ux, [(i, j, a, b) for i, j, (a, b, _) in parts], max(p[2][2] for p in parts)
 
 
-def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False) -> list[float] | None:
+def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False, bends: bool = False
+             ) -> list[float] | None:
     """Where y, if it is made of a few straight lines along x, changes its slope or its level.
 
-    None when y is no such function of x, or a single line (then it is only a copy).
+    None when y is no such function of x, or a single line (then it is only a copy). With
+    ``bends`` also when it changes its level somewhere.
     """
     found = straight_lines(x, y, exact=exact)
     if found is None or len(found[1]) < 2 or \
@@ -205,6 +207,8 @@ def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False) -> list[float
     for (_, end, a1, b1), (start, _, a2, b2) in zip(lines, lines[1:]):
         corner = (a1 - a2) / (b2 - b1) if b1 != b2 else np.nan
         near = ux[max(end - 2, 0)] <= corner <= ux[min(start + 1, ux.size - 1)]
+        if bends and not near:
+            return None
         out.append(float(corner if near else ux[start]))
     return out
 

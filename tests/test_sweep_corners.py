@@ -268,6 +268,9 @@ def test_an_amount_that_bends_at_a_place_of_its_own_in_every_group():
     assert (r.key, "benefit") in rel.schedules
     df["benefit"] = np.round(0.8 * np.minimum(rent, 700), 2)  # one cap for all needs one column
     assert _rules(df)[2] == []
+    # an amount that falls back to zero there is no bend: the slopes tell nothing about its effect
+    df["benefit"] = np.round(0.8 * np.where(rent < cap, rent, rent - cap), 2)
+    assert _rules(df)[2] == []
 
 
 def test_schools_that_differ_anyway_do_not_blur_their_common_cutoff():
