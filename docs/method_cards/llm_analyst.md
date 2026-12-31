@@ -49,6 +49,7 @@ at how a column goes together with a possible outcome.
 
 | what | rule |
 |---|---|
+| files | CSV and other text files, whatever separates the cells (comma, semicolon, tab, bar) and however they are encoded, also compressed; Excel (`.xlsx`, needs openpyxl), Stata (`.dta`, words behind the numbers are kept) and Parquet (needs pyarrow). Titles and sources above the header are skipped. |
 | dates | Every ordinary spelling (`2020-01-31`, `31.01.2020`, `Jan 2020`, `2020Q1`, `202001`, `20200131`) becomes a decimal year, 2020.5 being July 2020. A season (`2010/11`) or a period (`2001-2003`) counts as its first year. One column has one order of day and month. |
 | numbers | `$1,200`, `45%`, `1.234,5`, `1 200`, `(1,200)` for minus 1,200, `36 months` and `€1.2M` next to `€500K` are numbers. `<5` and `85+` count as 5 and 85. |
 | no value | Empty cells, marks (`..`, `:`, `-`, `*`), `n.a.` and `missing`. In a column of numbers or dates also up to five words such as `unknown`. `read_as` names them. Signs that are the answers stay, such as `+` and `-`. |

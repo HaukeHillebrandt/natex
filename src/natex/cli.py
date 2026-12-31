@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import typer
 
+from natex.data.files import read_table
 from natex.data.levels import in_numbers
 from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
@@ -45,7 +46,7 @@ from natex.scan.geometry import build_geometry
 from natex.survey import survey as run_survey
 from natex.sweep.report import write_report
 from natex.sweep.runner import sweep as run_sweep
-from natex.sweep.tables import find_tables, read_table
+from natex.sweep.tables import find_tables
 from natex.validate.density import density_test
 from natex.validate.panel import (
     anticipation_test,
@@ -185,9 +186,13 @@ def study(
     guidance = _make_backend(
         backend, model, workdir if workdir is not None else out / "guidance"
     )
-    report = run_study(
-        csv, context=context, guidance=guidance, rng=np.random.default_rng(seed), out=out
-    )
+    try:
+        report = run_study(
+            csv, context=context, guidance=guidance, rng=np.random.default_rng(seed), out=out
+        )
+    except (OSError, ValueError, ImportError) as exc:  # a file that is no table
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
     report_path = report.save(out)
     und = report.understanding
     typer.echo(f"shape: {und.shape}  unit of observation: {und.unit_of_observation}")
@@ -306,12 +311,7 @@ def survey(
     """
     cutoffs = _parse_col_value_pairs(cutoff, "--cutoff")
     thresholds = _parse_col_value_pairs(threshold, "--threshold")
-    try:
-        header = pd.read_csv(csv)  # survey() re-reads and records the path
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        # ValueError covers pandas ParserError/EmptyDataError
-        typer.echo(f"could not read {csv}: {exc}")
-        raise typer.Exit(code=2) from None
+    header = _read(csv)  # survey() re-reads and records the path
     named = {"--time": [time], "--unit": [unit], "--treatment": [treatment], "--outcome": outcome or []}
     for option, columns in named.items():
         for column in columns:
@@ -509,7 +509,7 @@ def _discover_plan(
         report.guidance_errors.append(
             f"prep plan overridden from {prep_plan} (CLI --prep-plan)"
         )
-    df = pd.read_csv(csv) if csv is not None else None
+    df = _read(csv) if csv is not None else None
     try:
         ds = report.prepare(df=df)
     except ValueError as exc:
@@ -540,11 +540,20 @@ def _discover_plan(
     _finish_discover(rep, out, ds, report, seed)
 
 
+def _read(csv: Path) -> pd.DataFrame:
+    """The table in a file; one that cannot be read ends the command with a sentence."""
+    try:
+        return read_table(csv)
+    except (OSError, ValueError, ImportError) as exc:  # pandas parser errors are ValueErrors
+        typer.echo(f"could not read {csv}: {exc}")
+        raise typer.Exit(code=2) from None
+
+
 def _dataset(csv: Path, **roles) -> Dataset:
     """The table with its roles; a column that is missing or cannot be used ends the command."""
     try:
         return Dataset.from_csv(csv, **roles)
-    except ValueError as exc:
+    except (OSError, ValueError, ImportError) as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=2) from None
 
@@ -559,7 +568,7 @@ def _discover_rdd(
     otherwise every one that the intake finds. ``covariates`` limits the table to the
     named columns.
     """
-    frame, _ = typed_frame(pd.read_csv(csv))
+    frame, _ = typed_frame(_read(csv))
     missing = [c for c in (treatment, outcome, *forcing, *covariates)
                if c and c not in frame.columns]
     if missing:
@@ -934,11 +943,7 @@ def kink(
         typer.echo(f"--design must be 'rkd' or 'dik', got {design!r}")
         raise typer.Exit(code=2)
     covariate_names = [c.strip() for c in covariates.split(",") if c.strip()] if covariates else []
-    try:
-        df = pd.read_csv(csv)
-    except (OSError, pd.errors.ParserError) as exc:
-        typer.echo(f"could not read {csv}: {exc!r}")
-        raise typer.Exit(code=2) from None
+    df = _read(csv)
 
     known: float | None
     if design == "rkd":
@@ -1288,7 +1293,7 @@ def instruments(
     in the file. Writes ``out/instruments.json``. The survey (``--instrument``) does the same
     for every treatment and outcome, with a verdict.
     """
-    df = pd.read_csv(csv)
+    df = _read(csv)
     controls_list = [c.strip() for c in controls.split(",")] if controls else None
     if pool:
         pool_list = [c.strip() for c in pool.split(",")]
@@ -1408,7 +1413,7 @@ def donors(
     omits the block. Writes ``out/donors.json`` (NaN as null, never 0).
     Deterministic: no rng anywhere in the donor path.
     """
-    df = pd.read_csv(csv)
+    df = _read(csv)
     try:
         Y, units, times = unit_time_matrix(df, unit, time, outcome)
         treated: object = treated_unit

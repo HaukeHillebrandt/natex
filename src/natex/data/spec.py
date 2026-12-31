@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, model_validator
 
+from natex.data.files import read_table
 from natex.data.levels import in_numbers, in_other_words, made_from
 from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
 
@@ -154,7 +155,7 @@ class Dataset:
         time: str | None = None,
         unit: str | None = None,
     ) -> "Dataset":
-        df, _ = typed_frame(pd.read_csv(path))
+        df, _ = typed_frame(read_table(path))
         treatment, outcome = (c and in_numbers(c, df) for c in (treatment, outcome))
         if covariates == "auto":
             covariates = [c for c in df.columns if c not in (treatment, outcome)]
