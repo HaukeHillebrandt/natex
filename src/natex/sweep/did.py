@@ -49,6 +49,7 @@ from natex.sweep.local import HeldOut, _wls, halves, local_fit, summarise_halves
 
 MIN_GROUP = 16
 DID_BINS = 60
+MOST_GROUPS = 60  # enough for the states of the US; a table can have thousands of counties
 INSIDE_DF = 30  # rows beyond the averages that a group needs to show how noisy they are
 GAP_DF = 2  # the gap between groups may drift gently; anything wigglier is AR(1) noise
 
@@ -425,46 +426,55 @@ def apart(
     that are left. The p-value is that of the first one times the number of categories. None when
     the smaller change is not less than half of the larger one, when the gap changed course
     before ``c`` already, or when a category that stays has a break of its own that is as large.
+
+    Only the ``MOST_GROUPS`` largest categories can have moved. All others are compared with.
     """
-    names = [None if v is None else str(v) for v in labels]
-    cat = np.array(names, dtype=object)
-    levels = sorted({v for v in names if v is not None})
+    ok = np.isfinite(t) & np.isfinite(y) & np.array([v is not None for v in labels])
+    t, y = t[ok], y[ok]
+    levels, code = np.unique(labels[ok].astype(str), return_inverse=True)
 
-    def gap(inside: list[str], pool: np.ndarray) -> tuple[GroupSeries | None, GroupEffect | None]:
-        s = group_series(t[pool], y[pool], np.isin(cat[pool], inside).astype(float), split=c)
-        return s, None if s is None else gap_effect(s, c, kind, rho=rho)
+    def gap(inside: list[int], without: list[int]) -> tuple[GroupSeries, GroupEffect] | None:
+        """These categories against all others, some of which are left out."""
+        side = np.zeros(levels.size)
+        side[without], side[inside] = np.nan, 1.0
+        s = group_series(t, y, side[code], split=c)
+        return None if s is None else (s, gap_effect(s, c, kind, rho=rho))
 
-    known = cat != None  # noqa: E711 (elementwise)
-    first = {lv: e for lv in levels for e in [gap([lv], known)[1]]
-             if e is not None and np.isfinite(e.p_value)}
+    rows = np.bincount(code)
+    largest = np.argsort(-rows, kind="stable")[:MOST_GROUPS]
+    first = {lv: g[1] for lv in np.sort(largest[rows[largest] >= MIN_GROUP])
+             for g in [gap([lv], [])] if g is not None and np.isfinite(g[1].p_value)}
     if len(first) < 2:
         return None
     lead = min(first, key=lambda lv: first[lv].p_value)
     p, inside = first[lead].p_value * len(first), [lead]
-    while len(inside) < len(first) - 1:
-        left = [lv for lv in first if lv not in inside]
-        tried = {lv: gap([lv], np.isin(cat, left))[1] for lv in left}
-        joins = {lv: e.p_value for lv, e in tried.items() if e is not None
-                 and e.p_value <= 0.05 / len(left) and e.estimate * first[lead].estimate > 0}
+    # the first look compares with others that may have moved, too, which at worst halves a break
+    likely = [lv for lv, e in first.items() if lv != lead and e.p_value <= 0.3
+              and e.estimate * first[lead].estimate > 0]
+    while likely and len(inside) < len(first) - 1:
+        joins = {lv: g[1].p_value for lv in likely for g in [gap([lv], inside)] if g is not None
+                 and g[1].p_value <= 0.05 / (len(first) - len(inside))
+                 and g[1].estimate * first[lead].estimate > 0}
         if not joins:
             break
         inside.append(min(joins, key=joins.get))
-    s, e = gap(inside, known)
+        likely.remove(inside[-1])
+    s, e = gap(inside, []) or (None, None)
     if s is None:  # too few rows are left to compare with
         return None
     others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho)
-    still = [lv for lv in levels if lv not in inside]
+    still = [lv for lv in range(levels.size) if lv not in inside]
     own, rest = e.estimate + others.estimate, others.estimate
     if abs(rest) > abs(own):  # all others left this one
         inside, still, own, rest = still, inside, rest, own
     if not abs(rest) < 0.5 * abs(own) or e.course_p <= 0.05:
         return None
     if len(still) >= 3:
-        pool = np.isin(cat, still)
-        alone = [gap([lv], pool)[1] for lv in still if lv in first]
-        if any(a is not None and abs(a.estimate) >= abs(e.estimate) for a in alone):
+        alone = [gap([lv], inside) for lv in still if lv in first]
+        if any(g is not None and abs(g[1].estimate) >= abs(e.estimate) for g in alone):
             return None
-    return Movers(sorted(inside), sorted(still), float(min(p, 1.0)), abs(rest / own))
+    return Movers(sorted(levels[inside].tolist()), sorted(levels[still].tolist()),
+                  float(min(p, 1.0)), abs(rest / own))
 
 
 @dataclass(frozen=True)
