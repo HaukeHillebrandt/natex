@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.spec import Dataset, DatasetSpec
-from natex.discover import _effective_budget, discover
+from natex.discover import discover
 from natex.intake.analyst import IntakeReport
 from natex.rdd.evidence import Design
 from natex.survey.applicability import FamilyPlan
@@ -230,10 +230,9 @@ def run_rdd(
     fixed = [c for c, role in roles.items() if role == "covariate" and c in frame.columns
              and c not in {*taken, *every}]
     ds = Dataset(frame, DatasetSpec(**{**spec, "forcing": every}, covariates=[*every, *fixed]))
-    k = int(_effective_budget(intake.search_plan, budget)["k"])
     artifacts.update(
         designs=[_figure_data(d, frame) for d in rep.designs],
-        dee={"ds": ds, "k": min(k, max(ds.n // 2, 1)), "degree": 1},
+        dee={"ds": ds, "designs": rep.designs},
     )
     return FamilyResult(family="rdd", status=status, reason=reason, key_numbers=key_numbers,
                         diagnostics=diagnostics)

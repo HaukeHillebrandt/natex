@@ -9,7 +9,8 @@ EVERY fold-mate experiment's members -- in particular its own.
 
 Conventions (phase-4 plan):
 
-- Features are ``dataset.Z_std`` (the scan's space).
+- Features are ``dataset.Z_std`` (the scan's space) for an effect at arbitrary query points,
+  which are given in the forcing columns alone, else every covariate (``Dataset.X``).
 - The core-deps default is a sklearn T-learner (two HistGradientBoostingRegressors,
   CATE = mu1_hat - mu0_hat); it requires binary treatment. Continuous or
   multi-valued treatments need the econml ``CausalForestDML`` adapter behind
@@ -128,8 +129,8 @@ def default_factory(rng: np.random.Generator) -> Callable[[], ObservationalEstim
     return factory
 
 
-def comparable_rows(dataset: Dataset, rng: np.random.Generator) -> np.ndarray:
-    """Rows with a counterpart: alike in the forcing columns, but with the other treatment.
+def comparable_rows(X: np.ndarray, T: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Rows with a counterpart: alike in the columns of ``X``, but with the other treatment.
 
     Only for them is there a plain comparison at all. Where the columns settle
     who is treated, a learner still answers, by carrying over what it saw
@@ -137,10 +138,10 @@ def comparable_rows(dataset: Dataset, rng: np.random.Generator) -> np.ndarray:
     of at least 50 rows, the other half counts: a leaf has counterparts when
     between 2% and 98% of its rows are treated.
     """
-    grow, count = honest_split(dataset.n, rng=rng)
+    grow, count = honest_split(T.size, rng=rng)
     tree = DecisionTreeClassifier(min_samples_leaf=50, random_state=int(rng.integers(2**32)))
-    leaf = tree.fit(dataset.Z_std[grow], dataset.T[grow]).apply(dataset.Z_std)
-    treated = pd.Series(dataset.T[count]).groupby(leaf[count]).mean().reindex(leaf).to_numpy()
+    leaf = tree.fit(X[grow], T[grow]).apply(X)
+    treated = pd.Series(T[count]).groupby(leaf[count]).mean().reindex(leaf).to_numpy()
     return (treated >= 0.02) & (treated <= 0.98)
 
 
@@ -160,14 +161,16 @@ def experiment_crossfit_cate(
     factory: Callable[[], ObservationalEstimator],
     rng: np.random.Generator,
     n_folds: int = 5,
+    X: np.ndarray | None = None,
 ) -> np.ndarray:
     """Observational effect of each experiment, averaged over its rows, cross-fitted.
 
     Experiments are rng-assigned to ``min(n_folds, u)`` folds; the fold-f model
     is fit on every dataset row EXCEPT the union of fold-f experiments' members
     (audit 9: the bias observation of an experiment never comes from a model
-    trained on its own rows). Returns a (u,) array in acceptance order; NaN from
-    an underdetermined arm propagates, never 0.0.
+    trained on its own rows). ``X`` holds the columns in which rows are compared
+    (default: the forcing columns, standardized). Returns a (u,) array in
+    acceptance order; NaN from an underdetermined arm propagates, never 0.0.
 
     The average is over the rows because the center lies on the boundary, where
     who is treated changes abruptly and a smooth learner is at its worst: read
@@ -184,15 +187,15 @@ def experiment_crossfit_cate(
     out = np.full(u, np.nan)
     if u == 0:
         return out
-    Z = dataset.Z_std
+    X = dataset.Z_std if X is None else X
     T = dataset.T
     fold_of = _assign_folds(u, n_folds, rng)
     for f in range(int(fold_of.max()) + 1):
         in_fold = np.flatnonzero(fold_of == f)
-        train = np.ones(Z.shape[0], dtype=bool)
+        train = np.ones(X.shape[0], dtype=bool)
         for j in in_fold:
             train[np.asarray(experiments[j].members, dtype=int)] = False
-        model = factory().fit(Z[train], T[train], y[train])
+        model = factory().fit(X[train], T[train], y[train])
         for j in in_fold:
-            out[j] = float(np.mean(model.predict_cate(Z[experiments[j].members])))
+            out[j] = float(np.mean(model.predict_cate(X[experiments[j].members])))
     return out

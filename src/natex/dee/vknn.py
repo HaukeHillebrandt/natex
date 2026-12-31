@@ -20,7 +20,8 @@ All geometry lives in Z_std space (the scan's space). Repair never reads y.
 
 :func:`honest_experiments` runs scan and repair so that no row measures a place
 it helped to find; the effects of experiments that did find themselves keep a
-good part of the confounding they are meant to remove.
+good part of the confounding they are meant to remove. :func:`places_along` needs
+no scan: it divides the rows around a cutoff that is already known.
 """
 
 from __future__ import annotations
@@ -265,6 +266,65 @@ def honest_experiments(
 def _spread(z: np.ndarray) -> np.ndarray:
     sd = z.std(axis=0)
     return np.where(sd > 0, sd, 1.0)  # as in Dataset.Z_std
+
+
+def places_along(
+    dataset: Dataset,
+    cutoff: float,
+    rows: np.ndarray,
+    n_places: int = 8,
+    k_prime: int = 400,
+    t_side: int = 30,
+) -> list[QuasiExperiment]:
+    """Places side by side along a known cutoff of the first forcing column.
+
+    The rows nearest to the cutoff, ``k_prime`` per place, are cut into groups by the second
+    forcing column; every group holds rows from just below and just above. There are at most
+    ``n_places`` groups, more than three only with half of ``k_prime`` rows each (the errors of
+    many small ones look smaller than they are), and never more than the jump of the treatment
+    can carry (t^2 of 20 each): in smaller ones it would be seen only where luck makes it
+    large, and the same luck is in the outcome. ``rows`` are those that belong to this cutoff.
+
+    The cutoff is a single number that all rows decided together, so unlike the
+    neighbourhoods of a scan these places were not picked for a lucky jump. Never reads y.
+    """
+    x = dataset.Z[rows, 0]
+    far = np.abs(x - cutoff)
+    reach = [np.sort(far)[min(n_places * k_prime, far.size) - 1]] if far.size else [0.0]
+    for side in (x < cutoff, x >= cutoff):  # a slope needs a few different values
+        reach += list(np.unique(far[side])[:5][-1:])
+    rows = np.sort(rows[far <= max(reach)])
+    whole = _place(dataset, rows, cutoff, t_side)
+    if whole is None:
+        return []
+    along = dataset.Z[rows, 1:2]
+    jump = local_2sls(dataset.with_outcome(dataset.spec.treatment), whole).first_stage_t
+    fewest = min(whole.group1.sum(), (~whole.group1).sum())
+    m = min(n_places, max(3, 2 * rows.size / k_prime), fewest / (4 / 3 * t_side),
+            np.nan_to_num(jump**2, posinf=np.inf) / 20)
+    if along.shape[1] == 0 or m < 2:
+        return [whole]
+    edges = np.unique(np.quantile(along[:, 0], np.arange(1, int(m)) / int(m)))
+    group = np.searchsorted(edges, along[:, 0], side="right")
+    places = [_place(dataset, rows[group == g], cutoff, t_side) for g in range(edges.size + 1)]
+    return [p for p in places if p is not None]
+
+
+def _place(
+    dataset: Dataset, rows: np.ndarray, cutoff: float, t_side: int
+) -> QuasiExperiment | None:
+    """These rows as one experiment around the cutoff; None with too few rows on a side."""
+    x = dataset.Z[rows, 0]
+    above = x >= cutoff
+    if min(above.sum(), (~above).sum()) < t_side:
+        return None
+    first = int(rows[above][np.argmin(x[above])])
+    centroid = dataset.Z_std[rows].mean(axis=0)
+    return QuasiExperiment(
+        center_index=first, members=rows, group1=above, normal=np.eye(centroid.size)[0],
+        llr=float("nan"), centroid=centroid,
+        projected_center=np.r_[dataset.Z_std[first, 0], centroid[1:]],
+    )
 
 
 _EFFECT_METHODS = {"2sls": local_2sls, "wald": wald_estimate}
