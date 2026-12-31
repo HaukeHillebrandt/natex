@@ -98,14 +98,19 @@ class Pool:
         return f"the cutoffs {listed([_short(d) for d in self.designs])}"
 
     @property
-    def assumes(self) -> str | None:
+    def also(self) -> list[tuple[str, list[str]]]:
+        """Every cutoff and the other columns, outcomes aside, that jump along it."""
+        return [(_short(d), [c for c in self.recorded if c in changes(d)]) for d in self.designs]
+
+    def assumes(self, res: DEEResult) -> str | None:
         """What an average over all rows takes for granted when all places lie along one cutoff."""
-        if len(self.designs) > 1:
+        along = {e.cutoff for e, used in zip(res.vknn.experiments, res.used, strict=True) if used}
+        if len(along) != 1:
             return None
-        one = len(self.running) == 1
-        return (f"All places lie at {_short(self.designs[0])}: if the effect depends on "
-                f"{self.running[0] if one else 'the distance from it'}, the average is off and its "
-                "interval too narrow. Only another cutoff could show that.")
+        d = self.designs[along.pop()]
+        return (f"All places lie at {_short(d)}: if the effect depends on "
+                f"{d.running[0] if len(d.running) == 1 else 'the distance from it'}, the average is "
+                "off and its interval too narrow. Only another cutoff could show that.")
 
     def comparable(self, rng: np.random.Generator) -> tuple[float, str | None]:
         """The share of the rows that have a counterpart with the other treatment, and why

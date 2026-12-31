@@ -2,14 +2,14 @@
 
 Rows must not have chosen their side (their number jumps then), and nothing else that is on
 record may jump there, as the paper asks of every neighbourhood before it measures. A place that
-fails is left out. When most places along a cutoff fail, the others are no better: they are
-those at which the same fault was missed.
+fails is left out. When most places along a cutoff fail, or all its rows together show a jump,
+the others are no better: they are those at which the same fault was missed.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -31,22 +31,22 @@ class CheckedPlaces:
     kept: VKNNResult
     dropped: list[dict]  # {"place", "reason"}
     n: int  # places tested
-    cutoffs: int  # along how many cutoffs they lie; the places of a scan belong to none
     chosen: int  # places where the number of rows jumps
     moved: dict[str, int]  # column -> places where it jumps
-    rest: int  # places without a fault, left out because most others along their cutoff failed
+    whole: list[str]  # columns that jump when all rows along a cutoff are taken together
+    rest: dict[str, int]  # why places without a fault of their own were left out -> their number
     few: int  # places with too few rows to notice if their number had doubled
     bare: int  # places at which no column was left to test
 
     def sentences(self, treatment: str, hint: str = "") -> list[str]:
         """What a reader has to know about the tests. ``hint`` says how to leave out a column."""
-        out, many = [], [name for name, k in self.moved.items() if self._beyond_chance(k)]
+        out, many = [], list(dict.fromkeys([
+            *self.whole, *(name for name, k in self.moved.items() if self._beyond_chance(k))]))
         faults = [f"at {self.chosen} the number of rows jumps, too, so they may have chosen their "
                   "side"] * (self.chosen > 0)
         faults += [f"at {k} {name} jumps, too" for name, k in self.moved.items()]
-        where = " along the same cutoff" if self.cutoffs > 1 else ""
-        faults += [f"{self.rest} because most others{where} failed, so the same fault may only "
-                   "have been missed there"] * (self.rest > 0)
+        faults += [f"{k} because {why}, so the same fault may only have been missed there"
+                   for why, k in self.rest.items()]
         if faults:
             chance = "" if self._beyond_chance(len(self.dropped), 2 * ALPHA) else (
                 " By chance alone, this happens at one or two places in twenty.")
@@ -75,10 +75,12 @@ def check_places(
     dataset: Dataset, found: VKNNResult, rng: np.random.Generator,
     columns: Iterable[str] | None = None,
     label: Callable[[QuasiExperiment], str] = lambda e: f"place at row {e.center_index}",
+    whole: Sequence[tuple[str, list[str]]] = (),
 ) -> CheckedPlaces:
     """Both tests at every place, for ``columns`` or all covariates of the dataset. A column that
     is searched for cutoffs is tested as well, wherever it does not itself say on which side a
-    row lies. Never reads the outcome."""
+    row lies. ``whole`` holds, for every known cutoff, its name and the columns that jump when
+    all rows along it are taken together. Never reads the outcome."""
     columns = dataset.spec.covariates if columns is None else list(columns)
     faults, moved, chosen, few, bare = [], Counter(), 0, 0, 0
     for place in found.experiments:
@@ -94,13 +96,22 @@ def check_places(
         moved.update(jumps)
         faults.append("rows may have chosen their side" if rows.passed is False else
                       f"{', '.join(jumps)} jumps there, too" if jumps else None)
-    along = np.array([e.cutoff for e in found.experiments])
-    failed = np.array([f is not None for f in faults], dtype=bool)
-    lost = np.array([failed[along == i].mean() > 0.5 for i in along], dtype=bool)
-    keep = np.flatnonzero(~failed & ~lost)
+    along, spoilt = [e.cutoff for e in found.experiments], {}
+    for i in set(along):  # the places of a scan belong to no cutoff and are one group
+        here = [f for f, j in zip(faults, along, strict=True) if j == i]
+        where, names = whole[i] if whole else ("", [])
+        if names:
+            spoilt[i] = (f"{listed(names)} jump{'s' * (len(names) == 1)} along the whole cutoff "
+                         f"{where}")
+        elif len(here) - here.count(None) > len(here) / 2:
+            spoilt[i] = f"most others{' along the same cutoff' * (len(set(along)) > 1)} failed"
+    reasons = [f or spoilt.get(i) for f, i in zip(faults, along, strict=True)]
+    keep = np.flatnonzero([why is None for why in reasons])
     return CheckedPlaces(
-        replace(found, experiments=[found.experiments[i] for i in keep],
+        replace(found, experiments=[found.experiments[k] for k in keep],
                 accepted=found.accepted[keep]),
-        [{"place": label(e), "reason": f or "most other places failed"}
-         for e, f, gone in zip(found.experiments, faults, lost, strict=True) if f or gone],
-        len(faults), len(set(along)), chosen, dict(moved), int((lost & ~failed).sum()), few, bare)
+        [{"place": label(e), "reason": why}
+         for e, why in zip(found.experiments, reasons, strict=True) if why],
+        len(faults), chosen, dict(moved), sorted({name for _, names in whole for name in names}),
+        dict(Counter(why for f, why in zip(faults, reasons, strict=True) if why and not f)),
+        few, bare)

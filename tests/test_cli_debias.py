@@ -103,6 +103,16 @@ def test_a_trait_that_jumps_too_leaves_no_answer(options, tmp_path):
                for d in found["diagnostics"]["places_dropped"])
 
 
+def test_a_trait_that_jumps_a_little_leaves_no_answer_either(tmp_path):
+    """Half a standard deviation is missed at most places. With the places that were left 13 of
+    15 such tables were answered, and the answer was 1.6 instead of 1. Of 55 sound tables 2 lose
+    their answer because something jumps along the whole cutoff by chance."""
+    said, found = debias(rule(trait=0.5), tmp_path)
+    assert "because trait jumps along the whole cutoff x0 = 0, so the same fault may only" in said
+    assert "If trait is a result of T, leave it out (--covariates" in said
+    assert "no corrected effect: " in said and found["average"]["effect"] is None
+
+
 def test_a_column_can_be_left_out(tmp_path):
     said, found = debias(rule(trait=1.5), tmp_path, "--covariates", "x0,x1")
     assert "trait" not in said and found["average"]["effect"] is not None

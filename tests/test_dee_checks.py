@@ -36,7 +36,7 @@ def test_sound_places_stay():
         checked = check_places(ds, found, rng)
         kept, dropped = kept + checked.kept.n_places, dropped + len(checked.dropped)
         assert checked.n == len(found.experiments) == checked.kept.n_places + len(checked.dropped)
-        assert checked.bare == 0 and checked.rest == 0
+        assert checked.bare == 0 and not checked.rest
     assert dropped / (kept + dropped) < 0.15  # two tests at a level of 5%
 
 
@@ -52,7 +52,7 @@ def test_no_place_stays_when_most_fail(fault):
     else:
         assert checked.chosen >= checked.n - 1
         assert "the number of rows jumps, too, so they may have chosen their side" in said
-    assert (checked.rest > 0) == ("because most others failed" in said)
+    assert bool(checked.rest) == ("because most others failed" in said)
     assert "By chance alone" not in said
 
 
@@ -60,7 +60,7 @@ def test_a_fault_at_a_few_places_costs_only_these():
     ds, found, rng = table(trait=2.0, where=0.4)
     checked = check_places(ds, found, rng)
     bad = [d["place"] for d in checked.dropped]
-    assert checked.moved["trait"] >= 2 and checked.rest == 0
+    assert checked.moved["trait"] >= 2 and not checked.rest
     assert checked.kept.n_places >= 4
     x1 = ds.df["x1"].to_numpy()
     assert max(x1[e.members].mean() for e in checked.kept.experiments) < 0.5
@@ -68,7 +68,7 @@ def test_a_fault_at_a_few_places_costs_only_these():
 
 
 def test_one_bad_cutoff_does_not_cost_the_other():
-    ds, found, rng = table(trait=1.5)
+    ds, found, rng = table(trait=2.0, where=-0.4)  # at seven in ten places of the first one
     other = [e for e in places_along(ds, Cutoff(0.5, 0, 1), np.flatnonzero(ds.Z[:, 0] > 0.25))]
     for e in other:
         e.cutoff = 1
@@ -77,8 +77,30 @@ def test_one_bad_cutoff_does_not_cost_the_other():
     checked = check_places(ds, both, rng)
     kept = checked.kept
     assert kept.experiments and {e.cutoff for e in kept.experiments} == {1}
-    said = replace(checked, rest=1).sentences("T")[0]
-    assert "1 because most others along the same cutoff failed" in said
+    left = checked.rest["most others along the same cutoff failed"]
+    assert left and (f"{left} because most others along the same cutoff failed, so the same fault "
+                     "may only have been missed there") in checked.sentences("T")[0]
+
+
+def test_a_fault_of_the_whole_cutoff_is_one_of_all_its_places():
+    """A small jump of a trait shows at none to two of eight places, but with all rows together."""
+    ds, found, _ = table(trait=0.2)
+    alone = check_places(ds, found, np.random.default_rng(0))
+    assert alone.kept.n_places >= 3
+    checked = check_places(ds, found, np.random.default_rng(0), whole=[("x0 = 0", ["trait"])])
+    assert checked.kept.experiments == [] and len(checked.dropped) == checked.n
+    said = " ".join(checked.sentences("T"))
+    left = checked.rest["trait jumps along the whole cutoff x0 = 0"]
+    assert left >= 3 and (f"{left} because trait jumps along the whole cutoff x0 = 0, so the same "
+                          "fault may only have been missed there") in said
+    assert "If trait is a result of T, leave it out; if not, it may be what moves" in said
+    assert any("trait jumps along the whole cutoff" in d["reason"] for d in checked.dropped)
+    # the places of another cutoff are not to blame
+    for e in found.experiments[::2]:
+        e.cutoff = 1
+    kept = check_places(ds, found, np.random.default_rng(0),
+                        whole=[("x0 = 0", ["trait"]), ("x1 = 0", [])]).kept
+    assert {e.cutoff for e in kept.experiments} == {1}
 
 
 def test_columns_that_cannot_be_tested_are_counted():
@@ -91,7 +113,7 @@ def test_columns_that_cannot_be_tested_are_counted():
 def test_a_single_failure_among_many_places_is_called_chance():
     ds, found, _ = table()
     checked = replace(check_places(ds, found, np.random.default_rng(0)), n=16, chosen=1, moved={},
-                      rest=0, dropped=[{"place": "a", "reason": "rows may have chosen their side"}])
+                      rest={}, dropped=[{"place": "a", "reason": "rows may have chosen their side"}])
     assert "1 of 16 places were left out" in checked.sentences("T")[0]
     assert "By chance alone, this happens" in checked.sentences("T")[0]
     many = replace(checked, chosen=0, moved={"trait": 4, "age": 1}, dropped=checked.dropped * 5)

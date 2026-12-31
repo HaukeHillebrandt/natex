@@ -118,7 +118,7 @@ def test_a_treatment_of_ones_and_twos_says_which_of_them_is_yes():
 
 def test_a_single_cutoff_says_what_it_takes_for_granted(corrected):
     """With a cutoff one standard deviation off the middle and an effect that rises by .6 per
-    standard deviation of the score, the interval was right in 71% of the tables."""
+    standard deviation of the score, the interval was right in 27 of 35 tables."""
     says = "All places lie at score = 0.2: if the effect depends on score, the average is off"
     assert any(says in c for c in corrected[0].diagnostics["caveats"])
 

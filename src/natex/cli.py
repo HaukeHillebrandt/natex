@@ -1300,8 +1300,9 @@ def debias(
     them into places. The jump in the outcome shows the effect at each place, and so by how much
     the comparison of rows that look alike is wrong there; that error is carried over to the
     other rows and taken away. A place counts when the treatment clearly jumps, but neither the
-    number of rows nor any other column. With fewer than three, or when most places along a
-    cutoff fail, the reason is given instead of an average effect.
+    number of rows nor any other column. A cutoff counts for nothing when most of its places
+    fail, or when another column jumps along the whole of it. With fewer than three places left,
+    the reason is given instead of an average effect.
 
     Any option marked "scan" takes the places from the scan of the paper (LoRD3) instead. It also
     follows borders with bends and corners, but needs a much clearer jump and more time, and it
@@ -1328,10 +1329,11 @@ def debias(
     mapped = over.split(",") if over else at.axes
     diagnostics: dict = {"places_dropped": []}
     if at.data is not None:
-        tested = check_places(at.data, at.found, rng, at.tested, at.label)
+        tested = check_places(at.data, at.found, rng, at.tested, at.label, p.also if p else ())
         said += tested.sentences(at.treatment, " (--covariates names the columns to keep)")
         if tested.few and p and all(d.sorting.passed for d in p.designs):
-            said.append("Along the whole cutoff their number does not jump.")
+            said.append(f"Along {'the' if len(p.designs) == 1 else 'each'} whole cutoff their "
+                        "number does not jump.")
         if why is None and (n := tested.kept.n_places) < MIN_PLACES:
             why = f"{n} place{'s' * (n != 1)} passed these tests; {NEEDED}"
         # --- the correction ----------------------------------------------------------
@@ -1372,11 +1374,11 @@ def debias(
             result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that it does "
                           f"not depend on {listed(others)} among rows alike in {listed(mapped)}. If "
                           "it does, the average is off and its interval too narrow.")
-        elif p and p.assumes:
-            result.append(p.assumes)
-        result += [f"{name} changes at the cutoff as well, so rows were not made alike in it. If "
-                   f"it is no result of {at.treatment}, it may be what moves the outcome."
-                   for name in (p.moved if p else ()) if name not in (at.outcome, *tested.moved)]
+        elif p and (assumed := p.assumes(res)):
+            result.append(assumed)
+        if p and (also := [c for c in p.moved if c in p.recorded]):
+            result.append(f"Rows were not made alike in {listed(also)}, because that may be a result "
+                          f"of {at.treatment}.")
         if p is None:
             result.append("A scan finds places, not whole cutoffs. So rows could only be counted "
                           "place by place, and both sides of a place were corrected by the same "
