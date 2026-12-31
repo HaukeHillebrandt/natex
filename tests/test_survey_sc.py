@@ -200,6 +200,67 @@ def test_a_declared_state_and_date_need_no_policy_column():
     assert r.status == "credible" and r.key_numbers["group"] == "state = s00"
 
 
+def _one_state(*columns):
+    """20 states, 18 years. s04 has the policy from 2010 on, four others another law from 2013."""
+    rng = np.random.default_rng(6)
+    state, year = np.repeat(np.arange(20), 18), np.tile(np.arange(2000, 2018), 20)
+    d = pd.DataFrame({
+        "state": [f"s{i:02d}" for i in state], "year": year, "treated": state == 4,
+        "post": year >= 2010, "policy": (state == 4) & (year >= 2010), "urban": state % 3 == 0,
+        "other_law": (state % 7 == 1) & (year >= 2013)})
+    d = d.assign(**d.iloc[:, 2:].astype(int), sales=rng.normal(size=360) + state % 5 + 6 * d.policy)
+    return d[["state", "year", *columns, "sales"]]
+
+
+@pytest.mark.parametrize("family", ["did", "sc"])
+@pytest.mark.parametrize("known, columns, policy", [
+    ({"treated_unit": "s04"}, ("post", "other_law"), "post"),  # its date is that of "post"
+    ({"treated_unit": "s04"}, ("other_law", "policy"), "policy"),
+    ({"t0": 2010.0}, ("treated", "other_law"), "treated (2010)"),
+    ({"t0": 2010.0}, ("other_law", "policy"), "policy"),  # the other law starts in 2013
+    ({"t0": 2010.0}, ("urban", "policy"), "policy"),
+])
+def test_the_treated_unit_or_the_date_alone_is_enough_if_a_column_tells_the_rest(
+    family, known, columns, policy,
+):
+    """An analyst names one of the two. "post" made everybody treated, and every law of the
+    table was moved to the declared date."""
+    r = run_family(_one_state(*columns), family, **known)
+    assert r.status == "credible", r.reason
+    k = r.key_numbers
+    assert (k["policy"], k["group"], k["date"]) == (policy, "state = s04", "2010")
+    assert k["effect"] == pytest.approx(6.0, abs=1.0)
+    assert r.diagnostics["searched"]["policies"] == [policy]
+
+
+@pytest.mark.parametrize("known, note", [
+    ({"t0": 2000.0}, None),  # when the first of them started
+    ({"t0": 1998.0}, "nothing starts in 1998"),
+    ({"t0": 2030.0}, "2030 is outside the time of the table"),
+    ({"treated_unit": "Bavaria"}, "no unit is called Bavaria"),
+])
+def test_what_does_not_fit_the_table_does_not_change_the_dates_in_it(known, note):
+    """All three laws were moved to the declared date, so half of the effect was missing."""
+    r = run_family(_table(starts=(2000, 2002, 2003), noise=0.2), "sc", **known)
+    assert r.status == "credible" and r.key_numbers["date"] == "2000 to 2003", r.reason
+    assert r.key_numbers["effect"] == pytest.approx(5.0, abs=0.6)
+    notes = r.diagnostics["caveats"][1:]
+    assert notes == ([] if note is None else [note])
+
+
+@pytest.mark.parametrize("known, says", [
+    ({}, "name a treated unit (treated_unit) and the date (t0)"),
+    ({"treated_unit": "s00"}, "name the date (t0)"),
+    ({"t0": 2000.0}, "name a treated unit (treated_unit)"),
+    ({"treated_unit": "Bavaria", "t0": 2000.0}, "no unit is called Bavaria"),
+    ({"treated_unit": "s00", "t0": 2030.0}, "2030 is outside the time of the table"),
+])
+def test_the_question_is_about_what_is_missing(known, says):
+    """A date after the last year ended in an IndexError."""
+    r = run_family(_table().drop(columns="law"), "sc", **known)
+    assert r.status == "needs_input" and r.reason.endswith("; " + says), r.reason
+
+
 def test_a_law_for_everybody_leaves_nobody_to_compare_with():
     r = run_family(_table(starts=(2000,) * 20), "sc")
     assert r.status == "inconclusive" and "everybody" in r.reason

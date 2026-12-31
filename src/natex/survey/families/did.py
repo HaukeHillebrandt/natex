@@ -185,29 +185,54 @@ def _levels(
     return [c for c in found if steady[c]]
 
 
-def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) -> list[Policy]:
-    """The policies of the table, narrowed to a treated unit or a date the user declared."""
-    if d.treated_unit is None and d.t0 is None:
-        return r.policies
-    out = []
-    for u in s.units if d.treated_unit is not None else []:
-        same = df[u].astype(str) == str(d.treated_unit)
+def _rows_of_unit(df: pd.DataFrame, units: list[str], name: str) -> dict[str, np.ndarray]:
+    """The rows of the unit with this name in every column that knows it; 36 is also 36.0."""
+    found = {}
+    for u in units:
+        same = df[u].astype(str) == str(name)
         if not same.any() and pd.api.types.is_numeric_dtype(df[u]):
-            same = df[u] == pd.to_numeric(d.treated_unit, errors="coerce")
-        if same.any() and d.t0 is not None:
-            on = np.where(df[u].notna(), (same & (s.t >= d.t0)).astype(float), np.nan)
-            mine = Policy("declared treatment", u, u, on)
-            others = [replace(p, on=np.where(same, 0.0, p.on)) for p in r.policies]
-            return [without_other_policies(mine, others, df, s.t)[0]]
-        for p in r.policies if same.any() else []:
-            treated = _treated_rows(p, df)
-            if p.unit == u and (treated & same).any():
-                out.append(replace(p, on=np.where(treated & ~same, np.nan, p.on)))
-    if d.treated_unit is not None:
-        return out
-    return [replace(p, on=np.where(np.isnan(p.on) & ~_treated_rows(p, df), np.nan,
-                                   (_treated_rows(p, df) & (s.t >= d.t0)).astype(float)))
-            for p in r.policies]
+            same = df[u] == pd.to_numeric(name, errors="coerce")
+        if same.any():
+            found[u] = same.to_numpy()
+    return found
+
+
+def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) -> list[Policy]:
+    """The policies of the table, narrowed to a treated unit or a date the user declared.
+
+    Together they are a treatment of their own. One alone chooses among the policies: those
+    this unit takes up, or those that start then. For a unit without one, a column that
+    changes for everybody gives the date. What does not fit the table is noted and left aside.
+    """
+    mine, t0 = {}, d.t0
+    if d.treated_unit is not None and not (mine := _rows_of_unit(df, s.units, d.treated_unit)):
+        r.notes.append(f"no unit is called {d.treated_unit}")
+    if t0 is not None and not np.nanmin(s.t) < t0 <= np.nanmax(s.t):
+        r.notes.append(f"{s.when(t0)} is outside the time of the table")
+        t0 = None
+
+    chosen, others = [], r.policies
+    if mine and t0 is None:
+        for p in (p for p in r.policies if p.unit in mine):
+            treated, same = _treated_rows(p, df), mine[p.unit]
+            if np.any(treated & same):
+                chosen.append(replace(p, on=np.where(treated & ~same, np.nan, p.on)))
+    elif t0 is not None and not mine:
+        chosen = [p for p in r.policies if p.starts_in(t0, pd.factorize(df[p.unit])[0], s.t)]
+        if r.policies and not chosen:
+            r.notes.append(f"nothing starts in {s.when(t0)}")
+    chosen = [p for p in chosen if not p.trait]
+    if mine and not chosen:
+        u, same = next(iter(mine.items()))
+        on = r.common if t0 is None else {"declared treatment": (s.t >= t0).astype(float)}
+        chosen = [Policy(c, c, u, np.where(df[u].notna(), same * x, np.nan))
+                  for c, x in on.items() if np.any(same & (x == 1))]
+        others = [replace(p, on=np.where(same, 0.0, p.on)) for p in r.policies]
+        if t0 is None:
+            r.roles |= {c: f"gives the date for {group_name(u, [d.treated_unit])}" for c in on}
+    if not chosen:
+        return [] if mine else r.policies
+    return [without_other_policies(p, others, df, s.t)[0] for p in chosen]
 
 
 def _treated_rows(p: Policy, df: pd.DataFrame) -> np.ndarray:
@@ -248,7 +273,8 @@ def read_setting(
         df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
         numbers=numbers, named=(declared.treatment,), keep_units=declared.unit is not None,
         levels=_levels(df, best.t, best.units, declared.unit is not None,
-                       {best.time, *flags, *declared.outcomes, *terms}), show=best.when)
+                       {best.time, *flags, *declared.outcomes, *terms}),
+        date=declared.t0 if declared.treated_unit is None else None, show=best.when)
     r.roles |= terms
     df = df.assign(**r.combined)
     best.units += [u for u in dict.fromkeys(p.unit for p in r.policies) if u not in best.units]
@@ -1029,6 +1055,7 @@ def run_did(
         return FamilyResult("did", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
     df = df.assign(**s.reading.combined)
+    diagnostics["caveats"] += s.reading.notes
     found, scans, notes = _searched_policies(df, s, declared, budget, fam_rng, fam_dir)
     diagnostics["caveats"] += notes
     r, policies = s.reading, [*s.reading.policies, *found]
