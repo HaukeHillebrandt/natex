@@ -819,8 +819,10 @@ def adoption_effect(
             path_k.append(e)
             path_gap.append(float(np.average(gap[m], weights=weight[m])))
             path_n.append(int(m.sum()))
-    observed = np.where(seen, Y, np.nan)
-    actual, others = _column_means(observed[who]), _column_means(observed[~who])
+    observed, share = np.where(seen, Y, np.nan), weight.copy()
+    for i in places or []:  # in the picture every place counts as much on both sides
+        share[i[~who[i]]] *= who[i].sum() / max((~who[i]).sum(), 1)
+    actual, others = (_column_means(observed[side], share[side]) for side in (who, ~who))
     missing = _column_means(gap[who], weight[who])
     return AdoptionEffect(
         estimate=att, se=se, ci=(att - 1.96 * se, att + 1.96 * se), p_value=float(p),

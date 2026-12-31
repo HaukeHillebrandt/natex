@@ -705,6 +705,7 @@ def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
 
     Whatever else happens to one of two states moves all of its shops, so the number of shops says
     little. It takes four periods, and a group that never gets the policy; else there is no p-value.
+    ``placebo`` then holds how far the gap of each period is from the average of its side.
     """
     k, gap, nan = e.path["event_time"], e.path["gap"], float("nan")
     df, before = k.size - 2, k < 0
@@ -717,7 +718,8 @@ def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
     half = stats.t.ppf(0.975, df) * se
     p = 2 * stats.t.sf(abs(e.estimate) / se, df) if se > 0 else 0.0
     drift = stats.linregress(k[before], sides[0]).pvalue if before.sum() > 2 else nan
-    return replace(e, se=se, ci=(e.estimate - half, e.estimate + half), placebo=np.zeros(0),
+    return replace(e, se=se, ci=(e.estimate - half, e.estimate + half),
+                   placebo=np.concatenate([x - x.mean() for x in sides]),
                    p_value=max(e.p_value, float(p)),
                    pretrend_p=float(np.maximum(e.pretrend_p, drift)))
 
@@ -726,7 +728,9 @@ def _retell(table: ColumnTable, p: Pair) -> None:
     """A finding of the sweep in the words of the policy, and in numbers of its two groups."""
     f, v, two = p.finding, table[p.test.target], p.source.follows is not None
     if p.test.design == "policy" and two:
-        e = f.evidence["adoption"] = _between_two_groups(f.evidence["adoption"])
+        e = _between_two_groups(f.evidence["adoption"])
+        f.evidence |= {"adoption": e, "placebo": e.placebo,
+                       "beside": ("single periods", "How much the gap moves anyway")}
         f.effect = replace(f.effect, se=e.se, ci=e.ci)
         judged = f"(p = {e.pretrend_p:.2g})"
         again = {c.name: c for c in (findings._size(e.ci), findings._verdict(

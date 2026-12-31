@@ -11,6 +11,7 @@ import pytest
 from survey_helpers import run_family
 
 from natex.survey.figures import render_family_figures
+from natex.sweep.figures import _draw_policy
 
 STATES = [f"s{i:02d}" for i in range(24)]
 ADOPTERS = STATES[1:18:3]  # six of 24
@@ -208,6 +209,23 @@ def test_a_visit_that_was_missed_is_no_later_start():
         r = run_family(table, "did")
         assert r.key_numbers["date"] == "1995" and "1997" not in r.reason, r.reason
         assert r.key_numbers["group"].startswith("state = NJ" if "state" in table else "shop = ")
+
+
+def test_two_states_are_shown_beside_what_their_gap_does_anyway():
+    """The figure had the effect of 300 random sets of shops beside it, as if every shop had
+    decided for itself, and an empty panel for two visits."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    for waves, title in ((8, "How much the gap moves anyway"), (2, "The same effect elsewhere")):
+        found: dict = {}
+        run_family(_shops(np.random.default_rng(1), waves=waves), "did", artifacts=found)
+        lead = found["leads"][0]
+        assert lead["reassigned_effects"].size == (8 if waves == 8 else 0)
+        assert np.abs(lead["reassigned_effects"]).max(initial=0.0) < 1.5
+        fig = _draw_policy(plt, lead["table"], lead["finding"])
+        side = fig.axes[1]
+        assert side.get_title(loc="left").startswith(title)
+        assert ("nothing to compare with" in [t.get_text() for t in side.texts]) == (waves == 2)
+        plt.close(fig)
 
 
 def test_a_later_start_hidden_by_another_policy_is_a_later_start():

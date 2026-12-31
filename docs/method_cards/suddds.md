@@ -462,9 +462,11 @@ in .88 and .86 of the tables.
 
 `artifacts["leads"]` holds one entry per examined pair, the reported one first: `row`, `headline`,
 `sentence`, `outcome`, `outcome_scale`, `time`, `unit`, `effect`, `ci`, `checks`; the paths
-`times`, `treated`, `expected` (without the policy) and `comparison`; `dates`; the gap by time
-since the start (`event_time`, `gap`, `gap_n`); `reassigned_effects`; and `unit_effects` with the
-change of every single unit, treated or not. `artifacts["pairs"]` and `diagnostics["pairs"]` list
+`times`, `treated`, `expected` (without the policy) and `comparison` (weighted as it was compared,
+so that it runs parallel to `expected`); `dates`; the gap by time since the start (`event_time`,
+`gap`, `gap_n`); `reassigned_effects` (for two groups how far their gap is from its average in
+each period, empty where it takes more periods to tell); and `unit_effects` with the change of
+every single unit, treated or not. `artifacts["pairs"]` and `diagnostics["pairs"]` list
 the pairs, smallest p-value first (at most 200; `n_pairs` counts all).
 
 What was **not** tested is listed too, in `diagnostics["searched"]`: laws that

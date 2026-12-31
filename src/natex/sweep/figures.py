@@ -317,10 +317,12 @@ def _comparable(f: Finding) -> float:
 
 
 def _placebo_panel(ax, f: Finding, what: str, v: Variable | None = None) -> None:
-    """The effect among the same effects measured where nothing should happen."""
+    """The effect among the same effects measured where nothing should happen, or among what
+    else shows its size: ``evidence["beside"]`` then holds (label, title)."""
     names = {"did": "all other groups", "policy": "re-assigned at random"}
-    among_others(ax, f.evidence.get("placebo", []), _comparable(f),
-                 names.get(f.test.design, "at other points"), f"The same {what} elsewhere", v)
+    label, title = f.evidence.get("beside", (names.get(f.test.design, "at other points"),
+                                             f"The same {what} elsewhere"))
+    among_others(ax, f.evidence.get("placebo", []), _comparable(f), label, title, v)
 
 
 def among_others(
@@ -335,6 +337,7 @@ def among_others(
     else:
         ax.set_xticks([])
         ax.set_xlim(-0.5, 0.5)
+        ax.text(0, real / 2, "nothing to compare with", ha="center", va="center", color=SOFT_INK)
     ax.axhline(real, color=VERMILLION, linewidth=2)
     values = np.r_[fake, real, 0.0]
     lo, hi = values.min(), values.max()

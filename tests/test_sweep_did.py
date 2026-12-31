@@ -330,6 +330,19 @@ def test_counties_are_compared_within_their_state():
     assert np.mean(covered) >= 0.88 and np.mean(np.array(found) <= 0.05) >= 0.8
 
 
+def test_the_line_of_the_others_is_the_one_that_was_compared():
+    """Most counties without the programme lie in other states than those with it. An average of
+    all of them has the good years of the wrong states."""
+    d = _uneven([0.2, 0.4, 0.6, 0.8], shock=2.0)
+    state, year = d["state"].to_numpy(), d["year"].to_numpy(float)
+    y = d.groupby(["state", "year"])["y"].transform("mean").to_numpy()  # what a state shares
+    paths = [adoption_effect(d["county"].to_numpy(), year, d["programme"].to_numpy(float), y,
+                             np.random.default_rng(0), permutations=19, place=place).trajectories
+             for place in (None, state)]
+    apart = [np.ptp(p["control"] - p["counterfactual"]) for p in paths]
+    assert np.ptp(y) > 1 and apart[1] < 1e-6, apart
+
+
 def test_dates_are_exchanged_inside_a_state_only():
     """One of five counties has the programme in one state and four of five in the other. That
     leaves 25 ways to hand it out, and no p-value below 1/25 however large the effect."""
