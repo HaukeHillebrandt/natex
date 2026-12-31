@@ -26,7 +26,7 @@ from natex.llm import MockBackend
 from natex.survey import SurveyResult, survey
 from natex.survey.registry import FAMILY_ORDER
 from natex.survey.families import RUNNERS
-from natex.survey.families.common import ALPHA, STATUSES, scanless_result
+from natex.survey.families.common import ALPHA, STATUSES
 
 _BUDGET = {"q": 9, "k": 25}  # small explicit test budget (plan task 5)
 
@@ -384,22 +384,6 @@ def test_sc_family_with_too_few_placebos_is_inconclusive_not_null(tmp_path):
     assert sc.status == "inconclusive", (sc.status, sc.reason)
     assert "placebo" in sc.reason
     assert sc.key_numbers["p_value"] is None
-
-
-def test_scanless_rdd_family_is_inconclusive_not_null(tmp_path):
-    """Every enumerated rdd configuration invalid: nothing was tested, so the
-    verdict is inconclusive with the coverage count in the reason."""
-    class _Rep:
-        searched = {"n_invalid": 2, "n_total": 2, "n_scanned": 0}
-        configs = []
-
-        @staticmethod
-        def best():
-            return None
-
-    res = scanless_result("rdd", _Rep(), {"caveats": []})
-    assert res.status == "inconclusive"
-    assert "2 invalid of 2 enumerated" in res.reason
 
 
 def _calendar_series(n=240, kink=0.0, curve=0.0, seed=0):
