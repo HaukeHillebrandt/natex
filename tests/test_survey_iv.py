@@ -192,7 +192,7 @@ def test_instruments_that_contradict_each_other_are_no_finding():
     assert set(r.diagnostics["each_instrument"]) == {"lottery", "distance_km"}
     fine = _run(_distance(np.random.default_rng(10), by_wealth=0), ["lottery", "distance_km"],
                 treatment="college", outcomes=["log_wage"])
-    assert fine.status == "design" and "2 instruments agree" in fine.reason
+    assert fine.status == "design" and "The instruments agree about" in fine.reason
 
 
 def test_two_good_instruments_and_many_outcomes_do_not_contradict_each_other():
@@ -273,6 +273,9 @@ def test_the_arms_of_a_trial_may_be_spread_over_columns():
     r = _run(df.drop(columns=["arm", "arm_control"]), ["arm_call"], treatment="attended",
              outcomes=["score"])
     assert "are arms of one trial, declare them all as instruments" in r.reason, r.reason
+    assert "arm_letter is a consequence" not in r.reason
+    r = _run(df.drop(columns=["arm", "arm_control"]), ["arm_call"])
+    assert "If arm_call and arm_letter are arms of one trial, declare them all" in r.reason, r.reason
     df["school"] = df.arm.map({"control": "Hill", "letter": "Lake", "call": "Park"})
     r = _run(df[["age", "arm", "school", "attended", "score"]], ["arm"], treatment="attended",
              outcomes=["score"])
@@ -282,6 +285,24 @@ def test_the_arms_of_a_trial_may_be_spread_over_columns():
     assert "arm_call counts only 3 independent draws" in r.reason
     assert "If arm was drawn for every row on its own, as in a trial, declare arm as the " \
            "instrument instead." in r.reason, r.reason
+
+
+def test_five_arms_are_one_instrument():
+    """Before: five yes/no columns were a pool to choose from, which cost half of the rows, while
+    the same five arms in one column were used as they are."""
+    rng = np.random.default_rng(9)
+    arm, talent = rng.integers(0, 6, 1500), rng.normal(size=1500)
+    df = pd.DataFrame({f"T{a}": (arm == a).astype(int) for a in range(1, 6)}).assign(
+        age=rng.integers(18, 70, 1500),
+        attended=(np.arange(6)[arm] / 3 + talent + rng.normal(size=1500) > 1).astype(int))
+    df["score"] = df.attended + talent + rng.normal(size=1500)
+    arms = [f"T{a}" for a in range(1, 6)]
+    r = _run(df, arms, treatment="attended", outcomes=["score"])
+    assert r.key_numbers["n_discovery"] == 0 and r.key_numbers["n_selected"] == 5
+    assert r.status == "credible", r.reason
+    df["draw"], df["luck"], df["coin"] = rng.integers(0, 2, (3, 1500))
+    r = _run(df, [*arms, "draw", "luck", "coin"], treatment="attended", outcomes=["score"])
+    assert r.key_numbers["n_discovery"] == 750  # four instruments: the useful one is searched for
 
 
 def test_two_laws_that_always_came_together_are_named():
@@ -370,8 +391,13 @@ def test_arms_of_a_trial_are_encoded():
     r = _run(df, ["arm"], treatment="enrolled", outcomes=["saved"])
     assert r.status == "credible", r.reason
     assert len(r.diagnostics["selected"]) == 2 and r.key_numbers["j_p"] is not None
-    # Before: "for one standard deviation more of arm = call and arm = letter taken together".
-    assert "where arm predicts one standard deviation more of enrolled (first stage" in r.reason
+    # Before: "where arm predicts one standard deviation more of enrolled". Now from the arm with
+    # the least of it to the arm with the most.
+    least, most = (100 * df.enrolled[df.arm == a].mean() for a in ("control", "call"))
+    assert r.reason.startswith(f"enrolled is {most - least:.2g} percentage points more common "
+                               "where arm is call instead of control (first stage F = ")
+    direct = r.key_numbers["direct_effect_to_explain"]
+    assert f"a direct effect of {direct:.2g} where arm is call instead of control" in r.reason
     assert "The values of arm agree about the effect (p = " in r.reason
     assert "None of" not in r.reason and "to check arm against" in r.reason
 
@@ -387,11 +413,12 @@ def test_sentences_about_yes_no_columns_speak_of_percentage_points():
         "age": rng.integers(18, 65, 2000)})
     r = _run(df, ["arm"], treatment="course", outcomes=["hired"])
     assert r.status == "credible" and 0.1 < r.key_numbers["tau"] < 0.5, r.reason
-    assert re.search(r"^course is \d\d(\.\d)? percentage points (more|less) common where "
-                     r"arm = (letter|nothing) \(first stage", r.reason)
+    assert re.search(r"^course is \d\d(\.\d)? percentage points more common where "
+                     r"arm is letter instead of nothing \(first stage", r.reason)
     assert re.search(r"the effect of course is \d\d(\.\d)? percentage points "
                      r"\(95% interval [\d.]+ to [\d.]+\), p", r.reason)
-    assert re.search(r"a direct effect of [\d.]+ percentage points where arm = \w+ \(", r.reason)
+    assert re.search(r"a direct effect of [\d.]+ percentage points where arm is letter instead of "
+                     r"nothing \(", r.reason)
 
 
 def test_a_weak_or_outcomeless_instrument_says_nothing_either_way():

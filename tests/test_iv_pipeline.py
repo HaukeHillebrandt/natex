@@ -265,3 +265,14 @@ def test_a_judge_works_as_an_instrument():
     assert res.search.selected == ["judge (other rows)"]
     assert res.estimate.n_groups == 40 and res.estimate.first_stage_F > 10
     assert abs(res.estimate.tau + 0.5) < 0.35 and res.estimate.ar_ci[0] < -0.5 < res.estimate.ar_ci[1]
+
+
+def test_the_dose_that_belongs_to_an_arm_names_no_draws():
+    # Before: three independent draws for 600 people, and no test with so few.
+    rng = np.random.default_rng(8)
+    arm = rng.choice(["none", "half", "full"], 600)
+    dose = pd.Series(arm).map({"none": 0.0, "half": 5.0, "full": 10.0})
+    df = pd.DataFrame({"arm": arm, "dose": dose, "score": 0.2 * dose + rng.normal(size=600)})
+    res = discover_instruments(df, "dose", ["arm"], outcome="score")
+    assert res.extras["level"].by_row
+    assert res.estimate.tau == pytest.approx(0.2, abs=0.05) and res.estimate.ar_p < 1e-6
