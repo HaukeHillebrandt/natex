@@ -451,7 +451,7 @@ Does it work on tables whose answer is known? Three scripts say how often:
 
 | Script | Question | Result |
 |---|---|---|
-| `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | PUBLISHED_SHORT |
+| `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | 8 of 13 found, two of them graded strong; [table](benchmarks/README.md) |
 | `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
 | `run_sweep_calibration.py` | Ten kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
 
