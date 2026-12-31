@@ -46,6 +46,7 @@ from natex.sweep.again import (
     clearest,
     in_stretches,
     look_again,
+    neighbours,
     other_groups,
     series_of,
 )
@@ -658,16 +659,14 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
     merged: list[Event] = []
     for e in sorted(out, key=lambda e: e.lead.p_value):
         t = e.lead
-        home = next((o for o in merged if o.lead.label == t.label and (
-            _same_place(o.lead, t) or (  # renamed to a group whose break is already known
-                t.group is not None and t.design == "did" == o.lead.design
-                and (o.lead.running, o.lead.group) == (t.running, t.group)
-                and t.target in {m.target for m in o.members} and not beyond(t, o.lead)))), None)
+        home = next((o for o in merged if o.lead.label == t.label and _same_place(o.lead, t)), None)
         if home is None:
             merged.append(e)
         else:
             home.members += e.members
             home.given = home.given or e.given
+            if home.lead.between is None and t.between is not None and home.lead.target == t.target:
+                home.lead = t  # it knows about the next break of this series
     return merged
 
 
@@ -690,6 +689,21 @@ def _of_a_group(table: ColumnTable, m: Test, kept: list[Event], rng) -> bool:
     return False
 
 
+def _same_time(a: Test, b: Test) -> bool:
+    return a.cutoff_ci[0] <= b.cutoff_ci[1] and b.cutoff_ci[0] <= a.cutoff_ci[1]
+
+
+def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
+    """Is ``t``, the break of a part of the group of ``e``, told with it? A part has a second
+    break of its own only if it shows among the rows on that side of the first."""
+    same = [m for m in e.members if m.target == t.target]
+    if not same or any(_same_time(t, m) for m in (e.lead, *same)):
+        return bool(same)
+    part = neighbours(t.cutoff, same) if t.design in AGAIN else t.between
+    return t.design in AGAIN and (part is None or not _ask_at(
+        table, t, rng.spawn(1)[0], 99, between=part).p_value <= 0.05)
+
+
 def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
     """Report the break of a group once, not again from every other point of view.
 
@@ -699,6 +713,7 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
     date, without the rows of the group whose break in the same variable is
     clearer, and it is kept only if it is still there. Of a group and its
     subgroup the larger one is reported, unless its break lives in the subgroup.
+    Every variable that broke is judged by itself.
 
     The same holds along a measured variable. There the break of a group comes first, since it
     was found not to be one of all rows (``_whose``).
@@ -715,26 +730,40 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
         if t.design in ("within", "its", "did", "policy"):
             mine = np.ones(table.n, dtype=bool) if t.group is None else _leavers(table, t)
             for o in [o for o in kept if o.lead.design in ("within", "did", "policy")
-                      and o.lead.running == t.running
-                      and t.target in {m.target for m in o.members}]:
+                      and o.lead.running == t.running]:
+                known = {m.target for m in o.members}
+                if known.isdisjoint(m.target for m in e.members):
+                    continue
                 theirs = _leavers(table, o.lead)
                 inside = (mine & theirs).sum()
-                same_time = (t.cutoff_ci[0] <= o.lead.cutoff_ci[1]
-                             and o.lead.cutoff_ci[0] <= t.cutoff_ci[1])
                 if t.group is not None and inside >= 0.95 * mine.sum():  # a part of their group
-                    drop = same_time
-                    if drop:
+                    left = [m for m in e.members if not _told_by(table, m, o, rng)]
+                    if not left and t.group != o.lead.group:
                         o.parts.append(t)
                 else:
-                    again = _ask_at(table.blank(t.target, theirs), t, rng.spawn(1)[0], 99)
-                    drop = not again.p_value <= 0.05
-                    if not drop and same_time and t.group is not None and \
-                            inside >= 0.95 * theirs.sum():  # they are only a part of this group
-                        e.parts += [o.lead, *o.parts]
-                        kept.remove(o)
-                        gone += 1
+                    larger = t.group is not None and inside >= 0.95 * theirs.sum()
+
+                    def lives(m: Test) -> bool:
+                        """Is the break still there without their rows?"""
+                        return m.target not in known or _ask_at(table.blank(
+                            m.target, theirs), m, rng.spawn(1)[0], 99).p_value <= 0.05
+
+                    left = e.members if not larger and e.lead.target in known and lives(
+                        e.lead) else [m for m in e.members if lives(m)]
+                    if left and larger:  # they are only a part of this group
+                        now = Event(min(left, key=lambda m: m.p_value), left)
+                        own = [m for m in o.members if not _told_by(table, m, now, rng)]
+                        if own:
+                            o.lead, o.members = min(own, key=lambda m: m.p_value), own
+                        else:
+                            e.parts += [o.lead, *o.parts]
+                            kept.remove(o)
+                            gone += 1
+                drop = not left
                 if drop:
                     break
+                if len(left) < len(e.members):
+                    e.lead, e.members = min(left, key=lambda m: m.p_value), left
         if drop:
             gone += 1
         else:
@@ -927,8 +956,9 @@ def sweep(
     shadows = [t for t in clear if t.between is None and t.design in AGAIN and not any(
         series_of(t) == series_of(o) and _same_place(t, o) for o in (*given, *hits))]
     if shadows:
-        notes.append(f"{len(shadows)} further breaks are gone once the clearer ones of the same "
-                     "series are taken into account, and are only listed in tests.csv")
+        notes.append(f"{_count(len(shadows), 'further break is', 'further breaks are')} gone once "
+                     "the clearer ones of the same series are taken into account: only listed in "
+                     "tests.csv")
     if len(events) > max_findings:
         notes.append(f"{len(events)} separate places with a break; followed up the "
                      f"{max_findings} clearest (all of them are in tests.csv)")
@@ -982,17 +1012,18 @@ def sweep(
     events = _who_moved(table, events, rng)
     events, mirrored = _without_mirrors(table, events, rng)
     if mirrored:
-        notes.append(f"{mirrored} breaks are mirror images of the findings (the variable that "
-                     "changed, used as the axis) and are only listed in tests.csv")
+        notes.append(f"{_count(mirrored, 'break mirrors', 'breaks mirror')} a finding (the "
+                     "variable that changed, used as the axis): only listed in tests.csv")
     events, shadowed = _without_shadows(table, events, rng)
     told = sum(_told_by_all(t, events) for t in common)
     shadowed += len(common) - told
     if told:
-        notes.append(f"{told} breaks were found in one group of rows, but all rows show them: "
-                     "they are told as breaks of all rows")
+        notes.append(f"{_count(told, 'break was', 'breaks were')} found in one group of rows, "
+                     "but all rows show it: told as a break of all rows")
     if shadowed:
-        notes.append(f"{shadowed} breaks are a finding seen from the other side (the remaining "
-                     "groups, a part of the group, or the total) and are only listed in tests.csv")
+        notes.append(f"{_count(shadowed, 'break is', 'breaks are')} a finding seen from another "
+                     "side (the other groups, a part of the group, or the total): only listed in "
+                     "tests.csv")
     events += quiet
     findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
                                max_findings, notes, targets)
@@ -1002,6 +1033,10 @@ def sweep(
                            ("linked", linked))
                           for t in group])
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
 
 def _keys(

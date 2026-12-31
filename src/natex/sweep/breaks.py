@@ -618,16 +618,11 @@ class BreakScanner:
         best = self._with_breaks(broken[kind], total)[:, use].min(axis=1)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
 
-    def _p(self, null: np.ndarray, gains: np.ndarray, k: float, tail: bool = True) -> float:
-        """The p-value of the better answer, with one break or with two. ``k`` parameters are
-        those of the curve; without ``tail`` it is only the share of ``null`` that gains more."""
-        out = [1.0]
-        for i, (sup, gain, tried) in enumerate(zip(null, gains, TRIED[self.most])):
-            if gain > 0:
-                stretch = self._size / max(self._size - k - 2 * (i + 1), 1.0)
-                out.append(tried * tail_p_value(sup, gain, stretch) if tail else (
-                    1 + int((sup >= gain).sum())) / (sup.size + 1))
-        return min(out)
+    def _p(self, null: np.ndarray, gain: float, k: float, breaks: int = 1) -> float:
+        """The p-value of what the best model with so many breaks gains over a smooth curve with
+        ``k`` parameters."""
+        stretch = self._size / max(self._size - k - 2 * breaks, 1.0)
+        return TRIED[self.most][breaks - 1] * tail_p_value(null, gain, stretch)
 
     def first_gains(self, ybars: np.ndarray) -> dict[str, np.ndarray]:
         """The gain of the best jump and of the best kink for every column of averages, from
@@ -728,42 +723,45 @@ class BreakScanner:
         for kind in kinds:
             bic1, aic1 = (self._with_breaks(broken[kind], total, c)[:, :, 0]
                           for c in ("bic", "aicc"))
+            still = bic0.min() - bic1.min(axis=1)  # against the most flexible curves too
             bic1 = bic1 + hidden
             gains = (bic0 + hidden).min() - bic1.min(axis=1)  # of one break and of two
-            # an S-curve has two bends, but it is one story
-            many = 2 if self.most == 2 and gains[1] > gains[0] and (
-                bic0.min() - bic1[1].min() > TWO_GAIN) else 1
-            gains = gains[:many]
-            best, at = best_of(bic1, many)
-            gain = float(gains.max())
-            p = p_sharp = 1.0  # a smooth curve is already the better description
-            pair = None
-            if gain > 0:
-                null = dict(kind=kind, i=self._looser(best), use=self._easy, most=many,
+
+            def attempt(k: int) -> tuple[float, float]:
+                """The p-values of k breaks, against null data that have the noise around them."""
+                best, at = best_of(bic1, k)
+                null = dict(kind=kind, i=self._looser(best), use=self._easy, most=k,
                             broken=(kind, at) if kind == "jump" else None)
-                sup = self._null_gain(y, rng=rng, b=first, **null)
+                gain, sup = gains[k - 1], self._null_gain(y, rng=rng, b=first, **null)[-1]
                 # more replicas for promising breaks, so that the tail is anchored far out
                 for enough, total_b in ((0.15, replicas), (0.02, 4 * replicas)):
-                    p, b = self._p(sup, gains, self._k[best], tail=False), sup.shape[1]
+                    p, b = (1 + int((sup >= gain).sum())) / (sup.size + 1), sup.size
                     if p > enough or total_b <= b:
                         break
-                    sup = np.c_[sup, self._null_gain(y, rng=rng, b=total_b - b, **null)]
-                p = p_sharp = min(1.0, self._p(sup, gains, self._k[best]))
-                if p <= 0.05:
-                    # the noise comes from the model with the break: around a smooth curve
-                    # that does not fit, the misfit itself would pass for noise
-                    i, there = best_of(aic1, many)
-                    hard = self._null_gain(y, kind, i, rng, max(199, first),
-                                           np.ones_like(self._easy), many,
-                                           curve=(int(aic0.argmin()), None), broken=(kind, there))
-                    still = bic0.min() - self._with_breaks(broken[kind], total)[:many, :, 0].min(
-                        axis=1)
-                    p_sharp = min(1.0, max(p, self._p(hard, still, self._k[best])))
-                    if many == 2:
-                        q = max(p, self._not_enough(y, kind, best_of(bic1, 1), (best, at), rng,
-                                                    max(replicas, 199), more))
-                        pair = tuple(self._result(kind, best, y, a, gain, q, p_sharp, beside=b)
-                                     for a, b in (at, at[::-1]))
+                    sup = np.r_[sup, self._null_gain(y, rng=rng, b=total_b - b, **null)[-1]]
+                p = min(1.0, self._p(sup, gain, self._k[best], k))
+                if p > 0.05:
+                    return p, p
+                # the noise comes from the model with the break: around a smooth curve
+                # that does not fit, the misfit itself would pass for noise
+                i, there = best_of(aic1, k)
+                hard = self._null_gain(y, kind, i, rng, max(199, first), np.ones_like(self._easy),
+                                       k, curve=(int(aic0.argmin()), None), broken=(kind, there))
+                return p, max(p, 1.0 if still[k - 1] <= 0 else min(
+                    1.0, self._p(hard[-1], still[k - 1], self._k[best], k)))
+
+            p, p_sharp = attempt(1) if gains[0] > 0 else (1.0, 1.0)
+            pair = None
+            # an S-curve has two bends, but it is one story
+            if self.most == 2 and gains[1] > max(gains[0], 0) and still[1] > TWO_GAIN:
+                p2, sharp2 = attempt(2)
+                p, p_sharp = min(p, p2), min(p_sharp, sharp2)
+                if p2 <= 0.05:
+                    best, at = best_of(bic1, 2)
+                    q = max(p2, self._not_enough(y, kind, best_of(bic1, 1), (best, at), rng,
+                                                 max(replicas, 199), more))
+                    pair = tuple(self._result(kind, best, y, a, float(gains[1]), q, sharp2,
+                                              beside=b) for a, b in (at, at[::-1]))
             best, at = best_of(bic1, 1)
             out[kind] = replace(self._result(kind, best, y, at[0], float(gains[0]), p, p_sharp),
                                 pair=pair)

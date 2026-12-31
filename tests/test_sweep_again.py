@@ -12,6 +12,7 @@ import pytest
 from natex.sweep.again import beyond, clearest, neighbours
 from natex.sweep.breaks import scan_breaks
 from natex.sweep.designs import Test as Asked
+from natex.sweep.did import _gap_scanner, group_series
 from natex.sweep.figures import lead_figure, support_figure
 from natex.sweep.runner import sweep
 
@@ -75,6 +76,20 @@ def test_an_s_curve_is_one_story_and_no_pair_of_bends():
         false += scan_breaks(t, y, rng, serial=True, most=2, kinds=("kink",),
                              replicas=199)["kink"].p_value <= 0.05
     assert false <= 5  # 3; and 7 if two bends are only held against curves without an S
+
+
+@pytest.mark.parametrize("seed", [31, 49])
+def test_a_clear_step_stays_clear_when_two_are_allowed(seed):
+    """One step is held against the noise around one step, not against that around the best two,
+    which happen to gain a little more here. That made the p-value more than four times larger."""
+    unit, year = (g.ravel() for g in np.meshgrid(np.arange(24), np.arange(1995.0, 2011.0)))
+    law = (unit < 6).astype(float)
+    rng = np.random.default_rng(seed)
+    y = (rng.normal(0, 2.5, 24)[unit] + rng.normal(0, 0.8, unit.size) + 3 * law * (year >= 2004))
+    gap = group_series(year, y, law, panel=True)
+    one, two = (_gap_scanner(gap, ("jump",), None, most=most).scan(
+        gap.difference, np.random.default_rng(0))["jump"].p_value for most in (1, 2))
+    assert one < 0.01 and two <= 1.3 * one
 
 
 @pytest.mark.parametrize("kind", ["jump", "kink"])
@@ -264,6 +279,17 @@ def test_a_law_that_comes_in_two_waves():
     late = first if first.test.without else second  # the clearest wave is found first
     assert len(late.test.without) == 5 and late.effect.ci[0] < 2 < late.effect.ci[1]
     assert "5 of the others changed at another date and are left out: S" in late.sentence
+
+
+def test_a_part_of_a_group_may_break_once_more():
+    """Two states break in 1987. That one of them seems to do so a year late in some columns is
+    no second event (test_only_a_date_that_somebody_named_is_called_named), but 1996 is."""
+    unit, year = (g.ravel() for g in np.meshgrid(np.arange(20), np.arange(1970, 2005)))
+    y = unit / 5 + 6 * (np.isin(unit, (3, 7)) & (year >= 1987)) + 6 * (
+        (unit == 3) & (year >= 1996)) + np.random.default_rng(2).normal(0, 1, unit.size)
+    out = sweep(pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": year, "y": y}),
+                designs=["did"])
+    assert ("state = S03", 1996) in {(f.test.group, f.test.cutoff) for f in out.findings}
 
 
 def test_one_break_is_one_finding():
