@@ -929,7 +929,7 @@ def amounts(table: ColumnTable, rel, r: Variable, chosen: Iterable[Variable] | N
             unit = table.panel.unit
             if chosen is None and lasting(
                     r.values, v.values, held(table, r.key, v.key, unit)) < LASTS:
-                left.setdefault(f"what a {unit} had at first says little about what it has later",
+                left.setdefault(f"what every {unit} had at first says little about what it has later",
                                 []).append(v.key)
                 continue
         if unit is None and chosen is None and _ranks(v):
