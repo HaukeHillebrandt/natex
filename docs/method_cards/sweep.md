@@ -156,7 +156,10 @@ policies are corrected as families of their own.
 1. **Follow up.** The cutoff was found in one column. All other columns are tested at that
    exact point. Their values played no part in choosing it, so there is no search to pay for.
 2. **Compare.** At a date, which groups moved and which did not? The latter become the
-   comparison group, and an interrupted time series becomes a difference-in-differences.
+   comparison group, and an interrupted time series becomes a difference-in-differences. Each
+   column that broke at the date is asked by itself, first next to the date and, where few rows
+   are near it, over the whole course of the groups. Cells with several names ("Industry,
+   Academia") are searched name by name, and compared as whole cells, which do not overlap.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves
    the others, all others leave it. Such mirror images are dropped.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
