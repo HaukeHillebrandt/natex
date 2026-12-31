@@ -438,6 +438,21 @@ def test_an_attribute_names_the_group_when_it_fits():
     assert hits >= 9
 
 
+@pytest.mark.parametrize("n_units", [50, 1100])
+def test_names_of_units_are_a_way_of_their_own_to_name_a_group(n_units):
+    """Next to a region, names of 50 states made the search random, and 1,100 names ended in an
+    OverflowError: every set of names was combined with every set of regions."""
+    names = np.array([f"n{i:04d}" for i in np.random.default_rng(0).permutation(n_units)])
+    region = np.array(list("NESW"))[np.arange(n_units) % 4]
+    ds = unit_panel(lambda u, y, rng: (u % 7 == 3) & (y >= 2003), n_units=n_units, periods=6,
+                    name=names, region=region)
+    top = scan(ds).discoveries[0]
+    assert top.subset_values == {"name": sorted(names[np.arange(n_units) % 7 == 3])}
+    in_a_region = unit_panel(lambda u, y, rng: (u % 4 == 1) & (y >= 2003), n_units=n_units,
+                             periods=6, name=names, region=region)
+    assert scan(in_a_region).discoveries[0].subset_values == {"region": ["E"]}
+
+
 def test_the_answer_does_not_depend_on_the_random_seed():
     def policy(u, y, rng):
         return rng.random(u.size) < np.where((u % 4 < 2) & (y >= 2008), 0.6, 0.3)

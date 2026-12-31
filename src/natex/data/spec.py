@@ -12,20 +12,27 @@ from pydantic import BaseModel, model_validator
 
 from natex.data.files import read_table
 from natex.data.levels import in_numbers, in_other_words, made_from, other_values
-from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
+from natex.data.parse import (
+    code_text, counts_rows, is_calendar_counter, is_code, typed_frame,
+)
 
 MOST_VALUES = 10  # of a category among the controls; and at least 20 rows per value
+MOST_NAMES = 0.9  # as many values per row: such a column names the rows, not a group
 
 
 def group_columns(df: pd.DataFrame, columns: list[str], time: str, unit: str | None) -> list[str]:
-    """The columns that can say who was treated: known for every row, and telling no time."""
-    clocks = {*time.split(" + ")}
+    """The columns that can say who was treated: known for every row, telling no time, and no
+    name or number of single rows."""
+    no_group = {*time.split(" + ")}
     for c in columns:
-        if pd.api.types.is_numeric_dtype(df[c]) and is_calendar_counter(
-            c, df[c].to_numpy(dtype=float, na_value=np.nan)
-        ):
-            clocks.add(c)
-    return [c for c in columns if c in (time, unit) or c not in clocks and df[c].notna().all()]
+        number = pd.api.types.is_numeric_dtype(df[c])
+        x = df[c].to_numpy(dtype=float, na_value=np.nan) if number else None
+        if number and is_calendar_counter(c, x):
+            no_group.add(c)
+        elif not number or is_code(c, x) or counts_rows(x):
+            if df[c].nunique() > MOST_NAMES * len(df):
+                no_group.add(c)
+    return [c for c in columns if c in (time, unit) or c not in no_group and df[c].notna().all()]
 
 
 class DatasetSpec(BaseModel):

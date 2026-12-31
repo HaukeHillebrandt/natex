@@ -400,6 +400,8 @@ def test_from_csv_reads_the_same_roles(tmp_path):
     ds = Dataset.from_csv(tmp_path / "t.csv", treatment="group = treated")
     assert ds.spec.forcing == ["score", "age"]
     assert ds.spec.covariates == ["score", "region", "org", "name", "firm_id", "age"]
-    # a search for the treated group takes the complete columns, so that no row is lost
+    # a search for the treated group takes the complete columns, so that no row is lost, and
+    # leaves out what names or numbers every single row
+    df.to_csv(tmp_path / "t.csv")
     did = Dataset.from_csv(tmp_path / "t.csv", treatment="group = treated", forcing=[], time="score")
-    assert did.n == 400 and did.spec.covariates == ["score", "region", "org", "name", "firm_id"]
+    assert did.n == 400 and did.spec.covariates == ["score", "region", "org", "firm_id"]

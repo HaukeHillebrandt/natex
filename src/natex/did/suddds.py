@@ -331,11 +331,13 @@ def _naming_cost(included: list[np.ndarray]) -> float:
 
 
 def _levels(panel: CategoricalPanel) -> list[CategoricalPanel]:
-    """The two ways to name a group: by lasting attributes, or unit by unit."""
+    """The ways to name a group: by lasting attributes, by names of units, or unit by unit."""
     if panel.unit_name not in panel.dim_names or panel.m < 2:
         return [panel]
     unit = panel.dim_names.index(panel.unit_name)
-    return [panel.select([j for j in range(panel.m) if j != unit]), panel.select([unit])]
+    names = [j for j, k in enumerate(panel.dim_sizes) if j != unit and k > panel.unit_values.size / 2]
+    shared = [j for j in range(panel.m) if j not in (unit, *names)]
+    return [panel.select(dims) for dims in (shared, *([j] for j in names), [unit]) if dims]
 
 
 def _own_policy(panel: CategoricalPanel) -> np.ndarray:
@@ -363,7 +365,7 @@ class _Groups:
     @classmethod
     def enumerate(cls, panel: CategoricalPanel) -> _Groups | None:
         """All conjunctions of value sets, or None when there are too many."""
-        if panel.m == 0 or np.prod([2.0**k - 1.0 for k in panel.dim_sizes]) > _MAX_SETS:
+        if panel.m == 0 or np.prod([2.0 ** min(k, 99) - 1.0 for k in panel.dim_sizes]) > _MAX_SETS:
             return None
         first = np.unique(panel.profile_id, return_index=True)[1]
         sets = [_nonempty_value_subsets(k) for k in panel.dim_sizes]

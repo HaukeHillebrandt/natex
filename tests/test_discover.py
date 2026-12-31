@@ -380,6 +380,29 @@ def test_issue_7_the_search_is_given_treatment_and_running_variables_only():
         assert ds.y is None and ds.spec.covariates == rec.candidate.forcing
 
 
+@pytest.mark.parametrize("extra", [
+    lambda rng: {"Unnamed: 0": np.arange(600)},  # the row number that pandas saves
+    lambda rng: {"person": [f"p{i:04d}" for i in rng.permutation(600)]},
+    lambda rng: {"age": np.where(np.arange(600) < 60, np.nan, rng.integers(18, 65, 600))},
+])
+def test_the_group_of_a_plan_is_none_of_single_rows_or_of_a_column_with_gaps(extra):
+    """The row number was named as the treated group ("Unnamed: 0: 74.875"), a name per person
+    ended in "sigma2 must be finite and > 0", and gaps in an age cost their rows."""
+    rng = np.random.default_rng(3)
+    region, year = np.sort(rng.integers(0, 12, 600)), rng.integers(2000, 2012, 600)
+    df = pd.DataFrame({
+        "region": [f"r{i:02d}" for i in region], "year": year, "wage": rng.normal(size=600),
+        "training": rng.random(600) < 0.2 + 0.6 * ((region < 3) & (year >= 2006))} | extra(rng))
+    data = Dataset(df, DatasetSpec(treatment="training", outcome="wage", forcing=[],
+                                   covariates=["region"]))
+    plan = SearchPlan(candidates=[
+        DesignCandidate(design="did", treatment="training", outcome="wage", time="year")])
+    rep = discover(data, design="did", search_plan=plan, rng=rng, budget={"q": 9})
+    assert (rep.configs[0].status, rep.configs[0].n_rows_used) == ("scanned", 600)
+    assert rep.best().summary["subset_values"] == {"region": ["r00", "r01", "r02"]}
+    assert rep.best().summary["t0"] == 2006
+
+
 def test_issue_30_foreign_outcome_missingness_never_truncates_scan_rows():
     """Issue #30: a foreign outcome in the bound spec's covariates listwise-
     deleted rows at Dataset CONSTRUCTION, before the issue-#7 leak guard could

@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.levels import in_other_words, made_from, other_values
-from natex.data.spec import Dataset, DatasetSpec
+from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel, fixed_attributes
@@ -462,8 +462,9 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
 
     rdd: treatment and running variables only, so that no other column can enter the
     search or cost rows. did: the bound Dataset when the candidate equals its spec, else a
-    rebuilt one with every other column as covariate, minus every OTHER candidate's outcome
-    (issue #7), which would feed the background model and delete rows.
+    rebuilt one with every other column that can name a group
+    (:func:`natex.data.spec.group_columns`) as covariate, minus every OTHER candidate's
+    outcome (issue #7), which would feed the background model.
 
     Rebuilds start from ``data.df_input`` (issue #30): the bound Dataset already dropped
     rows for ITS covariates at construction.
@@ -490,7 +491,8 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
         return Dataset(data.df_input,
                        spec.model_copy(update={"covariates": kept, "forcing": forcing}))
     reserved = {c.treatment, c.outcome} | foreign_outcomes
-    covariates = [col for col in data.df_input.columns if col not in reserved]
+    covariates = group_columns(data.df_input, [
+        col for col in data.df_input.columns if col not in reserved], c.time, c.unit)
     if c.unit is not None:
         covariates = fixed_attributes(data.df_input, c.unit, covariates)
     return Dataset(data.df_input, DatasetSpec(

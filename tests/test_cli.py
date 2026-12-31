@@ -486,6 +486,32 @@ def test_issue_37_did_nan_randomization_p_prints_refusal(tmp_path):
     assert "only 3 usable placebos" in dd["p_refusal"]
 
 
+@pytest.mark.parametrize("first", ["", "person"])
+@pytest.mark.parametrize("unit", [None, "id"])
+def test_discover_did_names_the_regions_and_not_the_rows(first, unit, tmp_path):
+    """Take-up rises in three of 12 regions, and the file is sorted by region. With the row number
+    that pandas saves, the treated group was "Unnamed: 0: 149.875", the first quarter of the
+    file. 1,200 names ended in an OverflowError, and so did a panel that has ids and names."""
+    rng, years = np.random.default_rng(1), np.arange(2000, 2012)
+    who = np.arange(1200) if unit is None else np.repeat(np.arange(1100), 4)
+    region = np.sort(rng.integers(0, 12, who.max() + 1))[who]
+    year = rng.choice(years, 1200) if unit is None else np.tile(years[4:8], 1100)
+    d = pd.DataFrame({"region": [f"r{i:02d}" for i in region], "year": year})
+    d["training"] = (rng.random(len(d)) < 0.2 + 0.6 * ((region < 3) & (year >= 2006))).astype(int)
+    if unit is not None:
+        d.insert(0, "id", who)
+    if first:
+        d.insert(0, first, [f"p{i:05d}" for i in rng.permutation(5000)[who]])
+    d.to_csv(tmp_path / "people.csv", index=not first)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "people.csv"), "--design", "did", "--treatment", "training",
+        "--time", "year", *(["--unit", unit] if unit else []), "--q", "9", "--seed", "0",
+        "--out", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    top = json.loads((tmp_path / "out" / "results.json").read_text())["did"]["discoveries"][0]
+    assert (top["subset_values"], top["t0"]) == ({"region": ["r00", "r01", "r02"]}, 2006)
+
+
 @pytest.mark.parametrize("ends", [False, True])
 def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
     """8 of 24 states start, or end, a law that adds 3. The command and the paper reported -3 for
