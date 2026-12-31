@@ -4,6 +4,7 @@ Rates quoted in comments are shares of simulated tables, before and after the re
 """
 
 import importlib.util
+import re
 import tracemalloc
 from types import SimpleNamespace
 
@@ -39,7 +40,7 @@ def _table(rng, n=2000, effect=1.0, jump=3.2, columns=2):
     return df
 
 
-def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None):
+def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None, outcome="income"):
     """What the discontinuity family hands over: its designs, and the table with every running
     variable that the grant leaves alone. ``also`` are other columns that jump at the cutoff,
     ``p_values`` those of the outcomes."""
@@ -56,7 +57,7 @@ def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None):
     ) for low, c, high in zip(
         (-np.inf, *cutoffs[:-1]), cutoffs, (*cutoffs[1:], np.inf), strict=True)]
     return {"rdd": {"designs": designs, "ds": Dataset(df, DatasetSpec(
-        treatment="grant", outcome="income", forcing=running, covariates=running))}}
+        treatment="grant", outcome=outcome, forcing=running, covariates=running))}}
 
 
 def _run(df, given=None, seed=0, **declared):
@@ -330,6 +331,17 @@ def test_a_rule_without_exceptions_leaves_nothing_to_compare():
     assert r.status == "inconclusive"
     assert "hardly any rows alike" in r.reason and "score" in r.reason
     assert not art
+
+
+def test_a_yes_no_outcome_is_told_in_percentage_points():
+    """Before: "hired is 0.36 higher with grant than without ... correct the difference to 0.2"."""
+    df = _table(np.random.default_rng(33), n=3000)
+    df["hired"] = (df.pop("income") > 0.5).astype(int)
+    r, _ = _run(df, _given(df, outcome="hired"), treatment="grant", outcomes=["hired"])
+    assert r.status == "design" and 0.1 < r.key_numbers["effect"] < 0.6, r.reason
+    assert re.search(r"hired is \d\d percentage points more common with grant than without\. The "
+                     r"jumps at \d places along score = 0.2 correct the difference to [\d.]+ "
+                     r"percentage points \(95% interval [\d.]+ to [\d.]+\), ", r.reason), r.reason
 
 
 def test_a_rule_in_two_columns_is_followed_along_its_whole_line():

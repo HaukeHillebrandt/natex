@@ -14,6 +14,7 @@ from natex.intake.analyst import IntakeReport, outcome_candidates
 from natex.intake.profiler import mechanical_step_column
 from natex.survey.registry import DeclaredInputs
 from natex.validate.placebo import _holm
+from natex.words import format_number
 
 
 ALPHA = 0.05  # verdict gate for scan/kink/bunching p-values
@@ -86,6 +87,12 @@ def scanless_result(family: str, rep: DiscoverReport, diagnostics: dict) -> Fami
         family=family, status="inconclusive", reason=reason, diagnostics=diagnostics,
         no_figure_reason=f"no figure: no {family} configuration scanned",
     )
+
+
+def size_text(x: float, yes_no: bool, unit: str = " percentage points") -> str:
+    """The size of a change in words. A yes/no column changes by percentage points, of which more
+    than two digits say nothing."""
+    return format_number(float(f"{100 * x:.2g}")) + unit if yes_no else format_number(x)
 
 
 def outcome_columns(

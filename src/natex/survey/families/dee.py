@@ -28,6 +28,7 @@ from natex.survey.families.common import (
     NO_OUTCOME_REASON,
     FamilyResult,
     outcome_columns,
+    size_text,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.columns import ColumnTable
@@ -144,12 +145,15 @@ def _names(names: list[str], most: int = 3) -> str:
 
 
 def _explain(a: dict, treatment: str, alike: str, share: float, where: str,
-             n_outcomes: int) -> str:
-    """What the rows seem to say, what the jumps make of it, and what is left."""
+             n_outcomes: int, yes_no: bool) -> str:
+    """What the rows seem to say, what the jumps make of it, and what is left. ``yes_no`` is
+    about the outcome."""
     partly = f" ({share:.0%} of the rows have such a counterpart)" if share < 0.9 else ""
     allowing = f", allowing for {n_outcomes} outcomes" if n_outcomes > 1 else ""
-    size, way = format_number(abs(a["plain"])), "higher" if a["plain"] > 0 else "lower"
-    effect, low, high = (format_number(a[key]) for key in ("effect", "ci_low", "ci_high"))
+    way = ("more common" if yes_no else "higher") if a["plain"] > 0 else (
+        "less common" if yes_no else "lower")
+    size, effect = (size_text(x, yes_no) for x in (abs(a["plain"]), a["effect"]))
+    low, high = (size_text(a[end], yes_no, "") for end in ("ci_low", "ci_high"))
     return (
         "A check of the discontinuity result, not separate evidence: among rows alike in "
         f"{alike}{partly}, {a['outcome']} is {size} {way} with {treatment} than without. "
@@ -293,7 +297,9 @@ def run_dee(
         average={"plain": main["plain"], "effect": main["effect"],
                  "low": main["ci_low"], "high": main["ci_high"]},
     )
-    reason = _explain(main, treatment, _names(alike), share, where, len(outcomes))
+    seen = np.unique(data.df[outcome].dropna())
+    reason = _explain(main, treatment, _names(alike), share, where, len(outcomes),
+                      set(seen) <= {0.0, 1.0})
     if also := [c for c in moved if c not in outcomes]:
         reason += (f" Rows were not made alike in {_names(sorted(also))}, because that may be an "
                    f"effect of {treatment}.")

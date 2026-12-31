@@ -29,6 +29,7 @@ from natex.survey.families.common import (
     FamilyResult,
     declared_outcomes,
     outcome_columns,
+    size_text,
     time_like_columns,
     treatment_columns,
 )
@@ -52,21 +53,12 @@ def _p(p: float) -> str:
     return "p < 0.0001" if p < 0.0001 else f"p = {p:.2g}"
 
 
-def _number(x: float, flag: bool) -> str:
-    """In percentage points for a yes/no column; more than two digits of those say nothing."""
-    return format_number(float(f"{100 * x:.2g}") if flag else x)
-
-
-def _size(x: float, flag: bool) -> str:
-    return _number(x, flag) + " percentage points" * flag
-
-
 def _estimate(pair: Pair, est: IVEstimate) -> str:
     """The estimate with its Anderson-Rubin interval."""
-    tau = _size(est.tau, pair.y_flag)
+    tau = size_text(est.tau, pair.y_flag)
     if est.ar_kind != "interval":
         return f"{tau} (the data set no limit to it)"
-    low, high = (_number(end, pair.y_flag) for end in est.ar_ci)
+    low, high = (size_text(end, pair.y_flag, "") for end in est.ar_ci)
     return f"{tau} (95% interval {low} to {high})"
 
 
@@ -102,7 +94,7 @@ def _first_stage(pair: Pair, study: InstrumentStudy) -> str:
     draws = f"{stage.relation.n:,} rows" if study.level.by_row else (
         f"{stage.relation.n_groups:,} independent draws, because {study.level.how}")
     within = f" in the same {study.within}" if study.within else ""
-    return (f"{pair.treatment} is {_size(abs(size), pair.t_flag)} {way} {_step(pair)}{within} "
+    return (f"{pair.treatment} is {size_text(abs(size), pair.t_flag)} {way} {_step(pair)}{within} "
             f"(first stage F = {format_number(stage.relation.f)}, {draws}).")
 
 
@@ -122,7 +114,7 @@ def _limits(pair: Pair, explain: bool) -> str:
         text += f"The {who} agree about the effect ({_p(est.j_p)}). "
     text += f"No table can show that {pair.treatment} is the only way from {z} to {y}"
     if explain:
-        text += (f": a direct effect of {_size(pair.explains_away, pair.y_flag)} {_step(pair)} "
+        text += (f": a direct effect of {size_text(pair.explains_away, pair.y_flag)} {_step(pair)} "
                  f"({format_number(pair.explains_away / pair.outcome_sd)} standard deviations of "
                  f"{y}) would be enough to explain the result away")
     return text + "."
@@ -188,7 +180,7 @@ def _judge(
     if pair.problem:
         return "inconclusive", f"But {pair.problem}, so nothing follows about the effect of {t}."
     if pair.contradictory:
-        alone = [f"{name} alone gives {_size(e.tau, pair.y_flag)}"
+        alone = [f"{name} alone gives {size_text(e.tau, pair.y_flag)}"
                  for name, e in one_by_one(pair).items()]
         return "null", (
             f"But {f'the values of {z}' if moves == 'moves' else 'the instruments'} contradict "
@@ -220,7 +212,7 @@ def _judge(
             f"But {z} {moves} {t} more than the yes/no column {y}, so it is open which of the two "
             f"is the treatment. Declare the treatment. {_limits(pair, False)}")
     if pair.excess:
-        least = _size(min(map(abs, est.ar_ci)), pair.y_flag)
+        least = size_text(min(map(abs, est.ar_ci)), pair.y_flag)
         if pair.excess == "impossible":
             low, high = map(format_number, (others[y].min(), others[y].max()))
             return "null", (
