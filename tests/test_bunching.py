@@ -289,3 +289,14 @@ def test_a_pile_is_found_in_sizes_over_many_orders_of_magnitude():
     x[go] = 1e25 * (1 - rng.exponential(0.03, go.sum()))
     e = find_pile(x, rng)
     assert e.p_value < 0.01 and e.threshold == 1e25 and e.side == "below"
+
+
+def test_how_clear_a_pile_is_does_not_depend_on_the_random_numbers():
+    """Its p-value lies so far out that nobody sees it directly. Told from the twenty largest of
+    199 replicas it was up to thirty times too small, about 3 in 10,000 with 40,000 of them."""
+    rng = np.random.default_rng(2)
+    pay = rng.lognormal(np.log(38_000), 0.45, 3000)
+    go = (pay > 40_000) & (pay < 44_800) & (rng.random(3000) < 0.5)
+    pay[go] = 40_000 - rng.exponential(480, go.sum())
+    p = [find_pile(pay.round(0), np.random.default_rng(seed)).p_value for seed in range(8)]
+    assert min(p) > 3e-5 and max(p) < 3e-3

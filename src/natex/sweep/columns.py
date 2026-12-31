@@ -167,6 +167,8 @@ class ColumnTable:
     pairs: np.ndarray | None = None  # unit of every row when units are seen twice, -1 unknown
     arms: dict[str, Arms] = field(default_factory=dict)  # settings that the caller says were assigned
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
+    whole: ColumnTable | None = None  # the table of which this one is a stretch, see ``between``
+    ends: tuple[float, float] = (-np.inf, np.inf)  # its first and its last place in that table
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
 
@@ -179,22 +181,30 @@ class ColumnTable:
         be mistaken for a part of the season.
 
         In a panel in which units come and go they are followed one by one: a cheap new city
-        lowers the average rent, but no rent fell.
+        lowers the average rent, but no rent fell. The season of a stretch is that of the whole
+        table, with a jump at both ends.
         """
+        if self.whole is not None:
+            return self.whole._along_all(running, target, group, break_at, self.ends)
+        return self._along_all(running, target, group, break_at, self.ends)
+
+    def _along_all(self, running: str, target: str, group: str | None,
+                   break_at: tuple[float, str] | None, ends: tuple[float, float]) -> Variable:
         r, v = self[running], self[target]
         if r.kind != "time" or r.key == v.key:
             return v
         if r.key not in self._cycles:
             self._cycles[r.key] = cycles_of(r.key, r.values, r.transform == "date")
-        asked = r.key, v.key, group, break_at
+        asked = r.key, v.key, group, break_at, ends
         if asked not in self._along:
             if len(self._along) >= 32:
                 self._along.clear()
-            shape = None
+            shapes = steps_at(r.values, ends)
             if break_at is not None:
                 u = r.values - break_at[0]
-                shape = np.where(np.isfinite(u), (u >= 0) if break_at[1] == "jump"
-                                 else np.clip(u, 0, None), np.nan)
+                shapes.append(np.where(np.isfinite(u), (u >= 0) if break_at[1] == "jump"
+                                       else np.clip(u, 0, None), np.nan))
+            shape = np.stack(shapes) if shapes else None
             flag = None if group is None else self[group].values
             if self.panel is not None and self.panel.time == r.source and (
                     v.source not in (self.panel.unit, *self.cells)):
@@ -378,7 +388,7 @@ class ColumnTable:
                         if len({x for x in a[rows] if x is not None}) > 1},
             units={k: ids[rows] for k, ids in self.units.items()},
             names={k: who[rows] for k, who in self.names.items()},
-            records=cut(self.records), combined=[], copies={}, arms={},
+            records=cut(self.records), combined=[], copies={}, arms={}, whole=None,
             products={k: pq for k, pq in self.products.items() if keys.issuperset({k, *pq})},
             pairs=None if self.pairs is None else self.pairs[rows], _cycles={}, _along={})
 
@@ -387,7 +397,22 @@ class ColumnTable:
         old = self[key]
         new = replace(old, values=np.where(rows, np.nan, old.values))
         return replace(self, variables=[new if v is old else v for v in self.variables],
+                       whole=None if self.whole is None else self.whole.blank(key, rows),
                        _along={}, _cycles={})  # both are read off the axis
+
+    def between(self, key: str, first: float, last: float) -> ColumnTable:
+        """The stretch from ``first`` to ``last`` along ``key``: further away nothing counts,
+        because the series that is looked at breaks at both ends."""
+        x = self[key].values
+        with np.errstate(invalid="ignore"):
+            part = self.blank(key, ~((x >= first) & (x <= last)))
+        return replace(part, whole=self, ends=(first, last))
+
+
+def steps_at(x: np.ndarray, ends: tuple[float, float]) -> list[np.ndarray]:
+    """The shape of a jump at both ends of a stretch along ``x``; none where it is open."""
+    return [np.where(np.isfinite(x), after, np.nan) for end, after in (
+        (ends[0], x >= ends[0]), (ends[1], x > ends[1])) if np.isfinite(end)]
 
 
 def rows_needed(n: int) -> int:

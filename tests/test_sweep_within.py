@@ -262,7 +262,8 @@ def test_curves_and_levels_that_differ_by_group_are_no_breaks():
                            "passed": rng.random(n) < 1 / (1 + np.exp(1.5 - 0.5 * g - 0.5 * curve))})
         table = build_table(df)
         (job,) = [j for j in plan(table, running=["x"], designs=["within"]) if len(j.groups) == 4]
-        p += [t.p_value for t in run_job(table, job, rng, replicas=99)]
+        # an answer that consists of two breaks has a line for each of them, but is one answer
+        p += [t.p_value for t in run_job(table, job, rng, replicas=99) if t.between is None]
     p = np.array(p)
     assert p.size == 150 and np.isfinite(p).all()
     assert (p <= 0.05).mean() <= 0.08 and (p <= 0.01).mean() <= 0.03

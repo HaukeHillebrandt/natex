@@ -1,8 +1,8 @@
 # Method card: the exhaustive search (`natex sweep`)
 
-**Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `season`, `did`, `subset`,
-`feasts`, `trial`, `local`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`,
-pages in `natex.sweep.report`.
+**Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
+`subset`, `feasts`, `trial`, `local`, `findings`, `refusals`, `runner`), figures in
+`natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
@@ -57,24 +57,27 @@ smallest p-value of the K groups that could be searched, times K. Groups come fr
 2 to 12 levels and from yes/no columns, with at least 100 rows each (in a panel also 12 units,
 which must stay in their group), 24 groups at most. The break belongs to the group only if its
 difference to all other rows breaks there too, with a p-value multiplied by the number of all
-groups tried. Otherwise it is told once, as a break of all rows. In 40 made-up tables with 3,000
-rows, where a share rises from 15% to 55% in one of five regions, it is reported there in 19 and
-listed as weak in 13 more (within 4 points of the cutoff), and never in a wrong region. Among all
-rows it was reported in 0 of 20. A jump of 0.9 SD in all rows was given to a group in 2 of 100
-tables.
+groups tried. Otherwise it is told once, as a break of all rows. Then the groups that are left are
+asked again: each may have a limit of its own. In 40 made-up tables with 3,000 rows, where a share
+rises from 15% to 55% in one of five regions, it is reported there in 19 and listed as weak in 13
+more (within 4 points of the cutoff), and never in a wrong region. Among all rows it was reported
+in 0 of 20. A jump of 0.9 SD in all rows was given to a group in 2 of 100 tables.
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
 out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does:
 at which date do which units change in the same direction while the rest does not? The best set is
-found by sorting the units by their change (Neill 2012), so no combination is left out. The p-value
-comes from the same panel with its yearly shocks in random order. A single unit that jumps is no
-group; that is a question of its own (`did`). The group that is found is then tested and checked
-like one that somebody named. It goes by the name of a column that describes it ("region = East"),
-or else by the names of its units. In 500 made-up
-panels each of 16 units over 20 years in which no group moves, p ≤ .05 comes up in 0.6% (independent
-years), 1.4% (years that carry on), 5.8% (random walks), 8.2% (half of the units jump, each at its
-own date) and 11.8% (three years with four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2%
-and 2.6% (`benchmarks/run_test_calibration.py`).
+found by sorting the units by their change (Neill 2012), so no combination is left out. The
+p-value comes from the same panel with its yearly shocks in random order. A single unit that jumps
+is no group; that is a question of its own (`did`). The group that is found is then tested and
+checked like one that somebody named. It goes by the name of a column that describes it ("region =
+East"), or else by the names of its units. Then the units that are left are asked again: a law
+often comes in waves. Units that changed at another date are no comparison for the others. Two
+waves of about the same size can hide each other, since a panel in which groups jump now and then
+has no quiet years to compare with. In 500 made-up panels each of 16 units over 20 years in which
+no group moves, p ≤ .05 comes up in 0.6% (independent years), 1.4% (years that carry on), 5.8%
+(random walks), 8.2% (half of the units jump, each at its own date) and 11.8% (three years with
+four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2% and 2.6%
+(`benchmarks/run_test_calibration.py`).
 
 **Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
 New Year follow the moon, so the same day of the year comes with the feast and without it, and
@@ -103,22 +106,22 @@ with unequal shares), 2,000 of each: 1.9% to 4.8% of the p-values are at most .0
 1.0% are at most .01. If a column reads like a treatment ("arm", "placebo", "treated") and nobody
 said so, a note in the report asks.
 
-**Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
-measurement. A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the
-yes/no column that it stands for. If only the year of its start is recorded, `first.treat = 2004`
-in all rows of a county, it becomes `first.treat = reached`. A limit that moves, such as a
-drinking age of 18, then 21, becomes "minage rises". A yes/no column is a law where the units are places (states, counties,
-countries) and at most one step in seven changes it; people and firms also choose such things
-for themselves. All of these are treatments for the `policy` design and never outcomes, and
-they are no groups for `did`: a group is made of units that belong to it all the time.
-A tax holiday or a lockdown starts and ends, in the same periods wherever it applies. The effect
-is then the average while it is in force, later periods serve as no comparison, and what is left
-after the end is a check of its own ("gone afterwards"). A column that comes and goes at any
-time (employed, at war) is no rule unless somebody names it with `groups`. On 6,000 made-up
-panels without an effect 3.3% of the p-values are at most .05 and 0.4% at most .01
-(`benchmarks/run_test_calibration.py`).
-An outcome that never moves by itself where no policy is in force cannot show an effect either:
-executions per head are zero wherever nobody is executed, so they "rise once executions rise".
+**Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a measurement.
+A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the yes/no column
+that it stands for. If only the year of its start is recorded, `first.treat = 2004` in all rows of
+a county, it becomes `first.treat = reached`. A limit that moves, such as a drinking age of 18,
+then 21, becomes "minage rises". A yes/no column is a law where the units are places (states,
+counties, countries) and at most one step in seven changes it; people and firms also choose such
+things for themselves. All of these are treatments for the `policy` design and never outcomes, and
+they are no groups for `did`: a group is made of units that belong to it all the time. A tax
+holiday or a lockdown starts and ends, in the same periods wherever it applies. The effect is then
+the average while it is in force, later periods serve as no comparison, and what is left after the
+end is a check of its own ("gone afterwards"). A column that comes and goes at any time (employed,
+at war) is no rule unless somebody names it with `groups`. On 6,000 made-up panels without an
+effect 3.3% of the p-values are at most .05 and 0.4% at most .01
+(`benchmarks/run_test_calibration.py`). An outcome that never moves by itself where no policy is
+in force cannot show an effect either: executions per head are zero wherever nobody is executed,
+so they "rise once executions rise".
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
@@ -255,6 +258,20 @@ week in daily data) is recognised by a repeated-measures F test at the 1% level 
 after a smooth trend over at least three turns, and is subtracted; for a group, once for
 everybody and once for its gap to the others. When a finding is measured, season and break are
 estimated together, because a season estimated alone absorbs a part of the break.
+
+**More than one break.** A crisis has a beginning and an end, and two laws have two dates. Such
+breaks hide each other from a search that can only imagine one: next to the first, no curve with a
+break at the second describes the data well. So the scan also tries two breaks of the same kind,
+if they describe the data better than any single one, and better than every smooth curve by 3 BIC
+points (an S-curve has two bends, but it is one story). The p-value of "there is a break" pays for
+both attempts (times 1.25 for one, times 5 for two), and a second test asks whether one break is
+not enough: its null data have the one break and a smooth curve. Only if both are clear are two
+breaks told. Then `again` looks on both sides of every break for further ones, until nothing new
+turns up, with false alarms kept at 5% as in every other family. Each break is measured with the
+rows between its two neighbours and nothing else, and the report says so: what lies beyond the
+next break would be measured against the wrong level. A place that a rule or a person fixed in
+advance is asked about once more among the same rows. Three steps up in a row, evenly spaced, look
+like a straight line and are not found.
 
 The p-value asks whether a break describes the data better than a smooth curve. The interval that is
 printed with it measures the break, if there is one. When the two disagree, the sentence says why.

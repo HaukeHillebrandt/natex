@@ -142,9 +142,12 @@ def test_a_group_that_another_column_names_goes_by_that_name():
 def test_a_group_is_part_of_the_search_and_pays_for_it():
     rng = np.random.default_rng(0)
     r = sweep(by_state(rng, moved=(1, 4, 6, 9), at=11, effect=3.5), rng=rng)
-    asked = r.tests[r.tests.design == "subset"]
+    asked = r.tests[(r.tests.design == "subset") & (r.tests.stage == "search")]
     assert len(asked) == 1 and asked.unit.item() == "state"
     assert asked.q_value.item() > asked.p_value.item()
+    # the states that are left are asked once more: nothing else happens among them
+    more = r.tests[(r.tests.design == "subset") & (r.tests.stage == "further")]
+    assert len(more) == 1 and more.p_value.item() > 0.05 and len(more["without"].item()) == 4
 
 
 def test_units_that_all_grow_by_the_same_percentage_are_no_group():

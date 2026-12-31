@@ -33,19 +33,22 @@ import numpy as np
 from natex.data.parse import name_parts, name_words, tells_age
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
-from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.columns import ColumnTable, Variable, steps_at
 from natex.sweep.designs import (
+    EVERYWHERE,
     MORE_CALENDARS,
     NATURAL,
     ROWS,
     Job,
     Test,
     _align,
+    bins_between,
     count_grid,
     count_of,
     count_tests,
     counts,
     natural,
+    part_of,
     rows_at,
     values_once,
     without_season,
@@ -955,14 +958,31 @@ def examine(
     the outcome to find that place. Another outcome that bends there is no such reason, and
     neither is a column that switches there: "over 50" may be a mere name for the upper half.
     """
-    found = _by_design(table, test, rng, rule)
+    found = _by_design(part_of(table, test), test, rng, rule)
     found.effect = _on_a_scale(table, found)
+    found.sentence += _left_aside(table, test)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
         found.checks = [replace(c, passed=None, detail=f"{c.detail}, if there is a change at all")
                         if c.name == SIZE and c.passed else c for c in found.checks]
     return found
+
+
+def _left_aside(table: ColumnTable, t: Test) -> str:
+    """Which rows say nothing about a break, because the same series breaks again."""
+    if t.between is None:
+        return ""
+    r, rows = table[t.running], table.rows_are
+    timed = r.kind == "time" and not tells_age(r.key)
+    first, last = ("" if np.isinf(x) else r.show(x) if timed else f"{r.key} = {r.show(x)}"
+                   for x in t.between)
+    if first and last:
+        return (f" Only the {rows} from {first} to {last} count here: the same series breaks "
+                "before and after that as well.")
+    where = f"{'after' if timed else 'above'} {last}" if last else (
+        f"{'before' if timed else 'below'} {first}")
+    return f" The {rows} {where} are left aside: the same series breaks there as well."
 
 
 def _on_a_scale(table: ColumnTable, f: Finding) -> Effect:
@@ -1315,9 +1335,9 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
     # the others no longer show what would have happened
     drifting = drift and gap.pretrend_p <= 0.05
-    both = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, t.kind, rho=t.rho)
+    both = local_fit(s.center, s.control, c, t.kind, weight=s.n_control, rho=t.rho)
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
-    common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
+    common = _change(v, Effect(both.estimate, both.se, both.ci, both.left, both.right))[0]
     where, rows = _where(r, t), table.rows_are
     at = where.partition(" ")[2]
     checks = [
@@ -1373,6 +1393,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         here = int((everyone & (flag == one)).sum())
         sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "
                               "period")
+    if t.without:
+        names = ", ".join(t.without[:5]) + (" ..." if len(t.without) > 5 else "")
+        sentence += (f" {len(t.without)} of the others changed at another date and are left out: "
+                     f"{names}.")
     if together and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
@@ -1417,13 +1441,15 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         keep = table[group].values[np.isfinite(r.values)] == 1
     edges = _align(count_grid(x, timed), t.cutoff)
     edges = edges[:-1] if timed and edges.size > 12 else edges
-    center = edges[:-1] + np.diff(edges) / 2
+    middle, use = edges[:-1] + np.diff(edges) / 2, bins_between(edges, t.between)
+    center, ends = middle[use], steps_at(middle, t.between) if t.between else []
     u = edges[:-1] - t.cutoff
     unit = table.repeated(r.key)
     unit = None if unit is None else unit[np.isfinite(r.values)]
-    z, season = without_season(
-        r, edges, counts(x, edges, keep, unit),
-        shape=(u >= -1e-9).astype(float) if t.kind == "jump" else np.clip(u, 0, None))
+    every, season = without_season(
+        r, edges, counts(x, edges, keep, unit), shape=np.stack(
+            [*ends, (u >= -1e-9).astype(float) if t.kind == "jump" else np.clip(u, 0, None)]))
+    z = every[use]
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
     fit = local_fit(center, z, t.cutoff, t.kind, **series)
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
@@ -1438,7 +1464,8 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     calm = None
     if group is not None and timed and t.kind == "jump":  # do the others do the same?
         rest = local_fit(center, without_season(
-            r, edges, counts(x, edges, ~keep, unit), shape=(u >= -1e-9).astype(float))[0],
+            r, edges, counts(x, edges, ~keep, unit),
+            shape=np.stack([*ends, (u >= -1e-9).astype(float)]))[0][use],
             t.cutoff, t.kind, **series)
         size = _change(None, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))[0]
         own, others = (np.log(_times(None, f, f.estimate)) for f in (fit, rest))
@@ -1466,10 +1493,11 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                 "after")
         sentence = _answer(t, e, told, f"{seen} (95% interval {told.interval}).", seen, "bend")
     sentence += season_words(season)
-    known = x.size if keep is None else int(keep.sum())
-    sentence += _left_out(known - t.rows if t.rows else 0, known, of,
-                          f"the last {step} may not be complete" if timed else
-                          "they lie at the far ends")
+    first, last = t.between or EVERYWHERE
+    known = x if keep is None else x[keep]
+    beyond = known[(known < edges[0]) & (known >= first) | (known > edges[-1]) & (known <= last)]
+    sentence += _left_out(beyond.size, known.size, of, f"the last {step} may not be complete"
+                          if timed else "they lie at the far ends")
     assumption = (
         f"{CAUSAL} nothing else changed for {who(table[group])} at that moment." if calm
         else f"{CAUSAL} nothing else changed at that moment; there is no comparison group."
@@ -1481,7 +1509,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
                    assumption, comparison=False,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
-                             "widths": width.estimates, "edges": edges, "counts": z,
+                             "widths": width.estimates, "edges": edges, "counts": every,
                              "season": season, "pace": (step * _in_one_step(fit.lines[0][0]), per),
                              "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 

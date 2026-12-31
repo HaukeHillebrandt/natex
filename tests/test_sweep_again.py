@@ -6,9 +6,14 @@ is not enough, and looks again on both sides of what it found.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from natex.sweep.again import beyond, clearest, neighbours
 from natex.sweep.breaks import scan_breaks
+from natex.sweep.designs import Test as Asked
+from natex.sweep.figures import lead_figure, support_figure
+from natex.sweep.runner import sweep
 
 
 def ar(rng, n, rho=0.3):
@@ -104,7 +109,7 @@ def test_the_two_breaks_of_a_pair_are_told_like_any_other():
     for t in out.pair:
         assert t.kind == "jump" and t.pair is None and t.reason is None
         assert t.cutoff_ci[0] <= t.gap[0] < t.cutoff <= t.cutoff_ci[1]
-        assert t.n_left + t.n_right == 120 and t.n_left == t.cutoff
+        assert t.n_left == t.n_right == 40  # each is measured with the rows up to the other one
 
 
 def test_nobody_looks_for_a_second_break_without_being_asked():
@@ -113,3 +118,194 @@ def test_nobody_looks_for_a_second_break_without_being_asked():
     assert scan_breaks(np.arange(120.0), y, rng, serial=True)["jump"].pair is None
     fixed = scan_breaks(np.arange(120.0), y, rng, serial=True, most=2, at=40.0)["jump"]
     assert fixed.pair is None and fixed.cutoff == 40
+
+
+# ---------------------------------------------------------------------------------------
+# whole tables
+# ---------------------------------------------------------------------------------------
+
+
+def monthly(rng, *breaks, n=120, **columns):
+    return pd.DataFrame({"month": pd.date_range("2010-01-01", periods=n, freq="MS"),
+                         "sales": steps(rng, *breaks, n=n), **columns})
+
+
+def ages(rng, *breaks, n=3000):
+    age = np.round(rng.uniform(16, 85, n), 1)
+    deaths = 0.01 * age + rng.normal(size=n) + sum(s * (age >= at) for at, s in breaks)
+    return pd.DataFrame({"age": age, "deaths": deaths})
+
+
+def towns(rng, *breaks, n=4000):
+    """Prices go up and down for everybody, and at some dates only in Ash."""
+    years = rng.uniform(0, 10, n)
+    town = rng.choice(["Ash", "Birch", "Cedar", "Doe"], n)
+    price = np.sin(years) + rng.normal(size=n) + sum(
+        s * ((years >= at) & (town == "Ash")) for at, s in breaks)
+    return pd.DataFrame({"date": pd.Timestamp("2010-01-01") + pd.to_timedelta(
+        np.round(365.25 * years), unit="D"), "town": town, "price": price})
+
+
+def filings(rng, *breaks, n=120, base=30):
+    pace = np.full(n, float(base))
+    for at, times in breaks:
+        pace[at:] *= times
+    month = np.repeat(np.arange(n), rng.poisson(pace))
+    start = pd.Timestamp("2010-01-01")
+    days = [(start + pd.DateOffset(months=int(m))) + pd.Timedelta(days=int(d))
+            for m, d in zip(month, rng.integers(0, 28, month.size))]
+    return pd.DataFrame({"filed": days})
+
+
+def told(out, *cutoffs, near):
+    """The findings at these places, one for each, and how many there are elsewhere."""
+    mine = [[f for f in out.findings if abs(f.test.cutoff - c) <= near] for c in cutoffs]
+    assert all(len(m) == 1 for m in mine), [f.headline for f in out.findings]
+    return [m[0] for m in mine], len(out.findings) - len(cutoffs)
+
+
+def test_two_dates_in_one_column_are_two_findings(tmp_path):
+    df = monthly(np.random.default_rng(5), (40, 3.0), (80, -3.0))
+    out = sweep(df, rng=np.random.default_rng(0))
+    (up, down), others = told(out, 2010 + 40 / 12, 2010 + 80 / 12, near=0.2)
+    assert others == 0
+    assert up.headline == "A jump in sales in May 2013" and up.grade == "moderate"
+    assert down.headline == "A drop in sales in Sep 2016" and down.grade == "moderate"
+    # each is as large as it is, though the average before and after both is about the same
+    assert 2 < up.effect.estimate < 4.5 and -4.5 < down.effect.estimate < -2
+    assert "The rows after Aug 2016 are left aside: the same series breaks there" in up.sentence
+    assert "The rows before May 2013 are left aside: the same series breaks there" in down.sentence
+    for i, f in enumerate((up, down)):
+        assert lead_figure(out.table, f, tmp_path, f"lead{i}").png.exists()
+        assert support_figure(out.table, f, tmp_path, f"support{i}").png.exists()
+
+
+def test_two_ages_are_two_findings():
+    out = sweep(ages(np.random.default_rng(1), (21, 0.8), (65, 0.8)), rng=np.random.default_rng(0))
+    (young, old), others = told(out, 21, 65, near=1)
+    assert others == 0 and {young.grade, old.grade} <= {"moderate", "weak"}
+    for f in (young, old):
+        assert f.effect.ci[0] < 0.8 < f.effect.ci[1]
+    assert old.test.between[0] == pytest.approx(21, abs=1.5) and np.isinf(old.test.between[1])
+
+
+def test_a_group_may_leave_the_others_and_come_back(tmp_path):
+    df = towns(np.random.default_rng(5), (3, 1.5), (7, -1.5))
+    out = sweep(df, rng=np.random.default_rng(0), designs=["did"])
+    (away, back), _ = told(out, 2013, 2017, near=0.3)
+    # a wave that everybody rides is no change that everybody saw on that day
+    assert away.headline == "A jump in price for Ash in Jan 2013, but not for the others"
+    assert back.headline == "A drop in price for Ash in Jan 2017, but not for the others"
+    assert away.grade == back.grade == "strong"
+    assert lead_figure(out.table, away, tmp_path, "lead").png.exists()
+
+
+def test_more_rows_from_one_month_to_another():
+    df = filings(np.random.default_rng(2), (40, 2.0), (80, 0.5))
+    out = sweep(df, rng=np.random.default_rng(0))
+    (more, fewer), others = told(out, 2010 + 40 / 12, 2010 + 80 / 12, near=0.1)
+    assert others == 0
+    assert 60 < more.effect.percent < 150 and -65 < fewer.effect.percent < -35
+    assert "left out: the last month may not be complete" not in more.sentence
+
+
+def test_three_breaks_are_three_findings():
+    df = monthly(np.random.default_rng(1), (30, 4.0), (60, -4.0), (90, 4.0))
+    out = sweep(df, rng=np.random.default_rng(0))
+    found, others = told(out, 2012.5, 2015, 2017.5, near=0.2)
+    assert others == 0
+    assert "Only the rows from Jul 2012 to Jun 2017 count here: the same series breaks before " \
+        "and after that as well." in found[1].sentence
+
+
+def test_a_rule_does_not_hide_what_happens_at_another_age():
+    df = ages(np.random.default_rng(3), (21, 0.8), (65, 0.8))
+    df["may drink"] = (df["age"] >= 21).astype(int)
+    out = sweep(df, rng=np.random.default_rng(0), designs=["rd"])
+    (rule, other), _ = told(out, 21, 65, near=1)
+    assert "may drink" in rule.sentence + rule.assumption and other.test.label is None
+    stages = out.tests.set_index("stage")
+    assert {"rule", "search", "further"} <= set(stages.index)
+
+
+def test_a_named_date_is_asked_about_where_nothing_else_happens():
+    """Beside a larger break a named one is lost, unless the rows beyond that are left aside."""
+    df = monthly(np.random.default_rng(4), (45, 1.6), (90, 5.0))
+    at = [("month", "2013-10-01", "new shop")]
+    out = sweep(df, rng=np.random.default_rng(0), at=at)
+    mine = next(f for f in out.findings if f.test.named == pytest.approx(2010 + 45 / 12, abs=0.01))
+    assert mine.test.clear and mine.test.between[1] == pytest.approx(2010 + 90 / 12, abs=0.2)
+    assert mine.effect.ci[0] < 1.6 < mine.effect.ci[1]
+    assert "new shop" in mine.sentence
+
+
+def test_every_kind_of_school_may_have_a_limit_of_its_own():
+    rng = np.random.default_rng(1)
+    school, score = rng.choice(["A", "B", "C"], 3000), rng.uniform(0, 100, 3000).round(1)
+    limit = np.select([school == "A", school == "B"], [40, 65], 200)
+    df = pd.DataFrame({"school": school, "score": score,
+                       "earnings": 0.01 * score + 1.0 * (score >= limit) + rng.normal(size=3000)})
+    out = sweep(df, rng=np.random.default_rng(0), designs=["rd", "within"], targets=["earnings"])
+    said = [f.headline for f in out.findings if f.grade == "moderate"]
+    assert "A jump in earnings at score = 40 in school = A, and only there" in said
+    assert any("in school = B, and only there" in h for h in said) and len(said) == 2
+
+
+def test_a_law_that_comes_in_two_waves():
+    """Nobody recorded it. Five states change in 2006, five others in 2013."""
+    rng = np.random.default_rng(0)
+    state, year = (a.ravel() for a in np.meshgrid(np.arange(24), np.arange(2000, 2020)))
+    y = 10 + rng.normal(0, 1, 24)[state] + 0.1 * (year - 2000) + rng.normal(0, 0.6, state.size)
+    y += 2.0 * ((state < 5) & (year >= 2006)) + 2.0 * ((state // 5 == 1) & (year >= 2013))
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": year, "rate": y})
+    out = sweep(df, rng=np.random.default_rng(0))
+    (first, second), _ = told(out, 2006, 2013, near=0.1)
+    assert "S00, S01, S02 or 2 more" in first.headline and "S05, S06, S07" in second.headline
+    late = first if first.test.without else second  # the clearest wave is found first
+    assert len(late.test.without) == 5 and late.effect.ci[0] < 2 < late.effect.ci[1]
+    assert "5 of the others changed at another date and are left out: S" in late.sentence
+
+
+def test_one_break_is_one_finding():
+    more = 0
+    for seed in range(8):
+        rng = np.random.default_rng(50 + seed)
+        out = sweep(monthly(rng, (60, 3.0)), rng=np.random.default_rng(0))
+        near = [f for f in out.findings if abs(f.test.cutoff - 2015) <= 0.35]
+        assert len(near) <= 1
+        more += len(out.findings) - len(near)
+    assert more <= 1
+
+
+# ---------------------------------------------------------------------------------------
+# the parts
+# ---------------------------------------------------------------------------------------
+
+
+def asked(cutoff, kind="jump", p=0.01, ci=None, between=None, target="y"):
+    gap = (cutoff - 1.0, float(cutoff))
+    return Asked("rd", "x", target, kind, None, None, cutoff, ci or gap, gap, 9.0, p, p, 0.0, 1,
+                 100, 50, 50, None, None, between=between)
+
+
+def test_what_counts_for_a_break_ends_at_the_next_ones():
+    a, b, c = asked(20), asked(40, ci=(37, 42)), asked(60)
+    assert neighbours(40, [a, b, c]) == (20, 59)
+    assert neighbours(20, [a, b, c]) == (-np.inf, 37)
+    assert neighbours(60, [a, b, c]) == (42, np.inf)
+    assert neighbours(20, [a]) is None
+    assert neighbours(41, [b]) is None  # it may be the same one
+    # nobody knows well where a trend bends, and just beyond that place little is wrong
+    assert neighbours(20, [a, asked(40, "kink", ci=(23, 55))]) == (-np.inf, 40)
+
+
+def test_a_clear_pair_says_more_than_the_single_break_that_stands_for_it():
+    one = asked(30, p=0.001)
+    pair = [asked(20, p=0.004, between=(-np.inf, 39)), asked(40, p=0.004, between=(20, np.inf))]
+    other = asked(50, p=0.02, target="z")
+    assert beyond(*pair) and not beyond(one, pair[0])
+    best = clearest([one, *pair, other])
+    assert [sorted(t.cutoff for t in ts) for ts in best.values()] == [[20, 40], [50]]
+    # but not if the clearest is of another kind
+    assert [t.cutoff for t in clearest([asked(30, "kink", p=0.001), *pair])[
+        "x", None, "y", None]] == [30]

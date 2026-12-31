@@ -55,7 +55,7 @@ Failed computations are NaN with a ``reason``, never 0.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -102,8 +102,13 @@ class BreakTest:
     n_right: int
     reason: str | None = None
     # the two breaks that describe the data better than this one alone. Their p-value says whether
-    # one is not enough
+    # one is not enough, and the rows on their sides are those up to the other one
     pair: tuple[BreakTest, BreakTest] | None = None
+
+    def each(self, change: Callable[[BreakTest], BreakTest]) -> BreakTest:
+        """The same change made to this break and to those of its pair."""
+        return replace(change(self), pair=None if self.pair is None else tuple(
+            change(t) for t in self.pair))
 
 
 @dataclass(frozen=True)
@@ -593,7 +598,9 @@ class BreakScanner:
                         float(sums.sum()) / df / unit, df, center, spread)
             if not z.variance > 1e-12:
                 return None  # everybody at one value gives the same answer
-        _, broken, _, total = self._ssr(y)
+        # a group may have shocks of its own that last for some periods: two breaks around one of
+        # them would hide that the rows alone do not make this noise
+        _, broken, _, total = self._ssr(y, most=1 if noise is not None else None)
         fits = {k: self._with_breaks(v, total)[:, self._easy, 0] for k, v in broken.items()}
         best = min(fits, key=lambda k: fits[k].min())
         breaks, i = np.unravel_index(int(fits[best].argmin()), fits[best].shape)
@@ -758,7 +765,8 @@ class BreakScanner:
                         pair = tuple(self._result(kind, best, y, a, gain, q, p_sharp, beside=b)
                                      for a, b in (at, at[::-1]))
             best, at = best_of(bic1, 1)
-            out[kind] = replace(self._result(kind, best, y, at[0], gain, p, p_sharp), pair=pair)
+            out[kind] = replace(self._result(kind, best, y, at[0], float(gains[0]), p, p_sharp),
+                                pair=pair)
         return out
 
     def size(
@@ -844,7 +852,10 @@ class BreakScanner:
         s2 = max((float(profile[j]) + more) / max(self._size - used, 1), 1e-300)
         inside = np.flatnonzero((profile - profile[j]) / s2 <= LR_CRIT_95)
         at = self.position[j]
-        left = int(self.count[:at].sum())
+        # the rows on both sides, but none from beyond the other break
+        first, last = (0, self.m) if beside is None else (
+            (self.position[beside], self.m) if beside < j else (0, self.position[beside]))
+        left, right = int(self.count[first:at].sum()), int(self.count[at:last].sum())
         return BreakTest(
             kind=kind, cutoff=float(self.start[at]),
             # the threshold sits anywhere after the last left-hand x of the earliest position
@@ -854,7 +865,7 @@ class BreakScanner:
             ),
             gap=(float(self.end[at - 1]), float(self.start[at])),
             gain=gain, p_value=float(p), p_sharp=float(p_sharp), df_smooth=mod.df, rho=mod.rho,
-            n=int(self.n), n_left=left, n_right=int(self.n) - left,
+            n=left + right, n_left=left, n_right=right,
         )
 
 
@@ -900,9 +911,9 @@ def refined(t: BreakTest, x: np.ndarray, y: np.ndarray, start: np.ndarray, end: 
     if not np.isfinite(c):
         return t
     ok = np.isfinite(x) & np.isfinite(y)
-    left = int((x[ok] < c).sum())
+    left = t.n_left + int((x[ok] < c).sum()) - int((x[ok] < t.cutoff).sum())
     return replace(t, cutoff=c, gap=gap, cutoff_ci=(min(ci[0], gap[0]), max(ci[1], gap[1])),
-                   n_left=left, n_right=int(ok.sum()) - left)
+                   n_left=left, n_right=t.n - left)
 
 
 def untestable(kind: str, reason: str, n: int) -> BreakTest:
