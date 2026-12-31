@@ -137,7 +137,8 @@ def test_the_columns_of_the_map_and_what_they_assume(tmp_path):
     second = every["grid"]["columns"][1]
     said, one = debias(rule(), tmp_path, "--map", second)
     assert (f"The effect was mapped over {second} alone, assuming that it does not depend on x0 "
-            f"among rows alike in {second}.") in said
+            f"among rows alike in {second}. If it does, the average is off and its interval too "
+            "narrow.") in said
     assert one["params"]["map"] == [second]
     wide, narrow = (r["average"]["ci_high"] - r["average"]["ci_low"] for r in (every, one))
     assert narrow < wide

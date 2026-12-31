@@ -1258,8 +1258,8 @@ def _places_of_a_scan(
     if q_null == 0:
         at.said.append("The places were not tested: a steep smooth rise looks the same as a jump. "
                        "Use --q-null 99, or none of the options of the scan.")
-    if clear.n_places < MIN_PLACES:
-        at.why_not = f"{treatment} clearly jumps at {clear.n_places} places; {NEEDED}"
+    if (n := clear.n_places) < MIN_PLACES:
+        at.why_not = f"{treatment} clearly jumps at {n} place{'s' * (n != 1)}; {NEEDED}"
     return at
 
 
@@ -1331,8 +1331,8 @@ def debias(
         said += tested.sentences(at.treatment, " (--covariates names the columns to keep)")
         if tested.few and p and all(d.sorting.passed for d in p.designs):
             said.append("Along the whole cutoff their number does not jump.")
-        if why is None and tested.kept.n_places < MIN_PLACES:
-            why = f"{tested.kept.n_places} places passed these tests; {NEEDED}"
+        if why is None and (n := tested.kept.n_places) < MIN_PLACES:
+            why = f"{n} place{'s' * (n != 1)} passed these tests; {NEEDED}"
         # --- the correction ----------------------------------------------------------
         mapped = over.split(",") if over else at.axes
         if unknown := [c for c in mapped if c not in at.axes]:
@@ -1370,7 +1370,8 @@ def debias(
         result = [where_it_differs(by_cutoffs, p_same, divided, average["plain"], yes_no).strip()]
         if others := [c for c in at.axes if c not in mapped]:
             result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that it does "
-                          f"not depend on {listed(others)} among rows alike in {listed(mapped)}.")
+                          f"not depend on {listed(others)} among rows alike in {listed(mapped)}. If "
+                          "it does, the average is off and its interval too narrow.")
         elif p and p.assumes:
             result.append(p.assumes)
         result += [f"{name} changes at the cutoff as well, so rows were not made alike in it. If "
