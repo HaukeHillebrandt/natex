@@ -1325,6 +1325,7 @@ def debias(
     # --- are the two sides of every place alike? -------------------------------------
     res = on_map = None
     why, said, p = at.why_not, at.said, at.pool
+    mapped = over.split(",") if over else at.axes
     diagnostics: dict = {"places_dropped": []}
     if at.data is not None:
         tested = check_places(at.data, at.found, rng, at.tested, at.label)
@@ -1334,7 +1335,6 @@ def debias(
         if why is None and (n := tested.kept.n_places) < MIN_PLACES:
             why = f"{n} place{'s' * (n != 1)} passed these tests; {NEEDED}"
         # --- the correction ----------------------------------------------------------
-        mapped = over.split(",") if over else at.axes
         if unknown := [c for c in mapped if c not in at.axes]:
             typer.echo(f"--map cannot use {listed(unknown)}: choose from {', '.join(at.axes)}")
             raise typer.Exit(code=2)
@@ -1363,8 +1363,8 @@ def debias(
         by_places = by_place(res, [labels[i] for i in np.flatnonzero(res.used)])
         by_cutoffs = p.by_cutoff(res) if p else []
         p_same = agreement(by_cutoffs if len(by_cutoffs) > 1 else by_places)
-    result, yes_no = [f"no corrected effect: {why}"], res is not None and (
-        set(np.unique(at.data.y[np.isfinite(at.data.y)])) <= {0.0, 1.0})
+    yes_no = at.data is not None and set(at.data.y[np.isfinite(at.data.y)]) <= {0.0, 1.0}
+    result = [f"no corrected effect: {why}"]
     if why is None:
         divided = p.along[0].name if p and p.along[0] else None
         result = [where_it_differs(by_cutoffs, p_same, divided, average["plain"], yes_no).strip()]
@@ -1394,8 +1394,8 @@ def debias(
         return {"mean": mean, "sd": nothing if posterior is None else np.sqrt(posterior.var)}
 
     payload = {
-        "params": {**at.params, "map": over.split(",") if over else at.axes, "grid": grid,
-                   "weighting": weighting, "seed": seed, "csv": str(csv)},
+        "params": {**at.params, "map": mapped, "grid": grid, "weighting": weighting,
+                   "seed": seed, "csv": str(csv)},
         "average": average, "p_same_effect": p_same, "cutoffs": by_cutoffs,
         "said": [*said, *result], "diagnostics": diagnostics, "experiments": [],
         "weights": {"w_debias": float("nan"), "strategy": weighting, "detail": {"reason": why}},
