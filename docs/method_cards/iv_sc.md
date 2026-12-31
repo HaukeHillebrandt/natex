@@ -109,6 +109,14 @@ for comparison when the instrument decides who has one: only the enrolled have a
 and compared within it they had nobody to be compared with. All rows are then used, and the reason
 says why.
 
+The instrument can have gaps too. A lottery number that was written down when people enrolled is on
+record for all who did and for few of the others; the losers among them are those who got in without
+luck. With one in ten of the others on record, 18 of 24 tables without an effect were credible (now
+none). The result is inconclusive when the shares on record differ by half or more, and the reason
+says what to do if the instrument was drawn only for some, as judges are for those who go to court:
+search a table with only them. It is also inconclusive when one instrument decides who reports
+another one. Other gaps only cost rows.
+
 **Categories become columns** (`iv.assignment.encode`). A category with fewer than 10 levels (the
 arm of a trial) becomes one yes/no column per level. One with more levels (the judge who got the
 case) becomes one number, the mean of the treatment among the *other* rows of that category, and

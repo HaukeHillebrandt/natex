@@ -68,6 +68,8 @@ _ROWS_TO_COMPARE = 5
 _COPY = 0.999  # correlation from which on two columns are the same thing
 # An instrument that goes with who names the group it was drawn for: 70 against 80% is about this.
 _MANY_WITHHELD = 0.1
+# An instrument reported by 90% of the treated and by 40% of the others is on record for the treated.
+_MAINLY = 0.5
 _NAN = float("nan")
 
 
@@ -98,6 +100,8 @@ class FirstStage:
     arms: tuple[str, str] | None = None  # ... or from the arm with the least of it to the most
     tried: int = 1  # columns that were tried as the treatment
     q: float = _NAN  # the p-value of the relation, corrected for them
+    # instruments on record mainly for the treated, or for the others: the share in both
+    partial: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     @property
     def weakness(self) -> str | None:
@@ -180,6 +184,8 @@ class InstrumentStudy:
     within: str | None = None  # the clock, when only rows of the same date are compared
     strata: np.ndarray | None = None  # ... the date of every row used
     undated: str | None = None  # the clock, when who has a date depends on the instruments
+    withheld: dict[str, float] = field(default_factory=dict)  # columns that rows had to report, ...
+    # ... although an instrument decides who does
 
 
 def relate(
@@ -287,6 +293,16 @@ def _decide(df: pd.DataFrame, pool: list[str], codes: np.ndarray, flag: np.ndarr
     offered = [np.column_stack([*z.values()]) for name in pool if (z := encode(df[name], v))]
     return min((r.p for r in (relate(v, z, codes) for z in offered)
                 if r.p <= ALPHA and abs(r.r) >= least), default=None)
+
+
+def _on_record(df: pd.DataFrame, treatment: str, pool: list[str]) -> dict[str, tuple[float, float]]:
+    """The instruments that are reported mainly by the treated, or mainly by the others, and the
+    share in both: a distance to school that was written down when people enrolled."""
+    t = df[treatment].to_numpy(dtype=float)
+    high, low = t > np.nanmean(t), t <= np.nanmean(t)
+    known = {c: df[c].notna().to_numpy() for c in pool}
+    shares = {c: (float(k[high].mean()), float(k[low].mean())) for c, k in known.items()}
+    return {c: (a, b) for c, (a, b) in shares.items() if abs(a - b) >= _MAINLY}
 
 
 def is_flag(v: np.ndarray) -> bool:
@@ -489,11 +505,11 @@ def study_instruments(
             undated = time
         else:
             within, dates, named = time, pd.factorize(df[time])[0], named & dated
-    # Who does not say the state or the year cannot be compared with anybody. How many keep the
-    # state to themselves may differ from state to state, so only a clear difference counts.
-    alone = level.codes.max() + 1 + np.arange(n)
-    withheld = _decide(df, pool, np.where(level.codes < 0, alone, level.codes),
-                       level.codes >= 0, _MANY_WITHHELD)
+    # Who does not say the state, the year or the instrument cannot be compared with anybody. How
+    # many do not may differ from state to state, so only a clear difference counts.
+    draws = np.where(level.codes < 0, level.codes.max() + 1 + np.arange(n), level.codes)
+    withheld = {c: p for c in dict.fromkeys((level.column, *pool)) if c is not None and (
+        p := _decide(df, pool, draws, df[c].notna().to_numpy(), _MANY_WITHHELD)) is not None}
     first, rows = first[named[first]], rows[named[rows]]
     codes = level.codes[rows]
     if dates is not None:
@@ -509,6 +525,8 @@ def study_instruments(
                                  None if text is None else df[text].iloc[rows]))
     for s, q in zip(stages, benjamini_hochberg([s.relation.p for s in stages]), strict=True):
         s.tried, s.q = len(stages), float(q)
+        if s.weakness is None:
+            s.partial = _on_record(df, s.treatment, pool)
     stages.sort(key=lambda s: (-abs(np.nan_to_num(s.relation.r)), s.treatment))
     asked = []
     for stage in [s for s in stages if s.weakness is None][:MAX_TREATMENTS]:
@@ -540,10 +558,9 @@ def study_instruments(
                          set(known_outcomes))
     for pair in pairs:  # that arm_id goes with arm is no news
         pair.settled = [c for c in pair.settled if not any(same_name(c, z) for z in pool)]
-        if withheld is not None:
-            pair.related_columns[f"whether {level.column} is reported"] = withheld
+        pair.related_columns |= {f"whether {c} is reported": p for c, p in withheld.items()}
     return InstrumentStudy(dropped, level, rows, first.size if search else 0, stages, pairs,
-                           within, strata, undated)
+                           within, strata, undated, withheld)
 
 
 def _checks(

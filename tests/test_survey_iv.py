@@ -688,6 +688,45 @@ def test_a_law_that_goes_with_who_names_the_state_is_inconclusive():
     assert fine.status == "design" and "whether state" not in fine.reason, fine.reason
 
 
+def test_an_instrument_on_record_mainly_for_the_treated_is_inconclusive():
+    """The lottery number was written down when people enrolled, and for one in ten of the others.
+    The losers in such a table are those who got in without luck: credible in 18 of 24 tables
+    without any effect. Gaps that have nothing to do with the course are only reported."""
+    rng = np.random.default_rng(2)
+    n = 1500
+    u, won = rng.normal(size=n), rng.integers(0, 2, n).astype(float)
+    course = (1.2 * won + u + rng.normal(size=n) > 0.6).astype(int)
+    df = pd.DataFrame({"course": course, "pay": 10 + 1.5 * u + rng.normal(size=n),
+                       "age": rng.integers(18, 65, n)})
+    late, some = (np.where(known, won, np.nan) for known in (
+        (course == 1) | (rng.random(n) < 0.1), rng.random(n) < 0.7))
+    r = _run(df.assign(won=late), ["won"], treatment="course", outcomes=["pay"])
+    assert r.status == "inconclusive" and r.key_numbers["ar_p"] < 0.01, r.reason
+    assert ("But won is reported for 100% of the rows with course and for 10% of those without. If "
+            "it was recorded because of course, the rows that have it are no fair comparison. If "
+            "it was drawn only for some, as judges are for those who go to court, search a table "
+            "with only them.") in r.reason
+    r = _run(df.assign(won=some), ["won"], treatment="course", outcomes=["pay"])
+    assert r.status == "design", r.reason
+    assert r.reason.endswith("The 30% of the rows that do not report won were left out.")
+
+
+def test_a_lottery_that_decides_who_reports_the_other_instrument_is_inconclusive():
+    """Losers told how far they live only if they were able. Rows without a distance were left
+    out in silence, and the winners that remained looked worse than the losers."""
+    rng = np.random.default_rng(1)
+    n = 2000
+    u, won, km = rng.normal(size=n), rng.integers(0, 2, n), np.exp(rng.normal(size=n))
+    course = (1.2 * won - 0.5 * np.log(km) + u + rng.normal(size=n) > 0.5).astype(int)
+    df = pd.DataFrame({"won": won, "course": course, "age": rng.integers(18, 65, n),
+                       "km": np.where((won == 1) | (u > 0), km.round(3), np.nan),
+                       "pay": 10 + 1.5 * u + rng.normal(size=n)})
+    r = _run(df, ["won", "km"], treatment="course", outcomes=["pay"])
+    assert r.status == "inconclusive" and r.key_numbers["ar_p"] < 0.01, r.reason
+    assert ("won and km also move whether km is reported. The rows that do report it are then no "
+            "fair comparison.") in r.reason
+
+
 def test_a_year_that_only_some_people_have_is_no_basis_for_comparing_within_it():
     """Only the enrolled have a year of enrolment. Compared within the same year they had nobody
     to be compared with: inconclusive in 8 of 8 tables. Where the winners had a year as well, all
