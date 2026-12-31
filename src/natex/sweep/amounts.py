@@ -396,8 +396,18 @@ def draw_amount(plt, table: ColumnTable, f: Finding):
     named = [(dot[0], f"{many} that changed it, one dot each"),
              (line, "the effect in the text, and its 95% interval"),
              (dot[1], f"{many} that kept theirs")]
-    ax.legend(*zip(*named[:3 if e.stayed.size else 2], strict=True), loc="best", fontsize=8.5,
-              frameon=True, framealpha=0.85, edgecolor="none", labelcolor=INK)
+    legend = ax.legend(*zip(*named[:3 if e.stayed.size else 2], strict=True), loc="best",
+                       fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
+                       labelcolor=INK)
+    fig.canvas.draw()  # it says how large the legend is
+    box, spots = legend.get_window_extent(), np.c_[
+        np.r_[size, np.zeros(e.stayed.size)], np.r_[change, e.stayed]]
+    if box.count_contains(ax.transData.transform(spots)):  # no corner is free: more room above
+        (low, high), room = ax.get_ylim(), 1.1 * box.height / ax.bbox.height
+        if e.stayed.size:
+            high = max(high, cloud.dataLim.y1)
+        ax.set_ylim(low, (high - room * low) / (1 - room))
+        legend.set_loc("upper right")
 
     k, gap = e.path["event_time"], step.size * e.path["gap"]
     for m, color in ((k < 0, SIDES[0]), (k >= 0, SIDES[1])):

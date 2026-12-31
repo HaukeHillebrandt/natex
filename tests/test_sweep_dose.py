@@ -619,6 +619,27 @@ def test_the_figure_shows_every_unit_and_the_course(tmp_path, monkeypatch, fdr, 
     plt.close(kept[0])
 
 
+def test_the_legend_hides_no_unit(tmp_path, monkeypatch):
+    """Eighty states without an effect lie everywhere, so that no corner is free."""
+    plt = pytest.importorskip("matplotlib.pyplot", reason="needs natex-discovery[plot]")
+    from natex.sweep import figures
+
+    d, kept = _fine(_wages(units=80, movers=60, effect=0.0, down=0.5)), []
+    f, _ = _told(d, fdr=1)
+    monkeypatch.setattr(figures, "store", lambda fig, *a: kept.append(fig))
+    monkeypatch.setattr(plt, "close", lambda *a: None)
+    figures.lead_figure(build_table(d), f, tmp_path)
+    kept[0].canvas.draw()
+    ax, steps = kept[0].axes[0], f.evidence["dose"].steps
+    dots = np.c_[steps["size"], steps["change"]]
+    low, high = ax.get_ylim()
+    seen = (dots[:, 1] > low) & (dots[:, 1] < high)
+    assert seen.mean() > 0.9
+    assert not ax.get_legend().get_window_extent().count_contains(ax.transData.transform(dots[seen]))
+    monkeypatch.undo()
+    plt.close(kept[0])
+
+
 def test_the_command_takes_a_design_and_a_group(tmp_path):
     import json
 
