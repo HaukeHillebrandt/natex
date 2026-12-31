@@ -1078,7 +1078,8 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
             date=s.when(t.cutoff) if np.isfinite(t.cutoff) else "",
             kind="level" if t.kind == "jump" else "trend",
             judged_by="how much the gap moves at other dates", **size,
-            p_value=t.p_value, corrected_p=t.q_value, reason=t.reason,
+            p_value=t.p_value, corrected_p=t.q_value,
+            reason=t.reason if isinstance(t.reason, str) else None,
             n_treated=n1, n_control=n0, finding=f, test=test, rng=rng.spawn(1)[0]))
     return found.table, pairs
 

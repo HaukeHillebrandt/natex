@@ -243,6 +243,17 @@ def test_a_break_that_no_column_records_gets_its_own_date():
         assert rows["2004"]["reason"] is None and "2004" in rows["2003"]["reason"]
 
 
+def test_regions_were_searched_although_single_states_are_too_short():
+    """Twelve years are too few for a single state, but not for a region. That no region broke
+    away is an answer; the table is not "too short to search"."""
+    d = panel(effect=0.0).query("year < 2007")[["state", "year", "wage"]]
+    d["region"] = [f"R{int(s[1:]) % 4}" for s in d["state"]]
+    r = run_family(d, "did")
+    assert r.status == "null" and "no group's outcome left the path" in r.reason, r.reason
+    reasons = {p["unit"]: p["reason"] for p in r.diagnostics["pairs"]}
+    assert reasons["region"] is None and "fewer than 16 rows" in reasons["state"]
+
+
 def test_a_group_that_drifts_all_along_did_not_break_away():
     """No year is recorded, so the report claims a break in the year that looks most like one. A
     region that gains .3 standard deviations every year has such a year as well, and the three
