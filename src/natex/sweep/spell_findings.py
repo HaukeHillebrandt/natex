@@ -126,8 +126,9 @@ def _back(s: SpellSize) -> Check:
         "back afterwards", s.remains, abs(s.remains) < 0.5,
         "afterwards the level is where it would have been anyway"
         if abs(s.remains) < 0.1 else
-        f"afterwards the level is close to where it would have been anyway ({share} "
-        f"{'remains' if s.remains > 0 else 'is made up for'})",
+        f"afterwards most of the change is gone ({abs(s.remains):.0%} of it remains)"
+        if s.remains > 0 else
+        f"afterwards the level is a little off in the other direction, by {share}",
         f"afterwards {share} is still there: it may last" if s.remains > 0 else
         f"afterwards the level is off by {share} in the other direction",
         "too few periods before or after it to see whether the level returns")
@@ -385,7 +386,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         sentence + season_words(v.season), f"{CAUSAL} {whom} would otherwise have kept {path}.",
         comparison=not drifting,
         evidence=seen.evidence | {
-            "placebo_groups": rivals, "series": s, "held_out": held.cutoffs,
+            "placebo_groups": rivals, "series": s, "gap_line": n.line, "held_out": held.cutoffs,
             "held_out_effect": held.effect, "parallel": gap.parallel, "values": v,
             "season": v.season})
 

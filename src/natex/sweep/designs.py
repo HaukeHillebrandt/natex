@@ -152,6 +152,7 @@ class Test:
     rows: int = 0  # of the table, with all values that the question needs
     named: float = float("nan")  # the place that a person named, on the scale of ``running``
     end: float = float("nan")  # first value after a change that lasts only for a while
+    without: tuple[float, float] | None = None  # the stretch of such a change, left out here
     adoption: AdoptionEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
 
@@ -165,7 +166,7 @@ class Test:
         return {k: getattr(self, k) for k in COLUMNS}
 
 
-COLUMNS = tuple(f.name for f in fields(Test) if f.name != "adoption")
+COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "without"))
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -956,7 +957,7 @@ def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason, counts=counts,
-                rows=t.n if rows is None else int(rows), named=_named(job),
+                rows=t.n if rows is None else int(rows), named=_named(job), without=job.without,
                 end=float("nan") if t.kind != SPELL else t.end if np.isfinite(t.end) or
                 job.end is None else job.end)
 
@@ -970,15 +971,29 @@ def failed_tests(job: Job, reason: str) -> list[Test]:
     return [_record(job, key, untestable(k, reason, 0)) for key in job.targets for k in job.kinds]
 
 
+def left_out(table: ColumnTable, running: str, targets: Iterable[str],
+             without: tuple[float, float] | None) -> ColumnTable:
+    """``table`` without the values that the ``targets`` had during a stretch of time."""
+    x = table[running].values
+    for key in targets if without is not None else ():
+        if key in table:  # not the number of rows
+            table = table.blank(key, (x >= without[0]) & (x < without[1]))
+    return table
+
+
+def periods_out(edges: np.ndarray, without: tuple[float, float] | None) -> np.ndarray:
+    """The periods in which rows are counted that a stretch of time covers, if only in part."""
+    if without is None:
+        return np.zeros(edges.size - 1, dtype=bool)
+    return (edges[1:] > without[0] + 1e-3) & (edges[:-1] < without[1] - 1e-3)
+
+
 def run_job(
     table: ColumnTable, job: Job, rng: np.random.Generator, *, replicas: int = 499
 ) -> list[Test]:
     """Run one job: one running variable (and group) against all of its targets."""
-    r = table[job.running]
+    r, table = table[job.running], left_out(table, job.running, job.targets, job.without)
     x, timed = r.values, r.kind == "time"
-    if job.without is not None and job.design != "arrivals":
-        for key in job.targets:
-            table = table.blank(key, (x >= job.without[0]) & (x < job.without[1]))
     if job.design == "arrivals":
         return count_tests(table, job, rng, replicas=replicas)
     if job.design == "density":
@@ -1171,9 +1186,7 @@ def count_tests(
     # a density is a bell, not a trend: it needs a flexible background even over few values
     # rows that hang together lie together: neighbouring bins are not independent then
     clumped = timed or table.panel is not None or table.series is not None
-    gone = np.zeros(edges.size - 1, dtype=bool)
-    if job.without is not None:
-        gone = (edges[1:] > job.without[0] + 1e-3) & (edges[:-1] < job.without[1] - 1e-3)
+    gone = periods_out(edges, job.without)
     grid = BreakScanner((edges[:-1] + np.diff(edges) / 2)[~gone], edges[:-1][~gone],
                         np.ones(int((~gone).sum())), end=edges[1:][~gone], serial=clumped,
                         kinds=kinds, min_side=5, min_bins=5,

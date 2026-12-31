@@ -10,12 +10,14 @@ from __future__ import annotations
 import datetime
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
 from natex.data.parse import date_in, dates_to_decimal_years, decimal_year_to_date, read_value
+from natex.sweep.designs import LEVEL
 from natex.sweep.spells import SPELL
 
 if TYPE_CHECKING:
@@ -52,11 +54,6 @@ def same_spell(a: Test, b: Test) -> bool:
     return bool(shared >= 0.5 * max(a.end - a.cutoff, b.end - b.cutoff) - 1e-9)
 
 
-def touches(t: Test, spell: Test) -> bool:
-    """Does a lasting change begin where the spell begins or ends, or in between?"""
-    return bool(t.cutoff_ci[0] <= spell.end and t.cutoff_ci[1] >= spell.cutoff_ci[0])
-
-
 # ---------------------------------------------------------------------------------------
 # which shape a series has
 # ---------------------------------------------------------------------------------------
@@ -75,15 +72,15 @@ def best_shape(hits: list[Test]) -> Test:
 
 
 def ended_again(
-    tests: list[Test], spells: Iterable[Test], still_there: Callable[[Test, Test], bool],
-) -> dict[int, Test]:
-    """Which of the lasting changes among ``tests`` are none: index -> the spell that describes the
-    series better.
+    tests: list[Test], spells: Iterable[Test], again: Callable[[Test, Test], Test] | None = None,
+) -> dict[int, Test | None]:
+    """Which of the lasting changes among ``tests`` are none as they stand, because a spell
+    describes the series better: index -> what lasts without the time of the spell, if anything.
 
     A jump and a bend also feel a level that is different only for a while. Where a spell is clear
     it was better than any lasting change, and where it is not (one odd period) it has to be so
-    by far. A series can hold both. So a lasting change stays that begins at another time and
-    is ``still_there`` without the periods of the spell."""
+    by far. A series can hold both: a deadline brings a rush and then a new rule. So the lasting
+    change is asked for ``again`` without the time of the spell. It has to be clear both times."""
     best: dict[tuple, Test] = {}
     for o in spells:
         if o.kind == SPELL and np.isfinite(o.gain):
@@ -92,11 +89,40 @@ def ended_again(
                 best[k] = o
     out = {}
     for i, t in enumerate(tests):
-        o = best.get(series_of(t)) if t.kind != SPELL and t.clear else None
-        if o is not None and (o.clear or o.gain > t.gain + CLEARER) and (
-                touches(t, o) or not still_there(t, o)):
-            out[i] = o
+        o = best.get(series_of(t)) if t.kind != SPELL and t.clear and t.without is None else None
+        if o is None or not (o.clear or o.gain > t.gain + CLEARER):
+            continue
+        left = None if again is None else again(t, o)
+        out[i] = None if left is None or not left.p_value <= LEVEL else replace(
+            left, p_value=max(t.p_value, left.p_value), level=t.level, named=t.named,
+            q_value=float(np.fmax(t.q_value, left.p_value)))
     return out
+
+
+def _named_day(t: Test, named: Iterable[Test]) -> tuple[str, str]:
+    """(what somebody named, how it is told) where the spell ``t`` begins or ends on that day."""
+    slack = 0.1 * (t.end - t.cutoff)
+    days = [o for o in named if o.kind != SPELL and o.label and o.running == t.running]
+    for o in days:
+        if min(t.cutoff_ci[0], t.cutoff - slack) <= o.cutoff <= max(
+                t.cutoff_ci[1], t.cutoff + slack):
+            return o.label, "It begins at the point"
+    return next(((o.label, "It ends at the point") for o in days
+                 if abs(o.cutoff - t.end) <= slack), ("", ""))
+
+
+def day_named(t: Test, named: Iterable[Test]) -> str:
+    """What somebody named for the day on which a change began that ended again, or on which it
+    was over. They asked for a change that lasts, and this is the answer to it."""
+    return _named_day(t, named)[0] if t.kind == SPELL else ""
+
+
+def point_named(t: Test, given: str, named: Iterable[Test]) -> str:
+    """"That is the point" that somebody named in advance, or what else it is for a spell."""
+    if t.kind != SPELL:
+        return "That is the point"
+    return "That is the time" if t.label == given else _named_day(
+        t, [o for o in named if o.label == given])[1] or "That is the time"
 
 
 def shape_words(t: Test) -> str:
@@ -176,5 +202,6 @@ def named_stretch(v: Variable, first: object, last: object) -> tuple[float, floa
     return a, float(later.min()) if later.size else float(np.nextafter(b, np.inf))
 
 
-__all__ = ["CLEARER", "at_once", "best_shape", "both_ends", "ended_again", "named_stretch", "place",
-           "same_spell", "series_of", "shape_words", "stretches", "touches"]
+__all__ = ["CLEARER", "at_once", "best_shape", "both_ends", "day_named", "ended_again",
+           "named_stretch", "place", "point_named", "same_spell", "series_of", "shape_words",
+           "stretches"]

@@ -731,10 +731,10 @@ def _draw_counts(plt, table, f: Finding):
     center, width = edges[:-1] + np.diff(edges) / 2, np.diff(edges)
     h = f.effect.bandwidth
     step = step_name(float(edges[1] - edges[0]), r)
-    note = f"{_design(f)} · {int(round(n.sum())):,} {table.rows_are}, counted per {step}"
+    note = f"{_design(f)} · {int(round(np.nansum(n))):,} {table.rows_are}, counted per {step}"
     fig, (ax, side) = canvas(plt, f.headline, note)
     after = center >= c
-    used = np.abs(center - c) < h
+    used = (np.abs(center - c) < h) & np.isfinite(n)  # without those of a rush in between
     for m, color in ((~used, MUTED), (used & ~after, SIDES[0]), (used & after, SIDES[1])):
         ax.bar(center[m], n[m], width=0.82 * width[m], color=color, alpha=0.55, linewidth=0)
     left_x, right_x = (np.linspace(*q, 50) for q in (

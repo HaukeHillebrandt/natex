@@ -45,7 +45,9 @@ from natex.sweep.designs import (
     count_of,
     count_tests,
     counts,
+    left_out,
     natural,
+    periods_out,
     rows_at,
     values_once,
     without_season,
@@ -960,7 +962,12 @@ def examine(
     the outcome to find that place. Another outcome that bends there is no such reason, and
     neither is a column that switches there: "over 50" may be a mere name for the upper half.
     """
+    table = left_out(table, test.running, (test.target,), test.without)
     found = _by_design(table, test, rng, rule)
+    if test.without is not None:
+        what = capitalized(table.rows_are) if test.target not in table else "The values"
+        then = during(table[test.running], *test.without, test.counts == "periods")
+        found.sentence += f" {what} {then} are left out: what was different then ended again."
     found.effect = _on_a_scale(table, found)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
@@ -1444,9 +1451,11 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     u = edges[:-1] - t.cutoff
     unit = table.repeated(r.key)
     unit = None if unit is None else unit[np.isfinite(r.values)]
-    z, season = without_season(
-        r, edges, counts(x, edges, keep, unit),
+    there = ~periods_out(edges, t.without)
+    every, season = without_season(
+        r, edges, np.where(there, counts(x, edges, keep, unit), np.nan),
         shape=(u >= -1e-9).astype(float) if t.kind == "jump" else np.clip(u, 0, None))
+    center, z = center[there], every[there]
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
     fit = local_fit(center, z, t.cutoff, t.kind, **series)
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
@@ -1461,7 +1470,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     calm = None
     if group is not None and timed and t.kind == "jump":  # do the others do the same?
         rest = local_fit(center, without_season(
-            r, edges, counts(x, edges, ~keep, unit), shape=(u >= -1e-9).astype(float))[0],
+            r, edges, counts(x, edges, ~keep, unit), shape=(u >= -1e-9).astype(float))[0][there],
             t.cutoff, t.kind, **series)
         size = _change(None, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))[0]
         own, others = (np.log(_times(None, f, f.estimate)) for f in (fit, rest))
@@ -1504,7 +1513,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
                    assumption, comparison=False,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
-                             "widths": width.estimates, "edges": edges, "counts": z,
+                             "widths": width.estimates, "edges": edges, "counts": every,
                              "season": season, "pace": (step * _in_one_step(fit.lines[0][0]), per),
                              "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 

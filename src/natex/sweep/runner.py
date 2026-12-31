@@ -54,6 +54,7 @@ from natex.sweep.designs import (
     benjamini_hochberg,
     failed_tests,
     groupings,
+    left_out,
     natural_points,
     plan,
     relations,
@@ -99,9 +100,11 @@ from natex.sweep.spell_events import (
     at_once,
     best_shape,
     both_ends,
+    day_named,
     ended_again,
     named_stretch,
     place,
+    point_named,
     same_spell,
     shape_words,
     stretches,
@@ -174,7 +177,8 @@ class SweepResult:
         return {
             "headline": f.headline, "clear": f.test.clear, "grade": f.grade,
             "sentence": f.sentence,
-            "assumption": f.assumption, "also": f.also, "test": f.test.row(),
+            "assumption": f.assumption, "also": f.also,
+            "test": f.test.row() | ({} if f.test.without is None else {"without": f.test.without}),
             "effect": asdict(f.effect), "checks": [asdict(c) for c in f.checks],
         }
 
@@ -318,10 +322,13 @@ def _elsewhere(tests: list[Test], searched: list[Test]) -> set[int]:
     return out
 
 
-def _ended(table: ColumnTable, tests: list[Test], spells: list[Test], rng) -> dict[int, Test]:
-    """Which lasting changes are none, because one that ended describes the series better?"""
+def _ended(table: ColumnTable, tests: list[Test], spells: list[Test], rng
+           ) -> dict[int, Test | None]:
+    """Which lasting changes are none, because one that ended describes the series better? And
+    what lasts without it, wherever that is: the one that ended may have hidden the place."""
     return ended_again(tests, spells, lambda t, o: _ask_at(
-        table, t, rng.spawn(1)[0], without=(o.cutoff, o.end)).p_value <= 0.05)
+        table, t, rng.spawn(1)[0], at=None if t.label is None else t.cutoff,
+        without=(o.cutoff, o.end)))
 
 
 def _events(hits: list[Test], known: Sequence[Event] = ()) -> list[Event]:
@@ -375,7 +382,7 @@ def _rule_points(rel: Relations) -> dict[tuple[str, float], tuple[str, ...]]:
 def _ask_at(table: ColumnTable, t: Test, rng, replicas: int = 199, **other) -> Test:
     """``t`` asked once more at one point: of other rows, or for another group."""
     job = Job(**{**dict(design=t.design, running=t.running, targets=(t.target,), group=t.group,
-                        unit=t.unit, label=t.label, **place(t)), **other})
+                        unit=t.unit, label=t.label, without=t.without, **place(t)), **other})
     return next(a for a in run_job(table, job, rng, replicas=replicas) if a.kind == t.kind)
 
 
@@ -578,8 +585,7 @@ def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
         free, fixed, brief = shapes["jump"], fixed["jump"], shapes[SPELL]
         near = free.cutoff_ci[0] <= t.cutoff_ci[1] and t.cutoff_ci[0] <= free.cutoff_ci[1]
         found = free if near and free.p_value <= 0.05 else replace(fixed, cutoff_ci=t.cutoff_ci)
-        if brief.p_value <= 0.05 and ended_again([replace(found, p_value=0.0)], [brief],
-                                                 lambda *_: False):
+        if brief.p_value <= 0.05 and ended_again([replace(found, p_value=0.0)], [brief]):
             found = brief  # they changed together, and it ended again
         out.append(_found_by(t, found))
     return out
@@ -587,6 +593,7 @@ def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
 
 def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
     """The groups that moved in this break, if others did not."""
+    table = left_out(table, t.running, (t.target,), t.without)
     r, v = table[t.running], table.along(t.running, t.target)
     if t.group is None:
         columns = [k for k in table.grouping() if k not in (r.source, v.source)]
@@ -897,12 +904,12 @@ def sweep(
         designs)
 
     spells = [t for t in (*ruled, *named, *searched) if t.kind == SPELL]
-    over: list[tuple[Test, Test]] = []  # what seemed to last, and the spell that it was
+    over: list[Test] = []  # what seemed to last, and ended again
 
     def lasting(tests: list[Test]) -> list[Test]:
-        gone = _ended(table, tests, spells, rng)
-        over.extend((tests[i], o) for i, o in gone.items())
-        return [t for i, t in enumerate(tests) if i not in gone]
+        left = _ended(table, tests, spells, rng)
+        over.extend(tests[i] for i, t in left.items() if t is None)
+        return [t for t in (left.get(i, t) for i, t in enumerate(tests)) if t is not None]
 
     def held(tests: list[Test]) -> list[Test]:
         off = _elsewhere(tests, searched)
@@ -928,9 +935,8 @@ def sweep(
     hits, shadows = _one_break_per_series([t for t in clear if not _told_by_a_pile(t, clear)],
                                           [t for e in events for t in e.members])
     events, common = _whose(table, events + _events(hits), {g for j in jobs for g in j.groups}, rng)
-    for e in events:  # somebody named the day on which it began
-        e.given = e.given or next((t.label for t, o in over if any(t is n for n in named) and any(
-            o is m for m in e.members) and _near(t, o)), "")
+    for e in events:
+        e.given = e.given or day_named(e.lead, named)
     if over:
         notes.append(f"{len(over)} lasting changes are only listed in tests.csv: a change that "
                      "ended again describes the same numbers better")
@@ -1141,7 +1147,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
                               if lead.test.label == "zero" else f" That is one half of {axis}.")
         elif e.given:
             g = next(g for (owner, _), g in zip(picks, own) if owner is e)
-            title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0])
+            title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0],
+                                      point_named(lead.test, e.given, tests))
             lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
@@ -1151,24 +1158,26 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
 
 def _named_place(
     table: ColumnTable, t: Test, given: str, rng: np.random.Generator,
+    point: str = "That is the point",
 ) -> tuple[str, str]:
     """How headline and sentence end when somebody named the place.
 
     A test at a fixed point also feels a break nearby, sometimes with the wrong sign. So a yes is
     held against all other places before it reads like a confirmation. Where a trend bends is
     seldom certain, so the range in which it may do so is told."""
-    here, r = f" That is the point named in advance: {given}.", table[t.running]
+    here, r = f" {point} named in advance: {given}.", table[t.running]
     if not t.clear or t.kind == "pile" or t.design not in TWIN:
         return "", here
-    free = [o for o in run_job(table, Job(t.design, t.running, (t.target,), t.group), rng,
+    free = [o for o in run_job(table, Job(t.design, t.running, (t.target,), t.group,
+                                          without=t.without), rng,
                                replicas=19) if np.isfinite(o.gain)]
     best = max(free, key=lambda o: o.gain, default=t)
     if best.gain > t.gain and not _same_place(best, t):
         there = f"{shape_words(best)} {_where(r, best)}"
         if best.gain <= t.gain + CLEARER:
             return "", f"{here} {capitalized(there)} fits the data at least as well."
-        return f"; {there} fits better", (f" That is the point named in advance ({given}), but "
-                                          f"{there} describes the same data clearly better.")
+        return f"; {there} fits better", (f" {point} named in advance ({given}), but {there} "
+                                          "describes the same data clearly better.")
     bend = next((o for o in free if t.kind == o.kind == "kink" and _same_place(o, t)), None)
     if bend is None:
         return "", here
