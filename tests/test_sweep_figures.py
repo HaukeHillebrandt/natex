@@ -41,12 +41,12 @@ def _table(which: str) -> pd.DataFrame:
                              "outcome": rng.normal(size=m.size)})
     x = rng.uniform(0, 100, 5000)
     move = (x > 50) & (x < 62) & (rng.random(5000) < 0.7)
-    x[move] = rng.uniform(44, 50, move.sum())
+    x[move] = rng.uniform(44, 50, move.sum()) if which == "density" else 50
     return pd.DataFrame({"turnover": x, "outcome": rng.normal(size=5000)})
 
 
 CASES = {"rd": "rd", "rd kink": "rd", "rd share": "rd", "its": "its", "did": "did",
-         "policy": "policy", "arrivals": "arrivals", "density": "density"}
+         "policy": "policy", "arrivals": "arrivals", "density": "density", "pile": "density"}
 
 
 @pytest.fixture(scope="module", params=list(CASES))

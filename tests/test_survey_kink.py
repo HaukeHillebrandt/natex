@@ -216,6 +216,34 @@ def test_a_change_at_a_date_is_not_one_at_a_value(declared):
                     **declared) == 4
 
 
+def test_rows_that_moved_across_the_cutoff_spoil_the_comparison():
+    """Half of the people just below the cutoff report a little more; the ones who do are the
+    healthier ones. Far from the cutoff nothing changes, so the number of rows does not jump
+    for good, and four of five such tables passed the check."""
+    def income(rng, share):
+        x, healthy = np.exp(rng.normal(10, 0.6, 1200)), rng.normal(size=1200)
+        crossed = (x >= 28_200) & (x < 30_000) & (healthy > 0) & (rng.random(1200) < 2 * share)
+        x[crossed] = 30_000 + rng.uniform(0, 1800, crossed.sum())
+        return table(income=x.round(), health=2 * healthy + 1.5 * (x >= 30_000)
+                     + rng.normal(size=1200))
+
+    assert credible(lambda rng: income(rng, 0.0), {"income": 30_000.0}, range(8)) >= 6
+    res = [ask(income(np.random.default_rng(1000 + s), 0.5), {"income": 30_000.0}, s)[0]
+           for s in range(8)]
+    said = [r.reason for r in res if "may have chosen their side" in r.reason]
+    assert sum(r.status == "credible" for r in res) <= 1 and len(said) >= 5, said
+    assert "just above for each one just below" in said[0]
+
+
+def test_too_few_rows_to_see_whether_they_moved():
+    """An objection that cannot be ruled out is named, not passed over."""
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0, 100, 90)
+    res, _ = ask(table(x=x, y=5.0 * (x >= 50) + rng.normal(size=90)), {"x": 50.0})
+    assert res.status == "credible", res.reason
+    assert "whether rows chose their side cannot be judged" in res.reason
+
+
 def test_a_column_that_is_read_as_time_is_named_as_untested():
     """People have been unemployed for 10.3 "weeks", series run in weeks: nobody can tell from
     the table alone. The column was left out without a word."""

@@ -134,8 +134,8 @@ PUBLISHED_TABLE
 
 `run_review_cases.py` replays the failures that a review of version 0.3 found: 42 small
 made-up tables with a known truth, each drawn anew 12 times and put through the whole
-survey. Half hold an effect that should be found, half hold none. It runs on older versions,
-too, when their `src` folder comes first in `PYTHONPATH`.
+survey. Of these, 26 hold an effect that should be found and 16 hold none. The script runs on
+older versions, too, when their `src` folder comes first in `PYTHONPATH`.
 
 ```sh
 uv run python benchmarks/run_review_cases.py --workers 4 --out benchmarks/out/now.json

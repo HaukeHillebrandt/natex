@@ -47,7 +47,8 @@ DESIGN_NAMES = {
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
     ("waves", "jump"): "Difference-in-differences with two periods",
-    ("density", "jump"): "Jump in the density", ("arrivals", "jump"): "Interrupted count series",
+    ("density", "jump"): "Jump in the density", ("density", "pile"): "Bunching",
+    ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
 }
 
@@ -150,6 +151,7 @@ def lead_figure(
     draw = {"did": _draw_did, "policy": _draw_policy, "waves": _draw_waves,
             "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
+    draw = _draw_pile if f.test.kind == "pile" else draw
     with plt.rc_context(STYLE):
         fig = draw(plt, table, f)
         try:
@@ -485,6 +487,43 @@ def _draw_counts(plt, table, f: Finding):
         format_axis(side.yaxis, None, "")
     else:
         _placebo_panel(side, f, "bend")
+    return fig
+
+
+def _draw_pile(plt, table, f: Finding):
+    r = table[f.test.running]
+    return pile_axes(plt, f.headline, f.evidence["pile"], cut_words(r, f.test), table.rows_are)
+
+
+def pile_axes(plt, title: str, item: dict, at: str, rows: str = "rows"):
+    """Rows per bin around a threshold and the curve through the bins away from it."""
+    edges, seen, usual = (np.asarray(item[k], dtype=float)
+                          for k in ("edges", "observed", "expected"))
+    center, width = (edges[:-1] + edges[1:]) / 2, np.diff(edges)
+    lo, hi = item["window"]
+    near = (center > lo) & (center < hi)
+    below = center < item["threshold"]
+    note = (f"Bunching · {int(seen.sum()):,} {rows} near {at}, counted in steps of "
+            f"{tick_text(float(width[0]))}")
+    fig, (ax, side) = canvas(plt, title, note)
+    for m, color, name in ((~near, MUTED, "other bins"), (near & below, SIDES[0], "just below"),
+                           (near & ~below, SIDES[1], "at or just above")):
+        ax.bar(center[m], seen[m], width=0.84 * width[m], color=color, alpha=0.6, linewidth=0,
+               label=name)
+    ax.plot(center, usual, color=INK, linewidth=1.8, dashes=(3, 2), zorder=4,
+            label="expected from the other bins")
+    cut_line(ax, item["threshold"], at)
+    ax.grid(axis="y")
+    ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
+              labelcolor=INK)
+    format_axis(ax.xaxis, None, item["column"])
+    format_axis(ax.yaxis, None, f"number of {rows}")
+    more = seen - usual
+    raincloud(side, [more[~near], more[near & below], more[near & ~below]],
+              labels=("other\nbins", "just\nbelow", "at or\nabove"), colors=[MUTED, *SIDES])
+    side.axhline(0, color=AXIS, linewidth=1)
+    side.set_title(f"{rows.capitalize()} more than expected, per bin", loc="left", color=SOFT_INK)
+    format_axis(side.yaxis, None, "")
     return fig
 
 

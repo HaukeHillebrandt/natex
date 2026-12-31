@@ -163,6 +163,26 @@ def test_adoption_interval_covers_the_truth():
     assert hits >= 17  # nominal 95%
 
 
+@pytest.mark.parametrize("seen", [
+    lambda since: since < 1,  # a programme that ran for a single year
+    lambda since: since >= -1,  # newcomers: one year before the policy
+])
+def test_units_seen_for_a_short_time_are_judged_by_others_over_as_short_a_time(seen):
+    """One year moves more than the mean of eight. The policy used to be handed to units with
+    all of their years, whose changes are smaller: every third or fifth table without any
+    effect was "significant" at 5%."""
+    p, covered = [], []
+    for seed in range(60):
+        df = _panel(effect=0.0, seed=seed)
+        treated = df["unit"] < "u08"
+        d = df[~treated | seen(df["year"] - 2012)]
+        r = adoption_effect(d["unit"], d["year"], d["policy"], d["y"],
+                            np.random.default_rng(seed), permutations=99)
+        p.append(r.p_value)
+        covered.append(r.ci[0] <= 0.0 <= r.ci[1])
+    assert np.mean(np.array(p) <= 0.05) <= 0.12 and np.mean(covered) >= 0.85
+
+
 def test_unbalanced_panels_and_policies_that_switch_off():
     df = _panel()
     keep = np.random.default_rng(3).random(len(df)) < 0.8

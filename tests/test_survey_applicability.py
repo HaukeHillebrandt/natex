@@ -192,7 +192,8 @@ def test_every_reason_says_what_is_missing_what_comes_closest_and_what_to_do():
     plain = _reasons(_cross_section())
     assert plain["bunching"] == (
         "needs a threshold you know (--threshold COL=VALUE) and tests whether rows pile up there, "
-        "for example in z. natex sweep searches all positions for jumps in the number of rows")
+        "for example in z. natex sweep tries all round values and looks for jumps in the number of "
+        "rows everywhere")
     assert "--instrument COL" in plain["iv"]
     assert _reasons(_cross_section(20))["bunching"].startswith(
         "needs at least 60 rows, but the table has 20. Needs a threshold you know")

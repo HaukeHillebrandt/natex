@@ -27,12 +27,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import decimal_year_to_date
+from natex.data.parse import clock_parts, decimal_year_to_date
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.adoption import (
     Policy,
     Reading,
     followed,
+    group_name,
     is_cut,
     is_date,
     late_entrants,
@@ -69,7 +70,9 @@ from natex.sweep.runner import sweep
 
 UNRECORDED = "(none recorded)"
 LONG = 10  # periods the sweep needs to tell a break from ordinary movement
-MAX_GROUPS = 25  # values of a column that are tried as groups
+MAX_GROUPS = 25  # values of a column that are tried as groups from every date on
+MAX_STATES = 60  # the same where the sweep looks for one break per group
+MAX_UNITS = 200  # single units that can be groups of their own, all or none
 MAX_SCANS = 20  # take-up columns searched for a group and a date
 MAX_LISTED = 60  # units with one row per period that a treated group may be made of by name
 EXAMINED = 12  # pairs that get the full set of checks
@@ -107,7 +110,7 @@ class Setting:
         """A date in words. Of a counter or a column for before and after it tells the name."""
         if set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}:
             return self.time if " = " in self.time and x == 1 else f"{self.time} = {x:.0f}"
-        return show_time(x) if x >= 1000 else f"{self.time} {show_time(x)}"
+        return show_time(x, self.dated) if x >= 1000 else f"{self.time} {show_time(x)}"
 
 
 def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> list[str]:
@@ -117,18 +120,22 @@ def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) ->
     known += [s.time for s in intake.understanding.did_structures]
     known += [c.name for c in sorted(intake.profile.columns, key=lambda c: c.is_binary)
               if tells_time(c)]
-    return [c for c in dict.fromkeys(known)
-            if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+    known = [c for c in dict.fromkeys(known)
+             if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+    return sorted(known, key=lambda c: df[c].duplicated().any())  # one row per month: months
 
 
 def _names(
     df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs, time: str
 ) -> list[str]:
-    """Columns that name units: the declared one, else ids, names and categories."""
+    """Columns that name units: the declared one, else ids, names and categories, in words or
+    in numbers that measure nothing (the code of a state)."""
     if declared.unit is not None:
         return [declared.unit]
-    known = [u for u, _ in intake.profile.panel_candidates]
-    known += [s.unit for s in intake.understanding.did_structures]
+    panels = [*intake.profile.panel_candidates,
+              *((s.unit, s.time) for s in intake.understanding.did_structures)]
+    known = [u for u, clock in panels if clock == time] or [u for u, _ in panels]
+    codes = {c.name for c in intake.profile.columns if c.is_code}
 
     def is_id(c: str) -> bool:
         """Whole numbers that occur once in every period: shop 17 in both waves."""
@@ -141,9 +148,10 @@ def _names(
             (seen >= 0.8 * pairs[time].nunique()).mean() >= 0.8)
 
     for c in df.columns:
-        if c != time and (not pd.api.types.is_numeric_dtype(df[c]) or is_id(c)):
+        if c != time and (not pd.api.types.is_numeric_dtype(df[c]) or c in codes or is_id(c)):
             known.append(c)
-    return [c for c in dict.fromkeys(known) if c in df.columns and c != time]
+    months = clock_parts(df.columns)  # and quarters: parts of the date, not places
+    return [c for c in dict.fromkeys(known) if c in df.columns and c not in {time, *months}]
 
 
 def _levels(
@@ -238,7 +246,7 @@ def read_setting(
         df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
         numbers=numbers, named=(declared.treatment,), keep_units=declared.unit is not None,
         levels=_levels(df, best.t, best.units, declared.unit is not None,
-                       {best.time, *flags, *declared.outcomes, *terms}))
+                       {best.time, *flags, *declared.outcomes, *terms}), show=best.when)
     r.roles |= terms
     df = df.assign(**r.combined)
     best.units += [u for u in dict.fromkeys(p.unit for p in r.policies) if u not in best.units]
@@ -248,7 +256,8 @@ def read_setting(
     compared = {*best.units, *(p.column for p in r.policies)}
     fixed = {*(c for c in r.roles if c not in r.take_up), *compared} - {
         c for c in r.answers if compared - {c}}
-    best.outcomes = [c for c in outcome_columns(intake, df, declared, exclude={best.time, *fixed})
+    fixed |= {best.time, *clock_parts(df.columns)}
+    best.outcomes = [c for c in outcome_columns(intake, df, declared, exclude=fixed)
                      if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 1]
     if not declared.outcomes:
         made = switched_off_copies(df, best.t, best.outcomes)
@@ -346,6 +355,9 @@ def separated(
         if p.left_out:
             caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
                            "from the start, or on and off)")
+        if p.ended:
+            caveats.append(f"{p.name}: lasted only for a while in {p.ended} of the {p.unit} "
+                           "values, and the time after that is left out")
         if p.slips:
             cells = "1 cell" if p.slips == 1 else f"{p.slips} cells"
             caveats.append(f"{p.name}: left out {cells} ({p.unit} and period) at odds with the "
@@ -363,9 +375,9 @@ def who_and_when(df: pd.DataFrame, s: Setting, p: Policy, dates: pd.Series) -> d
     first = dates.to_numpy(dtype=float)
     treated = np.isfinite(first)
     when = np.unique(first[treated])
-    group = f"{p.unit} = {any_of(list(unit_names(df, p.unit)[dates.index[treated]]))}"
+    group = group_name(p.unit, unit_names(df, p.unit)[dates.index[treated]])
     if p.follows is not None:  # shorter, and the reason to be careful
-        group = f"{p.follows} = {df[p.follows][p.on == 1].iloc[0]}"
+        group = group_name(p.follows, [df[p.follows][p.on == 1].iloc[0]])
     return dict(policy=p.name, group=group, unit=p.unit,
                 date=" to ".join(s.when(x) for x in dict.fromkeys((when[0], when[-1]))),
                 n_treated=int(treated.sum()), n_control=int((~treated).sum()))
@@ -434,8 +446,7 @@ def _searched_policies(
             scans.append({"column": column, "found": None, "reason": rep.configs[0].error})
             continue
         b = best.summary
-        where = " and ".join(f"{k} = {any_of([plain(v) for v in vs])}"
-                             for k, vs in b["subset_values"].items())
+        where = " and ".join(group_name(k, vs) for k, vs in b["subset_values"].items())
         scans.append({"column": column, "group": where, "date": b["t0"],
                       "p_value": best.p_value, "composition": b["composition_passed"],
                       "quiet_before": b["anticipation_passed"]})
@@ -495,8 +506,10 @@ class Pair:
         bad = [c for c in self.finding.checks if c.passed is False]
         if not self.moved:  # nothing to explain away: only the comparison itself matters
             return [c for c in bad if c.name == "parallel before"]
-        serious = [c for c in bad
-                   if c.name in ("parallel before", "drift continued", "placebo groups")]
+        names = ("parallel before", "drift continued", "placebo groups")
+        if self.policy == UNRECORDED:  # it may just feel more, or less, of what hit everybody
+            names += ("others stay calm",)
+        serious = [c for c in bad if c.name in names]
         return serious or (bad if self.finding.grade == "weak" else [])
 
     @property
@@ -548,7 +561,7 @@ def _pairs(
     outcomes = outcomes_for(table, s, p)
     floor = smallest_p(dates)
     few = floor * len(outcomes) > ALPHA or p.follows is not None  # in truth maybe two units
-    periods = np.unique(s.t[np.isfinite(p.on)])
+    periods = np.unique(s.t[np.isfinite(p.on) & np.isin(ids, dates.index[np.isfinite(first)])])
     if (few and when.size == 1 and base["n_control"] and periods.size >= LONG
             and min((periods < when[0]).sum(), (periods >= when[0]).sum()) >= 3):
         names = unit_names(df, p.unit)[dates.index]
@@ -796,12 +809,12 @@ def _guesses(df: pd.DataFrame, s: Setting) -> list[Policy]:
     unit = max(s.units, key=lambda u: df[u].nunique(), default=None)
     if unit is None or df[unit].nunique() < 6 or periods.size >= LONG:
         return []  # one of five units: chance alone reaches p = 0.1
-    groups = {f"{c} = 1": df[c] == 1 for c in s.reading.groups}
+    groups = {group_name(c, [1]): df[c] == 1 for c in s.reading.groups}
     for c in fixed_attributes(df, unit, [c for c in s.units if c != unit]) if not groups else []:
         sizes = df.groupby(c)[unit].nunique().sort_values(kind="stable")
         if sizes.size <= MAX_GROUPS:  # with two groups, either one shows the same gap
             tried = sizes.index[: 1 if sizes.size == 2 else None]
-            groups |= {f"{c} = {v}": df[c] == v for v in tried}
+            groups |= {group_name(c, [v]): df[c] == v for v in tried}
     return [Policy(f"{g} ({show_time(d)})", g, unit,
                    np.where(df[unit].notna(), (inside & (s.t >= d)).astype(float), np.nan))
             for g, inside in groups.items() for d in periods[1:]]
@@ -817,15 +830,16 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
     frame = pd.concat([time.rename("year"), df[names].astype(str).where(df[names].notna()),
                        df[flags].apply(pd.to_numeric, errors="coerce"),
                        df[[c for c in s.outcomes if c not in flags]]], axis=1)
-    seen = build_table(frame)
-    sides = s.reading.groups or [
-        v.key for v in (*seen.of_kind("binary"), *seen.unit_flags)
-        if v.source in {*names, *flags} and v.transform in ("level", "flag")]
+    seen = build_table(frame, max_levels=MAX_STATES, min_level_rows=16)
+    sides = {v.key: v.source for v in (*seen.of_kind("binary"), *seen.unit_flags)
+             if v.source in {*names, *flags} and v.transform in ("level", "flag")}
+    states = [g for g, source in sides.items() if df[source].nunique() <= MAX_UNITS]
+    sides = s.reading.groups or states or list(sides)  # not 200 of 3,000 counties
     if not sides:
         return seen, []
     targets = [v.key for v in seen.variables if v.source in s.outcomes
                and v.kind != "time" and v.transform != "reported"]
-    found = sweep(frame, rng=rng, designs=("did",), running=["year"], targets=targets,
+    found = sweep(seen, rng=rng, designs=("did",), running=["year"], targets=targets,
                   groups=sides, fdr=ALPHA, max_findings=EXAMINED)
     who = pd.Series(np.arange(len(df))) if not s.units else df[
         max(s.units, key=lambda u: df[u].nunique())]
@@ -921,7 +935,24 @@ def _correct(pairs: list[Pair]) -> None:
             p.reachable_p = min(1.0, p.reachable_p * len(side) * len(sides))
 
 
-def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str]:
+def _about_take_up(s: Setting, scans: list[dict]) -> str:
+    """What became of the search for a change of take-up when it led to no policy."""
+    tested = [r for r in scans if r.get("corrected_p") is not None]
+    if not tested:
+        return ""
+    r = min(tested, key=lambda r: r["corrected_p"])
+    p = f"corrected p = {r['corrected_p']:.2g}"
+    if r["corrected_p"] > ALPHA:
+        return (f"no group's take-up of {any_of([r['column'] for r in tested])} changed unlike "
+                f"that of the others ({p} at best), and ")
+    return (f"take-up of {r['column']} changed in {r['group']} in {s.when(r['date'])} ({p}), but "
+            + ("it had moved there before" if r["quiet_before"] is False else
+               "the make-up of that group changed as well") + ", and ")
+
+
+def _verdict(
+    s: Setting, pairs: list[Pair], best: Pair | None, scans: list[dict]
+) -> tuple[str, str]:
     r = s.reading
     policies = [p for p in pairs if p.policy != UNRECORDED]
     if best is None:
@@ -932,7 +963,8 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
                                     "is no comparison group")
         if policies and why is not None:
             return "inconclusive", f"no pair of policy and outcome could be tested: {why}"
-        return "inconclusive", "no column records a policy that some units took up, and " + (
+        about = _about_take_up(s, scans) or "no column records a policy that some units took up, and "
+        return "inconclusive", about + (
             "the table is too short or too small to search for a group that broke away"
             if s.units or r.groups else "none names groups that could be compared")
     tried = "1 pair tried" if len(pairs) == 1 else f"{len(pairs)} pairs tried"
@@ -955,7 +987,8 @@ def _verdict(s: Setting, pairs: list[Pair], best: Pair | None) -> tuple[str, str
             f"{best.outcome} of {best.group} left the path of the others in {best.date}")
         return "null", f"{what} ({p}), but {best.failed[0].detail}"
     if not policies:
-        return "null", f"no group's outcome left the path of the others ({p} at best)"
+        return "null", (f"{_about_take_up(s, scans)}no group's outcome left the path of the others "
+                        f"({p} at best)")
     lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
     lead += f" ({best.unit}, {best.date})"
     if all(q.reachable_p > ALPHA for q in policies if np.isfinite(q.p_value)):
@@ -1012,7 +1045,8 @@ def run_did(
         diagnostics["searched"]["not_compared"] = not_compared(
             s, policies, {(p.policy, p.outcome) for p in pairs})
         if guesses:
-            tried = {p.name: f"{p.column} = 1" if p.guessed else p.column for p in guesses}
+            tried = {p.name: group_name(p.column, [1]) if p.guessed else p.column
+                     for p in guesses}
             for p in pairs:
                 p.group, p.policy = tried[p.policy], UNRECORDED
         _correct(pairs)
@@ -1021,7 +1055,7 @@ def run_did(
     if pairs:
         _look_closely(table, s, pairs)
     best = _best(pairs)
-    status, reason = _verdict(s, pairs, best)
+    status, reason = _verdict(s, pairs, best, scans)
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))
     diagnostics["searched"]["n_pairs"] = len(pairs)
     diagnostics["pairs"] = [p.row() for p in pairs[:SHOWN]]

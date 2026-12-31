@@ -80,7 +80,7 @@ def describe_table(r: SweepResult) -> str:
 
 
 def _slug(name: str) -> str:
-    stem = re.sub(r"\.(csv|tsv|parquet|xlsx)(\.gz|\.zip)?$", "", name, flags=re.IGNORECASE)
+    stem = re.sub(r"\.(csv|tsv|parquet|xlsx|dta)(\.gz|\.zip)?$", "", name, flags=re.IGNORECASE)
     return re.sub(r"[^A-Za-z0-9_-]+", "-", stem).strip("-").lower()[:60] or "table"
 
 

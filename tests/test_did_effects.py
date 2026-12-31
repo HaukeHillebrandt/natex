@@ -871,6 +871,21 @@ def test_the_interval_covers_the_truth_with_autocorrelated_noise(rho):
     assert 0.88 <= hits / n <= 0.99
 
 
+@pytest.mark.parametrize("seen", [lambda t: t >= 7, lambda t: t <= 8],
+                         ids=["one period before", "one period after"])
+def test_a_group_seen_for_a_short_time_is_known_less_well(seen):
+    """Its changes start from (or end in) a single period and vary more than those of the others.
+    One common spread for both sides covered the truth in 79% of tables."""
+    rng = np.random.default_rng(5)
+    hits, n = 0, 120
+    for _ in range(n):
+        df = staircase(n_units=26, treated=8, effect=0.0)
+        df["y"] += rng.normal(size=len(df))
+        eff = did_effect(*unit_discovery(df[(df["unit"] >= 8) | seen(df["t"])], range(8), 8.0))
+        hits += abs(eff.tau) <= 1.96 * eff.se
+    assert hits / n >= 0.87
+
+
 def test_two_periods_are_enough_for_a_standard_error():
     df = staircase()
     df = df[df["t"].isin([7, 8])].copy()

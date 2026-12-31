@@ -13,7 +13,7 @@ from natex.rdd.search import _surface, corrected, search_across, search_along
 from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
-from natex.validate.density import row_jump
+from natex.validate.density import countable, row_jump
 from natex.validate.placebo import covariate_jump, perfect_split
 
 
@@ -87,6 +87,8 @@ def test_columns_with_a_life_of_their_own_are_not():
         own = rng.normal(size=300)
         for y in (own, 0.95 * x + own, (own > 1.5).astype(float), np.sort(own)):
             assert not determined(np.round(x), y, 70.0)
+        # the value of a school, repeated for each of its pupils
+        assert not determined(np.tile(x, 5), np.tile(own, 5), 70.0)
         cells = np.linspace(40, 100, 60)  # a precise table with one row per age
         assert not determined(cells, cells / 60 + 0.1 * (cells >= 70)
                               + rng.normal(0, 0.005, 60), 70.0)
@@ -141,11 +143,44 @@ def test_moved_rows_are_noticed_and_honest_rows_seldom_accused(whole):
     assert accused <= 4 and noticed >= 26
 
 
+@pytest.mark.parametrize("firms, years, growth", [(500, 4, 0.05), (1000, 2, 0.25), (200, 5, 0.05)])
+def test_firms_that_get_over_the_cutoff_in_some_years_are_noticed(firms, years, growth):
+    """Firms just below a threshold report a little more in every second case. A firm hardly
+    changes and is one observation, but its average over the years hides what it reported."""
+    accused = noticed = 0
+    firm = np.repeat(np.arange(firms), years)
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        size = rng.normal(0, 0.5, firms)[firm] + np.cumsum(
+            rng.normal(0, growth, (firms, years)), axis=1).ravel()
+        accused += row_jump(size, 0.0, rng, firm, replicas=99).passed is False
+        pushed = (size < 0) & (size > -0.1) & (rng.random(size.size) < 0.6)
+        size[pushed] *= -rng.random(int(pushed.sum()))
+        noticed += row_jump(size, 0.0, rng, firm, replicas=99).passed is False
+    assert accused <= 3 and noticed >= 17
+
+
 def test_too_few_rows_to_count_are_no_pass():
     jump = row_jump(np.random.default_rng(0).uniform(40, 100, 45), 70.0, np.random.default_rng(0))
     assert jump.passed is None and np.isnan(jump.p_value) and "too few rows" in jump.note
     jump = row_jump(np.random.default_rng(0).uniform(40, 100, 80), 70.0, np.random.default_rng(0))
     assert jump.passed is None and jump.high / jump.low > 3  # tested, but anything is possible
+
+
+def test_rows_that_share_the_value_of_their_school_count_once():
+    """Ten pupils have the poverty of their school, also in a file that does not name schools.
+    Counted one by one they leave wide gaps, so every fifth honest rule looked doubtful."""
+    doubted = 0
+    for rng, x in draws(80):
+        pupils = np.repeat(x.round(1), 10)
+        gap = (x[x < 70].max(), x[x >= 70].min())
+        doubted += _rare_between(countable(pupils, 70.0), 70.0, gap)
+        assert countable(pupils, 70.0).size == np.unique(pupils).size
+    assert doubted <= 4
+    age = np.floor(rng.uniform(20, 80, 800))
+    income = np.round(np.exp(rng.normal(10, 0.6, 50_000)))
+    for shared_by_chance in (age, income):
+        assert countable(shared_by_chance, 50.0).size == shared_by_chance.size
 
 
 def test_the_effect_and_its_interval_are_right():
@@ -277,6 +312,31 @@ def test_patients_count_as_clinics_only_where_clinics_differ():
     for name in ("beds", "founded"):  # several clinics were founded in the same year
         assert np.unique(units(found, treated, [df[name].to_numpy(dtype=float)])).size == 40
     assert units(found, treated, [df["age"].to_numpy()]) is None  # all ages in every clinic
+
+
+def test_a_rule_stays_exact_when_units_cross_the_cutoff_over_the_years():
+    """Towns above 10,000 people get a subsidy, year by year. A town hardly grows and counts
+    once, but its average over ten years is no reason to call the rule fuzzy."""
+    rng = np.random.default_rng(0)
+    town = np.repeat(np.arange(80), 10)
+    growth = np.cumsum(rng.normal(0, 0.01, (80, 10)), axis=1).ravel()
+    people = np.round(10_000 * np.exp(rng.normal(0, 0.5, 80)[town] + growth))
+    subsidy = (people >= 10_000).astype(float)
+    crossed = np.bincount(town, subsidy) % 10 > 0
+    assert crossed.sum() >= 3
+    found = search_along(numeric("people", people), subsidy, town, rng).tests
+    assert len(found) == 1 and found[0].rule and found[0].gap[0] < 10_000 <= found[0].gap[1]
+
+    # decided once by the average, while the yearly count scatters around the threshold
+    mean = np.bincount(town, people) / 10
+    lasting = (mean[town] >= 10_000).astype(float)
+    found = search_along(numeric("people", people), lasting, town, rng).tests
+    assert len(found) == 1 and found[0].rule
+
+    # a rule that one town alone follows is no rule for towns
+    one = search_along(numeric("people", people), (people >= np.sort(people)[-10]).astype(float),
+                       town, rng).tests
+    assert not any(b.rule for b in one)
 
 
 def test_a_boundary_needs_different_values_on_both_sides():

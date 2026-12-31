@@ -11,11 +11,12 @@ import pytest
 from typer.testing import CliRunner
 
 from natex.cli import app
+from natex.data.files import read_table
 from natex.sweep import report as report_module
 from natex.sweep.findings import Check
 from natex.sweep.report import describe_table, write_report
 from natex.sweep.runner import sweep
-from natex.sweep.tables import find_tables, read_table
+from natex.sweep.tables import find_tables
 
 ABOUT = "Exam scores and later pay of 900 former students."
 

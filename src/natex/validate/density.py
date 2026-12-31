@@ -4,9 +4,6 @@
 test of ``natex.sweep`` at the frozen cutoff. The ratio of rows on the two sides comes with
 an interval, so that "no jump seen" can be told from "could not have seen one".
 :func:`density_test` does this at the boundary of a LoRD3 discovery.
-
-:func:`binned_poisson_jump` is the statistic for DECLARED thresholds (bunching), where no
-search took place.
 """
 
 from __future__ import annotations
@@ -20,7 +17,7 @@ from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import steady
 from natex.sweep.breaks import BreakScanner, smooth_bases, tail_p_value
-from natex.sweep.designs import _align, count_grid, counts
+from natex.sweep.designs import _align, count_grid
 from natex.validate.placebo import across
 
 ALPHA = 0.05
@@ -84,18 +81,52 @@ def heaps(x: np.ndarray) -> float | None:
     return best * step if best > 1 else None
 
 
-def countable(x: np.ndarray, c: float, unit: np.ndarray | None = None) -> np.ndarray:
-    """The positions to count around a cutoff.
-
-    Repeated rows of a unit that hardly moves count once. Guessed values pile up at round
-    numbers; they are counted per stretch between two round numbers, from the cutoff on.
+def _repeated(x: np.ndarray) -> bool:
+    """Do rows share a value far more often than chance lets them, like pupils who are
+    described by the poverty of their school? People who share an age do not: there are so
+    few ages that independent rows fill them just as well.
     """
+    values, count = np.unique(x, return_counts=True)
+    if values.size < 2 or np.median(count) < 2:
+        return False
+    edges = np.unique(np.quantile(x, np.linspace(0, 1, 11)))  # as dense inside as between them
+    rows = np.histogram(x, edges)[0]
+    places = np.maximum(np.diff(edges) / np.diff(values).min(), 1.0)
+    by_chance = (places * -np.expm1(-rows / places)).sum()
+    return bool(values.size <= 2 / 3 * by_chance)
+
+
+def countable(x: np.ndarray, c: float, unit: np.ndarray | None = None) -> np.ndarray:
+    """The positions to count around a cutoff: repeated rows of a unit that hardly moves count
+    once, also when nobody names the unit."""
     still = steady(x, unit)
     if still is not None:
         x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
     x = x[np.isfinite(x)]
+    return _stretches(np.unique(x) if still is None and _repeated(x) else x, c)
+
+
+def _stretches(x: np.ndarray, c: float) -> np.ndarray:
+    """Guessed values pile up at round numbers. They are counted per stretch between two round
+    numbers, from the cutoff on."""
     heap = heaps(x)
     return x if heap is None else c + np.floor((x - c) / heap + 1e-6) * heap
+
+
+def _alike(x: np.ndarray, unit: np.ndarray, edges: np.ndarray) -> float:
+    """How many rows of a unit are one piece of news about where rows lie?
+
+    All of them when units stand still, one when each row falls anywhere. This compares how
+    much the numbers of rows that a unit has in every two neighbouring bins vary with what
+    they would do if its rows had nothing in common.
+    """
+    place = np.searchsorted(edges[::2], x, side="right")
+    ids = np.unique(unit, return_inverse=True)[1]
+    size, share = np.bincount(ids)[ids], np.bincount(place)[place] / x.size
+    pair = np.unique(ids * edges.size + place, return_inverse=True)[1]
+    count = np.bincount(pair)[pair]
+    varies = (count - 2 * size * share + size.mean() * share).sum()
+    return max(1.0, float(varies / (1 - share).sum()))
 
 
 def _bases(m: int) -> list[np.ndarray]:
@@ -188,14 +219,24 @@ def row_jump(
     """Test whether the number of rows jumps at the frozen cutoff ``c``.
 
     Two questions share the p-value: does the number of rows change there for good, and did
-    rows close to it move across? The ratio belongs to the clearer answer.
+    rows close to it move across? The ratio belongs to the clearer answer. Rows of a unit are
+    counted where they are, because its average hides a year in which it got over the cutoff;
+    the counts are divided by the number of rows that make one observation.
     """
-    nan = float("nan")
-    x = countable(x, c, unit)
+    if unit is None:
+        x = countable(x, c)
+    else:
+        ok = np.isfinite(x) & (unit >= 0)
+        x, unit = _stretches(x[ok], c), unit[ok]
+    few = RowJump(*[float("nan")] * 4, "too few rows or distinct values to count them")
     if x.size < 50 or np.unique(x).size < 8:
-        return RowJump(nan, nan, nan, nan, "too few rows or distinct values to count them")
+        return few
     edges = _align(count_grid(x, False), c)
-    v, middle, m = counts(x, edges), (edges[1:] + edges[:-1]) / 2, edges.size - 1
+    alike = 1.0 if unit is None else _alike(x, unit, edges)
+    if x.size < 50 * alike:
+        return few
+    v = 2 * np.sqrt(np.histogram(x, edges)[0] / alike + 3 / 8)
+    middle, m = (edges[1:] + edges[:-1]) / 2, edges.size - 1
     first = int(np.searchsorted(edges[:-1], c - 1e-9 * (edges[1] - edges[0])))
     if min(first, m - first) < 4 or m < 10:
         return NOTHING
@@ -219,133 +260,3 @@ def density_test(
     if rng is None:
         raise ValueError("pass an explicit numpy Generator")
     return row_jump(*across(dataset, d), rng)
-
-
-@dataclass
-class DensityReport:
-    p_value: float
-    theta: float
-    se: float  # Wald SE of theta (issue #41); NaN whenever p_value is NaN
-    # issue #44 refusal audit trail (defaulted: backward compatible)
-    n_left: int | None = None  # finite (windowed) observations with s < 0
-    n_right: int | None = None  # finite (windowed) observations with s >= 0
-    note: str | None = None  # why the report is NaN, when it is
-
-
-def binned_poisson_jump(
-    s: np.ndarray,
-    n_bins: int = 20,
-    *,
-    window: float | None = None,
-    min_per_side: int = 5,
-    max_iter: int = 100,
-) -> DensityReport:
-    """Binned-Poisson intercept-jump test on signed distances ``s`` (cutoff at 0).
-
-    Non-finite ``s`` are dropped; ``window`` (issue #42) then restricts the fit to
-    ``|s| <= window`` so the GLM tests the LOCAL density jump instead of
-    binning the full data range. ``s`` with fewer than 2 distinct finite
-    values AFTER those subsets yields ``DensityReport(nan, nan, nan)`` —
-    NaN, never 0. The Wald SE of theta is reported alongside p and theta
-    (issue #41): it stays finite when p underflows to 0.0 and is NaN
-    whenever p is NaN.
-
-    Binning (issue #43): a bin edge is ALWAYS pinned at the cutoff — edges
-    are built per side (``n_bins`` split proportionally to the side ranges,
-    min 2 bins per side) over ``[-window, window]`` when a window is given,
-    else over ``[min(s), max(s)]``. The old single ``linspace(min, max)``
-    let one bin straddle 0, assigning its observations wholesale to the sign
-    of the bin mid — mixing the sides, attenuating theta, and letting far-
-    tail mass silently steer the side split. Per-side widths can differ, so
-    the GLM carries a log-bin-width exposure offset (counts ~ Poisson(width
-    * exp(X beta))); without it the width ratio itself would masquerade as a
-    jump of log(w_r/w_l). Support entirely on one side of 0 has no jump to
-    test and reports NaN.
-
-    The IRLS starts at ``beta = [log(mean(counts)) - mean(offset), 0, 0,
-    0]`` (issue #42: the zero start needed ~mean-count iterations and
-    silently exited the cap on ~100-count bins, reporting a seed-noisy
-    fabricated p; the mean start converges in ~4). A fit that still exhausts
-    ``max_iter`` without converging reports NaN — never the statistic of an
-    unconverged beta.
-
-    Small-sample guard (issue #44): fewer than ``min_per_side`` observations
-    on either side of the cutoff (side convention matching the bin
-    indicator: ``s >= 0`` counts right) is refused with NaN — a 4-parameter
-    GLM on <= 2 informative bins returned Epoch-shaped fabrications like
-    theta = -175 at 20/1. Every refusal states its reason in ``note`` and
-    carries ``n_left``/``n_right`` where they were computed.
-    """
-    if window is not None and not window > 0:
-        raise ValueError(f"window must be > 0, got {window!r}")
-    if n_bins < 4:
-        raise ValueError(f"n_bins must be >= 4 (2 per side), got {n_bins}")
-    nan = float("nan")
-    s = np.asarray(s, dtype=float).ravel()
-    s = s[np.isfinite(s)]
-    if window is not None:
-        s = s[np.abs(s) <= window]
-    if np.unique(s).size < 2:
-        return DensityReport(
-            p_value=nan, theta=nan, se=nan,
-            note="fewer than 2 distinct finite signed distances",
-        )
-    n_left = int((s < 0).sum())
-    n_right = int((s >= 0).sum())
-    if min(n_left, n_right) < min_per_side:
-        return DensityReport(
-            p_value=nan, theta=nan, se=nan, n_left=n_left, n_right=n_right,
-            note=(
-                f"fewer than min_per_side={min_per_side} observations on one "
-                f"side of the cutoff (n_left={n_left}, n_right={n_right})"
-            ),
-        )
-    lo = -float(window) if window is not None else float(s.min())
-    hi = float(window) if window is not None else float(s.max())
-    if not (lo < 0.0 < hi):
-        # every observation on one side of the cutoff: no jump to test
-        return DensityReport(
-            p_value=nan, theta=nan, se=nan, n_left=n_left, n_right=n_right,
-            note="support does not straddle the cutoff",
-        )
-    # per-side edges pinned at 0 (issue #43); np.histogram closes the last bin
-    k_l = int(round(n_bins * (-lo) / (hi - lo)))
-    k_l = min(max(k_l, 2), n_bins - 2)
-    edges = np.concatenate(
-        [np.linspace(lo, 0.0, k_l + 1)[:-1], np.linspace(0.0, hi, n_bins - k_l + 1)]
-    )
-    counts, _ = np.histogram(s, bins=edges)
-    offset = np.log(np.diff(edges))  # exposure: per-bin width
-    mids = 0.5 * (edges[:-1] + edges[1:])
-    side = (mids >= 0).astype(float)
-    X = np.c_[np.ones(n_bins), mids, side, mids * side]
-    # Poisson GLM via IRLS
-    beta = np.array(
-        [np.log(max(counts.mean(), 1e-12)) - float(np.mean(offset)), 0.0, 0.0, 0.0]
-    )
-    converged = False
-    for _ in range(max_iter):
-        mu = np.exp(np.clip(offset + X @ beta, -30, 30))
-        W = mu
-        z = X @ beta + (counts - mu) / np.maximum(mu, 1e-12)
-        WX = X * W[:, None]
-        beta_new = np.linalg.pinv(X.T @ WX) @ (WX.T @ z)
-        if np.max(np.abs(beta_new - beta)) < 1e-10:
-            beta = beta_new
-            converged = True
-            break
-        beta = beta_new
-    if not converged:
-        return DensityReport(
-            p_value=nan, theta=nan, se=nan, n_left=n_left, n_right=n_right,
-            note=f"IRLS did not converge within max_iter={max_iter} iterations",
-        )
-    mu = np.exp(np.clip(offset + X @ beta, -30, 30))
-    cov = np.linalg.pinv(X.T @ (X * mu[:, None]))
-    se = float(np.sqrt(max(cov[2, 2], 0.0)))
-    theta = float(beta[2])
-    p = float(2 * stats.norm.sf(abs(theta / se))) if se > 0 else float("nan")
-    return DensityReport(
-        p_value=p, theta=theta, se=se if se > 0 else nan,
-        n_left=n_left, n_right=n_right,
-    )

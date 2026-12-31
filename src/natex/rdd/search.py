@@ -110,13 +110,17 @@ def _spread(x: np.ndarray) -> bool:
     return count.size >= MIN_VALUES and count.max() <= 2 / 3 * x.size
 
 
-def _rule_steps(x: np.ndarray, t: np.ndarray) -> np.ndarray:
-    """Cutoffs of a treatment that follows a rule in ``x`` without exception, else none."""
+def _rule_steps(x: np.ndarray, t: np.ndarray, unit: np.ndarray | None) -> np.ndarray:
+    """Cutoffs of a treatment that follows a rule in ``x`` without exception, else none.
+    Between two of them there must be ``MIN_SIDE`` different units, not only as many rows."""
     steps = _steps(x, t)
     if steps is None or not 1 <= steps.size <= MAX_STEPS:
         return np.zeros(0)
-    parts = np.split(np.sort(x), np.searchsorted(np.sort(x), steps))
-    return steps if all(_enough(p) for p in parts) else np.zeros(0)
+    order = np.argsort(x, kind="stable")
+    parts = np.split(order, np.searchsorted(x[order], steps))
+    enough = all(_enough(x[part]) and (unit is None or np.unique(unit[part]).size >= MIN_SIDE)
+                 for part in parts)
+    return steps if enough else np.zeros(0)
 
 
 def _describe(x, t, c, unit) -> tuple[float, float, float]:
@@ -300,16 +304,19 @@ def search_along(
     found in all rows, each half is searched on its own. A treatment that follows a rule
     without exception needs no background: its cutoffs are read off, and the p-value is the
     chance of a perfect separation. Units that stand still along the variable are one
-    observation each, however many rows they have.
+    observation each, however many rows they have. A rule may still hold for the rows only,
+    when some units cross the cutoff over the years, or only for the averages of units.
     """
-    still = steady(v.values, unit)
+    ok = np.isfinite(v.values) & np.isfinite(t) & (True if unit is None else unit >= 0)
+    n, group = int(ok.sum()), None if unit is None else unit[ok]
+    steps = _rule_steps(v.values[ok], t[ok], group)
+    still = None if steps.size else steady(v.values, unit)
     x = v.values if still is None else still
-    ok = np.isfinite(x) & np.isfinite(t) & (True if unit is None else unit >= 0)
-    n = int(ok.sum())
-    xs, ts, group = x[ok], t[ok], None if unit is None else unit[ok]
+    xs, ts = x[ok], t[ok]
     if still is not None:
         _, first, ids = np.unique(group, return_index=True, return_inverse=True)
         xs, ts, group = xs[first], np.bincount(ids, ts) / np.bincount(ids), None
+        steps = _rule_steps(xs, ts, None)
     if xs.size < 2 * MIN_SIDE:
         return Search([], n, f"only {xs.size} complete {'rows' if still is None else 'units'} "
                              f"(need {2 * MIN_SIDE})")
@@ -317,14 +324,14 @@ def search_along(
         return Search([], n, "the treatment is the same in every complete row")
     found: list[tuple] = []  # (cutoff, interval, gap, llr, p, p_sharp, rule)
     reason = None
-    steps = _rule_steps(xs, ts)
     share = np.unique(ts, return_counts=True)[1] / xs.size
+    weight = xs.size if group is None else np.unique(group).size
     edges = np.r_[-np.inf, steps, np.inf]
     for lo, c, hi in zip(edges, steps, edges[2:], strict=False):
         beside = np.where((xs >= lo) & (xs < hi), xs, np.nan)
         gap = (float(xs[xs < c].max()), float(c))
         p = perfect_split(beside, ts, c, group)[2]
-        found.append((float(c), gap, gap, float(-xs.size * (share * np.log(share)).sum()), p, p,
+        found.append((float(c), gap, gap, float(-weight * (share * np.log(share)).sum()), p, p,
                       True))
     todo = [] if steps.size else [np.ones(xs.size, dtype=bool)]
     while todo and len(found) < 3 * MOST_CUTOFFS:

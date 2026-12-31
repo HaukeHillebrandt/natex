@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from natex import study
-from natex.intake.profiler import IntakeProfile, profile
+from natex.intake.profiler import IntakeProfile, profile, running_variables
 
 
 def test_profile_panel_dataset():
@@ -105,6 +105,25 @@ def test_text_that_is_no_date_is_no_clock():
     assert by["income"].is_numeric
 
 
+def test_a_number_that_only_rises_with_the_date_is_time_again():
+    """Weekends dropped "at trend = 0.6" in a table of shops and days: the trend was the number
+    of the row, and the next row was a Monday. Age and year of birth also go together, but in a
+    table of people the year of birth is not the time at which they are seen."""
+    day, shop = np.divmod(np.arange(600), 30)
+    df = pd.DataFrame({
+        "date": pd.Timestamp("2022-04-01") + pd.to_timedelta(day, "D"), "shop": shop,
+        "size": 50 + shop * 7 % 90, "trend": np.arange(600) / 600, "prices": 100 + day + day**2 / 9,
+        "sales": np.random.default_rng(0).normal(size=600), "weekend": (day % 7 < 2).astype(int)})
+    p = profile(df)
+    assert p.panel_candidates == [("shop", "date")]
+    assert running_variables(p) == ["size", "sales"]
+    assert p.not_scanned == dict.fromkeys(
+        ["trend", "prices"], "rises or falls with date, so a jump along it is a jump in time")
+    born = np.random.default_rng(1).integers(1930, 2000, 600)
+    people = pd.DataFrame({"birth_year": born, "age": 2020 - born, "pension": (born < 1955) * 1})
+    assert running_variables(profile(people)) == ["age"]
+
+
 def test_a_number_with_few_values_can_carry_a_cutoff():
     """Eligibility at 65 shows along ages 58 to 72, which are only 15 different numbers."""
     age = np.tile(np.arange(58, 73), 20)
@@ -120,5 +139,5 @@ def test_a_number_with_few_values_can_carry_a_cutoff():
     assert p.not_scanned["fee"] == (
         "only 2 different numbers, one of them in fewer than 5 rows, used as an outcome")
     assert p.not_scanned["note"] == "names or free text"
-    assert p.not_scanned["topic"] == "no value has 20 rows and leaves as many others"
+    assert p.not_scanned["topic"] == "no value splits the rows into two groups of at least 20"
     assert IntakeProfile.from_dict(json.loads(p.to_json())) == p

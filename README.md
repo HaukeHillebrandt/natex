@@ -491,7 +491,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Latest release: v0.3.0 (October 2026). Run of record: `uv run pytest -q` collects 1269
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 1269
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 
@@ -508,6 +508,7 @@ real-data backtests, and `uv run ruff check src tests` is clean.
 | Kinks | **Done**: sharp and fuzzy RKD and DiK, HC1, CR1, HAC and Fieller inference, `natex kink` ([status](docs/status/phase-kinks.md)) |
 | Survey | **Done**: `natex survey` over seven families with one report ([method card](docs/method_cards/survey.md)) |
 | v0.3.0 | **Done**: exhaustive role-space scan, `inconclusive` verdicts, placebo-calibrated calendar-time kinks ([status](docs/status/phase-exhaustive-scan.md)) |
+| v0.4.0 | **Done**: review of the whole pipeline, `natex sweep`, all seven families repaired, raincloud plots ([review](docs/status/pipeline-review.md)) |
 
 What each real-data backtest recovers. natex is never told the cutoff, the treated unit or
 the timing; details are in the linked status files.

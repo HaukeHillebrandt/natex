@@ -65,8 +65,8 @@ _INSTEAD: dict[str, Callable[[IntakeProfile, DeclaredInputs], str]] = {
         f" and tests what changes there{_example(p)}. natex sweep searches all positions for "
         "jumps and kinks"),
     "needs_declared_threshold": lambda p, d: (
-        f" and tests whether rows pile up there{_example(p)}. natex sweep searches all positions "
-        "for jumps in the number of rows"),
+        f" and tests whether rows pile up there{_example(p)}. natex sweep tries all round values "
+        "and looks for jumps in the number of rows everywhere"),
     "needs_candidate_instruments": lambda p, d: (
         ": a column that changes who gets the treatment and has no other way to the outcome, such "
         "as a lottery. No table can tell which column that is"),

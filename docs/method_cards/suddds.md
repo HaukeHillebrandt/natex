@@ -308,12 +308,18 @@ in `diagnostics["columns"]` what it took it for. It understands
 
 * a yes/no column that switches on once per unit, at one date or at several (staggered), or off
   (`end of exempt`); a **dose** that steps once and is set by rule (`higher min_wage`, with the
-  effect per unit of dose); a share for the part of the first year in which a law was in force;
+  effect per unit of dose); an **amount** that some units get for a while (`any grant`), which
+  must stay the same for at least two periods unless it is declared as the treatment; a share
+  for the part of the first year in which a law was in force;
 * a fixed group plus a before/after column, or the same without unit names; two waves plus a
   group that is declared or called treated. Both sides must be there from the start: being
   covered by a law is no lasting trait;
-* programmes that end, single wrong cells (left out and counted), units that go back and forth or
-  had the policy from the start (left out and counted).
+* years, months and any other counter as the time. More than 60 different days are put together to
+  months, quarters or years of the calendar; a table with one date per month keeps its months. A
+  month next to a year is a part of the date and no place where something happened;
+* programmes that end (the time after their end is left out, and a caveat says so), single wrong
+  cells (left out and counted), units that go back and forth or had the policy from the start
+  (left out and counted).
 
 **Who decided?** The number of independent decisions sets how sure anybody can be. So a policy is
 read at the coarsest level at which units start together. A law that all counties, age groups or
@@ -354,9 +360,12 @@ state or village is searched instead), unless the column is declared as the trea
   without it (yet)? Imputation, so different dates are no problem and an early adopter never
   serves as an untreated comparison.
 * **p-value**: whole adoption histories are handed to other units, up to 299 times (every other
-  unit when one is treated). With so few units that chance alone cannot reach 5%, or with only two
-  groups behind the policy, the gap between them has to jump by more than it usually moves in
-  other periods (ten periods or more).
+  unit when one is treated). A history includes how long its unit was seen before and after the
+  start: a programme that ran for one year is judged by single years elsewhere, since one year
+  moves more than the mean of ten. (With all of their years, every third table without an effect
+  would be "significant" at 5%.) With so few units that chance alone cannot reach 5%, or with
+  only two groups behind the policy, the gap between them has to jump by more than it usually
+  moves in other periods (ten periods or more).
 * **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for
   everybody turns every trait into a candidate ("women since the reform", "the married since the
   reform"). Those are corrected on their own, or a policy that the table records would be lost
@@ -391,8 +400,11 @@ two groups looks the same.
 ### 4. Without any recorded policy
 
 Tables with ten or more periods get the sweep's search for a group that left the path of the
-others; in shorter ones every group is tried from every date on. A find needs a check of the
-trend before. The search has **low power**: a jump of four standard deviations in one of 24
+others; in shorter ones every group is tried from every date on. Groups are the values of every
+category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single
+units if there are at most 200 of them. A find needs a check of the trend before. If all others
+moved at the same moment as well, it is not credible: a state may just feel more, or less, of what
+hit everybody. The search has **low power**: a jump of four standard deviations in one of 24
 states over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
 
 ### 5. How well does it work?

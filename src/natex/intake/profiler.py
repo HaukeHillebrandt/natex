@@ -207,16 +207,34 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
     two = [c for c in cols if c.is_binary and c.n_unique == 2 and not c.is_time_like]
     levels = [c.name for c in two if c.made_from and by[c.made_from].n_unique > 2]
     again = _told_before(cols, two, numbers)
+    seen = {p.time for p in panels if p.per_cell <= PER_CELL}  # not the year of birth of a person
+    varied = [c.name for c in cols
+              if c.is_numeric and not c.is_code and c.n_unique >= FEW_VALUES]
+    trends = {name: t for name in varied for t in sorted(seen)
+              if not by[name].is_time_like and _goes_with(numbers[name], numbers[t])}
     return IntakeProfile(
         n_rows=n, columns=cols, panel_candidates=[(p.unit, p.time) for p in panels],
         cells_to_average=[(p.unit, p.time) for p in panels if p.per_cell > PER_CELL],
-        forcing_candidates=[c.name for c in cols if c.is_numeric and not c.is_code
-                            and c.n_unique >= FEW_VALUES],
+        forcing_candidates=[name for name in varied if name not in trends],
         treatment_candidates=[c.name for c in two if c.name not in (*levels, *again)],
         level_candidates=[name for name in levels if name not in again and not (
             by[name].made_from in units or by[by[name].made_from].cut_from)],
-        not_scanned=_not_scanned(df, cols, units, again),
+        not_scanned=_not_scanned(df, cols, units, again) | {
+            name: f"rises or falls with {t}, so a jump along it is a jump in time"
+            for name, t in trends.items()},
     )
+
+
+def _goes_with(x: np.ndarray, t: np.ndarray) -> bool:
+    """Whether a number only rises, or only falls, from each time to the next: a trend, the
+    number of the row, or a price level that is the same for all."""
+    ok = np.isfinite(x) & np.isfinite(t)
+    for v in (x[ok], -x[ok]):
+        order = np.lexsort((v, t[ok]))
+        later = np.diff(t[ok][order]) > 0
+        if later.any() and np.all(np.diff(v[order])[later] > 0):
+            return True
+    return False
 
 
 def _told_before(cols: list[ColumnProfile], two: list[ColumnProfile],
@@ -267,7 +285,7 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str],
             tried, usable = made[c.name], len(category.usable)
             if tried == 0 and usable == 0:
                 kind = "a code that names rows" if c.is_code else "names or free text"
-                few = f"no value has {category.support} rows and leaves as many others"
+                few = f"no value splits the rows into two groups of at least {category.support}"
                 out[c.name] = few if c.n_unique < 0.5 * len(category.rows) else kind
             elif c.cut_from:
                 out[c.name] = (
@@ -275,7 +293,8 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str],
                     "definition. If it decides who gets something, declare the value that counts "
                     f"as treated, for example {f'{c.name} = {category.usable[0]}'!r}")
             elif tried == 0:
-                out[c.name] = f"{MOST_GROUPS} groups from categories with fewer values are tried"
+                out[c.name] = (f"at most {MOST_GROUPS} groups are tried, and categories with fewer "
+                               "values came first")
             elif not category.two and tried < usable:
                 out[c.name] = (
                     f"only its {tried} most frequent values are tried as groups, of {usable}")

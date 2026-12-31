@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, model_validator
 
+from natex.data.files import read_table
 from natex.data.levels import in_numbers, in_other_words, made_from
 from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
 
@@ -83,11 +84,14 @@ class Dataset:
                 raise ValueError(f"time column must be numeric: {spec.time}")
         if spec.unit is not None and spec.unit not in df.columns:
             raise ValueError(f"unit column not in dataframe: {spec.unit}")
-        # A yes/no column made from another covariate adds nothing to it. The column that the
-        # treatment was made from would explain the treatment completely, and the one that
-        # the outcome was made from would let the search read the outcome.
+        # A yes/no column made from another covariate adds nothing to it. What tells the
+        # treatment once more (the category it is a value of, its label, its amount) would
+        # explain the treatment completely, and what tells the outcome would let the search
+        # read the outcome.
         self._left_out: dict[str, str] = {}
         for c in spec.covariates:
+            if c in (*spec.forcing, spec.time, spec.unit):
+                continue
             parent = made_from(c, df.columns)
             if parent in spec.covariates:
                 self._left_out[c] = f"made from {parent}"
@@ -95,9 +99,10 @@ class Dataset:
                 source = made_from(name, df.columns)
                 if source is not None and source in (c, parent):
                     self._left_out[c] = f"the {role} is one of its values"
+                elif name is not None and (again := in_other_words(df[c], df[name], name)):
+                    self._left_out[c] = again
         if self._left_out:
-            kept = [c for c in spec.covariates if c not in self._left_out
-                    or c in (*spec.forcing, spec.time, spec.unit)]
+            kept = [c for c in spec.covariates if c not in self._left_out]
             spec = spec.model_copy(update={"covariates": kept})
         # Rows are dropped only where a column that defines the design is unknown: the
         # treatment, the running variables, time and unit, and, in a search for a treated
@@ -150,7 +155,7 @@ class Dataset:
         time: str | None = None,
         unit: str | None = None,
     ) -> "Dataset":
-        df, _ = typed_frame(pd.read_csv(path))
+        df, _ = typed_frame(read_table(path))
         treatment, outcome = (c and in_numbers(c, df) for c in (treatment, outcome))
         if covariates == "auto":
             covariates = [c for c in df.columns if c not in (treatment, outcome)]
@@ -247,8 +252,9 @@ class Dataset:
         A category becomes one yes/no column per value; missing cells stay missing.
         Left out are names, ids and free text (one column per row would explain any
         treatment), categories with too many values for the number of rows, columns
-        made from another covariate, the treatment told once more (its label, its amount), and
-        columns reported for one treatment group only (the dose of a drug follows from taking it).
+        made from another covariate, the treatment or the outcome told once more (a label, an
+        amount), and columns reported for one treatment group only (the dose of a drug
+        follows from taking it).
         """
         excluded = dict(self._left_out)
         T = self.T if self.treatment_is_binary else np.zeros(self.n)
@@ -259,11 +265,7 @@ class Dataset:
             x = (s.to_numpy(dtype=float, na_value=np.nan)
                  if pd.api.types.is_numeric_dtype(s) else None)
             reported = np.unique(T[s.notna().to_numpy()])
-            again = None if c in self.spec.forcing else in_other_words(
-                s, self.df[self.spec.treatment], self.spec.treatment)
-            if again:
-                excluded[c] = again
-            elif reported.size == 0:
+            if reported.size == 0:
                 excluded[c] = "empty"
             elif reported.size < np.unique(T).size:
                 excluded[c] = f"reported only where {self.spec.treatment} = {reported[0]:g}"
