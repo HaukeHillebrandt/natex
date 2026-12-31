@@ -27,7 +27,7 @@ Instruments and first stages are chosen without looking at any outcome.
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 
 import numpy as np
@@ -143,6 +143,7 @@ class Pair:
     t: np.ndarray
     z: np.ndarray
     group: np.ndarray  # the draw every row belongs to
+    cluster: np.ndarray  # ... and next to it the date, if rows of one date may move together too
     absorbed: int  # the number of dates compared within
     stage: FirstStage
     estimate: IVEstimate
@@ -188,21 +189,28 @@ class InstrumentStudy:
     # ... although an instrument decides who does
 
 
+def _together(group: np.ndarray, strata: np.ndarray | None) -> np.ndarray:
+    """What rows may have in common: their draw and, from ten dates on, the date as well. The
+    rain of one year is alike in neighbouring counties."""
+    many = strata is not None and np.unique(strata).size >= MIN_GROUPS
+    return np.column_stack([group, strata]) if many else group
+
+
 def relate(
     v: np.ndarray, z: np.ndarray, codes: np.ndarray, strata: np.ndarray | None = None
 ) -> Relation:
     """How strongly the columns ``z`` move ``v``, counting the groups in ``codes``."""
     ok, m, absorbed = complete(strata, v, z)
     n, k = len(m), z.shape[1]
-    draws, draw = np.unique(codes[ok], return_inverse=True)
-    nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, draws.size)
+    draws = np.unique(codes[ok]).size
+    nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, draws)
     if n < k + 5 or np.ptp(m[:, 0]) == 0:
         return nothing
     v, w = m[:, 0], np.c_[np.ones(n), m[:, 1:]]
     if k > 1:  # miles next to kilometres say the same thing twice
         k, axes = _effective_instruments(m[:, 1:], m[:, 1:] - m[:, 1:].mean(axis=0))
         w = np.c_[np.ones(n), axes]
-    fit = grouped_fit(w, v[:, None], draw, k, absorbed)
+    fit = grouped_fit(w, v[:, None], _together(codes, strata)[ok], k, absorbed)
     if fit is None:
         return nothing
     one = np.ones(1)
@@ -211,11 +219,11 @@ def relate(
     if z.shape[1] > 1:
         left = _residualize(v, w)
         r = float(np.sqrt(max(1 - left.var() / v.var(), 0)))
-        return Relation(r, _NAN, _NAN, f, p, n, draws.size)
+        return Relation(r, _NAN, _NAN, f, p, n, draws)
     scale = float(w[:, 1].std() / v.std())
     r = float(fit.b[0, 0]) * scale
     reach = float(stats.t.ppf(1 - ALPHA / 2, fit.dof)) * fit.se(one, one) * scale
-    return Relation(r, r - reach, r + reach, f, p, n, draws.size)
+    return Relation(r, r - reach, r + reach, f, p, n, draws)
 
 
 def alike(
@@ -228,16 +236,24 @@ def alike(
     column cancel out within each of its values; the statistic adds up what is
     left. By chance it follows a chi-square distribution whose mean and spread
     come from the size of the single draws, so a village that is one draw is no
-    sign of anything.
+    sign of anything. Counties of one state share the rain of a year, so with
+    ten dates or more they have to resemble each other year after year.
     """
     known = np.isfinite(values) & np.isfinite(z).all(axis=1)
-    n = int(known.sum())
-    value, draw = (np.unique(c[known], return_inverse=True)[1] for c in (values, codes))
-    n_groups = int(draw.max(initial=-1)) + 1
+    value = np.unique(values[known], return_inverse=True)[1]
+    z = complete(None if strata is None else strata[known], z[known])[1]
+    found = [_alike(value, z, np.unique(draw, return_inverse=True)[1])
+             for draw in np.atleast_2d(_together(codes, strata)[known].T)]
+    return replace(max(found, key=lambda r: np.nan_to_num(r.p, nan=2.0)),
+                   n_groups=found[0].n_groups)
+
+
+def _alike(value: np.ndarray, z: np.ndarray, draw: np.ndarray) -> Relation:
+    """:func:`alike` for rows without gaps, when all that rows share is their ``draw``."""
+    n, n_groups = len(z), int(draw.max(initial=-1)) + 1
     nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, n_groups)
     if n < z.shape[1] + 5:
         return nothing
-    z = complete(None if strata is None else strata[known], z[known])[1]
     rank, axes = _effective_instruments(z, z - z.mean(axis=0))
     cells, cell = np.unique(value * n_groups + draw, return_inverse=True)
     owner = cells // n_groups
@@ -398,12 +414,12 @@ def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: 
           alpha: float = ALPHA) -> Pair:
     """The effect of one treatment on one outcome, and what it would take to explain it away."""
     ok, m, absorbed = complete(strata, y, t, stage.x, stage.z)
-    full = np.full((y.size, m.shape[1]), np.nan)
+    full, cluster = np.full((y.size, m.shape[1]), np.nan), _together(group, strata)
     full[ok] = m
-    est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], alpha=alpha, cluster=group,
+    est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], alpha=alpha, cluster=cluster,
                   absorbed=absorbed)
-    pair = Pair(stage.treatment, outcome, full[:, 0], full[:, 1], full[:, 3:], group, absorbed,
-                stage, est, relation, is_flag(t), is_flag(y), alpha)
+    pair = Pair(stage.treatment, outcome, full[:, 0], full[:, 1], full[:, 3:], group, cluster,
+                absorbed, stage, est, relation, is_flag(t), is_flag(y), alpha)
     pair.problem = _shortfall(pair, m, within)
     if pair.problem or not np.isfinite(est.tau):
         return pair
@@ -414,8 +430,7 @@ def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: 
             pair.excess = "impossible"
         elif least * float(m[:, 1].std()) > pair.outcome_sd:
             pair.excess = "unlikely"
-    fit = grouped_fit(np.c_[np.ones(len(m)), m[:, 2]], m[:, :1],
-                      np.unique(group[ok], return_inverse=True)[1], 1, absorbed)
+    fit = grouped_fit(np.c_[np.ones(len(m)), m[:, 2]], m[:, :1], cluster[ok], 1, absorbed)
     if fit is not None:
         effect = float(fit.b[0, 0])
         reach = float(stats.t.ppf(1 - alpha / 2, fit.dof)) * fit.se(np.ones(1), np.ones(1))
@@ -675,7 +690,7 @@ def _check_other_columns(
 
 def one_by_one(pair: Pair) -> dict[str, IVEstimate]:
     """What every instrument says on its own."""
-    return {name: iv_2sls(pair.y, pair.t, pair.z[:, [j]], alpha=pair.alpha, cluster=pair.group,
+    return {name: iv_2sls(pair.y, pair.t, pair.z[:, [j]], alpha=pair.alpha, cluster=pair.cluster,
                           absorbed=pair.absorbed)
             for j, name in enumerate(pair.stage.names)}
 
@@ -713,7 +728,7 @@ def hold_fixed(pair: Pair, others: pd.DataFrame, strata: np.ndarray | None) -> I
             break
     held[:, held.std(axis=0) < 1e-4 * spread] = 0.0  # nothing left but rounding
     return iv_2sls(held[:, 0], held[:, 1], held[:, 2: 2 + k], controls=held[:, 2 + k:],
-                   alpha=pair.alpha, cluster=pair.group[ok], absorbed=absorbed)
+                   alpha=pair.alpha, cluster=pair.cluster[ok], absorbed=absorbed)
 
 
 def binned(

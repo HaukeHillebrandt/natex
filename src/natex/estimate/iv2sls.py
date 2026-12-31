@@ -293,16 +293,17 @@ class GroupedFit:
     """Least-squares coefficients of the instruments for one or more outcomes at once."""
 
     b: np.ndarray  # (k, m): what one unit of each of the k instruments does to each outcome
-    covs: tuple[np.ndarray, np.ndarray]  # (k, m, k, m) each: joint covariance by group, and plain
-    dof: float  # effective number of groups, minus one
+    # (k, m, k, m) each: the joint covariance by group, by group and date if there are dates, plain
+    covs: tuple[np.ndarray, ...]
+    dof: float  # effective number of groups (or of dates, if fewer), minus one
     n_groups: int
 
     def wald(self, directions: np.ndarray, careful: bool = True) -> np.ndarray:
         """Wald statistic that the instruments do not move ``Y @ a``, for every row ``a``.
 
-        A test takes the smaller one of the two covariances' statistics: an
-        effect has to be clear with both. The strength of a first stage is by
-        convention measured with the first alone (``careful=False``).
+        A test takes the smallest of the covariances' statistics: an effect has
+        to be clear with each. The strength of a first stage is by convention
+        measured without the plain one (``careful=False``).
         """
         a = np.atleast_2d(np.asarray(directions, dtype=float))
         d = a @ self.b.T
@@ -319,10 +320,10 @@ class GroupedFit:
             return np.einsum("ti,tij,tj->t", d / spread, inverse, d / spread)
 
         with np.errstate(divide="ignore", invalid="ignore"):
-            return np.fmin(*map(one, self.covs)) if careful else one(self.covs[0])
+            return np.fmin.reduce([one(cov) for cov in self.covs[: None if careful else -1]])
 
     def se(self, pull: np.ndarray, towards: np.ndarray) -> float:
-        """Standard error of ``pull @ b @ towards``, the larger one of the two covariances."""
+        """Standard error of ``pull @ b @ towards``, the largest of the covariances."""
         return float(np.sqrt(max(
             float(np.einsum("i,j,ijkl,k,l->", pull, towards, cov, pull, towards))
             for cov in self.covs)))
@@ -344,9 +345,11 @@ def grouped_fit(
     """OLS of every column of ``y_mat`` on ``w_mat`` when rows of one group move together.
 
     The first column of ``w_mat`` is the intercept, the last ``k`` are the
-    instruments, whose coefficients are returned; ``group`` holds the codes
-    0..G-1, or is None when every row is a draw of its own, whose noise may be
-    larger or smaller than that of others. None when the coefficients are not
+    instruments, whose coefficients are returned; ``group`` says which group a
+    row belongs to, or is None when every row is a draw of its own, whose noise
+    may be larger or smaller than that of others. A second column of ``group``
+    holds the date: neighbouring counties share the rain of a year, so rows of
+    one date may move together, too. None when the coefficients are not
     determined.
 
     The covariance is the jackknife over groups: refit without each group in
@@ -363,6 +366,10 @@ def grouped_fit(
     of the winners is ill. They then have no spread of their own, and the
     difference looked certain in 16 to 41% of tables without any effect.
 
+    With dates, a test has to pass with a third one, too: by group plus by date minus
+    by group and date (Cameron, Gelbach and Miller 2011). Where ten regions
+    shared most of their rain, counties alone gave 32% false alarms.
+
     ``absorbed`` counts the means already taken out of all columns (one per
     date, say). What is left varies less than the errors do: with five rows
     per date, 8% of noise instruments passed at 5%.
@@ -373,7 +380,8 @@ def grouped_fit(
         w_mat = np.c_[np.ones(n), _residualize(w_mat[:, p - k :], others)]
         y_mat = _residualize(y_mat, others)
         p, absorbed = 1 + k, absorbed + p - k - 1
-    size = int(group.max()) + 1 if n else 0
+    group, *date = (np.unique(c, return_inverse=True)[1] for c in np.atleast_2d(group.T))
+    size = int(group.max(initial=-1)) + 1
     if size <= p or n <= p + absorbed:
         return None
     # centred and scaled columns: years and dollars must not decide what is singular
@@ -385,40 +393,52 @@ def grouped_fit(
     if np.linalg.matrix_rank(a) < p:
         return None
     beta = np.linalg.solve(a, c)
-
-    def by_group(v: np.ndarray) -> np.ndarray:
-        return np.bincount(group, v, size)
-
-    if size <= _MANY_GROUPS:
-        a_g, c_g = np.empty((size, p, p)), np.empty((size, p, y_mat.shape[1]))
-        for i in range(p):
-            for j in range(i, p):
-                a_g[:, i, j] = a_g[:, j, i] = by_group(w[:, i] * w[:, j])
-            for j in range(y_mat.shape[1]):
-                c_g[:, i, j] = by_group(w[:, i] * y_mat[:, j])
-        try:
-            without = np.linalg.solve(a - a_g, c - c_g)
-        except np.linalg.LinAlgError:  # one group alone determines some coefficient
-            without = np.linalg.pinv(a - a_g) @ (c - c_g)
-        moves, factor = without - beta, (size - 1) / size
-    else:
-        e = y_mat - w @ beta
-        score = np.stack([np.stack([by_group(w[:, i] * e[:, j]) for j in range(e.shape[1])], axis=1)
-                          for i in range(p)], axis=1)
-        moves = np.einsum("ij,gjm->gim", np.linalg.inv(a), score)
-        factor = size / (size - 1) * (n - 1) / (n - p)
-    moves = (moves[:, p - k :] / spread[-k:, None]).reshape(size, -1)
-    m = y_mat.shape[1]
-    basis = np.linalg.qr(_residualize(w[:, p - k :], w[:, : p - k]))[0]
-    share = by_group((basis**2).sum(axis=1))
-    left = y_mat - w @ beta
-    bread = np.linalg.inv(a)[p - k :, p - k :] / np.outer(spread[-k:], spread[-k:])
+    left, m = y_mat - w @ beta, y_mat.shape[1]
     lost = (n - p) / (n - p - absorbed)
+
+    def scatter(group: np.ndarray) -> np.ndarray:
+        """The covariance (k m, k m) of the coefficients when rows of one group move together."""
+        size = int(group.max()) + 1
+
+        def by_group(v: np.ndarray) -> np.ndarray:
+            return np.bincount(group, v, size)
+
+        if size <= _MANY_GROUPS:
+            a_g, c_g = np.empty((size, p, p)), np.empty((size, p, m))
+            for i in range(p):
+                for j in range(i, p):
+                    a_g[:, i, j] = a_g[:, j, i] = by_group(w[:, i] * w[:, j])
+                for j in range(m):
+                    c_g[:, i, j] = by_group(w[:, i] * y_mat[:, j])
+            try:
+                without = np.linalg.solve(a - a_g, c - c_g)
+            except np.linalg.LinAlgError:  # one group alone determines some coefficient
+                without = np.linalg.pinv(a - a_g) @ (c - c_g)
+            moves, factor = without - beta, (size - 1) / size
+        else:
+            score = np.stack([np.stack([by_group(w[:, i] * left[:, j]) for j in range(m)], axis=1)
+                              for i in range(p)], axis=1)
+            moves = np.einsum("ij,gjm->gim", np.linalg.inv(a), score)
+            factor = size / (size - 1) * (n - 1) / (n - p)
+        moves = (moves[:, p - k :] / spread[-k:, None]).reshape(size, -1)
+        return lost * factor * moves.T @ moves
+
+    covs = [scatter(group)]
+    for d in date:
+        both = covs[0] + scatter(d) - scatter(
+            np.unique(group * (int(d.max()) + 1) + d, return_inverse=True)[1])
+        unit = np.maximum(np.sqrt(np.diag(covs[0])), 1e-150)  # nothing varies if all follow it
+        value, axes = np.linalg.eigh(both / np.outer(unit, unit))
+        # a difference of covariances can come out below zero in some direction
+        covs.append((axes * np.maximum(value, 0.0)) @ axes.T * np.outer(unit, unit))
+    basis = np.linalg.qr(_residualize(w[:, p - k :], w[:, : p - k]))[0]
+    share = [np.bincount(g, (basis**2).sum(axis=1)) for g in (group, *date)]
+    bread = np.linalg.inv(a)[p - k :, p - k :] / np.outer(spread[-k:], spread[-k:])
+    plain = lost * np.einsum("ik,jl->ijkl", bread, left.T @ left / (n - p))
     return GroupedFit(
         b=beta[p - k :] / spread[-k:, None],
-        covs=((lost * factor * moves.T @ moves).reshape(k, m, k, m),
-              lost * np.einsum("ik,jl->ijkl", bread, left.T @ left / (n - p))),
-        dof=max(float(share.sum() ** 2 / (share @ share)) - 1.0, 1.0),
+        covs=(*(cov.reshape(k, m, k, m) for cov in covs), plain),
+        dof=max(min(float(s.sum() ** 2 / (s @ s)) for s in share) - 1.0, 1.0),
         n_groups=size,
     )
 
@@ -536,8 +556,9 @@ def iv_2sls(
     others are left out and counted in ``extras["redundant_controls"]``. Rows
     with any non-finite value in (y, T, instruments, controls) are dropped and
     counted in ``extras["n_dropped"]``. ``cluster`` gives the group of every
-    row; the whole inference then counts groups (:func:`grouped_fit`), and rows
-    without it. Either way, some rows may scatter more than others.
+    row, and in a second column its date if rows of one date may move together
+    as well; the whole inference then counts groups (:func:`grouped_fit`), and
+    rows without it. Either way, some rows may scatter more than others.
     ``absorbed`` says how many means were taken out of all columns before.
     Without an estimate, ``extras["reason"]`` says why.
     """
@@ -578,5 +599,5 @@ def iv_2sls(
         extras["k_effective"] = k_eff
     group = None
     if cluster is not None:
-        group = np.unique(np.asarray(cluster)[finite], return_inverse=True)[1]
+        group = np.asarray(cluster)[finite]
     return _grouped_2sls(y[finite], t_all[finite], cfull, axes, group, absorbed, alpha, extras)

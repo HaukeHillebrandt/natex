@@ -636,6 +636,33 @@ def test_an_instrument_with_a_national_part_is_compared_within_the_year():
     assert "as the time column" not in r.reason
 
 
+def test_rain_that_neighbouring_counties_share_is_not_sixty_draws():
+    """Ten states share most of their rain and of their unrest every year. Without a column for
+    the state, 19 of 60 such tables were credible without any effect. With one, rain "differs from
+    one state to another" in all of them, which is so only where a state is wet year after year."""
+    def table(effect=0.0, climate=0.0):
+        rng = np.random.default_rng(4)
+        county, year = np.repeat(np.arange(60), 20), np.tile(np.arange(20), 60)
+        state, noise = county % 10, rng.normal(size=(5, 1200))
+        wet, unrest = 2 * rng.normal(size=(2, 10, 20))[:, state, year]
+        rain = climate * rng.normal(size=10)[state] + wet + noise[0]
+        own = noise[4, :60][county] + unrest + noise[1]
+        crops = 0.8 * rain + own + noise[2]
+        return pd.DataFrame({
+            "county": county, "state": [f"s{k}" for k in state], "year": 2000 + year,
+            "rain": rain.round(3), "crops": crops.round(3),
+            "unrest": (effect * crops + own + noise[3]).round(3)})
+
+    how = dict(treatment="crops", outcomes=["unrest"], unit="county", time="year")
+    r = _run(table().drop(columns="state"), ["rain"], **how)
+    assert r.status == "design" and r.key_numbers["n_groups"] == 60, r.reason
+    r = _run(table(effect=0.5), ["rain"], **how)
+    assert r.status == "credible", r.reason
+    assert r.key_numbers["ar_ci_low"] < 0.5 < r.key_numbers["ar_ci_high"]
+    r = _run(table(effect=0.5, climate=1.5), ["rain"], **how)
+    assert r.status == "inconclusive" and "rain differs from one state to another" in r.reason
+
+
 def test_rows_that_do_not_say_their_year_or_state_are_left_out():
     """A quarter of the rows lack the year. They were compared with each other across all years,
     and 0.50 of tables without any effect were credible. Where they lacked the state, every row
