@@ -245,11 +245,11 @@ def test_too_few_rows_to_see_whether_they_moved():
 
 
 def test_a_column_that_is_read_as_time_is_named_as_untested():
-    """People have been unemployed for 10.3 "weeks", series run in weeks: nobody can tell from
-    the table alone. The column was left out without a word."""
+    """People have been unemployed for 1 to 12 "weeks", a series runs from week 1 to 12: nobody
+    can tell from the table alone. The column was left out without a word."""
     rng = np.random.default_rng(6)
     df = table(wage=rng.uniform(10, 100, 800).round(1), y=rng.normal(size=800),
-               weeks=rng.normal(10, 3, 800).clip(0).round(1))
+               weeks=rng.integers(1, 13, 800))
     res, _ = ask(df, {"wage": 50.0})
     assert "declare" in res.diagnostics["per_cutoff"]["wage"]["not_outcomes"]["weeks"]
     res, _ = ask(df, {"wage": 50.0}, outcomes=("weeks",))

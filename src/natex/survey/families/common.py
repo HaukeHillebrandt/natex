@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import same_category
+from natex.data.levels import other_values, same_category
 from natex.intake.analyst import IntakeReport, outcome_candidates
 from natex.intake.profiler import mechanical_step_column
 from natex.survey.registry import DeclaredInputs
@@ -60,6 +60,11 @@ def size_text(x: float, yes_no: bool, unit: str = " percentage points") -> str:
     return format_number(float(f"{100 * x:.2g}")) + unit if yes_no else format_number(x)
 
 
+def _with_other_values(names: Collection[str], df: pd.DataFrame) -> set[str]:
+    """Columns that have a role already, and the other columns of the same category."""
+    return set(names).union(*(other_values(df, c) for c in names))
+
+
 def outcome_columns(
     intake: IntakeReport,
     df: pd.DataFrame,
@@ -78,6 +83,7 @@ def outcome_columns(
     exclude = same_category(set(exclude) - {None}, df.columns)
     if declared is not None and declared.outcomes:
         return [c for c in declared.outcomes if c not in exclude]
+    exclude = _with_other_values(exclude, df)
     roles = () if declared is None else (declared.time, declared.unit, declared.treatment)
     found = outcome_candidates(intake.profile, intake.understanding, df, extra_banned=roles,
                                roles=intake.prep_plan.column_roles)
@@ -96,7 +102,8 @@ def treatment_columns(
     the single values of categories, whether or not an analyst thought of them."""
     if declared is not None and declared.treatment is not None:
         return [declared.treatment]
-    p, exclude = intake.profile, same_category(exclude, df.columns)
+    p = intake.profile
+    exclude = _with_other_values(same_category(exclude, df.columns), df)
     guesses = [c for g in intake.understanding.treatments for c in p.stands_for(g.column)]
     both = dict.fromkeys((*guesses, *p.treatment_candidates, *p.level_candidates))
     return [c for c in both if c in df.columns and c not in exclude]

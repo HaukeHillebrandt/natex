@@ -264,6 +264,26 @@ def test_the_treatment_in_other_words_is_no_effect(tmp_path):
                    "grant_amount": "it is the amount of grant: 0 in every row without it"}
 
 
+def test_the_other_values_of_a_treatment_are_no_effect(tmp_path):
+    """A published table has one yes/no column per region. Where one region ended along a
+    number, the next one began, and that was reported as a credible effect of the region."""
+    rng = np.random.default_rng(2)
+    points = rng.uniform(0, 100, 900).round(1)
+    grant = np.select([points >= 60, points >= 30], ["large", "small"], "none")
+    df = pd.DataFrame({"points": points, "gain": rng.normal(size=900),
+                       **{f"grant_{g}": (grant == g).astype(int) for g in ("none", "small", "large")}})
+    found = look(df, tmp_path)
+    assert found.status == "design" and "none of" not in found.reason
+    for design in found.diagnostics["designs"]:
+        assert design["also_changes"] == []
+        why = {o["outcome"]: o["reason"] for o in design["outcomes"]}
+        assert why.pop("gain") is None and len(why) == 2
+        assert set(why.values()) == {
+            f"another answer to the same question as {design['treatment']} (no row has both)"}
+    found = look(df, tmp_path, outcomes=("grant_none",))
+    assert found.status == "null" or not found.diagnostics["designs"]
+
+
 def test_the_outcome_in_other_words_is_no_treatment(tmp_path):
     """Passed was declared as the outcome, and the search took "failed" for a treatment."""
     rng = np.random.default_rng(2)

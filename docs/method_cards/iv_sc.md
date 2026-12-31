@@ -56,8 +56,14 @@ with the fewest groups among
 * a column within which it only varies over time — a policy by state and year is grouped by state;
 * repeated exact values: 25 rainfall figures in a table of 5,000 people are 25 draws, also when no
   column names the county;
-* the panel unit, always;
-* 15 consecutive stretches, for an instrument that drifts over the dates of a single series.
+* the panel unit, always.
+
+An instrument with one value per date (a world price, a national law) is drawn by date, for however
+many people and countries the table lists. Dates that repeat their neighbours do not count in full
+either: when each correlates with the next by `r`, `T` dates count as `T (1 − r) / (1 + r)`
+stretches. A law in force from some year on is then one event, and a price that creeps up is few;
+both used to be called credible in 92 to 100% of tables in which treatment and outcome merely had a
+trend.
 
 A column that only says the instrument over again ("offered" and "control" for 1 and 0; the
 counselor that winners got, with "none" for everybody else) does not count as a group. Where a
@@ -65,8 +71,18 @@ label and a group cannot be told apart — seven states with seven values, or se
 groups count. That costs precision or an answer, never honesty; declaring the column as an outcome
 (it came after the draw) or leaving it out of the table settles it.
 
-With fewer than 10 groups, or fewer than 3 that differ from the most common value, the instrument
+With fewer than 10 draws, or fewer than 3 that differ from the most common value, the instrument
 is refused: nothing tells it apart from whatever else sets the groups apart.
+
+**Several instruments** share one analysis when one grouping keeps the draws of all of them whole:
+counties hold the draws of rain by county and of a lottery by person. Rain by county and a price by
+year cut across each other; then the reading that suits most of them is kept, and the reason says
+which instrument has to be declared on its own.
+
+**Within the same date.** Years differ in more than the weather. Where the table has a clock and the
+instrument varies between rows of the same date, only those are compared (each date has its own
+mean). Rain that is partly the same everywhere, in a table with national ups and downs, was credible
+in 5 to 18% of tables without an effect, and its interval contained the truth in 75 to 78%.
 
 **Categories become columns** (`iv.assignment.encode`). A category with fewer than 10 levels (the
 arm of a trial) becomes one yes/no column per level. One with more levels (the judge who got the
@@ -82,24 +98,49 @@ regression whose covariance is the jackknife over groups; tests use the F distri
 *effective* groups − 1 degrees of freedom, where a group counts by its share of the instrument's
 variation (fifty states of which two have the policy count as about two). The usual cluster formula
 called noise "significant at 5%" in up to 24% of simulated tables with 10 to 50 groups; this one
-stays below 7%. From 2,000 groups on the usual formula takes over, being as good and faster.
+stays below 7%. From 2,000 groups on the usual formula takes over, being as good and faster. A test
+also has to pass with the textbook covariance of independent rows with equal spread. When 3% win a
+lottery and 2% have a rare illness, often no winner is ill; the winners then have no spread of
+their own, and the difference looked certain in 16 to 41% of tables without any effect. The F of the
+first stage stays the robust one by convention, but a first stage also needs p ≤ .01 with both.
 
 ## What the survey concludes
 
-Treatments are the declared one, or else every yes/no and measured column; outcomes likewise. For
-each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
+Treatments are the declared one, or else every yes/no and measured column; outcomes likewise. Up to
+three declared instruments are used as they are, with all rows. Among more, the useful ones are
+picked in one half of the draws and tested in the other, which costs half of the evidence and needs
+at least 20 draws. For each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
 
 | verdict | when |
 |---------|------|
 | `credible` | the Anderson–Rubin test finds an effect at 5% after Benjamini–Hochberg over all pairs, and no check speaks against it |
 | `design` | the checks pass, but no outcome clearly moved; the interval says which effects remain possible |
-| `null` | a check refutes the instrument: several instruments contradict each other (Hansen J ≤ .05 or an empty Anderson–Rubin set), or even the smallest compatible effect exceeds all the variation of the outcome |
-| `inconclusive` | the instruments move no treatment clearly; too few draws; no outcome in the table; or the instruments also move another column |
+| `null` | a check refutes the instrument: several instruments contradict each other (Hansen J ≤ .05 or an empty Anderson–Rubin set), or a yes/no treatment would have to move the outcome by more than its whole range |
+| `inconclusive` | the instruments move no treatment clearly; too few draws; no outcome in the table; the instruments also move another column; or every compatible effect is larger than all the variation of the outcome |
 
-*The other columns.* Every column of the table is tested against the instrument, corrected by Holm,
-and so is whether the outcome is reported at all. A lottery that is related to the parents'
-education was not drawn blindly. The verdict names the column and adds the estimate among rows that
-share its value. If the column came after the treatment, declaring it as an outcome resolves it.
+*Many outcomes.* The verdict quotes the most striking of `m` pairs. Its interval therefore has the
+level 1 − 0.05 · max(R, 1) / m, where R pairs pass the corrected test (Benjamini and Yekutieli
+2005). It leaves out "no effect" exactly where the corrected p-value is at most .05. With the plain
+95% interval, the closest of twelve outcomes without an effect seemed to move in 43% of tables.
+
+*Unusually large effects* are a question, not a refutation. A second way from the instrument to the
+outcome produces them, but so does a treatment that goes to the worst cases, or a price that strong
+demand has raised: a true demand elasticity of −2.5 was refuted in 96% of tables.
+
+*The other columns.* Every column of the table is tested against the instrument along a straight line
+and value by value (the best odds may go to the youngest and the oldest, or differ from village to
+village), and so is whether a column is reported at all; the tests of a pair are corrected together
+(Benjamini–Hochberg). A lottery that is related to the parents' education was not drawn blindly. The
+verdict names the column and adds the estimate among rows that share its value. If the column is a
+consequence of the treatment, declaring it as an outcome resolves it. Columns that restate the
+treatment or the outcome (other units, a logarithm, passed for a score) are nothing else that moved.
+A column that is known for too few rows is named as unchecked.
+
+*A second treatment.* What nobody has together with the treatment cannot be its consequence. An offer
+that raises training and also counselling, of which people take only one, has a second way to the
+outcome, and the effect of training alone came out twice as large as it was. The verdict is then
+`inconclusive`, even if counselling was declared as an outcome. If counselling falls where training
+rises, the offer moves people from one to the other; the verdict stands and names the alternative.
 
 *Undeclared roles.* Without a declared treatment, a yes/no column counts as the treatment of a
 measured one, and between two of a kind the treatment is the one that moves more. If the outcome
@@ -108,24 +149,43 @@ declared outcomes exactly one other column may move; with two, the verdict asks 
 measured after the treatment. The order of the columns never matters.
 
 *What no table can show* is that the treatment is the only way from the instrument to the outcome.
-Every verdict says so, and a credible one states the direct effect that would be enough to explain
-the result away: the lower end of the 95% interval of the instrument's effect on the outcome
-(`direct_effect_to_explain`, and `direct_effect_to_explain_sd` in standard deviations).
+Every verdict about an effect says so, and a credible one states the direct effect that would be
+enough to explain the result away: the lower end of the 95% interval of the instrument's effect on
+the outcome (`direct_effect_to_explain`, and `direct_effect_to_explain_sd` in standard deviations).
 
-**Measured rates** (share called credible; 1,000 to 5,000 rows, 40 to 200 tables each):
+**Measured rates** (150 to 400 tables each, 800 to 5,000 rows; "before" is the family before its
+repair, which called every instrument with a clear first stage credible; the interval is the one the
+verdict quotes):
 
-| table | before | now |
-|-------|--------|-----|
-| valid lottery, no effect | 1.00 | 0.02 |
-| valid instrument, effect 0.5 sd | 1.00 | 0.95 |
-| instrument shares the confounder, no effect | 1.00 | 0.00 |
-| valid lottery and invalid distance, no effect | 1.00 | 0.00 |
-| lottery with unequal odds by group, no effect | 1.00 | 0.00 |
-| noise by state, 20 × 250 | 0.50 | 0.00 |
-| second instrument with a direct effect of 0.1 / 0.2 / 0.4 sd, no effect | 1.00 | 0.10 / 0.25 / 0.00 |
-| invalid instrument, treatment declared, nothing else in the table | 1.00 | 0.72 |
+| table | credible before | credible | design | null or inconclusive | interval holds |
+|-------|----------------:|---------:|-------:|---------------------:|---------------:|
+| *no effect; share called credible should stay near 0.05* | | | | | |
+| valid instrument | 1.00 | 0.07 | 0.88 | 0.05 | 0.93 |
+| … nothing declared but the instrument | | 0.06 | 0.94 | 0.00 | 0.94 |
+| … the closest of twelve outcomes | | 0.03 | 0.97 | 0.00 | 0.97 |
+| 30 judges who differ | | 0.01 | 0.99 | 0.00 | 0.99 |
+| rain by county, 60 × 50 | | 0.03 | 0.97 | 0.00 | 0.97 |
+| rain that is partly the same everywhere, 50 counties × 20 years | | 0.04 | 0.96 | 0.00 | 0.96 |
+| laws of 40 states in different years, 20 years | | 0.04 | 0.91 | 0.05 | 0.96 |
+| *no instrument at all, no effect* | | | | | |
+| noise by state, 20 × 250 | 0.50 | 0.01 | 0.00 | 0.99 | |
+| judges who do not differ | | 0.00 | 0.00 | 1.00 | |
+| a law from some year on, a price that creeps up, yearly noise; 40 countries × 30 years | | 0.00 | 0.00 | 1.00 | |
+| *an instrument with a second way to the outcome, no effect* | | | | | |
+| shares the confounder, which is on record | 1.00 | 0.00 | 0.00 | 1.00 | |
+| shares the confounder, nothing but the instrument declared | 1.00 | 0.00 | 0.00 | 1.00 | |
+| lottery with unequal odds by group | 1.00 | 0.00 | 0.00 | 1.00 | |
+| lottery beside an invalid distance | 1.00 | 0.00 | 0.00 | 1.00 | |
+| two instruments, one with a direct effect of 0.1 / 0.2 / 0.4 sd | 1.00 | 0.14 / 0 / 0 | 0.10 / 0 / 0 | 0.76 / 1 / 1 | |
+| **shares the confounder, treatment and outcome declared, no other column** | 1.00 | **0.95** | 0.00 | 0.05 | 0.00 |
+| *with an effect* | | | | | |
+| valid instrument, effect of half a standard deviation | 1.00 | 0.89 | 0.06 | 0.05 | 0.93 |
+| 30 judges who differ | | 0.87 | 0.13 | 0.00 | 0.99 |
+| rain by county, 60 × 50 | | 0.39 | 0.61 | 0.00 | 0.97 |
+| rain that is partly the same everywhere | | 1.00 | 0.00 | 0.00 | 0.96 |
+| laws of 40 states in different years | | 0.76 | 0.19 | 0.05 | 0.96 |
 
-The last row is the limit of the method: with one instrument and no other column there is nothing
+The row in bold is the limit of the method: with one instrument and no other column there is nothing
 to check, and the verdict rests on the word of whoever declared the instrument.
 
 ## Instrument selection — pinned BCCH plug-in formulas
@@ -259,9 +319,11 @@ sample and sets an explicit caveat string in `extras` (and the CLI payload): the
 that picked the instruments enters the p-values, which are optimistic to an uncontrolled
 degree. `outcome=None` runs selection only — discovery never reads the outcome.
 
-**A single instrument is not split.** It is not selected from anything, so all rows serve both
-steps. The split used to make the verdict a matter of the seed: with a full-sample F of 23 to 34 the
-same table was credible for 45 to 88% of seeds.
+**Named instruments are not split.** A single instrument, and in the survey up to three, are not
+selected from anything, so all rows serve both steps. The split used to make the verdict a matter
+of the seed: with a full-sample F of 23 to 34 the same table was credible for 45 to 88% of seeds.
+And with 30 states and two instruments it left 15 states to each half: a real effect was found in
+0% of tables, now in 72%.
 
 ## Synthetic control for one named unit (`natex donors`, ADH 2010)
 
@@ -388,6 +450,7 @@ weights, and `misfit_before` per unit in `unit_effects`.
 | weak-F threshold | 10.0 | Heuristic convention, not Stock–Yogo (see above). |
 | `alpha` (2SLS/AR) | 0.05 | One α for Wald CI, J, and the AR set. |
 | `frac_discovery` | 0.5 | Honest split fraction (of groups; pools of two or more). |
+| `AS_DECLARED` | 3 | Survey: up to this many instruments are used without a split. |
 | `MIN_GROUPS` | 10 | Independent draws below which an instrument is refused. |
 | `MANY_VALUES` | 10 | Repeated values, or levels of a category, from which on they name groups. |
 | `MAX_TREATMENTS` | 10 | Undeclared treatments followed up, the most moved first. |

@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import in_other_words, made_from
+from natex.data.levels import in_other_words, made_from, other_values
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
@@ -307,6 +307,8 @@ def enumerate_role_configs(
         excluded.append({"column": column, "role": role, "reason": reason})
 
     treatments: list[str] = []
+    answers = {c: why for k in sorted(outcomes & set(df.columns))
+               for c, why in other_values(df, k).items()}
     for t in declared or dict.fromkeys([spec.treatment, *profile.treatment_candidates]):
         if t not in df.columns:
             continue
@@ -321,6 +323,8 @@ def enumerate_role_configs(
         elif twins := [w for k in (*treatments, *(c for c in outcomes if c in df.columns))
                        if (w := in_other_words(df[t], df[k], k))]:
             leave_out(t, "treatment", twins[0])
+        elif t in answers and not declared:
+            leave_out(t, "treatment", answers[t])
         else:
             treatments.append(t)
 
@@ -559,6 +563,7 @@ class _Discontinuities:
         running = [v.key for v in b.running]
         fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
         outcomes, others, repeats, said = [], [], {}, {}
+        apart = other_values(self.frame, treatment)
         for name in self.frame.columns:
             if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
                 continue
@@ -571,6 +576,8 @@ class _Discontinuities:
             source = made_from(name, self.frame.columns)
             if not words:  # "support = loan" is 0 wherever support = grant
                 words = [f"a value of {source}, and {w}" for w in said.get(source, [])]
+            if not words and name in apart:
+                words = [apart[name]]
             if not pd.api.types.is_numeric_dtype(self.frame[name]):
                 others += [name] if not words else []
                 continue

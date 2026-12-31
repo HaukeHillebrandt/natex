@@ -44,6 +44,7 @@ from natex.sweep.findings import Effect, Finding, examine
 from natex.sweep.local import LocalFit, local_fit, with_control
 from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
+from natex.words import exact_number
 
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
 ABRUPT = 0.10  # a steep but smooth curve must fit worse than a bend, at this level, along time
@@ -133,9 +134,7 @@ def exact(r: Variable, value: float) -> str:
     """A value as somebody would write it: "Jan 2020", "2005", "49.99", "50,000", "1e26"."""
     if r.transform == "date":
         return r.show(value)
-    if r.kind == "time" or abs(value) < 1e4:
-        return f"{value:g}"
-    return format_number(value) if abs(value) >= 1e9 else f"{value:,.2f}".removesuffix(".00")
+    return f"{value:g}" if r.kind == "time" else exact_number(value)
 
 
 def in_words(r: Variable, value: float) -> str:
