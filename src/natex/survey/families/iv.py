@@ -143,6 +143,16 @@ _REFUTED = ("That an instrument works only through the treatment can be refuted,
             "never proven.")
 
 
+def _other_arms(pair: Pair, others: pd.DataFrame) -> tuple[list[str], str]:
+    """The moved columns that nobody has together with an instrument, and what to do about them."""
+    names = [name for name in pair.stage.names if name in others]
+    arms = [c for c in pair.related_columns if c in others
+            and pd.api.types.is_numeric_dtype(others[c])
+            and any(never_both(others[c].to_numpy(), others[name].to_numpy()) for name in names)]
+    return arms, (f" If {_list([*names, *arms])} are arms of one trial, declare them all as "
+                  "instruments." if arms else "")
+
+
 def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str]) -> str:
     """What else the instruments move, what remains when it is held fixed, and what to do."""
     t, y = pair.treatment, pair.outcome
@@ -173,18 +183,14 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
                                f"{z} no longer varies")
     if study.within is None and (clock := next((c for c in apart if c in times), None)):
         text += f". Declare {clock} as the time column to compare only rows of the same {clock}"
-    arms = [c for c in columns if any(name in others and never_both(others[c], others[name])
-                                      for name in pair.stage.names)]
-    if arms:
-        text += (f". If {_list([*pair.stage.names, *arms])} are arms of one trial, declare them all "
-                 "as instruments")
+    arms, hint = _other_arms(pair, others)
     # a village is no consequence of anything, but passed or failed could be
     after = [*(c for c in columns if c not in arms),
              *(c for c in apart if c not in times and others[c].nunique() < MANY_VALUES)]
     if after:
         text += (f". If {_list(after)} {'is a consequence' if len(after) == 1 else 'are consequences'} "
                  f"of {t}, declare {'it as an outcome' if len(after) == 1 else 'them as outcomes'}")
-    return f"{text}. No table can show that {t} is the only way from {z} to {y}."
+    return f"{text}.{hint} No table can show that {t} is the only way from {z} to {y}."
 
 
 def _judge(
@@ -228,7 +234,8 @@ def _judge(
         return "inconclusive", (
             f"But {z} {moves} {_list(moved)} as well. What was measured after {t} may move; what "
             f"was settled before must not, or {z} {was} not handed out blindly. Declare the outcomes to "
-            f"tell the two apart. No table can show that {t} is the only way from {z} to them.")
+            f"tell the two apart.{_other_arms(pair, others)[1]} No table can show that {t} is the "
+            f"only way from {z} to them.")
     if pair.related_columns:
         return "inconclusive", ""
     if not pair.q <= ALPHA:

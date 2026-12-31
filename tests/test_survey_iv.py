@@ -273,6 +273,9 @@ def test_the_arms_of_a_trial_may_be_spread_over_columns():
     r = _run(df.drop(columns=["arm", "arm_control"]), ["arm_call"], treatment="attended",
              outcomes=["score"])
     assert "are arms of one trial, declare them all as instruments" in r.reason, r.reason
+    assert "arm_letter is a consequence" not in r.reason
+    r = _run(df.drop(columns=["arm", "arm_control"]), ["arm_call"])
+    assert "If arm_call and arm_letter are arms of one trial, declare them all" in r.reason, r.reason
     df["school"] = df.arm.map({"control": "Hill", "letter": "Lake", "call": "Park"})
     r = _run(df[["age", "arm", "school", "attended", "score"]], ["arm"], treatment="attended",
              outcomes=["score"])
