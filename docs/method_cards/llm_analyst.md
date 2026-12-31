@@ -68,9 +68,10 @@ complete for its treatment, its running variables, time and unit. A search for a
 in a panel also needs the covariates that define groups. `Dataset.nan_dropped_by_column`
 counts the rows lost to each column. The background model (`Dataset.X`) fills gaps of the
 other covariates with the average of the column. It leaves out names, ids, free text and
-categories with many values, since one column per row would explain any treatment, and
-columns that only one treatment group reports (the dose of a drug). `Dataset.excluded` lists
-them with the reason.
+categories with many values, since one column per row would explain any treatment, the
+treatment told once more (its label, its amount, `rejected` beside `granted`), and columns
+that only one treatment group reports (the dose of a drug). `Dataset.excluded` lists them
+with the reason.
 
 **Nothing to search.** A table without a yes/no column, or without a number to jump along and
 without a panel, gives a sentence in `guidance_errors` that names the closest column.

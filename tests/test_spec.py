@@ -6,6 +6,7 @@ from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec
 from natex.intake.analyst import study
 from natex.rdd.lord3 import lord3_scan
+from natex.validate.placebo import placebo_tests
 
 
 def toy_df():
@@ -266,6 +267,29 @@ def test_what_only_treated_people_report_hides_no_cutoff(reported_by_others, in_
     alone, with_paid = llr([]), llr(["paid"])
     assert with_paid[0] > 0.9 * alone[0] > 9
     assert with_paid[1] == ({} if reported_by_others else {"paid": "reported only where grant = 1"})
+
+
+@pytest.mark.parametrize("copy, why", [
+    (lambda grant, rng: np.where(grant == 1, "treated", "control"), "in other words"),
+    (lambda grant, rng: np.where(grant == 1, "gold", rng.choice(["none", "silver"], grant.size)),
+     "in more detail"),
+    (lambda grant, rng: 1 - grant, "in other words"),
+    (lambda grant, rng: np.where(rng.random(grant.size) < 0.1, np.nan, 500.0 * grant), "in other words"),
+    (lambda grant, rng: grant * rng.integers(100, 900, grant.size), "the amount of grant")],
+    ids=["words", "one of three values", "rejected", "gaps", "amount"])
+def test_the_treatment_told_twice_hides_no_cutoff(copy, why):
+    """The second column explained the treatment completely (LLR 17 became 0.2), and it jumps
+    at every real cutoff, which counted as a failed placebo check."""
+    rng = np.random.default_rng(100)
+    score = rng.uniform(0, 100, 300)
+    grant = (rng.random(300) < np.where(score >= 60, 0.9, 0.1)).astype(int)
+    df = pd.DataFrame({"score": score, "grant": grant, "again": copy(grant, rng)})
+    ds = Dataset(df, DatasetSpec(treatment="grant", forcing=["score"], covariates=["again"]))
+    assert why in ds.excluded["again"]
+    best = lord3_scan(ds, k=50, rng=np.random.default_rng(0)).discoveries[0]
+    assert best.llr > 10
+    checks = placebo_tests(ds, best)
+    assert checks.passed is None and why in checks.skipped["again"]
 
 
 def test_a_group_search_needs_every_covariate_it_searches():

@@ -68,32 +68,6 @@ def copies(variables: list[Variable]) -> dict[str, str]:
     return out
 
 
-def in_other_words(column: pd.Series, other: pd.Series, name: str) -> str | None:
-    """How a column merely repeats ``other``, which is called ``name``, or None.
-
-    It splits the rows into the same groups (another coding, a label), it keeps them in the
-    same order (another unit), or it is the amount of a yes/no treatment: one value in all
-    rows without the treatment and never in a row with it.
-    """
-    known = (column.notna() & other.notna()).to_numpy()
-    a, b = column[known], other[known]
-    (i, values), (j, levels) = (pd.factorize(v, sort=True) for v in (a, b))
-    if min(len(values), len(levels)) < 2:
-        return None
-    groups = np.unique(i * len(levels) + j).size
-    if groups == len(values) == len(levels) and groups <= i.size / 2:
-        return f"it is {name} in other words"
-    if not all(pd.api.types.is_numeric_dtype(v) for v in (a, b)):
-        return None
-    if np.corrcoef(i, j)[0, 1] ** 2 > 0.99999:
-        return f"it is {name} in other units"
-    for level, words in ((0, "without"), (1, "with")) if set(levels) == {0, 1} else ():
-        own = np.unique(i[j == level])
-        if own.size == 1 and not np.any(i[j != level] == own[0]):
-            return f"it is the amount of {name}: {values[own[0]]:g} in every row {words} it"
-    return None
-
-
 def determined(
     x: np.ndarray, y: np.ndarray, c: float, unit: np.ndarray | None = None, names: bool = False,
 ) -> bool:

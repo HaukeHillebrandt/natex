@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, model_validator
 
-from natex.data.levels import in_numbers, made_from
+from natex.data.levels import in_numbers, in_other_words, made_from
 from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
 
 MOST_VALUES = 10  # of a category among the controls; and at least 20 rows per value
@@ -238,8 +238,8 @@ class Dataset:
         A category becomes one yes/no column per value; missing cells stay missing.
         Left out are names, ids and free text (one column per row would explain any
         treatment), categories with too many values for the number of rows, columns
-        made from another covariate, the column the treatment was made from, and columns
-        reported for one treatment group only (the dose of a drug follows from taking it).
+        made from another covariate, the treatment told once more (its label, its amount), and
+        columns reported for one treatment group only (the dose of a drug follows from taking it).
         """
         excluded = dict(self._left_out)
         T = self.T if self.treatment_is_binary else np.zeros(self.n)
@@ -250,7 +250,11 @@ class Dataset:
             x = (s.to_numpy(dtype=float, na_value=np.nan)
                  if pd.api.types.is_numeric_dtype(s) else None)
             reported = np.unique(T[s.notna().to_numpy()])
-            if reported.size == 0:
+            again = None if c in self.spec.forcing else in_other_words(
+                s, self.df[self.spec.treatment], self.spec.treatment)
+            if again:
+                excluded[c] = again
+            elif reported.size == 0:
                 excluded[c] = "empty"
             elif reported.size < np.unique(T).size:
                 excluded[c] = f"reported only where {self.spec.treatment} = {reported[0]:g}"
