@@ -76,6 +76,7 @@ DESIGN_NAMES = {
     ("its", "jump"): "Interrupted time series", ("its", "kink"): "Interrupted time series",
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
+    ("dose", "jump"): "Difference-in-differences with an amount",
     ("waves", "jump"): "Difference-in-differences with two periods",
     ("trial", "jump"): "Two settings compared",  # whether somebody drew lots is not known here
     ("density", "jump"): "Jump in the density", ("density", "pile"): "Bunching",
@@ -238,8 +239,10 @@ def lead_figure(
     table: ColumnTable, f: Finding, out_dir: str | Path, stem: str = "lead"
 ) -> FigurePaths:
     """The one picture that shows the effect."""
+    from natex.sweep.amounts import draw_amount  # it needs this module
+
     plt = mpl()
-    draw = {"did": _draw_did, "policy": _draw_policy, "waves": _draw_waves,
+    draw = {"did": _draw_did, "policy": _draw_policy, "dose": draw_amount, "waves": _draw_waves,
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     draw = _draw_pile if f.test.kind == "pile" else draw
@@ -845,30 +848,42 @@ def pile_axes(plt, title: str, item: dict, at: str, rows: str = "rows"):
 def support_figure(
     table: ColumnTable, f: Finding, out_dir: str | Path, stem: str = "support"
 ) -> FigurePaths | None:
-    """Placebo raincloud and sensitivity to the window, each if there is one; None without
-    either."""
+    """Placebo raincloud, sensitivity to the window, and the treatment behind a size per unit, each
+    if there is one; None without any."""
+    from natex.sweep.per_unit import draw_treatment  # it needs this module
+
     t = f.test
     v = table[t.target] if t.target in table else None
     if t.kind == "jump" and "counts" in f.evidence:  # numbers of rows are compared as ratios
         v = column("", [], "log10")
     fake = _compared(f, v)[0]
     widths = {m: w for m, w in sorted((f.evidence.get("widths") or {}).items()) if np.isfinite(w)}
-    if fake.size < 3 and len(widths) < 2:
+    treated = "treatment" in f.evidence
+    if fake.size < 3 and len(widths) < 2 and not treated:
         return None
-    ratios = [1.5] * (fake.size > 0) + [1.0] * (len(widths) >= 2)
     more, height = room_for_groups(f)  # schools that are compared at cutoffs of their own
+    other = len(widths) >= 2 and not (treated and more)  # four pictures are too many
+    ratios = [1.5] * (fake.size > 0) + [1.0] * other + [1.0] * treated + [1.2] * more
     plt = mpl()
     with plt.rc_context(STYLE):
-        fig, axes = plt.subplots(1, len(ratios) + more, figsize=(10.4, height),
-                                 width_ratios=[*ratios, *[1.2] * more], squeeze=False)
+        fig, axes = plt.subplots(1, len(ratios), figsize=(10.4, height), width_ratios=ratios,
+                                 squeeze=False)
         try:
             fig.subplots_adjust(left=0.085, right=0.985, bottom=0.5 / height,
                                 top=1 - 0.5 / height, wspace=0.24 + 0.1 * more)
             axes = list(axes[0])
+            left = iter(axes)
             if fake.size:
-                _elsewhere(fig, axes[0], f, v)
-            if len(widths) >= 2:
-                _other_widths(axes[-1 - more], f, v, widths)
+                _elsewhere(fig, next(left), f, v)
+            if other:
+                _other_widths(next(left), f, v, widths)
+            if treated:  # one more picture leaves less room for the titles
+                draw_treatment(next(left), f, table.rows_are)
+                fig.set_figheight(max(2.9, height))
+                fig.subplots_adjust(top=0.74, wspace=0.32)
+                for ax, part in zip(axes, ratios, strict=True):
+                    ax.set_title(textwrap.fill(ax.get_title("left"), int(105 * part / sum(ratios))),
+                                 loc="left", color=SOFT_INK, pad=16)
             if more:
                 group_panel(axes, f, v, table[f.test.running].by)
             return store(fig, out_dir, stem)
@@ -883,6 +898,7 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
     where = {
         "did": f"for {n} other groups, same date",
         "policy": f"for {n} random assignments of the policy",
+        "dose": f"for {n} random assignments of the steps",
         "waves": f"for {n} other groups, same {'periods' if _timed(f) else 'settings'}",
         "trial": f"in {n} other draws of the lot", "feast": f"for {n} other calendars",
         "its": f"at {n} other dates", "arrivals": f"at {n} other dates",
@@ -894,7 +910,8 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
                 textcoords="offset points", ha="center", va="bottom", fontsize=9, color=INK,
                 fontweight="bold")
     unit = change_axis(ax.xaxis, v)
-    slope = f": change of slope {per}".rstrip() if f.test.kind == "kink" else ""
+    slope = f": change of slope {per}".rstrip() if f.test.kind == "kink" else (
+        f", {f.evidence['per']}" if "per" in f.evidence else "")
     ax.set_title(f"Same estimate {where}{slope}{unit}", loc="left", color=SOFT_INK, pad=16)
     if why:
         lines = textwrap.wrap(why, 100 if len(fig.axes) > 1 else 150)

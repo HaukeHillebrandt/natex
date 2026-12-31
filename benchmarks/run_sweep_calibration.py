@@ -4,7 +4,7 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Eleven more contain one planted break that the
+every finding there is a false alarm. Thirteen more contain one planted break that the
 sweep has to find without being told anything.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
@@ -229,6 +229,35 @@ def _old_and_poor_unrecorded(rng):
     return _old_and_poor(rng, recorded=False, n=4000)
 
 
+def _tax_steps(rng, units=40, periods=20):
+    """States change a tax up to three times, by half a point to three points, mostly upwards. Every
+    point costs sales. Some also pass a law that does nothing."""
+    common = np.cumsum(rng.normal(0, 0.3, periods))
+    rows = []
+    for i in range(units):
+        tax, law = np.full(periods, rng.choice(np.arange(2.0, 8.5, 0.5))), np.zeros(periods, int)
+        for start in rng.choice(np.arange(4, periods - 2), rng.integers(0, 4), replace=False):
+            tax[start:] += rng.choice([-1.0, 0.5, 1.0, 2.0, 3.0])
+        if i % 3 == 0:
+            law[rng.integers(5, periods - 3):] = 1
+        noise = rng.normal(0, 3) + rng.normal(0, 0.03) * np.arange(periods) + common
+        rows.append(pd.DataFrame({
+            "state": f"state {i + 1}", "year": 2000 + np.arange(periods), "tax": tax, "new_law": law,
+            "sales": np.round(60 + noise + _ar(rng, periods, 0.6) - 0.6 * tax, 2),
+            "shops": np.round(30 + rng.normal(0, 4) + 2 * _ar(rng, periods, 0.5), 1)}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def _capped_benefit(rng, n=2500):
+    """The unemployed get 40% of what they earned before, up to a cap, and stay longer the more they
+    get."""
+    df = _survey(rng, n).drop(columns=["visits", "insured"])
+    earned = np.round(rng.uniform(800, 4000, n))
+    df["earned"], df["benefit"] = earned, np.round(0.4 * np.minimum(earned, 2400), 1)
+    df["weeks"] = np.round(6 + 0.0004 * earned + 0.02 * df["benefit"] + rng.normal(0, 3, n), 1)
+    return df
+
+
 def _tax_notch(rng):
     df = _survey(rng, 2500)
     x = df["income"].to_numpy(float)
@@ -291,12 +320,18 @@ WORLDS = {
         _old_and_poor, "2,500 people, a card from 65 on with a low income: 70% more visits", _corner),
     "two conditions, unrecorded": World(
         _old_and_poor_unrecorded, "4,000 people, the same without a column for the card", _corner),
+    "tax in steps": World(_tax_steps, "40 states change a tax in steps, −0.6 SD for every point",
+                          lambda f, c: f.test.design == "dose" and f.test.target == "sales"),
+    "capped benefit": World(
+        _capped_benefit, "a benefit of 40% of earlier pay stops rising at 2,400; +0.7 SD per 100",
+        lambda f, c: f.test.running == "earned" and f.test.target == "weeks"
+        and f.test.kind == "kink" and abs(c - 2400) < 50 and f.effect.per_unit is not None),
 }
 
 
 # the tables of a world depend on its place here: new worlds go last and leave the others alone
 LATER = ("rule for one region", "allies", "moving holiday", "cutoff of each school",
-         "two conditions", "two conditions, unrecorded")
+         "two conditions", "two conditions, unrecorded", "tax in steps", "capped benefit")
 PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 

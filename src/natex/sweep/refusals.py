@@ -18,6 +18,7 @@ import pandas as pd
 from natex.sweep.breaks import FEWEST
 from natex.sweep.columns import ColumnTable, Variable, rows_needed
 from natex.sweep.cuts import Cut
+from natex.sweep.derived import raw
 from natex.sweep.designs import (
     AXIS,
     ROWS,
@@ -32,6 +33,7 @@ from natex.sweep.designs import (
     failed_tests,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
+from natex.sweep.dose import unit_of
 from natex.sweep.feasts import FEASTS
 from natex.sweep.feasts import FEWEST as FEWEST_FEASTS
 from natex.sweep.findings import (
@@ -60,6 +62,7 @@ NEEDS = {
     "did": f"a date {_VALUES} and a column of groups",
     "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units",
     "policy": "a date and a yes/no column that switches on for some units and not for others",
+    "dose": "a date and a number that units change in steps, some of them while others do not",
     "waves": "two periods and a yes/no column that says who is in the group",
     "trial": "a column that somebody set, named with --assigned",
     "feast": f"a date that knows the day, over {FEWEST_FEASTS} years or more",
@@ -109,7 +112,8 @@ def explained(table: ColumnTable, t: Test) -> Test:
     if t.reason == "constant outcome":
         return replace(t, reason=f"{t.target} has the same value in all {t.n:,} {table.rows_are}")
     look = {"rd": _curve, "its": _curve, "within": _part, "did": _group, "density": _counted,
-            "arrivals": _counted, "policy": _units, "waves": _cells, "trial": _arms}.get(t.design)
+            "arrivals": _counted, "policy": _units, "dose": _movers, "waves": _cells,
+            "trial": _arms}.get(t.design)
     return t if look is None else replace(t, reason="; ".join(look(table, t)) or t.reason)
 
 
@@ -149,8 +153,20 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
              for v in table.of_kind("time" if d in ("rd", "density", "within") else "numeric")
              if np.unique(v.values[np.isfinite(v.values)]).size >= AXIS]
+    other = other[:1]
+    if "dose" in designs and table.series is None and table.of_kind("time"):
+        other += [f" {v.key}: {no_amount(table, v, named=False)}" for v in table.of_kind("numeric")[:3]]
     return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
-        f".{other[0]}" if other else "")
+        f".{'.'.join(other)}" if other else "")
+
+
+def no_amount(table: ColumnTable, v: Variable, named: bool = True) -> str:
+    """Why a number is no treatment that units change in steps. ``named``: somebody says it is."""
+    times = table.of_kind("time")
+    if table.series is not None or not times:
+        return "that takes a date and several units"
+    why = [unit_of(table, t.values, raw(v), named=named)[1] for t in times]
+    return next((w for w in why if w is not None), "it is set aside")
 
 
 def fitted(table: ColumnTable, jobs: Sequence[Job], designs: Sequence[str] | None) -> list[str]:
@@ -224,6 +240,8 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
         return f"natex has no design {d!r}"
     if d == "policy":
         return "policy reads its dates from the column that switches, so ask without a date"
+    if d == "dose":
+        return "dose reads its dates from the amount that units change, so ask without a date"
     if d in ("waves", "trial"):
         return f"{d} compares two settings and knows no place, so ask without one"
     if d == "feast":
@@ -300,6 +318,8 @@ def _question(table: ColumnTable, t: Test, target: str | None, group: str | None
         return f"{what}{mine} at {r.key} = {r.place(t.named)}{label}"
     if t.design == "policy":
         return f"{what} once {' '.join(policy_words(table[t.group]))}"
+    if t.design == "dose":
+        return f"{what} when {table[t.group].key} changes"
     if t.design == "trial":
         return f"{what} from {t.running}"
     if t.design == "waves":
@@ -430,6 +450,14 @@ def _units(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
+def _movers(table: ColumnTable, t: Test) -> list[str]:
+    """Units that change an amount, and others that keep theirs."""
+    ids = table.units[t.unit]
+    ok = (ids >= 0) & np.all([np.isfinite(table[k].values) for k in (t.running, t.group, t.target)],
+                             axis=0)
+    return _few(np.unique(ids[ok]).size, "units", f"({t.unit})", 5)
+
+
 def _cells(table: ColumnTable, t: Test) -> list[str]:
     """Two groups in two periods, or in two settings."""
     late, g, rows = table[t.running], table[t.group], table.rows_are
@@ -459,5 +487,5 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "not_asked",
-           "nothing_to_test", "unusable"]
+__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_amount", "no_answers",
+           "not_asked", "nothing_to_test", "unusable"]

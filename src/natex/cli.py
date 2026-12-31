@@ -390,19 +390,21 @@ def sweep(
         None, "--outcome", help="look only for breaks in this column (repeatable; default: every "
         "column): fewer questions, so weaker effects can be seen"
     ),
+    group: list[str] = typer.Option(
+        None, "--group", help="ask only about this group, or this treatment: a yes/no column, "
+        "'town = Ash', 'income < 20000', or an amount that units change in steps, such as a "
+        "minimum wage (repeatable)"
+    ),
     at: list[str] = typer.Option(
-        None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
+        None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL; the name of a "
+        "column as LABEL says that this is the treatment (repeatable)"
     ),
     assigned: list[str] = typer.Option(
         None, "--assigned", help="column that somebody set, by lot or on purpose: COL, or 'COL "
         "within UNIT' for units seen under several settings (repeatable)"
     ),
-    group: list[str] = typer.Option(
-        None, "--group", help="look only into these rows, and compare them with the others: a "
-        "yes/no column, 'town = Ash' or 'income < 20000' (repeatable)"
-    ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, within, corner, its, did, policy, waves, density, "
+        None, "--design", help="only these: rd, within, corner, its, did, policy, dose, waves, density, "
         "arrivals, trial, feast (repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
@@ -418,7 +420,7 @@ def sweep(
     kink, interrupted time series), for all rows, inside each group (a rule of one
     region), below and above values of another column (help from 65 on for low
     incomes) and for each group against the others (difference-in-differences),
-    policy columns that switch on, jumps in
+    policy columns that switch on, amounts that change in steps (a minimum wage, a tax), jumps in
     the number of rows, rows that pile up at a round value (bunching), and what
     happens at feasts whose date moves every year (Easter, Ramadan, Diwali, Chinese New Year).
     Writes OUT/report.html, which opens with the figures.
@@ -450,9 +452,10 @@ def sweep(
             res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
                             max_findings=max_findings, workers=workers, name=f.name, **options)
         except ValueError as exc:  # a column that does not exist, no dates
-            option = "--units" if "dates" in str(exc) else (
-                "--group" if "is no group" in str(exc) else
-                "--group" if group and not outcome and "no usable column" in str(exc) else
+            wrong = any(f"{g!r} is no group" in str(exc) or f"named {g!r}" in str(exc)
+                        for g in options["groups"] or ())
+            option = "--group" if wrong else (
+                "--units" if "dates" in str(exc) else
                 "--outcome" if "no usable column" in str(exc) else
                 "--assigned" if options["assigned"] and "cutoff" not in str(exc) else "--at")
             typer.echo(f"{f.name}: {option}: {exc}")

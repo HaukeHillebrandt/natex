@@ -50,6 +50,7 @@ from natex.sweep.again import (
     other_groups,
     series_of,
 )
+from natex.sweep.amounts import told_once as amount_or_switch
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.corners import (
@@ -112,6 +113,7 @@ from natex.sweep.findings import (
     switches,
 )
 from natex.sweep.local import local_fit, pick_bandwidth
+from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment
 from natex.sweep.refusals import (
     INSTEAD,
     NO_ANSWER,
@@ -119,6 +121,7 @@ from natex.sweep.refusals import (
     explained,
     fitted,
     left_out,
+    no_amount,
     no_answers,
     not_asked,
     nothing_to_test,
@@ -131,6 +134,7 @@ from natex.words import any_of, capitalized
 CHUNK = {"within": 40, "corner": 40}
 CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
 ALONG = ("rd", "within")  # along a measured variable, where only a rule explains a break
+LATER = ("within", "corner", "dose")  # asked last, so that the other answers are the same without them
 
 
 @dataclass
@@ -246,13 +250,12 @@ def _map(table: ColumnTable, tasks: list, workers: int) -> list:
 
 
 def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]:
-    """All answers. What happens inside groups is asked last, with generators of its own, so that
-    the other answers are the same with and without these questions."""
+    """All answers. What happens inside groups, and what amounts do, is asked last, with generators
+    of its own, so that the other answers are the same with and without these questions."""
     parts = [replace(j, targets=j.targets[i: i + size])
-             for j in sorted(jobs, key=lambda j: ("within", "corner").index(j.design) + 1 if
-                             j.design in CHUNK else 0)
+             for j in sorted(jobs, key=lambda j: j.design in LATER and 1 + LATER.index(j.design))
              for size in [CHUNK.get(j.design, 12)] for i in range(0, len(j.targets), size)]
-    inside = sum(j.design in CHUNK for j in parts)
+    inside = sum(j.design in LATER for j in parts)
     rngs = rng.spawn(len(parts) - inside)
     rngs += (rngs[0] if rngs else rng).spawn(inside)
     tasks = [("job", j, g, replicas) for j, g in zip(parts, rngs)]
@@ -703,6 +706,8 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
 
 def _leavers(table: ColumnTable, t: Test) -> np.ndarray:
     """Rows of the group, or of the adopting units, that left the common path."""
+    if t.design == "dose":
+        return np.isin(table.units[t.unit], t.adoption.trajectories["treated_units"])
     on = table[t.group].values == 1
     if t.design == "policy":
         ids = table.units[t.unit]
@@ -758,9 +763,9 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
             if left and len(left) < len(e.members):
                 e.lead, e.members = min(left, key=lambda m: m.p_value), left
             drop = not left
-        if t.design in ("within", "its", "did", "policy"):
+        if t.design in ("within", "its", "did", "policy", "dose"):
             mine = np.ones(table.n, dtype=bool) if t.group is None else _leavers(table, t)
-            for o in [o for o in kept if o.lead.design in ("within", "did", "policy")
+            for o in [o for o in kept if o.lead.design in ("within", "did", "policy", "dose")
                       and o.lead.running == t.running]:
                 known = {m.target for m in o.members}
                 if known.isdisjoint(m.target for m in e.members):
@@ -861,7 +866,9 @@ def sweep(
         place is still looked up, because it may be the reason. A group is a yes/no column, one
         value of a column ("town = Ash") or one side of a value ("income < 20000").
     at : cutoffs known in advance as (column, value, label), e.g.
-        ``("published", "2022-11-30", "ChatGPT is released")``.
+        ``("published", "2022-11-30", "ChatGPT is released")``. A label that is the name of a
+        column, ``("points", 60, "insured")``, says that this is the treatment, and the effect of
+        one unit of it is told as well (:mod:`natex.sweep.per_unit`).
     assigned : columns that somebody set, by lot or on purpose, which no table shows: a drug and
         a placebo, or ``"effort within model"`` for models run at two settings. Their effect on
         every other column is measured (:mod:`natex.sweep.trial`).
@@ -896,10 +903,11 @@ def sweep(
                         for names in (running, targets))
     groups = _keys(table, groups, None if df is table else df, rel)
     for g in groups or ():
-        if table[g].kind != "binary":
+        if table[g].kind != "binary" and table[g] not in table.amounts:
             raise ValueError(f"{g!r} is no group: it is neither a yes/no column nor one value of a "
                              f"column, such as 'town = Ash', nor a side of a value, such as "
-                             f"{f'{g} < 10'!r}")
+                             f"{f'{g} < 10'!r}, and no amount that units change in steps: "
+                             f"{no_amount(table, table[g])}")
     if groups and designs is not None:  # who names the rows on one side has cut already
         designs = list(dict.fromkeys("within" if d == "corner" else d for d in designs))
     two = two_columns(table, rel) if search and (
@@ -948,7 +956,7 @@ def sweep(
                                  if j.design != "corner"], rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: t.design if t.design in ("policy", "trial") else "search" if
+                       lambda t: t.design if t.design in ("policy", "dose", "trial") else "search" if
                        t.design != "feast" else f"feast, {t.target in table}", level)
     if fdr >= 1:  # every answer is wanted, also why there is none
         searched = [explained(table, t) for t in searched]
@@ -1001,7 +1009,7 @@ def sweep(
                        if not any(_same_break(t, o) for e in events for o in e.members)])
     given = [t for e in events for t in e.members]
     hits = [t for t in hits if not any(_same_break(t, o) for o in given)]
-    events, common = _whose(table, events + _events(hits), {
+    events, common = _whose(table, events + amount_or_switch(table, _events(hits)), {
         g for j in jobs if j.design == "within" for g in j.groups}, rng, corners)
     more = 0
     if some := [t for t in (*named, *searched) if t.design == "corner" and t.clear]:
@@ -1030,6 +1038,7 @@ def sweep(
         table, [*ruled, *[t for t in named if t.design not in CHUNK or groups or designs], *signs,
                 *(t for t in searched if groups or t.design != "feast" or _of_all_rows(t))],
         events, max_findings, rng) if fdr >= 1 else []
+    quiet = amount_or_switch(table, quiet, said=events)
     for e in quiet:
         e.rule = rule_at(e.lead) if any(t is e.lead for t in ruled) else ()
         e.given = e.lead.label if any(t is e.lead for t in named) else ""
@@ -1133,7 +1142,7 @@ def _keys(
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
     """The break of ``t``, looked for in the notes, links and sources at the same place."""
     design = {"arrivals": "its", "density": "rd"}.get(t.design, t.design)
-    if design not in ("its", *ALONG, "did", "policy", "waves") or t.kind == "pile":
+    if design not in ("its", *ALONG, "did", "policy", "dose", "waves") or t.kind == "pile":
         return []
     group = None if t.group is None else table[t.group].source
     rows = table.within(t.group) if design == "within" else table
@@ -1216,7 +1225,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if not mine:
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
-        switch = next((f for f in mine if f.test.clear and switches(table, f)), None)
+        switch = next((f for f in mine if f.test.clear and (
+            switches(table, f) or is_treatment(table, f, e.given))), None)
         if switch is not None and one_sided(
                 table if e.lead.design != "within" else table.within(e.lead.group), switch):
             words = switch_words(table, switch).removeprefix("That is ").removesuffix(".")
@@ -1245,6 +1255,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             g = next(g for (owner, _), g in zip(picks, own) if owner is e)
             title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0])
             lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
+        add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     return sorted(findings, key=lambda f: (not f.test.clear, GRADES.index(f.grade),
@@ -1289,9 +1300,17 @@ def _schedules(rel: Relations, e: Event) -> list[str]:
     return [k for k in e.rule if (e.lead.running, k) in rel.schedules]
 
 
+def _bending(table: ColumnTable, rel: Relations, e: Event) -> list[str]:
+    """Those of them that take no step here. A grant of five sizes bends nowhere, it switches."""
+    t, bend = e.lead, _schedules(rel, e)
+    rows = table.within(t.group) if bend and t.design == "within" else table
+    return [k for k in bend if k not in rows or by_rule(
+        rows, rows[t.running], rows[k], t.cutoff, "jump") is None]
+
+
 def _rule_note(table: ColumnTable, rel: Relations, e: Event) -> str:
     follow = "follows" if len(e.rule) == 1 else "follow"
-    turn = "changes its slope" if _schedules(rel, e) else "switches"
+    turn = "changes its slope" if _bending(table, rel, e) else "switches"
     return (f"{' and '.join(e.rule)} {follow} a rule in {e.lead.group}: it {turn} at "
             f"{e.lead.running} = {cut_words(table[e.lead.running], e.lead)}")
 
@@ -1304,7 +1323,7 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False)
     # that a cell is filled in from here on explains a jump of an amount, but attracts nobody
     rule = [k for k in e.rule if not (pile and table[k].transform == "reported")]
     if rule:
-        bends = len(_schedules(rel, e)) == len(e.rule)
+        bends = len(_bending(table, rel, e)) == len(e.rule)
         one = len(rule) == 1
         return " and ".join(rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
