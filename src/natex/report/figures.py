@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from natex.jsonutil import jsonable
+from natex.report.bundle import best_config
+from natex.report.paper import _candidate_label, _full, _subset
 from natex.report.raincloud import raincloud
 from natex.report.style import (
     AXIS,
@@ -107,7 +110,7 @@ def discovery_scatter(
             if Z.shape[1] == 1:
                 dots(ax, Zk[:, 0], lk, MUTED, 22)
                 if tc is not None and tc.size:
-                    cut_line(ax, tc[0, 0], number_or_dash(tc[0, 0]))
+                    cut_line(ax, tc[0, 0], _full(float(tc[0, 0])))
                     near = np.isin(Zk[:, 0], tc[:, 0])
                     dots(ax, Zk[near, 0], lk[near], VERMILLION, 40)
                     pad = 22.0
@@ -217,7 +220,7 @@ def bunching_hist(
     stem: str = "bunching_hist",
 ) -> FigurePaths:
     """Rows by value, split at a threshold that was declared and not searched."""
-    at = number_or_dash(float(threshold))
+    at = _full(float(threshold))
     return _two_sided_hist(
         values, float(threshold), sides=("below", "at or above"), where=at,
         xlabel=name if name else "value", title=f"Do rows pile up at {at}?", p_value=p_value,
@@ -260,7 +263,7 @@ def pretrend_plot(
             ax.plot(times[order], gaps[order], color=AXIS, linewidth=1.4, zorder=2)
             for m, color in ((~after, SIDES[0]), (after, SIDES[1])):
                 dots(ax, times[m], gaps[m], color, sizes[m])
-            cut_line(ax, t0, number_or_dash(t0))
+            cut_line(ax, t0, _full(t0, clock=True))
             ax.set_xlabel("period")
             ax.set_ylabel(ylabel if ylabel is not None else "gap between treated and comparison")
             ax.grid(axis="y")
@@ -422,7 +425,7 @@ def kink_fit_plot(
             for m, color in ((prepared.x < 0, SIDES[0]), (prepared.x >= 0, SIDES[1])):
                 ax.scatter(cutoff + prepared.x[m], prepared.y[m], s=16, color=color, alpha=fade,
                            linewidths=0, zorder=2)
-            cut_line(ax, cutoff, cutoff_label or number_or_dash(cutoff))
+            cut_line(ax, cutoff, cutoff_label or _full(float(cutoff)))
             if beta is not None:
                 left, right = (np.linspace(*q, 64) for q in ((-bandwidth, 0.0), (0.0, bandwidth)))
                 a_left, b_left, a_right, b_right = (float(b) for b in beta[:4])
@@ -463,14 +466,9 @@ def _num(x) -> float:
     return float("nan")
 
 
-def _best_summary(bundle: ResultsBundle) -> dict:
-    """Best config's summary block from the bundle results ({} when absent)."""
-    configs = bundle.results.get("configs") or []
-    idx = bundle.results.get("best_index")
-    if idx is None or not (0 <= int(idx) < len(configs)):
-        return {}
-    summary = configs[int(idx)].get("summary")
-    return summary if isinstance(summary, dict) else {}
+def _best(bundle: ResultsBundle, block: str) -> dict:
+    """The candidate or the summary of the configuration that the bundle reports."""
+    return (best_config(bundle.results) or {}).get(block) or {}
 
 
 def rdd_figures(
@@ -484,7 +482,8 @@ def rdd_figures(
 
     ``outcome_jump`` and ``treatment_jump`` show the rows on both sides of the boundary, the
     fitted lines and a raincloud of either side. Needs the live dataset and scan: raw
-    coordinates and memberships are not in results.json.
+    coordinates and memberships are not in results.json. ``dataset`` must hold what the bundle
+    reports (:func:`natex.discover.best_dataset`), else ValueError.
     """
     from natex.sweep.figures import break_figure, column
     from natex.sweep.local import local_fit
@@ -493,6 +492,14 @@ def rdd_figures(
     if not result.discoveries:
         raise ValueError("rdd_figures needs at least one discovery")
     out, best, spec = bundle.figures_dir, result.discoveries[0], dataset.spec
+    cand, summary = _best(bundle, "candidate"), _best(bundle, "summary")
+    if (cand.get("design", "rdd") != "rdd"
+            or cand.get("treatment") not in (None, spec.treatment)
+            or sorted(cand.get("forcing") or spec.forcing) != sorted(spec.forcing)):
+        raise ValueError(
+            f"this bundle reports {_candidate_label(cand)}, but the dataset is {spec.treatment} ~ "
+            f"{', '.join(spec.forcing)}: pass natex.discover.best_dataset(dataset, report) and a "
+            "scan of it")
     top = result.top(top_m)
     figs: dict[str, FigurePaths] = {}
     figs["discovery_scatter"] = discovery_scatter(
@@ -503,19 +510,20 @@ def rdd_figures(
         names=list(spec.forcing),
         out_dir=out,
     )
-    figs["density_hist"] = density_hist(
-        signed_distance(dataset, best),
-        out_dir=out,
-        p_value=_best_summary(bundle).get("density_p"),
-    )
+    place = summary.get("cutoff") if len(spec.forcing) == 1 else None
     if len(spec.forcing) == 1:
         name, x = spec.forcing[0], dataset.Z[:, 0]
         upper = best.group1 if best.normal[0] > 0 else ~best.group1
-        cutoff = float(x[best.members[upper]].min())
-        where = f"{name} = {number_or_dash(cutoff)}"
+        cutoff = float(x[best.members[upper]].min()) if place is None else place
+        where = f"{name} = {_full(cutoff)}"
     else:
         name, where = f"distance to the boundary in {any_of(list(spec.forcing))}", "the boundary"
         x, cutoff = across(dataset, best)
+    figs["density_hist"] = density_hist(
+        signed_distance(dataset, best) if place is None else x - place,
+        out_dir=out,
+        p_value=summary.get("density_p"),
+    )
     for role, target in (("outcome_jump", spec.outcome), ("treatment_jump", spec.treatment)):
         if target is None:
             continue
@@ -544,16 +552,23 @@ def did_figures(
     """Standard did figures (pretrend + forest); same manifest contract.
 
     Forest rows come from the bundle's best config (ci = tau ± 1.96 se; NaN
-    se -> point without whiskers).
+    se -> point without whiskers). ``discovery`` must be the reported one, else ValueError.
     """
     from natex.did.effects import period_gaps
 
+    cand, summary = _best(bundle, "candidate"), _best(bundle, "summary")
+    drawn = jsonable({"t0": discovery.t0, "subset_values": discovery.subset_values})
+    if cand.get("design", "did") != "did" or any(
+            summary.get(k) not in (None, v) for k, v in drawn.items()):
+        raise ValueError(
+            f"this bundle reports {_candidate_label(cand)}, T0 = {_full(summary.get('t0'))}, "
+            f"{_subset(summary)}, but the discovery is T0 = {_full(drawn['t0'])}, {_subset(drawn)}")
     out = bundle.figures_dir
     g = period_gaps(panel, discovery, control)
     figs: dict[str, FigurePaths] = {
         "pretrend": pretrend_plot(g.times, g.gap, g.t0, n=g.n, out_dir=out)
     }
-    effects = _best_summary(bundle).get("effects") or {}
+    effects = summary.get("effects") or {}
     labels: list[str] = []
     tau: list[float] = []
     lo: list[float] = []

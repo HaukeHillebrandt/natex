@@ -62,12 +62,16 @@ No configuration was scanned, so no method card applies to this run.
 
 ## Results
 
+{% if verdict %}
+Verdict on discontinuities: **{{ verdict.status }}**: {{ verdict.reason }}.
+
+{% endif %}
 ### Discovery scan
 
-| configuration | source | status | max LLR | MC p-value | discoveries |
-|---|---|---|---|---|---|
+| configuration | source | status | max LLR | MC p-value | discoveries | verdict |
+|---|---|---|---|---|---|---|
 {% for row in discovery_rows %}
-| {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} |
+| {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} | {{ row.verdict }} |
 {% endfor %}
 
 All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
@@ -89,10 +93,10 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 
 ### Effects
 
-| estimator | tau | SE | 95% CI | flags |
-|---|---|---|---|---|
+| estimator | outcome | tau | SE | 95% CI | flags |
+|---|---|---|---|---|---|
 {% for row in effects_rows %}
-| {{ row.estimator }} | {{ row.tau }} | {{ row.se }} | {{ row.ci }} | {{ row.flags }} |
+| {{ row.estimator }} | {{ row.outcome }} | {{ row.tau }} | {{ row.se }} | {{ row.ci }} | {{ row.flags }} |
 {% endfor %}
 {% if best and best.design == "did" %}
 
@@ -101,6 +105,9 @@ of the number of post periods — a documented simple choice, not a model-based 
 error; the placebo p in the flags column is a two-sided studentized +1-rank Monte
 Carlo p-value over shape-matched placebo subsets.
 {% endif %}
+{% elif not best or not best.found %}
+
+No design was found, so no effect was estimated.
 {% else %}
 
 No outcome column was available for the best configuration, so no effects were

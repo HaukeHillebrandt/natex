@@ -13,16 +13,25 @@ import shutil
 import sys
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from natex.data.spec import Dataset, DatasetSpec
+from natex.discover import discover
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import BANNER, _fmt, _paper_context, render_paper
-from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
+from natex.report.paper import BANNER, _fmt, _full, _paper_context, _subset, render_paper
+from report_helpers import (
+    make_did_bundle,
+    make_other_winner_bundle,
+    make_rdd_bundle,
+    make_scan_payload_bundle,
+)
 
 CONTEXT_KEYS = {
     "banner", "title", "version", "seed", "created", "data", "intake",
     "designs", "method_cards", "discovery_rows", "best", "validation",
     "effects_rows", "coverage", "figures", "references", "corrections_note", "outcome_note",
+    "verdict",
 }
 
 
@@ -67,9 +76,58 @@ def test_fmt_helper():
     assert _fmt(True) == "yes" and _fmt(False) == "no"
 
 
+def test_places_dates_and_codes_are_written_in_full():
+    """The dates of April 2026 became "2.03e+03" once, then "2026"; 59.98 became 60 and the
+    county 02139 a number."""
+    assert [_full(x) for x in (41313.25, 41313, 2012.0, 59.98, 2.345, 0.7583412)] == [
+        "41,313.25", "41,313", "2012", "59.98", "2.345", "0.758"]
+    assert _full(2026.291667, clock=True) == "Apr 2026" and _full(2026.0, clock=True) == "2026"
+    assert _full(None) == _full(float("nan")) == "—"
+    groups = {"county": ["02139", "5112"], "fips": [41313, 6037.0], "share": [0.25]}
+    assert _subset({"subset_values": groups}) == (
+        "county in {02139, 5112}; fips in {41313, 6037}; share in {0.25}")
+    assert _subset({}) == "all units"
+
+
 # ---------------------------------------------------------------------------
 # 1. context builder on the rdd bundle (NO jinja2 needed)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("form", ["md", "latex"])
+def test_the_paper_is_about_the_configuration_that_won(form, tmp_path, monkeypatch):
+    """The run began with lottery and age. It found that the grant raises savings, and the
+    title said "lottery -> age"."""
+    pytest.importorskip("jinja2")
+    monkeypatch.setattr("natex.report.paper.shutil.which", lambda _cmd: None)
+    bundle, report, _ = make_other_winner_bundle(tmp_path)
+    ctx = _paper_context(bundle, form)
+    assert ctx["title"].endswith(": grant -> savings")
+    assert (ctx["data"]["treatment"], ctx["data"]["forcing"]) == ("grant", "income")
+    assert ctx["verdict"] == {"status": "credible", "reason": report.reason}
+    assert ctx["best"]["center"] == "income = 41,313.25"
+    rows = [(r["outcome"], r["estimator"]) for r in ctx["effects_rows"]]
+    assert rows[0] == ("savings", "jump at the cutoff") and ("age", "2sls") in rows
+    assert float(ctx["effects_rows"][0]["tau"]) == pytest.approx(-4, abs=1)
+    res = render_paper(bundle, form)
+    text = (res.markdown or res.tex).read_text(encoding="utf-8")
+    assert "credible" in text and "grant drops at income = 41,313" in text
+    assert "lottery -> age" not in text and "−" not in (res.tex and text or "")
+
+
+def test_the_paper_of_a_run_that_found_nothing_says_so(tmp_path):
+    """It said that no outcome column was available, and reported the closest place as best."""
+    pytest.importorskip("jinja2")
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"coin": rng.integers(0, 2, 200), "age": rng.normal(size=200),
+                       "y": rng.normal(size=200)})
+    ds = Dataset(df, DatasetSpec(treatment="coin", outcome="y", forcing=["age"], covariates=[]))
+    report = discover(ds, rng=rng, budget={"k": 25, "q": 9})
+    bundle = ResultsBundle.from_discover(report, tmp_path, dataset=ds, seed=0)
+    text = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    assert "**null**: no treatment switches at a value of a running variable" in text
+    assert "No outcome column was available" not in text
+    assert "No design was found, so no effect was estimated" in text
 
 
 def test_context_rdd(rdd):
