@@ -409,7 +409,11 @@ class ColumnTable:
         """The same table with variable ``key`` missing in ``rows``."""
         old = self[key]
         new = replace(old, values=np.where(rows, np.nan, old.values))
-        return replace(self, variables=[new if v is old else v for v in self.variables],
+
+        def swap(some: list[Variable]) -> list[Variable]:
+            return [new if v is old else v for v in some] if any(v is old for v in some) else some
+
+        return replace(self, variables=swap(self.variables), combined=swap(self.combined),
                        whole=None if self.whole is None else self.whole.blank(key, rows),
                        _along={}, _cycles={})  # both are read off the axis
 

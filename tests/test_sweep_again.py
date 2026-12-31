@@ -11,6 +11,7 @@ import pytest
 
 from natex.sweep.again import beyond, clearest, neighbours
 from natex.sweep.breaks import scan_breaks
+from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import Test as Asked
 from natex.sweep.did import _gap_scanner, group_series
 from natex.sweep.figures import lead_figure, support_figure
@@ -323,6 +324,15 @@ def test_what_counts_for_a_break_ends_at_the_next_ones():
     assert neighbours(41, [b]) is None  # it may be the same one
     # nobody knows well where a trend bends, and just beyond that place little is wrong
     assert neighbours(20, [a, asked(40, "kink", ci=(23, 55))]) == (-np.inf, 40)
+
+
+def test_a_stretch_of_a_score_that_was_made_of_two_columns():
+    """Such a score is no column of the table, and all of its rows still counted."""
+    x = np.arange(40.0)
+    table = build_table(pd.DataFrame({"x": x, "y": x % 7}))
+    table.combined.append(Variable("x − limit", "x", "numeric", x - 20))
+    part = table.between("x − limit", 0, 5)
+    assert np.isfinite(part["x − limit"].values).sum() == 6 and np.isfinite(part["x"].values).all()
 
 
 def test_a_clear_pair_says_more_than_the_single_break_that_stands_for_it():
