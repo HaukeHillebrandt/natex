@@ -629,7 +629,7 @@ def _use_own(table, v, f: _Found, p: _Parts):
     if strict:
         word = "above a value of {} that" if up else "below a value of {} that"
     return edge and ((x.key, by), (edge,), f"{_yes(v)} exactly {word.format(x.key)} depends on "
-                     f"{by}: {own_words(own, by)}")
+                     f"{by}: {own_words(own)}")
 
 
 def _own_place(x: str, by: str, what: str = "cutoff") -> str:
@@ -643,13 +643,14 @@ def _own_place(x: str, by: str, what: str = "cutoff") -> str:
     return f"at a cutoff of {x} that depends on {by}"
 
 
-def own_words(own: dict[str, float], by: str, most: int = 6) -> str:
-    """The cutoff of every group of ``by``: 60 for A, 65 for B and 70 for C."""
+def own_words(own: dict[str, float], by: str = "", most: int = 6) -> str:
+    """The cutoff of every group: 60 for A, 65 for B and 70 for C, or 500 for household size 1
+    and 700 for 2 where a number alone does not say what it is (``by`` does)."""
     if len(own) > most:
         lo, hi = min(own.values()), max(own.values())
         return f"from {value_text(lo)} to {value_text(hi)} in {len(own)} groups"
     items = [f"{value_text(c)} for {name}" for name, c in own.items()]
-    if not any(q.isalpha() for q in "".join(own)):  # for household size 1, 2 and 3
+    if by and not any(q.isalpha() for q in "".join(own)):
         items[0] = items[0].replace(" for ", f" for {by} ", 1)
     return " and ".join([", ".join(items[:-1]), items[-1]])
 
@@ -828,7 +829,7 @@ def _use_bends(table, rel, v, r, x, column, who, names, bends) -> TwoColumns | N
                            where=_own_place(r.key, column, "bend"), what="bend"))
     return TwoColumns(v.key, "own", (r.key, column), (Edge(new.key, 0.0),),
                       f"{v.key} changes its slope exactly at a value of {r.key} that depends on "
-                      f"{column}: {own_words(own, column)}", 0.0, bends=True)
+                      f"{column}: {own_words(own)}", 0.0, bends=True)
 
 
 # ---------------------------------------------------------------------------------------

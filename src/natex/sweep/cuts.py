@@ -659,7 +659,7 @@ def without_other_axis(table: ColumnTable, events: list, rng) -> tuple[list, int
         moved = {m.target for m in o.members}
         for e in events:
             if e is o or e.lead.running != g.of or e.lead.label is not None or (
-                    e.lead.design not in ("rd", "within")):
+                    e.lead.design not in ("rd", "within", "its")):
                 continue
             for m in [m for m in e.members if m.target in moved and _in_range(table[g.of], m, g)]:
                 if any(not _ask_at(table.blank(m.target, rows), m, rng.spawn(1)[0], 99).p_value
