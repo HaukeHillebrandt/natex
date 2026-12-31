@@ -75,7 +75,7 @@ from natex.sweep.local import (
     with_control,
 )
 from natex.sweep.trial import Arms, Contrast, compare, without_one
-from natex.words import MINUS, any_of, capitalized, format_number, value_text
+from natex.words import MINUS, any_of, apart, capitalized, format_number, value_text
 
 GRADES = ("strong", "moderate", "weak")
 NONE = "none"  # what is printed in place of a grade when the answer is no
@@ -263,8 +263,9 @@ def step_name(width: float, r: Variable) -> str:
 def _level(v: Variable | None, x: float) -> str:
     if v is None:
         return format_number(round(float(count_of(x)), 1))
-    if v.kind == "binary":
-        return f"{100 * min(max(x, 0.0), 1.0):.0f}%"
+    ends = _ends(v)
+    if ends is not None:
+        return ends.show(min(max(ends.times * x, 0.0), ends.all), ends.digits)
     return format_number(10.0**x) if v.transform == "log10" else format_number(x)
 
 
@@ -298,22 +299,115 @@ class Told:
 
     left: str  # just before it, or what the comparison implies
     right: str
-    size: str  # "3.2 higher"
-    interval: str  # "1.1 to 5.3"
+    size: str  # "3.2 higher"; empty when nobody can say
     low: str  # the two ends of the interval on their own: "1.1 lower"
     high: str
-    beside: str = ""  # is that much? told with numbers that can be checked in the table
+    interval: str  # "1.1 to 5.3"
+    beside: str = "."  # is that much? told with numbers that can be checked in the table
     of: str = "difference"  # what the interval belongs to
+    note: str = ""  # what a reader has to know about these numbers
+    rough: bool = False  # the comparison expects what cannot be, so its size is a guess
+
+    @property
+    def both(self) -> str:
+        """Size and interval, in brackets behind the two levels."""
+        said = [self.size, "" if self.rough else f"95% interval {self.interval}"]
+        return f" ({'; '.join(q for q in said if q)})" if any(said) else ""
+
+    @property
+    def the_left(self) -> str:
+        """The level on the left behind "instead of"."""
+        return f"the {'value of ' if self.left[:4] in ('less', 'more') else ''}{self.left}"
+
+
+@dataclass(frozen=True)
+class _Ends:
+    """A scale that ends at nothing and at everything: a share, or a percentage of something."""
+
+    times: float  # from the column to the number that is printed
+    all: float  # how everything is printed: 100, or 1
+    unit: str
+    digits: int  # behind the point, at least
+
+    def show(self, x: float, digits: int) -> str:
+        return f"{x:.{digits}f}{self.unit}"
+
+    def differ(self, d: float, digits: int, points: str = "percentage point") -> str:
+        """How two shares differ: 3 percentage points higher."""
+        size = f"{abs(d):.{digits}f}"
+        if float(size) == 0:
+            return "equally high"
+        unit = f" {points}{'' if size == '1' else 's'}" if self.unit else ""
+        return f"{size}{unit} {'higher' if d > 0 else 'lower'}"
+
+
+def _ends(v: Variable | None) -> _Ends | None:
+    if v is None or v.transform == "log10" or v.kind != "binary" and v.top is None:
+        return None
+    if v.kind == "binary":
+        return _Ends(100.0, 100.0, "%", 0)
+    return _Ends(1.0, 100.0, "%", 1) if v.top == 100 else _Ends(1.0, 1.0, "", 2)
+
+
+def _agree(a: float, b: float, digits: int) -> tuple[float, float, int]:
+    """Two shares, rounded so that their difference shows and is the one between what is printed:
+    43% and 48% differ by 5 points, also where it is 42.6% and 48.4%."""
+    gap = abs(b - a)
+    while 1e-6 < gap < 10.0**-digits:
+        digits += 1
+    for d in (digits, digits + 1):
+        x, y = round(a, d), round(b, d)
+        if abs(y - x - round(b - a, d)) < 10.0**-d / 2:
+            break
+    return x, y, d
+
+
+def _told_share(v: Variable, e: Effect, s: _Ends) -> Told:
+    """A change of a share. A straight line may expect less than nothing, or more than everything.
+    What is printed are shares that can be: both levels, their difference, and the ends of the
+    interval as changes from the level on the left."""
+
+    def held(x: float) -> float:
+        return min(max(x, 0.0), s.all)
+
+    left, right, slack = s.times * e.left, s.times * e.right, s.all / 200
+    moves = [s.times * q for q in e.ci]
+    if np.isfinite(left):
+        moves = [held(left + q) - held(left) for q in moves]
+    moves = [min(max(q, -s.all), s.all) if np.isfinite(q) else q for q in moves]
+    k, most = s.digits, max(map(abs, moves))
+    while 0 < most < 10.0 ** (1 - k) and k < 6:
+        k += 1
+    spread = " to ".join(_signed(q, f".{k}f") for q in moves) + (" points" if s.unit else "")
+    told = Told("n/a", "n/a", s.differ(s.times * e.estimate, s.digits),
+                *(s.differ(q, k, "point") for q in moves), spread)
+    if not (np.isfinite(left) and np.isfinite(right)):
+        return told
+    a, b, digits = _agree(held(left), held(right), s.digits)
+    nothing, everything = s.show(0, 0), s.show(s.all, 0)
+    beyond = {f"less than {nothing}": min(left, right) < -slack,
+              f"more than {everything}": max(left, right) > s.all + slack}
+    shown = [f"less than {nothing}" if x < -slack else f"more than {everything}"
+             if x > s.all + slack else s.show(y, digits) for x, y in ((left, a), (right, b))]
+    size, never = s.differ(b - a, digits), " or ".join(k for k, there in beyond.items() if there)
+    if never:
+        size = "" if a == b else f"at most {size}"
+    whole = held(left) + moves[0] <= slack and held(left) + moves[1] >= s.all - slack
+    return replace(
+        told, left=shown[0], right=shown[1], size=size, rough=bool(never),
+        beside=f". That is everything from {nothing} to {everything}: the data cannot tell."
+        if whole else " and rule out more." if v.kind == "binary" else _beside(v, e),
+        note=never and f"A share cannot be {never}, but the comparison does not know that: take its "
+        "numbers as a rough guess.")
 
 
 def _amount(v: Variable | None, e: Effect, d: float) -> str:
     """A difference ``d`` from the level on the left, in words."""
-    more = "higher" if d > 0 else "lower"
     if v is None:
         return _ratio(max(float(count_of(e.left + d)), 0.05) / max(float(count_of(e.left)), 0.05))
-    if v.kind == "binary":
-        return f"{abs(100 * d):.0f} percentage points {more}"
-    return _ratio(10.0**d) if v.transform == "log10" else f"{format_number(abs(d))} {more}"
+    if v.transform == "log10":
+        return _ratio(10.0**d)
+    return f"{format_number(abs(d))} {'higher' if d > 0 else 'lower'}" if d else "equally high"
 
 
 def _interval(v: Variable | None, e: Effect) -> str:
@@ -321,8 +415,6 @@ def _interval(v: Variable | None, e: Effect) -> str:
     if v is None:
         base = max(float(count_of(e.left)), 0.05)
         return " to ".join(_factors(*(float(count_of(e.left + q)) / base for q in (lo, hi))))
-    if v.kind == "binary":
-        return f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points"
     if v.transform == "log10":
         return " to ".join(_factors(10.0**lo, 10.0**hi))
     return f"{format_number(lo)} to {format_number(hi)}"
@@ -330,16 +422,24 @@ def _interval(v: Variable | None, e: Effect) -> str:
 
 def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
     """(size, interval) of a jump in words."""
-    unsure = ", so maybe no change" if e.ci[0] <= 0 <= e.ci[1] else ""
-    return _amount(v, e, e.estimate), _interval(v, e) + unsure
+    told = _told(v, e)
+    return told.size, told.interval + (", so maybe no change" if e.ci[0] <= 0 <= e.ci[1] else "")
 
 
 def _told(v: Variable | None, e: Effect) -> Told:
     """A jump in words."""
-    size, low, high = (_amount(v, e, q) for q in (e.estimate, *e.ci))
-    return Told(_level(v, e.left), _level(v, e.right), size, _interval(v, e),
-                *(q.replace("percentage points", "points") for q in (low, high)), _beside(v, e),
-                of="change" if v is None or v.transform == "log10" else "difference")
+    ends = _ends(v)
+    if ends is not None:
+        told = _told_share(v, e, ends)
+    else:
+        ratio = v is None or v.transform == "log10"
+        levels = (e.left, e.right) if not ratio else (
+            float(count_of(q)) if v is None else 10.0**q for q in (e.left, e.right))
+        told = Told(*apart(*levels), *(_amount(v, e, q) for q in (e.estimate, *e.ci)),
+                    _interval(v, e), _beside(v, e), of="change" if ratio else "difference")
+    ends = (q.replace("equally high", "no change") for q in (told.low, told.high))
+    told = replace(told, **dict(zip(("low", "high"), ends)))
+    return told if np.isfinite(e.ci).all() else replace(told, interval="not known")
 
 
 def _beside(v: Variable | None, e: Effect) -> str:
@@ -347,14 +447,11 @@ def _beside(v: Variable | None, e: Effect) -> str:
     can judge whether an answer of no says much."""
     (lo, hi), narrow = e.ci, " and rule out more."
     if not (np.isfinite(lo) and np.isfinite(hi)):
-        return ""
+        return "."
     if v is None or v.transform == "log10":
         a, b = (count_of(e.left + np.array([lo, hi])) / max(float(count_of(e.left)), 0.05)
                 if v is None else 10.0 ** np.array([lo, hi]))
         return narrow if a > 1 / 2 and b < 2 else "."
-    if v.kind == "binary":
-        return narrow if lo > -e.left or hi < 1 - e.left else (
-            ". That is everything from 0% to 100%: the data cannot tell.")
     y = v.values[np.isfinite(v.values)]
     q1, q3 = np.quantile(y, [0.25, 0.75])
     if q3 > q1:
@@ -385,18 +482,20 @@ def _answer(t: Test, e: Effect, told: Told, yes: str, no: str, what: str) -> str
     The p-value and the interval answer different questions. Where one of them says yes and the
     other no, one more sentence tells why."""
     (lo, hi), known = e.ci, np.isfinite(e.ci).all()
+    note = f" {told.note}" if told.note else ""
     if t.clear:
         sure = {"jump": "something changes there", "bend": "the trend changes there",
                 "pile": "there are more of them"}.get(what, "something changes")
         size = "how many" if what == "pile" else "how much"
-        return f"{yes} That {sure} is clear, {size} is not." if known and lo <= 0 <= hi else yes
+        doubt = f" That {sure} is clear, {size} is not." if known and lo <= 0 <= hi else ""
+        return f"{yes}{doubt}{note}"
     if not known:
         allowed = "The data are too few to say how large a change could be."
     elif lo <= 0 <= hi:
-        allowed = f"The data allow anything from {told.low} to {told.high}{told.beside or '.'}"
+        allowed = f"The data allow anything from {told.low} to {told.high}{told.beside}"
     else:
         allowed = f"The 95% interval of the {told.of}, {told.interval}, {_despite(t, what)}."
-    return f"{no}: no clear {what} ({_luck(t)}). {allowed}"
+    return f"{no}: no clear {what} ({_luck(t)}). {allowed}{note}"
 
 
 def _despite(t: Test, what: str) -> str:
@@ -434,8 +533,10 @@ def _steepness(v: Variable | None, s: float) -> str:
     """How much ``v`` changes per step."""
     if v is not None and v.transform == "log10":
         return _factors(10.0**s)[0]
-    if v is not None and v.kind == "binary":
-        return f"{_signed(100 * s, '.1f')} points"
+    ends = _ends(v)
+    if ends is not None and ends.unit:
+        s = round(ends.times * s, 6)
+        return f"{_signed(s, '.2g' if 0 < abs(s) < 1 else '.1f')} points"
     return f"{'+' if s >= 0 else ''}{format_number(s)}"
 
 
@@ -452,8 +553,8 @@ def _told_bend(v: Variable | None, r: Variable, e: Effect, window: float = np.in
     left, right, low, high = (_steepness(v, s * step) for s in (
         e.left, e.right, e.left + e.ci[0], e.left + e.ci[1]))
     then = "afterwards" if r.kind == "time" else "above it"
-    return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}",
-                f"{low} to {high}", low, f"{high} {per} {then}", of="second slope")
+    return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}", low,
+                f"{high} {per} {then}", f"{low} to {high}", of="second slope")
 
 
 # ---------------------------------------------------------------------------------------
@@ -779,10 +880,10 @@ def _along(
     first, second = ("before", "after") if timed else ("below", "above that point")
     if t.kind == "jump":
         told, average = _told(v, e), capitalized(_average(v, rows))
-        headline = _title(t, f"A {_jump(e)} in {the} {where}", f"jump in {the} {where}")
+        headline = _title(t, f"A {_jump(e, told)} in {the} {where}", f"jump in {the} {where}")
         sentence = _answer(
             t, e, told, f"{average} goes from {told.left} just {first} to {told.right} just "
-            f"{second} ({told.size}; 95% interval {told.interval}).",
+            f"{second}{told.both}.",
             f"{average} is {told.left} just {first} and {told.right} just {second}", "jump")
     else:
         told = _told_bend(v, r, e, h)
@@ -867,7 +968,9 @@ def switch_words(table: ColumnTable, f: Finding) -> str:
             f"{_level(v, f.effect.left)} to {_level(v, f.effect.right)}.")
 
 
-def _jump(e: Effect) -> str:
+def _jump(e: Effect, told: Told | None = None) -> str:
+    if told is not None and not told.size:  # both levels are beyond the same end of the scale
+        return "break"
     return "jump" if e.estimate > 0 else "drop"
 
 
@@ -966,11 +1069,11 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     the, not_here = _the(v, rows), f"{who(g)} {where}, compared with the others"
     if t.kind == "jump":
         told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {g.key}"
-        headline = _title(t, f"A {_jump(e)} in {the} for {who(g)} {where}, but not for the others",
-                          f"jump in {the} for {not_here}")
+        headline = _title(t, f"A {_jump(e, told)} in {the} for {who(g)} {where}, but not for the "
+                          "others", f"jump in {the} for {not_here}")
         sentence = _answer(
-            t, e, told, f"{average} is {told.right} instead of the {told.left} that all other "
-            f"{rows} imply ({told.size}; 95% interval {told.interval}).",
+            t, e, told, f"{average} is {told.right} instead of {told.the_left} that all other "
+            f"{rows} imply{told.both}.",
             f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
     else:
         told, slope = _told_bend(v, r, e), f"After {at} the slope of {the} for {g.key}"
@@ -1046,8 +1149,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                           f"jump in the number of {who} {where}")
         seen = (f"There are {told.left} {who} {unit} just {'before' if timed else 'below'} and "
                 f"{told.right} just {'after' if timed else 'above'}")
-        sentence = _answer(t, e, told, f"{seen} ({told.size}; 95% interval {told.interval}).",
-                           seen, "jump")
+        sentence = _answer(t, e, told, f"{seen}{told.both}.", seen, "jump")
     else:
         told = _told_bend(None, r, _in_rows(e, fit.lines[0][0]))
         headline = _title(t, f"The number of {who} starts to {'rise' if up else 'fall'} faster "
@@ -1136,7 +1238,7 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                       f"pile of {rows} at {r.key} = {cut_words(r, t)}")
     eff = Effect(e.excess, e.se, e.ci, e.usual, e.rows, bandwidth=(e.window[1] - e.window[0]) / 2)
     low, high = map(_more_rows, e.ci)
-    told = Told("", "", "", f"{e.ci[0]:+,.0f} to {e.ci[1]:+,.0f}", low, high)
+    told = Told("", "", "", low, high, f"{e.ci[0]:+,.0f} to {e.ci[1]:+,.0f}")
     sentence = _answer(
         t, eff, told, f"{counted}. That is {e.share:.1%} of all {rows} more than expected.",
         _rows_there(e, rows), "pile")
@@ -1222,9 +1324,9 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     there = f"in {_the(v, rows_are)} for {who(g)} {when}, compared with the others"
     return Finding(
         t, eff, checks, grade_of(checks, comparison=False),
-        _title(t, f"A {_jump(eff)} {there}", f"jump {there}"),
-        _answer(t, eff, told, f"{seen} instead of the {told.left} that the change among the "
-                f"others implies ({told.size}; 95% interval {told.interval}).",
+        _title(t, f"A {_jump(eff, told)} {there}", f"jump {there}"),
+        _answer(t, eff, told, f"{seen} instead of {told.the_left} that the change among the "
+                f"others implies{told.both}.",
                 f"{seen}, and the change among the others implies {told.left}", "jump"),
         f"{CAUSAL} {who(g)} and the others would otherwise have changed alike, which "
         "two periods cannot show." + (
@@ -1285,8 +1387,8 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         more = "higher" if c.estimate > 0 else "lower"
         itself = f"Each {arms.block} is compared with itself: {seen}"
         sentence = _answer(
-            t, eff, told, f"{itself} instead of {told.left} {without} ({told.size}; 95% interval "
-            f"{told.interval}). It is {more} for {(d > 0).sum()} of {c.units}.",
+            t, eff, told, f"{itself} instead of {told.left} {without}{told.both}. It is {more} for "
+            f"{(d > 0).sum()} of {c.units}.",
             f"{itself}, and {told.left} {without}", "change")
         assumption = (f"This is causal if the two differ in nothing but {arms.column}, which a "
                       "reader said was set on purpose. No table can show that.")
@@ -1298,8 +1400,8 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         elif arms.block:
             among += f", always within the same {arms.block}"
         sentence = _answer(
-            t, eff, told, f"{capitalized(seen)} instead of {told.left} {without} ({told.size}; 95% "
-            f"interval {told.interval}): {among}.",
+            t, eff, told, f"{capitalized(seen)} instead of {told.left} {without}{told.both}: "
+            f"{among}.",
             f"{capitalized(seen)}, and {told.left} {without} ({among})", "change")
         assumption = (f"{CAUSAL} {arms.column} was drawn by lot, or as good as that: a "
                       f"reader said so, and no table can show it. If {v.source} was fixed before, "
@@ -1419,11 +1521,11 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {span}"
     average, where = _average(v, rows), f"{capitalized(what)} {where}."
     headline = _title(t, f"A {way} in {_the(v, rows)} {when}", f"change in {_the(v, rows)} {when}")
-    sentence = _answer(
-        t, eff, told, f"{where} {then} {average} is {told.size} there than the units without "
-        f"{others} imply (95% interval {told.interval}).",
-        f"{capitalized(when)}, {average} there is {told.right}, and the units without {others} "
-        f"imply {told.left}", "change")
+    levels = f"{average} there is {told.right}, and the units without {others} imply {told.left}"
+    much = f"{average} is {told.size} there than the units without {others} imply" + (
+        "" if told.rough else f" (95% interval {told.interval})")
+    sentence = _answer(t, eff, told, f"{where} {then} {much if told.size else levels}.",
+                       f"{capitalized(when)}, {levels}", "change")
     if not t.clear:  # the answer comes first
         sentence += f" {where}"
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,

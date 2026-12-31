@@ -11,9 +11,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table
+from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import ROWS, Job, Test, run_job
-from natex.sweep.findings import NONE, examine
+from natex.sweep.findings import NONE, Effect, _told, examine
 from natex.sweep.runner import sweep
 
 # ---------------------------------------------------------------------------------------
@@ -326,3 +326,122 @@ def test_a_bend_is_told_with_its_interval():
     straight = build_table(df.assign(births=100 + noise))
     yes = examine(straight, replace(bend, p_value=0.001), np.random.default_rng(0))
     assert "That the trend changes there is clear, how much is not." in yes.sentence
+
+
+# ---------------------------------------------------------------------------------------
+# a share lies between nothing and all of it
+# ---------------------------------------------------------------------------------------
+
+
+def _numbers(text):
+    return [float(q) for q in re.findall(r"[-+]?\d+(?:\.\d+)?", text.replace("\u2212", "-"))]
+
+
+def _column(name, values):
+    """One column as a sweep reads it."""
+    df = pd.DataFrame({name: values, "x": np.random.default_rng(0).normal(size=len(values))})
+    return build_table(df)[name]
+
+
+OPEN = Variable("open", "open", "binary", np.tile([0.0, 1.0], 30), "flag")
+
+
+@pytest.mark.parametrize("name, top", [("open", 1.0), ("percent_open", 100.0), ("share_open", 1.0)])
+def test_the_difference_of_two_shares_fits_the_numbers_beside_it(name, top):
+    """Whatever a straight line predicts: both levels lie between nothing and everything, and what
+    is printed as their difference is the difference between the two numbers."""
+    rng = np.random.default_rng(0)
+    v = OPEN if name == "open" else _column(name, rng.uniform(0, top, 60))
+    printed = 1.0 if name == "share_open" else 100.0
+    for _ in range(500):
+        left, right, half = *rng.uniform(-0.3, 1.3, 2), rng.uniform(0, 1.5)
+        gap = right - left
+        told = _told(v, Effect(*(top * q for q in (gap, half / 2)), (
+            top * (gap - half), top * (gap + half)), top * left, top * right))
+        (a,), (b,) = _numbers(told.left), _numbers(told.right)
+        assert 0 <= a <= printed and 0 <= b <= printed, told
+        if not told.size:  # both beyond the same end: nobody can say how much
+            assert told.note and abs(a - b) < 0.02 * printed
+            continue
+        by = _numbers(told.size)[0] * (1 if "higher" in told.size else -1)
+        assert by == pytest.approx(b - a, abs=1e-6), told
+        assert ("%" in told.left) == ("point" in told.size) == (name != "share_open")
+        beyond = [q for q in (left, right) if not -0.005 <= q <= 1.005]
+        assert bool(told.note) == bool(beyond) == ("at most" in told.size), told
+        assert ("less than 0" in told.left) == (left < -0.005) and (
+            "more than" in told.right) == (right > 1.005)
+        for end in _numbers(told.interval):  # the interval too, for what stands on the left
+            assert -0.011 * printed <= a + end <= 1.011 * printed, told
+
+
+def test_a_share_that_a_line_would_make_negative():
+    """The others fall by fifteen points, the group had only five: nobody can expect less than
+    none of them."""
+    rng = np.random.default_rng(2)
+    n = 4000
+    late, near = rng.random(n) < 0.5, rng.random(n) < 0.4
+    chance = np.where(near, np.where(late, 0.04, 0.05), np.where(late, 0.15, 0.30))
+    df = pd.DataFrame({"year": np.where(late, 1981, 1978), "near": np.where(near, "yes", "no"),
+                       "sold": (rng.random(n) < chance).astype(int)})
+    f = sweep(df, designs=["waves"], targets=["sold"], groups=["near"], fdr=1.0).findings[0]
+    assert f.effect.left < -0.05 and f.test.clear
+    assert re.search(r"is \d+% instead of the value of less than 0% that the change among the "
+                     r"others implies \(at most \d+ percentage points higher\)", f.sentence)
+    assert "A share cannot be less than 0%" in f.sentence and "to +" not in f.sentence
+    no = examine(build_table(df), replace(f.test, p_value=0.4, q_value=float("nan")),
+                 np.random.default_rng(0))
+    assert "and the change among the others implies less than 0%" in no.sentence
+    assert "A share cannot be less than 0%" in no.sentence
+
+
+def test_no_size_where_both_lines_leave_the_scale():
+    yes = _told(OPEN, Effect(-0.05, 0.02, (-0.09, -0.01), -0.01, -0.06))
+    assert (yes.left, yes.right, yes.size) == ("less than 0%", "less than 0%", "")
+    month = np.arange(120)
+    share = np.clip(np.where(month < 60, 24 - 0.6 * month, 0.0), 0, None)
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"month": month, "percent_paper": np.clip(
+        share + rng.uniform(0, 0.4, 120) * (share > 0), 0, None)})
+    table = build_table(df)
+    jump = next(t for t in run_job(table, Job("its", "month", ("percent_paper",), at=60.0),
+                                   np.random.default_rng(0), replicas=99) if t.kind == "jump")
+    f = examine(table, replace(jump, p_value=0.001), np.random.default_rng(0))
+    for q in re.findall(r"([\d.]+)%", f.sentence):
+        assert 0 <= float(q) <= 100
+    assert "\u2212" not in f.sentence.split("(")[0]
+
+
+@pytest.mark.parametrize("name, share", [
+    ("percent_ungraded", True), ("told_pct", True), ("share_of_women", True),
+    ("percent_change", False), ("pct_growth", False), ("share_price", False), ("score", False)])
+def test_which_columns_are_shares(name, share):
+    """A share price or a growth rate may be anything, also where all values lie below 100."""
+    v = _column(name, np.random.default_rng(1).uniform(5, 60, 80).round(1))
+    told = _told(v, Effect(20.0, 2.0, (16.0, 24.0), -3.0, 17.0))
+    assert (told.left == "less than 0%") == share
+    assert told.size == ("at most 17.0 percentage points higher" if share else "20 higher")
+
+
+def test_a_slow_change_of_a_share_is_no_standstill():
+    from natex.sweep.findings import _slope
+
+    year = Variable("year", "year", "time", np.arange(1960.0, 2020.0))
+    assert _slope(OPEN, year, 0.0004) == "+0.04 points per year"
+    assert _slope(OPEN, year, -0.0125) == "\u22121.2 points per year"
+    assert _slope(OPEN, year, 1e-18) == "+0.0 points per year"
+
+
+def test_small_differences_of_shares():
+    """One point is one point, and two shares that differ do not look the same."""
+    def words(left, right):
+        t = _told(OPEN, Effect(right - left, 0.01, (right - left - 0.02, right - left + 0.02),
+                               left, right))
+        return t.left, t.right, t.size
+
+    assert words(0.42, 0.41) == ("42%", "41%", "1 percentage point lower")
+    assert words(0.684, 0.681) == ("68.4%", "68.1%", "0.3 percentage points lower")
+    assert words(0.234, 0.286) == ("23.4%", "28.6%", "5.2 percentage points higher")
+    assert words(0.3, 0.3) == ("30%", "30%", "equally high")
+    # an end of the interval on its own is no level
+    nothing = _told(OPEN, Effect(0.02, 0.01, (0.0, 0.04), 0.40, 0.42))
+    assert (nothing.low, nothing.high) == ("no change", "4.0 points higher")

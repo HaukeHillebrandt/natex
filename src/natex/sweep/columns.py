@@ -61,6 +61,12 @@ if TYPE_CHECKING:
 
 LEVELS_OF_A_LIMIT = 12  # most distinct values of a legal limit: ages of 18, 19, 21
 KINDS_OF_A_LAW = 6  # most codes for kinds of a law: 0 none, 1 primary, 2 secondary
+PERCENT, SHARE = {"percent", "percentage", "pct"}, {"share", "fraction", "proportion"}
+NO_SHARE = {  # what makes "percent change" or "share price" something without an end
+    "change", "changes", "growth", "increase", "decrease", "rise", "fall", "decline", "gap",
+    "difference", "diff", "points", "inflation", "return", "returns", "interest", "yield", "price",
+    "prices", "value", "volume", "count", "number", "capital", "dividend", "holders", "cost",
+}
 PLACES = {
     "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
     "village", "zone", "nation", "territory", "canton", "prefecture", "department", "fips",
@@ -83,6 +89,7 @@ class Variable:
     outcome: bool = True  # False for rules, codes and the units of a panel: nothing moves them
     law: bool = False  # a rule recorded per unit and period: a policy, and no group of units
     after: bool | None = None  # of two periods, 1 is the later (True) or the earlier one (False)
+    top: float | None = None  # 1 or 100 for shares and percentages: no value can be larger
 
     @property
     def n(self) -> int:
@@ -340,6 +347,15 @@ def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | Non
     values = v.values.copy()
     values[ok] = y - level[u] + usual[side]
     return replace(v, values=values)
+
+
+def _top(name: str, v: np.ndarray) -> float | None:
+    """The largest value that a column can hold because it is a share or a percentage of something.
+    The smallest is 0. The growth of a price in percent has no such limits, a share price neither."""
+    words = name_words(name)
+    if v.min() < 0 or v.max() > 100 or words & NO_SHARE or not words & (PERCENT | SHARE):
+        return None
+    return 1.0 if v.max() <= 1 and not words & PERCENT else 100.0
 
 
 def _skew(v: np.ndarray) -> float:
@@ -716,9 +732,10 @@ def build_table(
                 continue
             if _wants_log(v):
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    add(Variable(name, name, "numeric", np.log10(number), "log10"))
+                    add(Variable(name, name, "numeric", np.log10(number), "log10",
+                                 top=_top(name, v)))
             else:
-                add(Variable(name, name, "numeric", number, "identity"))
+                add(Variable(name, name, "numeric", number, "identity", top=_top(name, v)))
             continue
 
         # ---- text: categories, lists of categories, or free text / names ----
