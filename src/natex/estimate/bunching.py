@@ -45,6 +45,8 @@ NAN = float("nan")
 MOST_ROUND = 40  # round values tried in an open search
 NARROW = 0.2  # widest pile in an open search, in standard deviations of the whole
 DECADES = 1.3  # from here on a quantity is round in its leading digit
+PROMISING = 0.2  # p-value of an open search up to which its pile is measured with more replicas
+MANY = 20  # times as many
 
 
 @dataclass(frozen=True)
@@ -140,7 +142,9 @@ def round_values(values: np.ndarray, most: int = MOST_ROUND) -> np.ndarray:
 def find_pile(
     values: np.ndarray, rng: np.random.Generator, *, replicas: int = 199
 ) -> ExcessMass:
-    """The clearest narrow pile at any round value; its p-value counts all values tried."""
+    """The clearest narrow pile at any round value; its p-value counts all values tried. If it is
+    promising it is measured once more, with new and with many more ``replicas``: the clearest of
+    thirty looks clearer than it is, and how far out it lies says little if it rests on a few."""
     x = np.asarray(values, dtype=float)
     x = x[np.isfinite(x)]
     tried = round_values(x) if x.size >= 50 else np.empty(0)
@@ -150,6 +154,9 @@ def find_pile(
     if not found:
         return _nothing(NAN, x.size, "too few rows around any round value")
     best = min(found, key=lambda e: e.p_value)
+    if best.p_value * len(found) <= PROMISING:
+        t = best.threshold
+        best = excess_mass(x, t, rng, widest=widest_pile(x, t), replicas=MANY * replicas)
     return replace(best, p_value=min(1.0, best.p_value * len(found)), tried=len(found))
 
 

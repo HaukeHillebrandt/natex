@@ -332,11 +332,12 @@ def independent_rows(t: np.ndarray, y: np.ndarray, places: np.ndarray, g: np.nda
     return abs(ratio - 1) <= 2 * np.sqrt(2 / df + 2 / df_inside)
 
 
-def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None) -> BreakScanner:
+def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None,
+                 most: int = 1) -> BreakScanner:
     small = np.minimum(s.n_treated, s.n_control)
     return BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
                         kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
-                        max_df=GAP_DF, at=at)
+                        max_df=GAP_DF, at=at, most=most)
 
 
 def held_out_group(
@@ -375,16 +376,24 @@ def group_break(
     if s is None:
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
-    tests = _gap_scanner(s, kinds, at).scan(s.difference, rng, replicas=replicas,
-                                            noise=s.noise if independent else None)
+    tests = _gap_scanner(s, kinds, at, most=2).scan(
+        s.difference, rng, replicas=replicas, noise=s.noise if independent else None)
     return GroupBreak(s, {k: with_rows(r, s, t, y, g) for k, r in tests.items()})
 
 
 def with_rows(r: BreakTest, s: GroupSeries, t: np.ndarray, y: np.ndarray,
               g: np.ndarray) -> BreakTest:
     """The test with the number of rows of both groups. The scanner knows periods only."""
-    left, right = s.sides(t[np.isfinite(t) & np.isfinite(y) & np.isfinite(g)], r.cutoff)
-    return replace(r, n=left + right, n_left=left, n_right=right)
+    x = t[np.isfinite(t) & np.isfinite(y) & np.isfinite(g)]
+
+    def counted(r: BreakTest, x: np.ndarray) -> BreakTest:
+        left, right = s.sides(x, r.cutoff)
+        return replace(r, n=left + right, n_left=left, n_right=right)
+
+    if r.pair is None:
+        return counted(r, x)
+    a, b = r.pair
+    return replace(counted(r, x), pair=(counted(a, x[x < b.cutoff]), counted(b, x[x >= a.cutoff])))
 
 
 def gap_effect(

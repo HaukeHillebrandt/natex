@@ -130,8 +130,9 @@ def pattern_of(
 ) -> tuple[np.ndarray, float] | None:
     """(the repeating pattern, its p-value) from the mean of every step of every turn.
 
-    ``shape`` is that of a break known by now (0 before it and 1 after it, for a jump): its size
-    is estimated along with the trend (Speckman 1988), so nothing of it is left in the pattern.
+    ``shape`` is that of a break known by now (0 before it and 1 after it, for a jump), or a row
+    for each of several: their sizes are estimated along with the trend (Speckman 1988), so
+    nothing of them is left in the pattern.
     """
     have = np.isfinite(mean) & (n > 0)
     place = np.flatnonzero(have)
@@ -153,13 +154,12 @@ def pattern_of(
         return z - smooth(full)[place]
 
     y, pattern, k = mean[place], np.zeros(length), np.searchsorted(steps, step)
-    bend = None if shape is None else off_trend(shape[place])
-    if bend is not None and (v * bend**2).sum() < 1e-12:
-        bend = None
+    bends = [] if shape is None else [off_trend(z[place]) for z in np.atleast_2d(shape)]
+    bends, root = np.array([b for b in bends if (v * b**2).sum() >= 1e-12]), np.sqrt(v)
     for _ in range(4):
         rest = off_trend(y - pattern[step])
-        if bend is not None:
-            rest = rest - bend * (v * bend * rest).sum() / (v * bend**2).sum()
+        if bends.size:
+            rest = rest - np.linalg.lstsq((bends * root).T, rest * root, rcond=None)[0] @ bends
         rest = rest + pattern[step]
         pattern[steps] = _medians(rest, v, k, steps.size)
         pattern[steps] -= np.average(pattern[step], weights=n[place])
@@ -216,7 +216,8 @@ def seasonal(
             views.append((group == 1, lambda c, rest: _gap(c, rest, group)))
         for rows, cells in views:
             best = _clearest(choice, lambda c: (  # noqa: B023
-                *cells(c, rest), c.length, None if shape is None else c.cells(shape)[0]))
+                *cells(c, rest), c.length, None if shape is None else np.stack(
+                    [c.cells(z)[0] for z in np.atleast_2d(shape)])))
             if best is None:
                 continue
             c, pattern = best

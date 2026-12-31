@@ -40,6 +40,8 @@ from natex.report.style import (
 )
 from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.designs import EVERYWHERE
+from natex.sweep.did import group_series
 from natex.sweep.findings import (
     Finding,
     as_told,
@@ -258,7 +260,8 @@ def _draw_along(plt, table, f: Finding):
     fig, (_, side) = _draw_break(
         plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
         title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
-        jump=t.kind == "jump", place=cut_place(r, t), others=others)
+        jump=t.kind == "jump", place=cut_place(r, t), others=others,
+        between=t.between or EVERYWHERE)
     if t.kind == "kink":
         _placebo_panel(side, f, "slope change", v)
     return fig
@@ -266,12 +269,14 @@ def _draw_along(plt, table, f: Finding):
 
 def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
                 method: str, cut: str, rows: str, jump: bool = True, place: float | None = None,
-                others: tuple[str, np.ndarray, np.ndarray] | None = None):
+                others: tuple[str, np.ndarray, np.ndarray] | None = None,
+                between: tuple[float, float] = EVERYWHERE):
     """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff.
 
     ``cutoff`` is where the lines were fitted, the first row on the right side; ``place`` is
     where the cutoff is drawn, such as at 21 when that row is 21.04 years old. ``others`` are
-    the name of the group that is shown, and x and y of the rows that are not in it.
+    the name of the group that is shown, and x and y of the rows that are not in it. ``between``
+    is where the same values break as well: what lies beyond was not used.
     """
     x, y, c, h = r.values, v.values, cutoff, width
     ok = np.isfinite(x) & np.isfinite(y)
@@ -288,9 +293,9 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     whose = "" if others is None else f" in {others[0]}"
     fig, (ax, side) = canvas(plt, title, textwrap.shorten(
         f"{method} · {x.size:,} {rows}{whose} · {what}", 130, placeholder=" ..."))
-    place = c if place is None else place
-    left_x = np.linspace(max(c - h, x.min()), place, 50)
-    right_x = np.linspace(place, min(c + h, x.max()), 50)
+    place, (first, last) = c if place is None else place, between
+    left_x = np.linspace(max(c - h, x.min(), first), place, 50)
+    right_x = np.linspace(place, min(c + h, x.max(), last), 50)
     left_y, right_y = _on(lines[0], left_x - c), _on(lines[1], right_x - c)
     # what lies further away than the lines is grey, unless grey stands for the other rows
     far = [MUTED, MUTED] if others is None else SIDES
@@ -298,7 +303,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
         order = np.argsort(x, kind="stable")[thin(np.arange(x.size), 2500).astype(int)]
         ax.scatter(x[order], y[order], s=7, color=np.where(x[order] < c, *far), linewidths=0,
                    zorder=2, alpha=float(np.clip(9 / np.sqrt(order.size), 0.12, 0.45)))
-    used = np.abs(center - c) < h
+    used = (np.abs(center - c) < h) & (center >= first) & (center <= last)
     for m, color in ((center < c, far[0]), (center >= c, far[1])):
         dots(ax, center[m & ~used], mean[m & ~used], color, 22 if others is None else 12)
     for m, color in ((used & (center < c), SIDES[0]), (used & (center >= c), SIDES[1])):
@@ -307,6 +312,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
                 for line, color in zip(((left_x, left_y), (right_x, right_y)), SIDES))
     theirs = [] if others is None else _draw_others(ax, *others, own, c, binary, rows)
     cut_line(ax, place, cut)
+    other_breaks(ax, between)
     ax.set_ylim(*limits(mean if binary or single else y, mean, left_y, right_y, *theirs,
                         share=binary))
     pad = 0.02 * np.ptp(x)
@@ -318,7 +324,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     if not jump:
         return fig, (ax, side)
 
-    near = np.abs(x - c) < h
+    near = (np.abs(x - c) < h) & (x >= first) & (x <= last)
     nx, ny = (center[used], mean[used]) if binary else (x[near], y[near])
     fitted = bool(np.isfinite(lines).all())
     if not fitted:  # two values show no line, so the rows are compared as they are
@@ -334,6 +340,19 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     side.set_title("Moved to the cutoff along the lines" if fitted else
                    "The rows next to the cutoff", loc="left", color=SOFT_INK)
     return fig, (ax, side)
+
+
+def other_breaks(ax, between: tuple[float, float]) -> None:
+    """Thin lines where the same values break as well; what lies beyond them was not used."""
+    from matplotlib.patheffects import withStroke
+
+    for x, side in zip(between, (-1, 1)):
+        if np.isfinite(x):
+            ax.axvline(x, color=MUTED, linewidth=1, dashes=(1, 2), zorder=1)
+            ax.annotate("breaks here too", (x, 1.0), xycoords=("data", "axes fraction"),
+                        xytext=(3 * side, -3), textcoords="offset points", rotation=90,
+                        ha="left" if side > 0 else "right", va="top", fontsize=8, color=SOFT_INK,
+                        zorder=6, path_effects=[withStroke(linewidth=2.5, foreground="white")])
 
 
 def _draw_others(ax, group: str, x: np.ndarray, y: np.ndarray, own: tuple, c: float,
@@ -472,6 +491,14 @@ def _draw_did(plt, table, f: Finding):
     share = v.kind == "binary"
     if share:
         expected, actual = np.clip(expected, 0, 1), np.clip(actual, 0, 1)
+    beyond = np.zeros(0)
+    if t.between is not None:  # what follows the next break is shown, but was not used
+        far = group_series(r.values, v.values, g.values, split=c, panel=table.periods(r.key))
+        out = (far.center < t.between[0]) | (far.center > t.between[1])
+        for y, color in ((far.control, MUTED), (far.treated, SIDES[0]), (far.treated, SIDES[1])):
+            m = out if color == MUTED else out & ((far.start >= c) == (color == SIDES[1]))
+            ax.scatter(far.center[m], y[m], s=16, color=color, alpha=0.35, linewidths=0, zorder=2)
+        beyond = np.r_[far.control[out], far.treated[out]]
     dots(ax, s.center, s.control, MUTED, 20)
     dots(ax, s.center[~after], s.treated[~after], SIDES[0], 26)
     dots(ax, s.center[after], s.treated[after], SIDES[1], 26)
@@ -483,7 +510,8 @@ def _draw_did(plt, table, f: Finding):
     ax.plot(s.center[after], expected[after], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
             zorder=4, label=f"{who(g)}, if parallel to the others")
     cut_line(ax, cut_place(r, t), cut_words(r, t))
-    ax.set_ylim(*limits(np.r_[s.treated, s.control], expected, actual, share=share))
+    other_breaks(ax, t.between or EVERYWHERE)
+    ax.set_ylim(*limits(np.r_[s.treated, s.control, beyond], expected, actual, share=share))
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
@@ -723,20 +751,21 @@ def _draw_counts(plt, table, f: Finding):
     edges, z, c = f.evidence["edges"], f.evidence["counts"], t.cutoff
     n = _rows_to_count(z)
     center, width = edges[:-1] + np.diff(edges) / 2, np.diff(edges)
-    h = f.effect.bandwidth
+    h, (first, last) = f.effect.bandwidth, t.between or EVERYWHERE
     step = step_name(float(edges[1] - edges[0]), r)
     note = f"{_design(f)} · {int(round(n.sum())):,} {table.rows_are}, counted per {step}"
     fig, (ax, side) = canvas(plt, f.headline, note)
     after = center >= c
-    used = np.abs(center - c) < h
+    used = (np.abs(center - c) < h) & (center >= first) & (center <= last)
     for m, color in ((~used, MUTED), (used & ~after, SIDES[0]), (used & after, SIDES[1])):
         ax.bar(center[m], n[m], width=0.82 * width[m], color=color, alpha=0.55, linewidth=0)
     left_x, right_x = (np.linspace(*q, 50) for q in (
-        (max(c - h, edges[0]), c), (c, min(c + h, edges[-1]))))
+        (max(c - h, edges[0], first), c), (c, min(c + h, edges[-1], last))))
     left, right = _lines(f)
     ax.plot(left_x, _rows_to_count(_on(left, left_x - c)), color=SIDES[0], linewidth=2.4)
     ax.plot(right_x, _rows_to_count(_on(right, right_x - c)), color=SIDES[1], linewidth=2.4)
     cut_line(ax, c, cut_words(r, t))
+    other_breaks(ax, t.between or EVERYWHERE)
     ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
     format_axis(ax.yaxis, None, _measured(f"number of {table.rows_are} per {step}",
