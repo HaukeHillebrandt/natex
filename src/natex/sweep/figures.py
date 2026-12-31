@@ -411,25 +411,32 @@ def _smooth(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
 
 
 def _draw_policy(plt, table, f: Finding):
+    """The units with and without a policy. If the finding is about one named group,
+    ``evidence["about"]`` holds its name and what happened to it ("" if no column says so)."""
     t = f.test
     r, v, p = table[t.running], table[t.target], table[t.group]
     e = f.evidence["adoption"]
     path = e.trajectories
-    note = (f"{_design(f)} · {e.n_treated} adopting and {e.n_control} other units, "
-            f"{e.n_periods} periods")
-    fig, (ax, side) = canvas(plt, f.headline, note)
+    group, event = f.evidence.get("about", ("", " ".join(policy_words(p))))
+    names = ("units that never adopt", "adopting units, if they had not", "adopting units")
+    note = f"{_design(f)} · {e.n_treated} adopting and {e.n_control} other units"
+    if group:
+        names = "all others", f"{group}, if parallel to the others", group
+        note = (f"{DESIGN_NAMES['did', 'jump']} · {group} is {e.n_treated} of "
+                f"{e.n_treated + e.n_control} units")
+    fig, (ax, side) = canvas(plt, f.headline, f"{note}, {e.n_periods} periods")
     when = path["time"]
     first = path["adoption"][0]
     after = when >= first
-    ax.plot(when, path["control"], color=MUTED, linewidth=2, label="units that never adopt")
+    ax.plot(when, path["control"], color=MUTED, linewidth=2, label=names[0])
     ax.plot(when, path["counterfactual"], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
-            label="adopting units, if they had not")
-    ax.plot(when, path["treated"], color=SIDES[1], linewidth=2.4, label="adopting units")
+            label=names[1])
+    ax.plot(when, path["treated"], color=SIDES[1], linewidth=2.4, label=names[2])
     dots(ax, when, path["treated"], SIDES[1], 26)
     ax.fill_between(when, path["counterfactual"], path["treated"], where=after, color=SIDES[1],
                     alpha=0.12, linewidth=0)
-    what, turns = policy_words(p)
-    cut_line(ax, first - 0.5 * float(np.min(np.diff(when))), f"{what} {turns}, {r.show(first)}")
+    cut_line(ax, first - 0.5 * float(np.min(np.diff(when))),
+             f"{event}, {r.show(first)}" if event else r.show(first))
     ax.grid(axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)

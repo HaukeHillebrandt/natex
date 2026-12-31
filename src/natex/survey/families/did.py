@@ -551,6 +551,7 @@ class Pair:
     n_treated: int = 0
     n_control: int = 0
     reachable_p: float = 0.0  # no evidence can push the (corrected) p-value below this
+    fit: float = float("nan")  # how much of the gap a step at this date explains
     checks: str = ""
     reason: str | None = None
     test: Test | None = None
@@ -587,7 +588,7 @@ class Pair:
                 float(np.nan_to_num(self.p_value, nan=1.0)))
 
     def row(self) -> dict:
-        hidden = ("test", "table", "rng", "finding", "source", "reachable_p")
+        hidden = ("test", "table", "rng", "finding", "source", "reachable_p", "fit")
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
@@ -672,7 +673,7 @@ def _pairs(
         e = adoption_effect(ids[known], s.t[known], view[p.name].values[known], v.values[known],
                             copy.deepcopy(child), permutations=draws,
                             place=None if place is None else place[known])
-        nan = float("nan")
+        nan = fit = float("nan")
         estimate, ci = e.estimate, e.ci
         if e.reason is not None:  # no p-value, but the size of the change can still be told
             changes, own_change, _ = _changes(ids, s.t, p.on, v.values, place)
@@ -682,6 +683,9 @@ def _pairs(
         elif p.follows is not None:  # it counts shops, and only two states decided
             e = _between_two_groups(e)
             ci = e.ci
+        if e.reason is None:
+            before = e.path["event_time"] < 0
+            fit = abs(e.estimate) * float(np.sqrt(before.mean() * (~before).sum()))
         span_t = (float(when[0]), float(when[-1]))
         test = Test("policy", s.time, v.key, "jump", own.key, p.unit, float(np.median(when)),
                     span_t, span_t, nan, e.p_value, e.p_value, nan, 0, int(np.isfinite(p.on).sum()),
@@ -695,8 +699,15 @@ def _pairs(
                         outcome=v.source, kind="level", judged_by=f"other {p.unit} units"
                         if p.follows is None else "how much the gap moves in other periods",
                         **show_change(v, estimate, ci), p_value=e.p_value, reason=e.reason,
-                        reachable_p=floor, test=test, rng=child, table=view, finding=told))
+                        reachable_p=floor, fit=fit, test=test, rng=child, table=view,
+                        finding=told))
     return out
+
+
+def _whole_gap(e: AdoptionEffect) -> np.ndarray:
+    """The gap by time since the start, for units that all start at once. Before that both sides
+    set the common path, which hides part of it."""
+    return e.path["gap"] * np.where(e.path["event_time"] < 0, 1 + e.n_treated / e.n_control, 1.0)
 
 
 def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
@@ -707,12 +718,12 @@ def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
     little. It takes four periods, and a group that never gets the policy; else there is no p-value.
     ``placebo`` then holds how far the gap of each period is from the average of its side.
     """
-    k, gap, nan = e.path["event_time"], e.path["gap"], float("nan")
+    k, nan = e.path["event_time"], float("nan")
     df, before = k.size - 2, k < 0
     if df < 2 or not e.n_control:
         return replace(e, p_value=nan, placebo=np.zeros(0), reason="only two groups are compared")
-    # before the start both sides set the common path, which hides part of the gap
-    sides = gap[before] * (1 + e.n_treated / e.n_control), gap[~before]
+    gap = _whole_gap(e)
+    sides = gap[before], gap[~before]
     spread = sum(((x - x.mean()) ** 2).sum() for x in sides) / df
     se = max(e.se, float(np.sqrt(spread * sum(1 / x.size for x in sides))))
     half = stats.t.ppf(0.975, df) * se
@@ -741,17 +752,25 @@ def _retell(table: ColumnTable, p: Pair) -> None:
         f.checks = [again.get(c.name, c) for c in f.checks if c.name != "placebo assignments"]
     if p.test.design == "policy" and (two or p.policy == UNRECORDED):
         f.headline, f.sentence = _told_by_date(table, v, f.effect, p.source, vars(p))
+        f.evidence["about"] = p.group, _event(table, p.source, p.policy)
+        named = f"units with {p.group}"
+        f.checks = [replace(c, detail=c.detail.replace("adopting units", named)) for c in f.checks]
+        f.assumption = f.assumption.replace("the adopting units", named)
     elif p.test.design == "did":
         f.headline = f.headline.replace(p.test.group, p.group)
         f.sentence = _starts(table, p.source, vars(p)) + f.sentence.replace(p.test.group, p.group)
 
 
+def _event(table: ColumnTable, p: Policy, called: str) -> str:
+    """"law switches on", if a column says so."""
+    known = not (p.trait or p.guessed or called == UNRECORDED)
+    return " ".join(policy_words(table[p.name])) if known else ""
+
+
 def _starts(table: ColumnTable, p: Policy, who: dict) -> str:
     """"Law switches on in state = NJ (1993). ", if a column says so."""
-    if p.trait or p.guessed or who["policy"] == UNRECORDED:
-        return ""
-    what, turns = policy_words(table[p.name])
-    return f"{capitalized(what)} {turns} in {who['group']} ({who['date']}). "
+    event = _event(table, p, who["policy"])
+    return f"{capitalized(event)} in {who['group']} ({who['date']}). " if event else ""
 
 
 def _told_by_date(
@@ -788,7 +807,8 @@ def _at_face_value(
                                      "one of them at the same time would look the same")],
         "weak", headline, f"{sentence[:-2]}, counting every {counted} as independent).",
         "This is causal only if nothing else changed in one of the groups.",
-        evidence={"placebo": e.placebo, "adoption": e})
+        evidence={"placebo": e.placebo, "adoption": e,
+                  "about": (who["group"], _event(table, p, who["policy"]))})
 
 
 def _from_rows(v: Variable, s: Setting, p: Policy, ids: np.ndarray) -> AdoptionEffect | None:
@@ -947,6 +967,25 @@ def _drift(f: Finding) -> Check:
                  f"{min(share, 9.99):.0%} of it")
 
 
+def _break_or_drift(f: Finding, date: str) -> Check:
+    """Does a step at this date describe the gap better than a straight line does? Nobody recorded
+    that anything happened, so there has to be a break: something that grows from the first period
+    to the last has a date that looks most like one as well. The step has to be better by the
+    factor that BIC asks for one more number, as its date was looked for."""
+    e = f.evidence["adoption"]
+    k, n, gap = e.path["event_time"], e.path["n"].astype(float), _whole_gap(e)
+    if (k < 0).sum() < 2:
+        return Check("drift continued", None, "too few earlier periods to extend their trend")
+    line = np.polyval(np.polyfit(k, gap, 1, w=np.sqrt(n)), k)
+    step = np.where(k < 0, *(np.average(gap[m], weights=n[m]) for m in (k < 0, k >= 0)))
+    left = [float((n * (gap - x) ** 2).sum()) for x in (step, line)]
+    return findings._verdict(
+        "drift continued", left[0], left[0] * k.size ** (1 / k.size) <= left[1],
+        f"a break in {date} describes the gap better than a steady drift since the first period",
+        "a steady drift since the first period describes the gap about as well as a break in "
+        f"{date}", "too few earlier periods to extend their trend")
+
+
 def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
     """The change in the words of its outcome; a change of slope counts per unit of time."""
     size = show_change(v, e.estimate, e.ci)
@@ -957,7 +996,8 @@ def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
 
 def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
     """All checks for the pairs that moved; if none did, for the closest with a usable comparison."""
-    tested = sorted((p for p in pairs if np.isfinite(p.p_value)), key=lambda p: p.p_value)
+    tested = sorted((p for p in pairs if np.isfinite(p.p_value) and p.reason is None),
+                    key=lambda p: p.p_value)
     moved = [p for p in tested if p.moved][:EXAMINED]
     for p in moved or tested[:CLOSEST]:
         if p.finding is None:
@@ -965,7 +1005,8 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
             if p.source is not None:
                 _retell(table, p)
             if p.test.design == "policy":
-                p.finding.checks.append(_drift(p.finding))
+                p.finding.checks.append(_break_or_drift(p.finding, p.date) if p.policy == UNRECORDED
+                                        else _drift(p.finding))
         if not np.isfinite(p.effect):
             for k, v in _size(s, table[p.test.target], p.test, p.finding.effect).items():
                 setattr(p, k, v)
@@ -1118,6 +1159,21 @@ def _correct(pairs: list[Pair]) -> None:
             p.reachable_p = min(1.0, p.reachable_p * len(side) * len(sides))
 
 
+def _one_date_each(pairs: list[Pair]) -> None:
+    """A group that broke away in one year looks different from the years around it on, too. Of
+    the dates tried for a group, the one at which a step explains most of its gap counts; the
+    others get a ``reason`` and are not looked at any more."""
+    tried: dict[tuple, list[Pair]] = {}
+    for p in pairs:
+        if (p.policy == UNRECORDED or p.source.trait) and np.isfinite(p.fit):
+            tried.setdefault((p.group, p.outcome), []).append(p)
+    for same in tried.values():
+        best = max(same, key=lambda p: p.fit)
+        for p in same:
+            if p is not best:
+                p.reason = f"{p.group} broke away more clearly in {best.date}"
+
+
 def _about_take_up(s: Setting, scans: list[dict]) -> str:
     """What became of the search for a change of take-up when it led to no policy."""
     tested = [r for r in scans if r.get("corrected_p") is not None]
@@ -1242,6 +1298,7 @@ def run_did(
             for p in pairs:
                 p.group, p.policy = tried[p.policy], UNRECORDED
         _correct(pairs)
+        _one_date_each(pairs)
     else:
         table, pairs = _breaks(df, s, fam_rng)
     if pairs:

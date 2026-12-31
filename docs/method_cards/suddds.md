@@ -433,14 +433,25 @@ are compared across the arms of the trial.
 ### 4. Without any recorded policy
 
 A column that only changes for everybody (a recession, one column per year) does not count as one.
-Tables with ten or more periods get the sweep's search for a group that left the path of the
-others; in shorter ones every group is tried from every date on. Groups are the values of every
-category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single
-units if there are at most 200 of them. What happened there is for the reader to find out, and the
-reason says so. A find needs a check of the trend before. If all others
+Tables with ten or more periods get the sweep's search for a group that left the path of the others;
+in shorter ones every group is tried from every date on. A group that broke away in 2004 looks
+different from 2003 on as well, so of its dates only the one counts at which a step explains most of
+the gap; the correction still counts all of them. And the step has to describe the gap clearly
+better than a straight line from the first period to the last does (by the factor that BIC asks for
+one more number, the date), or every group that drifts along would get a date.
+
+Groups are the values of every category, given by a name or by a number (`statefips = 36`), up to 60
+per column, and the single units if there are at most 200 of them. What happened there is for the
+reader to find out, and the reason says so. A find needs a check of the trend before. If all others
 moved at the same moment as well, it is not credible: a state may just feel more, or less, of what
-hit everybody. The search has **low power**: a jump of four standard deviations in one of 24
-states over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
+hit everybody. The search has **low power**: a jump of four standard deviations in one of 24 states
+over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
+
+With eight periods and 48 states a jump of two standard deviations in eight or ten of them was
+called credible in 65 of 80 tables, always with the right year, and one of a single standard
+deviation in 39, 35 of them with the right year. When every date counted on its own, 16 of 80 and 18
+of 56 finds had a wrong year. A drift of .3 standard deviations a year passed as a break in 15 of 80
+tables instead of 42.
 
 ### 5. How well does it work?
 

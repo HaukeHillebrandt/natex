@@ -228,6 +228,62 @@ def test_two_states_are_shown_beside_what_their_gap_does_anyway():
         plt.close(fig)
 
 
+def test_a_break_that_no_column_records_gets_its_own_date():
+    """States that broke away in 2004 look different from 2002, 2003 or 2005 on as well, each with
+    p at the bottom of what can be told. The report said 2002 or 2003, and the seven dates of one
+    group filled the list of findings."""
+    for seed in range(4):
+        found: dict = {}
+        d = panel(seed=seed).query("2000 <= year <= 2007")[["state", "year", "treated", "wage"]]
+        r = run_family(d, "did", artifacts=found)
+        assert r.key_numbers["date"] == "2004", r.reason
+        assert len(found["leads"]) == 1
+        rows = {p["date"]: p for p in r.diagnostics["pairs"]}
+        assert len(rows) == r.key_numbers["n_pairs"] == 7  # every date tried still counts
+        assert rows["2004"]["reason"] is None and "2004" in rows["2003"]["reason"]
+
+
+def test_a_group_that_drifts_all_along_did_not_break_away():
+    """No year is recorded, so the report claims a break in the year that looks most like one. A
+    region that gains .3 standard deviations every year has such a year as well, and the three
+    years before it are too few to see its drift. Half of these tables were called credible."""
+    for effect, drift, least, most in ((0.0, 0.3, 0, 2), (3.0, 0.0, 7, 10)):
+        found = 0
+        for seed in range(10):
+            rng = np.random.default_rng(seed)
+            state, year = (x.ravel() for x in np.indices((48, 8)))
+            south = state < 8
+            wage = (rng.normal(0, 3, 48)[state] + rng.normal(0, 1, 8)[year] + rng.normal(size=384)
+                    + south * (drift * year + effect * (year >= 4)))
+            r = run_family(pd.DataFrame({"state": [f"s{i:02d}" for i in state], "wage": wage,
+                                         "year": 2000 + year, "south": south.astype(int)}), "did")
+            found += r.status == "credible"
+            assert drift or r.key_numbers["date"] == "2004"
+        assert least <= found <= most, (effect, drift, found)
+
+
+def test_the_figure_says_no_more_than_the_sentence():
+    """It spoke of units that adopt and of "treated = 1 (2004) switches on", although the table
+    only shows that these states moved apart in 2004. A recorded law keeps its name."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    few = panel().query("2000 <= year <= 2007")[["state", "year", "treated", "wage"]]
+    for d, group, event in ((few, "treated = 1", "2004"),
+                            (_shops(np.random.default_rng(1), waves=8), "state = NJ",
+                             "law switches on, 1996")):
+        found: dict = {}
+        run_family(d, "did", artifacts=found)
+        lead = found["leads"][0]
+        assert lead["row"]["group"] == group and lead["finding"].test.design == "policy"
+        fig = _draw_policy(plt, lead["table"], lead["finding"])
+        ax = fig.axes[0]
+        assert [t.get_text() for t in ax.get_legend().get_texts()] == [
+            "all others", f"{group}, if parallel to the others", group]
+        assert event in [t.get_text() for t in ax.texts]
+        said = [t.get_text() for t in fig.texts] + [c.detail for c in lead["finding"].checks]
+        assert "adopting" not in " ".join([*said, lead["finding"].assumption])
+        plt.close(fig)
+
+
 def test_a_later_start_hidden_by_another_policy_is_a_later_start():
     """Half of the states get the law in 2003 and half of those in 2008. The second half had
     subsidies in between, and those years are left out."""
