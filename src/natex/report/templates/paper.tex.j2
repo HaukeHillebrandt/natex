@@ -87,7 +87,7 @@ Verdict on discontinuities: \textbf{ {{- verdict.status | texesc -}} }: {{ verdi
 \begin{center}
 \begin{tabular}{lllllll}
 \toprule
-configuration & source & status & max LLR & MC p-value & discoveries & verdict \\
+configuration & source & status & max LLR & p-value & discoveries & verdict \\
 \midrule
 {% for row in discovery_rows %}
 {{ row.label | texesc }} & {{ row.source | texesc }} & {{ row.status | texesc }} & {{ row.llr | texesc }} & {{ row.p_value | texesc }} & {{ row.n_discoveries }} & {{ row.verdict | texesc }} \\
@@ -96,13 +96,13 @@ configuration & source & status & max LLR & MC p-value & discoveries & verdict \
 \end{tabular}
 \end{center}
 
-All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
+{{ p_note | texesc }}
 {% if best %}
 
 \subsection{Best configuration --- {{ best.label | texesc }}}
 
 \begin{itemize}
-\item Max LLR = {{ best.llr | texesc }}; MC p-value = {{ best.p_value | texesc }}.
+\item Max LLR = {{ best.llr | texesc }}; p-value = {{ best.p_value | texesc }}.
 {% if best.design == "rdd" %}
 \item Cutoff center (raw forcing coordinates): {{ best.center | texesc }}.
 \item Forcing-variable influence (absolute normal components): {{ best.forcing_influence | texesc }}.
@@ -160,9 +160,15 @@ estimated (discovery and validation ran outcome-blind).
 
 {% if validation %}
 {% if validation.design == "rdd" %}
+{% if validation.by_rank %}
 The scan max-LLR was calibrated by randomization against fitted-null replicas
 (+1-rank Monte Carlo p = {{ validation.p_value | texesc }}; a parametric bootstrap,
-never an exact test --- audit item 1). Local intercept-continuity placebo tests over
+never an exact test --- audit item 1).
+{% else %}
+The best place has p = {{ validation.p_text | texesc }}
+(where it comes from is said below the scans; never an exact test --- audit item 1).
+{% endif %}
+Local intercept-continuity placebo tests over
 the remaining covariates: {{ validation.placebo | texesc }}, Holm-corrected
 p = {{ validation.placebo_holm | texesc }}. The density falsification test on the
 signed distance along the frozen discovered normal gives

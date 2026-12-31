@@ -156,7 +156,8 @@ def _design_lines(cfg: dict) -> list[str]:
             f"- Onset T0 = {_full(summ.get('t0'), clock=True)}; "
             f"window = {_full(summ.get('window'))}",
         ]
-    lines.append(f"- Monte Carlo p = {_p_value(cfg)} (max LLR = {_fmt(cfg.get('llr'))})")
+    kind = "Monte Carlo p" if cfg.get("p_corrected") is None else "p"
+    lines.append(f"- {kind} = {_p_value(cfg)} (max LLR = {_fmt(cfg.get('llr'))})")
     return lines
 
 
@@ -191,7 +192,7 @@ def _validation_lines(reported: list[dict]) -> list[str]:
         label = _candidate_label(cfg.get("candidate") or {})
         if v["design"] == "rdd":
             lines.append(
-                f"- {label}: Monte Carlo p = {v['p_value']}; covariate "
+                f"- {label}: {'Monte Carlo ' * v['by_rank']}p = {v['p_value']}; covariate "
                 f"placebo {v['placebo']} (Holm-adjusted p = "
                 f"{v['placebo_holm']}); density test p = {v['density_p']}"
             )

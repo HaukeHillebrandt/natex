@@ -58,10 +58,16 @@ _CORRECTIONS_NOTE = (
     "formulas wherever the two-model math audit found errors — "
     "`docs/math_audit_final.md` is the authoritative document (it wins every "
     "conflict) and the README section \"Corrections vs the papers\" lists the "
-    "headline repairs. In particular, every p-value reported here is a "
-    "+1-rank Monte Carlo estimate calibrated against a fitted null (a "
-    "parametric bootstrap), never an exact randomization p-value (audit "
-    "item 1)."
+    "headline repairs. In particular, a search is calibrated by Monte Carlo "
+    "against a fitted null (a parametric bootstrap); its p-value is never an "
+    "exact randomization p-value (audit item 1)."
+)
+_BY_RANK = "+1-rank Monte Carlo estimates against fitted-null replicas."
+_BY_TAIL = (
+    "The p-value of a cutoff compares the best place with the best places of treatments drawn "
+    "from the fitted background: by its rank, or, where hardly any of them come close, by an "
+    "exponential tail fitted to them. For a rule without exceptions it is the chance that rows "
+    "in random order separate that cleanly."
 )
 
 
@@ -492,12 +498,23 @@ def _p_value(cfg: dict) -> str:
                       f", {_fmt(corrected)} after correction for everything that was searched")
 
 
+def _p_note(configs: list[dict]) -> str:
+    """Where the p-values of the discovery table come from. Only the search of the survey
+    corrects them for the other configurations; the paper's scan and did count ranks."""
+    with_p = [c for c in configs if c.get("p_value") is not None]
+    ranks = [c for c in with_p if c.get("p_corrected") is None]
+    if len(ranks) == len(with_p):
+        return f"All p-values are {_BY_RANK}"
+    return _BY_TAIL + (f" The other p-values are {_BY_RANK}" if ranks else "")
+
+
 def _validation_block(cfg: dict) -> dict:
     """Robustness narrative inputs for the best config, all pre-formatted."""
     cand = cfg.get("candidate") or {}
     summ = cfg.get("summary") or {}
     design = cand.get("design") or _EM
-    v = {"design": design, "p_value": _fmt(cfg.get("p_value"))}
+    v = {"design": design, "p_value": _fmt(cfg.get("p_value")),
+         "by_rank": cfg.get("p_corrected") is None, "p_text": _p_value(cfg)}
     if design == "rdd":
         v["placebo"] = _passfail(summ.get("placebo_passed"))
         holm = summ.get("placebo_holm")
@@ -622,6 +639,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         "designs": designs,
         "method_cards": _method_cards(designs, cards_dir),
         "discovery_rows": discovery_rows,
+        "p_note": _p_note(configs),
         "verdict": {"status": r["status"], "reason": r["reason"]} if r.get("status") else None,
         "best": best,
         "validation": validation,
