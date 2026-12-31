@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.dee.cutoffs import listed, pool
+from natex.dee.cutoffs import agreement, by_place, listed, pool
 from natex.dee.debias import dee_debias
 from natex.dee.observational import comparable_rows
 from natex.intake.analyst import IntakeReport
@@ -70,6 +70,29 @@ def _explain(a: dict, treatment: str, alike: str, share: float, where: str,
         f"The jumps at {a['n_places']} places along {where} correct the difference to {effect} "
         f"(95% interval {low} to {high}{allowing}), {_verdict(a)}."
     )
+
+
+def _where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, plain: float,
+                      yes_no: bool) -> str:
+    """Whether the cutoffs, or the places along the only one, show one effect, and whether the
+    plain comparison is wrong by the same amount on both sides."""
+    out = ""
+    if len(cutoffs) > 1:
+        each = listed([f"{size_text(c['effect'], yes_no)} at {c['cutoff']}" for c in cutoffs])
+        out += f" The effect is {each}. " + (
+            f"The cutoffs agree (p = {p_same:.2g} for a single effect)." if p_same > ALPHA else
+            f"The cutoffs do not agree (p = {p_same:.2g} for a single effect): it depends on where "
+            "a row lies, or something else changes at one of them.")
+    elif p_same <= ALPHA:
+        out += (f" The effect is not the same at all places (p = {p_same:.2g}), so it may depend "
+                f"on {divided}.")
+    apart = max(cutoffs, key=lambda c: abs(c["plain_error_just_above"] - c["plain_error_just_below"]))
+    below, above = apart["plain_error_just_below"], apart["plain_error_just_above"]
+    if abs(above - below) > abs(plain) / 4:
+        out += (f" The plain comparison is wrong by different amounts on the two sides of "
+                f"{apart['cutoff']} ({size_text(below, yes_no)} just below, "
+                f"{size_text(above, yes_no)} just above), so each side was corrected by its own.")
+    return out
 
 
 def run_dee(
@@ -149,7 +172,8 @@ def run_dee(
             left_out[outcome] = (f"too few rows with {outcome} lie so close to {where} that it "
                                  f"follows straight lines, for {MIN_PLACES} places to be clear")
             continue
-        res = dee_debias(data.with_outcome(outcome), None, places, balance_alpha=None, rng=fam_rng)
+        res = dee_debias(data.with_outcome(outcome), None, places, cutoffs=p.cutoffs,
+                         balance_alpha=None, rng=fam_rng)
         if res.average is None:
             left_out[outcome] = res.diagnostics["reason"]
             continue
@@ -170,17 +194,22 @@ def run_dee(
     diagnostics |= {"outcome": outcome, "weights_strategy": res.weights.strategy,
                     "dropped_experiments": res.diagnostics["dropped"]}
     used = np.flatnonzero(res.used)
+    labels = [p.label(res.vknn.experiments[i]) for i in used]
+    places, cutoffs = by_place(res, labels), p.by_cutoff(res)
+    p_same = key_numbers["p_same_effect"] = agreement(cutoffs if len(cutoffs) > 1 else places)
+    diagnostics |= {"effects_by_place": places} | (
+        {"effects_by_cutoff": cutoffs} if len(cutoffs) > 1 else {})
     artifacts.update(
         treatment=treatment, outcome=outcome, outcomes=answers, along=where,
         tau=[res.effects[i].tau for i in used], se=[res.effects[i].se for i in used],
         plain=[float(res.obs_at_centers[i]) for i in used],
-        labels=[p.label(res.vknn.experiments[i]) for i in used],
+        labels=labels,
         average={"plain": main["plain"], "effect": main["effect"],
                  "low": main["ci_low"], "high": main["ci_high"]},
     )
-    seen = np.unique(data.df[outcome].dropna())
-    reason = _explain(main, treatment, listed(p.alike), share, where, len(outcomes),
-                      set(seen) <= {0.0, 1.0})
+    yes_no = set(np.unique(data.df[outcome].dropna())) <= {0.0, 1.0}
+    reason = _explain(main, treatment, listed(p.alike), share, where, len(outcomes), yes_no)
+    reason += _where_it_differs(cutoffs, p_same, divided[0], main["plain"], yes_no)
     if p.lost > 0.1:
         gaps = listed(list(dict.fromkeys(name for name in divided if name)))
         reason += f" The {p.lost:.0%} of the rows that do not report {gaps} were left out."

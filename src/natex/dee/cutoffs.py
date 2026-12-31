@@ -15,9 +15,11 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from natex.data.levels import in_other_words
 from natex.data.spec import Dataset, DatasetSpec
+from natex.dee.debias import DEEResult
 from natex.dee.vknn import (
     Cutoff,
     QuasiExperiment,
@@ -26,6 +28,7 @@ from natex.dee.vknn import (
     places_along,
     strong_experiments,
 )
+from natex.estimate.local2sls import local_2sls
 from natex.rdd.evidence import Design
 from natex.rdd.roles import groupings, steady, units
 from natex.sweep.columns import ColumnTable
@@ -35,6 +38,7 @@ from natex.words import format_number
 USABLE = ("credible", "design")  # what the search calls a cutoff without an objection
 MOST_ROWS = 20_000  # the places use the 3,200 rows nearest to a cutoff
 MOST_GAPS = 0.1  # share of the rows that a further cutoff may cost
+MOST_ALIKE = 0.9  # correlation of two axes; from 0.97 on, the effects at both went wrong by 0.4
 FEWEST_GROUPS = 3  # places along a cutoff
 STRAIGHT = 0.7  # part of the widest window without a visible bend that the places use
 
@@ -46,7 +50,12 @@ class _Axis:
 
     name: str
     values: np.ndarray  # of every row of the table
-    show: Callable[[float], str] = format_number
+    show: Callable[[float], str] | None = None  # a value of a column in its units
+
+    def near(self, value: float) -> str:
+        if self.show is not None:
+            return f"{self.name} near {self.show(value)}"
+        return f"{abs(value):.1f} SD {'above' if value > 0 else 'below'} {self.name}"
 
 
 @dataclass(frozen=True)
@@ -55,7 +64,7 @@ class Pool:
 
     data: Dataset  # one row per person; its forcing columns are those of the two surfaces
     designs: list[Design]  # the best first
-    cutoffs: list[Cutoff]  # the same ones, in the rows of ``data``
+    cutoffs: list[Cutoff]  # the same ones, in the forcing columns of ``data``
     owner: np.ndarray  # the cutoff at which every row measures, -1 for none
     along: list[_Axis | None]  # what tells the places of every cutoff apart
     alike: list[str]  # columns in which treated and untreated rows are compared
@@ -71,7 +80,7 @@ class Pool:
     def n_axes(self) -> int:
         """How many forcing columns of ``data``, the first ones, cross a cutoff. A column that
         only tells the places of a single axis apart comes after them."""
-        return len({tuple(c.normal) for c in self.cutoffs})
+        return len({c.across for c in self.cutoffs})
 
     @property
     def where(self) -> str:
@@ -80,7 +89,7 @@ class Pool:
             return self.designs[0].where
         if self.n_axes == 1:
             return f"the {len(self.designs)} cutoffs of {self.designs[0].running[0]}"
-        return f"the cutoffs {listed([d.where for d in self.designs])}"
+        return f"the cutoffs {listed([_short(d) for d in self.designs])}"
 
     def places(self, outcome: str) -> VKNNResult:
         """The places along every cutoff at which the treatment clearly jumps, among the rows
@@ -89,10 +98,11 @@ class Pool:
         outcome follows straight lines."""
         data, found = self.data.with_outcome(outcome), []
         for i, c in enumerate(self.cutoffs):
-            mine = (self.owner == i) & np.isfinite(data.y)
+            mine, x = self.owner == i, data.Z[:, c.across]
             if outcome != data.spec.treatment:
-                mine &= np.abs(c.position - c.at) < STRAIGHT * pick_bandwidth(
-                    c.position[self.owner == i], data.y[self.owner == i], c.at, "jump")
+                mine = mine & (np.abs(x - c.at) < STRAIGHT * pick_bandwidth(
+                    x[mine], data.y[mine], c.at, "jump"))
+            mine = mine & np.isfinite(data.y)
             found += [replace(p, cutoff=i) for p in places_along(data, c, np.flatnonzero(mine))]
         return strong_experiments(data, VKNNResult(
             found, np.arange(len(found)), np.empty(0, int), k_prime=0, t_side=0))
@@ -100,12 +110,57 @@ class Pool:
     def label(self, place: QuasiExperiment) -> str:
         """What sets a place apart from the others: its cutoff, if there are several, and the
         middle of its rows along the column that divides them."""
-        beside = self.along[place.cutoff]
-        at = self.designs[place.cutoff].where
+        beside, at = self.along[place.cutoff], _short(self.designs[place.cutoff])
         if beside is None:
             return at
-        middle = f"{beside.name} near {beside.show(beside.values[place.members].mean())}"
+        middle = beside.near(beside.values[place.members].mean())
         return f"{at}, {middle}" if len(self.designs) > 1 else middle
+
+    def by_cutoff(self, res: DEEResult) -> list[dict]:
+        """The effect at every cutoff, from all rows of its places at once, and by how much the
+        plain comparison is wrong just below and just above it."""
+        data, out = self.data.with_outcome(res.outcome), []
+        for i, d in enumerate(self.designs):
+            mine = [k for k, e in enumerate(res.vknn.experiments) if e.cutoff == i and res.used[k]]
+            if not mine:
+                continue
+            places = [res.vknn.experiments[k] for k in mine]
+            whole = local_2sls(data, replace(
+                places[0], members=np.concatenate([e.members for e in places]),
+                group1=np.concatenate([e.group1 for e in places])))
+            wrong, jump = (float(np.mean(v[mine])) for v in (res.bias_obs, res.obs_jump))
+            out.append({"cutoff": _short(d), "places": len(mine), "effect": whole.tau,
+                        "se": whole.se, "interval": list(whole.ci),
+                        "plain_error_just_below": wrong - jump / 2,
+                        "plain_error_just_above": wrong + jump / 2})
+        return out
+
+
+def by_place(res: DEEResult, labels: list[str]) -> list[dict]:
+    """The effect at every place that counts, beside what the plain comparison says there.
+    ``labels`` has one entry per such place."""
+    return [{"place": label, "rows": res.effects[k].n_used, "effect": res.effects[k].tau,
+             "se": res.effects[k].se, "interval": list(res.effects[k].ci),
+             "plain": float(res.obs_at_centers[k])}
+            for label, k in zip(labels, np.flatnonzero(res.used), strict=True)]
+
+
+def agreement(effects: list[dict]) -> float:
+    """How often effects lie at least this far apart by chance when there is a single one
+    (Cochran's Q). Two cutoffs that agree say more than one; if they do not, the effect depends
+    on where a row lies, or something else changes at one of them. NaN for a single effect."""
+    tau, se = (np.array([e[k] for e in effects], dtype=float) for k in ("effect", "se"))
+    known = np.isfinite(tau) & np.isfinite(se) & (se > 0)
+    if known.sum() < 2:
+        return float("nan")
+    tau, w = tau[known], 1 / se[known] ** 2
+    q = np.sum(w * (tau - np.average(tau, weights=w)) ** 2)
+    return float(stats.chi2.sf(q, tau.size - 1))
+
+
+def _short(d: Design) -> str:
+    """The cutoff without the spot at which a line in several columns was found."""
+    return d.where.split(", near ")[0]
 
 
 def listed(names: list[str], most: int = 3) -> str:
@@ -145,7 +200,7 @@ def pool(
     known = np.all([whole, *(np.isfinite(a.values) for a in axes.values())], axis=0)
     beside = axes
     if len(axes) == 1:
-        beside = {c: _Axis(c, numbers(frame, c)) for c in others if c in controls
+        beside = {c: _Axis(c, numbers(frame, c), format_number) for c in others if c in controls
                   and (c not in cuts[0].running or len(cuts[0].running) > 1)}
     along = {own: beside.get(_second({key: a.values[known] for key, a in beside.items()
                                       if a is not axis}, t[known], axis.values[known]))
@@ -163,14 +218,17 @@ def pool(
                a.values for i, a in enumerate(space)}
     data = Dataset(frame.assign(**columns).iloc[rows], DatasetSpec(
         treatment=treatment, forcing=list(columns), covariates=controls))
-    cutoffs, beside = [], []
+    cutoffs, beside, mine = [], [], []
     for d in cuts:
-        (position, at), axis, other = _across(d), axes[_key(d)], along[_key(d)]
+        (position, at), other = _across(d), along[_key(d)]
+        cutoffs.append(Cutoff(at, space.index(axes[_key(d)]),
+                              None if other is None else space.index(other)))
         beside.append(None if other is None else replace(other, values=other.values[rows]))
-        cutoffs.append(Cutoff(position[rows], at, np.eye(len(space))[space.index(axis)],
-                              None if other is None else other.values[rows]))
+        mine.append(np.isfinite(position[rows]))  # not beyond the next cutoff, whatever that is
+    owner = nearest_cutoff(data, cutoffs)
+    owner[~np.array(mine)[owner, np.arange(rows.size)]] = -1
     unusable = data.excluded  # names, ids, free text
-    return Pool(data, cuts, cutoffs, nearest_cutoff(data, cutoffs), beside,
+    return Pool(data, cuts, cutoffs, owner, beside,
                 [c for c in controls if c not in unusable], sorted(moved), not_used,
                 float(1 - known.sum() / max(whole.sum(), 1)))
 
@@ -204,7 +262,7 @@ def _axis(d: Design) -> _Axis:
     b = d.boundary
     if len(b.running) == 1:
         return _Axis(d.running[0], b.running[0].values, b.running[0].show)
-    return _Axis(f"the distance from {d.where}", _across(d)[0])
+    return _Axis(_short(d), _across(d)[0])
 
 
 def _together(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[str, str]]:
@@ -212,14 +270,18 @@ def _together(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[
     used, not_used = designs[:1], {}
     known = np.isfinite(t) & np.isfinite(_axis(designs[0]).values)
     for d in designs[1:]:
-        why = None
+        why, x = None, _axis(d).values
+        both = known & np.isfinite(x)
         for o in used:
             if results := sorted(set(d.running) & changes(o)):
                 why = (f"{listed(results)} itself changes at {o.where}, so it may be an effect of "
                        f"{d.treatment}")
             elif rivals := sorted(set(o.running) & changes(d)):
                 why = f"not only {d.treatment} changes there, but also {listed(rivals)}"
-        both = known & np.isfinite(_axis(d).values)
+            elif _key(o) != _key(d) and both.sum() > 2 and abs(
+                    np.corrcoef(x[both], _axis(o).values[both])[0, 1]) > MOST_ALIKE:
+                why = (f"it goes along with {o.where} so closely that rows cannot be shared out "
+                       "between the two")
         lost = float(1 - both.sum() / max(known.sum(), 1))
         if why is None and lost > MOST_GAPS:
             why = f"{lost:.0%} of the rows do not report {listed(d.running)}"

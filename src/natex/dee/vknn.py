@@ -272,24 +272,22 @@ def _spread(z: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Cutoff:
-    """A cutoff that is already known, as far as the places along it need it."""
+    """A cutoff that is already known, in one of the forcing columns."""
 
-    position: np.ndarray  # every row's place on the axis that crosses it; NaN: takes no part
     at: float  # rows at or above it are on the upper side
-    normal: np.ndarray  # unit vector across it, in standard deviations of the forcing columns
-    along: np.ndarray | None = None  # values that tell its places apart
+    across: int = 0  # the forcing column that crosses it
+    along: int | None = None  # the forcing column whose values tell its places apart
 
 
-def nearest_cutoff(dataset: Dataset, cutoffs: Sequence[Cutoff]) -> np.ndarray:
-    """The cutoff to which every row is nearest, in standard deviations of the forcing columns,
-    or -1 for a row that takes part in none. A row near two of them can measure at one only."""
-    away = np.full((len(cutoffs), dataset.n), np.inf)
-    for i, c in enumerate(cutoffs):
-        ok = np.isfinite(c.position)
-        if ok.any():
-            unit = c.position[ok].std() / max((dataset.Z_std[ok] @ c.normal).std(), 1e-300)
-            away[i, ok] = np.abs(c.position[ok] - c.at) / (unit or 1.0)
-    return np.where(np.isfinite(away).any(axis=0), away.argmin(axis=0), -1)
+def nearest_cutoff(
+    dataset: Dataset, cutoffs: Sequence[Cutoff], Z: np.ndarray | None = None
+) -> np.ndarray:
+    """The cutoff to which every row (or every row of ``Z``, in raw units) is nearest, in
+    standard deviations of the forcing columns. A row near two of them can measure at one only."""
+    Z = dataset.Z if Z is None else Z
+    sd = dataset.Z.std(axis=0)
+    away = [np.abs(Z[:, c.across] - c.at) / (sd[c.across] or 1.0) for c in cutoffs]
+    return np.argmin(away, axis=0)
 
 
 def places_along(
@@ -303,8 +301,8 @@ def places_along(
     """Places side by side along a known cutoff; a number is one of the first forcing column,
     divided by the second.
 
-    The rows nearest to the cutoff, ``k_prime`` per place, are cut into groups by the values
-    ``along`` it; every group holds rows from just below and just above. There are at most
+    The rows nearest to the cutoff, ``k_prime`` per place, are cut into groups by their values
+    along it; every group holds rows from just below and just above. There are at most
     ``n_places`` groups, more than three only with half of ``k_prime`` rows each (the errors of
     many small ones look smaller than they are), and never more than the jump of the treatment
     can carry (t^2 of 20 each): in smaller ones it would be seen only where luck makes it
@@ -314,9 +312,8 @@ def places_along(
     neighbourhoods of a scan these places were not picked for a lucky jump. Never reads y.
     """
     if not isinstance(cutoff, Cutoff):
-        z = dataset.Z
-        cutoff = Cutoff(z[:, 0], cutoff, np.eye(z.shape[1])[0], z[:, 1] if z.shape[1] > 1 else None)
-    x = cutoff.position[rows]
+        cutoff = Cutoff(cutoff, along=1 if dataset.Z.shape[1] > 1 else None)
+    x = dataset.Z[rows, cutoff.across]
     far = np.abs(x - cutoff.at)
     reach = [np.sort(far)[min(n_places * k_prime, far.size) - 1]] if far.size else [0.0]
     for side in (x < cutoff.at, x >= cutoff.at):  # a slope needs a few different values
@@ -331,7 +328,7 @@ def places_along(
             np.nan_to_num(jump**2, posinf=np.inf) / 20)
     if cutoff.along is None or m < 2:
         return [whole]
-    along = cutoff.along[rows]
+    along = dataset.Z[rows, cutoff.along]
     edges = np.unique(np.quantile(along, np.arange(1, int(m)) / int(m)))
     group = np.searchsorted(edges, along, side="right")
     places = [_place(dataset, rows[group == g], cutoff, t_side) for g in range(edges.size + 1)]
@@ -342,17 +339,17 @@ def _place(
     dataset: Dataset, rows: np.ndarray, cutoff: Cutoff, t_side: int
 ) -> QuasiExperiment | None:
     """These rows as one experiment around the cutoff; None with too few rows on a side."""
-    x = cutoff.position[rows]
+    x, k = dataset.Z[rows, cutoff.across], cutoff.across
     above = x >= cutoff.at
     if min(above.sum(), (~above).sum()) < t_side:
         return None
     first = int(rows[above][np.argmin(x[above])])
-    z = dataset.Z_std
-    centroid = z[rows].mean(axis=0)
+    centroid = dataset.Z_std[rows].mean(axis=0)
+    center = centroid.copy()
+    center[k] = dataset.Z_std[first, k]
     return QuasiExperiment(
-        center_index=first, members=rows, group1=above, normal=cutoff.normal,
-        llr=float("nan"), centroid=centroid,
-        projected_center=centroid - ((centroid - z[first]) @ cutoff.normal) * cutoff.normal,
+        center_index=first, members=rows, group1=above, normal=np.eye(center.size)[k],
+        llr=float("nan"), centroid=centroid, projected_center=center,
     )
 
 

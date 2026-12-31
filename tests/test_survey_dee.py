@@ -456,6 +456,7 @@ def test_three_cutoffs_in_one_column_are_three_places():
     assert r.status == "design", r.reason
     assert art["labels"] == ["score = -1.5", "score = 0", "score = 1.5"]
     assert "3 places along the 3 cutoffs of score" in r.reason
+    assert "The cutoffs agree" in r.reason and r.key_numbers["p_same_effect"] > 0.05
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"]
 
 
@@ -467,6 +468,33 @@ def _two_rules(rng, n=6000):
     return pd.DataFrame({"score": score, "age": age, "grant": grant,
                          "income": (1 + 0.6 * score) * grant + 0.8 * drive + 0.3 * score
                          + 0.7 * rng.normal(size=n)})
+
+
+def test_an_error_that_is_the_same_on_both_sides_is_not_mentioned():
+    df = _table(np.random.default_rng(3))
+    r, _ = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    assert r.status == "design" and "different amounts" not in r.reason
+
+
+def test_an_error_of_the_plain_comparison_may_jump_at_the_cutoff():
+    """Below the cutoff the driven get the grant, above it chance decides. The plain comparison is
+    wrong by 3.1 below and right above; corrected by one smooth surface, the answer was 1.27 on
+    average and right in 21 of 30 tables. Every side has to be corrected by its own error."""
+    rng = np.random.default_rng(5)
+    n = 8000
+    score, age, drive = rng.normal(size=n), rng.uniform(20, 60, n), rng.normal(size=n)
+    grant = np.where(score >= 1, rng.random(n) < 0.75, drive > 1.476).astype(int)
+    df = pd.DataFrame({"score": score, "age": age, "grant": grant,
+                       "income": grant + 1.5 * drive + 0.3 * score + 0.7 * rng.normal(size=n)})
+    r, _ = _run(df, _given(df, cutoffs=(1.0,)), treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design", r.reason
+    assert k["plain"] > 3 and k["ci_low"] < 1 < k["ci_high"]
+    assert abs(k["debiased"] - 1) < 0.35 and abs(k["effect"] - 1) < 0.35
+    said = re.search(r"wrong by different amounts on the two sides of score = 1 \((\S+) just below, "
+                     r"(\S+) just above\), so each side was corrected by its own", r.reason)
+    below, above = (float(x.replace("−", "-")) for x in said.groups())
+    assert below > 2.4 and abs(above) < 0.8
 
 
 def _at(design, df, column, cutoff):
@@ -491,6 +519,16 @@ def test_cutoffs_in_two_columns_are_used_together():
     assert {label.split(", ")[0] for label in art["labels"]} == {"score = 1", "age = 0"}
     assert any("score = 1, age near" in label for label in art["labels"])
     assert k["ci_low"] < 0.95 < k["ci_high"] < 1.6
+    # every place, and every cutoff from all rows of its places at once
+    places, cutoffs = r.diagnostics["effects_by_place"], r.diagnostics["effects_by_cutoff"]
+    assert [p["place"] for p in places] == art["labels"]
+    assert [p["effect"] for p in places] == art["tau"]
+    assert [c["cutoff"] for c in cutoffs] == ["score = 1", "age = 0"]
+    assert sum(c["places"] for c in cutoffs) == k["n_places"]
+    assert abs(cutoffs[0]["effect"] - 1.6) < 3 * cutoffs[0]["se"]
+    assert abs(cutoffs[1]["effect"] - 0.85) < 3 * cutoffs[1]["se"]
+    assert re.search(r"The effect is \S+ at score = 1 and \S+ at age = 0", r.reason)
+    assert 0 <= k["p_same_effect"] <= 1
 
 
 def test_a_cutoff_in_a_column_that_the_grant_moves_is_not_used():
@@ -502,6 +540,20 @@ def test_a_cutoff_in_a_column_that_the_grant_moves_is_not_used():
     assert r.diagnostics["cutoffs"] == ["score = 1"]
     assert r.diagnostics["not_used"] == {
         "training = 0": "training itself changes at score = 1, so it may be an effect of grant"}
+
+
+def test_the_same_cutoff_in_a_copy_of_the_column_counts_once():
+    """The search can find one slanted line twice. Shared out between the two copies, the rows above
+    one of them came from other scores than those below, and it showed 2.1 instead of 1."""
+    df = _two_rules(np.random.default_rng(203))
+    df["points"] = df.score + 0.05 * np.random.default_rng(1).normal(size=len(df))
+    given = _given(df, cutoffs=(1.0,))
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "points", 1.0))
+    r, _ = _run(df, given, treatment="grant", outcomes=["income"])
+    assert r.diagnostics["cutoffs"] == ["score = 1"]
+    assert r.diagnostics["not_used"] == {
+        "points = 1": "it goes along with score = 1 so closely that rows cannot be shared out "
+                      "between the two"}
 
 
 def test_a_cutoff_that_few_rows_report_is_not_used():
