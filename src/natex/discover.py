@@ -289,7 +289,8 @@ def enumerate_role_configs(
     returned role-space dict: calendar time and treatments that are a global step in it
     (:func:`mechanical_step_column`, issue #52: everything before is compared with
     everything after) unless it is a date of birth or declared as running variable; ids
-    and record numbers; copies of another column. The bound configuration from
+    and record numbers; copies of another column; what all rows share on a date, unless both
+    the treatment and the running variable do. The bound configuration from
     :func:`enumerate_configs` is not filtered here.
     """
     if design not in _DESIGNS:
@@ -354,12 +355,23 @@ def enumerate_role_configs(
             forcing.remove(z)
             leave_out(z, "forcing", f"the same variable as {kept!r}, rounded or rescaled")
 
+    shared = profile.shared(roles)
+    along = {t: [z for z in forcing if z != t and (
+        roles.get(z) == "forcing" or _cannot_decide(z, t, shared) is None)] for t in treatments}
+    for t in [t for t in treatments if t in shared and not along[t]]:
+        treatments.remove(t)
+        leave_out(t, "treatment", f"the same for all rows at the same {shared[t]}, so only the "
+                  "time decides it; the search over time (natex sweep) covers this")
+    for z in [z for z in forcing if z in shared and not any(z in zs for zs in along.values())]:
+        forcing.remove(z)
+        leave_out(z, "forcing", _cannot_decide(z, "", shared))
+
     def outcome_for(taken: set[str]) -> str | None:
         return spec.outcome if spec.outcome not in taken else None
 
     out: list[DesignCandidate] = []
     for t in treatments if design in ("auto", "rdd") else []:
-        singles = [z for z in forcing if z != t]
+        singles = along[t]
         full = [z for z in singles if df[z].notna().mean() > 0.5]
         sets = [[z] for z in singles]
         sets += [list(pair) for pair in combinations(full[:MOST_PAIRED], 2)]
@@ -374,7 +386,7 @@ def enumerate_role_configs(
     if design in ("auto", "did"):
         for t in treatments:
             for unit, time in panels:
-                if t in (unit, time):
+                if t in (unit, time) or t in shared:
                     continue
                 out.append(DesignCandidate(
                     design="did", treatment=t, outcome=outcome_for({t, unit, time}),
@@ -413,6 +425,21 @@ def _effective_budget(search_plan: SearchPlan | None, budget: dict | None) -> di
         )
     eff.update(src)
     return eff
+
+
+def _cannot_decide(z: str, treatment: str, shared: dict[str, str]) -> str | None:
+    """Why a number cannot decide about a treatment, when all rows with the same date share
+    one of the two (``shared``: such columns and the clock) and not the other.
+
+    The unemployment of the country can tell when everybody is treated, and never who of its
+    states is. What differs between the states can tell who, and never when.
+    """
+    if (z in shared) == (treatment in shared):
+        return None
+    if z in shared:
+        return (f"the same for all rows at the same {shared[z]}, so it cannot tell who of them is "
+                "treated")
+    return f"differs between rows at the same {shared[treatment]}, and {treatment} does not"
 
 
 def _candidate_error(candidate: DesignCandidate, df: pd.DataFrame) -> str | None:
@@ -477,8 +504,9 @@ class _Discontinuities:
 
     def __init__(self, frame: pd.DataFrame, budget: dict, rng: np.random.Generator,
                  roles: dict[str, str], first: set[str], declared: set[str],
-                 guesses: set[str], unit: str | None):
+                 guesses: set[str], unit: str | None, shared: dict[str, str]):
         self.frame, self.rng, self.roles, self.unit = frame, rng, roles, unit
+        self.shared = shared  # columns with one value per date for all rows -> the clock
         self.k, self.replicas = int(budget["k"]), max(int(budget["q"]), 199)
         self.first = first  # known to be older than the treatment
         self.declared, self.guesses = declared, guesses  # outcomes to measure
@@ -510,6 +538,9 @@ class _Discontinuities:
         t = self._column(treatment)
         if treatment not in self.groups:
             self.groups[treatment] = groupings(self.table, self.older, t, self.unit)
+        dates = [self.shared[c] for c in (treatment, *forcing) if c in self.shared]
+        if dates:  # an alarm for everybody: a day is one observation
+            return pd.factorize(self.frame[dates[0]])[0]
         if self.unit is not None:
             return next((ids for _, ids in self.groups[treatment]), None)
         return units(self.groups[treatment], t, [self._variable(z).values for z in forcing])
@@ -601,7 +632,8 @@ class _Discontinuities:
                 continue
             if words:
                 repeats[name] = words[0]
-            elif name in self.guesses and not _follows_rule(y, b):
+            elif name in self.guesses and not _follows_rule(y, b) and (
+                    treatment in self.shared or name not in self.shared):
                 outcomes.append(name)
             else:
                 others.append(name)
@@ -782,7 +814,8 @@ def _verdict(designs: list[Design], records: list[ConfigRecord]) -> tuple[str, s
         r = min(tested, key=lambda r: (r.p_corrected, r.p_value))
         return "null", (
             f"no treatment switches at a value of a running variable: {len(scanned)} "
-            f"configurations searched, the closest is {r.candidate.treatment} along "
+            f"configuration{'s' * (len(scanned) > 1)} searched, the closest is "
+            f"{r.candidate.treatment} along "
             f"{' and '.join(r.candidate.forcing)} (corrected p = {r.p_corrected:.2g})")
     errors = [r.error for r in records if r.error]
     return "inconclusive", (f"nothing could be tested: {errors[0]}" if errors else
@@ -868,6 +901,7 @@ def discover(
     barred = {(e["column"], e["role"]): e["reason"]
               for e in (role_space["excluded"] if role_space else ())}
     treatments = [c for c, role in roles.items() if role == "treatment"]
+    shared = {} if profile is None else profile.shared(roles)
 
     def admit(c: DesignCandidate, bound: bool) -> tuple[DesignCandidate, str | None]:
         """A guessed candidate without the columns that cannot be running variables, and
@@ -885,7 +919,8 @@ def discover(
         for z in c.forcing:
             reason = barred.get((z, "forcing")) or (
                 "a declared outcome" if z in declared else None) or not_measured(
-                    z, frame[z].to_numpy(dtype=float, na_value=np.nan))
+                    z, frame[z].to_numpy(dtype=float, na_value=np.nan)) or _cannot_decide(
+                        z, c.treatment, shared)
             if reason is not None and roles.get(z) != "forcing":
                 why[z] = reason
         kept = [z for z in c.forcing if z not in why]
@@ -921,7 +956,8 @@ def discover(
 
     # -- pass 1: search, within budget -----------------------------------------
     rdd = _Discontinuities(frame, eff_budget, rng, roles, first, declared, guesses,
-                           next((c for c, role in roles.items() if role == "unit"), spec.unit))
+                           next((c for c, role in roles.items() if role == "unit"), spec.unit),
+                           shared)
     all_outcomes = {r.candidate.outcome for r in records} | {spec.outcome} | declared
     max_configs = eff_budget["max_configs"]
     datasets: dict[int, Dataset] = {}
@@ -1010,7 +1046,8 @@ def discover(
         "excluded": list(role_space["excluded"]) if role_space is not None else [],
     }
     rdd_records = [r for r in records if r.candidate.design == "rdd"]
-    status, reason = _verdict(designs, rdd_records) if design != "did" else (None, None)
+    asked_for = [r for r in rdd_records if not treatments or r.candidate.treatment in treatments]
+    status, reason = _verdict(designs, asked_for) if design != "did" else (None, None)
     report = DiscoverReport(
         configs=records,
         searched=searched,

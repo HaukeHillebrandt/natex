@@ -156,3 +156,19 @@ def test_a_number_with_few_values_can_carry_a_cutoff():
     assert p.not_scanned["note"] == "names or free text"
     assert p.not_scanned["topic"] == "no value splits the rows into two groups of at least 20"
     assert IntakeProfile.from_dict(json.loads(p.to_json())) == p
+
+
+def test_what_all_rows_share_on_a_date_is_known():
+    """The unemployment of the whole country in a table of its states, and a column for one
+    year. They tell when something happened to everybody, and nothing about a single state."""
+    rng = np.random.default_rng(0)
+    state, year = np.divmod(np.arange(1000), 20)
+    df = pd.DataFrame({
+        "state": [f"s{i}" for i in state], "year": 2000 + year, "y2006": (year == 6) * 1,
+        "law": (year >= rng.integers(4, 22, 50)[state]) * 1, "income": rng.normal(size=1000),
+        "us_unemployment": rng.normal(6, 1, 20)[year].round(1)})
+    assert profile(df).shared({}) == {"y2006": "year", "us_unemployment": "year"}
+    assert profile(df).shared({"year": "forcing"}) == {}
+    # nothing is known from one row per date, and two rows are both zero by luck
+    assert profile(df[df["state"] == "s0"]).shared({}) == {}
+    assert profile(df[df["state"].isin(["s0", "s1"])]).shared({}) == {"us_unemployment": "year"}
