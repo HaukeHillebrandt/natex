@@ -531,8 +531,9 @@ class _Discontinuities:
         """Pass 2: correct over every place tested, then examine the places that survive.
 
         Rules come first: where one cutoff decides a treatment without exception, no other
-        place can hold a second experiment with it. When two variables decide it, one of them
-        may be a result of it, and only a declaration can say which.
+        place can hold a second experiment with it. The same rule with a further variable is
+        no other rule. When two different variables decide the treatment, one of them may be a
+        result of it, and only a declaration can say which.
         """
         corrected(list(self.searches.values()), benjamini_hochberg)
         places = [(treatment, b, search.unit) for (treatment, _), search in self.searches.items()
@@ -542,13 +543,13 @@ class _Discontinuities:
         def older(b: Boundary) -> bool:
             return {v.key for v in b.running} <= self.first
 
-        for treatment, b, unit in sorted(
-                places, key=lambda p: (not p[1].decides, not older(p[1]))):
-            known = rules.setdefault(treatment, [])
-            settled = known and (not b.decides or older(known[0].boundary) and not older(b))
-            d = self._examine(treatment, b, unit, known[0].where if settled else None)
-            self.designs[id(b)] = d
-            if b.decides and not settled and d.doubt is None:
+        for treatment, b, unit in sorted(places, key=lambda p: (
+                not p[1].decides, not older(p[1]), len(p[1].running))):
+            known, names = rules.setdefault(treatment, []), {v.key for v in b.running}
+            settled = next((d.where for d in known if not b.decides or set(d.running) < names
+                            or older(d.boundary) and not older(b)), None)
+            d = self.designs[id(b)] = self._examine(treatment, b, unit, settled)
+            if b.decides and settled is None and d.doubt is None:
                 known.append(d)
         for treatment, known in rules.items():
             for d in known:

@@ -384,11 +384,12 @@ def test_rules_with_two_edges_or_two_variables(rule, where, tmp_path):
     rng = np.random.default_rng(2)
     a, b = rng.uniform(0, 100, (2, 500))
     t = rule(a, b).astype(int)
-    found = look(pd.DataFrame({"y": 2 * t + rng.normal(size=500), "t": t, "a": a, "b": b}),
-                 tmp_path)
+    found = look(pd.DataFrame({"y": 2 * t + rng.normal(size=500), "t": t, "a": a, "b": b,
+                               "unrelated": rng.normal(size=500)}), tmp_path)
     assert found.status == "credible"
-    names = " ".join(d["where"] for d in found.diagnostics["designs"] if d["status"] in USABLE)
-    assert re.search(where, names), names
+    usable = [d["where"] for d in found.diagnostics["designs"] if d["status"] in USABLE]
+    assert re.search(where, " ".join(usable)), usable
+    assert not any("unrelated" in place for place in usable)  # the same rule, not another one
 
 
 # -- what decides the verdict ---------------------------------------------------------------
