@@ -587,3 +587,95 @@ def test_a_boundary_is_reported_with_the_variables_it_needs(tmp_path):
                        "wage": (10 + 0.02 * reading + 4 * place + rng.normal(0, 3, n)).round(2)})
     usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] in ("credible", "design")]
     assert [set(d["running"]) for d in usable] == [{"reading", "maths"}]
+
+
+@pytest.mark.parametrize("seed", [0, 2])
+def test_a_number_for_the_whole_country_does_not_tell_who_is_treated(tmp_path, seed):
+    """Fifty states adopted a law in years of their own, and the interest rate was the same for
+    all of them. "The law drops at policy_rate = 2.8" was a jump from one year to another."""
+    rng = np.random.default_rng(seed)
+    state, year = np.divmod(np.arange(1000), 20)
+    start = rng.choice([*range(4, 18), 99], 50)
+    nation = np.cumsum(rng.normal(size=20)) * 0.6 + 6
+    rate = 3 + np.sin(np.arange(20) / 3) + 0.2 * rng.normal(size=20)
+    df = pd.DataFrame({
+        "state": [f"s{i:02d}" for i in state], "year": 2000 + year,
+        "law": (year >= start[state]) * 1, "us_unemployment": nation[year].round(2),
+        "policy_rate": rate[year].round(2),
+        "income": rng.normal(size=50)[state] + 0.05 * year + 0.5 * rng.normal(size=1000)})
+    found = look(df, tmp_path)
+    assert found.status == "null", found.reason
+    left_out = {e["column"]: e["reason"] for e in found.diagnostics["searched"]["excluded"]}
+    assert left_out["policy_rate"] == (
+        "the same for all rows at the same year, so it cannot tell who of them is treated")
+
+
+def test_a_declared_number_for_the_whole_country_is_judged_by_its_dates(tmp_path):
+    """A thousand rows are 40 interest rates. With each row on its own, a law that had nothing
+    to do with the rate jumped at 2.3, and income was "0.73 higher (0.44 to 1.5)"."""
+    rng = np.random.default_rng(0)
+    state, year = np.divmod(np.arange(50 * 40), 40)
+    start = rng.choice([*range(4, 38), 99], 50)
+    rate = 3 + np.sin(np.arange(40) / 3) + 0.2 * rng.normal(size=40)
+    df = pd.DataFrame({
+        "state": [f"s{i:02d}" for i in state], "year": 1970 + year,
+        "law": (year >= start[state]) * 1, "policy_rate": rate[year].round(2),
+        "income": rng.normal(size=50)[state] + 0.05 * year + 0.5 * rng.normal(size=2000)})
+    found = look(df, tmp_path, roles={"policy_rate": "forcing", "law": "treatment"})
+    assert found.status in ("null", "inconclusive"), found.reason
+
+
+def test_a_declared_year_with_few_values_is_no_date(tmp_path):
+    """People born in 14 years, in a column that is just called year: they are 1,500 people."""
+    rng = np.random.default_rng(0)
+    year = rng.integers(0, 14, 1500)
+    drafted = (year >= 7) * 1
+    df = pd.DataFrame({"year": 1940 + year, "drafted": drafted,
+                       "wage": 30 - 0.1 * year + 2 * drafted + 3 * rng.normal(size=1500)})
+    found = look(df, tmp_path, roles={"year": "forcing"})
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("drafted jumps at year = 1947 ")
+
+
+def test_a_column_for_one_year_is_no_treatment(tmp_path):
+    """Pass rates rise over the years, so many reach 100 in the last ones. "y96 jumps at a pass
+    rate of 100" was credible, and other tables had y96 as an effect of their treatment."""
+    rng = np.random.default_rng(0)
+    school, year = np.divmod(np.arange(1500), 5)
+    passed = np.minimum(100, 80 + 4 * year + rng.normal(size=300)[school] * 8
+                        + 6 * rng.normal(size=1500)).round(1)
+    df = pd.DataFrame({"school": school + 1001, "year": 1993 + year, "pass_rate": passed,
+                       "y96": (year == 3) * 1, "price_index": (3 * rng.normal(size=5) + 90)[year],
+                       "spending": rng.normal(50, 5, 1500)})
+    df["y94"] = (year == 1) * 1
+    for column, found in (("y96", look(df, tmp_path)),
+                          ("y94", look(df, tmp_path, treatment="y94"))):
+        assert found.status == "inconclusive" and found.reason == (
+            f"nothing could be tested: {column}: the same for all rows at the same year, so only "
+            "the time decides it; the search over time (natex sweep) covers this")
+    df["grant"] = (df["spending"] < 48) * 1
+    found = look(df, tmp_path)
+    assert found.reason.startswith("grant drops at spending = 48 ")
+    d, = [d for d in found.diagnostics["designs"] if d["treatment"] == "grant"]
+    assert [o["outcome"] for o in d["outcomes"]] == ["pass_rate"]
+
+
+def test_an_alarm_for_everybody_follows_a_number_of_the_day(tmp_path):
+    """All hospitals have the same air and the same alarm. A day is one observation of the
+    rule, and what differs between the hospitals cannot be its reason."""
+    rng = np.random.default_rng(0)
+    hospital, day = np.divmod(np.arange(12 * 500), 500)
+    air = np.zeros(500)
+    for i, e in enumerate(rng.normal(size=499)):
+        air[i + 1] = 0.6 * air[i] + e
+    air = (100 + 20 * air).round(1)
+    alarm = (rng.random(500) < np.where(air >= 100, 0.9, 0.1)) * 1
+    df = pd.DataFrame({
+        "hospital": [f"h{i:02d}" for i in hospital],
+        "date": (pd.Timestamp("2015-01-01") + pd.to_timedelta(day, "D")).strftime("%Y-%m-%d"),
+        "air_quality": air[day], "alarm": alarm[day], "staff": rng.integers(50, 99, 6000),
+        "visits": 40 + (3 * rng.normal(size=500) + 4 * alarm)[day] + rng.normal(size=6000)})
+    found = look(df, tmp_path)
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("alarm jumps at air_quality = 100 ")
+    assert found.key_numbers["n_configs_scanned"] == 1

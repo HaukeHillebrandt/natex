@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -42,6 +43,7 @@ class ColumnProfile:
     cut_from: str | None = None  # the number behind a category such as an age group
     counts_rows: bool = False  # 1, 2, 3 ... from the first row to the last: no outcome
     tells_age: bool = False  # a clock that says when a row began: a date of birth
+    by_date: str | None = None  # the clock on each of whose dates all rows have the same value
 
 
 @dataclass
@@ -76,6 +78,13 @@ class IntakeProfile:
     def times(self) -> set[str]:
         """The clocks that say when rows were observed, which a date of birth does not."""
         return {c.name for c in self.columns if c.is_time_like and not c.tells_age}
+
+    def shared(self, roles: Mapping[str, str]) -> dict[str, str]:
+        """Columns with one value per date for all rows, and that clock: an alarm, a column
+        for one year, the unemployment of the whole country in a table of its states. A year
+        that somebody declared as running variable is no date, but for example one of birth."""
+        return {c.name: c.by_date for c in self.columns
+                if c.by_date and roles.get(c.by_date) != "forcing"}
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
@@ -215,6 +224,9 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
     seen = {p.time for p in panels if p.per_cell <= PER_CELL}  # not the year of birth of a person
     for c in cols:
         c.tells_age = c.is_time_like and c.name not in seen and tells_age(c.name)
+    clocks = sorted((c for c in cols if c.is_time_like and not c.tells_age), key=lambda c: c.n_unique)
+    for name, clock in _by_date(numbers, [c.name for c in clocks]).items():
+        by[name].by_date = clock
     varied = [c.name for c in cols
               if c.is_numeric and not c.is_code and c.n_unique >= FEW_VALUES]
     trends = {name: t for name in varied for t in sorted(seen)
@@ -230,6 +242,22 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
             name: f"rises or falls with {t}, so a jump along it is a jump in time"
             for name, t in trends.items()},
     )
+
+
+def _by_date(numbers: dict[str, np.ndarray], clocks: list[str]) -> dict[str, str]:
+    """The numbers of which all rows with the same date have the same one -> the first such
+    clock. Rows that agree by luck do not count: the chance is below 1 in 1,000."""
+    out: dict[str, str] = {}
+    frame = pd.DataFrame({name: x for name, x in numbers.items() if name not in clocks})
+    for clock in clocks if frame.size else ():
+        dates = frame.groupby(numbers[clock])
+        rows = dates.count()
+        alike = ((dates.max() == dates.min()) | (rows == 0)).all()
+        for name in alike.index[alike].difference(list(out)):
+            usual = frame[name].value_counts(normalize=True).max()
+            if usual < 1 and usual ** (rows[name] - 1).clip(lower=0).sum() < 0.001:
+                out[name] = clock
+    return out
 
 
 def _goes_with(x: np.ndarray, t: np.ndarray) -> bool:
