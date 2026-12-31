@@ -215,6 +215,17 @@ def test_a_place_with_two_donors_can_be_checked_as_well():
     assert np.flatnonzero(d["weights"][place == 0]).size == 2
 
 
+def test_a_check_names_the_change_that_it_doubts():
+    """"But 7.5 points without the most important donor" did not say that the change itself is
+    15 points, so nobody could see what was wrong with it."""
+    Y, first = _panel(np.random.default_rng(0), (10, 10), effect=5.0)
+    c = _judge(Y, first)
+    said = {name: detail for name, _, detail in c.look("y", show="<{:.2f}>".format)["checks"]}
+    whole = f" instead of <{c.effects['y'].effect:.2f}> without the most important "
+    assert whole + "donor of each treated unit" in said["no single donor"]
+    assert whole + "treated unit" in said["no single treated unit"]
+
+
 def test_too_few_units_give_an_effect_but_no_p_value():
     Y, first = _panel(np.random.default_rng(8), n=5, effect=5.0, noise=0.2)
     e = _judge(Y, first).effects["y"]

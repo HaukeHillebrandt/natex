@@ -810,6 +810,11 @@ class SyntheticControls:
         def share(x: float) -> float:
             return x / e.effect if e.effect else float("nan")
 
+        def rest(x: float, what: str) -> tuple[bool, str]:
+            return bool(share(x) >= 0.5), (
+                f"the change is {show(x)} instead of {show(e.effect)} without the most important "
+                f"{what}")
+
         others = s.sets[np.isfinite(s.sets[:, 1]), 1]
         usual = float(np.sqrt(np.median(others))) if others.size else float("nan")
         close, small = e.misfit <= 2 * usual, e.misfit < abs(e.effect) / 4
@@ -834,13 +839,11 @@ class SyntheticControls:
             out.append((name, bool(fine) if np.isfinite(p) else None,
                         f"pretending that it started {ahead:.0f} periods earlier gives "
                         f"{show(gap)} for the time before it really did ({judged})"))
-        out.append(("no single donor", bool(share(without) >= 0.5),
-                    f"{show(without)} without the most important donor of each treated unit"))
+        out.append(("no single donor", *rest(without, "donor of each treated unit")))
         if len(each) > 1:
-            rest = (n @ each - n * each) / (n.sum() - n)
-            least = float(rest[np.argmin(rest * np.sign(e.effect))])
-            out.append(("no single treated unit", bool(share(least) >= 0.5),
-                        f"at least {show(least)} whichever treated unit is left out"))
+            left = (n @ each - n * each) / (n.sum() - n)
+            least = float(left[np.argmin(left * np.sign(e.effect))])
+            out.append(("no single treated unit", *rest(least, "treated unit")))
         return out
 
     def _earlier(self, s: _Series) -> tuple[float, float, float] | None:

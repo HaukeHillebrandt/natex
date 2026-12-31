@@ -234,12 +234,12 @@ def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tup
         return "inconclusive", f"no synthetic control could be judged: {why}"
     n = len(results)
     tried = "1 pair tried" if n == 1 else f"{n} pairs of policy and outcome tried"
-    p = f"corrected p = {best.corrected_p:.2g}, {tried}"
+    p = f"corrected p = {best.corrected_p:.2g}"
     if best.moved and not best.failed:
-        return "credible", f"{best.lead['sentence']} ({p})"
+        return "credible", f"{best.lead['sentence']} ({p}, {tried})"
     if best.moved:
         return "null", (f"{best.outcome} left the path of its synthetic control once {best.policy} "
-                        f"started in {best.group} ({p}), but {best.failed[0][2]}")
+                        f"started in {best.group} ({p}, {tried}), but {best.failed[0][2]}")
     lead = (f"{best.policy} starts in {best.n_started} of {best.n_started + best.n_control} units "
             f"({best.unit}, {best.date})")
     them = "them" if best.n_treated == best.n_started else f"{best.n_treated} of them"
@@ -251,7 +251,7 @@ def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tup
     if best.failed:
         return "null", f"{lead}, but no mix of other units follows them: {best.failed[0][2]}"
     return "design", (f"{lead} and a mix of other units follows {them} before, but no outcome "
-                      f"clearly left that path ({p} at best)")
+                      f"clearly left that path ({p} at best, {tried})")
 
 
 def _key_numbers(r: Result, n_pairs: int) -> dict:
