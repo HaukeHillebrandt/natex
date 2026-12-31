@@ -1354,8 +1354,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
-    return sorted(findings, key=lambda f: (not f.test.clear, GRADES.index(f.grade),
-                                           f.test.p_value))[:most]
+    return sorted(findings, key=lambda f: (  # of the same grade, what somebody asked about is first
+        not f.test.clear, GRADES.index(f.grade), np.isnan(f.test.named), f.test.p_value))[:most]
 
 
 def _named_place(

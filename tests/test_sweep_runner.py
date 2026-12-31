@@ -478,3 +478,14 @@ def test_two_columns_that_break_at_once_need_not_have_moved_for_the_same_rows():
     assert -0.6 < size.effect.estimate < -0.25  # all with a company in them, or those alone
     assert size.test.cutoff_ci[0] <= 2022.917 <= size.test.cutoff_ci[1]
     assert size.headline.endswith("2022, but not for the others")
+
+
+def test_what_somebody_asked_about_comes_first():
+    rng, i = np.random.default_rng(0), np.arange(600)
+    df = pd.DataFrame({"day": pd.date_range("2020-01-01", periods=600, freq="D"),
+                       "visits": 50 + 4 * (i >= 200) + rng.normal(0, 3, 600),
+                       "calls": 80 + 30 * (i >= 400) + rng.normal(0, 3, 600)})
+    first, second = sweep(df, rng=np.random.default_rng(0), designs=["its"], replicas=99,
+                          at=[("day", "2020-07-19", "a law")]).findings
+    assert (first.test.label, first.test.target, second.test.target) == ("a law", "visits", "calls")
+    assert first.grade == second.grade and second.test.p_value < first.test.p_value

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import urllib.request
@@ -457,8 +458,8 @@ def sweep(
             res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
                             max_findings=max_findings, workers=workers, name=f.name, **options)
         except ValueError as exc:  # a column that does not exist, no dates
-            wrong = any(f"{g!r} is no group" in str(exc) or f"named {g!r}" in str(exc)
-                        for g in options["groups"] or ())
+            wrong = any(f"{g!r} is no group" in str(exc) or f"named {name!r}" in str(exc)
+                        for g in options["groups"] or () for name in (g, re.split(" *[<>=]", g)[0]))
             option = "--group" if wrong else (
                 "--units" if "dates" in str(exc) else
                 "--outcome" if "no usable column" in str(exc) else
