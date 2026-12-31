@@ -773,7 +773,8 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
                       model=model, method=method,
                       bins=bins, degree=degree, rng=rng, panel=panel)
     if not res.discoveries:
-        raise ValueError("no group whose treatment changed differently from the others'")
+        raise ValueError("; ".join(["no group whose treatment changed differently from the others'",
+                                    *res.notes]))
     rand = panel_randomization_test(ds, res, Q=q, rng=rng,
                                     scan_kwargs={"bins": bins, "degree": degree})
     top = res.discoveries[0]
@@ -804,6 +805,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         for d in res.top(int(budget["report_top_m"]))
     ]
     summary["degree"] = degree
+    summary["search_complete"], summary["search_notes"] = res.complete, res.notes
     summary["side_passed"] = side.passed
     # what a check says beyond passed / failed / None (not computable)
     summary["check_notes"] = {name: check.note for name, check in (

@@ -24,9 +24,13 @@ times per window width W. Audit repairs (docs/math_audit_final.md):
 * **How a group may be named** — by attributes that never change (region =
   north) or unit by unit. Both are searched; a group pays the logarithm of the
   number of groups of its size (``llr`` is net of it), so naming ten units
-  needs more evidence than naming one region. Sets of units, and grids of at
-  most ``_MAX_SETS`` attribute sets, are searched exhaustively at every date
-  and window: the answer does not depend on random restarts.
+  needs more evidence than naming one region. With the single-Delta statistic
+  the search needs no random restarts, as long as it is affordable: every set
+  of values of the smaller columns is tried, and those of the largest one in
+  the order of their own jump (:class:`_Groups`). When the columns can describe
+  too many groups for that, the same is done with fewer columns at a time, and
+  restarts look for the rest. The result then says that it is not
+  ``complete``, and why (``notes``).
 * **Item 19** — the observation model matches the treatment's type:
   ``model="auto"`` selects Bernoulli iff theta is binary in {0, 1};
   ``model="normal"`` remains forceable (thesis parity). The Bernoulli model
@@ -44,8 +48,10 @@ failed candidate is simply never selected.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from itertools import combinations
+from math import comb
 
 import numpy as np
 from scipy.special import gammaln
@@ -100,7 +106,9 @@ def resolve_default_model(model: str, method: str) -> str:
 _MAX_ALTERNATIONS = 20
 _TOL = 1e-12
 _MAX_INIT_REDRAWS = 100
-_MAX_SETS = 4096  # attribute grids with at most this many groups are enumerated
+_MAX_SETS = 4096  # attribute grids with at most this many groups are scored one by one
+_MAX_RUNS = 8e6  # larger ones in runs along one dimension, up to so many in all dates and windows
+_LEVEL_RUNS = 6000.0  # as many take the time that any set of columns costs at a date
 
 
 @dataclass
@@ -141,6 +149,8 @@ class SuDDDSResult:
     min_side: int = 3
     n_rho: int = 10
     exhaustive_max_values: int = 12
+    complete: bool = True  # every group that the columns can describe was tried at every date
+    notes: list[str] = field(default_factory=list)  # what the search left out, in words
 
     def top(self, m: int) -> list[DiDDiscovery]:
         return self.discoveries[:m]
@@ -269,10 +279,13 @@ def _alternate(
 ) -> tuple[SubsetState, float, float] | None:
     """One Algorithm 6 restart: alternate Alg 7 / Alg 8 until the LLR stalls.
 
-    Returns the best consistent ``(state, t0, llr)`` seen in this restart, or
+    Returns the best consistent ``(state, t0, net llr)`` seen in this restart, or
     ``None`` when no cutoff ever qualified (audit 12: the restart contributes
     nothing rather than scoring an empty side).
     """
+    # Net of the naming cost while it climbs. The double-beta scores do not compare with the
+    # rest: they would climb to the whole table, which costs nothing, and pay in the end.
+    net = method == "single_delta"
     best: tuple[SubsetState, float, float] | None = None
     prev_llr = -np.inf
     for _ in range(_MAX_ALTERNATIONS):
@@ -290,13 +303,16 @@ def _alternate(
             init=state,
             n_rho=n_rho,
             exhaustive_max_values=exhaustive_max_values,
+            cost=_log_choose if net else None,
         )
         if best is None or llr > best[2]:
             best = (state, t0, llr)
         if llr <= prev_llr + _TOL:
             break
         prev_llr = llr
-    return best
+    if best is None or net:
+        return best
+    return best[0], best[1], best[2] - _naming_cost(best[0].included)
 
 
 def _discovery_extras(
@@ -338,6 +354,30 @@ def _levels(panel: CategoricalPanel) -> list[CategoricalPanel]:
     names = [j for j, k in enumerate(panel.dim_sizes) if j != unit and k > panel.unit_values.size / 2]
     shared = [j for j in range(panel.m) if j not in (unit, *names)]
     return [panel.select(dims) for dims in (shared, *([j] for j in names), [unit]) if dims]
+
+
+def _sets(sizes: list[int]) -> float:
+    """How many groups can be formed from dimensions with so many values each."""
+    return float(np.prod([2.0 ** min(k, 30) - 1.0 for k in sizes]))  # 30: beyond any search
+
+
+def _runs(sizes: list[int]) -> float:
+    """How many of them :class:`_Groups` has to score per date to search them all."""
+    *rest, most = sorted(sizes)
+    every = _sets(sizes)
+    return every if rest and every <= _MAX_SETS else _sets(rest) * (2 * most - 1)
+
+
+def _narrower(level: CategoricalPanel, most: float) -> list[CategoricalPanel]:
+    """The level with only some of its dimensions, as many at a time as can all be searched."""
+    for few in range(level.m - 1, 0, -1):
+        if few > 1 and comb(level.m, few) * _LEVEL_RUNS > most:
+            continue
+        parts = [level.select(list(dims)) for dims in combinations(range(level.m), few)]
+        runs = sum(max(_runs(list(part.dim_sizes)), _LEVEL_RUNS) for part in parts)
+        if few == 1 or runs <= most:  # one at a time, always: the best is where the others start
+            return parts
+    return []
 
 
 def typical_step(panel: CategoricalPanel) -> float:
@@ -413,78 +453,152 @@ class Sides:
 
 @dataclass
 class _Groups:
-    """Every group that one level can name, as sets of profiles (exact search)."""
+    """The groups that one level can name, laid out so that all of them can be scored.
 
-    included: list[list[np.ndarray]]  # per group: the value masks
-    member: np.ndarray  # (S, P) bool
-    cost: np.ndarray  # (S,)
+    Every set of values of the dimensions ``dims`` is tried. Within each of these the values of
+    one more dimension, ``along``, are put in the order of their own jump, and the group is a run
+    from either end: splitting numbers into two clusters never takes one out of the middle. A
+    small grid needs no such order: ``along`` is None and ``width`` 1.
+    """
+
+    dims: list[int]
+    along: int | None
+    width: int  # number of values along
+    sets: list[np.ndarray]  # per dimension of ``dims``: its value sets, one per row
+    picks: np.ndarray  # (S, dims) which of them a set of groups has
+    member: np.ndarray  # (S, cells) 1.0 for the combinations of their values that belong to it
+    cost: np.ndarray  # (S,) of naming them
+    cell: np.ndarray  # (P,) combination of every profile
+    value: np.ndarray  # (P,) its value along
 
     @classmethod
-    def enumerate(cls, panel: CategoricalPanel) -> _Groups | None:
-        """All conjunctions of value sets, or None when there are too many."""
-        if panel.m == 0 or np.prod([2.0 ** min(k, 99) - 1.0 for k in panel.dim_sizes]) > _MAX_SETS:
+    def lay_out(cls, panel: CategoricalPanel, most: float) -> _Groups | None:
+        """``None`` when there are too many: ``most`` can be scored per date."""
+        sizes = list(panel.dim_sizes)
+        if panel.m == 0 or (panel.m > 1 and _runs(sizes) > max(most, _MAX_SETS)):
             return None
-        first = np.unique(panel.profile_id, return_index=True)[1]
-        sets = [_nonempty_value_subsets(k) for k in panel.dim_sizes]
-        picks = np.stack([g.ravel() for g in np.meshgrid(
-            *(np.arange(len(v)) for v in sets), indexing="ij")], axis=1)
-        member = np.ones((picks.shape[0], first.size), dtype=bool)
-        for j, v in enumerate(sets):
-            member &= v[picks[:, j]][:, panel.codes[first, j]]
-        included = [[v[i] for v, i in zip(sets, row, strict=True)] for row in picks]
-        return cls(included, member, np.array([_naming_cost(inc) for inc in included]))
+        along = None if panel.m > 1 and _sets(sizes) <= _MAX_SETS else int(np.argmax(sizes))
+        width = 1 if along is None else panel.dim_sizes[along]
+        dims = [j for j in range(panel.m) if j != along]
+        codes = panel.codes[np.unique(panel.profile_id, return_index=True)[1]]
+        cells, cell = np.unique(codes[:, dims], axis=0, return_inverse=True)
+        sets = [_nonempty_value_subsets(panel.dim_sizes[j]) for j in dims]
+        n = [len(v) for v in sets]
+        picks = np.indices(n).reshape(len(n), int(np.prod(n))).T
+        member, cost = np.ones((len(picks), len(cells))), np.zeros(len(picks))
+        for i, v in enumerate(sets):
+            member *= v[picks[:, i]][:, cells[:, i]]
+            cost += _log_choose(v.shape[1], v.sum(axis=1))[picks[:, i]]
+        value = np.zeros(len(codes), dtype=np.int64) if along is None else codes[:, along]
+        return cls(dims, along, width, sets, picks, member, cost, cell.reshape(-1), value)
+
+    def sums(self, C: np.ndarray, B: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The sums of C and B over each group and what it costs to name it, and ``rank``.
+
+        ``rank`` is the place of every value along in the order of its set of groups. A value
+        that nobody was seen with on both sides of the date (B = 0) comes last.
+        """
+        table = np.zeros((self.member.shape[1], self.width, 2))
+        table[self.cell, self.value] = np.column_stack([C, B])
+        slab = np.tensordot(self.member, table, axes=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            order = np.argsort(slab[..., 0] / slab[..., 1], axis=1, kind="stable")  # NaN: last
+        low = np.cumsum(np.take_along_axis(slab, order[..., None], axis=1), axis=1)
+        seen = (slab[..., 1] > 0.0).sum(axis=1)[:, None]
+        size = np.arange(1, self.width + 1)  # of a run from the low end; it leaves seen - size
+        price = _log_choose(self.width, np.arange(self.width + 1))
+        cost = [np.where(size < seen, price[size], 0.0) + self.cost[:, None],
+                price[np.maximum(seen - size, 0)] + self.cost[:, None]]
+        rank = np.empty_like(order)
+        np.put_along_axis(rank, order, np.arange(self.width)[None, :], axis=1)
+        return np.column_stack([
+            np.concatenate([low, low[:, -1:] - low[:, :-1]], axis=1).reshape(-1, 2),
+            np.concatenate([cost[0], cost[1][:, :-1]], axis=1).ravel()]), rank
+
+    def _run(self, groups: np.ndarray, rank: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Which set of values each of the groups has, and which values along."""
+        s, end = np.divmod(groups, 2 * self.width - 1)
+        end = end[:, None]
+        return s, np.where(end < self.width, rank[s] <= end, rank[s] > end - self.width)
+
+    def members(self, groups: np.ndarray, rank: np.ndarray) -> np.ndarray:
+        """(groups, P) which profiles belong to each of the groups."""
+        s, along = self._run(groups, rank)
+        return (self.member[s][:, self.cell] > 0.0) & along[:, self.value]
+
+    def state(self, group: int, rank: np.ndarray, B: np.ndarray) -> SubsetState:
+        """The value sets of one group. Values along that nobody was seen with are no part of it,
+        unless everybody who was seen is: then the column says nothing about the group."""
+        (s,), (along,) = self._run(np.array([group]), rank)
+        included = {j: v[i] for j, v, i in zip(self.dims, self.sets, self.picks[s], strict=True)}
+        if self.along is not None:
+            seen = np.bincount(self.value, B * self.member[s][self.cell], self.width) > 0.0
+            included[self.along] = along & seen if (seen & ~along).any() else np.ones_like(along)
+        return SubsetState(included=[included[j] for j in sorted(included)])
 
 
 def _exact_search(
     panel: CategoricalPanel, factory: MakeEvaluator, sides: Sides, W: float, min_side: int,
-    groups: _Groups | None,
+    groups: _Groups,
 ) -> list[tuple[float, SubsetState, float]]:
-    """The best group at every date: ``(net llr, state, t0)``, no random restarts.
-
-    ``groups=None`` stands for all sets of values of a single dimension. The best
-    one is then a prefix of the values ordered by their own jump, because splitting
-    numbers into two clusters never takes one out of the middle.
-    """
+    """The best group at every date: ``(net llr, state, t0)``, no random restarts."""
     pid = panel.profile_id
     out = []
     for T0 in np.unique(panel.t)[1:]:
         _ev, ws, prio = factory(float(T0))
-        C, B = prio.C_tilde, prio.B_tilde
-        seen = np.flatnonzero(B > 0.0)
-        if seen.size < 2:
-            continue
-        rows = np.column_stack([C, B, *(np.bincount(pid[g], minlength=C.size)
-                                        for g in (ws.g0, ws.g1)), sides.at(T0, W)])
-        if groups is None:
-            order = seen[np.argsort(C[seen] / B[seen], kind="stable")]
-            part = np.cumsum(rows[order], axis=0)[:-1]
-        else:
-            part, cost = groups.member[:, seen].astype(float) @ rows[seen], groups.cost
-        total = rows[seen].sum(axis=0)
-        c, b, n0, n1 = part[:, :4].T
-        llr = split_llr(c, b, total[0], total[1])
-        moved, rest = sides.moves(part[:, 4:], total[4:])
-        fits = (np.minimum(n0, n1) >= min_side) & (llr > 0.0)
-        if groups is None:  # either end of the order may be the treated one
-            flip = rest > moved
-            fits = (llr > 0.0) & np.where(
-                flip, np.minimum(total[2] - n0, total[3] - n1) >= min_side, fits)
-            size = np.arange(1, order.size)  # units not seen on both sides belong to neither end
-            cost = _log_choose(panel.dim_sizes[0], np.where(flip, order.size - size, size))
-        else:
-            fits &= moved >= rest
-        if not fits.any():
-            continue
-        best = int(np.argmax(np.where(fits, llr - cost, -np.inf)))
-        if groups is None:
-            inc = np.zeros(panel.dim_sizes[0], dtype=bool)
-            named = order[best + 1:] if flip[best] else order[: best + 1]
-            inc[panel.codes[np.unique(pid, return_index=True)[1][named], 0]] = True
-            state = SubsetState(included=[inc])
-        else:
-            state = SubsetState(included=groups.included[best])
-        out.append((float(llr[best] - cost[best]), state, float(T0)))
+        use = prio.B_tilde > 0.0  # seen on both sides of the date
+        C, B = np.where(use, prio.C_tilde, 0.0), np.where(use, prio.B_tilde, 0.0)
+        part, rank = groups.sums(C, B)
+        llr = split_llr(part[:, 0], part[:, 1], C.sum(), B.sum())
+        net = np.where(llr > 0.0, llr - part[:, 2], -np.inf)
+        rows = np.column_stack([*(np.bincount(pid[g], minlength=C.size) for g in (ws.g0, ws.g1)),
+                                sides.at(T0, W)]) * use[:, None]
+        total = rows.sum(axis=0)
+        for some in _from_the_best(net):
+            part = groups.members(some, rank) @ rows
+            moved, rest = sides.moves(part[:, 2:], total[2:])
+            fits = np.flatnonzero((part[:, :2].min(axis=1) >= min_side) & (moved >= rest))
+            if fits.size:
+                best = int(some[fits[0]])
+                out.append((float(net[best]), groups.state(best, rank, B), float(T0)))
+                break
     return out
+
+
+def _from_the_best(net: np.ndarray, at_once: int = 64) -> Iterator[np.ndarray]:
+    """The groups that jumped, in the order of their score; mostly the first few are enough."""
+    if net.size > at_once:
+        some = np.sort(np.argpartition(-net, at_once)[:at_once])
+        yield some[np.argsort(-net[some], kind="stable")][: np.count_nonzero(net[some] > -np.inf)]
+    order = np.argsort(-net, kind="stable")[: np.count_nonzero(net > -np.inf)]
+    yield from (order[i : i + at_once] for i in range(0, order.size, at_once))
+
+
+def _first_start(level: CategoricalPanel, method: str, found: list[tuple]) -> SubsetState | None:
+    """Where the first restart begins: at the best group found so far with fewer dimensions.
+
+    The other methods begin with the whole table (thesis practice). Against the rest it is worth
+    nothing, because there is no rest.
+    """
+    included = [np.ones(k, dtype=bool) for k in level.dim_sizes]
+    if method != "single_delta":
+        return SubsetState(included=included)
+    found = [rec for rec in found if set(rec[3].dim_names) <= set(level.dim_names)]
+    if not found:
+        return None
+    _llr, _mask, state, narrow, *_ = max(found, key=lambda rec: rec[0])
+    for name, inc in zip(narrow.dim_names, state.included, strict=True):
+        included[level.dim_names.index(name)] = inc
+    return SubsetState(included=included)
+
+
+def _not_complete(level: CategoricalPanel, few: int, restarts: int) -> str:
+    """What the search of a level with too many groups may have missed."""
+    tried = {0: "Groups were", 1: "All groups that one of them describes were tried, others were"}
+    return (f"search not complete: {', '.join(level.dim_names)} can describe too many groups to "
+            "try them all. " + tried.get(few, f"All groups that at most {few} of them describe "
+                                         "were tried, others were")
+            + f" looked for from {restarts} starting points only, so a better one may exist")
 
 
 def suddds_scan(
@@ -507,13 +621,14 @@ def suddds_scan(
 
     Outer loop over ``windows`` (``None`` -> :func:`default_windows`) and over
     the ways to name a group (:func:`_levels`). With ``method="single_delta"``
-    sets of units and small attribute grids are searched exhaustively at every
-    date. Larger grids and the other methods use ``restarts`` restarts —
-    restart 0 initializes ``s = D`` (thesis practice), later restarts draw each
-    dimension's value mask i.i.d. Bernoulli(1/2) from ``rng``, redrawing until
-    the record mask is nonempty — and each restart alternates
-    :func:`optimize_t0` (Alg 7) and :func:`natex.did.mdss.mdss_optimize`
-    (Alg 8) until the LLR stops improving (> 1e-12) or 20 alternations.
+    every group is tried at every date where that is affordable. Where it is
+    not, and with the other methods, there are ``restarts`` restarts: the first
+    begins with the best group of fewer dimensions (``s = D`` in the other
+    methods, thesis practice), later ones draw each dimension's value mask
+    i.i.d. Bernoulli(1/2) from ``rng``, redrawing until the record mask is
+    nonempty — and each restart alternates :func:`optimize_t0` (Alg 7) and
+    :func:`natex.did.mdss.mdss_optimize` (Alg 8) until the LLR stops improving
+    (> 1e-12) or 20 alternations.
 
     Every optimum with a comparison group whose own policy moved less is
     recorded, deduped on ``(mask bytes, t0)`` keeping the max LLR, and ranked
@@ -568,38 +683,42 @@ def suddds_scan(
             raise ValueError(f"every window must be a finite positive width, got {W}")
 
     sigma2 = background.sigma2 if background.sigma2 is not None else np.ones(panel.n)
-    # (net llr, mask, state, level, t0, W, extras) of every optimum (audit item 11)
-    records: list[tuple[float, np.ndarray, SubsetState, CategoricalPanel, float, float, dict]] = []
+    levels: list[tuple[CategoricalPanel, _Groups | None]] = []
+    notes, most = [], _MAX_RUNS / max((np.unique(panel.t).size - 1) * len(windows), 1)
     for level in _levels(panel):
-        groups = _Groups.enumerate(level) if method == "single_delta" and level.m > 1 else None
-        exact = method == "single_delta" and (level.m == 1 or groups is not None)
+        groups = _Groups.lay_out(level, most) if method == "single_delta" else None
+        few = _narrower(level, most) if groups is None and method == "single_delta" else []
+        levels += [*((part, _Groups.lay_out(part, most)) for part in few), (level, groups)]
+        if groups is None and level.m:
+            notes.append(_not_complete(level, few[0].m if few else 0, restarts))
+
+    # (net llr, mask, state, level, t0, W, extras, factory) of every optimum (audit item 11)
+    records: list[tuple] = []
+    for level, groups in levels:
         sides = Sides(level, level.profile_id, sigma2)
         for W in windows:
             factory = _evaluator_factory(level, background, resolved_model, method, W)
             found: list[tuple[float, SubsetState, float, dict]] = []
-            if exact:
+            if groups is not None:
                 found = [(llr, state, t0, {}) for llr, state, t0 in _exact_search(
                     level, factory, sides, W, min_side, groups)]
-            for restart in range(0 if exact else restarts):
-                state = (
-                    SubsetState(included=[np.ones(k, dtype=bool) for k in level.dim_sizes])
-                    if restart == 0 else _random_init(level, rng)
-                )
+            for restart in range(restarts if groups is None else 0):
+                state = None if restart else _first_start(
+                    level, method, [rec for rec in records if rec[5] == W])
                 local = _alternate(
-                    level, factory, method, state, W, rng, min_side, n_rho, exhaustive_max_values
+                    level, factory, method, state or _random_init(level, rng), W, rng, min_side,
+                    n_rho, exhaustive_max_values
                 )
                 if local is None:
                     continue  # no qualifying cutoff in this restart (audit 12)
                 state, t0, llr = local
                 rows, inside = sides.at(t0, W), np.unique(level.profile_id[state.mask(level)])
                 (moved,), (rest,) = sides.moves(rows[inside].sum(axis=0)[None], rows.sum(axis=0))
-                if moved >= rest and llr > 0.0:  # False without a comparison group (NaN)
-                    cost = _naming_cost(state.included)
-                    found.append((llr - cost, state, t0, {"restart": restart}))
-            for llr, state, t0, extras in found:
-                mask = state.mask(level)
-                extras |= _discovery_extras(factory, method, resolved_model, mask, t0)
-                records.append((llr, mask, state, level, t0, W, extras))
+                jumps = llr + _naming_cost(state.included) > 0.0
+                if jumps and moved >= rest:  # False without a comparison group (NaN)
+                    found.append((llr, state, t0, {"restart": restart}))
+            records += [(llr, state.mask(level), state, level, t0, W, extras, factory)
+                        for llr, state, t0, extras in found]
 
     # Dedup identical (mask bytes, t0) keeping the max LLR, then rank. The same group under
     # two names scores the same up to rounding: the first way to name it stays.
@@ -618,9 +737,9 @@ def suddds_scan(
             llr=llr,
             model=resolved_model,
             method=method,
-            extras=extras,
+            extras=extras | _discovery_extras(factory, method, resolved_model, mask, t0),
         )
-        for llr, mask, state, level, t0, W, extras in ranked
+        for llr, mask, state, level, t0, W, extras, factory in ranked
     ]
     return SuDDDSResult(
         discoveries=discoveries,
@@ -634,4 +753,6 @@ def suddds_scan(
         min_side=min_side,
         n_rho=n_rho,
         exhaustive_max_values=exhaustive_max_values,
+        complete=all(groups is not None for level, groups in levels if level.m),
+        notes=notes,
     )

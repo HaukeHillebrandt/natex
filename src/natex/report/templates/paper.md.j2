@@ -87,6 +87,9 @@ Verdict on discontinuities: **{{ verdict.status }}**: {{ verdict.reason }}.
 {% else %}
 * {{ best.subset_label }}: {{ best.subset }}.
 * Intervention time T0 = {{ best.t0 }}; scan window = {{ best.window }}.
+{% for note in best.search_notes %}
+* {{ note }}.
+{% endfor %}
 {% endif %}
 {% endif %}
 {% if effects_rows %}

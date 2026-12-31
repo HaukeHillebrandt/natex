@@ -1563,7 +1563,7 @@ def _discover_did(
     studentized :func:`natex.did.effects.tau_randomization_test` for each of
     the dd/synthetic/gess controls. The results bundle always reports what was
     searched (windows grid, restarts, method, model, dims, bin counts —
-    spec 6b obligation).
+    spec 6b obligation) and what was left out.
     """
     if time is None:
         typer.echo("--design did requires --time COLUMN (the panel time variable)")
@@ -1589,6 +1589,8 @@ def _discover_did(
         ds, windows=_widths(windows), restarts=restarts, model=model, method=method,
         bins=bins, degree=degree, rng=rng, panel=panel,
     )
+    for note in res.notes:
+        typer.echo(note)
     if not res.discoveries:
         typer.echo("no qualifying discovery (no cutoff had two-sided support); nothing to report")
         raise typer.Exit(code=1)
@@ -1655,6 +1657,7 @@ def _discover_did(
                     "method": res.method, "model": res.model,
                     "dims": list(panel.dim_names),
                     "bin_counts": dict(zip(panel.dim_names, panel.dim_sizes)),
+                    "complete": res.complete, "notes": res.notes,
                 },
             },
         }

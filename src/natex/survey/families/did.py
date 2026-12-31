@@ -499,7 +499,7 @@ def _searched_policies(
     if not_scanned:
         caveats.append(f"take-up was searched in the first {MAX_SCANS} columns only, not in "
                        f"{', '.join(not_scanned)}")
-    scans, found = [], {}
+    scans, found, left_out = [], {}, {}
     for column in columns:
         frame = df[[*attributes, unit, column]].assign(**{s.time: s.t})
         spec = DatasetSpec(treatment=column, outcome=None, forcing=[], covariates=attributes,
@@ -517,11 +517,14 @@ def _searched_policies(
                       "quiet_before": b["anticipation_passed"]})
         if b["side_passed"] is False:
             caveats.append(f"{column} in {where}: {b['check_notes']['side']}")
+        for note in b["search_notes"]:
+            left_out.setdefault(note, []).append(column)
         inside = np.ones(len(df), dtype=bool)
         for k, vs in b["subset_values"].items():
             inside &= df[k].isin(vs).to_numpy()
         on = np.where(df[unit].notna(), (inside & (s.t >= b["t0"])).astype(float), np.nan)
         found[column] = Policy(f"change in {column}", column, unit, on)
+    caveats += [f"{', '.join(searched)}: {note}" for note, searched in left_out.items()]
     corrected, _ = holm({r["column"]: r["p_value"] for r in scans if "p_value" in r})
     for r in scans:
         r["corrected_p"] = corrected.get(r["column"])

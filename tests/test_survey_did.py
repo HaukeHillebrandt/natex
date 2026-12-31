@@ -1345,6 +1345,19 @@ def test_bad_years_for_everybody_leave_open_whose_take_up_changed():
         assert len(doubts) == (size > 0) and all(c.startswith("voucher in state = ") for c in doubts)
 
 
+def test_a_take_up_that_could_not_be_searched_completely_says_so():
+    d, rng = panel(effect=0.0), np.random.default_rng(1)
+    d["voucher"] = 0.5 * d["law"] + rng.normal(0, 0.05, len(d))
+    names = d["state"].unique()
+    for column in ("river", "party", "coast"):  # with twelve values each for the 24 states
+        values = rng.permutation(24) % 12
+        d[column] = d["state"].map({s: f"{column}{v:02d}" for s, v in zip(names, values)})
+    r = run_family(d[["state", "year", "voucher", "wage", "river", "party", "coast"]], "did",
+                   treatment="voucher", q=19)
+    said = [c for c in r.diagnostics["caveats"] if "search not complete" in c]
+    assert len(said) == 1 and said[0].startswith("voucher: search not complete: ")
+
+
 @pytest.mark.parametrize("seed", [234, 151, 55, 94])
 def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
     """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own

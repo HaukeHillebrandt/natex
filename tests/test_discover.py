@@ -902,6 +902,19 @@ def test_did_names_the_adopters_and_their_effect_under_the_default_budget():
         assert effect["tau"] == pytest.approx(4.0, abs=0.7) and effect["p"] <= 0.01
     # years without the unrelated survey count too
     assert rec.n_rows_used == len(df)
+    assert rec.summary["search_complete"] is True
+
+
+def test_did_says_when_it_could_not_try_every_group():
+    df, rng = _states(), np.random.default_rng(0)
+    for column in ("river", "party", "coast"):  # with 13 values each
+        df[column] = [f"{column}{v:02d}" for v in np.repeat(rng.permutation(26) % 13, 16)]
+    for columns in ([], ["river", "party", "coast"]):
+        ds = Dataset(df, DatasetSpec(treatment="wage", outcome=None, forcing=[],
+                                     covariates=columns, time="year", unit="state"))
+        found = discover(ds, design="did", rng=rng, budget={"q": 4}).best().summary
+        assert found["search_complete"] is (columns == [])
+        assert [n[:19] for n in found["search_notes"]] == ["search not complete"] * bool(columns)
 
 
 def test_every_searched_policy_counts_in_the_correction():

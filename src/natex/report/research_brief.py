@@ -31,6 +31,7 @@ from natex.report.paper import (
     _subset_label,
     _validation_block,
 )
+from natex.words import capitalized
 
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
@@ -158,6 +159,7 @@ def _design_lines(cfg: dict) -> list[str]:
             f"- {_subset_label(summ)}: {_subset(summ)}",
             f"- Onset T0 = {_full(summ.get('t0'), clock=True)}; "
             f"window = {_full(summ.get('window'))}",
+            *(f"- {capitalized(note)}" for note in summ.get("search_notes") or []),
         ]
     kind = ("Exact p" if _exact_p(summ) else
             "Monte Carlo p" if cfg.get("p_corrected") is None else "p")

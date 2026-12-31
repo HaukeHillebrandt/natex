@@ -651,6 +651,32 @@ def test_discover_did_says_when_it_is_not_clear_who_changed(shared, tmp_path):
         assert ("or all the others the other way round (not clear)" in text) == bool(shared)
 
 
+def test_discover_did_says_when_it_could_not_try_every_group(tmp_path):
+    """Three columns of 16 values can describe more groups than anybody can try. Random starts
+    took over without a word, and "nothing found" looked like a complete answer."""
+    pytest.importorskip("jinja2")
+    rng, csv, out = np.random.default_rng(0), tmp_path / "doses.csv", tmp_path / "out"
+    shop, year = np.repeat(np.arange(48), 8), np.tile(np.arange(2000, 2008), 48)
+    table = pd.DataFrame({"shop": [f"s{i:02d}" for i in shop], "year": year,
+                          "dose": rng.normal(size=384) + 4.0 * ((shop < 6) & (year >= 2004)),
+                          **{c: [f"{c}{v:02d}" for v in rng.permutation(48)[shop] % 16]
+                             for c in ("chain", "town", "owner")}})
+    for few, columns in ((False, "chain,town,owner,shop"), (True, "chain,shop")):
+        table.to_csv(csv, index=False)
+        result = CliRunner().invoke(app, [
+            "discover", str(csv), "--design", "did", "--treatment", "dose", "--time", "year",
+            "--unit", "shop", "--covariates", columns, "--q", "4", "--seed", "0", "--out", str(out)])
+        assert result.exit_code == 0, result.output
+        searched = json.loads((out / "results.json").read_text())["did"]["searched"]
+        assert searched["complete"] is few and len(searched["notes"]) == (not few)
+        words = "search not complete: chain, town, owner can describe too many groups"
+        assert (words in result.output) == (not few)
+        for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+            assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
+            text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+            assert (words[1:] in text) == (not few)
+
+
 def test_a_did_check_without_a_p_value_says_why(tmp_path):
     """One year before the law: no earlier jump can be looked for. The command said "None" and
     the paper showed a dash."""

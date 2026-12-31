@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
+from natex.did import suddds
 from natex.did.panel import build_panel
 from natex.did.statistics import double_beta_llr_masks, window_stats
 from natex.did.suddds import Sides, default_windows, optimize_t0, suddds_scan
@@ -519,3 +520,55 @@ def test_the_answer_does_not_depend_on_the_random_seed():
     ds = unit_panel(policy, 1, a=codes[0], b=codes[1], c=np.arange(26) % 4)
     runs = [fingerprint(scan(ds, seed)) for seed in range(3)]
     assert runs[0] == runs[1] == runs[2] and len(runs[0]) > 5
+
+
+# ---------------------------------------------------------------------------
+# more possible groups than can be tried one by one
+# ---------------------------------------------------------------------------
+
+
+def table_of(sizes, hit, seed: int = 0, jump: float = 12.0, n: int | None = None):
+    """Columns a, b, ... with so many values each. The policy of the rows of ``hit`` jumps in
+    2013; without ``n`` there is one unit for each combination, else n units at random."""
+    if n is None:
+        codes = np.indices(sizes).reshape(len(sizes), -1)
+    else:
+        codes = np.random.default_rng(seed + 100).integers(0, np.array(sizes)[:, None], (len(sizes), n))
+    names = {c: np.char.add(c, v.astype(str)) for c, v in zip("abcdefghijklmnop", codes)}
+    treated = hit(*codes)
+    return unit_panel(lambda u, y, rng: rng.normal(0, 1, u.size) + jump * (treated[u] & (y >= 2013)),
+                      seed, codes.shape[1], 24, **names)
+
+
+@pytest.mark.parametrize("sizes", [(9, 4), (9, 5), (12, 4), (30, 9), (50, 4)])
+def test_one_cell_of_a_large_grid_is_found_whatever_the_seed(sizes):
+    # From 4,096 possible groups on, random starts used to miss it in 7 to 10 of 10 tables.
+    ds = table_of(sizes, lambda a, b: (a == 2) & (b == 1))
+    for seed in range(2):
+        found = scan(ds, seed)
+        assert found.discoveries[0].subset_values == {"a": ["a2"], "b": ["b1"]}
+        assert found.discoveries[0].t0 == 2013 and found.complete and found.notes == []
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_runs_of_ordered_values_miss_no_better_group(seed, monkeypatch):
+    # Two groups changed, and noise is large: the best group is no neat rectangle.
+    ds = table_of((6, 3, 2), lambda a, b, c: (a < 2) & (b == 1) | (a == 4) & (c == 1), seed, 1.0)
+    monkeypatch.setattr(suddds, "_log_choose", lambda n, k: np.zeros(np.broadcast(n, k).shape))
+    every = scan(ds).discoveries[0]
+    monkeypatch.setattr(suddds, "_MAX_SETS", 0)
+    run = scan(ds).discoveries[0]
+    assert (run.llr, run.t0) == pytest.approx((every.llr, every.t0))
+
+
+@pytest.mark.parametrize(("sizes", "tried"), [((4,) * 12, "that one of them describes"),
+                                              ((5,) * 6, "that at most 2 of them describe")])
+def test_a_search_that_cannot_try_every_group_says_so(sizes, tried):
+    ds = table_of(sizes, lambda a, b, *_: (a == 0) & (b == 0), n=200, jump=3.0)
+    found = scan(ds)
+    assert found.discoveries[0].subset_values == {"a": ["a0"], "b": ["b0"]}
+    assert not found.complete and len(found.notes) == 1
+    names = ", ".join("abcdefghijkl"[: len(sizes)])
+    assert found.notes[0].startswith(f"search not complete: {names} can describe too many groups")
+    assert f"All groups {tried} were tried" in found.notes[0]
+    assert "8 starting points" in found.notes[0]

@@ -110,6 +110,9 @@ configuration & source & status & max LLR & p-value & discoveries & verdict \\
 {% else %}
 \item {{ best.subset_label }}: {{ best.subset | texesc }}.
 \item Intervention time $T_0$ = {{ best.t0 | texesc }}; scan window = {{ best.window | texesc }}.
+{% for note in best.search_notes %}
+\item {{ note | texesc }}.
+{% endfor %}
 {% endif %}
 \end{itemize}
 {% endif %}

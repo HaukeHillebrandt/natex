@@ -116,6 +116,8 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "anticipation_passed": anticipation,
             "side_passed": validation.get("side_passed"),
             "check_notes": validation.get("check_notes") or {},
+            "search_complete": (did.get("searched") or {}).get("complete"),
+            "search_notes": (did.get("searched") or {}).get("notes") or [],
             "effects": did.get("effects") or {},
         }
     elif isinstance(payload.get("scan"), dict):

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 from natex.data.parse import decimal_year_to_date
 from natex.discover import reported_outcome
 from natex.report.bundle import best_config
-from natex.words import MINUS, exact_number, format_number, is_short
+from natex.words import MINUS, capitalized, exact_number, format_number, is_short
 
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
@@ -523,6 +523,7 @@ def _best_block(cfg: dict) -> dict:
         best["subset_label"] = _subset_label(summ)
         best["t0"] = _full(summ.get("t0"), clock=True)
         best["window"] = _full(summ.get("window"))
+        best["search_notes"] = [capitalized(note) for note in summ.get("search_notes") or []]
     return best
 
 
