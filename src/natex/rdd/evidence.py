@@ -25,7 +25,8 @@ import pandas as pd
 from scipy import stats
 
 from natex.data.parse import dates_to_decimal_years, decimal_year_to_date
-from natex.estimate.local2sls import OutcomeJump, as_numbers, outcome_jump, unmeasured
+from natex.estimate.held import as_numbers
+from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
 from natex.rdd.roles import numbers_rows, one_measure, steady
 from natex.rdd.search import ALPHA, MIN_SIDE, MOST_ROWS, Boundary, plane
 from natex.sweep.columns import format_number

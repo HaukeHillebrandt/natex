@@ -697,6 +697,20 @@ def test_a_declared_covariate_is_held_constant(role, tmp_path):
     assert (np.std(shown["gpa" + " (talent held constant)" * said]) < 1.0) == said
 
 
+@pytest.mark.parametrize("role", ["covariate", "ignore"])
+def test_an_older_column_enters_the_background_of_the_search(role, tmp_path):
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"size": rng.uniform(0, 100, 900).round(2), "need": rng.normal(size=900)})
+    df["grant"] = 2 * df["need"] + 0.8 * (df["size"] >= 60) + 0.5 * rng.normal(size=900)
+    df["result"] = df["grant"] + rng.normal(size=900)
+    found = look(df, tmp_path, roles={"size": "forcing", "need": role}, treatment="grant",
+                 outcomes=("result",))
+    said = any("cutoffs of grant were searched with need held constant" in c
+               for c in found.diagnostics["caveats"])
+    assert said == (role == "covariate") == (found.status == "credible"), found.reason
+    assert found.diagnostics["designs"][0]["where"].startswith("size = 60") or not said
+
+
 def income_limit(effect, seed, n=500):
     """A subsidy below an income of 45, with the columns that people compute from incomes."""
     rng = np.random.default_rng(seed)

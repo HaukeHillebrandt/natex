@@ -32,6 +32,7 @@ from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel, fixed_attributes
 from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.estimate.held import as_numbers
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
@@ -630,8 +631,10 @@ class _Discontinuities:
     def _search(self, treatment: str, forcing: list[str]) -> Search:
         t, unit = self._column(treatment), self._unit(treatment, forcing)
         vs = [self._variable(z) for z in forcing]
+        fixed = self._fixed(treatment, *forcing)
+        held = as_numbers(self.frame[fixed])[0] if fixed else None
         if len(vs) == 1:
-            return search_along(vs[0], t, unit, self.rng, self.replicas)
+            return search_along(vs[0], t, unit, self.rng, self.replicas, held)
         known = {z: [b.cutoff for b in self.search(treatment, [z]).tests if b.p_value <= ALPHA]
                  for z in forcing}
         rules = [b for (other, _), done in self.searches.items() if other == treatment
@@ -641,17 +644,26 @@ class _Discontinuities:
             return Search(note=f"{place(rules[0])[0]} alone decides {treatment}, so nothing is "
                                "left for several variables together")
         return search_across(vs, t, unit, self.rng, self.replicas, self.k, known,
-                             [ids for _, ids in self.groups[treatment]], self.most_rows)
+                             [ids for _, ids in self.groups[treatment]], self.most_rows, held)
 
-    def samples(self) -> list[str]:
-        """Which treatments were not searched in all rows, and how many were looked at."""
+    def _fixed(self, *used: str) -> list[str]:
+        """Columns that somebody declared as fixed before the treatment, but for those in use."""
+        return [c for c, role in self.roles.items() if role == "covariate" and c not in used]
+
+    def notes(self) -> list[str]:
+        """Which treatments were not searched in all rows, or not as they are in the table."""
         rows: dict[str, tuple[int, int]] = {}
+        freed: dict[str, None] = {}
         for (treatment, _), s in self.searches.items():
             if s.looked is not None:
                 rows[treatment] = max(rows.get(treatment, (0, 0)), (s.n_rows, s.looked))
-        return [f"{treatment}: the searches over several running variables together looked at "
-                f"{looked:,} of {n:,} rows, drawn at random, so a small jump may have been missed"
-                for treatment, (n, looked) in rows.items()]
+            freed |= {treatment: None} if s.freed else {}
+        out = [f"{treatment}: the searches over several running variables together looked at "
+               f"{looked:,} of {n:,} rows, drawn at random, so a small jump may have been missed"
+               for treatment, (n, looked) in rows.items()]
+        return out + ([f"cutoffs of {all_of(list(freed))} were searched with "
+                       f"{all_of(self._fixed())} held constant, because these columns are declared "
+                       "as fixed before the treatment"] if freed else [])
 
     def examine(self) -> list[Design]:
         """Pass 2: correct over every place tested, then examine the places that survive.
@@ -690,7 +702,7 @@ class _Discontinuities:
     def _examine(self, treatment: str, b: Boundary, unit: np.ndarray | None,
                  rule: str | None) -> Design:
         running = [v.key for v in b.running]
-        fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
+        fixed = self._fixed(treatment, *running)
         outcomes, others, repeats, said = [], [], {}, {}
         apart = other_values(self.frame, treatment)
         category = made_from(treatment, self.frame.columns)
@@ -1141,7 +1153,7 @@ def discover(
             f"{t}: pairs were formed of the {MOST_PAIRED} running variables that go most with it. "
             f"Searched only alone and all together: {all_of(rest)}"
             for t, rest in (role_space or {}).get("not_paired", {}).items()
-        ] + rdd.samples(),
+        ] + rdd.notes(),
         # Role-space coverage (always present): what was enumerated beyond the
         # bound spec and what was excluded, with reasons, never silent.
         "role_space": (

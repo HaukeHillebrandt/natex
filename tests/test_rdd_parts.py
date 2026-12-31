@@ -9,7 +9,8 @@ import pandas as pd
 import pytest
 from scipy.special import expit
 
-from natex.estimate.local2sls import as_numbers, outcome_jump, ratio_interval
+from natex.estimate.held import as_numbers
+from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import STRONG, _apart, _maybe_a_result, place
 from natex.rdd.roles import (
     copies,
@@ -367,6 +368,37 @@ def test_groups_that_differ_in_several_columns_are_recognised():
 
 
 # -- the search -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("columns, jump", [(1, 0.5), (1, 0.0), (2, 1.1)])
+def test_a_column_older_than_the_treatment_no_longer_hides_a_cutoff(columns, jump):
+    """The paper lets every column into the background. When an older column explained most of a
+    treatment, natex found 0 of 24 cutoffs without it, and 15 with it held constant."""
+    right, clear = np.zeros(2), np.zeros(2)
+    for rng, _ in draws(700, 12):
+        z, older = rng.random((700, columns)), rng.normal(size=700)
+        t = older + jump * (z.sum(axis=1) >= columns / 2) + 0.5 * rng.normal(size=700)
+        vs = [numeric(f"z{j}", v) for j, v in enumerate(z.T)]
+        search = search_along if columns == 1 else search_across
+        for i, held in enumerate((None, older[:, None])):
+            found = search(*(vs if columns == 1 else [vs]), t, None, rng, 99, held=held)
+            assert found.freed == (held is not None)
+            best = min(found.tests, key=lambda b: max(b.p_value, b.p_sharp), default=None)
+            if best is not None and max(best.p_value, best.p_sharp) <= 0.05:
+                clear[i] += 1
+                right[i] += abs(best.normal @ (best.center - 0.5)) < 0.1
+    if jump:
+        assert right[1] >= 6 and right[1] >= right[0] + 5
+    else:
+        assert clear[1] <= 1
+
+
+def test_a_rule_and_a_small_table_are_searched_as_they_are():
+    rng = np.random.default_rng(0)
+    x, older = rng.uniform(0, 100, 300), rng.normal(size=(300, 40))
+    rule = search_along(numeric("x", x), (x >= 60) * 1.0, None, rng, held=older[:, :1])
+    assert not rule.freed and rule.tests[0].rule and rule.tests[0].above == 1.0
+    assert not search_along(numeric("x", x), older[:, 0] + (x >= 60), None, rng, held=older).freed
 
 
 def test_a_fuzzy_cutoff_is_found_where_it_is():
