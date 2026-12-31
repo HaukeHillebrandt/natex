@@ -559,6 +559,7 @@ class Pair:
     fit: float = float("nan")  # how much of the gap a step at this date explains
     checks: str = ""
     reason: str | None = None
+    asked: bool = True  # False for a second answer to one question
     test: Test | None = None
     table: ColumnTable | None = None  # the rows it was estimated from, if not all
     rng: np.random.Generator | None = None
@@ -593,7 +594,7 @@ class Pair:
                 float(np.nan_to_num(self.p_value, nan=1.0)))
 
     def row(self) -> dict:
-        hidden = ("test", "table", "rng", "finding", "source", "reachable_p", "fit")
+        hidden = ("test", "table", "rng", "finding", "source", "reachable_p", "fit", "asked")
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
@@ -1070,25 +1071,34 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
     who = pd.Series(np.arange(len(df))) if not s.units else df[
         max(s.units, key=lambda u: df[u].nunique())]
     pairs = []
-    done = {(f.test.group, f.test.target, f.test.kind): f for f in found.findings}
-    for t in found.tests.itertuples():
-        if not isinstance(t.group, str) or getattr(t, "stage", "search") != "search":
-            continue
+
+    def add(t: Test, f: Finding | None, asked: bool) -> None:
         v, g = found.table[t.target], found.table[t.group]
         if v.source in s.reading.cut_from.get(g.source, ()):
-            continue
+            return
         n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
-        f = done.get((t.group, t.target, t.kind))
-        test = f.test if f is not None else Test(**{k: getattr(t, k) for k in COLUMNS})
-        size = _size(s, v, test, f.effect) if f is not None else {}
         pairs.append(Pair(
             policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,
             date=s.when(t.cutoff) if np.isfinite(t.cutoff) else "",
             kind="level" if t.kind == "jump" else "trend",
-            judged_by="how much the gap moves at other dates", **size,
+            judged_by="how much the gap moves at other dates",
+            **({} if f is None else _size(s, v, t, f.effect)),
             p_value=t.p_value, corrected_p=t.q_value,
-            reason=t.reason if isinstance(t.reason, str) else None,
-            n_treated=n1, n_control=n0, finding=f, test=test, rng=rng.spawn(1)[0]))
+            reason=t.reason if isinstance(t.reason, str) else None, asked=asked,
+            n_treated=n1, n_control=n0, finding=f, test=t, rng=rng.spawn(1)[0]))
+
+    told: dict[tuple, list[Finding]] = {}  # a group may break twice, or together with others
+    for f in found.findings:
+        told.setdefault((f.test.group, f.test.target, f.test.kind), []).append(f)
+    for t in found.tests.itertuples():
+        if isinstance(t.group, str) and t.stage == "search" and not isinstance(t.between, tuple):
+            first, *more = told.pop((t.group, t.target, t.kind), [None])
+            add(Test(**{k: getattr(t, k) for k in COLUMNS}) if first is None else first.test,
+                first, True)
+            for f in more:
+                add(f.test, f, False)
+    for f in (f for more in told.values() for f in more):
+        add(f.test, f, False)
     return found.table, pairs
 
 
@@ -1126,6 +1136,10 @@ def _figure_data(table: ColumnTable, df: pd.DataFrame, s: Setting, p: Pair) -> d
         out["unit_effects"] = {"unit": [str(ids[1][i]) for i in who], "treated": treated,
                                "effect": changes}
     return out
+
+
+def _asked(pairs: list[Pair]) -> int:
+    return sum(p.asked for p in pairs)
 
 
 def _key_numbers(p: Pair, n_pairs: int) -> dict:
@@ -1218,9 +1232,10 @@ def _verdict(
         return "inconclusive", nobody + (
             "the table is too short or too small to search for a group that broke away"
             if s.units or r.groups else "no column names groups that could be compared")
-    tried = "1 pair tried" if len(pairs) == 1 else f"{len(pairs)} pairs tried"
+    n = _asked(pairs)
+    tried = "1 pair tried" if n == 1 else f"{n} pairs tried"
     if not np.isfinite(best.p_value):
-        several = f" This is the clearest of {tried}." if len(pairs) > 1 else ""
+        several = f" This is the clearest of {tried}." if n > 1 else ""
         unknown = "" if policies else (
             f" Nothing in the table says that anything happened to {best.group} then. If it is the "
             "treated group, declare it as the treatment.")
@@ -1325,17 +1340,17 @@ def run_did(
     best = _best(pairs)
     status, reason = _verdict(s, pairs, best, diagnostics["searched"])
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))
-    diagnostics["searched"]["n_pairs"] = len(pairs)
+    diagnostics["searched"]["n_pairs"] = n_pairs = _asked(pairs)
     diagnostics["pairs"] = [p.row() for p in pairs[:SHOWN]]
     if best is None:
         told = next((p for p in pairs if np.isfinite(p.effect)), None)
         return FamilyResult("did", status, reason, diagnostics=diagnostics,
-                            key_numbers={} if told is None else _key_numbers(told, len(pairs)))
+                            key_numbers={} if told is None else _key_numbers(told, n_pairs))
     diagnostics["checks"] = {c.name: {"passed": c.passed, "detail": c.detail}
                              for c in best.finding.checks}
     shown = sorted((p for p in pairs if p.finding is not None),
                    key=lambda p: (p is not best, *p.rank))[:EXAMINED]
     artifacts.update(leads=[_figure_data(table, df, s, p) for p in shown],
                      pairs=diagnostics["pairs"])
-    return FamilyResult("did", status, reason, key_numbers=_key_numbers(best, len(pairs)),
+    return FamilyResult("did", status, reason, key_numbers=_key_numbers(best, n_pairs),
                         diagnostics=diagnostics)

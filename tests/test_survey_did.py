@@ -152,6 +152,37 @@ def test_every_state_is_tried_and_not_only_the_first_ones(years):
     assert r.key_numbers["n_pairs"] <= 80  # forty states; 240 single counties are no groups
 
 
+def eight_states(change) -> pd.DataFrame:
+    """45 years of eight states, with no word about any policy."""
+    unit, year = (g.ravel() for g in np.meshgrid(np.arange(8), np.arange(1965, 2010)))
+    noise = np.random.default_rng(5).normal(0, 0.6, unit.size)
+    return pd.DataFrame({"state": np.array(["Ohio", "Iowa", "Utah", "Maine", "Texas", "Idaho",
+                                            "Nevada", "Oregon"])[unit], "year": year,
+                         "wage": 10 + unit / 3 + (year - 1965) / 10 + noise + change(unit, year)})
+
+
+def test_a_state_that_leaves_the_others_and_comes_back_has_two_dates():
+    """Both dates had the later one's effect (-3 in 1980, where wages rose by 3), and the two
+    answers to one question counted as further pairs."""
+    r = run_family(eight_states(lambda unit, year: 3.0 * (
+        (unit == 2) & (year >= 1980) & (year < 1995))), "did")
+    assert r.status == "credible", r.reason
+    told = {p["date"]: p for p in r.diagnostics["pairs"] if p["group"] == "state = Utah"
+            and p["corrected_p"] < 0.05}
+    assert told["1980"]["ci_low"] < 3 < told["1980"]["ci_high"]
+    assert told["1995"]["ci_low"] < -3 < told["1995"]["ci_high"]
+    assert r.key_numbers["n_pairs"] == 16  # eight states, each with a jump and a bend
+
+
+def test_two_states_that_change_together_are_told_together():
+    """Each was a "placebo" of the other: "1 of 7 other groups show a change at least as large"."""
+    r = run_family(eight_states(lambda unit, year: 3.0 * (
+        np.isin(unit, (2, 5)) & (year >= 1985))), "did")
+    k = r.key_numbers
+    assert (r.status, k["group"], k["date"]) == ("credible", "state = Idaho or Utah", "1985")
+    assert k["ci_low"] < 3 < k["ci_high"] and (k["n_treated"], k["n_pairs"]) == (2, 16)
+
+
 def test_a_state_that_reacts_differently_to_a_change_for_everybody_is_no_natural_experiment():
     """The census recorded something differently from 1993 on, and one state moved less."""
     d = counties(10, 6)
