@@ -190,6 +190,9 @@ def test_instruments_that_contradict_each_other_are_no_finding():
              treatment="college", outcomes=["log_wage"])
     assert r.status == "null"
     assert "contradict each other" in r.reason and "distance_km alone gives" in r.reason
+    # Not "so at least one of them reaches the outcome without the treatment": a letter that moves
+    # the old and a call that moves the young may both be right, about different people.
+    assert "or they move different people, for whom" in r.reason
     assert set(r.diagnostics["each_instrument"]) == {"lottery", "distance_km"}
     fine = _run(_distance(np.random.default_rng(10), by_wealth=0), ["lottery", "distance_km"],
                 treatment="college", outcomes=["log_wage"])

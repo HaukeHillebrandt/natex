@@ -150,10 +150,6 @@ def _limits(pair: Pair, explain: bool) -> str:
 # judging one treatment and one outcome
 # ---------------------------------------------------------------------------------------
 
-_REFUTED = ("That an instrument works only through the treatment can be refuted, as here, but "
-            "never proven.")
-
-
 def _other_arms(pair: Pair, others: pd.DataFrame) -> tuple[list[str], str]:
     """The moved columns that nobody has together with an instrument, and what to do about them."""
     names = [name for name in pair.stage.names if name in others]
@@ -227,9 +223,9 @@ def _judge(
                  for name, e in one_by_one(pair).items()]
         return "null", (
             f"But {f'the values of {z}' if moves == 'moves' else 'the instruments'} contradict "
-            f"each other about the effect of {t} on {y} "
-            f"({_list(alone)}; {_p(pair.j_q)}), so at least one of them reaches {y} without {t}. "
-            + _REFUTED)
+            f"each other about the effect of {t} on {y} ({_list(alone)}; {_p(pair.j_q)}). Either one "
+            f"of them reaches {y} without {t}, or they move different people, for whom {t} does "
+            "different things. No single effect follows.")
     if pair.rivals:
         rivals, one = [*pair.rivals], len(pair.rivals) == 1
         both = "" if y in rivals else (f" A column that says yes to {'either' if one else 'any'} of them "
@@ -273,7 +269,8 @@ def _judge(
             return "null", (
                 f"But the effect of {t} on {y} would have to be at least {least}, and no yes/no "
                 f"treatment can do that to a column between {low} and {high}. There must be a "
-                f"second way from {z} to {y}, or {z} keeps some people from {t}. {_REFUTED}")
+                f"second way from {z} to {y}, or {z} keeps some people from {t}. That an instrument "
+                "works only through the treatment can be refuted, as here, but never proven.")
         return "inconclusive", (
             f"But the effect of {t} on {y} would have to be {_estimate(pair, est)}, at the very least "
             f"{least}: more than all the variation of {y} (standard deviation "

@@ -125,7 +125,7 @@ each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
 |---------|------|
 | `credible` | the Anderson–Rubin test finds an effect at 5% after Benjamini–Hochberg over all pairs, and no check speaks against it |
 | `design` | the checks pass, but no outcome clearly moved; the interval says which effects remain possible |
-| `null` | a check refutes the instrument: several instruments contradict each other (Hansen J ≤ .05 after Benjamini–Hochberg over all pairs, or an empty Anderson–Rubin set), or a yes/no treatment would have to move the outcome by more than its whole range |
+| `null` | a check speaks against the instruments: they contradict each other (Hansen J ≤ .05 after Benjamini–Hochberg over all pairs, or an empty Anderson–Rubin set), or a yes/no treatment would have to move the outcome by more than its whole range |
 | `inconclusive` | the instruments move no treatment clearly; too few draws; no outcome in the table; the instruments also move another column; or every compatible effect is larger than all the variation of the outcome |
 
 *Many outcomes.* The verdict quotes the most striking of `m` pairs. Its interval therefore has the
@@ -134,6 +134,11 @@ level 1 − 0.05 · max(R, 1) / m, where R pairs pass the corrected test (Benjam
 95% interval, the closest of twelve outcomes without an effect seemed to move in 43% of tables.
 Whether several instruments agree is asked for every pair as well: uncorrected, two good ones
 "contradicted each other" about one of twelve outcomes in 40% of tables (now 2%).
+
+*Instruments that disagree* do not support one effect, and the verdict is `null`. That does not
+prove that one of them reaches the outcome without the treatment. In a sound trial in which a letter
+moves the old and a call the young, for whom a course does 0.5 and 1.5, the two contradicted each
+other in 13 of 20 tables with 1,500 rows and in all with 6,000; the reason names both explanations.
 
 *Unusually large effects* are a question, not a refutation. A second way from the instrument to the
 outcome produces them, but so does a treatment that goes to the worst cases, or a price that strong
