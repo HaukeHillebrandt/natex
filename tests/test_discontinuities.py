@@ -158,6 +158,39 @@ def test_ten_rows_of_one_firm_are_one_firm(ids, tmp_path):
         assert look(df, tmp_path).status not in USABLE
 
 
+def test_a_rule_for_firms_with_ten_rows_each_raises_no_doubt(tmp_path):
+    """Ten nearly equal sizes, then a step to the next firm: that is no gap at the cutoff."""
+    usable = 0
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        size = rng.normal(100, 15, 80)
+        usable += look(pd.DataFrame({
+            "firm": np.repeat([f"f{i}" for i in range(80)], 10),
+            "size": np.repeat(size, 10) + rng.normal(0, 0.1, 800),
+            "audited": np.repeat(size >= 105, 10).astype(int),
+            "profit": np.repeat(rng.normal(size=80), 10) + rng.normal(size=800)}),
+            tmp_path).status in USABLE
+    assert usable >= 7
+
+
+@pytest.mark.parametrize("n, draw", [
+    (24, lambda rng: rng.uniform(size=24)), (40, lambda rng: rng.normal(size=40)),
+    (100, lambda rng: -rng.lognormal(0, 0.5, 100)),
+], ids=["tiny", "normal", "skewed"])
+def test_an_effect_that_just_separates_the_arms_is_no_design(n, draw, tmp_path):
+    """The two groups touch, so there was no empty stretch between them, and in every second
+    small trial the result passed for a running variable with a perfect rule."""
+    fooled = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        arm, y = rng.permutation(np.arange(n) % 2), draw(rng)
+        effect = 1.1 * (y[arm == 0].max() - y[arm == 1].min())
+        fooled += look(pd.DataFrame({"arm": arm, "weight": (y + effect * arm).round(3),
+                                     "age": rng.normal(40, 9, n).round(1)}),
+                       tmp_path).status in USABLE
+    assert fooled <= 2
+
+
 # -- real designs are found and named -------------------------------------------------------
 
 
