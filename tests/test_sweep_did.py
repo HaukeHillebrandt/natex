@@ -247,6 +247,20 @@ def test_a_drift_before_is_told_in_full(starts):
     assert abs(np.mean([r.drift for r in runs]) / np.mean([r.estimate for r in runs]) - 1) < 0.15
 
 
+@pytest.mark.parametrize("starts", [(12,), (6, 9, 12, 15)])
+def test_a_large_effect_is_no_drift_before_it(starts):
+    """The drift was compared with that of units in new roles, whose data still held the effect.
+    With an effect of nine times the noise 37 of 100 tables without any drift were "already
+    drifting away before", which made "null" out of the clearest effects; with staggered dates
+    even a real drift was hardly seen."""
+    for seed in range(4):
+        none, large = (adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                                       np.random.default_rng(seed), permutations=99)
+                       for df in (_panel(effect, starts=starts, seed=seed) for effect in (0.0, 9.0)))
+        assert large.estimate == pytest.approx(none.estimate + 9)
+        assert large.pretrend_p == none.pretrend_p and large.drift == pytest.approx(none.drift)
+
+
 def test_early_adopters_are_compared_with_late_ones_if_everybody_adopts():
     """The fit absorbs a steady drift that all share, so its slope was 0 up to rounding, and the
     rank of rounding errors decided: four of six tables were "already drifting away before"."""

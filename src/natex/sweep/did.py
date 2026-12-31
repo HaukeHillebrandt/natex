@@ -771,9 +771,9 @@ def adoption_effect(
         ok = np.all(np.any(use & before, axis=-1) | ~np.isfinite(f), axis=-1)
         if ok.any():
             f, use = f[ok], use[ok]
-            a, usual, left = change(Y, f, use)
-            c, clean, _ = change(Y - effect, f, use)
-            fits.append((a * as_restless(usual), drift(left, f, use)[0] * as_restless(usual),
+            a, usual, _ = change(Y, f, use)
+            c, clean, left = change(Y - effect, f, use)  # an effect is no drift of other units
+            fits.append((a * as_restless(usual), drift(left, f, use)[0] * as_restless(clean),
                          c * as_restless(clean)))
     if not fits:
         return _no_adoption("too few units to re-assign the policy")
