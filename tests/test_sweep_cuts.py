@@ -1,0 +1,361 @@
+"""Groups made by cutting a measured column: breaks below or above some value of it, by name and
+found blind."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex import sweep
+from natex.sweep.columns import build_table
+from natex.sweep.cuts import (
+    Cut,
+    FirstLook,
+    columns_to_cut,
+    condition,
+    cut,
+    limit_between,
+    limit_of,
+    named_cut,
+)
+from natex.sweep.designs import plan, relations, run_job
+
+
+def _people(n=2000, seed=5, effect=6.0, **more):
+    """Health gets better at 65, but only for people with an income up to 20,000. No column says so."""
+    rng = np.random.default_rng(seed)
+    age, income = rng.integers(20, 95, n), np.round(np.exp(rng.normal(10, 0.8, n)))
+    df = pd.DataFrame({"age": age, "income": income, "size": rng.integers(1, 7, n),
+                       "weight": rng.normal(70, 10, n), "region": rng.choice(["N", "S", "E"], n)})
+    df["health"] = 50 - 0.1 * age + 3 * np.log10(income) + effect * (
+        (age >= 65) & (income <= 20_000)) + rng.normal(0, 6, n)
+    return df.assign(**more)
+
+
+def _sweep(df, **more):
+    return sweep(df, rng=np.random.default_rng(1), replicas=199, **more)
+
+
+def _checks(f):
+    return {c.name: c for c in f.checks}
+
+
+# ---------------------------------------------------------------------------------------
+# a group and its words
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_group_is_named_after_the_condition_and_keeps_missing_values():
+    df = _people(400)
+    df.loc[:9, "income"] = np.nan
+    table = build_table(df)
+    g = cut(table, "income", "<=", 20_000)
+    assert g.key == "income <= 20,000" and g.words == "income is 20,000 or less"
+    assert g.among == "income up to 20,000" and not g.outcome
+    assert np.isnan(g.values[:10]).all()
+    assert np.array_equal(g.values[10:] == 1, df.income[10:] <= 20_000)
+    assert table[g.key] is g and g.key not in [v.key for v in table.variables]
+    assert cut(table, "income", "<=", 20_000) is g  # the same group once
+
+
+@pytest.mark.parametrize("sign, text, among", [
+    (">=", "age is 65 or more", "age from 65 on"), (">", "age is more than 65", "age above 65"),
+    ("<=", "age is 65 or less", "age up to 65"), ("<", "age is less than 65", "age below 65")])
+def test_the_words_of_a_condition(sign, text, among):
+    assert condition(build_table(_people(300))["age"], sign, 65) == (text, among)
+
+
+@pytest.mark.parametrize("below, above, upper, said", [
+    (64, 65, True, (">=", 65)), (64, 65, False, ("<=", 64)),  # nobody lies in between
+    (19_880.5, 20_110.2, False, ("<=", 20_000)), (19_880.5, 20_110.2, True, (">=", 20_000)),
+    (1.5, 2.5, True, (">=", 2))])
+def test_a_limit_is_the_number_that_somebody_would_write_down(below, above, upper, said):
+    assert limit_between(below, above, upper) == said
+
+
+def test_a_group_can_be_named_by_a_condition():
+    df = _people(600)
+    df["asked on"] = pd.to_datetime("2001-01-01") + pd.to_timedelta(np.arange(600) * 5, "D")
+    table = build_table(df)
+    rel = relations(table)
+    for name in ("income < 20000", "income<20,000", "income < $20,000 "):
+        assert named_cut(table, rel, name).key == "income < 20,000"
+    assert named_cut(table, rel, "income \u2265 20000").key == "income >= 20,000"
+    late = named_cut(table, rel, "asked on >= 2004-07-01")
+    assert late.key == "asked on >= 2004-07-01"
+    assert np.array_equal(late.values == 1, df["asked on"] >= "2004-07-01")
+    assert named_cut(table, rel, "region = N") is None and named_cut(table, rel, "age") is None
+    assert named_cut(table, rel, "incom < 5") == "incom"  # no such column
+
+
+@pytest.mark.parametrize("name, why", [
+    ("incom < 20000", "no usable column named 'incom': the table has none; did you mean 'income'"),
+    ("region < 5", "'region < 5' is no group: region holds names and no numbers; name one of them"),
+    ("woman < 1", "'woman < 1' is no group: woman has only two values; name one of them"),
+    ("income < abc", "'income < abc' is no group: neither a number nor a date: 'abc'"),
+    ("size = 3", "'size = 3' is no group: size holds numbers or dates; name one side of a value, "
+                 "such as 'size <= 3'"),
+    ("size", "'size' is no group: it is neither a yes/no column nor one value of a column, such as "
+             "'town = Ash', nor a side of a value, such as 'size < 10'")])
+def test_what_is_no_group_is_refused_with_the_reason(name, why):
+    df = _people(300)
+    df["woman"] = np.arange(300) % 2
+    with pytest.raises(ValueError) as error:
+        _sweep(df, groups=[name], targets=["health"])
+    assert why in str(error.value)
+
+
+def test_a_limit_in_a_copy_of_a_column_is_one_in_the_column():
+    df = _people(500)
+    df["log income"] = np.log(df.income)
+    table = build_table(df)
+    kept, = [k for k in ("income", "log income") if k in table]
+    other = "income" if kept == "log income" else "log income"
+    assert other in table.copies
+    limit = 20_000 if other == "income" else np.log(20_000)
+    g = named_cut(table, relations(table), f"{other} < {limit}")
+    assert g.of == kept and np.array_equal(g.values == 1, df.income < 20_000)
+
+
+# ---------------------------------------------------------------------------------------
+# asked by name
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_corner_that_somebody_knows_can_be_asked():
+    ask = dict(at=[("age", 65, "Medicare")], targets=["health"], search=False, fdr=1.0)
+    out = _sweep(_people(), groups=["income < 20000"], **ask)
+    lead = out.findings[0]
+    assert lead.grade == "strong"
+    assert lead.headline == ("A jump in health at age = 65 among rows with income below 20,000, and "
+                             "only there")
+    assert lead.sentence.startswith("Among rows with income below 20,000, the average of health goes")
+    assert lead.sentence.endswith("Among the others nothing happens there. That is the point named "
+                                  "in advance: Medicare.")
+    checks = _checks(lead)
+    assert checks["only there"].passed and checks["the other edge"].passed
+    assert "at income = 20,000 among rows with age from 65 on it is" in checks["the other edge"].detail
+    out = _sweep(_people(), groups=["income >= 20000"], **ask)  # the others
+    no = next(f for f in out.findings if f.test.group is not None)
+    assert not no.test.clear and no.headline.startswith(
+        "No clear jump in health at age = 65 among rows with income from 20,000 on")
+
+
+def test_a_named_group_works_with_the_design_corner_and_along_time():
+    df = _people()
+    df["asked on"] = pd.to_datetime("2001-01-01") + pd.to_timedelta(
+        np.random.default_rng(0).integers(0, 4000, len(df)), "D")
+    one, two = (_sweep(df, at=[("age", 65, "Medicare")], groups=["income < 20000"], designs=[d],
+                       targets=["health"], search=False) for d in ("corner", "within"))
+    assert one.findings[0].headline == two.findings[0].headline and not one.remarks
+    late = df["asked on"] >= "2006-01-01"
+    df["health"] += 5 * (late & (df.income < 20_000))
+    out = _sweep(df, at=[("asked on", "2006-01-01", "a law")], groups=["income < 20000"],
+                 targets=["health"], search=False)
+    assert out.findings[0].test.design == "did"
+    assert "for income below 20,000" in out.findings[0].headline
+
+
+@pytest.mark.parametrize("group, why", [
+    ("income < 100", "no rows with income < 100 (need 100)"),
+    ("age < 60", "age is the axis itself, so these are its rows on one side and no group"),
+    ("health < 60", "the group says the same as the outcome")])
+def test_a_group_that_cannot_answer_says_why(group, why):
+    out = _sweep(_people(600), at=[("age", 65, "Medicare")], groups=[group], targets=["health"],
+                 search=False)
+    assert out.remarks == [f"no answer for health for {out.table[_key(out, group)].among} at age = "
+                           f"65 (Medicare): {why}"]
+
+
+def _key(out, group):
+    return next(v.key for v in out.table.combined if isinstance(v, Cut))
+
+
+def test_units_of_a_panel_have_to_stay_on_one_side():
+    rng = np.random.default_rng(3)
+    unit, year = (a.ravel() for a in np.meshgrid(np.arange(30), np.arange(2000, 2015)))
+    size = rng.uniform(1, 100, 30)[unit]
+    df = pd.DataFrame({"town": np.array([f"t{i}" for i in range(30)])[unit], "year": year,
+                       "size": size.round(1), "wealth": rng.uniform(1, 100, unit.size).round(1),
+                       "score": rng.uniform(0, 100, unit.size).round(1)})
+    df["births"] = rng.normal(50, 5, unit.size)
+    ask = dict(at=[("score", 50, "a line")], targets=["births"], search=False)
+    assert _sweep(df, groups=["size < 50"], **ask).asked  # a town keeps its size
+    out = _sweep(df, groups=["wealth < 50"], **ask)
+    assert "town changes from one side of wealth < 50 to the other, so it is no fixed group" in (
+        out.remarks[0])
+    small = np.sort(np.unique(size))[8]
+    out = _sweep(df, groups=[f"size < {small:.1f}"], **ask)
+    assert "only 8 units (town) with size <" in out.remarks[0] and "(need 12)" in out.remarks[0]
+
+
+# ---------------------------------------------------------------------------------------
+# the first look and the question
+# ---------------------------------------------------------------------------------------
+
+
+def test_the_first_look_is_the_best_of_all_curves_with_and_without_a_jump():
+    """The same numbers as least squares, one curve and one place after the other."""
+    rng = np.random.default_rng(2)
+    n = 700
+    x, z = rng.uniform(0, 10, n), rng.integers(0, 3, n)
+    y = np.column_stack([rng.normal(size=n) + 1.5 * (x > 6) * (z == 1), rng.normal(size=n)])
+    y[rng.random(n) < 0.1, 1] = np.nan
+    look = FirstLook(x, 30)
+    groups = look.sums(z, 3, y)
+    found = look.fit(groups, np.array([1, 2, 0]), inside=False)
+    b = look.bins
+    for g in range(3):
+        for k in range(2):
+            mine = (z == g) & np.isfinite(y[:, k])
+            w = np.bincount(b.index[mine], minlength=b.count.size).astype(float)
+            mean = np.bincount(b.index[mine], y[mine, k], minlength=w.size) / np.maximum(w, 1)
+            root, m = np.sqrt(w), int((w > 0).sum())
+
+            def left(columns):
+                a = columns * root[:, None]
+                fit = a @ np.linalg.lstsq(a, mean * root, rcond=None)[0]
+                return float(((mean * root - fit) ** 2).sum())
+
+            smooth = min(m * np.log(left(look.q[:, :d])) + d * np.log(m) for d in look.models)
+            places = [j for j in range(w.size) if min(w[:j].sum(), w[j:].sum()) >= np.clip(
+                0.03 * mine.sum(), 10, 40) and min((w[:j] > 0).sum(), (w[j:] > 0).sum()) >= 4]
+            jumps = min(m * np.log(left(np.column_stack([look.q[:, :d], np.arange(w.size) >= j])))
+                        + (d + 1) * np.log(m) for d in look.models for j in places)
+            assert found.gain[g, k] == pytest.approx(smooth - jumps, abs=1e-3)
+            assert found.n[g, k] == mine.sum()
+    assert found.gain[1, 0] > 10 and found.against[1, 0] > 6  # the group that jumps, alone
+    assert found.gain[[0, 2], 1].max() < 10
+
+
+def _corner(df, x="age", y="health", **more):
+    table = build_table(df)
+    job, = plan(table, designs=["corner"], running=[x], targets=[y], rel=relations(table))
+    return run_job(table, job, np.random.default_rng(0), **{"replicas": 199, **more})[0]
+
+
+def test_the_question_pays_for_every_group_that_was_looked_at():
+    df = _people()
+    t = _corner(df)
+    column, sign, limit, tried = t.moved
+    assert (t.design, t.kind, column, sign) == ("corner", "jump", "income", "<=")
+    assert 15_000 < float(limit) < 30_000 and t.cutoff == 65 and t.p_value < 0.01
+    assert int(tried) == 2 * (5 + 5 + 5)  # income, size and weight at five values, both sides
+    # the same group alone, without the other 29
+    table = build_table(df)
+    job, = plan(table, designs=["within"], running=["age"], targets=["health"],
+                groups=[cut(table, column, sign, float(limit)).key])
+    alone = next(q for q in run_job(table, job, np.random.default_rng(0), replicas=199)
+                 if q.kind == "jump")
+    assert alone.cutoff == 65 and t.p_value > 10 * alone.p_value
+
+
+def test_no_group_breaks_where_nothing_happens():
+    low = 0
+    for seed in range(30):
+        df = _people(900, seed=100 + seed, effect=0.0)
+        low += _corner(df).p_value <= 0.05
+    assert low <= 4  # 1.5 expected; the first look makes it fewer
+
+
+def test_which_columns_are_cut():
+    df = _people(1500)
+    df["asked on"] = pd.to_datetime("2001-01-01") + pd.to_timedelta(np.arange(1500) // 3, "D")
+    df["double"] = 2.0 * df.weight  # another name for a column
+    df["code"] = np.arange(1500)
+    df["old"] = (df.age >= 65).astype(int)
+    table = build_table(df)
+    columns, left = columns_to_cut(table, relations(table))
+    assert [v.key for v in columns] == ["age", "income", "size", "weight", "health", "asked on"]
+    assert left == []
+    many = pd.DataFrame(np.random.default_rng(0).normal(size=(400, 50)),
+                        columns=[f"x{i}" for i in range(50)])
+    table = build_table(many)
+    columns, left = columns_to_cut(table, relations(table))
+    assert len(columns) == 36 and left == [f"x{i}" for i in range(36, 50)]
+    note = next(n for n in sweep(many, rng=np.random.default_rng(0), replicas=19, targets=["x0"]
+                                 ).notes if "below or above some value" in n)
+    assert "x36" in note and "'x36 < 10'" in note
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_second_limit_is_found_where_the_jump_stops(seed):
+    rng = np.random.default_rng(seed)
+    n = 3000
+    x, z = rng.uniform(-1, 1, n), rng.uniform(0, 100, n)
+    y = np.sin(2 * x) + 0.02 * z + 1.0 * ((x >= 0) & (z <= 37)) + rng.normal(0, 1, n)
+    found = limit_of(x, y, z, 0.0, 0.5, upper=False, way=1.0)
+    assert found.around[0] <= 37 <= found.around[1] and found.around[1] - found.around[0] < 25
+    assert found.around[0] <= found.gap[0] < found.gap[1] <= found.around[1]
+    turned = limit_of(x, -y, -z, 0.0, 0.5, upper=True, way=-1.0)
+    assert np.allclose(turned.gap, (-found.gap[1], -found.gap[0]), atol=0.5)
+    assert limit_of(x[:30], y[:30], z[:30], 0.0, 0.5, upper=False, way=1.0) is None
+
+
+# ---------------------------------------------------------------------------------------
+# found blind
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", [5, 7])
+def test_a_corner_that_no_column_records_is_found_and_told_once(seed):
+    out = _sweep(_people(seed=seed))
+    mine = [f for f in out.findings if f.test.target == "health"]
+    (lead,) = mine  # not along age and income, nor for groups of healthy people
+    assert lead.grade == "moderate"  # nothing says why it should happen there
+    assert lead.headline in (
+        "A jump in health at age = 65 among rows with income up to 20,000, and only there",
+        "A drop in health at income = 20,000 among rows with age from 65 on, and only there")
+    assert "Among the others nothing happens there. The limit of " in lead.sentence
+    assert " may lie anywhere from " in lead.sentence
+    checks = _checks(lead)
+    assert checks["known rule"].passed is None and checks["only there"].passed
+    assert checks["the other edge"].passed and "found by a search of its own" in checks[
+        "the other edge"].detail
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_break_of_all_rows_is_no_corner(seed):
+    rng = np.random.default_rng(seed)
+    df = _people(seed=seed, effect=0.0)
+    df["health"] += 6 * (df.age >= 65) * rng.uniform(0.5, 1.5, len(df))
+    out = _sweep(df)
+    lead = next(f for f in out.findings if f.test.running == "age")
+    assert lead.test.group is None and lead.headline.startswith("A jump in health at age = 65")
+    assert not any(isinstance(out.table[f.test.group], Cut) for f in out.findings if f.test.group)
+
+
+def test_odd_tables_get_an_answer_or_a_reason():
+    rng = np.random.default_rng(4)
+    df = _people(1500)
+    df["income"] = df.income.map("{:,.0f} $".format)  # numbers as text
+    df.loc[rng.random(1500) < 0.2, "income"] = None
+    df["nothing"], df["same"] = np.nan, 7
+    t = _corner(df)
+    assert t.p_value <= 1 and t.moved[0] in ("income", "size", "weight")
+    with pytest.raises(ValueError):  # 100 rows on both sides of a value take 200
+        _corner(_people(150))
+    flat = _people(800)
+    flat["health"] = 5.0 + 3 * (np.arange(800) % 80 == 0) * rng.random(800)  # ten rows differ
+    assert _corner(flat).p_value > 0.05
+    alone = df.assign(health=df.health.where(df.index < 300)).drop(columns=["size", "weight"])
+    alone["income"] = df.weight.where(df.index >= 250)  # few rows know both
+    why = _corner(alone)
+    assert np.isnan(why.p_value) and why.reason == (
+        "no other measured column has 100 rows on both sides of a value")
+    for small in (_people(150), pd.DataFrame(rng.normal(size=(300, 2)), columns=["x", "y"])):
+        out = _sweep(small, designs=["corner"])
+        assert out.findings == [] and out.asked == 0 and out.notes == [
+            "nothing to test with corner: it needs an outcome, a measured variable with at least 10 "
+            "distinct values and another one with at least 100 rows on both sides of some value"]
+
+
+def test_a_place_that_is_known_can_be_asked_with_the_design_corner():
+    out = _sweep(_people(), at=[("age", 65, "Medicare")], designs=["corner"], targets=["health"],
+                 search=False)
+    lead = out.findings[0]
+    assert lead.headline == ("A jump in health at age = 65 among rows with income up to 20,000, and "
+                             "only there")
+    assert "That is the point named in advance: Medicare." in lead.sentence
+    # nobody asked for it: the place is asked about for all rows and for the groups of columns
+    out = _sweep(_people(), at=[("age", 65, "Medicare")], targets=["health"], search=False)
+    assert set(out.tests.design) == {"rd", "within"}

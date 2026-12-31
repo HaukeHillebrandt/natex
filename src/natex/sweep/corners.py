@@ -35,7 +35,9 @@ from itertools import combinations
 import numpy as np
 from scipy.special import gammaln
 
+from natex.data.parse import name_words
 from natex.sweep.columns import ColumnTable, Variable, _wants_log, rows_needed
+from natex.sweep.cuts import OTHER, SIGNS, as_written, cut, limit_between, meets, roundest
 from natex.sweep.derived import raw, schedule
 from natex.words import any_of, exact_number, value_text
 
@@ -51,20 +53,6 @@ PLAIN = tuple(s * Fraction(*q) for q in ((1, 1), (2, 1), (1, 2), (3, 1), (1, 3),
               (1, 5), (10, 1), (1, 10), (3, 2), (2, 3), (3, 7), (7, 3), (9, 1), (1, 9), (4, 3), (3, 4))
               for s in (1, -1))
 POWERS = tuple(s * Fraction(*q) for q in ((1, 1), (2, 1), (3, 1), (1, 2), (1, 3)) for s in (1, -1))
-SIGNS = {">=": "or more", ">": "more than", "<=": "or less", "<": "less than"}
-OTHER = {">=": "<", ">": "<=", "<=": ">", "<": ">="}
-
-
-@dataclass
-class Cut(Variable):
-    """The rows on one side of a value of a measured column: "income <= 20,000"."""
-
-    of: str = ""  # the column
-    sign: str = ">="
-    limit: float = float("nan")  # in the units of the table
-    around: tuple[float, float] = (float("nan"), float("nan"))  # where the limit may lie as well
-    words: str = ""  # "income is 20,000 or less"
-    among: str = ""  # "income up to 20,000"
 
 
 @dataclass
@@ -76,6 +64,11 @@ class Made(Variable):
     own: dict[str, float] = field(default_factory=dict)  # these cutoffs, in units of the table
     who: np.ndarray | None = None  # the group of every row, as a position in ``own``; -1: none
     zero: float = 0.0  # where the rule switches, on the scale of the values
+    where: str = ""  # "where score reaches needed", if a number says less
+
+    def groups(self) -> np.ndarray:
+        """The name of the group of every row, None for those without a cutoff."""
+        return np.array([*self.own, None], dtype=object)[self.who]
 
     def along(self, v: Variable) -> Variable:
         """``v`` without the levels that the groups differ in anyway.
@@ -149,71 +142,6 @@ def _log_choose(n, k):
 def _digits(x: float) -> int:
     """Digits that it takes to write a number: 1 for 20,000, 3 for 1.25."""
     return len(f"{abs(x):.12e}".split("e")[0].replace(".", "").rstrip("0")) if x else 0
-
-
-def roundest(lo: float, hi: float) -> float:
-    """The number between two neighbouring values that somebody would write down."""
-    from natex.sweep.findings import round_number_in
-
-    return round_number_in(lo, hi)
-
-
-def limit_between(below: float, above: float, upper: bool) -> tuple[str, float]:
-    """(sign, limit) of a rule that holds for the upper (or the lower) side, when the last value of
-    one side and the first of the other are known: 64 and 65 make ">= 65" and "<= 64"."""
-    c = roundest(below, above)
-    if upper:
-        return (">", c) if c <= below else (">=", c)
-    return ("<", c) if c >= above else ("<=", c)
-
-
-def as_written(v: Variable) -> np.ndarray:
-    """The values in the units of the table, without what a logarithm there and back has added:
-    20,000 and not 20,000.000000000004."""
-    x = raw(v)
-    if v.transform != "log10":
-        return x
-    with np.errstate(divide="ignore", invalid="ignore"):
-        size = 10.0 ** (11 - np.floor(v.values))
-        return np.round(x * size) / size
-
-
-def meets(x: np.ndarray, sign: str, limit: float) -> np.ndarray:
-    """1 where a value lies on that side of the limit, 0 where not, NaN where it is missing."""
-    side = {">=": x >= limit, ">": x > limit, "<=": x <= limit, "<": x < limit}[sign]
-    return np.where(np.isfinite(x), side * 1.0, np.nan)
-
-
-def _number(v: Variable, x: float) -> str:
-    """A limit in words: in full if it is short."""
-    return v.place(x) if v.kind == "time" else value_text(x)
-
-
-def _condition(v: Variable, sign: str, limit: float) -> tuple[str, str]:
-    """A limit as a sentence ("income is 20,000 or less") and as a group ("income up to 20,000")."""
-    n = _number(v, limit)
-    if v.kind == "time":
-        text = {">=": "or later", ">": "later than", "<=": "or earlier", "<": "earlier than"}[sign]
-        among = {">=": "from {} on", ">": "after {}", "<=": "up to {}", "<": "before {}"}[sign]
-    else:
-        text = SIGNS[sign]
-        among = {">=": "from {} on", ">": "above {}", "<=": "up to {}", "<": "below {}"}[sign]
-    said = f"{n} {text}" if text.startswith("or") else f"{text} {n}"
-    return f"{v.key} is {said}", f"{v.key} {among.format(n)}"
-
-
-def cut(table: ColumnTable, key: str, sign: str, limit: float,
-        around: tuple[float, float] | None = None) -> Cut:
-    """The rows on one side of a value of a column, as a group. ``limit`` and ``around`` are in the
-    units of the table."""
-    v = table[key]
-    words, among = _condition(v, sign, limit)
-    name = f"{v.key} {sign} {_number(v, limit)}"
-    new = Cut(name, v.source, "binary", meets(as_written(v), sign, limit), "level",
-              outcome=False,
-              of=v.key, sign=sign, limit=limit, around=around or (limit, limit), words=words,
-              among=among)
-    return table._made(new)
 
 
 def _yes(v: Variable) -> str:
@@ -654,10 +582,6 @@ def _made(table: ColumnTable, new: Made, column: Variable, up: bool) -> Edge | N
     return Edge(new.key, new.zero)
 
 
-def _tell(p: _Parts, i: int, sign: str, limit: float) -> str:
-    return _condition(p.axes[i], sign, limit)[0]
-
-
 def _use_margin(table, v, f: _Found, p: _Parts):
     (i, j), (sign,) = f.of, f.how
     a, b = p.axes[i], p.axes[j]
@@ -666,7 +590,8 @@ def _use_margin(table, v, f: _Found, p: _Parts):
         i, j, a, b = j, i, b, a
         sign = {">=": "<=", "<=": ">=", ">": "<", "<": ">"}[sign]
     name = f"{a.key} \u2212 {b.key}"
-    new = Made(name, a.source, "numeric", p.x[:, i] - p.x[:, j], of=(a.key, b.key))
+    new = Made(name, a.source, "numeric", p.x[:, i] - p.x[:, j], of=(a.key, b.key),
+               where=f"where {a.key} reaches {b.key}")
     edge = _made(table, new, v, sign in (">=", ">"))
     says = {">=": "reaches", ">": "is above", "<=": "is at most", "<": "is below"}[sign]
     return edge and ((a.key, b.key), (edge,), f"{_yes(v)} exactly where {a.key} {says} {b.key}")
@@ -697,13 +622,21 @@ def _use_own(table, v, f: _Found, p: _Parts):
         u = np.log10(p.x[:, i] / limit) if logs else p.x[:, i] - limit
     name = f"{x.key} {'÷' if logs else chr(0x2212)} cutoff by {by}"
     new = Made(name, x.source, "numeric", u, "log10" if logs else "identity", of=(x.key, by),
-               by=by, own=own, who=group)
+               by=by, own=own, who=group, where=_own_place(x.key, by))
     edge = _made(table, new, v, up)
     word = "from a value of {} on that" if up else "up to a value of {} that"
     if strict:
         word = "above a value of {} that" if up else "below a value of {} that"
     return edge and ((x.key, by), (edge,), f"{_yes(v)} exactly {word.format(x.key)} depends on "
                      f"{by}: {own_words(own)}")
+
+
+def _own_place(x: str, by: str, what: str = "cutoff") -> str:
+    """Where all groups are compared: "at the score cutoff of each school"."""
+    from natex.sweep.findings import NAMED
+
+    each = f" of each {by}" if name_words(by) & NAMED else f", which depends on {by}"
+    return f"at the {x} {what}{each}"
 
 
 def own_words(own: dict[str, float], most: int = 6) -> str:
@@ -857,7 +790,7 @@ def _bends(x: np.ndarray, y: np.ndarray, who: np.ndarray, size: np.ndarray) -> d
         if found is None or len(found) != 1:
             return {}
         out[int(g)] = found[0]
-    return out
+    return dict(sorted(out.items()))
 
 
 def _use_bends(table, rel, v, r, x, column, who, names, bends) -> TwoColumns | None:
@@ -885,7 +818,8 @@ def _use_bends(table, rel, v, r, x, column, who, names, bends) -> TwoColumns | N
         return None
     name = f"{r.key} {'÷' if logs else chr(0x2212)} bend by {column}"
     new = table._made(Made(name, r.source, "numeric", u, "log10" if logs else "identity",
-                           of=(r.key, column), by=column, own=own, who=group))
+                           of=(r.key, column), by=column, own=own, who=group,
+                           where=_own_place(r.key, column, "bend")))
     return TwoColumns(v.key, "own", (r.key, column), (Edge(new.key, 0.0),),
                       f"{v.key} changes its slope exactly at a value of {r.key} that depends on "
                       f"{column}: {own_words(own)}", 0.0, bends=True)
@@ -931,6 +865,7 @@ def two_columns(table: ColumnTable, rel) -> list[TwoColumns]:
     out += _own_bends(table, rel, p)
     for rule in out:
         _note_down(table, rel, rule)
+    rel.two = out
     return out
 
 
@@ -968,4 +903,113 @@ def parents(v: Variable) -> tuple[str, ...]:
     return v.of if isinstance(v, Made) else (v.source,)
 
 
-__all__: Sequence[str] = ["Cut", "Edge", "Made", "TwoColumns", "cut", "parents", "two_columns"]
+# ---------------------------------------------------------------------------------------
+# what is asked at the edges, and what is told once
+# ---------------------------------------------------------------------------------------
+
+
+def edges_of(two: Sequence[TwoColumns]) -> dict[tuple[str, str, float], tuple[str, ...]]:
+    """(running variable, group, cutoff) of the edges that only some rows have, each with the
+    columns that switch there."""
+    out: dict[tuple[str, str, float], tuple[str, ...]] = {}
+    for rule in two:
+        for e in rule.edges:
+            if e.group is not None:
+                key = e.running, e.group, e.at
+                out[key] = (*out.get(key, ()), rule.column)
+    return out
+
+
+def rule_jobs(table: ColumnTable, two: Sequence[TwoColumns], *, rel, designs, targets, groups):
+    """What is asked at the edges of the rules: every column, among the rows that the rule leaves
+    open there. Who asks for this design alone gets the rules with one running variable as well."""
+    from natex.sweep.designs import plan
+
+    wanted = None if designs is None else set(designs)
+    jobs, limits = [], dict(rel=rel, targets=targets)
+    if wanted is None or wanted & {"corner", "within"}:
+        for (running, group, at), columns in edges_of(two).items():
+            if groups is None or group in groups:
+                jobs += plan(table, designs=["within"], groups=[group],
+                             at=[(running, at, " and ".join(columns[:3]))], **limits)
+    if wanted is not None and "corner" in wanted and "rd" not in wanted:
+        at = {(e.running, e.at): rule.column for rule in two for e in rule.edges if e.group is None}
+        jobs += plan(table, designs=["rd", "density"], groups=groups,
+                     at=[(r, c, column) for (r, c), column in at.items()], **limits)
+    return jobs
+
+
+def _with_values(table: ColumnTable, key: str, values: np.ndarray) -> ColumnTable:
+    """The same table with other values in one variable."""
+    old = table[key]
+    return replace(table, variables=[replace(v, values=values) if v is old else v
+                                     for v in table.variables], _along={}, _cycles={})
+
+
+def _without_effect(table: ColumnTable, target: str, rule: TwoColumns) -> ColumnTable:
+    """The table as it would be if the rule had never applied: its effect on one column, measured
+    at the cutoff, is taken out where the rule says yes. Every group has an effect of its own."""
+    from natex.sweep.local import local_fit
+
+    r, v, d = table[rule.edges[0].running], table[target], table[rule.column]
+    kind = "kink" if rule.bends else "jump"
+    after = np.isfinite(r.values) & (r.values >= r.zero)
+    part = np.clip(r.values - r.zero, 0, None) if rule.bends else after * 1.0
+    who = r.who if r.who is not None else np.zeros(table.n, dtype=int)
+    y, all_ = v.values.copy(), local_fit(r.values, r.along(v).values, r.zero, kind)
+    for g in np.unique(who[who >= 0]):
+        fit = local_fit(np.where(who == g, r.values, np.nan), v.values, r.zero, kind)
+        size = fit.estimate if fit.se > 0 and min(fit.n_left, fit.n_right) >= 10 else all_.estimate
+        mine = (who == g) & np.isfinite(part) & np.isfinite(d.values)
+        if np.isfinite(size):
+            y[mine] -= size * part[mine]
+    return _with_values(table, target, y)
+
+
+def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) -> tuple[list, int]:
+    """A rule that needs two columns also shows along each of them alone: the average of all
+    schools bends between the lowest and the highest cutoff, and every school jumps at its own.
+    Such breaks are dropped if nothing is left of them once the effect of the rule is taken out,
+    or without the rows that it concerns. Of two edges of one rule the clearer one is told; the
+    other one is a check (:mod:`natex.sweep.edges`). Also returns how many were dropped."""
+    from natex.sweep.runner import _ask_at
+
+    gone = 0
+    for rule in two:
+        edges = {(e.running, e.group) for e in rule.edges}
+        mine = [e for e in events if rule.column in e.rule and
+                (e.lead.running, e.lead.group) in edges]
+        if len(mine) == 2:
+            for m in list(mine[0].members):
+                other = next((o for o in mine[1].members if o.target == m.target), None)
+                if other is not None:
+                    worse, t = (mine[1], other) if m.p_value <= other.p_value else (mine[0], m)
+                    worse.members = [o for o in worse.members if o is not t]
+                    gone += 1
+        told = {m.target for e in mine for m in e.members}
+        for e in events:
+            t = e.lead
+            if e in mine or t.label is not None or t.design not in ("rd", "within") or (
+                    t.running not in rule.of):
+                continue
+            for m in [m for m in e.members if m.target in told]:
+                if rule.edges[0].group is None:
+                    rest = _without_effect(table, m.target, rule)
+                else:
+                    rows = [table[q.group].values == 1 for q in rule.edges if q.running == t.running]
+                    rest = table.blank(m.target, rows[0]) if rows else table
+                if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
+                    e.members = [o for o in e.members if o is not m]
+                    if m.group is not None and rule.edges[0].group is None:  # one of the schools
+                        next(o for o in mine if m.target in {q.target for q in o.members}
+                             ).parts.append(m)
+                    gone += 1
+        for e in events:
+            if e.members and e.lead not in e.members:
+                e.lead = min(e.members, key=lambda m: m.p_value)
+        events = [e for e in events if e.members]
+    return events, gone
+
+
+__all__: Sequence[str] = ["Edge", "Made", "TwoColumns", "edges_of", "parents", "rule_jobs",
+                          "told_once", "two_columns"]

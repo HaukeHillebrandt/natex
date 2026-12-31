@@ -34,6 +34,8 @@ from natex.data.parse import name_parts, name_words, tells_age
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.corners import Made
+from natex.sweep.cuts import Cut
 from natex.sweep.designs import (
     MORE_CALENDARS,
     NATURAL,
@@ -196,6 +198,8 @@ def name_of(v: Variable, rows: str = "rows") -> str:
 
 def who(g: Variable) -> str:
     """A group in a headline: "China" says enough, but "certainty = likely" does not."""
+    if isinstance(g, Cut):
+        return g.among
     value = g.key.removeprefix(f"{g.source} = ")
     named = set(re.findall("[a-z]+", g.source.lower())) & NAMED
     return value if named and re.search("[A-Za-z]{2}", value) else g.key
@@ -237,6 +241,8 @@ def cut_words(r: Variable, t: Test) -> str:
 
 def _where(r: Variable, t: Test) -> str:
     """The cutoff in a headline: "at score = 60", "in 1990", "in Aug 2023", "on 2022-11-30"."""
+    if isinstance(r, Made) and r.where:
+        return r.where
     at = cut_words(r, t)
     if r.kind != "time" or tells_age(r.key):  # those born before and after are people
         return f"at {r.key} = {at}"
@@ -1097,6 +1103,11 @@ def _along(
     ]
     if not alone:
         checks.append(_sorting(table, t, r, rng))
+    if isinstance(r, Made) and r.own:  # groups with cutoffs of their own
+        from natex.sweep.edges import in_most_groups
+
+        checks.append(in_most_groups(r, v, fit, t.kind))
+        others.setdefault(r.by, r.groups())
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
     raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
     if timed:
@@ -1196,8 +1207,14 @@ def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool) -
         still = abs(share) < 0.01 or rest.ci[0] <= 0 <= rest.ci[1]
         where = ", and only there" if still else (
             ", and less elsewhere" if share > 0 else ", and the other way elsewhere")
-    f.headline += f" in {t.group}{where}"
-    f.sentence = f"In {t.group}, {f.sentence[0].lower()}{f.sentence[1:]}"
+    from natex.sweep.edges import limit_words, whom
+
+    g = table[t.group]
+    f.headline += f" {whom(g, table.rows_are)}{where}"
+    f.sentence = f"{capitalized(whom(g, table.rows_are))}, {f.sentence[0].lower()}{f.sentence[1:]}"
+    if isinstance(g, Cut) and where == ", and only there":
+        f.sentence += " Among the others nothing happens there."
+    f.sentence += limit_words(table, g)
     return f
 
 

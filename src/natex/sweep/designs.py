@@ -2,6 +2,9 @@
 
 ``rd``        any variable against any measured variable: discontinuity or kink
 ``within``    the same inside every group of a column: a limit that holds in one region only
+``corner``    the same among the rows below or above some value of another measured column: help
+              from 65 on for low incomes (:mod:`natex.sweep.cuts`); and at the cutoffs of rules
+              that need two columns (:mod:`natex.sweep.corners`)
 ``its``       any variable against time: interrupted time series
 ``did``       one group against all others, date unknown: difference-in-differences
 ``subset``    several units against the others, units and date unknown: the scan of SuDDDS
@@ -48,6 +51,7 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.columns import ColumnTable, Variable, rows_needed
+from natex.sweep.cuts import columns_to_cut, corner_tests
 from natex.sweep.derived import raw, schedule
 from natex.sweep.did import (
     AdoptionEffect,
@@ -64,7 +68,7 @@ from natex.sweep.trial import compare
 
 KINDS = ("jump", "kink")
 KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",), "subset": ("jump",),
-            "feast": ("jump",), "density": ("jump", "pile")}
+            "feast": ("jump",), "corner": ("jump",), "density": ("jump", "pile")}
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
@@ -97,8 +101,10 @@ class Job:
     unit: str | None = None  # panel unit of a policy job
     at: float | None = None  # cutoff fixed in advance, on the variable's own scale
     label: str | None = None  # what fixed it
-    groups: tuple[str, ...] = ()  # the groups that are searched one by one (within)
+    groups: tuple[str, ...] = ()  # the groups that are searched one by one (within), or the
+    # columns that are cut to make groups (corner)
     named: bool = False  # by a person, not by a rule in the table or the number zero
+    without: tuple[tuple[str, str], ...] = ()  # (column, target): one says something of the other
 
 
 @dataclass(frozen=True)
@@ -180,6 +186,7 @@ class Relations:
     apart: set[tuple[str, str]] = field(default_factory=set)  # yes/no columns, never both yes
     rules: dict[tuple[str, str], list[float]] = field(default_factory=dict)
     schedules: set[tuple[str, str]] = field(default_factory=set)  # rules that bend, not switch
+    two: list = field(default_factory=list)  # rules that need two columns (natex.sweep.corners)
 
     def linked(self, a: str, b: str) -> bool:
         return any((a, b) in s or (b, a) in s for s in (self.same, self.apart))
@@ -573,7 +580,10 @@ def groupings(table: ColumnTable, chosen: Iterable[str] | None = None
             table.fixed(v)) and not any(_policy(table, t, v) for t in table.of_kind("time"))
 
     wanted = None if chosen is None else set(chosen)
-    found: list[tuple[str, list[Variable], tuple[str, ...]]] = []
+    # groups that were made for a question, such as "income < 20,000": one side is asked about
+    found: list[tuple[str, list[Variable], tuple[str, ...]]] = [
+        (v.key, [v], (v.key,)) for v in table.combined if wanted and v.key in wanted
+        and v.kind == "binary" and large(v.values == 1) and table.fixed(v)]
     for column in table.categories:
         levels = [v for v in table.variables if v.source == column and v.transform == "level"]
         names = [v.key for v in levels if large(v.values == 1)]
@@ -651,6 +661,8 @@ def plan(
     one_series = table.series is not None
     parts = groupings(table, None if groups is None else [v.key for v in flags])[0] if asked(
         "within") else []
+    cuts = columns_to_cut(table, rel)[0] if asked("corner") and groups is None and (
+        at is None or wanted is not None) else []
     declared = table.products if targets is None else {}  # treatments, not outcomes
     if at is None and running is None:
         for arms in table.arms.values():
@@ -686,6 +698,14 @@ def plan(
             for levels, names in [] if timed else parts:
                 if unrelated(r, levels):
                     add("within", r, [v.key for v in some if unrelated(v, levels)], groups=names)
+            # at a place that is known the question for all rows comes first: this one only by name
+            if cuts and not timed:
+                apart = [z for z in cuts if unrelated(r, [z]) and unrelated(z, [r])]
+                bar = {(z.key, v.key): None for v in some for z in apart if not unrelated(z, [v])
+                       or not eligible(v, z)}
+                add("corner", r, [v.key for v in some if any(
+                    (z.key, v.key) not in bar for z in apart)],
+                    groups=tuple(z.key for z in apart), without=tuple(bar))
             # rows are events, unless there is one per period, or one per unit and period; who
             # names an outcome does not ask about the number of rows, unless with --design
             if one_series or table.cells or targets is not None and wanted is None:
@@ -933,6 +953,8 @@ def run_job(
         return _feast_tests(table, job, rng, replicas)
     if job.design == "within":
         return _within_tests(table, job, rng, replicas)
+    if job.design == "corner":
+        return corner_tests(table, job, rng, replicas)
     if job.design == "did":
         out: list[Test] = []
         g = table[job.group].values

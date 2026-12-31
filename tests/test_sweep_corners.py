@@ -4,9 +4,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex import sweep
 from natex.sweep.columns import build_table
 from natex.sweep.corners import two_columns
 from natex.sweep.designs import relations
+
+
+def _sweep(df, **more):
+    return sweep(df, rng=np.random.default_rng(1), replicas=199, **more)
+
+
+def _checks(f):
+    return {c.name: c for c in f.checks}
 
 
 def _rules(df, **more):
@@ -223,3 +232,131 @@ def test_missing_values_and_text_do_not_hide_a_rule():
     _, _, (rule,) = _rules(df)
     assert rule.words == "helped is yes exactly where age is 65 or more and income is 20,000 or less"
     assert _rules(df.head(30))[2] == []  # too few rows to tell
+
+
+def test_an_amount_that_bends_at_a_place_of_its_own_in_every_group():
+    """A benefit rises with the rent up to a cap that depends on the size of the household."""
+    rng = np.random.default_rng(8)
+    n = 1500
+    size, rent = rng.integers(1, 4, n), rng.uniform(200, 1500, n).round()
+    cap = np.array([0, 500, 700, 950])[size]
+    df = pd.DataFrame({"household size": size, "rent": rent, "age": rng.integers(18, 90, n),
+                       "benefit": np.round(0.8 * np.minimum(rent, cap), 2)})
+    table, rel, (rule,) = _rules(df)
+    assert rule.bends and rule.of == ("rent", "household size")
+    r = table[rule.edges[0].running]
+    assert r.own == {"1": 500, "2": 700, "3": 950} and r.zero == 0
+    assert rule.words == ("benefit changes its slope exactly at a value of rent that depends on "
+                          "household size: 500 for 1, 700 for 2 and 950 for 3")
+    assert (r.key, "benefit") in rel.schedules
+    df["benefit"] = np.round(0.8 * np.minimum(rent, 700), 2)  # one cap for all needs one column
+    assert _rules(df)[2] == []
+
+
+def test_schools_that_differ_anyway_do_not_blur_their_common_cutoff():
+    """Where some schools have better pupils, their levels are taken out before all are pooled."""
+    df = _pupils(1500, seed=9)
+    rng = np.random.default_rng(9)
+    level = df.school.map({"A": -30.0, "B": 0.0, "C": 30.0})
+    df["mark"] = level + 0.2 * df.score + 4 * (df.admitted == "yes") + rng.normal(0, 3, len(df))
+    table, _, (rule,) = _rules(df)
+    r = table[rule.edges[0].running]
+    plain = r.along(table["mark"]).values
+    near = np.abs(r.values) < 8
+    assert np.std(df.mark[near]) > 20 and np.std(plain[near]) < 5
+    gap = np.nanmean(plain[near & (r.values >= 0)]) - np.nanmean(plain[near & (r.values < 0)])
+    assert 3 < gap < 7  # 4 and what the score adds
+    assert np.array_equal(r.along(table["height"]).values, table["height"].values) or (
+        np.nanstd(r.along(table["height"]).values - table["height"].values) < 1.5)
+
+
+# ---------------------------------------------------------------------------------------
+# whole sweeps of tables with such a rule
+# ---------------------------------------------------------------------------------------
+
+
+def _later_income(n=1500, seed=11, effect=6.0):
+    df = _pupils(n, seed)
+    rng = np.random.default_rng([seed, 1])
+    df["later income"] = 20 + 0.1 * df.score + 3 * (df.school == "C") + effect * (
+        df.admitted == "yes") + rng.normal(0, 5, n)
+    return df
+
+
+def test_all_schools_are_compared_at_their_own_cutoffs_at_once():
+    out = _sweep(_later_income())
+    (lead, *_) = out.findings
+    assert lead.grade == "strong"
+    assert lead.headline == "A jump in later income at the score cutoff of each school"
+    assert lead.sentence.endswith(
+        "That is exactly where admitted switches: at 60 for A, 65 for B and 70 for C.")
+    assert lead.effect.ci[0] < 6 < lead.effect.ci[1]
+    checks = _checks(lead)
+    assert checks["known rule"].passed and checks["sorting"].passed
+    assert checks["in most groups"].passed and "all 3 groups" in checks["in most groups"].detail
+    # the same break is not told again along the score, for all schools or for one of them
+    assert not any(f.test.running == "score" and f.test.target == "later income"
+                   for f in out.findings)
+    assert any("depends on school: 60 for A" in n for n in out.notes)
+
+
+def test_a_school_that_goes_the_other_way_is_named():
+    df = _pupils(2500, seed=12, cutoffs=(55, 60, 65, 70))
+    rng = np.random.default_rng(12)
+    way = df.school.map({"A": 8.0, "B": 8.0, "C": 8.0, "D": -6.0})
+    df["later income"] = 20 + way * (df.admitted == "yes") + rng.normal(0, 5, len(df))
+    lead = next(f for f in _sweep(df).findings if f.headline.startswith(
+        "A jump in later income at the score cutoff"))
+    check = _checks(lead)["in most groups"]
+    assert check.passed is False and check.detail == "D goes the other way"
+    assert lead.grade != "strong"
+
+
+def _healthy(n=2500, seed=1, effect=5.0, either=False):
+    df = _applicants(n, seed, either)
+    rng = np.random.default_rng([seed, 1])
+    df["health"] = 50 - 0.1 * df.age + 5 * np.log10(df.income) + effect * df.helped + rng.normal(
+        0, 6, n)
+    return df
+
+
+def test_a_corner_is_told_for_the_rows_that_it_concerns():
+    out = _sweep(_healthy())
+    lead = out.findings[0]
+    assert lead.grade == "strong" and "health" in lead.headline
+    assert lead.headline in (
+        "A jump in health at age = 65 among rows with income up to 20,000, and only there",
+        "A drop in health at income = 20,000 among rows with age from 65 on, and only there")
+    assert "Among the others nothing happens there. That is a rule in this table: helped is yes " \
+        "exactly where age is 65 or more and income is 20,000 or less." in lead.sentence
+    checks = _checks(lead)
+    assert checks["known rule"].passed and checks["only there"].passed
+    assert checks["the other edge"].passed and "it turns back at the other limit" in checks[
+        "the other edge"].detail
+    # one finding for one rule: not one for each edge, nor along age and income for all rows
+    assert sum(f.test.target == "health" and f.grade != "weak" for f in out.findings) == 1
+
+
+def test_where_one_of_two_conditions_is_enough_the_edge_is_among_the_others():
+    lead = _sweep(_healthy(3000, seed=4, either=True)).findings[0]
+    assert lead.grade == "strong" and lead.test.target == "health"
+    assert "among rows with income above 20,000" in lead.headline or (
+        "among rows with age below 65" in lead.headline)
+    assert _checks(lead)["the other edge"].passed
+
+
+def test_rules_of_two_columns_can_be_asked_for_alone():
+    out = _sweep(_later_income(), designs=["corner"])
+    assert out.findings[0].headline == "A jump in later income at the score cutoff of each school"
+    out = _sweep(_healthy(), designs=["corner"], targets=["health"])
+    assert out.findings[0].test.target == "health" and out.findings[0].test.group is not None
+
+
+def test_the_number_of_workers_changes_nothing():
+    df = _healthy(1500, seed=6)
+    one, two = (_sweep(df, workers=k) for k in (1, 2))
+    assert [(f.headline, f.sentence, f.grade, [(c.name, c.detail) for c in f.checks])
+            for f in one.findings] == [
+        (f.headline, f.sentence, f.grade, [(c.name, c.detail) for c in f.checks])
+        for f in two.findings]
+    assert one.notes == two.notes
