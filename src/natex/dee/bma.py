@@ -15,7 +15,12 @@ Weighting strategies:
   chosen on a 101-point grid over [0, 1] maximizing the summed held-out log
   mixture density. Deterministic 1-D optimization -- NOT softmax-PLP and NOT
   the paper's unseeded 1-MC "random dist" strategy (audit section 3; repo
-  risk 8).
+  risk 8). The paper's Theorem 1 says why the neighbors of a held-out center have
+  to go, too: the denser the centers, the better both GPs predict one from the
+  next, until no score can tell them apart. It is about this comparison only and
+  bounds no error of an effect. ``buffer`` is the median distance between
+  neighbors, not the theorem's best radius, which is printed too small by a
+  factor of sqrt(2) and holds for one test point amid a ring of training points.
 
 Mixture posterior (audit 8):
 

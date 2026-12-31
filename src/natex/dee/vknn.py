@@ -12,9 +12,9 @@ Corrected Algorithm 1 (Jakubowski et al., JMLR 2023) per docs/math_audit_final.m
   random Gram-Schmidt basis, no RNG anywhere in this module.
 - audit 23 tie convention: signed distance >= 0 => group 1 (same as the scan);
   Voronoi ownership ties go to the earlier-accepted center, deterministically.
-- audit 7: ``experiment_radius`` reports the per-experiment radius rho feeding
-  the corrected Theorem-1 diagnostic (E[q^2] <= 2*rho^2, sqrt(2) factor; see
-  the method card). natex never uses the paper's uncorrected printed bound.
+- ``experiment_radius`` says how large a place is and nothing else. The radius in
+  the paper's Theorem 1 (audit 7) is another one, the buffer around a left-out
+  place; what the theorem is good for is said in ``dee/bma.py``.
 
 All geometry lives in Z_std space (the scan's space). Repair never reads y.
 
@@ -397,8 +397,8 @@ def balance_filter(dataset: Dataset, result: VKNNResult, alpha: float = 0.05) ->
     """Keep experiments whose covariates are continuous at the boundary.
 
     Reuses the phase-1 placebo battery per experiment (intercept-continuity
-    with side-specific trends, HC1, Holm WITHIN experiment -- stricter than
-    the paper's Bonferroni across covariates; method card). Reads covariates
+    with side-specific trends, HC1, Holm WITHIN experiment -- which drops the
+    same ones as the paper's Bonferroni, since the smallest p decides). Reads covariates
     only, never ``y``. Returns a NEW VKNNResult -- the input is unmodified;
     surviving experiments keep their aligned ``accepted`` ranks, and
     ``rejected`` still records support-test rejections only.
@@ -419,11 +419,10 @@ def strong_experiments(dataset: Dataset, result: VKNNResult) -> VKNNResult:
 
 
 def experiment_radius(dataset: Dataset, e: QuasiExperiment) -> float:
-    """rho = max member distance from the projected center, in Z_std (audit 7).
+    """The largest distance of a member from the projected center, in Z_std.
 
-    Diagnostic input to the corrected Theorem-1 bound E[q^2] <= 2*rho^2 (with
-    the sqrt(2) factor, valid along fixed-shape scaling only -- method card).
-    NaN (never 0.0) for an empty experiment.
+    It describes the size of the place. No theorem bounds the error of its effect
+    by it. NaN (never 0.0) for an empty experiment.
     """
     if e.members.size == 0:
         return float("nan")
