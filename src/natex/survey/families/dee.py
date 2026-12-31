@@ -100,6 +100,17 @@ def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.nd
     return np.sort(order[np.unique(ids[order], return_index=True)[1]])
 
 
+def _across(design: Design) -> tuple[np.ndarray, float]:
+    """Every row's position on the axis that crosses the cutoff, and where the cutoff is. A line
+    in several columns was found around one point of it; here it is followed through all rows,
+    since the treatment has to jump anew at every place."""
+    b = design.boundary
+    if len(b.running) == 1:
+        return b.position, b.cutoff
+    z = np.stack([v.values for v in b.running], axis=1)
+    return (z - b.center) / b.scale @ b.normal, 0.0
+
+
 def _places(data: Dataset, parts: list[tuple[float, np.ndarray]]) -> VKNNResult:
     """The places along every cutoff at which treatment clearly jumps, among the rows that
     belong to it and have an outcome."""
@@ -168,7 +179,7 @@ def run_dee(
         return FamilyResult(family="dee", status="inconclusive", reason=reason,
                             key_numbers=key_numbers, diagnostics=diagnostics)
 
-    if not given:
+    if not given.get("designs"):
         return unclear("there is no discontinuity whose result could be checked")
     ds, best = given["ds"], given["designs"][0]
     frame, treatment, running = ds.df_input, best.treatment, best.running
@@ -187,9 +198,9 @@ def run_dee(
     cuts = [d for d in given["designs"] if d.status in ("credible", "design")
             and (d.treatment, d.running) == (treatment, running)] if len(running) == 1 else []
     cuts = cuts or [best]
-    around = [d.boundary.position for d in cuts]
-    x = np.select([np.isfinite(p) for p in around], around, best.boundary.running[0].values
-                  if len(running) == 1 else np.nan)
+    axes = [_across(d) for d in cuts]
+    x = np.select([np.isfinite(p) for p, _ in axes], [p for p, _ in axes],
+                  best.boundary.running[0].values if len(running) == 1 else np.nan)
     t = _numbers(frame, treatment)
     # every column was tested at the cutoff: what jumps there may be an effect of the treatment
     moved = {c["column"] for d in cuts for c in d.also_changes} | {
@@ -211,7 +222,8 @@ def run_dee(
     data = Dataset(frame.assign(**{ACROSS: x}).iloc[rows], DatasetSpec(
         treatment=treatment, forcing=[ACROSS, *([second] if second else [])],
         covariates=controls))
-    alike = [c for c in controls if c not in data.excluded]
+    unusable = data.excluded  # names, ids, free text
+    alike = [c for c in controls if c not in unusable]
     where = best.where if len(cuts) == 1 else f"the {len(cuts)} cutoffs of {running[0]}"
     key_numbers |= {"n_rows": data.n, "n_outcomes": len(outcomes)}
     diagnostics |= {"treatment": treatment, "cutoffs": [d.where for d in cuts],
@@ -226,7 +238,7 @@ def run_dee(
                 "without it to compare")
 
     # --- places along the cutoffs, chosen without reading any outcome ----------------
-    parts = [(d.boundary.cutoff, np.isfinite(d.boundary.position[rows])) for d in cuts]
+    parts = [(c, np.isfinite(p[rows])) for p, c in axes]
     strong = _places(data.with_outcome(treatment), parts)
     n = key_numbers["n_places"] = strong.n_places
     if n < MIN_PLACES:

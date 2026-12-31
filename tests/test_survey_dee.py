@@ -202,9 +202,11 @@ def test_the_plain_comparison_uses_every_column_on_record():
     assert "nothing here speaks against the plain comparison" in r.reason
 
 
-def test_many_columns_do_not_hide_the_places():
+def test_many_columns_do_not_hide_the_places(monkeypatch):
     # Before: along six columns at once the 50 nearest rows are far apart, and no place was
     # found in any of 12 tables; and five columns gave 8^5 lattice points, 8.6 GB.
+    encode, encoded = Dataset.covariate_table, []
+    monkeypatch.setattr(Dataset, "covariate_table", lambda self: encoded.append(1) or encode(self))
     df = _table(np.random.default_rng(19)).assign(
         **{f"m{j}": np.random.default_rng(j).normal(size=2000) for j in range(5)})
     given = _given(df, running=["m0", "m1", "distance", "score", "m2", "m3", "m4"])
@@ -215,7 +217,7 @@ def test_many_columns_do_not_hide_the_places():
     assert r.status == "design", r.reason
     assert "alike in score, m0, m1 and 5 more" in r.reason
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
-    assert peak < 100e6
+    assert peak < 100e6 and len(encoded) <= 3  # not once per column
 
 
 @pytest.mark.parametrize("bend", [np.exp, lambda x: x**3])
@@ -330,6 +332,31 @@ def test_a_rule_without_exceptions_leaves_nothing_to_compare():
     assert not art
 
 
+def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
+    """A grant for score + distance >= 0.3. The search looks at the rows around one point of
+    that line, 500 here. With those alone 7% of 40 such tables were answered, now all."""
+    rng = np.random.default_rng(31)
+    df = _table(rng)
+    across = (df.score + df.distance - 0.3).to_numpy() / np.sqrt(2)
+    drive = rng.normal(size=len(df))
+    df["grant"] = (3.2 * ((across >= 0) - 0.5) + 0.9 * drive + 0.6 * rng.normal(size=len(df))
+                   > 0).astype(int)
+    df["income"] = 0.5 * df.score + df.grant + drive + 0.5 * rng.normal(size=len(df))
+    given = _given(df)
+    design, point = given["rdd"]["designs"][0], np.array([0.15, 0.15])
+    away = np.linalg.norm(df[["score", "distance"]] - point, axis=1)
+    design.running, design.where = ["score", "distance"], "score + distance = 0.3"
+    design.boundary = SimpleNamespace(
+        position=np.where(away <= np.sort(away)[500], across, np.nan), cutoff=0.0,
+        running=[Variable(c, c, "numeric", df[c].to_numpy()) for c in ("score", "distance")],
+        normal=np.full(2, 0.5**0.5), center=point, scale=np.ones(2))
+    r, _ = _run(df, given, treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
+    assert k["n_places"] >= 6 and k["n_rows"] == 2000
+    assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
+
+
 def test_one_cutoff_in_one_column_is_one_place():
     df = _table(np.random.default_rng(6), columns=1).drop(columns="mood")
     r, _ = _run(df, _given(df))
@@ -361,8 +388,10 @@ def test_a_treatment_with_many_values_is_left_alone():
     assert "either on or off" in r.reason
 
 
-def test_without_a_discontinuity_there_is_nothing_to_check():
-    r, art = _run(_table(np.random.default_rng(8), n=300))
+@pytest.mark.parametrize("given", [None, {"rdd": {}}, {"rdd": {"ds": None, "designs": []}}])
+def test_without_a_discontinuity_there_is_nothing_to_check(given):
+    """The discontinuity family hands over an empty list when it found none."""
+    r, art = _run(_table(np.random.default_rng(8), n=300), given=given)
     assert r.status == "inconclusive" and "no discontinuity" in r.reason and not art
 
 
