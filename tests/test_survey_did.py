@@ -160,7 +160,8 @@ def test_every_state_is_tried_and_not_only_the_first_ones(years):
     r = run_family(d, "did")
     assert r.status == "credible", r.reason
     assert (r.key_numbers["group"], r.key_numbers["date"]) == ("state = S48", "2007")
-    assert r.key_numbers["n_pairs"] <= 80  # forty states; 240 single counties are no groups
+    # forty states and three shapes of a change; 240 single counties are no groups
+    assert r.key_numbers["n_pairs"] <= 120
 
 
 def test_a_state_that_reacts_differently_to_a_change_for_everybody_is_no_natural_experiment():
