@@ -327,10 +327,12 @@ def test_numbers_that_are_no_dates_stay_numbers():
 @pytest.mark.parametrize("spell, start", [
     ("{q}Q{s}", "Q"), ("{q}Q{y}", "Q"), ("Q{q} '{s}", "Q"), ("{y}H{h}", "H"), ("H{h} {y}", "H"),
     ("{h}H{s}", "H"), ("FY{y}", "Y"), ("FY{s}", "Y"), ("{y}/{t}", "Y"), ("{y}-{t}", "Y"),
-    ("{y}–{z}", "Y")])
+    ("{y}–{z}", "Y"), ("{season} {y}", "Q"), ("{y} {season}", "Q")])
 def test_quarters_half_years_and_seasons_begin_with_their_first_day(spell, start):
     cells = [spell.format(y=m.year, s=f"{m.year % 100:02d}", q=m.quarter, h=1 + (m.month > 6),
-                          t=f"{m.year % 100 + 1:02d}", z=m.year + 1) for m in _MONTHS]
+                          t=f"{m.year % 100 + 1:02d}", z=m.year + 1,
+                          season=["Winter", "spring", "Summer", "Fall"][m.quarter - 1])
+             for m in _MONTHS]
     month = {"Q": 3 * (_MONTHS.dt.quarter - 1) + 1, "H": 1 + 6 * (_MONTHS.dt.month > 6), "Y": 1}[start]
     want = pd.to_datetime(pd.DataFrame({"year": _MONTHS.dt.year, "month": month, "day": 1}))
     clock = build_table(pd.DataFrame({"when": cells, "y": np.arange(120.0)}))["when"]
@@ -498,24 +500,55 @@ def test_a_yes_no_column_that_tells_two_periods_apart(later, names):
     ("wave", ["Wave 1", "Wave 2", "Wave 3"], [1, 2, 3]), ("time", ["T0", "T1"], [0, 1]),
     ("visit", ["Baseline", "Week 4", "Week 12"], [0, 4, 12]), ("month", ["M01", "M02", "M12"], [1, 2, 12]),
     ("time", ["baseline", "6 months", "12 months"], [0, 6, 12]),
-    ("period", ["period 1", None, "period 2"], [1, np.nan, 2])])
+    ("period", ["period 1", None, "period 2"], [1, np.nan, 2]),
+    ("month", ["January", "february", "March", "October"], [1, 2, 3, 10]),
+    ("Month", ["Jan", "Sept", "Dec"], [1, 9, 12]), ("month", ["May", "Oct."], [5, 10]),
+    ("round", ["3rd round", "1st round", "2nd round"], [3, 1, 2]),
+    ("survey_round", ["Baseline", "Midline", "Endline"], [0, 1, 2]),
+    ("time", ["Pre", "Post", "Follow-up"], [0, 1, 2]),
+    ("visit", ["baseline", "follow-up 1", "Follow up 2"], [0, 1, 2]),
+    ("visit", ["Baseline", "3", "6", "12"], [0, 3, 6, 12]),
+    ("week", ["Week -4", "Week 0", "Week 4"], [-4, 0, 4]), ("time", ["T-1", "T0", "T+1"], [-1, 0, 1]),
+    ("time", ["-6 months", "baseline", "6 months"], [-6, 0, 6]),
+    ("wave", ["wave-1", "wave-2", "wave-3"], [1, 2, 3]), ("wave", ["wave - 1", "wave - 2"], [1, 2])])
 def test_numbered_periods_are_a_clock(name, cells, numbers):
-    """Surveys and trials write "Wave 2" and "Week 12": the column was a category, so nobody
-    was seen to be followed over time."""
+    """Surveys and trials write "Wave 2", "Week 12" or "March": the column was a category, so
+    nobody was seen to be followed over time."""
     n = len(cells)
     df = pd.DataFrame({"person": np.repeat(np.arange(40), n), name: cells * 40,
                        "y": np.random.default_rng(0).normal(size=40 * n)})
     out, read_as = typed_frame(df)
     np.testing.assert_array_equal(out[name][:n], numbers)
-    assert read_as == {name: "number"} and typed_frame(out)[1] == {}
+    words = ", ".join(f"{c} is {k}" for c, k in zip(cells, numbers, strict=True)
+                      if c and not any(map(str.isdigit, c)))
+    assert read_as == {name: f"number ({words})" if words else "number"}
+    assert typed_frame(out)[1] == {}
     p = profile(df)
     assert p.panel_candidates == [("person", name)] and not p.level_candidates
     assert build_table(df).panel is not None or len({*filter(None, cells)}) == 2
 
 
+@pytest.mark.parametrize("name, follow", [("visit", "Week {}"), ("visit", "{}"), ("year", "{}")])
+def test_the_first_of_many_periods_is_no_missing_value(name, follow):
+    """Next to more than five visits "Baseline" counted as a word for "no value", and all that
+    was measured before the treatment was lost. Beside the years 2001 to 2012 it is none."""
+    first = 2000 if name == "year" else 0
+    cells = ["Screening", "Baseline", *(follow.format(first + k) for k in range(1, 13))]
+    df = pd.DataFrame({name: cells * 20, "y": np.arange(280.0)})
+    out, read_as = typed_frame(df)
+    want = [np.nan, np.nan if first else 0, *range(first + 1, first + 13)]
+    np.testing.assert_array_equal(out[name][:14], want)
+    assert read_as.get(f"'Screening' in {name}") == "missing"
+    assert (f"'Baseline' in {name}" in read_as) is bool(first)
+    np.testing.assert_array_equal(build_table(df)[name].values[:14], want)
+
+
 @pytest.mark.parametrize("name, cells", [
+    ("round", ["baseline", "endline", "follow-up 1"]), ("visit", ["May", "5", "6"]),
     ("arm", ["T1", "T2", "T3"]), ("visit", ["Room 1", "Room 2", "Room 3"]),
-    ("wave", ["Wave 1", "Wave 2", "refreshment"]), ("time", ["T1", "W1", "W2"])])
+    ("wave", ["Wave 1", "Wave 2", "refreshment"]), ("time", ["T1", "W1", "W2"]),
+    ("manager", ["April", "June", "May"]), ("time", ["March", "Mayor", "April"]),
+    ("season", ["spring", "summer", "fall"]), ("day", ["Monday", "Tuesday", "Friday"])])
 def test_other_numbered_names_stay_names(name, cells):
     df = pd.DataFrame({name: cells * 40, "y": np.arange(120.0)})
     assert typed_frame(df)[0][name].tolist() == cells * 40

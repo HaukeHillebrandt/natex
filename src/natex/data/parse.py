@@ -18,7 +18,7 @@ from numbers import Number
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import AFTER, BEFORE, FEW, join_follow_up, level_flags
+from natex.data.levels import AFTER, BEFORE, FEW, join_follow_up, later, level_flags
 from natex.words import any_of
 
 TRUE_WORDS = {"yes", "true", "y", "t"}
@@ -108,6 +108,13 @@ _NO_ID = {
     "kid", "lid", "lipid", "liquid", "mid", "morbid", "pyramid", "rapid", "skid", "solid", "valid",
 }
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+_NAMED_PERIODS = {
+    "baseline": 0, "pre": 0, "pretest": 0, "midline": 1, "post": 1, "posttest": 1, "endline": 2,
+    "followup": 2} | {month[:letters]: i for letters in (3, 4, 9) for i, month in enumerate((
+        "january", "february", "march", "april", "may", "june", "july", "august", "september",
+        "october", "november", "december"), start=1)}  # march, mar and sept
+_SEASONS = {"winter": 1, "spring": 2, "summer": 3, "fall": 4, "autumn": 4}  # their quarter
+_SEASON = f"(?P<s>{'|'.join(_SEASONS)})"
 _CLOCK_TIME = r"(?:[T ]\d{1,2}:\d{2}.*)?"
 _DATE_TEXT = re.compile(
     r"^\s*(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:"
@@ -127,6 +134,7 @@ _PERIODS = [re.compile(rf"\s*(?:{p})\s*", re.IGNORECASE) for p in (
     rf"(?:q(?P<q>[1-4])|h(?P<h>[12])|w(?P<w>\d{{1,2}}))[-/\s']*{_Y}",  # Q2 2023, H1'23
     rf"(?:(?P<q>[1-4])q|(?P<h>[12])h)[-/\s']*{_Y}",  # 2Q23
     rf"(?P<b>{_MONTH})\.?\s*[-']\s*(?P<y>\d{{2}})",  # May-23
+    rf"{_SEASON}[-/\s']*{_Y}", rf"(?P<y>\d{{4}})[-/\s]*{_SEASON}",  # Fall 2010
     rf"fy[-\s']*{_Y}(?:[-/]\d{{2,4}})?",  # FY2023
 )]
 _SPAN = r"^\s*(\d{4})\s*[-/–]\s*(\d{4}|\d{2})\s*$"  # the season 2023/24
@@ -322,7 +330,8 @@ def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
 
 
 def _first_day(cell: str) -> str:
-    """The first day of "Q2 2023", "1H23", "May-23", "2023-W12" or "FY2023"; else as it was.
+    """The first day of "Q2 2023", "1H23", "May-23", "2023-W12", "FY2023" or "Fall 2023", which
+    is the last quarter; else as it was.
 
     Two digits of a year mean 1969 to 2068, as in spreadsheets.
     """
@@ -338,6 +347,8 @@ def _first_day(cell: str) -> str:
             return str(pd.Timestamp.fromisocalendar(year, int(part["w"]), 1).date())
         except ValueError:  # there is no week 60
             return cell
+    if "s" in part:
+        part["q"] = _SEASONS[part["s"].lower()]
     month = 3 * int(part["q"]) - 2 if "q" in part else 6 * int(part["h"]) - 5 if "h" in part \
         else int(part.get("m", 1))
     return f"{part['b'][:3]} 1 {year}" if "b" in part else f"{year}-{month:02d}-01"
@@ -449,19 +460,30 @@ def decimal_comma(df: pd.DataFrame) -> bool:
 
 
 def _numbered_periods(s: pd.Series) -> np.ndarray | None:
-    """"Wave 2", "Week 12" or "T1" as the number, and "baseline" as 0, if the name of the
-    column speaks of time and all cells are written alike; else None."""
+    """"Wave 2", "Week -4", "3rd round", "T1" or "follow-up 1" as the number, March as 3, and
+    "baseline" as 0, also before plain numbers, if the name of the column speaks of time and
+    all cells are written alike; else None. Of two periods that are only before and after
+    (:func:`natex.data.levels.later`) none has a number.
+    """
     if _time_words(s.name) is None:
         return None
-    text = s.astype("string").str.strip().str.lower()
-    text = text.str.replace(r"^(\d+)[\s-]*([a-z]+)$", r"\2 \1", regex=True)  # 6 months
-    first = (text == "baseline").fillna(False)
-    parts = text.where(~first).str.extract(r"^([a-z]+)[\s_.-]*(\d{1,4})$")
-    words = parts[0].dropna().unique()
-    if len(words) != 1 or not {*words} <= _TIME | _NUMBERED_TIME or (
-            parts[0].isna() & text.notna() & ~first).any():
+    text = s.astype("string").str.strip(" .").str.lower().map(join_follow_up, na_action="ignore")
+    if later(text.dropna().unique()) is not None:
         return None
-    return parts[1].where(~first, "0").to_numpy(dtype=float, na_value=np.nan)
+    text = text.str.replace(r"^([-+]?\d+)(?:st|nd|rd|th)?[\s-]*([a-z]+)$", r"\2 \1", regex=True)
+    named = text.map(_NAMED_PERIODS).astype(float)
+    if named.notna().any():
+        text = text.str.replace(r"^[-+]?\d{1,3}$", r"t \g<0>", regex=True)  # baseline, 6, 12
+    parts = text[named.isna() & text.notna()].str.extract(
+        r"^([a-z]+)([\s_.]*)([-+]?)(\s*)(\d{1,4})$")
+    words = set(parts[0].dropna())
+    if parts[0].isna().any() or len(words) > 1 or words and named.max() > 0 or (
+            not words <= _TIME | _NUMBERED_TIME | {"followup"}):
+        return None
+    dash = parts[2] == "-"  # wave-2 and wave - 2, but week -4, and T-1 beside T1
+    minus = dash & ((parts[1] != "") & (parts[3] == "") | (not dash.all()))
+    named[parts.index] = parts[4].astype(float).where(~minus, -parts[4].astype(float))
+    return named.to_numpy()
 
 
 def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
@@ -718,6 +740,9 @@ def blanks_missing(s: pd.Series) -> pd.Series:
     word = there & ~none & ~text.str.contains(r"\d").fillna(False).to_numpy(dtype=bool)
     told = there & ~none & ~word
     if 0 < word.sum() <= told.sum() and text[word].nunique() <= 5 and text[told].nunique() > 5:
+        period = text.str.lower().isin(_NAMED_PERIODS).to_numpy(dtype=bool)
+        if _numbered_periods(s.where(~word | period)) is not None:  # baseline, week 1, week 2
+            return s.where(~word | period)
         rest = s.where(~word)
         if parse_numbers(rest) is not None or parse_dates(rest) is not None:
             return rest
@@ -742,10 +767,9 @@ def _part_of_year(s: pd.Series) -> np.ndarray:
     """1 to 12 for months and 1 to 4 for quarters, also when written March, Mar or Q2."""
     if pd.api.types.is_numeric_dtype(s):
         return s.to_numpy(dtype=float, na_value=np.nan)
-    text = s.astype(str).str.strip()
-    month = pd.to_datetime(text.str[:3], format="%b", errors="coerce").dt.month
-    number = pd.to_numeric(text.str.lstrip("Qq"), errors="coerce")
-    return month.fillna(number).to_numpy(dtype=float)
+    text = s.astype(str).str.strip().str.lower()
+    number = pd.to_numeric(text.str.lstrip("q"), errors="coerce")
+    return text.str[:3].map(_NAMED_PERIODS).fillna(number).to_numpy(dtype=float)
 
 
 def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
@@ -812,11 +836,11 @@ def measured(df: pd.DataFrame) -> dict[str, np.ndarray]:
 def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     """``df`` with dates, numbers and yes/no answers as numbers, and what was read as what.
 
-    The second value maps each converted column to "date" (decimal years), "number",
-    "yes/no" (1/0), or, for a column with two other numbers, to what counts as 1
-    ("5.05 counts as 1, 4.25 as 0"), unless it counts periods or names things. It also says
-    which texts stand for no value ("'..' in gdp" is "missing"). Names, categories and free
-    text stay as they are.
+    The second value maps each converted column to "date" (decimal years), "number", also with
+    the words among them ("number (baseline is 0)"), "yes/no" (1/0), or, for a column with two
+    other numbers, to what counts as 1 ("5.05 counts as 1, 4.25 as 0"), unless it counts
+    periods or names things. It also says which texts stand for no value ("'..' in gdp" is
+    "missing"). Names, categories and free text stay as they are.
 
     Columns are added at the end: one clock for a year and a month column ("year + month"), a
     yes/no column for the date at which something starts in each unit ("first.treat = reached",
@@ -847,7 +871,12 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
         if pd.api.types.is_numeric_dtype(s):
             x = s.to_numpy(dtype=float, na_value=np.nan)
         elif (x := parse_numbers(s, comma)) is not None:
-            out[name], read_as[str(name)] = x, "number"
+            words = {str(c).strip(): v for c, v in zip(s, x, strict=True) if np.isfinite(v)}
+            words = [f"{c} is {v:g}" for c, v in sorted(words.items(), key=lambda w: w[1])
+                     if not re.search(r"\d", c)]
+            words[1:-1] = words[1:-1] if len(words) < 5 else ["..."]  # January to December
+            out[name] = x
+            read_as[str(name)] = f"number ({', '.join(words)})" if words else "number"
         elif s.notna().any():
             categories[str(name)] = s
             continue
