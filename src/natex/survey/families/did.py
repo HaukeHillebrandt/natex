@@ -752,8 +752,8 @@ def left_out(table: ColumnTable, s: Setting, p: Policy, pairs: list[Pair]) -> li
         used = max((getattr(q, key) for q in pairs if np.isfinite(q.p_value)), default=all_of_them)
         if used < all_of_them:
             parts.append(f"{all_of_them - used} {who.format(all_of_them, p.unit)}")
-    return [f"{p.name}: left out {' and '.join(parts)}, not observed before it had started "
-            "somewhere"] if parts else []
+    return [f"{p.name}: left out {' and '.join(parts)}, with no outcome before or none after it "
+            "had started somewhere"] if parts else []
 
 
 def not_compared(
@@ -801,7 +801,7 @@ def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bo
 
 def _dose(df: pd.DataFrame, s: Setting, p: Policy, ids: np.ndarray) -> float:
     """How far the policy moved its own column: 1 for a law, less for partial take-up."""
-    if p.trait or p.column not in df:
+    if p.trait or p.column == p.unit or p.column not in df:
         return 1.0  # a group that was tried, not a policy
     x = pd.to_numeric(df[p.column], errors="coerce").to_numpy(dtype=float)
     if p.column not in s.reading.take_up and set(np.unique(x[np.isfinite(x)])) <= {0.0, 1.0}:

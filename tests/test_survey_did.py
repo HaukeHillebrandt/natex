@@ -553,11 +553,26 @@ def test_firms_that_enter_late_do_not_make_the_panel_untestable():
     k = r.key_numbers
     assert k["ci_low"] < -1.5 < k["ci_high"] and k["ci_high"] - k["ci_low"] < 1.0
     assert k["n_treated"] >= 25 and k["n_control"] >= 60
-    lost, = (c for c in r.diagnostics["caveats"] if "not observed before" in c)
+    lost, = (c for c in r.diagnostics["caveats"] if "after it had started" in c)
     assert re.match(r"grant: left out \d+ of its \d+ treated firm values and \d+ of the 105 others",
                     lost)
     alone = next(c for c in r.diagnostics["checks"].items() if c[0] == "no single group")
     assert alone[1]["passed"] is True
+
+
+def test_a_unit_without_outcomes_after_the_start_is_not_said_to_lack_a_past():
+    d = panel(effect=-5.0)
+    after = d["law"] == 1
+    d.loc[after & (d["state"] == d.loc[after, "state"].iloc[0]), "wage"] = np.nan
+    r = run_family(d, "did")
+    assert r.status == "credible", r.reason
+    n = r.key_numbers["n_treated"] + 1
+    assert (f"law: left out 1 of its {n} treated state values, with no outcome before or none "
+            "after it had started somewhere") in r.diagnostics["caveats"]
+    d.loc[after, "wage"] = np.nan
+    r = run_family(d, "did")
+    assert r.status == "inconclusive"
+    assert "no unit that takes up the policy has an outcome both before and after" in r.reason
 
 
 def test_a_dose_set_by_rule_gives_the_effect_per_unit_of_dose():
@@ -663,16 +678,20 @@ def test_two_laws_on_the_same_day_cannot_be_told_apart_and_that_is_said():
     assert any("ban starts in the same units" in c for c in r.diagnostics["caveats"])
 
 
-def test_take_up_without_a_recorded_policy_is_searched():
-    """Only take-up is recorded, by some people and not others: the scan names who and when."""
+@pytest.mark.parametrize("known", [{}, {"treatment": "insured"},
+                                   {"treatment": "insured", "outcomes": ("wage",), "unit": "state"}])
+def test_take_up_without_a_recorded_policy_is_searched(known):
+    """Only take-up is recorded, by some people and not others: the scan names who and when.
+    Named as the treatment, it was read as a fixed group, and no state was looked for."""
     rng = np.random.default_rng(3)
     d = panel(effect=0.0)
     d = d.loc[d.index.repeat(6)].reset_index(drop=True)
     d["insured"] = (rng.random(len(d)) < 0.2 + 0.6 * d["law"]).astype(int)
     d["wage"] = d["wage"] + 5 * d["insured"] + rng.normal(0, 1, len(d))
-    r = run_family(d[["state", "year", "insured", "wage"]], "did", q=19)
+    r = run_family(d[["state", "year", "insured", "wage"]], "did", q=19, **known)
     k = r.key_numbers
     assert r.status == "credible", r.reason
+    assert r.diagnostics["columns"]["insured"].startswith("take-up") or not known
     assert (k["policy"], k["date"], k["n_treated"]) == ("change in insured", "2004", 6)
     assert k["dose"] == pytest.approx(0.6, abs=0.05)
     assert k["effect_per_dose"] == pytest.approx(5.0, abs=0.8)

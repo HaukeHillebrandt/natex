@@ -39,7 +39,7 @@ from natex.kink import difference_in_kinks, regression_kink
 from natex.llm import AgentBackend, AnthropicBackend, GeminiBackend, GuidanceBackend
 from natex.rdd.lord3 import lord3_scan
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import render_paper
+from natex.report.paper import did_check, render_paper
 from natex.report.research_brief import research_brief
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
@@ -451,6 +451,10 @@ def sweep(
     typer.echo(f"report: {page}")
 
 
+def _widths(windows: str | None) -> tuple[float, ...] | None:
+    return tuple(float(w) for w in windows.split(",")) if windows else None
+
+
 def _discover_plan(
     ctx: typer.Context,
     *,
@@ -462,10 +466,7 @@ def _discover_plan(
     workdir: Path | None,
     max_configs: int | None,
     design: str,
-    k: int,
-    q: int,
-    coarse: bool,
-    n_coarse: int,
+    settings: dict,
     seed: int,
     out: Path,
     fallback_inference: str | None = None,
@@ -476,8 +477,8 @@ def _discover_plan(
     csv (or the report's recorded source), and runs :func:`natex.discover`
     with the report's search plan: ranked candidates first, exhaustive
     remainder still, every budget cut listed as ``skipped_budget``. Budget =
-    plan hints overridden by CLI options the user explicitly passed
-    (k/q/coarse/n-coarse) plus ``--max-configs``. Exits 1 when no
+    plan hints overridden by those of the CLI options ``settings`` that the user
+    explicitly passed, plus ``--max-configs``. Exits 1 when no
     configuration scanned successfully.
     """
 
@@ -521,10 +522,7 @@ def _discover_plan(
         model if given("model") else None,  # bare --model default is the did scan model
         workdir if workdir is not None else out / "guidance",
     )
-    budget: dict = {}
-    for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse)):
-        if given(key):
-            budget[key] = value
+    budget = {key: value for key, value in settings.items() if given(key)}
     if max_configs is not None:
         budget["max_configs"] = max_configs
     if fallback_inference is not None:
@@ -735,8 +733,9 @@ def discover(
         _discover_plan(
             ctx, csv=csv, plan=plan, prep_plan=prep_plan, backend=backend,
             model=model, workdir=workdir, max_configs=max_configs, design=design,
-            k=k, q=q, coarse=coarse, n_coarse=n_coarse, seed=seed, out=out,
-            fallback_inference=fallback,
+            settings=dict(k=k, q=q, coarse=coarse, n_coarse=n_coarse, degree=degree, bins=bins,
+                          windows=_widths(windows), restarts=restarts, method=method),
+            seed=seed, out=out, fallback_inference=fallback,
         )
         return
     if prep_plan is not None:
@@ -1572,7 +1571,6 @@ def _discover_did(
         time=time, unit=unit,
     )
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
-    window_grid = tuple(float(w) for w in windows.split(",")) if windows else None
     rng = np.random.default_rng(seed)
     panel = build_panel(ds, bins=bins)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's
@@ -1581,7 +1579,7 @@ def _discover_did(
     # an explicit --model bernoulli still raises inside suddds_scan.
     model = resolve_default_model(model, method)
     res = suddds_scan(
-        ds, windows=window_grid, restarts=restarts, model=model, method=method,
+        ds, windows=_widths(windows), restarts=restarts, model=model, method=method,
         bins=bins, degree=degree, rng=rng, panel=panel,
     )
     if not res.discoveries:
@@ -1596,6 +1594,9 @@ def _discover_did(
     # (issue #12): a full-panel background would leak the real jump into the
     # trend coefficients and fail clean discoveries.
     antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    checks = {"composition_passed": comp.passed, "anticipation_passed": antic.passed,
+              "check_notes": {name: check.note for name, check in
+                              (("composition", comp), ("anticipation", antic)) if check.note}}
     effects = {}
     if ds.y is not None:
         for control in ("dd", "synthetic", "gess"):
@@ -1638,10 +1639,9 @@ def _discover_did(
                 ],
                 "validation": {
                     "composition_p": comp.p_value,
-                    "composition_passed": comp.passed,
                     "anticipation_shifts": list(antic.shifts),
                     "anticipation_p_holm": antic.p_holm.tolist(),
-                    "anticipation_passed": antic.passed,
+                    **checks,
                 },
                 "effects": effects,
                 # spec 6b: always report what was searched.
@@ -1658,7 +1658,8 @@ def _discover_did(
     (out / "results.json").write_text(json.dumps(payload, indent=1))
     typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
-    typer.echo(f"composition passed: {comp.passed}   anticipation passed: {antic.passed}")
+    typer.echo("; ".join(f"{name} check {did_check(checks, name)}"
+                         for name in ("composition", "anticipation")))
     if effects:
         e = effects["dd"]
         # Issue #37: a bare 'p=nan' hid the randomization-test refusal; name

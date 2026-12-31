@@ -22,10 +22,13 @@ from natex.report.paper import (
     _center,
     _data_context,
     _effects_rows,
+    _exact_p,
     _fmt,
     _full,
     _p_value,
+    _side_unknown,
     _subset,
+    _subset_label,
     _validation_block,
 )
 
@@ -152,11 +155,12 @@ def _design_lines(cfg: dict) -> list[str]:
         ]
     else:
         lines += [
-            f"- Group whose treatment changed: {_subset(summ)}",
+            f"- {_subset_label(summ)}: {_subset(summ)}",
             f"- Onset T0 = {_full(summ.get('t0'), clock=True)}; "
             f"window = {_full(summ.get('window'))}",
         ]
-    kind = "Monte Carlo p" if cfg.get("p_corrected") is None else "p"
+    kind = ("Exact p" if _exact_p(summ) else
+            "Monte Carlo p" if cfg.get("p_corrected") is None else "p")
     lines.append(f"- {kind} = {_p_value(cfg)} (max LLR = {_fmt(cfg.get('llr'))})")
     return lines
 
@@ -198,8 +202,8 @@ def _validation_lines(reported: list[dict]) -> list[str]:
             )
         else:
             lines.append(
-                f"- {label}: Monte Carlo p = {v['p_value']} (null: "
-                f"{v['null_kind']}); composition check {v['composition']}; "
+                f"- {label}: {'exact' if v['exact'] else 'Monte Carlo'} p = {v['p_value']} "
+                f"(null: {v['null_kind']}); composition check {v['composition']}; "
                 f"anticipation check {v['anticipation']}"
             )
     return lines
@@ -230,7 +234,7 @@ def _literature_questions(results: dict, reported: list[dict]) -> list[str]:
         else:
             time = cand.get("time") or "time"
             t0 = _full(summ.get("t0"), clock=True)
-            subset = _subset(summ)
+            subset = _subset(summ) + (" or all others" if _side_unknown(summ) else "")
             questions += [
                 f"What other policies changed at {time} = {t0} that could "
                 f"affect {subset}?",

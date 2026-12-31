@@ -540,6 +540,57 @@ def test_issue_37_did_nan_randomization_p_prints_refusal(tmp_path):
     assert "only 3 usable placebos" in dd["p_refusal"]
 
 
+@pytest.mark.parametrize("first", ["", "person"])
+@pytest.mark.parametrize("unit", [None, "id"])
+def test_discover_did_names_the_regions_and_not_the_rows(first, unit, tmp_path):
+    """Take-up rises in three of 12 regions, and the file is sorted by region. With the row number
+    that pandas saves, the treated group was "Unnamed: 0: 149.875", the first quarter of the
+    file. 1,200 names ended in an OverflowError, and so did a panel that has ids and names."""
+    rng, years = np.random.default_rng(1), np.arange(2000, 2012)
+    who = np.arange(1200) if unit is None else np.repeat(np.arange(1100), 4)
+    region = np.sort(rng.integers(0, 12, who.max() + 1))[who]
+    year = rng.choice(years, 1200) if unit is None else np.tile(years[4:8], 1100)
+    d = pd.DataFrame({"region": [f"r{i:02d}" for i in region], "year": year})
+    d["training"] = (rng.random(len(d)) < 0.2 + 0.6 * ((region < 3) & (year >= 2006))).astype(int)
+    if unit is not None:
+        d.insert(0, "id", who)
+    if first:
+        d.insert(0, first, [f"p{i:05d}" for i in rng.permutation(5000)[who]])
+    d.to_csv(tmp_path / "people.csv", index=not first)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "people.csv"), "--design", "did", "--treatment", "training",
+        "--time", "year", *(["--unit", unit] if unit else []), "--q", "9", "--seed", "0",
+        "--out", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    top = json.loads((tmp_path / "out" / "results.json").read_text())["did"]["discoveries"][0]
+    assert (top["subset_values"], top["t0"]) == ({"region": ["r00", "r01", "r02"]}, 2006)
+
+
+@pytest.mark.parametrize("column", ["post", "era", None])
+@pytest.mark.parametrize("group", ["region", "state"])
+def test_discover_did_is_not_stopped_by_a_column_that_tells_the_period(group, column, tmp_path):
+    """8 of 24 states start a law that adds 3, and "post" or "era" changes in the same year.
+    Without --unit the command ended in "sigma2 must be finite and > 0"."""
+    rng = np.random.default_rng(0)
+    unit, year = np.repeat(np.arange(24), 12), np.tile(np.arange(2000, 2012), 24)
+    late, law = year >= 2006, (unit < 8) & (year >= 2006)
+    size = 4 if group == "region" else 1
+    d = pd.DataFrame({group: [f"g{u // size:02d}" for u in unit], "year": year, "law": law * 1,
+                      "sales": rng.normal(0, 2, 24)[unit] + 3 * law + rng.normal(size=288)})
+    if column is not None:
+        d[column] = late * 1 if column == "post" else np.where(late, "new", "old")
+    d.to_csv(tmp_path / "law.csv", index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "law.csv"), "--design", "did", "--treatment", "law",
+        "--outcome", "sales", "--time", "year", "--q", "9", "--seed", "0",
+        "--out", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    did = json.loads((tmp_path / "out" / "results.json").read_text())["did"]
+    assert did["discoveries"][0]["subset_values"] == {group: sorted(set(d.loc[law, group]))}
+    assert did["discoveries"][0]["t0"] == 2006
+    assert did["effects"]["dd"]["tau"] == pytest.approx(3.0, abs=1.0)
+
+
 @pytest.mark.parametrize("ends", [False, True])
 def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
     """8 of 24 states start, or end, a law that adds 3. The command and the paper reported -3 for
@@ -572,6 +623,31 @@ def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
         text = text[text.index("## Results" if page else "## Discovered designs"):]
         assert "Group whose treatment changed: region in {east}" in text
         assert ("per unit of the treatment, which changed by -1" in text) == ends
+        # Each state switches once, so the p-value of the search is counted, not simulated.
+        assert "exact" in text and "never an exact test" not in text
+        assert "Monte Carlo p =" not in text and "MC p-value =" not in text
+
+
+def test_a_did_check_without_a_p_value_says_why(tmp_path):
+    """One year before the law: no earlier jump can be looked for. The command said "None" and
+    the paper showed a dash."""
+    pytest.importorskip("jinja2")
+    unit, year = np.repeat(np.arange(24), 6), np.tile(np.arange(2005, 2011), 24)
+    law = (unit < 8) & (year >= 2006)
+    csv, out = tmp_path / "law.csv", tmp_path / "out"
+    pd.DataFrame({"state": [f"s{u:02d}" for u in unit], "year": year, "law": law * 1,
+                  "region": np.where(unit < 8, "east", "west"),
+                  "sales": 3 * law + np.random.default_rng(0).normal(size=144)}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "law", "--outcome", "sales",
+        "--time", "year", "--unit", "state", "--q", "9", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    why = "could not be computed (fewer than two periods before the date)"
+    assert f"anticipation check {why}" in result.output
+    for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+        assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
+        text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+        assert why in text and "omposition check" in text
 
 
 def test_discover_did_requires_time(tmp_path):

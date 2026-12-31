@@ -57,6 +57,8 @@ class PlaceboKinkGrid:
     # a 7-placebo grid bottoms out at 0.125, so "0 of 7 reject" is the floor
     # of the test, never evidence at the 5% level. NaN when nothing evaluated.
     min_attainable_p: float = float("nan")
+    # The same cutoffs with windows as short as that of the true cutoff, if some are longer.
+    short: PlaceboKinkGrid | None = None
 
 
 @dataclass
@@ -280,6 +282,12 @@ def sensitivity_grid(
     return results
 
 
+def _beside(x: np.ndarray, cutoff: float, bandwidth: float) -> tuple[np.ndarray, np.ndarray]:
+    """The different values in the window: below the cutoff, and from it on."""
+    near = np.unique(x[np.abs(x - cutoff) <= bandwidth])
+    return near[near < cutoff], near[near >= cutoff]
+
+
 def placebo_kinks(
     y,
     running,
@@ -306,8 +314,11 @@ def placebo_kinks(
     cutoff with a unit denominator. ``empirical_size`` is the share of evaluable
     contrasts with ``p_value < alpha``. A window that contains the true kink sees that
     kink, so name it in ``true_cutoff``: every placebo then uses only the rows on its own
-    side of it, and the share estimates the false-rejection size. Unevaluable cutoffs are
-    reported as ``NaN`` with a reason and excluded from the share.
+    side of it, and the share estimates the false-rejection size. Near the start or end of
+    the data the true cutoff has few values on one side and a far noisier contrast than a
+    cutoff with a full window. ``short`` therefore holds the same grid with no more values
+    on a side than the true cutoff has there. Unevaluable cutoffs are reported as ``NaN``
+    with a reason and excluded from the share.
     """
     if post is not None and group is not None:
         raise ValueError("supply at most one of post (time DiK) or group (group DiK)")
@@ -315,53 +326,71 @@ def placebo_kinks(
     if not cutoff_grid:
         raise ValueError("cutoffs must be non-empty")
     x = np.asarray(running, dtype=float)
-    placebos: list[PlaceboKink] = []
-    n_evaluated = 0
-    n_significant = 0
-    for placebo_cutoff in cutoff_grid:
-        own_side = true_cutoff is None or (x >= true_cutoff) == (placebo_cutoff >= true_cutoff)
-        estimate = _reduced_form(
-            y,
-            np.where(own_side, x, np.nan),
-            post=post,
-            group=group,
-            cutoff=placebo_cutoff,
-            bandwidth=bandwidth,
-            degree=degree,
-            kernel=kernel,
-            donut=donut,
-            covariates=covariates,
-            clusters=clusters,
-            hac_lags=hac_lags,
-            weights=weights,
-            hc=hc,
-            alpha=alpha,
-        )
-        value, se, p_value, n_used, reason = _contrast_row(estimate)
-        if np.isfinite(p_value):
-            n_evaluated += 1
-            if p_value < alpha:
-                n_significant += 1
-        placebos.append(
-            PlaceboKink(
+
+    def evaluate(windows) -> PlaceboKinkGrid:
+        placebos: list[PlaceboKink] = []
+        n_evaluated = 0
+        n_significant = 0
+        for placebo_cutoff, rows in zip(cutoff_grid, windows, strict=True):
+            estimate = _reduced_form(
+                y,
+                np.where(rows, x, np.nan),
+                post=post,
+                group=group,
                 cutoff=placebo_cutoff,
-                estimate=value,
-                se=se,
-                p_value=p_value,
-                n_used=n_used,
-                reason=reason,
+                bandwidth=bandwidth,
+                degree=degree,
+                kernel=kernel,
+                donut=donut,
+                covariates=covariates,
+                clusters=clusters,
+                hac_lags=hac_lags,
+                weights=weights,
+                hc=hc,
+                alpha=alpha,
             )
+            value, se, p_value, n_used, reason = _contrast_row(estimate)
+            if np.isfinite(p_value):
+                n_evaluated += 1
+                if p_value < alpha:
+                    n_significant += 1
+            placebos.append(
+                PlaceboKink(
+                    cutoff=placebo_cutoff,
+                    estimate=value,
+                    se=se,
+                    p_value=p_value,
+                    n_used=n_used,
+                    reason=reason,
+                )
+            )
+        empirical_size = n_significant / n_evaluated if n_evaluated else float("nan")
+        min_attainable_p = 1.0 / (n_evaluated + 1) if n_evaluated else float("nan")
+        return PlaceboKinkGrid(
+            placebos=placebos,
+            alpha=alpha,
+            n_evaluated=n_evaluated,
+            n_significant=n_significant,
+            empirical_size=float(empirical_size),
+            min_attainable_p=float(min_attainable_p),
         )
-    empirical_size = n_significant / n_evaluated if n_evaluated else float("nan")
-    min_attainable_p = 1.0 / (n_evaluated + 1) if n_evaluated else float("nan")
-    return PlaceboKinkGrid(
-        placebos=placebos,
-        alpha=alpha,
-        n_evaluated=n_evaluated,
-        n_significant=n_significant,
-        empirical_size=float(empirical_size),
-        min_attainable_p=float(min_attainable_p),
-    )
+
+    if true_cutoff is None:
+        return evaluate([np.isfinite(x)] * len(cutoff_grid))
+    own_side = [(x >= true_cutoff) == (c >= true_cutoff) for c in cutoff_grid]
+    grid = evaluate(own_side)
+    seen = np.isfinite(np.asarray(y, dtype=float))
+    before, after = (v.size for v in _beside(x[seen], true_cutoff, bandwidth))
+    beside = [
+        _beside(x[seen & rows], c, bandwidth)
+        for c, rows in zip(cutoff_grid, own_side, strict=True)
+    ]
+    if any(below.size > before or above.size > after for below, above in beside):
+        grid.short = evaluate(
+            np.isin(x, np.r_[below[max(below.size - before, 0) :], above[:after]])
+            for below, above in beside
+        )
+    return grid
 
 
 def covariate_kinks(
@@ -630,7 +659,10 @@ def placebo_calibrated_p(
     where HC1/CR1 - and, to a smaller degree, ``hac_lags`` - over-reject:
     pass ``true_cutoff`` and the same ``hac_lags`` to ``placebo_kinks`` as to the
     headline estimate, so that no placebo window contains the true kink and both
-    sides use one covariance recipe. Unevaluable placebos are excluded from the denominator;
+    sides use one covariance recipe. If the grid also holds windows as short as that of
+    the true cutoff (``grid.short``), the headline is ranked in both and the larger p
+    returned: noise wins the first ranking too easily, a smooth curve the second.
+    Unevaluable placebos are excluded from the denominator;
     an unevaluable headline contrast returns ``NaN``, never ``0.0``.
     """
     if statistic not in ("z", "estimate"):
@@ -648,4 +680,7 @@ def placebo_calibrated_p(
     if not comparable:
         return float("nan")
     n_extreme = sum(value >= headline for value in comparable)
-    return float((1 + n_extreme) / (1 + len(comparable)))
+    p = float((1 + n_extreme) / (1 + len(comparable)))
+    if grid.short is None:
+        return p
+    return float(np.maximum(p, placebo_calibrated_p(estimate, grid.short, statistic=statistic)))

@@ -584,6 +584,9 @@ def test_unusable_cutoffs_say_why():
     res, _ = ask(df, {"gone": 1.0, "name": 2.0})
     assert res.status == "needs_input"
     assert "'gone' not in the dataset" in res.reason and "'name' is not numeric" in res.reason
+    res, _ = ask(df, {"x": 50.0, "gone": 1.0, "name": 2.0})  # said nothing about the last two
+    assert res.status == "null" and res.reason.endswith(
+        "Not tested: cutoff column 'gone' not in the dataset; cutoff column 'name' is not numeric.")
     res, _ = ask(df, {"x": 150.0})
     assert res.status == "inconclusive" and "no rows on one side" in res.reason
     res, _ = ask(df[["x"]], {"x": 50.0})

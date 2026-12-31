@@ -335,6 +335,31 @@ def _passfail(x) -> str:
     return "passed" if x else "failed"
 
 
+def did_check(summ: dict, name: str) -> str:
+    """Passed, failed, or that the check could not be computed, and why."""
+    if summ.get(f"{name}_passed") is None:
+        note = (summ.get("check_notes") or {}).get(name)
+        return "could not be computed" + (f" ({note})" if note else "")
+    return _passfail(summ[f"{name}_passed"])
+
+
+def _side_unknown(summ: dict) -> bool:
+    """Up to 0.3.0 (null "ar1_unit") the did search also returned the side that never
+    adopted, with the sign of the effect turned around. The file does not say which."""
+    return summ.get("null_kind") == "ar1_unit"
+
+
+def _subset_label(summ: dict) -> str:
+    if _side_unknown(summ):
+        return "Group found, or the side that did not change (old results file)"
+    return "Group whose treatment changed"
+
+
+def _exact_p(summ: dict) -> bool:
+    """The p-value of a treatment that no unit switches twice is counted, not simulated."""
+    return summ.get("null_kind") == "order"
+
+
 def _data_context(data: dict | None) -> dict | None:
     if not isinstance(data, dict):
         return None
@@ -480,6 +505,7 @@ def _best_block(cfg: dict) -> dict:
         "label": _candidate_label(cand),
         "llr": _fmt(cfg.get("llr")),
         "p_value": _p_value(cfg),
+        "p_label": "exact p-value" if _exact_p(summ) else "p-value",
     }
     # effects are measured at designs only; older files do not say whether there was one
     best["found"] = "where" in summ or "effects_by_outcome" not in summ
@@ -492,6 +518,7 @@ def _best_block(cfg: dict) -> dict:
         best["density_p"] = _fmt(summ.get("density_p"))
     else:
         best["subset"] = _subset(summ)
+        best["subset_label"] = _subset_label(summ)
         best["t0"] = _full(summ.get("t0"), clock=True)
         best["window"] = _full(summ.get("window"))
     return best
@@ -506,12 +533,18 @@ def _p_value(cfg: dict) -> str:
 
 def _p_note(configs: list[dict]) -> str:
     """Where the p-values of the discovery table come from. Only the search of the survey
-    corrects them for the other configurations; the paper's scan and did count ranks."""
+    corrects them for the other configurations; the paper's scan and did count ranks, and where
+    no unit switches twice did needs no simulation (:func:`_exact_p`)."""
     with_p = [c for c in configs if c.get("p_value") is not None]
-    ranks = [c for c in with_p if c.get("p_corrected") is None]
-    if len(ranks) == len(with_p):
-        return f"All p-values are {_BY_RANK}"
-    return _BY_TAIL + (f" The other p-values are {_BY_RANK}" if ranks else "")
+    exact = [c for c in with_p if _exact_p(c.get("summary") or {})]
+    ranks = [c for c in with_p if c.get("p_corrected") is None and c not in exact]
+    tails = len(with_p) - len(exact) - len(ranks)
+    notes = [_BY_TAIL] if tails else []
+    if ranks or not with_p:
+        notes.append(f"{'The other' if tails or exact else 'All'} p-values are {_BY_RANK}")
+    if exact:
+        notes.insert(0, "P-values marked as exact are counted, not simulated.")
+    return " ".join(notes)
 
 
 def _validation_block(cfg: dict) -> dict:
@@ -541,8 +574,9 @@ def _validation_block(cfg: dict) -> dict:
         v["density_p"] = _fmt(summ.get("density_p"))
     else:
         v["null_kind"] = str(summ.get("null_kind") or _EM)
-        v["composition"] = _passfail(summ.get("composition_passed"))
-        v["anticipation"] = _passfail(summ.get("anticipation_passed"))
+        v["exact"] = _exact_p(summ)
+        v["composition"] = did_check(summ, "composition")
+        v["anticipation"] = did_check(summ, "anticipation")
     return v
 
 
@@ -581,7 +615,8 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
             "source": cfg.get("source") or _EM,
             "status": cfg.get("status") or _EM,
             "llr": _fmt(cfg.get("llr")),
-            "p_value": _fmt(cfg.get("p_value")),
+            "p_value": _fmt(cfg.get("p_value"))
+            + (" (exact)" if _exact_p(cfg.get("summary") or {}) else ""),
             "verdict": (cfg.get("summary") or {}).get("status") or _EM,
             "n_discoveries": int(cfg.get("n_discoveries") or 0),
         }

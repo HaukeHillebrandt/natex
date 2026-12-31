@@ -701,7 +701,7 @@ def adoption_effect(
     treated = np.isfinite(first)
     n1, n0 = int(treated.sum()), int((~treated).sum())
     if n1 == 0:
-        return _no_adoption("no unit switches on with a before-period")
+        return _no_adoption("no unit that takes up the policy has an outcome both before and after")
     if n1 + n0 < 5 or (n0 < 2 and np.unique(first[treated]).size < 2):
         return _no_adoption("too few comparison units")
 

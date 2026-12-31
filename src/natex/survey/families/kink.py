@@ -796,6 +796,8 @@ def run_kink(
                      key=lambda a: (not a.tested, not a.changed, order.index(a.verdict),
                                     a.test.p_value if a.tested else 2.0))
     status, reason = _verdict(points, answers)
+    if skipped:
+        reason += f" Not tested: {'; '.join(skipped.values())}."
 
     diagnostics["caveats"] += [_GROUP_CAVEAT] + [
         f"{p.words} is too close to {', '.join(f'{c:g}' for c in p.close)} to tell their changes "
