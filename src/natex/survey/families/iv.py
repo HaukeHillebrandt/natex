@@ -407,6 +407,10 @@ def run_iv(
     if more:
         text += f" {pair.treatment} also moves {_list(more)}."
     est = pair.estimate
+    if status in ("credible", "design"):
+        diagnostics["caveats"].append(
+            f"This is the effect for those whose {pair.treatment} changes with "
+            f"{_instruments(pair.stage)[0]}. For everybody else it may differ.")
     diagnostics.update(
         treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
         other_columns={"checked": len(pair.checked_columns),

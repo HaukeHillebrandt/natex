@@ -140,6 +140,10 @@ prove that one of them reaches the outcome without the treatment. In a sound tri
 moves the old and a call the young, for whom a course does 0.5 and 1.5, the two contradicted each
 other in 13 of 20 tables with 1,500 rows and in all with 6,000; the reason names both explanations.
 
+*Whose effect.* The estimate is the average effect for those whose treatment changes with the
+instrument (the local average treatment effect). A lottery says nothing about people who would have
+attended without winning, or not even then; a caveat says so with every estimate.
+
 *Unusually large effects* are a question, not a refutation. A second way from the instrument to the
 outcome produces them, but so does a treatment that goes to the worst cases, or a price that strong
 demand has raised: a true demand elasticity of −2.5 was refuted in 96% of tables.

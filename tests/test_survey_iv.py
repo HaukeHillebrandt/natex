@@ -51,6 +51,7 @@ def test_a_lottery_with_an_effect_is_credible_and_says_what_it_rests_on():
     assert ("attended is 40 percentage points more common where won_lottery is 1 (first stage"
             in r.reason)
     assert "None of the 5 other columns clearly moves with won_lottery" in r.reason
+    assert "those whose attended changes with won_lottery" in r.diagnostics["caveats"][1]
     assert "No table can show that attended is the only way from won_lottery to math" in r.reason
     assert "would be enough to explain the result away" in r.reason
     # a direct effect of that size on math removes the significance and no more
