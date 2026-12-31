@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from natex.estimate.local2sls import outcome_jump, ratio_interval
-from natex.rdd.evidence import _apart, place
+from natex.rdd.evidence import _apart, _maybe_a_result, place
 from natex.rdd.roles import (
     copies,
     determined,
@@ -21,7 +21,7 @@ from natex.rdd.search import _surface, corrected, search_across, search_along
 from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
-from natex.validate.density import heaps, row_jump
+from natex.validate.density import NOTHING, heaps, row_jump
 from natex.validate.placebo import covariate_jump, perfect_split
 
 
@@ -255,6 +255,33 @@ def test_an_outcome_that_separates_the_arms_of_a_trial_is_recognised(outcome, ef
     assert len(seen) >= 15 and np.mean(seen) >= 0.95 and sum(honest) <= 4
 
 
+def test_groups_apart_in_several_columns_are_recognised():
+    """A boundary in several columns is drawn where the rows leave room for it, so that the
+    rows next to it all lie equally near. This hid the gap between two groups in 7 of these
+    33 tables; honest rules in three columns were doubted in 5% of tables."""
+    def doubted(z, t, rng):
+        found = search_across([numeric(f"z{j}", v) for j, v in enumerate(z.T)], t, None, rng)
+        return [_maybe_a_result(b, NOTHING, None) is not None for b in found.tests if b.decides]
+
+    groups, honest = [], []
+    for shift, columns, seeds in (
+        (2.0, 12, (4, 5, 12, 15, 18, 21, 24, 25, 28, 30, 34, 35, 45, 49, 50, 53, 54, 55)),
+        (2.5, 6, (1, 6, 7, 8, 11, 12, 14, 17, 24, 28, 33, 35, 47, 50, 55)),
+    ):  # the tables among the first 60 whose groups a plane can tell apart
+        for seed in seeds:
+            rng = np.random.default_rng(seed)
+            t = rng.permutation(np.arange(300) % 2).astype(float)
+            z = (shift * t[:, None] * rng.uniform(0.5, 1.5, columns)
+                 + 0.6 * rng.normal(size=(300, 1)) + 0.8 * rng.normal(size=(300, columns)))
+            z[:, ::3] = np.exp(z[:, ::3] / 2)
+            groups += doubted(z, t, rng)
+    for rng, _ in draws(200, 60):
+        z = rng.uniform(0, 10, (200, 3))
+        honest += doubted(z, (z.sum(axis=1) >= 16).astype(float), rng)
+    assert len(groups) == 33 and sum(groups) >= 32
+    assert len(honest) == 60 and sum(honest) <= 2
+
+
 # -- the search -------------------------------------------------------------------------------
 
 
@@ -289,8 +316,8 @@ def test_a_steep_climb_between_two_levels_is_no_cutoff():
         x = rng.uniform(0, 100, 300)
         t = (rng.random(300) < np.clip(0.2 + 0.6 * (x - 42) / 20, 0.2, 0.8)).astype(float)
         found = search_along(numeric("score", x), t, None, rng)
-        corrected([found], benjamini_hochberg)
-        taken += any(b.significant and b.p_sharp <= 0.05 for b in found.tests)
+        corrected({("t", frozenset("z")): found}, benjamini_hochberg)
+        taken += any(b.significant and b.p_sharp_corrected <= 0.05 for b in found.tests)
     assert taken <= 8
 
 

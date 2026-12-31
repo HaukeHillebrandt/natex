@@ -34,7 +34,7 @@ from natex.validate.density import RowJump, heaps, lattice_step, row_jump, stret
 from natex.validate.placebo import _holm, covariate_jump
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
-TELLING = 40  # fewer rows cannot tell a running variable from a result that separates two groups
+TELLING = 60  # fewer rows cannot tell a running variable from a result that separates two groups
 RANK = {"credible": 0, "design": 1, "inconclusive": 2, "null": 3}
 
 
@@ -72,7 +72,8 @@ class Design:
             "cutoff": self.cutoff, "cutoff_low": self.interval[0], "cutoff_high": self.interval[1],
             "rule": b.rule, "treated_below": b.below, "treated_above": b.above,
             "first_stage_t": b.first_stage_t, "p_value": b.p_value,
-            "p_corrected": b.p_corrected, "p_sharp": b.p_sharp, "llr": b.llr,
+            "p_corrected": b.p_corrected, "p_sharp": b.p_sharp,
+            "p_sharp_corrected": b.p_sharp_corrected, "llr": b.llr,
             "n_rows": self.n_rows, "n_rows_lost": self.n_rows_lost,
             "status": self.status, "reason": self.reason,
             "checks": {
@@ -97,8 +98,9 @@ def _apart(x: np.ndarray, c: float) -> bool:
 
     That is how an outcome looks that separates the treated from the untreated rows: the ends
     of both groups lie there, so rows are rarer than at the most common value of either group.
-    A running variable has to show that they are at least half as common, which it can with
-    about 100 rows. An empty stretch far longer than the steps next to it says the same.
+    A running variable has to show, with 95% confidence, that they are at least half as common.
+    Evenly spread values can with about 150 rows, bell-shaped ones with fewer. An empty stretch
+    far longer than the steps next to it says the same.
     """
     values = np.unique(x)
     i = int(np.searchsorted(values, c))
@@ -113,18 +115,11 @@ def _apart(x: np.ndarray, c: float) -> bool:
     width = 1.35 * np.sqrt(np.average(np.square(spread), weights=[v.size for v in sides]))
     width = max(width * x.size**-0.2, (lattice_step(x) or 0) / 2)
     common = stats.gaussian_kde(x, width / x.std(ddof=1))
-    here = common([(values[i - 1] + values[i]) / 2])[0]
+    here = max(common([(values[i - 1] + values[i]) / 2])[0], 1e-300)
     at = np.quantile(x, np.linspace(0, 1, 201))
     most = min(max(here, common(at[part]).max()) for part in (at < c, at >= c))
     error = np.sqrt((1 / here + 1 / most) / (2 * np.sqrt(np.pi) * x.size * width))
-    return bool(np.log(here / most) - stats.norm.ppf(0.9) * error < np.log(0.5))
-
-
-def _along_the_line(b: Boundary) -> np.ndarray:
-    """Positions across a boundary in several variables, continued through the whole table: the
-    neighbourhood in which it was found is too narrow to show two separate clouds."""
-    z = np.stack([v.values for v in b.running], axis=1)
-    return ((z - b.center) / np.where(b.scale > 0, b.scale, 1.0)) @ b.normal + b.cutoff
+    return bool(np.log(here / most) - stats.norm.ppf(0.95) * error < np.log(0.5))
 
 
 def _counted(b: Boundary) -> tuple[np.ndarray, float]:
@@ -142,6 +137,25 @@ def _counted(b: Boundary) -> tuple[np.ndarray, float]:
     return x, c
 
 
+def _across(b: Boundary) -> tuple[np.ndarray, float]:
+    """(positions, cutoff) along the direction in which the two sides of a joint boundary
+    differ most.
+
+    The boundary itself was drawn where the rows left room for it, so that the nearest rows
+    are equally near. This hides the gap between two groups that differ in many columns.
+    """
+    ok = np.isfinite(b.position)
+    side = b.position[ok] >= b.cutoff
+    z = np.stack([v.values[ok] for v in b.running], axis=1) / b.scale
+    X = np.c_[np.ones(side.size), z - z.mean(axis=0)]
+    x = X @ np.linalg.lstsq(X, side.astype(float), rcond=None)[0]
+    order = np.argsort(x)
+    last = np.cumsum(np.where(side[order], 1, -1))[:-1].argmin()  # below: fewest misplaced rows
+    position = np.full(b.position.size, np.nan)
+    position[ok] = x
+    return position, float(x[order[last : last + 2]].mean())
+
+
 def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
@@ -155,16 +169,15 @@ def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str 
     """
     if any(numbers_rows(v.values) for v in b.running):
         return "it numbers the rows in their order, as in a file that was sorted by the treatment"
-    x, c = _counted(b)
-    for x in [x] if len(b.running) == 1 else [x, _along_the_line(b)]:
-        still = steady(x, unit)
-        if still is not None:  # ten rows of a firm that hardly moves are one row
-            x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
-        x = stretches(x[np.isfinite(x)], c)
-        if x.size < TELLING:
-            return f"{x.size} rows are too few to tell which came first"
-        if _apart(x, c):
-            return "rows seem to be rarer at the cutoff than on both sides of it"
+    x, c = _counted(b) if len(b.running) == 1 else _across(b)
+    still = steady(x, unit)
+    if still is not None:  # ten rows of a firm that hardly moves are one row
+        x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
+    x = stretches(x[np.isfinite(x)], c)
+    if x.size < TELLING:
+        return f"{x.size} rows are too few to tell which came first"
+    if _apart(x, c):
+        return "rows seem to be rarer at the cutoff than on both sides of it"
     if b.rule:
         return None  # a result would overlap between treated and untreated rows
     if not np.isfinite(jump.low):
@@ -225,9 +238,9 @@ def _no_jump(d: Design) -> str | None:
         return None
     # no exception among a hundred neighbours is no rule: two groups that lie apart, like the
     # treated and the others along a result of the treatment, do that as well
-    if not b.p_sharp <= ALPHA:
+    if not b.p_sharp_corrected <= ALPHA:
         return (f"but a steep smooth curve describes this as well as a cutoff "
-                f"(p = {b.p_sharp:.2g})")
+                f"(p = {b.p_sharp_corrected:.2g})")
     if not b.first_stage_t >= STRONG:
         return "but close to the cutoff the two sides differ too little to compare them"
     return None
@@ -250,8 +263,8 @@ def _objection(d: Design) -> tuple[str, str] | None:
                         f"above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
     if d.doubt is not None:
         return "inconclusive", (
-            f"but {result}: {d.doubt}. Declare {names} as running variable{'s' * many} "
-            f"(natex discover --forcing {shlex.quote(','.join(d.running))}) if "
+            f"but {result}: {d.doubt}. Declare {'them' if many else names} as running variable"
+            f"{'s' * many} (natex discover --forcing {shlex.quote(','.join(d.running))}) if "
             f"{'they were' if many else 'it was'} measured before the treatment")
     moved = [k for k, v in d.balance.items() if v["p_corrected"] <= ALPHA]
     if moved:

@@ -591,7 +591,7 @@ class _Discontinuities:
         no other rule. When two different variables decide the treatment, one of them may be a
         result of it, and only a declaration can say which.
         """
-        corrected(list(self.searches.values()), benjamini_hochberg)
+        corrected(self.searches, benjamini_hochberg)
         places = [(treatment, b, search.unit) for (treatment, _), search in self.searches.items()
                   for b in search.tests if b.significant]
         rules: dict[str, list[Design]] = {}
