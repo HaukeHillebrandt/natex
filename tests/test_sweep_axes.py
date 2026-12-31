@@ -104,11 +104,18 @@ def test_a_law_with_kinds_that_come_and_go_is_one_policy_per_kind():
 
 
 def test_the_effect_of_such_a_law_is_found():
-    out = sweep(_laws(), replicas=199)
-    lead = out.findings[0]
-    assert (lead.test.design, lead.test.group, lead.test.target) == ("policy", "zerotol", "deaths")
-    assert lead.effect.estimate == pytest.approx(-3, abs=0.8) and lead.grade == "strong"
-    assert not any(f.test.group == "minage rises" for f in out.findings)
+    """In one draw of twenty the states drift apart before by chance (p = .05 in the first of
+    these), and that costs a grade."""
+    grades = []
+    for seed in range(4):
+        out = sweep(_laws(seed), replicas=199)
+        lead = out.findings[0]
+        found = lead.test.design, lead.test.group, lead.test.target
+        assert found == ("policy", "zerotol", "deaths")
+        assert lead.effect.estimate == pytest.approx(-3, abs=0.8)
+        assert not any(f.test.group == "minage rises" for f in out.findings)
+        grades.append(lead.grade)
+    assert grades.count("strong") >= 3
 
 
 def test_zero_and_one_half_are_natural_thresholds():
