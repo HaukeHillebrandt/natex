@@ -372,3 +372,15 @@ def test_a_declared_time_has_to_count_up(name, values, why, tmp_path):
     assert not any(c.is_time_like for c in profile(df).columns)
     with pytest.raises(ValueError, match=why):
         survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=name)
+
+
+def test_a_declared_time_may_be_called_like_a_code(tmp_path):
+    """--time survey_id with the values 1 to 6 was refused: "it is not clear which value of
+    survey_id comes first"."""
+    state, survey_id = np.divmod(np.arange(26 * 6), 6)
+    law = (state < 9) & (survey_id >= 3)
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "survey_id": 1 + survey_id,
+                       "law": law * 1, "wage": 2 * law + np.random.default_rng(0).normal(size=156)})
+    out = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time="survey_id")
+    did = out.families["did"]
+    assert did.status == "credible" and abs(did.key_numbers["effect"] - 2) < 0.6, did.reason

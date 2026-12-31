@@ -71,8 +71,9 @@ class IntakeProfile:
     def clock(self, column: str) -> str | None:
         """The numbers to use when somebody names a time column ("period" -> "period = after");
         None if it is not clear which value comes first: words, or 1 for "baseline"."""
-        name = self.stands_for(column)[0]
-        return next((name for c in self.columns if c.name == name and c.is_numeric
+        columns = {c.name: c for c in self.columns}
+        found = (columns.get(name) for name in (column, self.stands_for(column)[0]))
+        return next((c.name for c in found if c is not None and c.is_numeric
                      and (c.is_time_like or c.made_from is None)
                      and not (c.is_binary and one_is_later(column) is False)), None)
 
