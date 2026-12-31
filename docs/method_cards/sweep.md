@@ -219,8 +219,6 @@ used to find it.
 
 CALIBRATION_TABLE
 
-SCANNER_TABLE
-
 What follows from these numbers:
 
 - A few hundred rows can rarely tell a jump from a steep curve. The search prefers to miss it.
