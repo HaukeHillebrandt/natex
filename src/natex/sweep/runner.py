@@ -37,7 +37,7 @@ from natex.data.parse import plain_columns, read_value
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.breaks import SHARP, bin_series
-from natex.sweep.columns import ColumnTable, build_table
+from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import (
     NATURAL,
     Job,
@@ -50,7 +50,7 @@ from natex.sweep.designs import (
     relations,
     run_job,
 )
-from natex.sweep.did import movers
+from natex.sweep.did import apart, movers
 from natex.sweep.findings import (
     GRADES,
     RULE,
@@ -299,6 +299,51 @@ def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Even
     return keep, len(events) - len(keep)
 
 
+def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
+    """The groups that moved in this break, if others did not."""
+    r, v = table[t.running], table.along(t.running, t.target)
+    if t.group is None:
+        columns = [k for k in table.units if k not in (r.source, v.source)]
+    else:
+        columns = [k for k in (table[t.group].source,) if k in table.units]
+    mine = np.ones(table.n, dtype=bool) if t.group is None else table[t.group].values == 1
+    ok = mine & np.isfinite(r.values) & np.isfinite(v.values)
+    b = bin_series(r.values[ok], split=t.cutoff)
+    width = pick_bandwidth(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count,
+                           rho=t.rho)
+    found = [(m.p_value, k, m) for k in columns if np.isfinite(width) for m in [
+        movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, rho=t.rho)]
+        if m is not None and m.p_value <= 0.01 / len(columns)]
+    if not found and t.group is None:  # too few rows near the date: look at the whole course
+        found = [(m.p_value, k, m) for k in columns for m in [
+            apart(r.values, v.values, table.labels(k), t.cutoff, t.kind, rho=t.rho)]
+            if m is not None and m.p_value <= 0.05 / len(columns)]
+    if not found:
+        return None
+    _, column, m = min(found, key=lambda f: f[0])
+    return table.group(column, m.moved, m.still)
+
+
+def _against_the_rest(
+    table: ColumnTable, e: Event, group: Variable | None, rng: np.random.Generator,
+) -> list[Test]:
+    """The members of the event as breaks of ``group`` alone; none if the lead is not one."""
+    t = e.lead
+    if group is None or group.key == t.group:
+        return []
+    named: list[Test] = []
+    for m in e.members:
+        job = Job("did", m.running, (m.target,), group.key, at=t.cutoff, label=m.label)
+        again = next(a for a in run_job(table, job, rng.spawn(1)[0], replicas=199)
+                     if a.kind == m.kind)
+        if t.group is not None and m is t and not again.gain >= t.gain:
+            return []
+        if again.p_value <= 0.05:  # the date and its evidence are those of the search
+            named.append(replace(again, cutoff_ci=m.cutoff_ci, gap=m.gap, p_value=m.p_value,
+                                 q_value=m.q_value))
+    return named if t.target in {m.target for m in named} else []
+
+
 def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
     """Name the groups that moved, with those that did not as their comparison.
 
@@ -308,56 +353,30 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
     found one by one but moved together, and exposes "jumps" of a group that
     stayed where it was while the average around it dropped. Groups join another
     one only if their common break is clearer than its own: two neighbours that
-    fell by a little would blur it.
+    fell by a little would blur it. Columns that broke at the same date need not
+    have moved for the same groups: each is asked by itself.
     """
     out: list[Event] = []
-    for e in events:
+    todo = list(events)
+    while todo:
+        e = todo.pop(0)
         t = e.lead
         if t.design not in ("its", "did"):
             out.append(e)
             continue
-        r, v = table[t.running], table.along(t.running, t.target)
-        if t.group is None:
-            columns = [k for k in table.units if k not in (r.source, v.source)]
-        else:
-            columns = [k for k in (table[t.group].source,) if k in table.units]
-        mine = np.ones(table.n, dtype=bool) if t.group is None else table[t.group].values == 1
-        ok = mine & np.isfinite(r.values) & np.isfinite(v.values)
-        b = bin_series(r.values[ok], split=t.cutoff)
-        width = pick_bandwidth(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count,
-                               rho=t.rho)
-        best = None
-        for k in columns if np.isfinite(width) else []:
-            m = movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng,
-                       rho=t.rho)
-            if m is not None and m.p_value <= 0.01 / len(columns) and (
-                    best is None or m.p_value < best[1].p_value):
-                best = k, m
-        group = None if best is None else table.group(best[0], best[1].moved, best[1].still)
-        if group is None or group.key == t.group:
-            out.append(e)
-            continue
-        named: list[Test] = []
-        for m in e.members:
-            job = Job("did", m.running, (m.target,), group.key, at=t.cutoff, label=m.label)
-            again = next(a for a in run_job(table, job, rng.spawn(1)[0], replicas=199)
-                         if a.kind == m.kind)
-            if t.group is not None and m is t and not again.gain >= t.gain:
-                named = []
-                break
-            if again.p_value <= 0.05:  # the date and its evidence are those of the search
-                named.append(replace(again, cutoff_ci=m.cutoff_ci, gap=m.gap, p_value=m.p_value,
-                                     q_value=m.q_value))
+        named = _against_the_rest(table, e, _movers_of(table, t, rng), rng)
         kept = {m.target for m in named}
-        rest = [m for m in e.members if m.target not in kept]
-        if t.target not in kept:
-            out.append(e)
-            continue
         if named:
             named.sort(key=lambda m: m.p_value)
             out.append(Event(named[0], named, e.rule, given=e.given))
-        if rest:
-            out.append(Event(rest[0], rest, e.rule, given=e.given))
+            rest = [m for m in e.members if m.target not in kept]
+            if rest:
+                todo.append(Event(rest[0], rest, e.rule, given=e.given))
+            continue
+        own = [m for m in e.members if t.group is None and m.target != t.target and
+                  _against_the_rest(table, Event(m, [m], e.rule), _movers_of(table, m, rng), rng)]
+        todo += [Event(m, [m], e.rule, given=e.given) for m in own]
+        out.append(Event(t, [m for m in e.members if m not in own], e.rule, given=e.given))
     merged: list[Event] = []
     for e in sorted(out, key=lambda e: e.lead.p_value):
         t = e.lead

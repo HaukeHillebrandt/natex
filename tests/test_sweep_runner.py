@@ -409,3 +409,26 @@ def test_a_table_typed_by_the_caller_is_used_as_it_is():
     asked = dict(rng=rng, at=[("step", 60.0, "")], search=False, designs=("rd", "its"))
     assert set(sweep(df, **asked).tests.design) == {"rd"}
     assert set(sweep(table, **asked).tests.design) == {"its"}
+
+
+def test_two_columns_that_break_at_once_need_not_have_moved_for_the_same_rows():
+    """In one month open releases became common everywhere, and only companies stopped to say how
+    large their models are. The first break is the clearer one and has no comparison group; the
+    second one has: universities, whose names share cells with those of companies."""
+    rng = np.random.default_rng(1)
+    n = 2000
+    day = pd.Timestamp("2016-01-01") + pd.to_timedelta(np.sort(rng.uniform(0, 3285, n)), unit="D")
+    late = day >= "2022-12-01"
+    sector = rng.choice(["Industry", "Academia", "Industry,Academia", "Government"], n,
+                        p=[0.5, 0.25, 0.15, 0.1])
+    secret = rng.random(n) < np.where(sector == "Industry", 0.2 + 0.45 * late, 0.2)
+    df = pd.DataFrame({
+        "published": day.date, "sector": sector, "open": (rng.random(n) < 0.2 + 0.6 * late) * 1,
+        "size": np.where(secret, np.nan, np.exp(rng.normal(3, 1, n)))})
+    out = sweep(df, rng=np.random.default_rng(0), workers=1)
+    found = {f.test.target: f for f in out.findings if f.grade in ("strong", "moderate")}
+    assert found["open"].test.design == "its"
+    size = found["size is reported"]
+    assert size.test.design == "did" and size.test.group.startswith("sector = Industry")
+    assert -0.6 < size.effect.estimate < -0.25  # all with a company in them, or those alone
+    assert size.headline.endswith("in Dec 2022, but not for the others")

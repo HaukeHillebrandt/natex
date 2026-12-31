@@ -412,6 +412,58 @@ def movers(
     return Movers(upper, lower, p, rest) if big == high[0] else Movers(lower, upper, p, rest)
 
 
+def apart(
+    t: np.ndarray, y: np.ndarray, labels: np.ndarray, c: float, kind: str, *, rho: float = 0.0,
+) -> Movers | None:
+    """The categories that break at ``c`` against all others, from the whole course of the gap.
+
+    ``movers`` measures every category by itself next to ``c``, which few rows allow. Here the
+    gap between one category and the rest may drift at a steady pace, and all periods count. The
+    clearest category comes first; others join if they clearly break the same way against those
+    that are left. The p-value is that of the first one times the number of categories. None when the
+    two sides do not differ, when the smaller change is not less than half of the larger one,
+    when the gap changed course before ``c`` already, or when a category that stays has a break of
+    its own that is as large.
+    """
+    names = [None if v is None else str(v) for v in labels]
+    cat = np.array(names, dtype=object)
+    levels = sorted({v for v in names if v is not None})
+
+    def gap(inside: list[str], pool: np.ndarray) -> tuple[GroupSeries | None, GroupEffect | None]:
+        s = group_series(t[pool], y[pool], np.isin(cat[pool], inside).astype(float), split=c)
+        return s, None if s is None else gap_effect(s, c, kind, rho=rho)
+
+    known = cat != None  # noqa: E711 (elementwise)
+    first = {lv: e for lv in levels for e in [gap([lv], known)[1]]
+             if e is not None and np.isfinite(e.p_value)}
+    if len(first) < 2:
+        return None
+    lead = min(first, key=lambda lv: first[lv].p_value)
+    p, inside = first[lead].p_value * len(first), [lead]
+    while len(inside) < len(first) - 1:
+        rest = [lv for lv in first if lv not in inside]
+        tried = {lv: gap([lv], np.isin(cat, rest))[1] for lv in rest}
+        joins = {lv: e.p_value for lv, e in tried.items() if e is not None
+                 and e.p_value <= 0.05 / len(rest) and e.estimate * first[lead].estimate > 0}
+        if not joins:
+            break
+        inside.append(min(joins, key=joins.get))
+    s, e = gap(inside, known)
+    others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho)
+    still = [lv for lv in levels if lv not in inside]
+    own, rest = e.estimate + others.estimate, others.estimate
+    if abs(rest) > abs(own):  # all others left this one
+        inside, still, own, rest = still, inside, rest, own
+    if not abs(rest) < 0.5 * abs(own) or e.course_p <= 0.05:
+        return None
+    if len(still) >= 3:
+        pool = np.isin(cat, still)
+        alone = [gap([lv], pool)[1] for lv in still if lv in first]
+        if any(a is not None and abs(a.estimate) >= abs(e.estimate) for a in alone):
+            return None
+    return Movers(sorted(inside), sorted(still), float(min(p, 1.0)), abs(rest / own))
+
+
 @dataclass(frozen=True)
 class TwoPeriods:
     """How much more one group changed than the other."""

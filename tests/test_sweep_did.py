@@ -11,6 +11,7 @@ import pytest
 
 from natex.sweep.did import (
     adoption_effect,
+    apart,
     group_break,
     group_series,
     in_space_placebo,
@@ -300,6 +301,38 @@ def test_the_groups_that_moved_are_told_from_those_that_did_not(moves, moved, st
     t, y, g = _regions(moves)
     out = movers(t, y, g, 6.0, "jump", 3.0, np.random.default_rng(0))
     assert (out.moved, out.still) == (moved, still) and out.p_value < 0.01
+
+
+def _five(seed, jump, moves, common=0.0, n=1500):
+    """Five kinds of dated records over nine years; the kinds in ``moves`` jump at 5.25."""
+    rng = np.random.default_rng(seed)
+    t = np.sort(rng.uniform(0, 9, n))
+    kind = rng.choice(list("ABCDE"), n, p=[0.4, 0.25, 0.15, 0.12, 0.08]).astype(object)
+    after = t >= 5.25
+    y = 0.1 * t + common * after + jump * (after & np.isin(kind, list(moves)))
+    return t, y + rng.normal(size=n), kind
+
+
+@pytest.mark.parametrize("moves", ["A", "AB"])
+def test_the_whole_course_shows_who_left_where_few_rows_are_near_the_date(moves):
+    right, near = 0, 0
+    for seed in range(12):
+        t, y, kind = _five(seed, 1.0, moves)
+        m = apart(t, y, kind, 5.25, "jump")
+        right += m is not None and m.p_value <= 0.01 and m.moved == list(moves)
+        m = movers(t, y, kind, 5.25, "jump", 2.0, np.random.default_rng(seed))
+        near += m is not None and m.p_value <= 0.01 and m.moved == list(moves)
+    assert right >= 5 and right > near
+
+
+def test_kinds_that_moved_alike_are_not_told_apart():
+    named = [apart(*_five(seed, 0.0, "", common=0.8), 5.25, "jump") for seed in range(20)]
+    assert sum(m is not None and m.p_value <= 0.05 for m in named) <= 1
+
+
+def test_all_but_one_kind_moved():
+    m = apart(*_five(1, 1.5, "ACDE"), 5.25, "jump")
+    assert m.moved == ["A", "C", "D", "E"] and m.still == ["B"] and m.p_value <= 0.001
 
 
 def test_a_break_shared_by_all_groups_has_no_comparison_group():

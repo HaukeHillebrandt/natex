@@ -159,7 +159,10 @@ policies are corrected as families of their own.
 1. **Follow up.** The cutoff was found in one column. All other columns are tested at that
    exact point. Their values played no part in choosing it, so there is no search to pay for.
 2. **Compare.** At a date, which groups moved and which did not? The latter become the
-   comparison group, and an interrupted time series becomes a difference-in-differences.
+   comparison group, and an interrupted time series becomes a difference-in-differences. Each
+   column that broke at the date is asked by itself, first next to the date and, where few rows
+   are near it, over the whole course of the groups. Cells with several names ("Industry,
+   Academia") are searched name by name, and compared as whole cells, which do not overlap.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves
    the others, all others leave it. Such mirror images are dropped.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
@@ -169,8 +172,8 @@ policies are corrected as families of their own.
 | Check | Fails when | Applies to |
 |---|---|---|
 | known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap | `rd`, piles |
-| clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01) | all |
-| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02) | all but `policy` and piles |
+| clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
+| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | all but `policy` and piles |
 | window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
 | placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened | all |
 | as round | other values that are as round hold as many rows | piles at one value |
