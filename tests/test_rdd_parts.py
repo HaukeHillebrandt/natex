@@ -268,6 +268,31 @@ def test_patients_count_as_clinics_only_where_clinics_differ():
     assert units(found, treated, [df["age"].to_numpy()]) is None  # all ages in every clinic
 
 
+def test_a_rule_stays_exact_when_units_cross_the_cutoff_over_the_years():
+    """Towns above 10,000 people get a subsidy, year by year. A town hardly grows and counts
+    once, but its average over ten years is no reason to call the rule fuzzy."""
+    rng = np.random.default_rng(0)
+    town = np.repeat(np.arange(80), 10)
+    growth = np.cumsum(rng.normal(0, 0.01, (80, 10)), axis=1).ravel()
+    people = np.round(10_000 * np.exp(rng.normal(0, 0.5, 80)[town] + growth))
+    subsidy = (people >= 10_000).astype(float)
+    crossed = np.bincount(town, subsidy) % 10 > 0
+    assert crossed.sum() >= 3
+    found = search_along(numeric("people", people), subsidy, town, rng).tests
+    assert len(found) == 1 and found[0].rule and found[0].gap[0] < 10_000 <= found[0].gap[1]
+
+    # decided once by the average, while the yearly count scatters around the threshold
+    mean = np.bincount(town, people) / 10
+    lasting = (mean[town] >= 10_000).astype(float)
+    found = search_along(numeric("people", people), lasting, town, rng).tests
+    assert len(found) == 1 and found[0].rule
+
+    # a rule that one town alone follows is no rule for towns
+    one = search_along(numeric("people", people), (people >= np.sort(people)[-10]).astype(float),
+                       town, rng).tests
+    assert not any(b.rule for b in one)
+
+
 def test_a_boundary_needs_different_values_on_both_sides():
     """Whoever gets the subsidy pays no tax, so along the tax there is nobody to compare.
     A second column of noise used to hide that."""
