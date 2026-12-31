@@ -111,6 +111,23 @@ def _kept_its_policy(panel: CategoricalPanel) -> np.ndarray:
     return keep
 
 
+def unit_by_period(
+    panel: CategoricalPanel, v: np.ndarray, inside: np.ndarray, use: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Averages of ``v`` per unit and period over the records in use, NaN where there are none.
+
+    Returns ``(averages, counts, group, periods, row, column)``. A unit that is only partly
+    inside the group counts as two rows, its treated part and the rest; ``group`` says which.
+    """
+    ids, row = np.unique(panel.unit[use] * 2 + inside[use], return_inverse=True)
+    periods, col = np.unique(panel.t[use], return_inverse=True)
+    cell, size = row * periods.size + col, ids.size * periods.size
+    n = np.bincount(cell, minlength=size).reshape(ids.size, -1)
+    total = np.bincount(cell, weights=v[use], minlength=size).reshape(ids.size, -1)
+    average = np.where(n > 0, total / np.maximum(n, 1), np.nan)
+    return average, n, ids % 2 == 1, periods, row, col
+
+
 @dataclass
 class UntreatedFit:
     """Unit and period levels fitted on untreated records (one row per unit and side)."""
@@ -123,21 +140,11 @@ class UntreatedFit:
 def fit_untreated(
     panel: CategoricalPanel, y: np.ndarray, tau_mask: np.ndarray, ctrl_mask: np.ndarray, t0: float
 ) -> UntreatedFit:
-    """What the outcome would have been: a level per unit plus a level per period.
-
-    Records of one unit and period are averaged. A unit that is only partly in the
-    group counts as two rows, its treated part and the rest.
-    """
+    """What the outcome would have been: a level per unit plus a level per period."""
     kept = _kept_its_policy(panel)
     use = np.isfinite(y) & ((tau_mask & (kept | (panel.t >= t0))) | (ctrl_mask & kept))
-    ids, row = np.unique(panel.unit[use] * 2 + tau_mask[use], return_inverse=True)
-    periods, col = np.unique(panel.t[use], return_inverse=True)
-    n = np.bincount(row * periods.size + col, minlength=ids.size * periods.size)
-    total = np.bincount(row * periods.size + col, weights=y[use], minlength=n.size)
-    n, total = n.reshape(ids.size, -1), total.reshape(ids.size, -1)
-    Y = np.where(n > 0, total / np.maximum(n, 1), np.nan)
-    treated = ids % 2 == 1
-    y0, change = np.full(panel.n, np.nan), np.full(ids.size, np.nan)
+    Y, n, treated, periods, row, col = unit_by_period(panel, y, tau_mask, use)
+    y0, change = np.full(panel.n, np.nan), np.full(treated.size, np.nan)
     if treated.any() and not treated.all():
         gap, _ = untreated_gaps(Y, n > 0, np.where(treated, t0, np.inf), periods)
         y0[use] = (Y - gap)[row, col]

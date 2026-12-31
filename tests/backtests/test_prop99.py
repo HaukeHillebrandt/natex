@@ -215,9 +215,7 @@ def test_validation_battery(ds, panel, discovery):
 
     # Anticipation: the policy dummy is 0 in every state before 1988, so
     # nobody can have moved early. Nothing to estimate (NaN), passed.
-    ant = anticipation_test(
-        panel, discovery, shifts=(1, 2, 3), model="normal", degree=DEGREE
-    )
+    ant = anticipation_test(panel, discovery)
     assert ant.passed is True
     assert np.all(np.isnan(ant.estimates))
     assert np.all(np.isnan(ant.p_holm))

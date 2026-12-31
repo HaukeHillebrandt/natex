@@ -87,7 +87,7 @@ def trend_panel(
     rep: int = 3,
     noise: float = 0.5,
 ):
-    """Panel with unit effects + linear trend (+ optional persistent pre-jump)."""
+    """Panel with unit effects + linear trend (+ optional persistent pre-jump of units 0-2)."""
     rng = np.random.default_rng(seed)
     rows = []
     for u in range(n_units):
@@ -96,7 +96,7 @@ def trend_panel(
             for _ in range(rep):
                 g = int(rng.integers(0, 2))
                 th = a + 0.3 * t + noise * rng.normal()
-                if jump_at is not None and t >= jump_at:
+                if jump_at is not None and t >= jump_at and u < 3:
                     th += jump
                 rows.append((u, float(t), g, th))
     df = pd.DataFrame(rows, columns=["unit", "time", "g", "theta"])
@@ -523,35 +523,29 @@ def test_composition_without_a_second_side_is_not_computable():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("method", ["greedy", "single_delta"])
-def test_anticipation_smooth_pre_period_passes(method):
-    # Calibration (trend_panel, t0=6, W=2, shifts (1,2,3), pre-period refit):
-    # min Holm p over seeds 0-4 is 0.19, 1.00, 1.00, 0.74, 0.61 (worst of the
-    # two estimators) — all pass 0.05; the planted-jump variant fails with
-    # Holm p < 1e-4 on every seed. Seed 0 pinned (min Holm p 0.19).
+def test_anticipation_smooth_pre_period_passes():
+    # trend_panel, group = units 0-2 of 6, t0 = 6: every seed 0-4 passes, the planted jump
+    # below fails on every seed. Seed 0 pinned.
     panel = trend_panel(seed=0)
-    disc = make_discovery(panel.n, t0=6.0, window=2.0, method=method)
-    rep = anticipation_test(panel, disc)
-    assert rep.shifts == (1, 2, 3)
+    rep = anticipation_test(panel, make_discovery(panel.n, 6.0, 2.0, mask=panel.unit < 3))
+    assert rep.shifts == (1, 2, 3, 5)
     usable = ~np.isnan(rep.p_holm)
-    assert usable.any()
+    assert usable.all()
     assert np.all(rep.p_holm[usable] > 0.05)
     assert rep.passed
 
 
-@pytest.mark.parametrize("method", ["greedy", "single_delta"])
-def test_anticipation_pre_jump_fails(method):
-    # persistent +4 jump planted at t = 4 = T0 - 2*step, well inside pre-data
+def test_anticipation_pre_jump_fails():
+    # persistent +4 jump planted at t = 4 = T0 - 2 periods, well inside pre-data
     panel = trend_panel(seed=0, jump_at=4.0)
-    disc = make_discovery(panel.n, t0=6.0, window=2.0, method=method)
-    rep = anticipation_test(panel, disc)
-    usable = ~np.isnan(rep.p_holm)
-    assert np.min(rep.p_holm[usable]) <= 0.05
+    rep = anticipation_test(panel, make_discovery(panel.n, 6.0, 2.0, mask=panel.unit < 3))
+    assert np.nanargmin(rep.p_holm) == 1 and rep.p_holm[1] <= 0.05  # two periods before
+    assert rep.estimates[1] == pytest.approx(4.0, abs=0.5)
     assert not rep.passed
 
 
 def post_jump_panel(seed: int, jump: float, T: int = 12, t0: float = 6.0):
-    """Smooth linear pre-trend; ``jump`` added to every record with t >= t0.
+    """Smooth linear pre-trend; ``jump`` added to units 0-2 from t0 on.
 
     The SAME seed consumes the SAME rng draws regardless of ``jump``, so two
     panels differing only in ``jump`` share their pre-period records exactly.
@@ -562,7 +556,7 @@ def post_jump_panel(seed: int, jump: float, T: int = 12, t0: float = 6.0):
         for t in range(T):
             for _ in range(2):
                 g = int(rng.integers(0, 2))
-                th = 0.2 * t + 0.1 * rng.normal() + (jump if t >= t0 else 0.0)
+                th = 0.2 * t + 0.1 * rng.normal() + (jump if t >= t0 and u < 3 else 0.0)
                 rows.append((u, float(t), g, th))
     df = pd.DataFrame(rows, columns=["unit", "time", "g", "theta"])
     spec = DatasetSpec(
@@ -572,27 +566,19 @@ def post_jump_panel(seed: int, jump: float, T: int = 12, t0: float = 6.0):
     return build_panel(Dataset(df, spec))
 
 
-@pytest.mark.parametrize("method", ["greedy", "single_delta"])
-def test_issue_12_post_jump_cannot_leak_into_anticipation(method):
-    # Issue #12: fitted on the FULL panel, a degree-1 background absorbed the
-    # post jump into an over-sloped trend, leaving a systematic pre-period
-    # residual trend the placebo estimator read as spurious jumps — the same
-    # pre-period draws gave passed=True at jump 0 and passed=False at jump 5
-    # (every seed 0-7, both methods; old Holm p ~ [0.03, 0.001, 0.001]).
-    # Restricting RECORDS to t < T0 does not protect the fitted coefficients:
-    # the nuisance must be REFIT on the pre-period sub-panel, making the
-    # report invariant to the post period. Calibration (seeds 0-7, both
-    # methods): reports identical between jump 0 and 5 on every seed, min
-    # Holm p 0.18-1.00, all pass. Seed 0 pinned.
+def test_issue_12_post_jump_cannot_leak_into_anticipation():
+    # Issue #12: a trend fitted on the FULL panel absorbed the post jump and left a systematic
+    # pre-period residual that read as spurious early jumps. Only records before T0 may count,
+    # so the report is the same with a jump of 0 and of 5.
     panel_null = post_jump_panel(seed=0, jump=0.0)
     panel_jump = post_jump_panel(seed=0, jump=5.0)
-    disc = make_discovery(panel_jump.n, t0=6.0, window=2.0, method=method)
+    disc = make_discovery(panel_jump.n, t0=6.0, window=2.0, mask=panel_jump.unit < 3)
     rep_null = anticipation_test(panel_null, disc)
     rep_jump = anticipation_test(panel_jump, disc)
     np.testing.assert_array_equal(rep_null.estimates, rep_jump.estimates)
     np.testing.assert_array_equal(rep_null.p_values, rep_jump.p_values)
     np.testing.assert_array_equal(rep_null.p_holm, rep_jump.p_holm)
-    assert rep_jump.passed  # smooth pre-period: no anticipation to flag
+    assert np.isfinite(rep_jump.p_holm).all() and rep_jump.passed  # nothing moved early
 
 
 def test_issue_12_single_pre_period_time_is_not_computable():
@@ -607,8 +593,7 @@ def test_issue_12_single_pre_period_time_is_not_computable():
 
 
 @pytest.mark.parametrize("before,after", [(0, 1), (1, 0), (0, 3), (5, 8), (0.1, 0.2), (-1, 0)])
-@pytest.mark.parametrize("model", ["normal", "auto"])
-def test_a_policy_that_is_constant_before_adoption_passes_whatever_its_code(before, after, model):
+def test_a_policy_that_is_constant_before_adoption_passes_whatever_its_code(before, after):
     # The textbook policy column: nothing moves before the date, so nobody can have moved
     # early. A pre-period of zeros used to fail and one of ones to pass.
     t = np.tile(np.arange(12, dtype=float), 6)
@@ -619,14 +604,15 @@ def test_a_policy_that_is_constant_before_adoption_passes_whatever_its_code(befo
     spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=["g"],
                        time="time", unit="unit")
     panel = build_panel(Dataset(df, spec))
-    rep = anticipation_test(panel, make_discovery(panel.n, t0=6.0, window=3.0), model=model)
+    rep = anticipation_test(panel, make_discovery(panel.n, t0=6.0, window=3.0))
     assert rep.passed is True and "constant" in rep.note
     assert np.all(np.isnan(rep.p_holm))
 
 
-def test_issue_12_one_class_bernoulli_pre_period_passes():
-    # A binary treatment that is identically 0 before T0 admits no Bernoulli
-    # background refit, but it answers the question: nothing moved before T0.
+@pytest.mark.parametrize("model", ["bernoulli", "normal"])
+def test_issue_12_a_pre_period_of_zeros_passes(model):
+    # A binary treatment that is identically 0 before T0 answers the question whatever model
+    # found it: nothing moved, so there is nothing to estimate (NaN) and the check passes.
     rng = np.random.default_rng(4)
     t = np.tile(np.arange(12, dtype=float), 6)
     df = pd.DataFrame(
@@ -642,43 +628,17 @@ def test_issue_12_one_class_bernoulli_pre_period_passes():
         time="time", unit="unit",
     )
     panel = build_panel(Dataset(df, spec))
-    disc = make_discovery(panel.n, t0=6.0, window=2.0, model="bernoulli")
-    rep = anticipation_test(panel, disc, model="bernoulli")
-    assert np.all(np.isnan(rep.p_holm))
-    assert rep.passed is True and "constant" in rep.note
-
-
-def test_issue_12_exact_normal_pre_period_fit_passes():
-    # The normal-model analog (prop99 shape): a policy dummy identically 0
-    # before T0 leaves no residual and no noise scale for the placebo z. There
-    # is nothing to estimate because nothing moved: NaN estimates, passed.
-    rng = np.random.default_rng(4)
-    t = np.tile(np.arange(12, dtype=float), 6)
-    df = pd.DataFrame(
-        {
-            "unit": np.repeat(np.arange(6), 12),
-            "time": t,
-            "g": rng.integers(0, 2, size=t.size),
-            "theta": (t >= 6.0).astype(float),
-        }
-    )
-    spec = DatasetSpec(
-        treatment="theta", outcome=None, forcing=[], covariates=["g"],
-        time="time", unit="unit",
-    )
-    panel = build_panel(Dataset(df, spec))
-    disc = make_discovery(panel.n, t0=6.0, window=2.0, model="normal")
-    rep = anticipation_test(panel, disc, model="normal")
+    rep = anticipation_test(panel, make_discovery(panel.n, t0=6.0, window=2.0, model=model))
     assert np.all(np.isnan(rep.estimates))
     assert np.all(np.isnan(rep.p_values)) and np.all(np.isnan(rep.p_holm))
-    assert rep.passed is True
+    assert rep.passed is True and "constant" in rep.note
 
 
 def test_anticipation_insufficient_support_is_nan():
-    # shift=6 puts the placebo cutoff at t=0: the pre side is empty -> NaN p,
+    # shift=6 takes all six periods before T0: nothing earlier to compare them with -> NaN p,
     # excluded from Holm; with no usable shift the check could not be run.
     panel = trend_panel(seed=0)
-    disc = make_discovery(panel.n, t0=6.0, window=2.0)
+    disc = make_discovery(panel.n, t0=6.0, window=2.0, mask=panel.unit < 3)
     rep = anticipation_test(panel, disc, shifts=(6,))
     assert np.isnan(rep.p_values[0]) and np.isnan(rep.p_holm[0])
     assert np.isnan(rep.estimates[0])
@@ -694,8 +654,71 @@ def test_anticipation_invalid_arguments():
         anticipation_test(panel, disc, shifts=(0,))
     with pytest.raises(ValueError):
         anticipation_test(panel, disc, alpha=0.0)
-    with pytest.raises(ValueError):
-        anticipation_test(panel, disc, model="poisson")
+
+
+def quiet(seed, shared=0.0, carry=0.0, early=0.0, since=10, n_units=16, treated=4, periods=20,
+          loud=1.0, gone=None):
+    """The check on a dose that jumps by 3 at period 10 in the first units, and there by ``early``
+    already from period ``since`` on. ``shared``: a shock per period that hits everybody alike;
+    ``carry``: how much of its own ups and downs a unit takes along to the next period."""
+    rng = np.random.default_rng(seed)
+    own = rng.normal(0, 0.5, (n_units, periods))
+    for k in range(1, periods):
+        own[:, k] = carry * own[:, k - 1] + np.sqrt(1 - carry**2) * own[:, k]
+    own[:treated] *= loud
+    u, t = np.indices(own.shape)
+    x = own + rng.normal(0, 3, (n_units, 1)) + shared * rng.normal(size=periods)
+    x += (u < treated) * np.where(t >= 10, 3.0, np.where(t >= since, early, 0.0))
+    df = pd.DataFrame({"unit": u.ravel(), "t": t.ravel(), "dose": x.ravel()})
+    df = df if gone is None else df[~gone(df)]
+    panel = build_panel(Dataset(df, DatasetSpec(treatment="dose", outcome=None, forcing=[],
+                                                covariates=[], time="t", unit="unit")))
+    group = panel.unit_values[panel.unit] < treated
+    return anticipation_test(panel, make_discovery(panel.n, 10.0, 10.0, mask=group))
+
+
+@pytest.mark.parametrize("table", [
+    {}, dict(shared=2.0), dict(carry=0.8), dict(shared=2.0, carry=0.5, treated=1, n_units=4),
+    dict(shared=2.0, treated=1, n_units=2), dict(loud=3.0),
+], ids=str)
+def test_what_hits_everybody_is_no_early_move_of_the_group(table):
+    """Nothing happens before the date, so about 95 of 100 tables have to pass. The group's own
+    path passed in 97, and in only 71 once a shock of 2 per period hit all units alike."""
+    assert np.mean([quiet(seed, **table).passed for seed in range(100)]) >= 0.88
+
+
+@pytest.mark.parametrize("shared", [0.0, 2.0])
+@pytest.mark.parametrize("since", [8, 5])
+def test_an_early_move_shows_in_the_gap_to_the_others(since, shared):
+    """The group rises by half of its jump two or five periods early. Up to 39 of 100 passed."""
+    assert np.mean([quiet(s, shared, early=1.5, since=since).passed for s in range(60)]) <= 0.02
+
+
+def test_two_waves_before_the_date_are_enough_with_many_people():
+    """What single people do between the two waves is the yardstick."""
+    def earlier(d):
+        return d["t"] < 8
+
+    assert np.mean([quiet(s, n_units=300, treated=60, gone=earlier).passed
+                    for s in range(40)]) >= 0.88
+    assert not any(quiet(s, n_units=300, treated=60, gone=earlier, early=0.7, since=9).passed
+                   for s in range(20))
+
+
+def test_who_enters_late_does_not_look_like_an_early_move():
+    """Half of the group enters three periods before the date, on levels of its own (they differ
+    by 3 from unit to unit), so the plain average of the group jumps then."""
+    def late(d):
+        return (d["unit"] < 2) & (d["t"] < 7)
+
+    assert np.mean([quiet(s, shared=2.0, gone=late).passed for s in range(60)]) >= 0.88
+
+
+def test_a_group_without_others_cannot_be_checked():
+    panel = trend_panel(seed=0)
+    rep = anticipation_test(panel, make_discovery(panel.n, t0=6.0, window=2.0))
+    assert rep.passed is None and "compare" in rep.note
+    assert np.isnan(rep.p_holm).all() and np.isnan(rep.estimates).all()
 
 
 # ---------------------------------------------------------------------------

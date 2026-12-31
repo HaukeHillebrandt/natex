@@ -1596,10 +1596,7 @@ def _discover_did(
     )
     top = res.discoveries[0]
     comp = composition_test(panel, top)
-    # anticipation_test refits its own nuisance on the pre-period sub-panel
-    # (issue #12): a full-panel background would leak the real jump into the
-    # trend coefficients and fail clean discoveries.
-    antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    antic = anticipation_test(panel, top)
     checks = {"composition_passed": comp.passed, "anticipation_passed": antic.passed,
               "check_notes": {name: check.note for name, check in
                               (("composition", comp), ("anticipation", antic)) if check.note}}

@@ -11,10 +11,10 @@ Three checks, all replacing or repairing the thesis validation stage:
   composition (by unit or covariate profile) pre vs post inside the discovery
   window. This is the audit-18 replacement for McCrary on calendar time,
   which is information-free when record times are design-determined.
-* :func:`anticipation_test` — placebo jump estimates at pre-period cutoffs
-  ``T0 - shift * step``, Holm-corrected across shifts. Both the records AND
-  the nuisance background fit are restricted to ``t < T0`` (issue #12: a
-  full-panel fit lets the real jump leak into the trend coefficients).
+* :func:`anticipation_test` — did the group move away from the other units
+  already in the last 1, 2, 3 or 5 periods before ``T0``? Holm-corrected across
+  these shifts, from records with ``t < T0`` only (issue #12: a full-panel fit
+  lets the real jump leak in).
 
 Null replica kinds (audit item 18 — preserve unit/time dependence):
 
@@ -49,16 +49,10 @@ from scipy.special import gammaln
 
 from natex.data.spec import Dataset
 from natex.did.background import fit_did_background
-from natex.did.controls import theta_is_binary
+from natex.did.controls import theta_is_binary, unit_by_period
 from natex.did.panel import CategoricalPanel, build_panel
-from natex.did.statistics import (
-    WindowStats,
-    double_beta_q,
-    single_delta_stats,
-    window_stats,
-    working_residuals,
-)
 from natex.did.suddds import DiDDiscovery, SuDDDSResult, suddds_scan
+from natex.sweep.did import _gaps as untreated_gaps
 
 _NULL_KINDS = ("auto", "shifted", "iid", "bernoulli")
 
@@ -340,15 +334,15 @@ def composition_test(
 
 
 # ---------------------------------------------------------------------------
-# anticipation test (audit 18: pre-period placebo jumps)
+# anticipation test (audit 18: did the group move before its date?)
 # ---------------------------------------------------------------------------
 
 
 @dataclass
 class AnticipationReport:
     shifts: tuple[int, ...]
-    estimates: np.ndarray  # placebo jump estimates at T0 - shift*step (pre-data only)
-    p_values: np.ndarray  # two-sided z from the model's analytic variance
+    estimates: np.ndarray  # step of the gap to the other units ``shift`` periods before T0
+    p_values: np.ndarray  # two-sided t
     p_holm: np.ndarray
     passed: bool | None  # None: could not be checked
     note: str = ""
@@ -371,126 +365,97 @@ def _holm(p: np.ndarray) -> np.ndarray:
     return out
 
 
+def _early_step(gap: np.ndarray, group: np.ndarray, s: int) -> tuple[float, float]:
+    """How far the group moved away from the others in its last ``s`` periods, and the p-value.
+
+    ``gap`` (units x periods, NaN where nothing was seen) is what a level per unit and a level
+    per period leave of the treatment. Every unit gives one number, its average in the last
+    ``s`` periods minus that in all earlier ones, and the group's average of these numbers is
+    compared with that of the others. How far such a number strays by chance is what the ups
+    and downs of the others around their two levels make of it, or how far apart their numbers
+    lie, whichever is more: slow swings and drifts only show in the second. A group that was
+    clearly more restless than the others (5% level) is judged by its own ups and downs.
+    """
+    late = np.arange(gap.shape[1]) >= gap.shape[1] - s
+    n = np.stack([np.isfinite(gap[:, late]).sum(axis=1), np.isfinite(gap[:, ~late]).sum(axis=1)])
+    both = (n > 0).all(axis=0)
+    gap, group, n = gap[both], group[both], n[:, both]
+    k, m = int(group.sum()), int((~group).sum())
+    if k == 0 or m == 0:
+        return float("nan"), float("nan")
+    level = np.stack([np.nansum(gap[:, late], axis=1), np.nansum(gap[:, ~late], axis=1)]) / n
+    step, width = level[0] - level[1], (1.0 / n).sum(axis=0)
+    left = np.nansum((gap - np.where(late, level[0][:, None], level[1][:, None])) ** 2, axis=1)
+    left *= (k + m) / (k + m - 1)  # the period levels took a little of the noise along
+    free = n.sum(axis=0) - 2  # what each unit adds to our knowledge of its ups and downs
+    (mine, usual), (df_mine, df) = ([x[who].sum() for who in (group, ~group)] for x in (left, free))
+    estimate = float(step[group].mean() - step[~group].mean())
+    apart = float(step[~group].var(ddof=1)) if m > 1 else float("nan")
+    if df == 0:  # two periods: nothing but the numbers themselves
+        var, df = apart * (1.0 / k + 1.0 / m), m - 1
+    else:
+        mine, usual = mine / max(df_mine, 1), usual / df
+        widen = np.fmax(apart / (usual * width[~group].mean()), 1.0) if usual > 0 else 1.0
+        if df_mine and mine > usual * stats.chi2.ppf(0.95, df_mine) / df_mine:
+            unsure = stats.t.ppf(0.975, df_mine) / stats.norm.ppf(0.975)  # few periods tell little
+            mine *= unsure**2
+        else:
+            mine = usual
+        var = widen * (mine * width[group].mean() / k + usual * width[~group].mean() / m)
+        df = df * max(m - 1, 1) / m
+    size = float(np.nanmax(np.abs(gap)))
+    if var <= 1e-18 * size**2:  # nobody ever strays, so that any step is one
+        return estimate, float(abs(estimate) <= 1e-9 * size)
+    return estimate, 2.0 * float(stats.t.sf(abs(estimate) / np.sqrt(var), df))
+
+
 def anticipation_test(
     panel: CategoricalPanel,
     discovery: DiDDiscovery,
-    shifts: tuple[int, ...] = (1, 2, 3),
+    shifts: tuple[int, ...] = (1, 2, 3, 5),
     alpha: float = 0.05,
-    model: str = "auto",
-    degree: int = 1,
-    unit_effects: bool = True,
-    shrink: float | None = None,
 ) -> AnticipationReport:
-    """Pre-period placebo jumps at ``T0 - shift * step``, Holm across shifts.
+    """Had the group moved away from the others before its date? One look per shift, Holm across.
 
-    The nuisance background is REFIT on the pre-period sub-panel (records
-    with ``t < T0``) via :func:`natex.did.fit_did_background` with the given
-    ``model``/``degree``/``unit_effects``/``shrink`` — issue #12: a
-    background fitted on the full panel absorbs the real post jump into its
-    trend coefficients, leaving a systematic pre-period residual trend that
-    reads as spurious placebo jumps; restricting the RECORDS alone does not
-    protect the fitted coefficients, so this test no longer accepts a
-    caller-supplied (potentially contaminated) fit. ``step`` is the median
-    diff of unique pre-period times. Each placebo estimate uses the
-    discovery's own window width and subset mask on the pre-period records
-    only. The estimator matches the discovery: ``single_delta`` uses the
-    profiled ``Delta_hat = C/B`` with ``Var = 1/B_tilde``; otherwise the
-    double-beta contrast ``q1 - q2`` with ``Var = 1/B1 + 1/B0`` (for a
-    Bernoulli-model discovery the contrast runs on working residuals — a
-    documented normal approximation for this diagnostic only). Two-sided
-    normal p-values; a shift with insufficient two-sided support gets NaN
-    (excluded from Holm, visible in the report). ``passed`` is True when
-    every usable Holm p is above ``alpha`` and None when no shift is usable
-    or the pre-period has fewer than 2 distinct times.
+    For every shift ``s`` the group's last ``s`` periods before ``T0`` are compared with all
+    earlier ones, against the same comparison in the units outside the group
+    (:func:`_early_step`). What moved everybody alike cancels: the group's own path used to be
+    tested, and any good or bad year for all counted as an early move. Only records with
+    ``t < T0`` are read, the levels of units and periods included, so that the jump itself
+    cannot leak in (issue #12).
 
-    A treatment that is constant within every unit of the group before
-    ``T0`` (the textbook policy column, whatever its code: 0, 1 or 5) leaves
-    nothing to estimate because nothing moved: NaN estimates, ``passed`` True.
+    ``passed`` is True when every p-value is above ``alpha`` after Holm's correction. A shift
+    without periods on both sides is NaN and left out of the correction. ``passed`` is None
+    when nothing could be computed; ``note`` says why. A treatment that is constant in every
+    unit of the group before ``T0`` (the textbook policy column, whatever its code: 0, 1 or 5)
+    leaves nothing to estimate because nothing moved: NaN estimates, ``passed`` True.
     """
     shifts = tuple(int(s) for s in shifts)
     if len(shifts) == 0 or any(s < 1 for s in shifts):
         raise ValueError(f"shifts must be a nonempty tuple of ints >= 1, got {shifts}")
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must lie in (0, 1), got {alpha}")
-    if model not in ("auto", "normal", "bernoulli"):
-        raise ValueError(f"model must be 'auto', 'normal' or 'bernoulli', got {model!r}")
+    nan = np.full(len(shifts), np.nan)
 
     def unestimated(passed: bool | None, note: str) -> AnticipationReport:
-        nan = np.full(len(shifts), np.nan)
         return AnticipationReport(shifts, nan, nan.copy(), nan.copy(), passed, note)
 
-    # Pre-period sub-panel: both the records AND the nuisance fit see t < T0.
-    keep = panel.t < float(discovery.t0)
-    sub = replace(
-        panel,
-        codes=panel.codes[keep],
-        t=panel.t[keep],
-        theta=panel.theta[keep],
-        y=None if panel.y is None else np.asarray(panel.y)[keep],
-        unit=panel.unit[keep],
-    )
-    sel = np.asarray(discovery.mask, dtype=bool)[keep]
-
-    u = np.unique(sub.t)
-    if u.size < 2:
+    inside, before = np.asarray(discovery.mask, dtype=bool), panel.t < float(discovery.t0)
+    average, n, group, periods, *_ = unit_by_period(panel, panel.theta, inside, before)
+    if periods.size < 2 or not group.any():
         return unestimated(None, "fewer than two periods before the date")
-    held = pd.Series(sub.theta[sel]).groupby(sub.unit[sel])
+    held = pd.Series(panel.theta[inside & before]).groupby(panel.unit[inside & before])
     if (held.max() == held.min()).all():
         return unestimated(True, "the treatment is constant in every unit before the date")
-    step = float(np.median(np.diff(u)))
-
-    resolved = ("bernoulli" if theta_is_binary(sub.theta) else "normal") if model == "auto" else model
-    background = fit_did_background(
-        sub, model=resolved, degree=degree, unit_effects=unit_effects, shrink=shrink
-    )
-
-    if background.kind == "normal":
-        assert background.r is not None and background.sigma2 is not None
-        r, sigma2 = background.r, background.sigma2
-    else:
-        # Documented normal approximation for this diagnostic only.
-        r, sigma2 = working_residuals(sub.theta, background.fitted)
-    if not np.all(np.isfinite(sigma2)) or np.any(sigma2 <= 0.0):
-        # an exact pre-period fit leaves no noise scale for the placebo z
-        return unestimated(None, "the treatment follows its trend exactly before the date")
-
-    n_profiles = int(sub.profile_id.max()) + 1
-    estimates = np.full(len(shifts), np.nan)
-    p_values = np.full(len(shifts), np.nan)
-    for i, shift in enumerate(shifts):
-        t0p = float(discovery.t0 - shift * step)
-        ws = window_stats(sub.t, r, sigma2, t0p, float(discovery.window))
-        g1 = ws.g1 & sel
-        g0 = ws.g0 & sel
-        in_w = g1 | g0
-        if not g1.any() or not g0.any():
-            continue  # insufficient two-sided support: NaN, excluded from Holm
-        wsel = WindowStats(
-            in_window=in_w,
-            g1=g1,
-            c=np.where(in_w, ws.c, 0.0),
-            b=np.where(in_w, ws.b, 0.0),
-        )
-        if discovery.method == "single_delta":
-            c_prof, b_prof = single_delta_stats(wsel, sub.profile_id, n_profiles=n_profiles)
-            b_sum = float(b_prof.sum())
-            if b_sum <= 0.0:
-                continue  # no identifying within-profile variation
-            est, var = float(c_prof.sum()) / b_sum, 1.0 / b_sum
-        else:
-            q1, q2 = double_beta_q(wsel, np.ones((sub.n, 1), dtype=bool))
-            b1 = float((wsel.b * g1).sum())
-            b0 = float((wsel.b * g0).sum())
-            if not (np.isfinite(q1[0]) and np.isfinite(q2[0])) or b1 <= 0.0 or b0 <= 0.0:
-                continue
-            est, var = float(q1[0] - q2[0]), 1.0 / b1 + 1.0 / b0
-        estimates[i] = est
-        p_values[i] = 2.0 * float(stats.norm.sf(abs(est) / np.sqrt(var)))
-
+    if group.all():
+        return unestimated(None, "every row is in the group: there is nobody to compare it with")
+    gap, _ = untreated_gaps(average, n > 0, np.full(group.size, np.inf), periods)
+    looks = [_early_step(gap, group, s) if s < periods.size else (np.nan, np.nan) for s in shifts]
+    estimates, p_values = np.array(looks).T
     p_holm = _holm(p_values)
     usable = ~np.isnan(p_holm)
     return AnticipationReport(
         shifts, estimates, p_values, p_holm,
         passed=bool(np.all(p_holm[usable] > alpha)) if usable.any() else None,
-        note="" if usable.any() else "no earlier date has the group on both sides of it",
+        note="" if usable.any() else "too few periods and units before the date to judge a move",
     )

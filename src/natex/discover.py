@@ -777,10 +777,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
                                     scan_kwargs={"bins": bins, "degree": degree})
     top = res.discoveries[0]
     comp = composition_test(panel, top)
-    # anticipation_test refits its own nuisance on the pre-period sub-panel
-    # (issue #12): a full-panel background would leak the real jump into the
-    # trend coefficients and fail clean discoveries.
-    antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    antic = anticipation_test(panel, top)
     summary = {
         "design": "did",
         "subset_values": top.subset_values,
