@@ -625,11 +625,9 @@ def _use_own(table, v, f: _Found, p: _Parts):
     new = Made(name, x.source, "numeric", u, "log10" if logs else "identity", of=(x.key, by),
                by=by, own=own, who=group, where=_own_place(x.key, by))
     edge = _made(table, new, v, up)
-    word = "from a value of {} on that" if up else "up to a value of {} that"
-    if strict:
-        word = "above a value of {} that" if up else "below a value of {} that"
-    return edge and ((x.key, by), (edge,), f"{_yes(v)} exactly {word.format(x.key)} depends on "
-                     f"{by}: {own_words(own)}")
+    word = ("is above" if up else "is below") if strict else "reaches" if up else "is at most"
+    return edge and ((x.key, by), (edge,), f"{_yes(v)} exactly where {x.key} {word} a value that "
+                     f"depends on {by}: {own_words(own)}")
 
 
 def _own_place(x: str, by: str, what: str = "cutoff") -> str:

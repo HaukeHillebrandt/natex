@@ -59,7 +59,7 @@ def test_a_cutoff_that_depends_on_the_school_is_one_rule():
     assert np.allclose(r.values, df.score - df.school.map({"A": 60, "B": 65, "C": 70}))
     assert rel.rules[edge.running, "admitted"] == [edge.at] and 0 <= edge.at < 1
     assert rel.linked("score", "admitted")  # a treatment is no outcome of the score
-    assert rule.words == ("admitted is yes exactly from a value of score on that depends on "
+    assert rule.words == ("admitted is yes exactly where score reaches a value that depends on "
                           "school: 60 for A, 65 for B and 70 for C")
 
 
@@ -79,7 +79,7 @@ def test_a_group_may_be_a_yes_no_column_or_a_small_number():
     assert rule.of == ("income", "household size") and r.transform == "log10"
     assert r.own == {"1": 14_000, "2": 18_500, "3": 23_000, "4": 26_000, "5": 31_500}
     assert np.allclose(10**r.values, income / limit)  # incomes are compared as ratios
-    assert "up to a value of income that depends on household size" in rule.words
+    assert "where income is at most a value that depends on household size: " in rule.words
 
 
 def test_two_conditions_at_once_have_an_edge_each():
@@ -360,3 +360,12 @@ def test_the_number_of_workers_changes_nothing():
         (f.headline, f.sentence, f.grade, [(c.name, c.detail) for c in f.checks])
         for f in two.findings]
     assert one.notes == two.notes
+
+
+def test_the_report_tells_a_rule_once_and_in_words():
+    from natex.sweep.report import _account
+
+    lines = _account(_sweep(_later_income(600), targets=["later income"]))
+    assert [q for q in lines if "admitted" in q] == [
+        "admitted is yes exactly where score reaches a value that depends on school: 60 for A, 65 for "
+        "B and 70 for C"]

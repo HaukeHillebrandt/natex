@@ -453,8 +453,9 @@ def limit_of(x: np.ndarray, y: np.ndarray, z: np.ndarray, c: float, width: float
     ``way``) from those whose y does not. ``upper``: those above it jump.
 
     Among the rows near the cutoff, y is a line in x on each side, a smooth curve in z and a jump
-    for everybody; the jump of one side of the limit comes on top. The limits that fit about as
-    well as the best one are the range in which it may lie (Hansen 2000)."""
+    for everybody; the effect comes on top. Only one of the four corners has it: those of the group
+    who are past the cutoff, or those who are not yet there and lose it then. Both are tried. The
+    limits that fit about as well as the best one are the range in which it may lie (Hansen 2000)."""
     ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & (np.abs(x - c) < width)
     order = np.flatnonzero(ok)[np.argsort(z[ok], kind="stable")]
     if order.size < 40:
@@ -463,30 +464,34 @@ def limit_of(x: np.ndarray, y: np.ndarray, z: np.ndarray, c: float, width: float
     after = (u >= 0) * 1.0
     place = np.searchsorted(w, w, side="left") / w.size
     base = np.column_stack([np.ones(w.size), u, after, after * u, u * place,
-                            spline_basis(place, np.ones(w.size), 4)])
+                            spline_basis(place, np.ones(w.size), 6)])
     q, tri = np.linalg.qr(base)
     q = q[:, np.abs(np.diag(tri)) > 1e-9 * np.abs(tri[0, 0])]
     left = v - q @ (q.T @ v)
-    steps = np.cumsum(after[:, None] * q, axis=0)
-    room = np.cumsum(after) - (steps**2).sum(axis=1)
-    along = np.cumsum(after * left)
     least = max(10, 0.02 * w.size)
     n = np.arange(1, w.size + 1)
-    treated = np.cumsum(after)
-    fine = np.r_[w[1:] > w[:-1], False] & (room > 1e-6 * n) & (treated >= least / 2) & (
-        treated[-1] - treated >= least / 2) & (n >= least) & (w.size - n >= least) & (
-        np.sign(along) == (-way if upper else way))
-    if not fine.any():
+    ends = np.r_[w[1:] > w[:-1], False] & (n >= least) & (w.size - n >= least)
+    fits = []
+    for side, turn in ((after, 1), (1 - after, -1)):
+        steps = np.cumsum(side[:, None] * q, axis=0)
+        room = np.cumsum(side) - (steps**2).sum(axis=1)
+        along, there = np.cumsum(side * left), np.cumsum(side)
+        fine = ends & (room > 1e-6 * n) & (there >= least / 2) & (
+            there[-1] - there >= least / 2) & (
+            np.sign(along) == turn * (-way if upper else way))
+        gain = np.where(fine, along**2 / np.where(fine, room, 1.0), -np.inf)
+        best = int(gain.argmax())
+        size = along[best] / room[best] if fine.any() else np.nan
+        fits.append((gain, best, left - size * ((n - 1 <= best) * side - q @ steps[best])))
+    gain, best, rest = max(fits, key=lambda f: f[0][f[1]])
+    if not np.isfinite(gain[best]):
         return None
-    gain = np.where(fine, along**2 / np.where(fine, room, 1.0), -np.inf)
-    best = int(gain.argmax())
-    size = along[best] / room[best]
-    rest = left - size * ((n - 1 <= best) * after - q @ steps[best])
     noise = float(rest @ rest) / max(w.size - q.shape[1] - 1, 1)
     if unit is not None:  # rows of one unit are not independent
         who = np.unique(unit[order], return_inverse=True)[1]
         noise = max(noise, float((np.bincount(who, rest) ** 2).sum()) / w.size)
-    near = np.flatnonzero((gain[best] - gain) / max(noise, 1e-300) <= LR_CRIT_95)
+    near = np.flatnonzero((gain[best] - np.maximum(fits[0][0], fits[1][0])) / max(noise, 1e-300)
+                          <= LR_CRIT_95)
     return Limit((float(w[best]), float(w[best + 1])),
                  (float(w[near[0]]), float(w[near[-1] + 1])))
 
@@ -530,7 +535,8 @@ def _reach(table: ColumnTable, t) -> float:
 
 def _limited(table: ColumnTable, t, rng) -> Cut | None:
     """The group of ``t`` once more, cut where the jump stops: at the place that fits best near the
-    cutoff, or at the jump back along the other column, whichever is known more exactly."""
+    cutoff, or at the jump back along the other column, whichever is known more exactly. If the two
+    contradict each other the limit may lie anywhere from one to the other."""
     g, width = table[t.group], _reach(table, t)
     z, way = table[g.of], _sign(table, t, width)
     known = z.values[np.isfinite(z.values)]
@@ -542,7 +548,9 @@ def _limited(table: ColumnTable, t, rng) -> Cut | None:
     if back is not None and (found is None or (
             back.cutoff_ci[0] <= found.around[1] and found.around[0] <= back.cutoff_ci[1])):
         places.append(Limit(back.gap, back.cutoff_ci))
-    else:
+    elif back is not None:
+        places = [Limit(found.gap, (min(found.around[0], back.cutoff_ci[0]),
+                                    max(found.around[1], back.cutoff_ci[1])))]
         back = None
     if not places:
         return None
@@ -578,9 +586,11 @@ def corner_events(table: ColumnTable, tests: Sequence, events: Sequence, rng) ->
     """The breaks that were found among the rows on one side of a cut, as events of their own, and
     how many breaks are left out.
 
-    A break belongs to these rows only if the others clearly do not break. It is told once: not next
+    A break belongs to these rows only if the others clearly do not break: with a smaller jump, or
+    too few rows to tell, it may be one of all rows. It is told once: not next
     to a rule that says the same, and not again along the other column. A column that jumps there
     itself makes no groups: other rows are above its limit then than before."""
+    from natex.sweep.edges import nothing_like_it
     from natex.sweep.findings import only_there
     from natex.sweep.runner import Event, _ask_at, _found_by, _near
 
@@ -626,13 +636,22 @@ def corner_events(table: ColumnTable, tests: Sequence, events: Sequence, rng) ->
             continue
         new = _found_by(t, again, p_sharp=max(t.p_value, again.p_sharp))
         check, rest = only_there(table, new, rng.spawn(1)[0])
-        if not (check.passed and rest.ci[0] <= 0 <= rest.ci[1]):
+        if not (check.passed and nothing_like_it(rest, _size(table, new, rng.spawn(1)[0]))):
             continue
         if home is not None and new.group == home.lead.group:
             home.members.append(new)
         else:
             out.append(Event(new, [new], given=t.label or ""))
     return out, len(todo) - sum(len(e.members) for e in out)
+
+
+def _size(table: ColumnTable, t, rng):
+    """How much y jumps in the group of ``t``."""
+    from natex.sweep.local import measure
+
+    y = np.where(table[t.group].values == 1, table[t.target].values, np.nan)
+    return measure(table[t.running].values, y, t.cutoff, t.kind, rng,
+                   unit=table.dependent(t.running, t.target))
 
 
 def _in_range(r: Variable, t, o: Cut) -> bool:

@@ -288,7 +288,23 @@ def test_the_second_limit_is_found_where_the_jump_stops(seed):
     assert found.around[0] <= found.gap[0] < found.gap[1] <= found.around[1]
     turned = limit_of(x, -y, -z, 0.0, 0.5, upper=True, way=-1.0)
     assert np.allclose(turned.gap, (-found.gap[1], -found.gap[0]), atol=0.5)
+    # those before the cutoff have the effect and lose it there: the same corner from behind
+    behind = limit_of(-x, y, z, 1e-9, 0.5, upper=False, way=-1.0)
+    assert np.allclose(behind.around, found.around, atol=3)
     assert limit_of(x[:30], y[:30], z[:30], 0.0, 0.5, upper=False, way=1.0) is None
+
+
+def test_the_range_holds_the_second_limit_wherever_the_effect_is():
+    """Those below a limit have the effect past the cutoff, or before it and lose it there."""
+    inside = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        x, z = rng.uniform(-1, 1, 1500), rng.normal(size=1500)
+        before, b = seed % 2 == 0, rng.uniform(-0.7, 0.7)
+        y = np.sin(2 * z) + 0.3 * z**2 + ((x < 0) == before) * (z <= b) + rng.normal(size=1500)
+        around = limit_of(x, y, z, 0.0, 0.8, upper=False, way=-1.0 if before else 1.0).around
+        inside += around[0] <= b <= around[1]
+    assert inside >= 35
 
 
 # ---------------------------------------------------------------------------------------

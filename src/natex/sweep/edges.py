@@ -48,6 +48,13 @@ def whom(g: Variable, rows: str) -> str:
     return f"among {rows} with {g.among}" if isinstance(g, Cut) else f"in {g.key}"
 
 
+def nothing_like_it(rest: Effect | LocalFit, own: Effect | LocalFit) -> bool:
+    """Do the others stand still where a group moves? Their interval holds zero, and nothing that is
+    half as large as what the group does. A wide interval says that nobody knows."""
+    way = np.sign(own.estimate)
+    return bool(rest.ci[0] <= 0 <= rest.ci[1] and max(way * np.array(rest.ci)) < abs(own.estimate) / 2)
+
+
 def by_group(r: Made, v: Variable, fit: LocalFit, kind: str) -> list[tuple[str, float, float, int]]:
     """(group, change, standard error, rows) at the cutoff of every group, near it. For a jump all
     groups share the slopes on both sides, since few of them have rows enough for lines of their

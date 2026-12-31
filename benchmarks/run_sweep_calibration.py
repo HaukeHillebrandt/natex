@@ -4,7 +4,7 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Eight more contain one planted break that the
+every finding there is a false alarm. Eleven more contain one planted break that the
 sweep has to find without being told anything.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
@@ -201,6 +201,34 @@ def _holiday(rng):
     return df[~(week & (df["kind"] == "B") & (rng.random(len(df)) < 0.85))].reset_index(drop=True)
 
 
+def _schools(rng, n=1500):
+    """Eight schools admit from a score of their own. Admission raises later pay."""
+    df = pd.DataFrame({
+        "school": rng.integers(0, 8, n), "score": np.round(np.clip(rng.normal(60, 15, n), 0, 100), 1),
+        "distance": np.round(rng.gamma(2, 3, n), 1), "siblings": rng.poisson(1.2, n)})
+    own, level = rng.permutation(np.arange(46, 78, 4)), rng.normal(0, 0.15, 8)
+    admitted = df["score"].to_numpy() >= own[df["school"]]
+    df["later_pay"] = np.round(np.exp(3 + 0.006 * df["score"] + level[df["school"]] + 0.25 * admitted
+                                      + rng.normal(0, 0.45, n)), 1)
+    df["admitted"] = np.where(admitted, "yes", "no")
+    df["school"] = "School " + pd.Series(list("ABCDEFGH"))[df["school"]].to_numpy()
+    return df
+
+
+def _old_and_poor(rng, recorded=True, n=2500):
+    """Those of 65 or more with an income of at most 28,000 get a card, and see a doctor more often."""
+    df = _survey(rng, n)
+    card = (df["age"] >= 65) & (df["income"] <= 28_000)
+    df["visits"] = rng.poisson(np.exp(0.2 + 0.02 * (df["age"] - 40) + np.log(1.7) * card))
+    if recorded:
+        df["card"] = card
+    return df
+
+
+def _old_and_poor_unrecorded(rng):
+    return _old_and_poor(rng, recorded=False, n=4000)
+
+
 def _tax_notch(rng):
     df = _survey(rng, 2500)
     x = df["income"].to_numpy(float)
@@ -214,6 +242,16 @@ def _at_date(target: str, design: str):
         return (f.test.design in design and target in f.test.target
                 and abs(cutoff - 2017.247) <= 2 / 12)  # dates are decimal years
     return hit
+
+
+def _corner(f: Finding, cutoff: float) -> bool:
+    """More visits from 65 on with a low income, or below 28,000 at a high age?"""
+    group = re.fullmatch(r"(income <|age >)=? ([\d,.]+)", f.test.group or "")
+    if group is None or "visits" not in f.test.target:
+        return False
+    limit = float(group[2].replace(",", ""))
+    age, income = (cutoff, limit) if f.test.running == "age" else (limit, cutoff)
+    return 62 <= age <= 68 and 0.8 <= income / 28_000 <= 1.25
 
 
 WORLDS = {
@@ -245,11 +283,20 @@ WORLDS = {
     "moving holiday": World(
         _holiday, "4,000 dated sales, one of three kinds stops at the Chinese New Year",
         lambda f, c: f.test.label == "Chinese New Year" and f.test.target.endswith("kind = B")),
+    "cutoff of each school": World(
+        _schools, "1,500 pupils, 8 schools admit from scores of their own: later pay +0.5 SD",
+        lambda f, c: "later_pay" in f.test.target and f.test.running == "score \u2212 cutoff by school"
+        and f.test.group is None),
+    "two conditions": World(
+        _old_and_poor, "2,500 people, a card from 65 on with a low income: 70% more visits", _corner),
+    "two conditions, unrecorded": World(
+        _old_and_poor_unrecorded, "4,000 people, the same without a column for the card", _corner),
 }
 
 
 # the tables of a world depend on its place here: new worlds go last and leave the others alone
-LATER = ("rule for one region", "allies", "moving holiday")
+LATER = ("rule for one region", "allies", "moving holiday", "cutoff of each school",
+         "two conditions", "two conditions, unrecorded")
 PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 

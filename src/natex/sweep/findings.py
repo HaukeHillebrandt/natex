@@ -1215,14 +1215,16 @@ def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool) -
     f.test = t
     check, rest = only_there(table, t, rng)
     f.add(check)
+    from natex.sweep.edges import limit_words, nothing_like_it, whom
+
+    g = table[t.group]
     where, share = "", _over(rest.estimate, f.effect.estimate)
     if check.passed and t.clear:
         still = abs(share) < 0.01 or rest.ci[0] <= 0 <= rest.ci[1]
+        if isinstance(g, Cut):  # most columns are related to many others: a little is not nothing
+            still = nothing_like_it(rest, f.effect)
         where = ", and only there" if still else (
             ", and less elsewhere" if share > 0 else ", and the other way elsewhere")
-    from natex.sweep.edges import limit_words, whom
-
-    g = table[t.group]
     f.headline += f" {whom(g, table.rows_are)}{where}"
     f.sentence = f"{capitalized(whom(g, table.rows_are))}, {f.sentence[0].lower()}{f.sentence[1:]}"
     if isinstance(g, Cut) and where == ", and only there":
