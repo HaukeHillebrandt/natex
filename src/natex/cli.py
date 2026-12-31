@@ -395,7 +395,8 @@ def sweep(
         "VALUE', or an amount that units change in steps, such as a minimum wage (repeatable)"
     ),
     at: list[str] = typer.Option(
-        None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
+        None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL; the name of a "
+        "column as LABEL says that this is the treatment (repeatable)"
     ),
     assigned: list[str] = typer.Option(
         None, "--assigned", help="column that somebody set, by lot or on purpose: COL, or 'COL "

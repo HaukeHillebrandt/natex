@@ -83,7 +83,7 @@ from natex.sweep.findings import (
     switches,
 )
 from natex.sweep.local import local_fit, pick_bandwidth
-from natex.sweep.per_unit import add_per_unit, is_treatment
+from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment
 from natex.sweep.refusals import (
     INSTEAD,
     NO_ANSWER,
@@ -785,7 +785,9 @@ def sweep(
         ``targets`` only breaks in these columns are looked for; what else changes at the same
         place is still looked up, because it may be the reason.
     at : cutoffs known in advance as (column, value, label), e.g.
-        ``("published", "2022-11-30", "ChatGPT is released")``.
+        ``("published", "2022-11-30", "ChatGPT is released")``. A label that is the name of a
+        column, ``("points", 60, "insured")``, says that this is the treatment, and the effect of
+        one unit of it is told as well (:mod:`natex.sweep.per_unit`).
     assigned : columns that somebody set, by lot or on purpose, which no table shows: a drug and
         a placebo, or ``"effort within model"`` for models run at two settings. Their effect on
         every other column is measured (:mod:`natex.sweep.trial`).
@@ -1139,9 +1141,17 @@ def _schedules(rel: Relations, e: Event) -> list[str]:
     return [k for k in e.rule if (e.lead.running, k) in rel.schedules]
 
 
+def _bending(table: ColumnTable, rel: Relations, e: Event) -> list[str]:
+    """Those of them that take no step here. A grant of five sizes bends nowhere, it switches."""
+    t, bend = e.lead, _schedules(rel, e)
+    rows = table.within(t.group) if bend and t.design == "within" else table
+    return [k for k in bend if k not in rows or by_rule(
+        rows, rows[t.running], rows[k], t.cutoff, "jump") is None]
+
+
 def _rule_note(table: ColumnTable, rel: Relations, e: Event) -> str:
     follow = "follows" if len(e.rule) == 1 else "follow"
-    turn = "changes its slope" if _schedules(rel, e) else "switches"
+    turn = "changes its slope" if _bending(table, rel, e) else "switches"
     return (f"{' and '.join(e.rule)} {follow} a rule in {e.lead.group}: it {turn} at "
             f"{e.lead.running} = {cut_words(table[e.lead.running], e.lead)}")
 
@@ -1154,7 +1164,7 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False)
     # that a cell is filled in from here on explains a jump of an amount, but attracts nobody
     rule = [k for k in e.rule if not (pile and table[k].transform == "reported")]
     if rule:
-        bends = len(_schedules(rel, e)) == len(e.rule)
+        bends = len(_bending(table, rel, e)) == len(e.rule)
         one = len(rule) == 1
         return " and ".join(rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else

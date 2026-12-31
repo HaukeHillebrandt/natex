@@ -368,6 +368,31 @@ def test_an_answer_of_no_has_a_size_per_unit_too():
                      r"results by \N{MINUS SIGN}\S+ to \S+\.", f.sentence)
 
 
+def test_an_amount_in_unequal_steps_switches_and_does_not_bend():
+    """A grant with five levels is read as a rule made of straight lines. Where it takes a step the
+    words say so, as they do for one with two levels."""
+    rng = np.random.default_rng(0)
+    size = np.round(rng.uniform(0, 100, 3000), 1)
+    grant = np.array([0, 100, 250, 1500, 1800])[np.searchsorted([15, 30, 45, 70], size, side="right")]
+    f = _lead(_sweep(pd.DataFrame({"size": size, "grant": grant, "score": np.round(
+        20 + 0.05 * size + 0.004 * grant + rng.normal(0, 2, 3000), 2)})), "score")
+    assert "That is exactly where grant switches. There grant goes from 250 to 1500" in f.sentence
+    assert f.effect.per_unit.interval[0] <= 0.004 <= f.effect.per_unit.interval[1]
+
+
+def test_unequal_steps_that_only_one_group_gets():
+    rng = np.random.default_rng(1)
+    size, kind = np.round(rng.uniform(0, 100, 5000), 1), rng.choice(["rural", "urban"], 5000)
+    grant = np.array([0, 100, 250, 1500, 1800])[np.searchsorted([15, 30, 45, 70], size, side="right")]
+    grant = np.where(kind == "rural", grant, 0)
+    out = _sweep(pd.DataFrame({"size": size, "kind": kind, "grant": grant, "score": np.round(
+        20 + 0.05 * size + 0.004 * grant + rng.normal(0, 2, 5000), 2)}), designs=["within"])
+    f = _lead(out, "score")
+    assert f.test.group == "kind = rural" and "grant switches" in f.sentence, f.sentence
+    assert "There grant goes from 250 to 1500" in f.sentence
+    assert not any("changes its slope" in note for note in out.notes), out.notes
+
+
 def test_an_answer_of_no_for_those_that_switch():
     """Who asks by name also hears how large an effect on those that switch could still be."""
     named = dict(at=[("points", 60, "insured")], search=False, fdr=1, targets=["visits"],
