@@ -1,0 +1,148 @@
+"""`natex debias`: where it takes its places from, what it tests there, and what it says."""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+from typer.testing import CliRunner
+
+from natex.cli import app
+from natex.words import format_number
+
+SCAN = ["--m-prime", "25"]  # the scan of the paper with a fixed number of candidates, untested
+
+
+def debias(df, folder, *more, treatment="T"):
+    """(what was printed, on one line; what the file holds)"""
+    df.to_csv(folder / "table.csv", index=False)
+    done = CliRunner().invoke(app, ["debias", str(folder / "table.csv"), "--treatment", treatment,
+                                    "--outcome", "y", "--out", str(folder), *more])
+    assert done.exit_code == 0, done.output
+    return " ".join(done.output.split()), json.loads((folder / "dee_result.json").read_text())
+
+
+def smooth_rise(n=3000):
+    """The share treated climbs from 5% to 95% within a third of a standard deviation, smoothly."""
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(n, 2))
+    T = (rng.random(n) < 1 / (1 + np.exp(-x[:, 0] / 0.06))).astype(int)
+    return pd.DataFrame({"x0": x[:, 0], "x1": x[:, 1], "T": T,
+                         "y": T + x[:, 0] + rng.normal(size=n)})
+
+
+def rule(n=3000, trait=0.0, moved=0.0, seed=2):
+    """T is likelier from x0 = 0 on; whoever breaks the rule has more of an unseen ``u``. Effect 1.
+    ``trait``: a recorded trait that jumps there, too. ``moved``: share of the rows just below 0
+    that got themselves above it."""
+    rng = np.random.default_rng(seed)
+    x, u = rng.uniform(-1, 1, (n, 2)), rng.normal(size=n)
+    s = x[:, 0].copy()
+    m = (s < 0) & (s > -0.1) & (rng.random(n) < moved)
+    s[m] = -s[m]
+    T = (np.where(s >= 0, 1.2, -1.2) + u > 0).astype(int)
+    c = trait * (s >= 0) + rng.normal(size=n)
+    return pd.DataFrame({"x0": s, "x1": x[:, 1], "trait": c, "T": T,
+                         "y": T + 1.5 * u + c + 2 * m + rng.normal(size=n)})
+
+
+def test_the_places_come_from_the_calibrated_search(tmp_path):
+    said, found = debias(rule(), tmp_path)
+    assert "Cutoffs of T: x0 = 0." in said
+    a = found["average"]
+    assert a["plain"] > 2.5 and a["ci_low"] < 1 < a["ci_high"]
+    assert (f"plain comparison {format_number(a['plain'])}, corrected {format_number(a['effect'])} "
+            f"(95% interval {format_number(a['ci_low'])} to") in said
+    assert found["params"]["places"] == "search" and found["params"]["cutoffs"] == ["x0 = 0"]
+    grid = found["grid"]  # without --grid the effect is predicted at rows of the table
+    assert grid["columns"][0] == "x0" and np.shape(grid["query"]) == (500, 2)
+    assert np.isfinite([grid["mixture"]["mean"], grid["cate_raw"]]).all()
+    # every place is listed, in the file and on the screen
+    used = [e for e in found["experiments"] if e["used"]]
+    assert len(used) >= 3 and all(e["first_stage_t"] ** 2 >= 10 for e in used)
+    assert all(e["place"] in said for e in used)
+    assert found["p_same_effect"] > 0.01
+
+
+@pytest.mark.parametrize("options", [[], ["--forcing", "x0,x1"]])
+def test_a_steep_smooth_rise_is_no_place(options, tmp_path):
+    """Before: "7 places with a clear jump" and an average effect with an interval, no warning.
+    Three clear places were counted in 61 of 96 tables like this one, now in 3."""
+    said, found = debias(smooth_rise(), tmp_path, *options)
+    assert "no corrected effect: " in said and "Average effect" not in said
+    assert "a steep smooth curve describes this as well as a cutoff" in said
+    assert found["average"]["effect"] is None and found["experiments"] == []
+    assert found["diagnostics"]["reason"] in said
+
+
+def test_the_scan_of_the_paper_says_that_nothing_was_tested(tmp_path):
+    said, found = debias(smooth_rise(), tmp_path, *SCAN)
+    assert ("The places were not tested: a steep smooth rise looks the same as a jump. "
+            "Use --q-null 99") in said
+    assert found["params"]["places"] == "scan" and found["params"]["q_null"] == 0
+    # nor would it help: hardly a row has a counterpart with the other treatment
+    assert "settle who gets T for" in said and found["average"]["effect"] is None
+
+
+def test_the_scan_of_the_paper_is_tested_unless_told_otherwise(tmp_path):
+    said, found = debias(smooth_rise(800), tmp_path, "--k", "40", "--k-prime", "100")
+    assert found["params"]["q_null"] == 19 and "not tested" not in said
+    assert "no corrected effect: " in said and found["average"]["effect"] is None
+
+
+@pytest.mark.parametrize("options", [[], ["--forcing", "x0,x1"], [*SCAN, "--forcing", "x0,x1"]])
+def test_a_trait_that_jumps_too_leaves_no_answer(options, tmp_path):
+    """Before: 19 of 19 places kept without a word, or with --forcing 12 dropped without a word;
+    the answer was 2.54 instead of 1."""
+    said, found = debias(rule(trait=1.5), tmp_path, *options)
+    assert "trait jumps, too" in said and "no corrected effect: " in said
+    assert ("If trait is a result of T, leave it out (--covariates names the columns to keep); if "
+            "not, it may be what moves the outcome.") in said
+    assert found["average"]["effect"] is None
+    assert any("trait jumps there, too" in d["reason"] and d["place"]
+               for d in found["diagnostics"]["places_dropped"])
+
+
+def test_a_column_can_be_left_out(tmp_path):
+    said, found = debias(rule(trait=1.5), tmp_path, "--covariates", "x0,x1")
+    assert "trait" not in said and found["average"]["effect"] is not None
+
+
+def test_rows_that_chose_their_side_leave_no_answer(tmp_path):
+    """Before: 18 of 18 places used, and nothing said. The places of a scan are too small, and
+    its boundaries too rough, to show it; then this is what has to be said."""
+    said, found = debias(rule(moved=0.8), tmp_path)
+    assert "rows may have chosen their side" in said
+    assert "no corrected effect: " in said and found["average"]["effect"] is None
+    said, _ = debias(rule(moved=0.8), tmp_path, *SCAN)
+    assert "places there are too few rows to notice if their number had doubled" in said
+    assert "rows could only be counted place by place" in said
+    assert "both sides of a place were corrected by the same error" in said
+
+
+def test_the_scan_uses_clear_places_only(tmp_path):
+    """Kept with the others, unclear places pulled the answer to the plain comparison: right in 4
+    of 15 tables, with the clear ones alone in 12."""
+    _, found = debias(rule(n=2000), tmp_path, *SCAN)
+    assert len(found["experiments"]) >= 3
+    assert all(e["first_stage_t"] ** 2 >= 10 for e in found["experiments"])
+
+
+def test_nothing_left_to_test_is_said(tmp_path):
+    df = rule().drop(columns="trait")
+    said, _ = debias(df[["x0", "T", "y"]], tmp_path)
+    assert "No other column could be tested" in said
+    assert "at least 3 are needed" in said  # one cutoff in one column is one place
+
+
+def test_two_cutoffs_in_two_columns_are_compared(tmp_path):
+    rng = np.random.default_rng(200)
+    s1, s2, u = rng.normal(size=(3, 6000))
+    T = (-1.0 + 2.2 * (s1 >= 1) + 1.3 * (s2 >= 0) + u > 0).astype(int)
+    df = pd.DataFrame({"s1": s1, "s2": s2, "T": T,
+                       "y": (1 + 0.6 * s1) * T + 0.8 * u + 0.3 * s1 + 0.7 * rng.normal(size=6000)})
+    said, found = debias(df, tmp_path)
+    assert {c.split(" = ")[0] for c in found["params"]["cutoffs"]} == {"s1", "s2"}
+    assert "The effect is" in said and "The cutoffs agree (p = " in said
+    assert len(found["cutoffs"]) == 2 and found["cutoffs"][0]["places"] >= 3
+    assert found["average"]["ci_low"] < 0.94 < found["average"]["ci_high"] + 0.1

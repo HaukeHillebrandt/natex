@@ -72,7 +72,8 @@ def _explain(a: dict, treatment: str, alike: str, share: float, where: str,
 def where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, plain: float,
                      yes_no: bool) -> str:
     """Whether the cutoffs, or the places along the only one, show one effect, and whether the
-    plain comparison is wrong by the same amount on both sides."""
+    plain comparison is wrong by the same amount on both sides. ``divided`` names what tells
+    these places apart; without known ``cutoffs`` only the places are compared."""
     out = ""
     if len(cutoffs) > 1:
         each = listed([f"{size_text(c['effect'], yes_no)} at {c['cutoff']}" for c in cutoffs])
@@ -82,13 +83,13 @@ def where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, pl
             "a row lies, or something else changes at one of them.")
     elif p_same <= ALPHA:
         out += (f" The effect is not the same at all places (p = {p_same:.2g}), so it may depend "
-                f"on {divided}.")
-    apart = max(cutoffs, key=lambda c: abs(c["plain_error_just_above"] - c["plain_error_just_below"]))
-    below, above = apart["plain_error_just_below"], apart["plain_error_just_above"]
+                f"on {divided or 'where a row lies'}.")
+    below, above, at = max(((c["plain_error_just_below"], c["plain_error_just_above"], c["cutoff"])
+                            for c in cutoffs), key=lambda c: abs(c[1] - c[0]), default=(0, 0, ""))
     if abs(above - below) > abs(plain) / 4:
-        out += (f" The plain comparison is wrong by different amounts on the two sides of "
-                f"{apart['cutoff']} ({size_text(below, yes_no)} just below, "
-                f"{size_text(above, yes_no)} just above), so each side was corrected by its own.")
+        out += (f" The plain comparison is wrong by different amounts on the two sides of {at} "
+                f"({size_text(below, yes_no)} just below, {size_text(above, yes_no)} just above), "
+                "so each side was corrected by its own.")
     return out
 
 

@@ -13,8 +13,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 
 import numpy as np
+from scipy import stats
 
 from natex.data.spec import Dataset
+from natex.dee.cutoffs import listed
 from natex.dee.vknn import QuasiExperiment, VKNNResult
 from natex.validate.density import row_jump
 from natex.validate.placebo import _holm, across, covariate_jump
@@ -35,26 +37,36 @@ class CheckedPlaces:
     few: int  # places with too few rows to notice if their number had doubled
     bare: int  # places at which no column was left to test
 
-    def sentences(self, treatment: str) -> list[str]:
-        """What a reader has to know about the tests."""
-        out = []
-        if self.chosen:
-            out.append(f"At {self.chosen} of {self.n} places the number of rows jumps, too: rows "
-                       "may have chosen their side there.")
-        for name, k in self.moved.items():
-            out.append(f"At {k} of {self.n} places {name} jumps, too. If it is a result of "
-                       f"{treatment}, leave it out of the table; if not, it may be what moves "
-                       "the outcome.")
-        if self.rest:
-            out.append("Where most places along a cutoff fail, the others were left out as well: "
-                       "the same fault may only have been missed there.")
+    def sentences(self, treatment: str, hint: str = "") -> list[str]:
+        """What a reader has to know about the tests. ``hint`` says how to leave out a column."""
+        out, many = [], [name for name, k in self.moved.items() if self._beyond_chance(k)]
+        faults = [f"at {self.chosen} the number of rows jumps, too, so they may have chosen their "
+                  "side"] * (self.chosen > 0)
+        faults += [f"at {k} {name} jumps, too" for name, k in self.moved.items()]
+        faults += [f"{self.rest} lie along a cutoff at which most others failed, so the same fault "
+                   "may only have been missed there"] * (self.rest > 0)
+        if faults:
+            chance = "" if self._beyond_chance(len(self.dropped), 2 * ALPHA) else (
+                " By chance alone, this happens at one or two places in twenty.")
+            out.append(f"{len(self.dropped)} of {self.n} places were left out: {'; '.join(faults)}."
+                       f"{chance}")
+        if many:
+            one = len(many) == 1
+            out.append(f"If {listed(many)} {'is a result' if one else 'are results'} of "
+                       f"{treatment}, leave {'it' if one else 'them'} out{hint}; if not, "
+                       f"{'it' if one else 'they'} may be what moves the outcome.")
         if self.few:
             out.append(f"At {self.few} of {self.n} places there are too few rows to notice if "
                        "their number had doubled at the cutoff.")
         if self.bare:
-            out.append(f"At {self.bare} of {self.n} places no other column could be tested, so "
-                       "nothing shows that the two sides are alike in anything else.")
+            where = "" if self.bare == self.n else f" at {self.bare} of {self.n} places"
+            out.append(f"No other column could be tested{where}, so nothing shows that the two "
+                       "sides are alike in anything else.")
         return out
+
+    def _beyond_chance(self, k: int, level: float = ALPHA) -> bool:
+        """Do more places fail than tests at this level explain?"""
+        return stats.binom.sf(k - 1, self.n, level) < ALPHA
 
 
 def check_places(

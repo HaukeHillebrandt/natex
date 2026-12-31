@@ -67,6 +67,7 @@ class Pool:
     """The cutoffs of one treatment that are used together, and the rows that measure at them."""
 
     data: Dataset  # one row per person; its forcing columns are those of the two surfaces
+    axes: list[str]  # what these columns are called in the table
     designs: list[Design]  # the best first
     cutoffs: list[Cutoff]  # the same ones, in the forcing columns of ``data``
     owner: np.ndarray  # the cutoff at which every row measures, -1 for none
@@ -99,16 +100,13 @@ class Pool:
     def comparable(self, rng: np.random.Generator) -> tuple[float, str | None]:
         """The share of the rows that have a counterpart with the other treatment, and why
         these are too few, if they are."""
-        share, treatment = float("nan"), self.data.spec.treatment
+        share, why = float("nan"), None
         for names, values in ((self.running, self.data.Z[:, :self.n_axes]),
                               (self.alike, self.data.X)):
-            share = float(comparable_rows(values, self.data.T, rng).mean())
-            if share < MIN_COMPARABLE:
-                return share, (
-                    f"{listed(names)} settle{'s' * (len(names) == 1)} who gets {treatment} for "
-                    f"{1 - share:.0%} of the rows, so there are hardly any rows alike with and "
-                    "without it to compare")
-        return share, None
+            if why is None:
+                share = float(comparable_rows(values, self.data.T, rng).mean())
+                why = settled(share, names, self.data.spec.treatment)
+        return share, why
 
     def shortage(self, places: VKNNResult, outcome: str) -> str | None:
         """Why :meth:`places` found too few for this outcome, or for any when they are named
@@ -192,6 +190,16 @@ def agreement(effects: list[dict]) -> float:
     return float(stats.chi2.sf(q, tau.size - 1))
 
 
+def settled(share: float, names: list[str], treatment: str) -> str | None:
+    """Why nothing can be compared when only this share of the rows has a counterpart that is
+    alike in these columns, but got the other treatment. None when it suffices."""
+    if share >= MIN_COMPARABLE:
+        return None
+    return (f"{listed(names)} settle{'s' * (len(names) == 1)} who gets {treatment} for "
+            f"{1 - share:.0%} of the rows, so there are hardly any rows alike with and without it "
+            "to compare")
+
+
 def _short(d: Design) -> str:
     """The cutoff without the spot at which a line in several columns was found."""
     return d.where.split(", near ")[0]
@@ -263,7 +271,7 @@ def pool(
     owner = nearest_cutoff(data, cutoffs)
     owner[~np.array(mine)[owner, np.arange(rows.size)]] = -1
     unusable = data.excluded  # names, ids, free text
-    return Pool(data, cuts, cutoffs, owner, beside,
+    return Pool(data, [a.name for a in space], cuts, cutoffs, owner, beside,
                 [c for c in controls if c not in unusable], sorted(moved), recorded, not_used,
                 float(1 - known.sum() / max(whole.sum(), 1)))
 

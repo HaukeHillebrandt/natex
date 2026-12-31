@@ -1,5 +1,7 @@
 """Could the jump at a place have another cause than the treatment?"""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -46,11 +48,12 @@ def test_no_place_stays_when_most_fail(fault):
     said = " ".join(checked.sentences("T"))
     if "trait" in fault:
         assert checked.moved["trait"] >= checked.n - 1
-        assert "trait jumps, too. If it is a result of T, leave it out" in said
+        assert "trait jumps, too" in said and "If trait is a result of T, leave it out; if" in said
     else:
         assert checked.chosen >= checked.n - 1
-        assert "the number of rows jumps, too: rows may have chosen their side there" in said
-    assert (checked.rest > 0) == ("the others were left out as well" in said)
+        assert "the number of rows jumps, too, so they may have chosen their side" in said
+    assert (checked.rest > 0) == ("at which most others failed" in said)
+    assert "By chance alone" not in said
 
 
 def test_a_fault_at_a_few_places_costs_only_these():
@@ -79,7 +82,19 @@ def test_columns_that_cannot_be_tested_are_counted():
     ds, found, rng = table()
     checked = check_places(ds, found, rng, columns=["x0"])  # it says itself where a row lies
     assert checked.bare == checked.n and checked.moved == {}
-    assert "no other column could be tested" in " ".join(checked.sentences("T"))
+    assert "No other column could be tested, so nothing shows" in " ".join(checked.sentences("T"))
+
+
+def test_a_single_failure_among_many_places_is_called_chance():
+    ds, found, _ = table()
+    checked = replace(check_places(ds, found, np.random.default_rng(0)), n=16, chosen=1, moved={},
+                      rest=0, dropped=[{"place": "a", "reason": "rows may have chosen their side"}])
+    assert "1 of 16 places were left out" in checked.sentences("T")[0]
+    assert "By chance alone, this happens" in checked.sentences("T")[0]
+    many = replace(checked, chosen=0, moved={"trait": 4, "age": 1}, dropped=checked.dropped * 5)
+    said = " ".join(many.sentences("T"))
+    assert "at 4 trait jumps, too; at 1 age jumps, too" in said and "By chance" not in said
+    assert "If trait is a result of T" in said and "If age" not in said
 
 
 def test_the_tests_never_read_the_outcome():

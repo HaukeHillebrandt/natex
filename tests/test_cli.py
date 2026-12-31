@@ -679,16 +679,17 @@ def test_import_surface_matplotlib_free():
 def test_debias_smoke(tmp_path):
     """`natex debias` end to end on a tiny constant-surfaces DEE DGP.
 
-    n=500 forces small pipeline knobs (the CLI defaults size k'=250 experiments,
-    impossible at 500 rows): k'=60 / t_side=8 / m_prime=10 yield >= 3 usable
-    experiments at seed 0. Asserts the plan's contract: exit 0, JSON payload
+    n=1000 forces small pipeline knobs (the scan sizes k'=250 experiments by
+    default): k'=120 / t_side=12 / m_prime=10 yield >= 3 places with a clear jump
+    at seed 0, where 88% follow the first rule; other places say nothing about
+    the effect and are left out. Asserts the plan's contract: exit 0, JSON payload
     with weights/experiments/grid/diagnostics, finite grid arrays (the _clean
     helper maps non-finite floats to None), and w_debias in [0, 1].
     """
     from natex.data.synthetic_dee import make_dee_synthetic
 
     ds, _ = make_dee_synthetic(
-        n=500, constant_surfaces=(2.0, 3.0), type_probs=(0.1, 0.4, 0.4, 0.1),
+        n=1000, constant_surfaces=(2.0, 3.0), type_probs=(0.04, 0.88, 0.04, 0.04),
         rng=np.random.default_rng(0),
     )
     csv = tmp_path / "dee.csv"
@@ -697,7 +698,7 @@ def test_debias_smoke(tmp_path):
     result = runner.invoke(
         app,
         ["debias", str(csv), "--treatment", "D", "--outcome", "y",
-         "--k", "25", "--m-prime", "10", "--k-prime", "60", "--t-side", "8",
+         "--k", "50", "--m-prime", "10", "--k-prime", "120", "--t-side", "12",
          "--grid", "5", "--seed", "0", "--out", str(tmp_path / "out")],
     )
     assert result.exit_code == 0, result.output
@@ -712,6 +713,7 @@ def test_debias_smoke(tmp_path):
     for e in exps:
         assert {"center_z", "llr", "tau", "se", "first_stage_t",
                 "weak_instrument", "n_members", "used"} <= set(e)
+        assert not e["weak_instrument"]
     grid = payload["grid"]
     assert len(grid["query"]) == 25  # 5x5 lattice over the 2 forcing dims
     assert all(v is not None for v in grid["cate_raw"])
@@ -732,7 +734,7 @@ def test_debias_measures_places_along_whole_numbers(tmp_path):
     args = _whole_marks(tmp_path / "d.csv", n=1200)
     result = CliRunner().invoke(app, [
         "debias", str(tmp_path / "d.csv"), *args, "--k", "20", "--k-prime", "200",
-        "--grid", "4", "--out", str(tmp_path)])
+        "--m-prime", "25", "--grid", "4", "--out", str(tmp_path)])
     assert result.exit_code == 0, result.output
     found = json.loads((tmp_path / "dee_result.json").read_text())
     beside = [e for e in found["experiments"] if e["center_z"][0] in (14, 15)]
@@ -742,7 +744,8 @@ def test_debias_measures_places_along_whole_numbers(tmp_path):
 
 
 def test_debias_with_many_forcing_columns_asks_at_the_rows(tmp_path):
-    """25 points in each of 6 directions would be 244 million; the rows are enough."""
+    """25 points in each of 6 directions would be 244 million; the rows are enough. No place of
+    this scan has a clear jump, so nothing is predicted either."""
     rng = np.random.default_rng(0)
     x, trait = rng.normal(size=(600, 6)), rng.normal(size=600)
     df = pd.DataFrame(x, columns=[f"x{j}" for j in range(6)])
@@ -751,10 +754,13 @@ def test_debias_with_many_forcing_columns_asks_at_the_rows(tmp_path):
     df.to_csv(tmp_path / "wide.csv", index=False)
     result = CliRunner().invoke(
         app, ["debias", str(tmp_path / "wide.csv"), "--treatment", "treated", "--outcome", "y",
-              "--k", "40", "--k-prime", "100", "--t-side", "15", "--out", str(tmp_path / "out")])
+              "--k", "40", "--k-prime", "100", "--t-side", "15", "--m-prime", "25",
+              "--grid", "25", "--out", str(tmp_path / "out")])
     assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "25 points in each of 6 columns would be too many, so predictions are made for rows" in said
     grid = json.loads((tmp_path / "out" / "dee_result.json").read_text())["grid"]
-    assert len(grid["query"]) == 500 and len(grid["query"][0]) == 6
+    assert len(grid["columns"]) == 6 and grid["query"] == []
 
 
 def test_debias_requires_outcome(tmp_path):
