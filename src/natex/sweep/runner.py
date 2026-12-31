@@ -118,7 +118,7 @@ from natex.sweep.findings import (
     while_words,
 )
 from natex.sweep.local import local_fit, pick_bandwidth
-from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment
+from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, treatments
 from natex.sweep.refusals import (
     INSTEAD,
     NO_ANSWER,
@@ -252,7 +252,7 @@ def _work(args):
     with _one_thread():
         try:
             if what == "examine":
-                return examine(_TABLE, item, rng, rule=more)
+                return examine(_TABLE, item, rng, rule=more[0], treatment=more[1])
             return run_job(_TABLE, item, rng, replicas=more)
         except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
             why = f"computation failed: {type(e).__name__}: {e}"
@@ -1263,7 +1263,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
                 t for t in some if not wanted(t) and table[t.target].kind == "binary"][:2]
         picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
     own = rng.spawn(len(picks))
-    tasks = [("examine", t, g, bool(_schedules(rel, e))) for (e, t), g in zip(picks, own)]
+    tasks = [("examine", t, g, (bool(_schedules(rel, e)), treatments(table, e.rule, e.given)))
+             for (e, t), g in zip(picks, own)]
     done, noted = [], {}
     for (e, t), g in zip(picks, rng.spawn(len(picks)) if table.records else ()):
         if t.clear and (id(e), t.kind) not in noted:

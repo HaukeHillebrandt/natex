@@ -180,3 +180,18 @@ def test_one_huge_value_makes_no_rule():
     income = np.round(np.exp(rng.normal(10, 1.2, 2000)))
     tax = np.round(0.2 * np.maximum(income - 12_000, 0), -1)  # to the next ten
     assert derived.schedule(income, tax) == pytest.approx([12_000], rel=0.02)
+
+
+def test_one_wrong_row_makes_no_rule():
+    """The logarithm of a salary with a slip in one row is one line, not two that meet nowhere."""
+    rng = np.random.default_rng(0)
+    salary = np.round(rng.normal(36_000, 8_000, 1800))
+    logs = np.log(salary).round(6)
+    logs[1507] -= 1.15
+    assert derived.schedule(np.log(salary), logs) is None
+    assert derived.schedule(salary, np.where(np.arange(1800) == 9, 0, 0.4 * salary)) is None
+    capped = np.minimum(0.4 * salary, 14_000)  # a real cap stays one, whatever one row says
+    capped[7] = 1
+    assert derived.schedule(salary, capped) == pytest.approx([35_000], rel=0.01)
+    stepped = 0.4 * salary + 500 * (salary >= 35_000)  # and so does a step of the same slope
+    assert derived.schedule(salary, stepped) == pytest.approx([35_000], rel=0.01)

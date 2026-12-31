@@ -24,14 +24,14 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from natex.data.parse import even_dates, is_code
+from natex.data.parse import even_dates
 from natex.report.style import SIDES, SOFT_INK
 from natex.sweep.amounts import Step
 from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw, straight_lines
 from natex.sweep.designs import Relations, Test
-from natex.sweep.dose import is_code as numbers_kinds
+from natex.sweep.dose import only_kinds
 from natex.sweep.findings import (
     SWITCH,
     Effect,
@@ -68,14 +68,14 @@ class Turn:
 
 def amounts_of(v: Variable) -> list[Variable]:
     """The amounts that a column holds, in the units of the file: its own numbers, or those of the
-    columns with two values that it stands for. Numbers for kinds of something are none."""
+    columns with two values that it stands for."""
     if v.kind == "numeric":
         found = {v.key: raw(v)} if v.outcome or v.law else {}
     else:
         yes = np.where(np.isfinite(v.values), v.values, np.nan)
         found = {name: low + (high - low) * yes for name, (low, high) in v.pairs.items()}
     return [Variable(name, v.source if v.kind == "numeric" else name, "numeric", x, top=v.top)
-            for name, x in found.items() if not (numbers_kinds(x) or is_code(name, x))]
+            for name, x in found.items() if not only_kinds(name, x)]
 
 
 # ---------------------------------------------------------------------------------------
@@ -103,6 +103,14 @@ def by_rule(table: ColumnTable, r: Variable, a: Variable, c: float, kind: str) -
     if not together:
         return None
     return Turn(a, scale * left[1], scale * right[1], (left[1], right[1]), shown)
+
+
+def turning(table: ColumnTable, running: str, column: str, cutoffs: Sequence[float]) -> str:
+    """What a column that follows a rule does at its cutoffs: "switches", or "changes its slope"."""
+    v = table[column]
+    bends = v.kind == "numeric" and np.unique(v.values[np.isfinite(v.values)]).size >= 5 and all(
+        by_rule(table, table[running], v, c, "jump") is None for c in cutoffs)
+    return "changes its slope" if bends else "switches"
 
 
 def _either_side(table: ColumnTable, r: Variable, x: np.ndarray, y: np.ndarray, c: float):
@@ -192,6 +200,11 @@ def _switching(rows: ColumnTable, f: Finding, members: Sequence[Test]) -> list[V
 # ---------------------------------------------------------------------------------------
 # words
 # ---------------------------------------------------------------------------------------
+
+
+def treatments(table: ColumnTable, rule: Sequence[str], given: str) -> tuple[str, ...]:
+    """The columns that a rule changes at a cutoff, or after which somebody named it."""
+    return (*rule, *(v.key for v in table.variables if given and given in (v.key, v.source)))
 
 
 def is_treatment(table: ColumnTable, f: Finding, given: str) -> bool:

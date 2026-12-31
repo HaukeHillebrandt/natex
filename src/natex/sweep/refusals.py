@@ -33,7 +33,7 @@ from natex.sweep.designs import (
     failed_tests,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
-from natex.sweep.dose import unit_of
+from natex.sweep.dose import KINDS_ONLY, only_kinds, unit_of
 from natex.sweep.exposure import amounts, missing, no_amount, tied
 from natex.sweep.feasts import FEASTS
 from natex.sweep.feasts import FEWEST as FEWEST_FEASTS
@@ -46,6 +46,7 @@ from natex.sweep.findings import (
     step_name,
     who,
 )
+from natex.sweep.per_unit import turning
 from natex.sweep.spells import SPELL, during
 from natex.sweep.subset import FEWEST_UNITS
 from natex.sweep.trial import ARM
@@ -170,7 +171,8 @@ def no_steps(table: ColumnTable, v: Variable, named: bool = True) -> str:
     if table.series is not None or not times:
         return "that takes a date and several units"
     why = [unit_of(table, t.values, raw(v), named=named)[1] for t in times]
-    return next((w for w in why if w is not None), "it is set aside")
+    return next((w for w in why if w is not None), KINDS_ONLY if only_kinds(v.key, raw(v)) else
+                "it is set aside")
 
 
 def fitted(table: ColumnTable, jobs: Sequence[Job], designs: Sequence[str] | None) -> list[str]:
@@ -279,8 +281,9 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
         if rel.linked(v.key, r.key):
             return _another_name(r, v)
         if (r.key, v.key) in rel.rules:
-            places = " and ".join(r.show(c) for c in rel.rules[r.key, v.key][:3])
-            return f"it follows a rule along {r.key} and switches at {places}, so it is no outcome"
+            cuts = rel.rules[r.key, v.key]
+            return (f"it follows a rule along {r.key} and {turning(table, r.key, v.key, cuts)} at "
+                    f"{' and '.join(r.show(c) for c in cuts[:3])}, so it is no outcome")
         if table.still(v):
             return f"it never changes for any {unit}"
         if v.kind == "binary" and r.kind == "time" and _policy(table, r, v) is not None:

@@ -26,6 +26,7 @@ looks like people who stay below a limit.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -991,14 +992,18 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
 
 def examine(
     table: ColumnTable, test: Test, rng: np.random.Generator, *, rule: bool = False,
+    treatment: Sequence[str] = (),
 ) -> Finding:
     """Measure, check, grade and describe one test result.
 
     ``rule`` says that a policy is known to bend at the cutoff, so that nobody had to look at
     the outcome to find that place. Another outcome that bends there is no such reason, and
     neither is a column that switches there: "over 50" may be a mere name for the upper half.
+    ``treatment``: the columns that change there by a rule, or that the name of the cutoff says are
+    the reason. They are neither held fixed nor left out: among people with the same benefit
+    nothing is left of what the benefit does.
     """
-    found = _by_design(part_of(table, test), test, rng, rule)
+    found = _by_design(part_of(table, test), test, rng, rule, treatment)
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, test)
     if not test.clear:  # the checks ask what else could explain a change: there is none
@@ -1110,7 +1115,8 @@ def measured_again(f: Finding, v: Variable | None) -> str:
         f"All are measured {how}. This one is then {own} and not {told}.")
 
 
-def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool) -> Finding:
+def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool,
+               treatment: Sequence[str]) -> Finding:
     r = table[test.running]
     if test.kind == SPELL:
         from natex.sweep.spell_findings import tell  # it is written with the words of this module
@@ -1135,16 +1141,17 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
     if test.design == "feast":
         return _feast(table, test, r, rng)
     if test.design == "within":
-        return _within(table, test, rng, rule)
+        return _within(table, test, rng, rule, treatment)
     if test.kind == "pile":
         return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
         return _count(table, test, r)
-    return _along(table, test, r, rng, rule)
+    return _along(table, test, r, rng, rule, treatment)
 
 
 def _along(
     table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator, rule: bool,
+    treatment: Sequence[str] = (),
 ) -> Finding:
     """Discontinuity or kink along a measured variable or along time."""
     v = table.along(r.key, t.target, break_at=(t.cutoff, t.kind))
@@ -1172,7 +1179,8 @@ def _along(
         if fake is plain:
             pace = _pace(replace(r, values=10.0**r.values, transform="identity"), wide)
     held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
-    others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
+    own = {r.source, v.source, *(table[k].source for k in treatment if k in table)}
+    others = {k: a for k, a in table.categories.items() if k not in own}
     near = ok & (np.abs(x - c) < h)
     checks = [  # a policy that starts at a date is often the answer to a peak
         *_abrupt(t, fit, fake, timed, rule and not timed),
@@ -1195,15 +1203,15 @@ def _along(
                 if np.unique([str(q) for q in a[near]]).size > 1}
         checks.append(_others("mix of rows", kept, "categories")[0])
     elif not alone:  # in a series every other column is an outcome of its own
-        axes = [a for a in table.of_kind("time", "numeric") if a.source not in
-                (r.source, v.source) and np.isfinite(a.values[near]).mean() > 0.7]
+        axes = [a for a in table.of_kind("time", "numeric") if a.source not in own
+                and np.isfinite(a.values[near]).mean() > 0.7]
         kept = {}
         for a in axes[:8]:
             both = ok & np.isfinite(a.values)
             base = with_control(x[both], y[both], c, t.kind, h, rng.random(int(both.sum())))
             kept[a.key] = _over(with_control(x, y, c, t.kind, h, a.values), base)
         for a in table.of_kind("binary"):  # surveys of two years: the year is a yes/no column
-            if a.source != v.source and name_words(a.source) & {"year", "yr", "wave", "month"}:
+            if a.source not in own and name_words(a.source) & {"year", "yr", "wave", "month"}:
                 kept[a.key] = _over(with_categories(x, y, c, t.kind, h, a.values), raw)
         check, worst = _others("other variables", kept, "other variables")
         # nothing that happens at a cutoff changes the date. And two series that both drift are
@@ -1274,11 +1282,12 @@ def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[C
         f"too few other {rows} on both sides of that point"), rest
 
 
-def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool) -> Finding:
+def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool,
+            treatment: Sequence[str] = ()) -> Finding:
     """A break among the rows of one group. They are a table of their own for every check, and
     the other rows tell whether it is there only."""
     part = table.within(t.group)
-    f = _along(part, replace(t, design="rd"), part[t.running], rng, rule)
+    f = _along(part, replace(t, design="rd"), part[t.running], rng, rule, treatment)
     f.test = t
     check, rest = only_there(table, t, rng)
     f.add(check)
