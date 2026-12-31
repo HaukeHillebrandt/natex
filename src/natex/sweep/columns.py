@@ -132,6 +132,10 @@ class Variable:
         months = seen.size > 1 and np.median(np.diff(seen)) >= 0.05 and np.abs(seen - x).min() < 1e-9
         return self.show(x) if months else f"{decimal_year_to_date(x):%Y-%m-%d}"
 
+    def along(self, v: Variable) -> Variable:
+        """``v`` as it is compared along this variable (see :mod:`natex.sweep.corners`)."""
+        return v
+
 
 @dataclass(frozen=True)
 class Panel:
@@ -161,6 +165,8 @@ class ColumnTable:
     combined: list[Variable] = field(default_factory=list)  # groups found to move together
     about: dict[str, str] = field(default_factory=dict)  # notes and links -> what they are
     records: list[Variable] = field(default_factory=list)  # their variables: no outcomes
+    small: dict[str, np.ndarray] = field(default_factory=dict)  # names with too few rows each, of
+    # which a rule may hold a cutoff for every one: 80 schools, 60 villages
     copies: dict[str, tuple[str, np.ndarray, np.ndarray]] = field(default_factory=dict)
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
@@ -183,7 +189,7 @@ class ColumnTable:
         """
         r, v = self[running], self[target]
         if r.kind != "time" or r.key == v.key:
-            return v
+            return r.along(v)
         if r.key not in self._cycles:
             self._cycles[r.key] = cycles_of(r.key, r.values, r.transform == "date")
         asked = r.key, v.key, group, break_at
@@ -378,6 +384,7 @@ class ColumnTable:
                         if len({x for x in a[rows] if x is not None}) > 1},
             units={k: ids[rows] for k, ids in self.units.items()},
             names={k: who[rows] for k, who in self.names.items()},
+            small={k: who[rows] for k, who in self.small.items()},
             records=cut(self.records), combined=[], copies={}, arms={},
             products={k: pq for k, pq in self.products.items() if keys.issuperset({k, *pq})},
             pairs=None if self.pairs is None else self.pairs[rows], _cycles={}, _along={})
@@ -848,6 +855,9 @@ def build_table(
             counts = Counter(text)
         usable = [(t, c) for t, c in counts.most_common() if support <= c <= n_present - support]
         if not usable:
+            if split is None and distinct <= 0.5 * n_present:
+                table.small[name] = np.full(n, None, dtype=object)
+                table.small[name][np.flatnonzero(present)] = text.to_numpy()
             if not made:
                 table.skipped[name] = (
                     "names or free text (no value repeats often enough)"
