@@ -14,6 +14,9 @@ variables once at import time.
 """
 
 import os
+import sys
+
+import pytest
 
 os.environ["_TYPER_FORCE_DISABLE_TERMINAL"] = "1"
 os.environ["NO_COLOR"] = "1"
@@ -21,3 +24,12 @@ os.environ.pop("FORCE_COLOR", None)
 os.environ.pop("PY_COLORS", None)
 for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_name, "1")
+
+
+@pytest.fixture(autouse=True)
+def _no_figure_outlives_its_test():
+    """A test may keep a figure open to look at it. The next one must not find it there."""
+    yield
+    plt = sys.modules.get("matplotlib.pyplot")
+    if plt is not None:
+        plt.close("all")
