@@ -80,6 +80,8 @@ def test_the_plain_comparison_is_corrected_toward_the_truth(corrected):
     assert r.status == "design"  # computed; a check is never a credible finding of its own
     assert k["plain"] > 2.3  # the truth is 1.0
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
+    # each of the two models on its own: the plain comparison minus its error, and the jumps
+    assert k["debiased"] == pytest.approx(1.0, abs=0.4) and k["direct"] == pytest.approx(1.0, abs=0.4)
     assert k["n_places"] >= 3
     assert "not separate evidence" in r.reason
     assert f"The jumps at {k['n_places']} places along score = 0.2 correct" in r.reason
@@ -330,6 +332,19 @@ def test_the_discontinuity_family_hands_over_what_is_needed():
     assert r.diagnostics["cutoffs"] == [found["designs"][0]["where"]]
     assert r.diagnostics["alike_in"] == ["score", "distance", "age", "mood"]
     assert r.diagnostics["left_out"] == ["income", "training"]
+    assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
+
+
+def test_places_where_nobody_follows_the_rule_do_not_count():
+    """The rule holds for those who live far away; the others choose for themselves. Eight places
+    lie along the cutoff, and only the four far ones can tell the effect of the grant."""
+    rng = np.random.default_rng(0)
+    near, far = (_table(rng, n=1500, jump=jump) for jump in (0, 3.2))
+    df = pd.concat([near.assign(distance=-near.distance.abs()),
+                    far.assign(distance=far.distance.abs())], ignore_index=True)
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    assert r.status == "design" and r.key_numbers["n_places"] == 4, r.reason
+    assert not any("−" in label for label in art["labels"]), art["labels"]
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
 
 
