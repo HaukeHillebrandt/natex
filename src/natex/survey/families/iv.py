@@ -408,6 +408,9 @@ def run_iv(
             best = max(study.stages, key=lambda s: np.nan_to_num(s.relation.f, nan=-1.0))
             numbers["first_stage_F"] = best.relation.f
             text += f" ({'' if given else f'at best {best.treatment}: '}{best.weakness})"
+            if best.relation.p <= 0.01 < best.q:
+                hint += (f" If {best.treatment} is the treatment, declare it: then it is the only "
+                         "one that is tried.")
         return result("inconclusive", f"{text}, so nothing follows about its effects.{hint}",
                       **numbers)
     if not study.pairs:

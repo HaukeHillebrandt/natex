@@ -96,6 +96,8 @@ class FirstStage:
     step: float  # the change in x that effects are quoted for: no to yes, or one standard deviation
     size: float  # what that does to the treatment
     arms: tuple[str, str] | None = None  # ... or from the arm with the least of it to the most
+    tried: int = 1  # columns that were tried as the treatment
+    q: float = _NAN  # the p-value of the relation, corrected for them
 
     @property
     def weakness(self) -> str | None:
@@ -108,6 +110,9 @@ class FirstStage:
         if p > 0.01:
             return (f"first stage F = {f:.2g}, but so few independent draws carry it that it could "
                     f"be chance, p = {p:.2g}")
+        if self.q > 0.01:
+            return (f"first stage F = {f:.2g}, but among {self.tried:,} columns one can move that "
+                    "much by chance")
         if self.names[0].endswith(OTHER_ROWS) and len(self.names) == 1 and self.relation.r < 0:
             return "the more often the others are treated, the less often this one is"
         return None
@@ -502,6 +507,8 @@ def study_instruments(
             text = next((c for c in pool if all(z.startswith(f"{c} = ") for z in columns)), None)
             stages.append(_stage(t, columns, values[t], codes, strata,
                                  None if text is None else df[text].iloc[rows]))
+    for s, q in zip(stages, benjamini_hochberg([s.relation.p for s in stages]), strict=True):
+        s.tried, s.q = len(stages), float(q)
     stages.sort(key=lambda s: (-abs(np.nan_to_num(s.relation.r)), s.treatment))
     asked = []
     for stage in [s for s in stages if s.weakness is None][:MAX_TREATMENTS]:

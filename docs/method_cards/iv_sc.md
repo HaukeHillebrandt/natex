@@ -136,7 +136,8 @@ Treatments are the declared one, or else every yes/no and measured column; outco
 three declared instruments are used as they are, with all rows; the arms of one trial count as one,
 also when they are spread over yes/no columns. Among more, the useful ones are picked in one half of
 the draws and tested in the other, which costs half of the evidence and needs at least 20 draws. For
-each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
+each pair whose treatment the instruments clearly move (F ≥ 10, and p ≤ .01 after
+Benjamini–Hochberg over all columns that were tried as the treatment):
 
 | verdict | when |
 |---------|------|
@@ -187,7 +188,11 @@ rises, the offer moves people from one to the other; the verdict stands and name
 measured one, and between two of a kind the treatment is the one that moves more. If the outcome
 moves more than the treatment, the verdict asks for the treatment instead of guessing. Without
 declared outcomes exactly one other column may move; with two, the verdict asks which of them were
-measured after the treatment. The order of the columns never matters.
+measured after the treatment. The order of the columns never matters. Of many columns one moves with
+any lottery by chance: in tables with 20, 50, 100 and 300 columns that have nothing to do with it, one
+reached F = 10 in 2, 7, 16 and 39% of 1,000 tables, and was then called the way in which the lottery
+raised the outcome. Corrected for all columns that were tried it is 1% everywhere. A treatment that is
+declared is the only one that is tried, and needs no correction.
 
 *What no table can show* is that the treatment is the only way from the instrument to the outcome.
 Every verdict about an effect says so, and a credible one states the direct effect that would be

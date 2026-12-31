@@ -473,6 +473,25 @@ def test_the_arms_of_villages_are_drawn_by_arm():
     assert art["first_stage"]["label"].tolist() == ["none", "letter", "call"]
 
 
+def test_of_many_columns_one_that_moves_by_chance_is_no_treatment():
+    """A lottery raises pay through a course that nobody recorded. Of 60 unrelated columns one
+    moves with it by chance (F = 12), and was credible as the treatment: 2 of 40 such tables."""
+    rng = np.random.default_rng(13)
+    n = 800
+    u, won = rng.normal(size=n), rng.integers(0, 2, n)
+    course = (1.6 * won + u + rng.normal(size=n) > 0.8).astype(int)
+    df = pd.DataFrame(rng.normal(size=(n, 60)), columns=[f"x{j}" for j in range(60)]).assign(
+        won=won, pay=10 + 2 * course + u + rng.normal(size=n))
+    r = _run(df, ["won"], outcomes=["pay"])
+    assert r.status == "inconclusive" and 11 < r.key_numbers["first_stage_F"] < 13, r.reason
+    assert ("won does not clearly move any column that could be the treatment (at best x58: first "
+            "stage F = 12, but among 60 columns one can move that much by chance), so nothing "
+            "follows about its effects. If x58 is the treatment, declare it: then it is the only "
+            "one that is tried.") in r.reason
+    r = _run(df.assign(course=course), ["won"], outcomes=["pay"])
+    assert r.status == "credible" and r.diagnostics["treatment"] == "course", r.reason
+
+
 def test_a_measured_treatment_needs_no_yes_no_column():
     # Years of schooling, moved by tuition; a yes/no column that has nothing to do with it.
     rng = np.random.default_rng(13)
