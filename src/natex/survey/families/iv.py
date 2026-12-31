@@ -10,7 +10,7 @@ import pandas as pd
 from natex.data.parse import name_words
 from natex.estimate.iv2sls import IVEstimate
 from natex.intake.analyst import IntakeReport
-from natex.iv.assignment import OTHER_ROWS, clock
+from natex.iv.assignment import MANY_VALUES, OTHER_ROWS, clock
 from natex.iv.pipeline import complete
 from natex.iv.study import (
     AS_DECLARED,
@@ -53,13 +53,14 @@ def _p(p: float) -> str:
     return "p < 0.0001" if p < 0.0001 else f"p = {p:.2g}"
 
 
-def _estimate(pair: Pair, est: IVEstimate) -> str:
-    """The estimate with its Anderson-Rubin interval."""
+def _estimate(pair: Pair, est: IVEstimate, tried: int = 1) -> str:
+    """The estimate with its Anderson-Rubin interval, and the pairs that this allows for."""
     tau = size_text(est.tau, pair.y_flag)
     if est.ar_kind != "interval":
         return f"{tau} (the data set no limit to it)"
     low, high = (size_text(end, pair.y_flag, "") for end in est.ar_ci)
-    return f"{tau} (95% interval {low} to {high})"
+    allowing = f", allowing for {tried} pairs" if tried > 1 else ""
+    return f"{tau} (95% interval {low} to {high}{allowing})"
 
 
 def _instruments(names: list[str]) -> tuple[str, str, str]:
@@ -109,6 +110,11 @@ def _limits(pair: Pair, explain: bool) -> str:
     if untested:
         text += (f"{_list(untested)} cannot be compared (reported in too few rows, or only for one "
                  f"value of {z}). ")
+    if left := [*pair.instead]:
+        one = len(left) == 1
+        text += (f"{_list(left)} become{'s' * one} rarer where {pair.treatment} becomes more common, "
+                 f"so for some the alternative to {pair.treatment} is "
+                 f"{left[0] if one else 'one of these'}. ")
     if est.j_p is not None:
         who = f"values of {z}" if moves == "moves" else f"{len(pair.stage.names)} instruments"
         text += f"The {who} agree about the effect ({_p(est.j_p)}). "
@@ -158,9 +164,11 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
                                f"{z} no longer varies")
     if study.within is None and (clock := next((c for c in apart if c in times), None)):
         text += f". Declare {clock} as the time column to compare only rows of the same {clock}"
-    if columns:
-        text += (f". If {_list(columns)} came after {t}, declare "
-                 f"{'it as an outcome' if len(columns) == 1 else 'them as outcomes'}")
+    # a village is no consequence of anything, but passed or failed could be
+    after = [*columns, *(c for c in apart if c not in times and others[c].nunique() < MANY_VALUES)]
+    if after:
+        text += (f". If {_list(after)} {'is a consequence' if len(after) == 1 else 'are consequences'} "
+                 f"of {t}, declare {'it as an outcome' if len(after) == 1 else 'them as outcomes'}")
     return f"{text}. No table can show that {t} is the only way from {z} to {y}."
 
 
@@ -175,7 +183,8 @@ def _judge(
     ``times`` hold dates. The text stays empty where another estimate belongs
     in it (:func:`_doubt`), which only the pair that is reported needs.
     """
-    t, y, est, n_pairs = pair.treatment, pair.outcome, pair.estimate, len(study.pairs)
+    t, y, est = pair.treatment, pair.outcome, pair.estimate
+    tried = sum(p.problem is None for p in study.pairs)
     z, moves, was = _instruments(pair.stage.names)
     if pair.problem:
         return "inconclusive", f"But {pair.problem}, so nothing follows about the effect of {t}."
@@ -187,6 +196,16 @@ def _judge(
             f"each other about the effect of {t} on {y} "
             f"({_list(alone)}; {_p(est.j_p)}), so at least one of them reaches {y} without {t}. "
             + _REFUTED)
+    if pair.rivals:
+        rivals, one = [*pair.rivals], len(pair.rivals) == 1
+        both = "" if y in rivals else (f" A column that says yes to {'either' if one else 'any'} of them "
+                                       "as the treatment would show what they do together.")
+        return "inconclusive", (
+            f"But {_list(rivals)} move{'s' * one} with {z} in the same direction as {t}, although "
+            f"nobody has {'both' if one else f'any of them together with {t}'}. "
+            f"{'It' if one else 'They'} therefore cannot come from {t}: {z} {moves} more than {t}, "
+            f"and the effect of {t} on {y} that follows, {_estimate(pair, est)}, cannot be "
+            f"trusted.{both}")
     clocks = [c for c in pair.related_columns if c in times]
     if len(pair.related_columns) > len(clocks) and y not in known:
         moved = [*([y] if pair.q <= ALPHA else []),
@@ -195,13 +214,14 @@ def _judge(
             f"But {z} {moves} {_list(moved)} as well. What was measured after {t} may move; what "
             f"was settled before must not, or {z} {was} not handed out blindly. Declare the outcomes to "
             f"tell the two apart. No table can show that {t} is the only way from {z} to them.")
-    if pair.related:
+    if pair.related_columns:
         return "inconclusive", ""
     if not pair.q <= ALPHA:
-        many = f"none of the {n_pairs} pairs of treatment and outcome shows a clear effect; the " \
-               f"closest is {t} on {y} with" if n_pairs > 1 else f"{y} did not clearly move with " \
+        many = f"none of the {tried} pairs of treatment and outcome shows a clear effect; the " \
+               f"closest is {t} on {y} with" if tried > 1 else f"{y} did not clearly move with " \
                f"it: the effect of {t} is"
-        return "design", f"But {many} {_estimate(pair, est)}. {_limits(pair, False)}"
+        guess = "" if given else f"This takes {t} as the treatment; declare it if that is wrong. "
+        return "design", f"But {many} {_estimate(pair, est, tried)}. {guess}{_limits(pair, False)}"
     open_roles = not given and y not in known
     if open_roles and abs(pair.relation.r) >= abs(pair.stage.relation.r):
         return "inconclusive", (
@@ -225,9 +245,9 @@ def _judge(
             f"{format_number(pair.outcome_sd)}). Either there is a second way from {z} to {y}, or "
             f"whatever else leads to {t} pushes {y} the other way, as when the sickest are treated or "
             f"strong demand raises the price. The table cannot tell which. {_limits(pair, False)}")
-    tried = f" after correcting for {n_pairs} pairs of columns" if n_pairs > 1 else ""
     unit = "" if pair.t_flag else f" per unit of {t}"
-    text = f"{y} moves with it: the effect of {t} is {_estimate(pair, est)}{unit}, {_p(pair.q)}{tried}."
+    both = f"; both allow for the {tried} pairs of treatment and outcome tried" if tried > 1 else ""
+    text = f"{y} moves with it: the effect of {t} is {_estimate(pair, est)}{unit}, {_p(pair.q)}{both}."
     if open_roles:
         text += (f" This takes {t} as the treatment and {y} as measured after it; declare both if "
                  "that is wrong.")
@@ -357,12 +377,14 @@ def run_iv(
     est = pair.estimate
     diagnostics.update(
         treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
-        other_columns={"checked": len(pair.checked_columns), "moved": pair.related_columns,
+        other_columns={"checked": len(pair.checked_columns),
+                       "moved": {**pair.rivals, **pair.related_columns, **pair.instead},
                        "untested": pair.untested_columns},
         pairs=[{"treatment": q.treatment, "outcome": q.outcome, "verdict": verdict,
                 "tau": q.estimate.tau, "ar_ci": q.estimate.ar_ci, "p": q.estimate.ar_p,
                 "q": q.q, "first_stage_F": q.stage.relation.f, "j_p": q.estimate.j_p,
-                "also_moved": [*q.related_columns]} for q, verdict, _ in judged])
+                "also_moved": [*q.rivals, *q.related_columns, *q.instead]}
+               for q, verdict, _ in judged])
     if len(pair.stage.names) > 1:
         diagnostics["each_instrument"] = {
             name: {"tau": e.tau, "ar_ci": e.ar_ci} for name, e in one_by_one(pair).items()}
