@@ -42,6 +42,28 @@ def test_a_state_policy_has_as_many_draws_as_states():
     assert "same state" in found.how
 
 
+def test_a_state_names_the_draws_although_some_rows_lack_it():
+    """A third of the rows do not say in which state they are. Before: every row was a draw."""
+    rng = np.random.default_rng(1)
+    df = _people(rng)
+    told, state = rng.random(len(df)) > 0.33, rng.integers(0, 40, len(df))
+    df["state"], df["policy"] = pd.Series([f"s{k}" for k in state]).where(told), state < 16
+    df["policy"] = df.policy.astype(int)
+    found = find_assignment(df, "policy")
+    assert (found.column, found.n_groups) == ("state", 40)
+    assert np.array_equal(found.codes >= 0, told)  # the others belong to no draw
+    # The same for a year; a law from a year on is about one draw.
+    year = rng.integers(1980, 2010, len(df))
+    df["year"], df["law"] = np.where(told, year, np.nan), (year >= 1995).astype(int)
+    found = find_assignment(df, "law", times=["year"])
+    assert found.by_date and found.n_groups <= 3 and np.array_equal(found.codes >= 0, told)
+    # But a counselor whom only the winners have names no draws.
+    won = rng.random(len(df)) < 0.6
+    df["counselor"] = pd.Series([f"c{k}" for k in rng.integers(0, 15, len(df))]).where(won)
+    df["won"] = won.astype(int)
+    assert find_assignment(df, "won").by_row
+
+
 def test_one_state_with_a_policy_is_still_a_state_policy():
     rng = np.random.default_rng(2)
     df = _people(rng)

@@ -93,6 +93,14 @@ instrument varies between rows of the same date, only those are compared (each d
 mean). Rain that is partly the same everywhere, in a table with national ups and downs, was credible
 in 5 to 18% of tables without an effect, and its interval contained the truth in 75 to 78%.
 
+**Gaps.** A column can name the draws when half of the rows report it, whatever the value of the
+instrument (a counselor whom only winners have names nothing). Rows that do not say their state, or
+their year where years are compared within, are left out, and the reason gives their share. Before,
+rows without a year were compared with each other across all years: with a quarter of the years
+missing, rain that is partly national was credible without an effect in 10 of 20 tables (now 1), and
+its interval covered the truth in 0.50 (now 0.95). With 15 to 50% of the states missing every row
+counted as a draw, and the interval of a law by state covered the truth in 0.45 (now 0.94 to 1.00).
+
 **Categories become columns** (`iv.assignment.encode`). A category with fewer than 10 levels (the
 arm of a trial) becomes one yes/no column per level. One with more levels (the judge who got the
 case) becomes one number, the mean of the treatment among the *other* rows of that category, and

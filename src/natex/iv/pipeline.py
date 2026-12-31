@@ -74,11 +74,13 @@ _DISHONEST_CAVEAT = (
 def split_groups(
     level: Assignment, frac: float, rng: np.random.Generator
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Row numbers of a discovery and an estimation part that never share a group."""
-    names, group = np.unique(level.codes, return_inverse=True)
+    """Row numbers of a discovery and an estimation part that never share a group. Rows that do
+    not name theirs are in neither."""
+    named = level.codes >= 0
+    names = np.unique(level.codes[named])
     first, _ = honest_split(names.size, frac, rng=rng)
-    chosen = np.isin(group, first)
-    return np.flatnonzero(chosen), np.flatnonzero(~chosen)
+    chosen = np.isin(level.codes, names[first])
+    return np.flatnonzero(chosen), np.flatnonzero(named & ~chosen)
 
 
 def complete(
@@ -207,7 +209,7 @@ def discover_instruments(
     c_full = df[list(controls)].to_numpy(dtype=float) if controls else None
 
     extras: dict = {"level": level}
-    idx_d = idx_e = np.arange(len(df))
+    idx_d = idx_e = np.flatnonzero(level.codes >= 0)
     if select and honest:
         idx_d, idx_e = split_groups(level, frac_discovery, rng)
     elif select:
