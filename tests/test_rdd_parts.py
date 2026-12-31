@@ -300,6 +300,8 @@ def test_a_large_effect_survives_the_worst_case_of_unknown_wages():
     missing. Without that it held the truth in 11 of 40 tables."""
     found = [outcome_jump("wage", *with_a_job(seed, 9.0), 70.0) for seed in range(10)]
     assert all(o.p_value <= 0.05 and "known for" in o.note for o in found)
+    close = outcome_jump("wage", *with_a_job(70, 5.0), 70.0)  # the interval ends beside 0
+    assert 0 < close.low < 0.1 and close.p_value <= 0.05
     assert sum(o.low <= 9 <= o.high and o.per_treated_low <= 9 <= o.per_treated_high
                for o in found) >= 9
 

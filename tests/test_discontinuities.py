@@ -484,8 +484,10 @@ def test_an_outcome_known_for_other_people_needs_a_large_jump(raised_by, status,
     found = look(pd.DataFrame({"score": score, "training": training,
                                "wage": np.where(job, wage, np.nan)}), tmp_path)
     assert found.status == status, found.reason
-    text = found.reason if raised_by == 0 else " ".join(found.diagnostics["caveats"])
-    assert "known for" in text and "just above" in text
+    (row,) = found.diagnostics["effects"]
+    said = [row["note" if raised_by else "reason"],
+            " ".join(found.diagnostics["caveats"]) if raised_by else found.reason]
+    assert all("known for" in text and "just above" in text for text in said)
 
 
 def test_rows_that_the_plan_leaves_out_are_counted(tmp_path):

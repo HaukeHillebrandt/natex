@@ -138,6 +138,20 @@ def _unknown(
             f"{100 * above:.0f}% just above")
 
 
+def _at_worst(fit: LocalFit, over: float, under: float) -> LocalFit | None:
+    """``fit`` when the jump may be too large by ``over`` or too small by ``under``, or None when
+    that can explain all of it. The p-value stays at 5% where the interval ends at 0."""
+    low, high = fit.robust_ci
+    if low - over <= 0 <= high + under:
+        return None
+    p, size, half = fit.robust_p, abs(low + high) / 2, (high - low) / 2
+    shift = over if low - over > 0 else under
+    if shift > 0:
+        z, edge = stats.norm.isf([p / 2, 0.025])
+        p = float(2 * stats.norm.sf(edge + (z - edge) * (size - half - shift) / (size - half)))
+    return replace(fit, robust_ci=(low - over, high + under), robust_p=p)
+
+
 def outcome_jump(
     name: str, x: np.ndarray, y: np.ndarray, t: np.ndarray, c: float,
     unit: np.ndarray | None = None,
@@ -162,15 +176,13 @@ def outcome_jump(
         reason = "too few distinct values around the cutoff to correct for a bend"
     if reason is not None:
         return unmeasured(name, reason, fit)
-    down, up, known = _unknown(x, y, c, unit, fit) or (0.0, 0.0, None)
+    over, under, known = _unknown(x, y, c, unit, fit) or (0.0, 0.0, None)
     note = known and f"{known}; the interval allows for the worst case"
     if known is not None:
-        low, high = fit.robust_ci[0] - down, fit.robust_ci[1] + up
-        if low <= 0 <= high:
+        worst = _at_worst(fit, over, under)
+        if worst is None:
             return unmeasured(name, f"{known}, which may be all that differs", fit)
-        kept = 1 - (down if low > 0 else up) / abs(sum(fit.robust_ci) / 2)
-        fit = replace(fit, robust_ci=(low, high), robust_p=float(
-            2 * stats.norm.sf(kept * stats.norm.isf(fit.robust_p / 2))))
+        fit = worst
     per, per_se, low, high, wald = nan, nan, nan, nan, nan
     straight = jumps(x, np.c_[y, t], c, fit.bandwidth, 1, unit)
     bent = jumps(x, np.c_[y, t], c, fit.bandwidth, 2, unit)
@@ -179,7 +191,7 @@ def outcome_jump(
         per = float(dy / dt)
         per_se = float(np.sqrt(max(V[0, 0] - 2 * per * V[0, 1] + per**2 * V[1, 1], 0)) / abs(dt))
         ends = [ratio_interval(bent[0] + np.array([shift, 0.0]), *bent[1:])
-                for shift in (-down, up)]
+                for shift in (-over, under)]
         low, high = min(e[0] for e in ends), max(e[1] for e in ends)
         near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
         up = near & (x >= c)

@@ -102,7 +102,7 @@ def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
         "outcomes": [{
             "name": o.outcome, "values": values(o.outcome), "lines": o.lines,
             "bandwidth": o.bandwidth, "effect": o.estimate, "low": o.low, "high": o.high,
-            "p_corrected": o.p_corrected, "moved": o.moved,
+            "p_corrected": o.p_corrected, "moved": o.moved, "note": o.note,
         } for o in d.outcomes if o.reason is None],
         "status": d.status, "reason": d.reason,
     }
@@ -164,7 +164,7 @@ def run_rdd(
             {"treatment": d.treatment, "running": d.running, "where": d.where,
              "design_status": d.status, "outcome": o.outcome, "effect": o.estimate,
              "low": o.low, "high": o.high, "p_value": o.p_value, "p_corrected": o.p_corrected,
-             "moved": o.moved, "reason": o.reason}
+             "moved": o.moved, "reason": o.reason, "note": o.note}
             for d in rep.designs for o in d.outcomes],
         "not_tested": [{"treatment": r.candidate.treatment, "running": r.candidate.forcing,
                         "reason": r.error} for r in rep.configs if r.error],
