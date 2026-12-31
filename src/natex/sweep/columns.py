@@ -720,6 +720,7 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
             table.variables, table.amounts = ([q for q in some if q.source != o.source]
                                               for some in (table.variables, table.amounts))
             table.skipped[o.key] = why.format(v.key)
+            table.notes = [n for n in table.notes if not n.startswith(f"{o.key} hardly ever ")]
 
 
 def _original(a: Variable, b: Variable) -> bool:

@@ -358,6 +358,7 @@ def test_what_is_computed_from_an_amount_is_neither_outcome_nor_treatment(name, 
     table = build_table(d)
     assert table.skipped[name] == why and [a.key for a in table.amounts] == ["minwage"]
     assert not [v for v in table.variables if v.source == name]
+    assert not [note for note in table.notes if note.startswith(f"{name} ")]
     assert _asked(table) == {("minwage", "state"): ("jobs",)}
     assert name in build_table(d, keep=[name])
 
