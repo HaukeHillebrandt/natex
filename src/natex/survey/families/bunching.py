@@ -30,6 +30,8 @@ from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, format_number
 from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, count_tests
 from natex.sweep.findings import COMMON, Finding, examine, pile_words
+from natex.words import value_text
+
 
 def _answer(
     table: ColumnTable, r: Variable, name: str, e: ExcessMass, t: Test, q_pile: float,
@@ -37,7 +39,7 @@ def _answer(
 ) -> tuple[str, str, Finding | None]:
     """(status, reason, the jump if there is one) at one threshold."""
     flat = "; the number of rows does not jump there" if q_jump > ALPHA else ""
-    show = partial(exact, r) if r.kind == "time" else format_number
+    show = partial(exact, r) if r.kind == "time" else value_text
     counted, compared = pile_words(e, show=show) if e.reason is None else ("", "")
     if max(e.p_value, q_pile) <= ALPHA and not e.elsewhere > COMMON:
         wide = format_number(e.response) + (" years" if r.transform == "date" else "")

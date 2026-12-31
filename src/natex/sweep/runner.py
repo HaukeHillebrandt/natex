@@ -52,11 +52,13 @@ from natex.sweep.designs import (
 )
 from natex.sweep.did import movers
 from natex.sweep.findings import (
-    RULE,
     GRADES,
+    RULE,
+    SETTLED,
     Finding,
     after_search,
     examine,
+    in_step,
     known_rule,
     name_of,
     one_sided,
@@ -632,9 +634,16 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if isinstance(result, str):
             notes.append(f"could not check {t.target} along {t.running}: {result}")
         else:
-            result.add(after_search(t))
+            why, lucky = _why_there(table, rel, e), after_search(t)
+            if t.kind == "pile" and why is None and not lucky.passed:
+                lucky = replace(lucky, passed=False)  # round values are chosen for many reasons
+            result.add(lucky)
             if t.design == "rd" or t.kind == "pile":
-                result.add(known_rule(_why_there(table, rel, e)), first=True)
+                result.add(known_rule(why), first=True)
+            firm = min((m for m in e.members if m.target != t.target and m.p_sharp <= SETTLED),
+                       key=lambda m: m.p_sharp, default=None)
+            if t.design == "rd" and firm is not None:
+                in_step(result, firm.target)
             if t.design == "rd" and table.series is None:
                 there = [o for o in tests if (o.design, o.running) == ("rd", t.running)
                          and o.cutoff == e.lead.cutoff]

@@ -43,6 +43,50 @@ def test_plain_distributions_have_no_pile(name):
     assert np.mean(np.array(p) <= 0.05) <= 0.125  # 5% expected, two standard errors above
 
 
+@pytest.mark.parametrize("shape", ["normal", "peaked"])
+def test_the_top_of_a_hump_is_no_pile(shape):
+    """The curve drawn from one side of the threshold to the other cut the top off, and so did the
+    curve that the null data came from: a threshold at the peak was a pile in 21 to 24% of draws."""
+    p = []
+    for seed in range(100):
+        rng = np.random.default_rng(90_000 + seed)
+        x = rng.normal(size=1000) if shape == "normal" else np.clip(rng.standard_t(5, 1000), -4, 4)
+        p.append(excess_mass(x, 0.0, rng).p_value)
+    assert np.mean(np.array(p) <= 0.05) <= 0.13
+
+
+def test_a_pile_at_a_value_nearby_does_not_belong_to_the_threshold():
+    """A third of all people work exactly 40 hours. That says nothing about a limit at 35, where
+    37% of draws had a pile."""
+    def hours(rng):
+        usual = np.round(np.clip(rng.normal(37, 9, 3000), 1, 80))
+        return np.where(rng.random(3000) < 0.35, 40.0, usual)
+
+    tables = [hours(np.random.default_rng(s)) for s in range(30)]
+    at_35 = [excess_mass(x, 35.0, np.random.default_rng(s)) for s, x in enumerate(tables)]
+    assert np.mean([e.p_value <= 0.05 for e in at_35]) <= 0.1
+    assert all(excess_mass(x, 40.0, np.random.default_rng(0)).p_value <= 0.001 for x in tables[:5])
+    x, e = next((x, e) for x, e in zip(tables, at_35) if e.aside)
+    assert e.aside == {40.0: np.sum(x == 40)}
+    assert e.observed.sum() == np.sum((x >= e.edges[0]) & (x < e.edges[-1]))  # the figure: all
+
+
+def test_prices_are_compared_with_prices_that_end_alike():
+    """Most prices end in .99, so 49.99 is no answer to a limit of 50. It used to be one in 26% of
+    draws: only multiples of a round number were compared with each other."""
+    def prices(rng, extra=0):
+        cents = np.where(rng.random(3000) < 0.6, 0.99, rng.integers(0, 100, 3000) / 100)
+        x = np.floor(np.exp(rng.normal(3.5, 0.6, 3000))) + cents
+        return np.round(np.r_[x, np.full(extra, 49.99)], 2)
+
+    draws = [excess_mass(prices(rng), 50.0, rng) for rng in map(np.random.default_rng, range(40))]
+    assert np.mean([e.p_value <= 0.05 for e in draws]) <= 0.1
+    rng = np.random.default_rng(2)
+    e = excess_mass(prices(rng, extra=90), 50.0, rng)
+    assert e.p_value <= 0.01 and e.pile == pytest.approx(49.99)
+    assert all(v == pytest.approx(np.floor(v) + 0.99) for v in e.others)
+
+
 def moved(rng, lo, hi, to, share, x):
     """A share of the rows between ``lo`` and ``hi`` reports a value drawn by ``to``."""
     go = (x >= lo) & (x < hi) & (rng.random(x.size) < share)
@@ -64,13 +108,14 @@ PILED = {  # what bunching looks like: around, exactly at, just below, and just 
 
 @pytest.mark.parametrize("name", PILED)
 def test_piles_are_found_on_the_side_where_they_are(name):
-    """More rows on both sides, or at the threshold itself, used to look like no change."""
+    """More rows on both sides, or at the threshold itself, used to look like no change. A pile
+    that spans a fifth of the range could be a natural hump, so the evidence for it is weaker."""
     draw, side = PILED[name]
     found = []
     for seed in range(12):
         rng = np.random.default_rng(seed)
         found.append(excess_mass(draw(rng), THRESHOLD, rng, replicas=199))
-    assert sum(e.p_value <= 0.01 for e in found) >= 11
+    assert sum(e.p_value <= (0.05 if name == "wide" else 0.01) for e in found) >= 11
     assert sum(e.side == side for e in found) >= 9
 
 

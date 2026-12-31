@@ -48,7 +48,8 @@ def _step(x: np.ndarray) -> float:
     top = int(np.floor(np.log10(size)))
     for digits in range(top, top - 9, -1):
         step = 10.0**digits
-        if np.abs(x / step - np.round(x / step)).max() < 1e-6 * max(1.0, size / step):
+        if all(np.abs(v / step - np.round(v / step)).max() < 1e-6 * max(1.0, size / step)
+               for v in (x[:60], x)):  # the first rows mostly settle it
             return step
     return 1e-7 * size  # stored in single precision, or not rounded at all
 
@@ -93,17 +94,17 @@ def function_of(y: np.ndarray, x: np.ndarray) -> str | None:
     if n < FEW or n < 0.95 * np.isfinite(y).sum():
         return None
     x, y = x[ok], y[ok]
-    few = np.unique(np.linspace(0, n - 1, 60).astype(int))
-    levels = np.unique(x).size
-    if levels < 5 or np.unique(y).size < 0.5 * levels:
-        return None
+    few = np.unique(np.linspace(0, n - 1, 60).astype(int))  # most pairs already fail on these
     sx, sy = _step(x), _step(y)
     for words, f in _shapes(x):
+        def blur(v, f=f):
+            return np.nan_to_num(np.abs(f(v + sx / 2) - f(v)))
+
         with np.errstate(all="ignore"):
-            blur = np.nan_to_num(np.abs(f(x + sx / 2) - f(x)))
-            for b in (np.zeros(n), blur):  # computed from these values, or before rounding them
-                if _computed(y[few], f(x[few]), b[few], sy) and _computed(y, f(x), b, sy):
-                    return words
+            for b in (np.zeros_like, blur):  # computed from these values, or before rounding them
+                if all(_computed(y[part], f(x[part]), b(x[part]), sy) for part in (few, slice(None))):
+                    levels = np.unique(x).size
+                    return words if levels >= 5 and np.unique(y).size >= 0.5 * levels else None
     return None
 
 

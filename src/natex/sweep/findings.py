@@ -64,11 +64,12 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
-from natex.words import MINUS, any_of, capitalized, format_number
+from natex.words import MINUS, any_of, capitalized, format_number, value_text
 
 GRADES = ("strong", "moderate", "weak")
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE = "clear after the search", "known rule"
+SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 
 
@@ -172,7 +173,7 @@ def cut_words(r: Variable, t: Test) -> str:
     if r.kind == "time":
         return r.show(t.cutoff)
     if t.kind == "pile":  # one of the round values that were tried, or named
-        return format_number(natural(r, t.cutoff))
+        return value_text(natural(r, t.cutoff))
     x = r.values[np.isfinite(r.values)]
     near = 0.015 * float(np.subtract(*np.quantile(x, [0.99, 0.01])))
     lo = min(max(t.cutoff_ci[0], t.cutoff - near), t.gap[0])
@@ -305,6 +306,16 @@ def _sharp(t: Test, timed: bool) -> Check:
         "too few points to compare with a steep smooth curve",
     )
     return replace(check, decisive=not timed and (t.label is None or t.label in NATURAL))
+
+
+def in_step(f: Finding, other: str) -> None:
+    """``other`` breaks at the same place, and no smooth curve describes that. A steep curve in
+    this column would have to be centred there by coincidence: an open question, not a fault."""
+    for i, c in enumerate(f.checks):
+        if c.name == "sharp" and c.passed is False:
+            f.checks[i] = replace(c, passed=None, decisive=False, needed=True, detail=(
+                f"{c.detail}, but {other} jumps at the same place, which no curve describes"))
+    f.grade = grade_of(f.checks, f.comparison)
 
 
 def _window(estimates: dict[float, float], stable: bool) -> Check:
@@ -803,7 +814,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
 COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special
 
 
-def pile_words(e: ExcessMass, rows: str = "rows", show=format_number) -> tuple[str, str]:
+def pile_words(e: ExcessMass, rows: str = "rows", show=value_text) -> tuple[str, str]:
     """(what was counted, what it was compared with) in plain words."""
     first, last = (show(v) for v in e.place)
     counted = (
@@ -816,12 +827,21 @@ def pile_words(e: ExcessMass, rows: str = "rows", show=format_number) -> tuple[s
         counted += f", most of the extra ones at exactly {show(e.pile)}"
     said = []
     if np.isfinite(e.round_step):
-        said.append(f"{'more' if e.round_p <= 0.05 else 'no more'} than at the {len(e.others)} "
-                    f"other multiples of {format_number(e.round_step)}")
+        said.append(f"{'more' if e.round_p <= 0.05 else 'no more'} than at {_as_round(e, show)}")
+    said += [f"the {n:,} {rows} at exactly {show(v)} are a pile of their own and are not counted"
+             for v, n in e.aside.items()]
     if np.isfinite(e.elsewhere):
         said.append("no other place holds a pile as clear" if e.elsewhere == 0 else
                     f"{e.elsewhere:.0%} of the other places hold a pile as clear")
     return counted, "; ".join(said)
+
+
+def _as_round(e: ExcessMass, show) -> str:
+    """The values that a pile at one value was compared with."""
+    times = e.pile / e.round_step
+    return f"the {len(e.others)} other " + (
+        f"multiples of {format_number(e.round_step)}" if abs(times - round(times)) < 1e-6
+        else f"values that end like {show(e.pile)}")
 
 
 def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
@@ -839,12 +859,10 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                  "too few other places to compare with"),
     ]
     if np.isfinite(e.round_step):
-        step = format_number(e.round_step)
-        checks.append(_verdict(
-            "as round", e.round_p, e.round_p <= 0.05,
-            f"more than at the {len(e.others)} other multiples of {step} (p = {e.round_p:.2g})",
-            f"no more than at the {len(e.others)} other multiples of {step} (p = {e.round_p:.2g})",
-            "too few other values that are as round"))
+        others = f"{_as_round(e, value_text)} (p = {e.round_p:.2g})"
+        checks.append(_verdict("as round", e.round_p, e.round_p <= 0.05, f"more than at {others}",
+                               f"no more than at {others}",
+                               "too few other values that are as round"))
     where = "at" if np.isclose([e.pile, *e.place], at, rtol=1e-6).tolist() in (
         [True, True, False], [True, True, True], [False, True, True]) else {
         "below": "just below", "above": "just above", "both sides": "around"}[e.side]
