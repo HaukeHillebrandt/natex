@@ -353,7 +353,7 @@ def test_a_rejected_rule_speaks_before_the_places_that_it_explains(tmp_path):
     scores = rng.uniform(40, 100, (120, 2)).round(1)
     award = (scores.sum(axis=1) >= 150).astype(int)
     df = pd.DataFrame(scores, columns=["reading", "maths"]).assign(
-        award=award, later=(0.02 * scores.sum(axis=1) + award + rng.normal(size=120)).round(2),
+        award=award, later=(0.02 * scores.sum(axis=1) + 3 * award + rng.normal(size=120)).round(2),
         age=rng.normal(17, 1, 120).round(2))
     found = look(df, tmp_path)
     assert found.status == "null" and "rows may have chosen their side" in found.reason

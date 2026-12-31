@@ -1,6 +1,7 @@
 """The parts of the discontinuity search, each on data whose truth is known."""
 
 import re
+from dataclasses import replace
 from math import comb
 
 import numpy as np
@@ -19,6 +20,7 @@ from natex.rdd.roles import (
     units,
 )
 from natex.rdd.search import (
+    Search,
     _describe,
     _surface,
     corrected,
@@ -358,6 +360,22 @@ def test_a_steep_climb_of_shares_and_doses_is_no_cutoff(kind, most):
         taken += any(b.significant and b.p_sharp_corrected <= 0.05 and b.first_stage_t >= STRONG
                      for b in found.tests)
     assert taken <= most
+
+
+def test_rules_make_it_no_easier_for_other_places():
+    """Five age bands are five rules with p near 0. Counted among the discoveries, they let a coin
+    flip with p = 0.0008 pass for one of six (p = 0.01), although 100 places had been tried."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, 300)
+    luck = search_along(numeric("age", x), rng.integers(0, 2, 300).astype(float), None, rng)
+    places = [replace(luck.tests[0], p_value=p) for p in (0.0008, *np.linspace(0.02, 1, 94))]
+    searches = {("coin", frozenset(["age"])): Search(places)} | {
+        (f"over {c}", frozenset(["age"])): search_along(
+            numeric("age", x), (x >= c).astype(float), None, rng) for c in (20, 35, 50, 65, 80)}
+    corrected(searches, benjamini_hochberg)
+    band, coin = (searches[t, frozenset(["age"])].tests[0] for t in ("over 50", "coin"))
+    assert band.decides and band.significant
+    assert coin.p_corrected == pytest.approx(0.0008 * 95)
 
 
 def clinics(seed, noise=0.0):

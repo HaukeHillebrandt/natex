@@ -759,13 +759,18 @@ def _boundary(
 def corrected(searches: dict[tuple[str, frozenset[str]], Search], adjust) -> None:
     """Write both p-values corrected; ``searches`` go by (treatment, running variables).
 
-    The one of a place is corrected over every test of every configuration. The one against
-    steep curves is multiplied by the number of columns tried for the treatment, because each
-    of them offers one such curve.
+    The one of a place is corrected over every test of every configuration. A rule that sorts
+    every row is read off, so it is no discovery that makes room for doubtful ones: an age
+    group in the table would otherwise help coin flips through. The one against steep curves
+    is multiplied by the number of columns tried for the treatment, because each of them
+    offers one such curve.
     """
     tests = [(treatment, s, i) for (treatment, _), s in searches.items()
              for i in range(len(s.tests))]
-    q = adjust(np.array([s.tests[i].p_value for _, s, i in tests], dtype=float))
+    p = np.array([s.tests[i].p_value for _, s, i in tests], dtype=float)
+    rule = np.array([s.tests[i].decides for _, s, i in tests], dtype=bool)
+    q = adjust(p)
+    q[~rule] = adjust(p[~rule])
     tried: dict[str, set[str]] = {}
     for treatment, names in searches:
         tried.setdefault(treatment, set()).update(names)

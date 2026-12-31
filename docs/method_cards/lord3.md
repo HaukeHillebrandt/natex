@@ -111,9 +111,12 @@ because the average of a unit hides the year in which it got over the cutoff; th
 divided by how strongly the rows of a unit stick together.
 
 **Correction.** All places that were tested, in all configurations, enter one correction
-(Benjamini-Hochberg, 5%). The p-value of a place comes from its rank among the drawn tables
-(+1 rule), or from an exponential tail fitted to them when it is small. `p_value` is
-corrected for the search inside one configuration, `p_corrected` for the whole table.
+(Benjamini-Hochberg, 5%). It allows for more doubtful places the more certain ones there are,
+so rules that sort every row are left out when the other places are corrected: five age groups
+in a table must not help a coin flip through. The p-value of a place comes from its rank
+among the drawn tables (+1 rule), or from an exponential tail fitted to them when it is small.
+`p_value` is corrected for the search inside one configuration, `p_corrected` for the whole
+table.
 
 ## The checks
 
