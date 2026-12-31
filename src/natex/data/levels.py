@@ -154,11 +154,21 @@ def in_other_words(column: pd.Series, other: pd.Series, name: str) -> str | None
     unit), or it is the amount of a yes/no treatment: one value in all rows without the
     treatment and never in a row with it.
     """
-    known = (column.notna() & other.notna()).to_numpy()
-    a, b = column[known], other[known]
+    known = np.flatnonzero((column.notna() & other.notna()).to_numpy())
+    # what holds in all rows holds in some of them, so a thousand settle most cases quickly
+    some = [known[:: known.size // 1000]] if known.size > 5000 else []
+    for rows in (*some, known):
+        words = _repeats(column.iloc[rows], other.iloc[rows], name)
+        if words is None:
+            break
+    return words or None
+
+
+def _repeats(a: pd.Series, b: pd.Series, name: str) -> str | None:
+    """:func:`in_other_words` for rows with both values; "" if one of them never varies."""
     (i, values), (j, levels) = (pd.factorize(v, sort=True) for v in (a, b))
     if min(len(values), len(levels)) < 2:
-        return None
+        return ""
     groups = np.unique(i * len(levels) + j).size
     text = not all(pd.api.types.is_numeric_dtype(v) for v in (a, b))
     if groups == len(values) <= i.size / 2 and (text or len(values) == len(levels)):

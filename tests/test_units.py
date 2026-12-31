@@ -71,7 +71,7 @@ def test_the_row_numbers_that_other_programs_write_are_codes():
 
 def test_a_yes_no_column_is_an_answer_even_under_the_name_of_a_thing():
     """state = 1 for one state and 0 for the other is a treatment as it stands."""
-    df = pd.DataFrame({"state": [0, 1] * 60, "group": [1, 2] * 60, "y": np.arange(120.0) % 7})
+    df = pd.DataFrame({"state": [0, 1] * 60, "group": [1, 1, 2] * 40, "y": np.arange(120.0) % 7})
     assert profile(df).treatment_candidates == ["state", "group = 2"]
 
 
