@@ -115,9 +115,9 @@ first stage stays the robust one by convention, but a first stage also needs p �
 ## What the survey concludes
 
 Treatments are the declared one, or else every yes/no and measured column; outcomes likewise. Up to
-three declared instruments are used as they are, with all rows. Among more, the useful ones are
-picked in one half of the draws and tested in the other, which costs half of the evidence and needs
-at least 20 draws. For each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
+three declared instruments are used as they are, with all rows; the arms of one trial count as one,
+also when they are spread over yes/no columns. Among more, the useful ones are picked in one half of
+the draws and tested in the other, which costs half of the evidence and needs at least 20 draws. For each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
 
 | verdict | when |
 |---------|------|

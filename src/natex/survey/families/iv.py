@@ -58,7 +58,7 @@ def _estimate(pair: Pair, est: IVEstimate, tried: int = 1) -> str:
     """The estimate with its Anderson-Rubin interval, and the pairs that this allows for."""
     tau = size_text(est.tau, pair.y_flag)
     if est.ar_kind != "interval":
-        return f"{tau} (the data set no limit to it)"
+        return f"{tau} (the data put no limit on it)"
     low, high = (size_text(end, pair.y_flag, "") for end in est.ar_ci)
     allowing = f", allowing for {tried} pairs" if tried > 1 else ""
     return f"{tau} (95% interval {low} to {high}{allowing})"

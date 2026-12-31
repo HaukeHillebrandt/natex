@@ -287,6 +287,24 @@ def test_the_arms_of_a_trial_may_be_spread_over_columns():
            "instrument instead." in r.reason, r.reason
 
 
+def test_five_arms_are_one_instrument():
+    """Before: five yes/no columns were a pool to choose from, which cost half of the rows, while
+    the same five arms in one column were used as they are."""
+    rng = np.random.default_rng(9)
+    arm, talent = rng.integers(0, 6, 1500), rng.normal(size=1500)
+    df = pd.DataFrame({f"T{a}": (arm == a).astype(int) for a in range(1, 6)}).assign(
+        age=rng.integers(18, 70, 1500),
+        attended=(np.arange(6)[arm] / 3 + talent + rng.normal(size=1500) > 1).astype(int))
+    df["score"] = df.attended + talent + rng.normal(size=1500)
+    arms = [f"T{a}" for a in range(1, 6)]
+    r = _run(df, arms, treatment="attended", outcomes=["score"])
+    assert r.key_numbers["n_discovery"] == 0 and r.key_numbers["n_selected"] == 5
+    assert r.status == "credible", r.reason
+    df["draw"], df["luck"], df["coin"] = rng.integers(0, 2, (3, 1500))
+    r = _run(df, [*arms, "draw", "luck", "coin"], treatment="attended", outcomes=["score"])
+    assert r.key_numbers["n_discovery"] == 750  # four instruments: the useful one is searched for
+
+
 def test_two_laws_that_always_came_together_are_named():
     """Before: "None of the other columns moves with law", with a second law in the same states."""
     rng = np.random.default_rng(6)

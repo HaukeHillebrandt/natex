@@ -34,7 +34,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from natex.data.levels import made_from, same_category
+from natex.data.levels import made_from, one_of, same_category
 from natex.estimate.iv2sls import (
     _WEAK_F_THRESHOLD,
     IVEstimate,
@@ -314,7 +314,7 @@ def _settled(columns: dict[str, np.ndarray], z: np.ndarray) -> list[str]:
     if not 1 < len(arms) < MANY_VALUES:
         return []
     among = {name: codes[known] for name, codes in columns.items()}
-    return [name for name, x in among.items() if np.ptp(x) and np.array_equal(x, x[first][arm])]
+    return [name for name, x in among.items() if np.ptp(x) and np.array_equal(x, x[first][arm.ravel()])]
 
 
 def never_both(a: np.ndarray, b: np.ndarray) -> bool:
@@ -435,7 +435,11 @@ def study_instruments(
     level, misfits = common_level(levels)
     dropped |= misfits
     pool = [name for name in levels if name not in misfits]
-    search = len(pool) > AS_DECLARED
+    # Five arms of a trial in five yes/no columns are one instrument, not five to choose from.
+    flags = {c: x for c in pool if pd.api.types.is_numeric_dtype(df[c])
+             and is_flag(x := df[c].to_numpy(dtype=float))}
+    arms = one_of(flags)
+    search = len({frozenset({c, *arms.get(c, ())}) for c in pool}) > AS_DECLARED
     if search and level.n_groups < 2 * MIN_GROUPS:
         why = (f"share only {level.n_groups} independent draws ({level.how}), too few to choose among "
                f"{len(pool)} instruments with one half and to test with the other. Declare at most "
