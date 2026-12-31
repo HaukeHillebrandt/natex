@@ -166,3 +166,17 @@ def test_columns_asked_for_by_name_are_kept():
     df = _monthly()
     table = build_table(df, keep=["laccidents"])
     assert "laccidents" in table and "accidents" in table
+
+
+def test_one_huge_value_makes_no_rule():
+    """Training sets grow from a few words to 10^14, and one was entered as 10^26. Next to that one
+    all others are nothing, and nothing lies on a straight line. A tax still is a rule, even where a
+    few people pay a hundred times as much as the others."""
+    rng = np.random.default_rng(0)
+    compute, words = 10.0 ** rng.normal(20, 3, 400), np.round(10.0 ** rng.normal(9, 3, 400))
+    words[7] = 2.167e26
+    assert derived.schedule(compute, words) is None
+    assert derived.schedule(np.log(compute), words) is None
+    income = np.round(np.exp(rng.normal(10, 1.2, 2000)))
+    tax = np.round(0.2 * np.maximum(income - 12_000, 0), -1)  # to the next ten
+    assert derived.schedule(income, tax) == pytest.approx([12_000], rel=0.02)
