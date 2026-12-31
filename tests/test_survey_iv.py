@@ -636,6 +636,28 @@ def test_rows_that_do_not_say_their_year_or_state_are_left_out():
     assert np.mean(covers) >= 0.8 and "do not report state were left out" in r.reason
 
 
+def test_a_law_that_goes_with_who_names_the_state_is_inconclusive():
+    """Where there is no law the poor keep their state to themselves. The rows left over were
+    credible in 16 of 16 tables without any effect."""
+    rng = np.random.default_rng(29)
+    state = np.repeat(np.arange(40), 60)
+    law, own = (np.arange(40) % 2)[state], rng.normal(0, 0.3, 40)[state]
+    u = rng.normal(size=state.size)
+    joined = (1.4 * law + own + u + rng.normal(size=state.size) > 0.7).astype(int)
+    names = pd.Series([f"s{k}" for k in state])
+    df = pd.DataFrame({"law": law, "joined": joined,
+                       "score": 1.5 * u + rng.normal(size=state.size)})
+    poor = names.where(rng.random(state.size) < np.where((law == 0) & (u < 0), 0.3, 0.95))
+    # that some states answer less often than others is no such sign
+    some = names.where(rng.random(state.size) < rng.normal(0.7, 0.1, 40)[state])
+    hidden, fine = (_run(df.assign(state=s), ["law"], treatment="joined", outcomes=["score"])
+                    for s in (poor, some))
+    assert hidden.status == "inconclusive" and hidden.key_numbers["ar_p"] < 0.01, hidden.reason
+    assert ("But law also moves whether state is reported. The rows that do report it are then no "
+            "fair comparison.") in hidden.reason
+    assert fine.status == "design" and "whether state" not in fine.reason, fine.reason
+
+
 def test_a_year_that_only_some_people_have_is_no_basis_for_comparing_within_it():
     """Only the enrolled have a year of enrolment. Compared within the same year they had nobody
     to be compared with: inconclusive in 8 of 8 tables. Where the winners had a year as well, all
