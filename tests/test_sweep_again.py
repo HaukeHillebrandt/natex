@@ -335,3 +335,43 @@ def test_a_clear_pair_says_more_than_the_single_break_that_stands_for_it():
     # but not if the clearest is of another kind
     assert [t.cutoff for t in clearest([asked(30, "kink", p=0.001), *pair])[
         "x", None, "y", None]] == [30]
+
+
+def test_what_else_changed_is_told_with_the_break_of_its_own_date():
+    """One series breaks at two dates. Others are asked about both, and one that answers at the
+    first date has nothing to do with the second."""
+    n, rng = 160, np.random.default_rng(2)
+    k = np.arange(n)
+    d = pd.DataFrame({"month": pd.date_range("2004-01-01", periods=n, freq="MS"),
+                      "sales": rng.normal(size=n) + 6 * (k >= 50) + 6 * (k >= 105) + 50,
+                      **{f"price {i}": rng.normal(size=n) + 0.75 * (k >= 50) + 20
+                         for i in range(6)}})
+    r = sweep(d, rng=np.random.default_rng(2), designs=["its"], replicas=199)
+    linked = r.tests[(r.tests["stage"] == "linked") & (r.tests["q_value"] <= 0.05)]
+    assert len(linked) and (linked["cutoff"] < 2009).all()
+    assert {e.lead.target for e in r.events} == {"sales"} and len(r.events) == 2
+    for e in r.events:
+        assert all(abs(t.cutoff - e.lead.cutoff) < 1 for t in e.members)
+
+
+def test_every_cutoff_of_a_rule_keeps_its_own_answer():
+    """Help rises at 30 and again at 45 points, and the results jump at 70 for another reason.
+    Both cutoffs are then asked about once more, among the rows below 70."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, 3000).round(2)
+    d = pd.DataFrame({"points": x, "help": np.digitize(x, [30, 45]),
+                      "result": rng.normal(size=x.size) + 1.5 * (x >= 70)})
+    r = sweep(d, rng=np.random.default_rng(0), designs=["rd"], replicas=99)
+    t = r.tests[(r.tests["stage"] == "rule") & (r.tests["target"] == "result")]
+    assert t["between"].notna().all()  # they were asked again
+    assert [(round(c), k) for c, k in zip(t["cutoff"], t["kind"])] == [
+        (30, "jump"), (30, "kink"), (45, "jump"), (45, "kink")]
+
+
+def test_two_places_of_the_same_name_are_both_answered():
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, 2000).round(2)
+    d = pd.DataFrame({"points": x, "result": rng.normal(size=x.size)})
+    r = sweep(d, rng=np.random.default_rng(0), designs=["rd"], targets=["result"], replicas=99,
+              fdr=1, search=False, at=[("points", 30, "a limit"), ("points", 45, "a limit")])
+    assert sorted(round(f.test.cutoff) for f in r.findings) == [30, 45]
