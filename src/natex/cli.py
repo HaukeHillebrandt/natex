@@ -1249,6 +1249,8 @@ def _places_of_a_scan(
         "k_prime": k_prime, "t_side": t_side, "spread": list(ds.spread)}, [
         f"The scan found {found.n_places} places; {treatment} clearly jumps at {clear.n_places}."],
         ds, clear, axes=ds.spec.forcing)
+    if len(clear.experiments) > clear.n_places:
+        at.said.append("Each half of the rows finds places for the other, so most are listed twice.")
     where = ds.recorded.Z  # as in the table, not moved apart
     at.label = lambda e: ", ".join(  # what matters most for the side comes first
         f"{at.axes[j]} = {format_number(where[e.center_index, j])}"
@@ -1302,7 +1304,7 @@ def debias(
     cutoff fail, the reason is given instead of an average effect.
 
     Any option marked "scan" takes the places from the scan of the paper (LoRD3) instead. It also
-    follows slanted and curved borders, but needs a much clearer jump and more time, and it
+    follows borders with bends and corners, but needs a much clearer jump and more time, and it
     corrects both sides of a place by the same error.
 
     Writes ``out/dee_result.json``: the effect at every place, the average over the rows that
@@ -1330,8 +1332,7 @@ def debias(
         if tested.few and p and all(d.sorting.passed for d in p.designs):
             said.append("Along the whole cutoff their number does not jump.")
         if why is None and tested.kept.n_places < MIN_PLACES:
-            why = (f"{tested.kept.n_places} of {at.found.n_places} places passed these tests; "
-                   f"{NEEDED}")
+            why = f"{tested.kept.n_places} places passed these tests; {NEEDED}"
         # --- the correction ----------------------------------------------------------
         mapped = over.split(",") if over else at.axes
         if unknown := [c for c in mapped if c not in at.axes]:

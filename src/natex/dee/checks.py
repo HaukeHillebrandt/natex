@@ -31,6 +31,7 @@ class CheckedPlaces:
     kept: VKNNResult
     dropped: list[dict]  # {"place", "reason"}
     n: int  # places tested
+    cutoffs: int  # along how many cutoffs they lie; the places of a scan belong to none
     chosen: int  # places where the number of rows jumps
     moved: dict[str, int]  # column -> places where it jumps
     rest: int  # places without a fault, left out because most others along their cutoff failed
@@ -43,8 +44,9 @@ class CheckedPlaces:
         faults = [f"at {self.chosen} the number of rows jumps, too, so they may have chosen their "
                   "side"] * (self.chosen > 0)
         faults += [f"at {k} {name} jumps, too" for name, k in self.moved.items()]
-        faults += [f"{self.rest} lie along a cutoff at which most others failed, so the same fault "
-                   "may only have been missed there"] * (self.rest > 0)
+        where = " along the same cutoff" if self.cutoffs > 1 else ""
+        faults += [f"{self.rest} because most others{where} failed, so the same fault may only "
+                   "have been missed there"] * (self.rest > 0)
         if faults:
             chance = "" if self._beyond_chance(len(self.dropped), 2 * ALPHA) else (
                 " By chance alone, this happens at one or two places in twenty.")
@@ -99,6 +101,6 @@ def check_places(
     return CheckedPlaces(
         replace(found, experiments=[found.experiments[i] for i in keep],
                 accepted=found.accepted[keep]),
-        [{"place": label(e), "reason": f or "most places along this cutoff failed"}
+        [{"place": label(e), "reason": f or "most other places failed"}
          for e, f, gone in zip(found.experiments, faults, lost, strict=True) if f or gone],
-        len(faults), chosen, dict(moved), int((lost & ~failed).sum()), few, bare)
+        len(faults), len(set(along)), chosen, dict(moved), int((lost & ~failed).sum()), few, bare)

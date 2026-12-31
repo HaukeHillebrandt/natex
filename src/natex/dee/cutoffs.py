@@ -103,7 +103,7 @@ class Pool:
         if len(self.designs) > 1:
             return None
         one = len(self.running) == 1
-        return (f"All places lie at {self.where}: if the effect depends on "
+        return (f"All places lie at {_short(self.designs[0])}: if the effect depends on "
                 f"{self.running[0] if one else 'the distance from it'}, the average is off and its "
                 "interval too narrow. Only another cutoff could show that.")
 

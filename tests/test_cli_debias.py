@@ -123,9 +123,10 @@ def test_rows_that_chose_their_side_leave_no_answer(tmp_path):
 def test_the_scan_uses_clear_places_only(tmp_path):
     """Kept with the others, unclear places pulled the answer to the plain comparison: right in 4
     of 15 tables, with the clear ones alone in 12."""
-    _, found = debias(rule(n=2000), tmp_path, *SCAN)
+    said, found = debias(rule(n=2000), tmp_path, *SCAN)
     assert len(found["experiments"]) >= 3
     assert all(e["first_stage_t"] ** 2 >= 10 for e in found["experiments"])
+    assert "Each half of the rows finds places for the other, so most are listed twice." in said
 
 
 def test_the_columns_of_the_map_and_what_they_assume(tmp_path):

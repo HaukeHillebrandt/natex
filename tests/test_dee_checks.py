@@ -52,7 +52,7 @@ def test_no_place_stays_when_most_fail(fault):
     else:
         assert checked.chosen >= checked.n - 1
         assert "the number of rows jumps, too, so they may have chosen their side" in said
-    assert (checked.rest > 0) == ("at which most others failed" in said)
+    assert (checked.rest > 0) == ("because most others failed" in said)
     assert "By chance alone" not in said
 
 
@@ -74,8 +74,11 @@ def test_one_bad_cutoff_does_not_cost_the_other():
         e.cutoff = 1
     both = VKNNResult([*found.experiments, *other], np.arange(len(found.experiments) + len(other)),
                       np.empty(0, int), 0, 0)
-    kept = check_places(ds, both, rng).kept
+    checked = check_places(ds, both, rng)
+    kept = checked.kept
     assert kept.experiments and {e.cutoff for e in kept.experiments} == {1}
+    said = replace(checked, rest=1).sentences("T")[0]
+    assert "1 because most others along the same cutoff failed" in said
 
 
 def test_columns_that_cannot_be_tested_are_counted():
