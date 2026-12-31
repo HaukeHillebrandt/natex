@@ -72,10 +72,12 @@ trend.
 
 A column that only says the instrument over again ("offered" and "control" for 1 and 0; the
 counselor that winners got, with "none" for everybody else) does not count as a group, nor does a
-declared treatment or outcome with fewer than ten values (the dose that belongs to an arm). Where a
-label and a group cannot be told apart — seven states with seven values, or seven arms — the
-groups count. That costs precision or an answer, never honesty; declaring the column as an outcome
-(it came after the draw) or leaving it out of the table settles it.
+declared treatment or outcome with fewer than ten values (the dose that belongs to an arm), or a
+column with the same name but for a word like id or label (arm and arm_id). Where a label and a
+group cannot be told apart — three schools with three programmes, or three arms with another
+name — the groups count. That costs precision or an answer, never honesty, and the reason says what
+settles it: leaving the other name out of the table, or declaring the whole arm (`arm`) instead of
+one of its values (`arm_call`).
 
 With fewer than 10 draws, or fewer than 3 that differ from the most common value, the instrument
 is refused: nothing tells it apart from whatever else sets the groups apart.
@@ -142,7 +144,10 @@ village), and so is whether a column is reported at all; the tests of a pair are
 verdict names the column and adds the estimate among rows that share its value. If the column is a
 consequence of the treatment, declaring it as an outcome resolves it. Columns that restate the
 treatment or the outcome (other units, a logarithm, passed for a score) are nothing else that moved.
-A column that is known for too few rows is named as unchecked.
+A column that is known for too few rows is named as unchecked. One that follows from a handful of arms
+in every row cannot be tested either and is named too: it may be the arm in other words, or a second
+law that came into force in the same states. If one arm of several is declared, the others move
+against it, and the reason asks for all of them.
 
 *A second treatment.* What nobody has together with the treatment cannot be its consequence. An offer
 that raises training and also counselling, of which people take only one, has a second way to the

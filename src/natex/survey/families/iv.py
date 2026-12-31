@@ -19,6 +19,7 @@ from natex.iv.study import (
     binned,
     hold_fixed,
     is_flag,
+    never_both,
     one_by_one,
     repeats,
     study_instruments,
@@ -110,6 +111,11 @@ def _limits(pair: Pair, explain: bool) -> str:
     text = (f"None of the {checked} other columns moves with {z}. " if checked > 1
             else f"{pair.checked_columns[0]} does not move with {z}. " if checked
             else f"The table has no other column to check {z} against. ")
+    if again := pair.settled:
+        one = len(again) == 1
+        text += (f"{_list(again)} go{'es' * one} with {z} in every row; if {'it is' if one else 'they are'} "
+                 f"more than {'another name' if one else 'other names'} for {z}, their effects cannot "
+                 "be told apart. ")
     if untested:
         text += (f"{_list(untested)} cannot be compared (reported in too few rows, or only for one "
                  f"value of {z}). ")
@@ -167,8 +173,14 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
                                f"{z} no longer varies")
     if study.within is None and (clock := next((c for c in apart if c in times), None)):
         text += f". Declare {clock} as the time column to compare only rows of the same {clock}"
+    arms = [c for c in columns if any(name in others and never_both(others[c], others[name])
+                                      for name in pair.stage.names)]
+    if arms:
+        text += (f". If {_list([*pair.stage.names, *arms])} are arms of one trial, declare them all "
+                 "as instruments")
     # a village is no consequence of anything, but passed or failed could be
-    after = [*columns, *(c for c in apart if c not in times and others[c].nunique() < MANY_VALUES)]
+    after = [*(c for c in columns if c not in arms),
+             *(c for c in apart if c not in times and others[c].nunique() < MANY_VALUES)]
     if after:
         text += (f". If {_list(after)} {'is a consequence' if len(after) == 1 else 'are consequences'} "
                  f"of {t}, declare {'it as an outcome' if len(after) == 1 else 'them as outcomes'}")
@@ -382,7 +394,7 @@ def run_iv(
         treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
         other_columns={"checked": len(pair.checked_columns),
                        "moved": {**pair.rivals, **pair.related_columns, **pair.instead},
-                       "untested": pair.untested_columns},
+                       "untested": pair.untested_columns, "settled": pair.settled},
         pairs=[{"treatment": q.treatment, "outcome": q.outcome, "verdict": verdict,
                 "tau": q.estimate.tau, "ar_ci": q.estimate.ar_ci, "p": q.estimate.ar_p,
                 "q": q.q, "first_stage_F": q.stage.relation.f, "j_p": q.estimate.j_p, "j_q": q.j_q,

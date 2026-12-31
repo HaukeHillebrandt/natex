@@ -218,7 +218,11 @@ def test_numbers_of_the_places_that_drew_do_not_restate_the_draw():
     # The number of a trial arm says nothing that the arm does not say.
     df["arm"] = rng.choice(["control", "letter", "call"], 1200)
     df["arm_id"] = df.arm.map({"control": 1, "letter": 2, "call": 3})
-    assert find_assignment(df, "arm").labels == {"arm_id"}
+    found = find_assignment(df, "arm")
+    assert found.labels == {"arm_id"} and found.by_row  # before: three draws
+    # One arm for each of three schools is another matter, and the names tell the two apart.
+    df["school"] = df.arm.map({"control": "Hill", "letter": "Lake", "call": "Park"})
+    assert find_assignment(df, "arm").n_groups == 3
 
 
 def test_common_level_keeps_every_draw_whole():

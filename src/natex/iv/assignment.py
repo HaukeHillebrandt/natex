@@ -24,11 +24,14 @@ from dataclasses import dataclass, replace
 import numpy as np
 import pandas as pd
 
+from natex.data.parse import name_words
+
 # With fewer independent draws than this an instrument cannot be told apart from
 # whatever else distinguishes the groups that got it.
 MIN_GROUPS = 10
 # From this many repeated values on, a value names a group (a judge, a county's rainfall).
 MANY_VALUES = 10
+_LABEL = {"id", "code", "name", "label", "number", "num", "nr", "no", "text"}
 # How the leave-one-out mean of a category is called: "judge (other rows)".
 OTHER_ROWS = " (other rows)"
 
@@ -61,6 +64,11 @@ class Assignment:
 def _codes(s: pd.Series) -> np.ndarray:
     """0, 1, 2, ... for the distinct values, -1 for missing."""
     return pd.factorize(s)[0].astype(np.int64)
+
+
+def same_name(a: str, b: str) -> bool:
+    """Do two columns write down one thing twice, like arm and arm_id, or arm and "arm label"?"""
+    return name_words(a) - _LABEL == name_words(b) - _LABEL
 
 
 def _one_draw_each(group: np.ndarray, z: np.ndarray, baseline: int) -> bool | None:
@@ -167,6 +175,8 @@ def find_assignment(
                 codes[both], fits, same = counties, True, "nearly all"
         # Numbers restate a trial arm (1, 2, 3). Next to 40 rainfall figures, 40 incomes do not.
         restates = values < MANY_VALUES and codes.max() + 1 == values
+        if fits and restates and same_name(name, instrument):
+            fits = False
         if fits is not None and name not in times and (
                 restates or not pd.api.types.is_numeric_dtype(df[name])):
             labels.add(str(name))
