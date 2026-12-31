@@ -288,9 +288,9 @@ def _objection(d: Design) -> tuple[str, str] | None:
 # ---------------------------------------------------------------------------------------
 
 
-def _list(names: list[str], most: int = 4) -> str:
-    if len(names) > most:
-        names = [*names[: most - 1], f"{len(names) - most + 1} more"]
+def _list(names: list[str]) -> str:
+    if len(names) > 4:
+        names = [*names[:3], f"{len(names) - 3} more"]
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
