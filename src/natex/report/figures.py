@@ -515,7 +515,7 @@ def rdd_figures(
         name, x = spec.forcing[0], dataset.Z[:, 0]
         upper = best.group1 if best.normal[0] > 0 else ~best.group1
         cutoff = float(x[best.members[upper]].min()) if place is None else place
-        where = f"{name} = {_full(cutoff)}"
+        where = summary.get("where") or f"{name} = {_full(cutoff)}"
     else:
         name, where = f"distance to the boundary in {any_of(list(spec.forcing))}", "the boundary"
         x, cutoff = across(dataset, best)

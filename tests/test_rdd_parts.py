@@ -592,6 +592,32 @@ def test_a_boundary_needs_different_values_on_both_sides():
         assert not [b for b in found.tests if b.p_value <= 0.05], seed
 
 
+@pytest.mark.parametrize("least, most, cut, exceptions, few", [
+    (1, 6, 4, 0.05, "x has only 6 different values"),
+    (1, 9, 5, 0.05, "x has only 9 different values"),
+    (1, 7, 5, 0.0, "x has only 7 different values"),
+    (50, 66, 65, 0.0, "x has only 2 different values from there on"),
+    (50, 66, 52, 0.05, "x has only 2 different values below it")])
+def test_a_rule_that_few_values_show_is_named_with_the_reason(least, most, cut, exceptions, few):
+    """The scan needs ten values and four on either side. Nothing was returned for these rules."""
+    named = []
+    for rng in map(np.random.default_rng, range(6)):
+        x = rng.integers(least, most + 1, 800)
+        t = (x >= cut) ^ (rng.random(800) < exceptions)
+        found = search_along(numeric("x", x), t.astype(float), None, rng).tests
+        named += [b for b in found if b.p_value <= 0.01]
+    assert len(named) >= 5 and {(b.cutoff, b.few) for b in named} == {(cut, few)}
+
+
+def test_a_zero_for_everybody_without_a_loan_is_no_cutoff_of_the_loan():
+    """The amount follows from the approval. A single value below shows no rule."""
+    for rng in map(np.random.default_rng, range(6)):
+        approved = rng.integers(0, 2, 500)
+        amount = approved * (rng.gamma(3, 4000, 500).round(-2) + 500)
+        found = search_along(numeric("amount", amount), approved.astype(float), None, rng)
+        assert not [b for b in found.tests if b.p_value <= 0.05]
+
+
 def test_a_step_that_no_row_here_has_taken_does_not_erase_the_background():
     """An all-zero column used to turn the whole surface into NaN, and none of it was left."""
     rng = np.random.default_rng(0)

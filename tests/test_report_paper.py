@@ -18,8 +18,10 @@ import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
 from natex.discover import discover
+from natex.intake.profiler import profile
 from natex.report.bundle import ResultsBundle
 from natex.report.paper import BANNER, _fmt, _full, _paper_context, _subset, render_paper
+from natex.report.research_brief import research_brief
 from report_helpers import (
     make_did_bundle,
     make_other_winner_bundle,
@@ -79,6 +81,7 @@ def test_fmt_helper():
 def test_places_dates_and_codes_are_written_in_full():
     """The dates of April 2026 became "2.03e+03" once, then "2026"; 59.98 became 60 and the
     county 02139 a number."""
+    assert _full(2005.66301369863) == "2005.66"  # was 2006, a year too late
     assert [_full(x) for x in (41313.25, 41313, 2012.0, 59.98, 2.345, 0.7583412)] == [
         "41,313.25", "41,313", "2012", "59.98", "2.345", "0.758"]
     assert _full(2026.291667, clock=True) == "Apr 2026" and _full(2026.0, clock=True) == "2026"
@@ -311,6 +314,28 @@ def test_render_md_plain_scan_bundle(tmp_path):
     assert _fmt(payload["validation"]["density_p"]) in text
     assert "Method card — LoRD3" in text
     assert re.search(r"\bnan\b|\bNone\b", text) is None
+
+
+def test_a_date_of_birth_is_written_as_a_date(tmp_path):
+    """Dates are counted in years, so a rule from 31 August 2005 on was "birth_date = 2006" in
+    the draft, and the brief asked for laws near 2006."""
+    pytest.importorskip("jinja2")
+    rng = np.random.default_rng(0)
+    days = rng.permutation(np.arange(600) % 365)
+    born = pd.Timestamp("2005-03-01") + pd.to_timedelta(days, unit="D")
+    later = (born >= "2005-08-31").astype(int)
+    df = pd.DataFrame({"starts_later": later, "birth_date": born.strftime("%Y-%m-%d"),
+                       "score": 2 * later + rng.normal(size=600)})
+    df.to_csv(tmp_path / "born.csv", index=False)
+    ds = Dataset.from_csv(tmp_path / "born.csv", treatment="starts_later", outcome="score",
+                          forcing=["birth_date"])
+    report = discover(ds, rng=np.random.default_rng(0), profile=profile(df))
+    bundle = ResultsBundle.from_discover(report, tmp_path / "b", dataset=ds, seed=0)
+    draft = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    brief = research_brief(bundle, tmp_path / "brief.md").read_text(encoding="utf-8")
+    assert "Cutoff center (raw forcing coordinates): birth_date = 31 Aug 2005" in draft
+    assert "a threshold near birth_date = 31 Aug 2005" in brief
+    assert "birth_date = 2" not in draft + brief
 
 
 @pytest.mark.parametrize("fmt", ["md", "latex"])

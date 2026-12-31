@@ -40,7 +40,7 @@ the others are listed, so a bad design never hides a good one.
 | Part | If declared | Else |
 |---|---|---|
 | treatment | the declared columns | every yes/no column |
-| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 6 different values (a cutoff needs 4 on both sides) |
+| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 6 different values (a usable cutoff needs 10 of them, and 4 on both sides) |
 | outcome | the declared columns, always measured | the columns that the intake takes for outcomes, and every yes/no column |
 | fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason |
 
@@ -80,6 +80,12 @@ Then the rows on both sides of the best cutoff are searched again, even if it wa
 pensions that start at 60 for some and at 65 for others are two steps that hide each other. A
 cutoff that turns out to have a neighbour is tested once more without the rows beyond it, and
 its p-value doubles.
+
+**Few values.** School grades from 1 to 9, or a rule from age 65 on in a table of people from 50
+to 66: with fewer than ten different values, or fewer than four on one side, a jump and a slope
+look the same. When nothing else is found these places are searched, too, down to two values on
+a side, and the answer is `inconclusive` with the place and the reason. A single value on one
+side is never named: it is often the zero of everybody without a loan.
 
 **Along several variables together** (`search_across`): LoRD3 itself, because only
 neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
@@ -147,8 +153,11 @@ The place is frozen before any outcome is read. Each outcome gets a straight lin
 sides, triangular weights and a window chosen from the data, among all rows with a value.
 The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), and the
 side with fewer of them gives the degrees of freedom: with 12 rows below a cutoff and 900
-above, the error is only known from the 12. Interval and p-value are corrected for a bend
-that straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
+above, the error is only known from the 12. Where rows with the same value are alike and only
+their averages count, the averages of a side have at least the error of the rows behind them: a
+curve meets three averages exactly, and that shows no error at all. So with ten to twelve values,
+four of them on one side, the interval is often very wide. Interval and p-value are corrected for
+a bend that straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
 divides the jump of the outcome by that of the treatment, with the Anderson-Rubin interval,
 which stays right when the treatment jump is imprecise (audit item 10). The ratio of plain
 means (Wald) ignores every trend; it is kept as a diagnostic without an error.
@@ -173,7 +182,7 @@ the table with `natex.validate.honest.honest_split`; this search does not do it 
 |---|---|
 | `credible` | a usable place, and an outcome that clearly moved |
 | `design` | a usable place, but no measured outcome clearly moved |
-| `inconclusive` | could not be judged: too few rows, a slope that may be a cutoff, a running variable that may be a result |
+| `inconclusive` | could not be judged: too few rows or values, a slope that may be a cutoff, a running variable that may be a result |
 | `null` | no treatment jumps, or a check speaks against the place |
 
 ## How often it is right
@@ -191,6 +200,10 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | people who choose the treatment by skill and motivation | 0 of 60 |
 | 300 sick and healthy people who differ a lot in 6 or 12 blood values | 2 of 120 |
 | trials of 24 to 200 people whose result moves by 3 to 8 standard deviations | 0 of 600 |
+
+Four columns with answers from 1 to 7 beside a lottery: a place is named in 3 of 80 tables, as
+`inconclusive`. A rule with and without exceptions along 6 to 9 values, or from age 64 or 65 on
+in a table of people from 50 to 66, is named in 99 of 100 tables of 600 or 800 rows.
 
 | Tables of two scores, a treatment and its result, nothing declared: usable at the right place | 300 rows | 1000 rows |
 |---|---|---|

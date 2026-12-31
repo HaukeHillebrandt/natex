@@ -260,6 +260,9 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
 
     near = np.abs(x - c) < h
     nx, ny = (center[used], mean[used]) if binary else (x[near], y[near])
+    fitted = bool(np.isfinite(lines).all())
+    if not fitted:  # two values show no line, so the rows are compared as they are
+        lines = [(y[near & side].mean(), 0.0) for side in (x < c, x >= c)]
     # each value is slid along its own line to the cutoff, where the two sides are compared
     slid = [ny[s] - line[1] * (nx[s] - c) for s, line in zip((nx < c, nx >= c), lines)]
     words = ("just before", "just after") if r.kind == "time" else ("just below", "just above")
@@ -268,7 +271,8 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     same_scale(ax, side)
     format_axis(ax.yaxis, v, _measured(v, rows))
     format_axis(side.yaxis, v, "")
-    side.set_title("Moved to the cutoff along the lines", loc="left", color=SOFT_INK)
+    side.set_title("Moved to the cutoff along the lines" if fitted else
+                   "The rows next to the cutoff", loc="left", color=SOFT_INK)
     return fig, (ax, side)
 
 

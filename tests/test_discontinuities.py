@@ -530,6 +530,36 @@ def test_a_score_that_was_rounded_after_the_rule_was_applied(n, step, tmp_path):
                for c in found.diagnostics["caveats"])
 
 
+@pytest.mark.parametrize("name, least, most, cut, exceptions, few", [
+    ("grade", 1, 9, 5, 0.05, "grade has only 9 different values"),
+    ("age", 50, 66, 65, 0.0, "age has only 2 different values from there on")])
+def test_a_rule_that_few_values_show_is_not_denied(
+        name, least, most, cut, exceptions, few, tmp_path):
+    """Everybody from 65 on was insured, in a table of people from 50 to 66. The answer was
+    "no treatment switches at a value of a running variable", in 5 of 5 such tables."""
+    rng = np.random.default_rng(0)
+    x = rng.integers(least, most + 1, 800)
+    insured = ((x >= cut) ^ (rng.random(800) < exceptions)).astype(int)
+    found = look(pd.DataFrame({name: x, "insured": insured, "height": rng.normal(170, 9, 800),
+                               "visits": insured + rng.normal(size=800)}), tmp_path)
+    assert found.status == "inconclusive"
+    assert found.reason.startswith(f"insured may jump at {name} = {cut} (")
+    assert found.reason.endswith(f"but {few}: too few to tell a cutoff from a slope")
+
+
+def test_answers_on_scales_from_one_to_seven_are_no_cutoffs(tmp_path):
+    """Four columns with few values each, and a treatment by lot that moves one of them."""
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        trained = rng.integers(0, 2, 500)
+        df = pd.DataFrame({
+            "trained": trained, "satisfied": (4 + 1.2 * trained + 1.4 * rng.normal(size=500)),
+            "trust": 4 + 1.5 * rng.normal(size=500), "health": 5 + 1.5 * rng.normal(size=500)})
+        df = df.round().clip(1, 7).assign(trained=trained, children=rng.binomial(7, 0.25, 500))
+        found = look(df, tmp_path)
+        assert found.status == "null", found.reason
+
+
 def test_two_variables_that_both_decide_the_treatment_leave_the_question_open(tmp_path):
     """In a small table an outcome can separate the two groups as cleanly as the rule does.
     Nothing in the numbers says which of them came first."""
@@ -715,6 +745,23 @@ def test_a_date_of_birth_is_a_running_variable(tmp_path):
     for found in (look(df, tmp_path), look(asked, tmp_path, roles={"asked_on": "forcing"})):
         assert found.status == "credible" and abs(found.key_numbers["cutoff"] - 1990.5) < 0.05
         assert " = Jul 1990 (0% just below, 100% just above)" in found.reason
+
+
+@pytest.mark.parametrize("first, name", [("1990-08-31", "31 Aug 1990"), ("1990-09-01", "Sep 1990")])
+def test_a_rule_by_day_of_birth_names_the_day(first, name, tmp_path):
+    """A rule for everybody born from 31 August 1990 on was at "born = Aug 1990", which reads
+    as if it began four weeks earlier. The first of a month needs no day."""
+    rng = np.random.default_rng(0)
+    days = rng.permutation(np.arange(800) % 365)
+    born = pd.Timestamp("1990-03-01") + pd.to_timedelta(days, unit="D")
+    later = (born >= first).astype(int)
+    df = pd.DataFrame({"born": born.strftime("%Y-%m-%d"), "later": later,
+                       "income": 2 * later + rng.normal(size=800)})
+    artifacts = {}
+    found = look(df, tmp_path, artifacts=artifacts)
+    assert found.status == "credible"
+    assert f"later jumps at born = {name} (0% just below, 100% just above)" in found.reason
+    assert artifacts["designs"][0]["running_scale"] == "date"  # else the axis says 1990, 1990, 1991
 
 
 def test_a_year_of_birth_hides_no_rule_by_age(tmp_path):

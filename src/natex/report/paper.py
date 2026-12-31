@@ -266,6 +266,7 @@ def _full(x, clock: bool = False) -> str:
         return _fmt(x)
     if clock and x != round(x) and 1800 <= x < 2201:
         return decimal_year_to_date(x).strftime("%b %Y")
+    x = round(x, 2) if abs(x) >= 1000 else x
     return exact_number(x) if is_short(x) else _fmt(x)
 
 
@@ -280,6 +281,8 @@ def _value(x) -> str:
 def _center(cand: dict, summ: dict) -> str:
     """Where the treatment switches, in the units of the running variables."""
     names = list(cand.get("forcing") or [])
+    if len(names) == 1 and summ.get("where"):
+        return summ["where"]  # as the verdict says it; it knows a date from a number
     center = [_full(v) for v in summ.get("center_z") or []]
     if names and len(names) == len(center):
         center = [f"{n} = {v}" for n, v in zip(names, center, strict=True)]
