@@ -17,19 +17,24 @@ Corrected Algorithm 1 (Jakubowski et al., JMLR 2023) per docs/math_audit_final.m
   the method card). natex never uses the paper's uncorrected printed bound.
 
 All geometry lives in Z_std space (the scan's space). Repair never reads y.
+
+:func:`honest_experiments` runs scan and repair so that no row measures a place
+it helped to find; the effects of experiments that did find themselves keep a
+good part of the confounding they are meant to remove.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from natex.data.spec import Dataset
 from natex.estimate.local2sls import EffectEstimate, local_2sls, wald_estimate
-from natex.rdd.lord3 import Discovery, LoRD3Result
+from natex.rdd.lord3 import Discovery, LoRD3Result, lord3_scan
+from natex.validate.honest import honest_split
 from natex.validate.placebo import placebo_tests
 
 
@@ -43,12 +48,13 @@ class QuasiExperiment:
     """
 
     center_index: int  # dataset row index of the accepted center
-    members: np.ndarray  # int row indices: k'-NN ball  ∩ Voronoi cell (center included)
+    members: np.ndarray  # int row indices: k'-NN ball ∩ Voronoi cell, of the measuring rows
     group1: np.ndarray  # bool over members; signed distance >= 0 side (audit 23)
     normal: np.ndarray  # unit normal in Z_std space, frozen from the Discovery
     llr: float  # the discovery LLR that ranked this center
     centroid: np.ndarray  # Z_std[members].mean(axis=0)
     projected_center: np.ndarray  # centroid projected onto the frozen hyperplane
+    half: int = 0  # which half of the rows found it (``honest_experiments``)
 
 
 @dataclass
@@ -58,6 +64,11 @@ class VKNNResult:
     rejected: np.ndarray  # int ranks rejected by the support test
     k_prime: int  # effective k' (clamped to n)
     t_side: int
+
+    @property
+    def n_places(self) -> int:
+        """Distinct places: each half of the rows finds them for the other, mostly the same."""
+        return max(sum(e.half == half for e in self.experiments) for half in (0, 1))
 
 
 def _ordered_candidates(discoveries: Sequence[Discovery], m_prime: int) -> list[Discovery]:
@@ -70,20 +81,20 @@ def _ordered_candidates(discoveries: Sequence[Discovery], m_prime: int) -> list[
 
 
 def _member_sets(
-    Z: np.ndarray, trial: list[Discovery], balls: dict[int, np.ndarray]
+    Z: np.ndarray, rows: np.ndarray, trial: list[Discovery], balls: dict[int, np.ndarray]
 ) -> list[np.ndarray]:
-    """k'-NN ball ∩ Voronoi cell for every center in ``trial`` (acceptance order).
+    """k'-NN ball ∩ Voronoi cell among ``rows``, for every center in acceptance order.
 
     Squared distances use one formula per center so exact geometric ties are
     bitwise ties; ``np.argmin`` then awards the row to the EARLIER-accepted
     center (deterministic tie-break).
     """
-    d2 = np.stack([((Z - Z[int(d.center_index)]) ** 2).sum(axis=1) for d in trial])
+    d2 = np.stack([((Z[rows] - Z[int(d.center_index)]) ** 2).sum(axis=1) for d in trial])
     owner = np.argmin(d2, axis=0)
     out: list[np.ndarray] = []
     for j, d in enumerate(trial):
         ball = balls[int(d.center_index)]
-        out.append(np.sort(ball[owner[ball] == j]))
+        out.append(rows[np.sort(ball[owner[ball] == j])])
     return out
 
 
@@ -101,6 +112,7 @@ def voronoi_knn_repair(
     m_prime: int,
     k_prime: int = 200,
     t_side: int = 30,
+    rows: np.ndarray | None = None,
 ) -> VKNNResult:
     """Forward-stepwise repair of the top-m_prime discoveries into disjoint experiments.
 
@@ -110,15 +122,18 @@ def voronoi_knn_repair(
     including the new one and including the very first -- retains >= t_side
     members on both sides of its frozen hyperplane; otherwise reject the
     candidate and restore the previous index sets. RNG-free by construction.
+
+    ``rows`` limits the members to these rows (default: all). The centers need
+    not be among them.
     """
     Z = dataset.Z_std
-    n = Z.shape[0]
-    kq = min(int(k_prime), n)
+    rows = np.arange(Z.shape[0]) if rows is None else np.sort(np.asarray(rows, dtype=int))
+    kq = min(int(k_prime), rows.size)
     cands = _ordered_candidates(discoveries, m_prime)
 
     balls: dict[int, np.ndarray] = {}
     if cands:
-        tree = cKDTree(Z)  # built once; queries cached per center
+        tree = cKDTree(Z[rows])  # built once; queries cached per center, positions in rows
         for d in cands:
             c = int(d.center_index)
             if c not in balls:
@@ -131,7 +146,7 @@ def voronoi_knn_repair(
     rejected_ranks: list[int] = []
     for rank, cand in enumerate(cands):
         trial = accepted + [cand]
-        trial_members = _member_sets(Z, trial, balls)
+        trial_members = _member_sets(Z, rows, trial, balls)
         if all(
             _both_sides_supported(Z, d, mem, t_side)
             for d, mem in zip(trial, trial_members, strict=True)
@@ -186,6 +201,72 @@ def select_m_prime(
     return int(np.sum(llrs > float(np.quantile(null, level))))
 
 
+def honest_experiments(
+    dataset: Dataset,
+    *,
+    k: int,
+    degree: int = 1,
+    null_max_llrs: np.ndarray | None = None,
+    m_prime: int | None = None,
+    k_prime: int = 200,
+    t_side: int = 30,
+    max_centers: int = 1000,
+    rng: np.random.Generator,
+) -> VKNNResult:
+    """Find places where treatment jumps in one half of the rows, measure them in the other.
+
+    The scan keeps, of all splits of all neighborhoods, those where treatment
+    happens to differ most. For the rows that made this choice, luck is part of
+    the jump; where an unseen trait drives treatment, the same luck is in the
+    outcome, and the local effect drifts back to the plain comparison it is
+    meant to correct (it kept 25 to 45% of the confounding in simulations).
+    Rows that had no part in the choice are free of it. Both halves take both
+    parts, so every row still measures once.
+
+    A place counts when its score exceeds the 95% point of ``null_max_llrs``,
+    the maxima of scans without any jump (:func:`select_m_prime`), or, without
+    these, when it is among the ``m_prime`` best of its half. At most
+    ``max_centers`` neighborhoods per half are scanned, drawn at random. Never
+    reads y. ``QuasiExperiment.half`` tells which half found an experiment.
+    """
+    if null_max_llrs is None and m_prime is None:
+        raise ValueError("pass null_max_llrs, or m_prime for a fixed number of candidates")
+    halves = honest_split(dataset.n, rng=rng)
+    parts = []
+    for half, (find, measure) in enumerate((halves, halves[::-1])):
+        part = Dataset(dataset.df.iloc[find], dataset.spec)
+        if np.ptp(part.T) == 0:  # one half without any treated row: nothing to find in it
+            continue
+        centers = None
+        if find.size > max_centers:
+            centers = np.sort(rng.choice(find.size, max_centers, replace=False))
+        scan = lord3_scan(part, k=min(k, find.size), degree=degree, centers=centers)
+        m = m_prime if null_max_llrs is None else select_m_prime(scan, null_max_llrs)
+        # the half has its own means and spreads: restate its planes in those of the table
+        stretch = _spread(dataset.Z) / _spread(part.Z)
+        moved = [
+            replace(d, center_index=int(find[d.center_index]), members=find[d.members],
+                    normal=d.normal * stretch / np.linalg.norm(d.normal * stretch))
+            for d in scan.discoveries[:m]
+        ]
+        found = voronoi_knn_repair(dataset, moved, m, k_prime, t_side, rows=measure)
+        for e in found.experiments:
+            e.half = half
+        parts.append(found)
+    return VKNNResult(
+        experiments=[e for p in parts for e in p.experiments],
+        accepted=np.concatenate([p.accepted for p in parts]) if parts else np.empty(0, int),
+        rejected=np.concatenate([p.rejected for p in parts]) if parts else np.empty(0, int),
+        k_prime=int(k_prime),
+        t_side=int(t_side),
+    )
+
+
+def _spread(z: np.ndarray) -> np.ndarray:
+    sd = z.std(axis=0)
+    return np.where(sd > 0, sd, 1.0)  # as in Dataset.Z_std
+
+
 _EFFECT_METHODS = {"2sls": local_2sls, "wald": wald_estimate}
 
 
@@ -207,6 +288,16 @@ def experiment_effects(
     return [estimator(dataset, e) for e in result.experiments]
 
 
+def _keep(result: VKNNResult, keep: list[bool]) -> VKNNResult:
+    """The experiments for which ``keep`` holds; ``rejected`` stays the support test's."""
+    mask = np.asarray(keep, dtype=bool)
+    return replace(
+        result,
+        experiments=[e for e, ok in zip(result.experiments, mask, strict=True) if ok],
+        accepted=result.accepted[mask] if mask.size else result.accepted.copy(),
+    )
+
+
 def balance_filter(dataset: Dataset, result: VKNNResult, alpha: float = 0.05) -> VKNNResult:
     """Keep experiments whose covariates are continuous at the boundary.
 
@@ -218,20 +309,18 @@ def balance_filter(dataset: Dataset, result: VKNNResult, alpha: float = 0.05) ->
     ``rejected`` still records support-test rejections only.
     """
     # Issue #34: ``passed`` is None for a VACUOUS battery (nothing testable);
-    # only an actual False — a covariate that jumps — drops the experiment
-    # (``dtype=bool`` would silently coerce None to False).
-    keep = np.asarray(
-        [placebo_tests(dataset, e, alpha=alpha).passed is not False
-         for e in result.experiments],
-        dtype=bool,
-    )
-    return VKNNResult(
-        experiments=[e for e, ok in zip(result.experiments, keep, strict=True) if ok],
-        accepted=result.accepted[keep] if keep.size else result.accepted.copy(),
-        rejected=result.rejected.copy(),
-        k_prime=result.k_prime,
-        t_side=result.t_side,
-    )
+    # only an actual False — a covariate that jumps — drops the experiment.
+    return _keep(result, [placebo_tests(dataset, e, alpha=alpha).passed is not False
+                          for e in result.experiments])
+
+
+def strong_experiments(dataset: Dataset, result: VKNNResult) -> VKNNResult:
+    """Keep experiments with a clear treatment jump (t^2 >= 10) in the rows that measure it.
+
+    Without a jump the ratio of the two jumps, outcome over treatment, is
+    noise around the confounded value. Returns a NEW VKNNResult.
+    """
+    return _keep(result, [not e.weak_instrument for e in experiment_effects(dataset, result)])
 
 
 def experiment_radius(dataset: Dataset, e: QuasiExperiment) -> float:

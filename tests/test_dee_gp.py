@@ -229,3 +229,82 @@ def test_nan_noise_rows_dropped_too():
     gp = HeteroskedasticGP.fit(X, y, noise_var, rng=np.random.default_rng(0))
     assert gp.X.shape[0] == X.shape[0] - 2
     assert gp.fit_report["n_dropped"] == 2
+
+
+# ----------------------------------------------------- the mean is estimated, too
+
+
+def test_fitted_interval_covers_when_only_the_mean_has_to_be_learned():
+    """Six noisy measurements of a flat surface: the 95% interval must cover it.
+
+    The fit used to treat its own estimate of the mean as known. The sd it
+    reported was about 0.01 where the mean of six values with noise 0.5 has an
+    sd of 0.20, and the interval covered the truth in 0.35 of the draws.
+    """
+    rng = np.random.default_rng(1)
+    hits, said = [], []
+    for _ in range(150):
+        X, sd = rng.uniform(-1, 1, (6, 2)), 0.5
+        gp = HeteroskedasticGP.fit(X, 1 + rng.normal(0, sd, 6), np.full(6, sd**2), rng=rng)
+        post = gp.posterior(np.zeros((1, 2)))
+        said.append(np.sqrt(post.var[0]))
+        hits.append(abs(post.mean[0] - 1) <= 1.96 * said[-1])
+    assert np.mean(hits) >= 0.90
+    assert np.median(said) >= 0.5 / np.sqrt(6)
+
+
+def test_known_mean_stays_known():
+    # constructed with a mean, not fitted: far from the data nothing but the prior is left open
+    gp = HeteroskedasticGP(lengthscale=1.0, outputscale=2.0, mean_const=0.0,
+                           X=np.zeros((2, 1)), y=np.ones(2), noise_var=np.ones(2))
+    assert gp.posterior(np.array([[50.0]])).var[0] == pytest.approx(2.0)
+
+
+def test_units_of_the_outcome_do_not_matter():
+    """Effects in dollars or in thousands of dollars: the same surface, the same interval.
+
+    The bounds of the outputscale were absolute (1e-4 to 1e4), so a surface
+    with an sd of 3,000 dollars was forced to be flat.
+    """
+    rng = np.random.default_rng(5)
+    X = rng.uniform(-2, 2, (12, 2))
+    y, noise = np.sin(2 * X[:, 0]) + rng.normal(0, 0.1, 12), np.full(12, 0.01)
+    Xq = rng.uniform(-2, 2, (5, 2))
+    small = HeteroskedasticGP.fit(X, y, noise, rng=np.random.default_rng(0)).posterior(Xq)
+    for unit in (1e-4, 3e3):
+        big = HeteroskedasticGP.fit(X, y * unit, noise * unit**2, rng=np.random.default_rng(0))
+        np.testing.assert_allclose(big.posterior(Xq).mean, small.mean * unit, rtol=1e-4)
+        np.testing.assert_allclose(big.posterior(Xq).var, small.var * unit**2, rtol=1e-3)
+
+
+def test_fitted_loo_leaves_the_mean_open_as_well():
+    rng = np.random.default_rng(3)
+    X = rng.uniform(-2.0, 2.0, size=(8, 2))
+    y, noise = np.sin(X[:, 0]) + rng.normal(0.0, 0.3, size=8), rng.uniform(0.05, 0.2, size=8)
+    gp = HeteroskedasticGP.fit(X, y, noise, rng=rng)
+    brute = 0.0
+    for i in range(8):
+        keep = np.arange(8) != i
+        k_inv = np.linalg.inv(
+            rbf_kernel(X[keep], X[keep], gp.lengthscale, gp.outputscale) + np.diag(noise[keep])
+        )
+        ks = rbf_kernel(X[keep], X[i : i + 1], gp.lengthscale, gp.outputscale)[:, 0]
+        ones = k_inv.sum(axis=0)
+        mean = ones @ y[keep] / ones.sum()
+        mu = mean + ks @ k_inv @ (y[keep] - mean)
+        var = (gp.outputscale - ks @ k_inv @ ks + (1 - ones @ ks) ** 2 / ones.sum()) + noise[i]
+        brute += -0.5 * np.log(2 * np.pi * var) - (y[i] - mu) ** 2 / (2 * var)
+    np.testing.assert_allclose(gp.loo_log_predictive(), brute, rtol=1e-6)
+
+
+def test_variances_and_the_average_need_no_covariance_matrix():
+    X, y, noise_var = _easy_problem()
+    gp = HeteroskedasticGP.fit(X, y, noise_var, rng=np.random.default_rng(0))
+    Xq = np.random.default_rng(1).uniform(-2, 2, (700, X.shape[1]))
+    full, slim = gp.posterior(Xq), gp.posterior(Xq, full_cov=False)
+    assert slim.cov is None
+    np.testing.assert_array_equal(slim.mean, full.mean)
+    np.testing.assert_allclose(slim.var, np.diag(full.cov), atol=1e-10)
+    mean, var = gp.average(Xq)
+    assert mean == pytest.approx(full.mean.mean())
+    assert var == pytest.approx(full.cov.mean(), abs=1e-10)

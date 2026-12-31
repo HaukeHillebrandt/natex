@@ -185,6 +185,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
         r.lead = {
             "row": r.row(), "outcome": v.source, "outcome_scale": v.transform, "time": s.time,
             "unit": r.unit, "effect": e.effect, "ci": e.ci, "checks": d["checks"],
+            "moved": r.moved,
             "headline": f"A {'rise' if e.effect > 0 else 'fall'} in {_the(v, table.rows_are)} once "
                         f"{what} {turns}",
             "sentence": f"{capitalized(what)} {turns} in {r.group} ({r.date}). Afterwards "

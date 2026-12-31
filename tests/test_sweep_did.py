@@ -203,3 +203,15 @@ def test_a_break_shared_by_all_groups_has_no_comparison_group():
     # all move, but one of them more: no group stayed put
     t, y, g = _regions({"East": -3.0, "North": -1.8, "South": -1.8, "West": -1.8})
     assert movers(t, y, g, 6.0, "jump", 3.0, np.random.default_rng(0)) is None
+
+
+@pytest.mark.filterwarnings("error")
+def test_a_group_about_which_nothing_is_known_does_not_hide_who_moved():
+    """Its weight is lost in rounding, and what was left for the others became 0 / 0."""
+    rng = np.random.default_rng(0)
+    t = np.tile(np.arange(12.0), 4)
+    g = np.repeat(["a", "b", "c", "d"], 12)
+    y = rng.normal(0, 1e-3, 48) + 2.0 * ((t >= 6) & (g == "a"))
+    y[g == "d"] = rng.normal(0, 1e7, 12)
+    out = movers(t, y, g, 6.0, "jump", 6.0, np.random.default_rng(0))
+    assert "a" in out.moved and out.still == ["b", "c"] and out.p_value < 0.01

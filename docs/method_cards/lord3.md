@@ -1,89 +1,247 @@
 # Method card — LoRD3 (Local Regression Discontinuity Design Discovery)
 
 **Source:** Herlands, McFowland III, Wilson & Neill, "Automated Local Regression
-Discontinuity Design Discovery" (KDD 2018) + thesis ch. 5 (Herlands 2019 — the extended
+Discontinuity Design Discovery" (KDD 2018) + thesis ch. 5 (Herlands 2019, the extended
 version with the full LLR derivations and the effect-estimation section).
-**Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the audit wins
-every conflict with the printed papers and the released code. **Modules:** `natex.rdd.*`
-(lord3, metrics), `natex.scan.*` (neighborhoods, geometry, statistics, coarse),
-`natex.validate.*` (randomization, placebo, density, honest),
-`natex.estimate.local2sls`. **Backtests:** `tests/backtests/` (test scores, academic
-probation, ED visits; run of record in [docs/status/phase-2.md](../status/phase-2.md)).
+**Governing math:** [docs/math_audit_final.md](../math_audit_final.md): the audit wins
+every conflict with the printed papers and the released code. **Modules:** `natex.discover`,
+`natex.rdd` (roles, search, evidence), `natex.validate` (density, placebo),
+`natex.estimate.local2sls`, on the engine of `natex.sweep` (breaks, local). The paper's own
+scan: `natex.rdd.lord3`, `natex.scan`, `natex.validate.randomization`. **Backtests:**
+`tests/backtests/` (test scores, academic probation, ED visits; run of record in
+[docs/status/phase-2.md](../status/phase-2.md)).
 
 ## What it does
 
-Given `(x, T, y)` with real-valued forcing columns `z ⊆ x`, LoRD3
+A rule gives a treatment to everybody beyond some value: a scholarship from 70 points on, a
+subsidy from age 65 on. People just below and just above that value are nearly alike, so
+what differs between them is the work of the treatment. LoRD3 finds such places without
+being told where they are: it searches for values at which a TREATMENT jumps although its
+smooth background does not.
 
-1. **fits** one smooth global treatment model `T_i = f(x_i) + eps_i` (polynomial
-   background; heteroskedastic Normal residual model for real-valued `T`, Bernoulli
-   log-odds model for binary `T`) — reading only `(x, T)`, never `y`;
-2. **scans** the k-nearest neighborhood (distances in standardized `z`) of every data
-   point, bisecting each neighborhood with the k−1 hyperplanes through its center and
-   scoring each bisection by the LLR of a two-group mean/odds-shift alternative
-   against a single-shift null; discoveries are ranked by max LLR, and the
-   responsible forcing columns are read off the normalized hyperplane normal (the
-   forcing-variable influence statistic);
-3. **validates**: fitted-null randomization calibration of the max LLR, local
-   intercept-continuity placebo tests on the remaining covariates (Holm-corrected),
-   and a density falsification test on the signed distance along the frozen
-   discovered normal;
-4. **estimates** the local effect at the discovered boundary with frozen
-   side-indicator 2SLS (HC1 errors) plus a non-parametric Wald ratio, with
-   first-stage diagnostics (jump, t, weak-instrument flag) always on.
+`natex discover`, `natex survey` and `natex.discover.discover()` ask four questions in this
+order, each with all rows that have the values it needs:
 
-## Corrected math (audit items in parentheses)
+1. **Where does a treatment jump?** Every treatment is searched along every running
+   variable, alone and together with others. Declared outcomes are kept away from this
+   search, so nothing that happens to them can change what is found.
+2. **Could rows have chosen their side?** Then the number of rows jumps there, too.
+3. **What else jumps there?** What somebody declared as fixed before the treatment must
+   not. Any other column that jumps is only listed: it may be an effect of the treatment,
+   and a larger effect must never make a design less credible.
+4. **By how much does each outcome jump?** With an interval, and a p-value corrected over
+   all outcomes.
 
-* **+1-rank Monte Carlo p-values, never "exact"** (item 1): the randomization test is
-  a parametric bootstrap against the fitted null — each replica redraws `T*` from the
-  fitted model and reruns the full scan. natex states this honestly and offers an
-  honest discovery/estimation split (`natex.validate.honest`) as the primary
-  post-selection guarantee.
-* **Bernoulli nulls are drawn as Bernoulli(p̂) directly** (item 2): the released
-  generator thresholds a Gaussian at a uniform draw, whose success probability is not
-  p̂ (≈ .176 instead of .1 at p̂ = .1, σ̂ = .3).
-* **Placebo tests use local intercept-continuity contrasts** (item 3): the printed
-  side-mean contrasts are nonzero for any smooth covariate even under a valid design,
-  so they mechanically reject; natex fits side-specific trends and tests intercept
-  equality at the cutoff, Holm-corrected across covariates.
-* **Frozen side-indicator 2SLS replaces the printed group instrument** (item 4): Eq
-  5.14's `W = T − μ` strips the exogenous jump and keeps the endogenous residual —
-  inconsistent under the paper's own DGP. First-stage relevance is never inferred
-  from a high residual LLR (item 10): the first-stage jump, its t, and a
-  weak-instrument flag accompany every estimate.
-* **Density test on the frozen geometry only** (item 6): oblique projection can hide
-  or manufacture density jumps, and search-selected geometry invalidates fixed-cutoff
-  critical values; natex runs the test on the signed distance along the *frozen*
-  discovered normal and documents it as a falsification test only.
-* **Legacy outputs are not parity ground truth** (implementation landmines, items
-  20–24): the released code indexes *reverse* neighbors when estimating per-point
-  residual spread (item 20 — variable-size, possibly singleton sets that collapse to
-  the floor), drops sharp pure-group splits (natex scores them with the boundary
-  likelihood supremum, item 21), and applies an absolute 1e-6 floor to the residual
-  spread (natex uses a data-scaled floor, item 24). Do not treat legacy scan output
-  as ground truth in parity tests.
-* **Printed-equation typos absorbed** (adjudicated typo list): the `γ_r x^R`
-  polynomial exponent is `x^r` (the typo repeats in the KDD paper and both thesis
-  chapters — confirmed by 576-dpi rendering); Eq 5.18's union is an intersection;
-  Eq 5.21 (binary-treatment DGP, = KDD Eq 21) has two defects — `Logit` must be
-  the inverse logit (a raw linear index is not a probability), and the odds
-  multiplier `μᵢ = exp(±ζ/2)` must enter the linear predictor as
-  `log μᵢ = ±ζ/2`, not `+μᵢ` (Codex sharpening). `natex.data.synthetic`
-  implements the additive log-odds shift.
+Every place gets its own checks and its own effects. The verdict is that of the best place;
+the others are listed, so a bad design never hides a good one.
 
-## Hyperparameters and defaults
+## Which columns take part
 
-| Parameter | Default | Notes |
+| Part | If declared | Else |
 |---|---|---|
-| `k` | 50 | neighborhood size; the scan scores every point's kNN in standardized `z`. |
-| `q` | 99 | fitted-null replicas; p = (1 + #{replica max LLR ≥ observed}) / (q + 1). |
-| `degree` | 1 | polynomial order of the background model `f`. |
-| `coarse` | off | two-stage coarse-to-fine scan for large n (subsample `n_coarse` = 2000). |
+| treatment | the declared columns | every yes/no column |
+| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 20 different values |
+| outcome | the declared columns, always measured | the columns that the intake takes for outcomes, and every yes/no column |
+| fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason |
 
-## Conventions and failure paths (documented, never silent)
+Not searched, and listed with the reason under `searched.excluded`: declared outcomes; rounded
+or rescaled copies of another running variable; and, unless declared as running variable,
+ids, record numbers and calendar time (everything before a date is compared with everything
+after it, which is the interrupted time series of `natex sweep`).
 
-1. **Hyperplane tie convention** (item 23): the neighborhood center lies on every
-   candidate hyperplane; membership is explicit — signed distance ≥ 0 ⇒ group 1.
-2. **Failure paths**: a neighborhood that cannot be scored is skipped and reported;
-   missing statistics serialize to JSON null, never 0.0 (house rule).
-3. **One rng**: a single `numpy.random.Generator` flows through every stochastic call
-   (scan, null replicas, estimation), so runs replay bitwise given the seed.
+Never reported as an effect or used as a placebo: the treatment in other words (another
+coding, another unit, or its amount, which is the same in every untreated row), and columns
+that are computed from the running variable, like its logarithm, an age group or the
+distance to the cutoff. Their neighbours agree perfectly, so nothing scatters with which a
+jump could be compared.
+
+## How a place is found
+
+**Along one variable** (`search_along`): the calibrated scanner of `natex.sweep`. It tries
+every cutoff that leaves 3% of the rows (10 to 40) and 4 different values on both sides,
+with all rows and a smooth background as flexible as the data ask for. Rows with equal
+values stay together, so whole-number scores work. The best cutoff is compared with the
+best cutoffs of at least 199 tables drawn from the background, each searched in the same
+way. A yes/no treatment must also beat the steepest smooth selection: an S-shaped curve from
+0 to 100%, and a climb from one level to another within a fifth of the range. Then the rows
+on both sides of a cutoff are searched again; when nothing is found in all rows, each half
+is searched on its own.
+
+**Along several variables together** (`search_across`): LoRD3 itself, because only
+neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
+border on a map) or present in one corner only. Different from the paper: neighbourhoods of
+k, 2k, 4k, ... rows instead of one size, so that larger tables show smaller jumps; a
+background of curves and their products instead of a plane, chosen by AICc, and a curved
+surface inside each neighbourhood; one calibration for the best of all centres, sizes and
+directions. Cutoffs of single variables belong to the background, so a second variable
+cannot find them again. Tried are all pairs of the first four running variables and all
+variables together.
+
+**A rule without exception** needs no background: the cutoff, or the straight boundary, is
+read off, and p is the chance that treated and untreated rows in random order separate that
+cleanly. Such a rule decides every row, so all other places of the same treatment are
+explained by it.
+
+**What counts as one observation.** Ten rows of a firm with one treatment are one firm, not
+ten rows. The unit is the declared one, else the column of names or codes that the treatment
+follows. Clinics that merely differ in how often they treat are respected to the degree to
+which their patients are alike, wherever a neighbourhood would hold a few clinics only.
+
+**Correction.** All places that were tested, in all configurations, enter one correction
+(Benjamini-Hochberg, 5%). The p-value of a place comes from its rank among the drawn tables
+(+1 rule), or from an exponential tail fitted to them when it is small. `p_value` is
+corrected for the search inside one configuration, `p_corrected` for the whole table.
+
+## The checks
+
+| Question | Speaks against the design | Cannot tell |
+|---|---|---|
+| Is it a cutoff at all? | a smooth curve describes it as well, or the treatment jump is below √10 = 3.2 times its error: `inconclusive` | |
+| Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%: `null` | a doubling would have been missed, or values are guessed and pile up at round numbers |
+| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | hardly a row lies near the cutoff although many lie on both sides, or the number of rows fits such a shift: `inconclusive`, with the advice to declare it | |
+| Is it a place of its own? | the running variable itself changes at a better place of the same treatment, so it is a result of the treatment or of its rule; or the same boundary was found with fewer variables: `null` | |
+| Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
+
+"Cannot tell" neither helps nor harms; it is listed under the caveats. All of these can
+speak against a design, none can prove it (audit item 6).
+
+## The effects
+
+The place is frozen before any outcome is read. Each outcome gets a straight line on both
+sides, triangular weights and a window chosen from the data, among all rows with a value.
+The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), which
+keeps them honest in small samples; interval and p-value are corrected for a bend that
+straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
+divides the jump of the outcome by that of the treatment, with the Anderson-Rubin interval,
+which stays right when the treatment jump is imprecise (audit item 10). The ratio of plain
+means (Wald) ignores every trend; it is kept as a diagnostic without an error.
+
+No rows are held back for this: on planted effects the intervals cover the truth in 94 to
+96% of tables. Whoever wants discovery and estimation on different rows (audit §3) divides
+the table with `natex.validate.honest.honest_split`; this search does not do it by itself.
+
+## The verdict
+
+| Status | Means |
+|---|---|
+| `credible` | a usable place, and an outcome that clearly moved |
+| `design` | a usable place, but no measured outcome clearly moved |
+| `inconclusive` | could not be judged: too few rows, a slope that may be a cutoff, a running variable that may be a result |
+| `null` | no treatment jumps, or a check speaks against the place |
+
+## How often it is right
+
+Simulated tables with fixed seeds; "usable" is `credible` or `design`.
+
+| Tables of 600 rows without any cutoff | Called usable |
+|---|---|
+| coin flips and unrelated numbers (also with 150 rows) | 1 of 180 |
+| treatment and illness that become likelier with age, trends in all other columns | 11 of 200 |
+| guessed ages, rounded incomes | 2 of 120 |
+| patients of 40 clinics that differ in how often they treat, or treated by whole clinics | 1 of 120 |
+| 30 regions over 20 years with a law that starts at different times | 1 of 60 |
+| people who choose the treatment by skill and motivation | 0 of 60 |
+
+| Tables with a cutoff | 300 rows | 1000 rows |
+|---|---|---|
+| treated share jumps by 30 points: usable | 7% | 47% |
+| by 50 points | 37% | 93% |
+| by 80 points | 89% | 100% |
+| by 80 points across an oblique line in two variables | 63% | 100% |
+| by 80 points in one corner, or inside a circle | 26% | 80%, 94% |
+
+| At a known cutoff | 300 rows | 1000 rows |
+|---|---|---|
+| outcome without an effect reported as moved | 4% | 6% |
+| effect of 1 standard deviation found | 53% | 94% |
+| 95% interval covers the truth | 94 to 96% | 94 to 96% |
+| column fixed before the treatment, wrongly accused | 3% | 4% |
+| the same column shifted by 0.5 or 1 standard deviation, noticed | 26%, 76% | 78%, 99% |
+| honest rows accused of choosing their side | 2 to 13% | 2 to 7% |
+| half of the rows within a tenth of the range moved across, noticed | 68% | 100% |
+
+A table of 600 rows takes about a second, one of 100,000 rows with 48 configurations about a
+minute.
+
+## Where it is weak
+
+* **Very steep smooth selection.** When the chance of treatment climbs from 20 to 80% within
+  15% of the range, 12 to 18% of tables get a cutoff; within 10% of the range 16% of tables
+  with 300 rows and 47% with 1500. Look at the figure.
+* **Small jumps in small tables**, two moderate steps in one variable, and corners need about
+  1000 rows. Many are then reported as `inconclusive`: a slope may describe them.
+* **Few units.** A rule for whole schools that raises results by two standard deviations of
+  the school means is noticed in 22, 59 and 87% of tables with 40, 80 and 160 schools.
+* **Cutoffs that differ between groups** (another threshold in every state) are not found in
+  the pooled table. Search each group by itself.
+* **Columns that nobody declared.** An outcome can then be searched as a running variable, and
+  an honest rule is doubted in up to 5% of tables because hardly a row happens to lie at its
+  cutoff. Declaring outcomes, running variables and what was fixed before the treatment
+  settles both.
+* **The row count check** cannot tell in most tables with fewer than 300 rows and never where
+  values are guessed. It accuses 22 to 30% of honest tables when the most common value lies
+  right beside the cutoff.
+* **An outcome that itself climbs very steeply** at the cutoff (four standard deviations within
+  an eighth of one of the running variable) looks like a jump in 7 to 12% of small tables.
+* **Many outcomes.** The correction lets about one in twenty of the outcomes listed as moved be
+  chance.
+
+## The paper's own scan
+
+`lord3_scan` with `randomization_test`, `local_2sls` and `wald_estimate` is the method as
+published, with the corrections below. It serves the replications in `tests/backtests/`,
+DEE, and `natex discover --design lord3` (with `--degree`, `--coarse`, `--n-coarse`). It
+uses one neighbourhood size k and one global model of the treatment. Therefore more rows do
+not show smaller jumps, a wavy background can pass for a cutoff, and running variables with
+few different values often give nothing, because rows that tie with the centre all fall on
+one side. The logistic background is shrunk (ridge penalty): without that it would follow a
+rule without exceptions exactly, and every drawn table would be a copy of the data. The
+price is a gap that can look like a cutoff when selection is steep.
+
+### Corrected math (audit items in parentheses)
+
+* **p-values are never "exact"** (item 1): the test draws treatments from a fitted
+  background, a parametric bootstrap, and repeats the full scan on each; p = (1 + number of
+  drawn maxima at or above the observed one) / (Q + 1).
+* **Yes/no treatments are drawn with their own chance p̂** (item 2): the released generator
+  thresholds a Gaussian at a uniform draw, whose success probability is not p̂ (about .176
+  instead of .1 at p̂ = .1, σ̂ = .3).
+* **Placebo tests compare intercepts, not means** (item 3): the printed side means differ
+  for any smooth covariate even under a valid design; here both sides have a trend.
+* **The frozen side of the cutoff is the instrument** (item 4): `W = T − μ` of Eq 5.14
+  removes the exogenous jump and keeps the endogenous residual, so it is inconsistent in the
+  paper's own model. The strength of the treatment jump is measured, never inferred from a
+  high LLR (item 10).
+* **The row count check uses the frozen boundary** (item 6): an oblique projection can hide
+  or create jumps in the number of rows, so it can only speak against a design.
+* **Old outputs are no ground truth** (items 20–24): the released code takes *reverse*
+  neighbours for the residual spread of a point (20), drops splits with a pure side (natex
+  scores them with the supremum of the likelihood, 21), lets its root search run away when a
+  chance is close to 0 or 1 (natex keeps it in a fixed bracket, 22) and puts an absolute
+  floor of 1e-6 under the spread (natex scales it with the data, 24). The centre of a
+  neighbourhood lies on every candidate boundary and counts as above: signed distance ≥ 0 is
+  group 1 (23).
+* **Printing errors in the papers**: the exponent of the polynomial term `γ_r x^R` is `x^r`
+  (KDD paper and both thesis chapters); the union in Eq 5.18 is an intersection; in Eq 5.21
+  (= KDD Eq 21) `Logit` must be the inverse logit, and the multiplier `μᵢ = exp(±ζ/2)` enters
+  the linear predictor as `log μᵢ = ±ζ/2`, not as `+μᵢ`. `natex.data.synthetic` implements
+  the shift in log-odds.
+
+## Defaults
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `k` | 50 | smallest neighbourhood of the search over several variables; the only size of `lord3_scan` |
+| `q` | 99 | drawn tables of `lord3_scan`; the other searches draw at least 199, and four times as many when p is small |
+| places tested per configuration | up to 18, 6 | along one variable, along several |
+| pairs | first 4 running variables | all variables are still searched alone and all together |
+| rows of a search over several variables | 5000 | larger tables are represented by a random sample |
+| `max_configs` | no limit | configurations beyond it are listed as `skipped_budget` |
+| `degree`, `coarse` | 1, off | `lord3_scan` only |
+
+## Conventions
+
+1. What could not be tested is listed with the reason (`not_tested`, `searched.excluded`,
+   `skipped`); its numbers are missing (null in JSON), never 0.
+2. One `numpy.random.Generator` flows through every random step, so a run replays bit for
+   bit from its seed.

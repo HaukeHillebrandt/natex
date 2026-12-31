@@ -7,21 +7,25 @@ import os
 import shutil
 import tempfile
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
+from textwrap import fill
 
 import numpy as np
 import pandas as pd
 import typer
 
-from natex.data.parse import read_value
+from natex.data.levels import in_numbers
+from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
-from natex.data.spec import Dataset
+from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
-from natex.dee.vknn import select_m_prime
+from natex.dee.vknn import honest_experiments, strong_experiments
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import build_panel
 from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.discover import DiscoverReport
 from natex.discover import discover as run_discover
 from natex.estimate.local2sls import local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
@@ -285,16 +289,20 @@ def survey(
         help="scan-attempt budget across configurations; the remainder is "
              "listed as skipped_budget, never dropped",
     ),
+    replicas: int = typer.Option(499, help="bootstrap replicas behind each p-value of the search"),
+    workers: int = typer.Option(
+        0, help="processes of the search; 0 uses every CPU (results do not depend on it)"
+    ),
 ):
-    """One-command systematic design survey: run the dataset against ALL seven
-    method families (rdd, did, kink, iv, sc, bunching, dee) and write one
-    visual report with an applicability verdict per family.
+    """One table, everything natex can do: the exhaustive search of `natex sweep`,
+    then a verdict from each of the seven method families (rdd, did, kink, iv,
+    sc, bunching, dee) with what you declare here.
 
-    Writes OUT/survey.json, OUT/report.md (always) and OUT/report.html (with
-    the [report] extra), per-family details under OUT/families/ and the
-    stage-0 analyst artifacts under OUT/intake/. Failed families are a
-    recorded outcome, not a CLI failure — exit 0 whenever survey.json was
-    written.
+    Writes OUT/report.html and OUT/report.md, which open with the figure of the
+    clearest finding, OUT/survey.json with everything on the page, details per
+    family under OUT/families/ and what the analyst step understood under
+    OUT/intake/. A family that stops with an error is recorded as such; the exit
+    code is 0 whenever survey.json was written.
     """
     cutoffs = _parse_col_value_pairs(cutoff, "--cutoff")
     thresholds = _parse_col_value_pairs(threshold, "--threshold")
@@ -307,7 +315,9 @@ def survey(
     named = {"--time": [time], "--unit": [unit], "--treatment": [treatment], "--outcome": outcome or []}
     for option, columns in named.items():
         for column in columns:
-            if column is not None and column not in header.columns:
+            if column is None or column in header.columns:
+                continue
+            if column not in typed_frame(header)[0].columns:  # which makes "tier = gold"
                 typer.echo(f"{option}: no column {column!r} in {csv}")
                 raise typer.Exit(code=2)
     guidance = _make_backend(
@@ -319,18 +329,36 @@ def survey(
             budget[key] = value
     if max_configs is not None:
         budget["max_configs"] = max_configs
-    res = run_survey(
-        csv, context=context, guidance=guidance, rng=np.random.default_rng(seed),
-        out_dir=out, budget=budget or None, time=time, unit=unit,
-        cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
-        thresholds=thresholds or None, treatment=treatment, outcomes=outcome or None, seed=seed,
-    )
+    try:
+        res = run_survey(
+            csv, context=context, guidance=guidance, rng=np.random.default_rng(seed),
+            out_dir=out, budget=budget or None, time=time, unit=unit,
+            cutoffs=cutoffs or None, instruments=list(instrument or []) or None,
+            thresholds=thresholds or None, treatment=treatment, outcomes=outcome or None, seed=seed,
+            replicas=replicas, workers=_cpus(workers),
+        )
+    except ValueError as exc:  # something declared that the table does not have
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
+    if res.search is not None:
+        typer.echo(res.search["summary"])
+        _echo_findings((f["grade"], f["headline"]) for f in res.search["findings"])
     for name, fam in res.families.items():
-        typer.echo(f"{name:<9}{fam.status:<12}{fam.reason[:70]}")
+        typer.echo(fill(fam.reason, 110, initial_indent=f"{name:<10}{fam.status:<14}",
+                        subsequent_indent=" " * 24))
     for note in res.coverage.get("notes", []):
         typer.echo(f"note: {note}")
     typer.echo(f"report: {out / (res.report_html or res.report_md)}")
     typer.echo(f"survey: {out / 'survey.json'}")
+
+
+def _cpus(workers: int) -> int:
+    return workers if workers > 0 else (os.cpu_count() or 1)
+
+
+def _echo_findings(findings: Iterable[tuple[str, str]]) -> None:
+    for grade, headline in findings:
+        typer.echo(f"  [{grade}] {headline}")
 
 
 def _parse_known_cutoffs(items: list[str] | None) -> list[tuple[str, str, str | None]]:
@@ -354,12 +382,20 @@ def sweep(
     out: Path = typer.Option(Path("out/sweep"), help="output directory"),
     about: str = typer.Option("", help="one sentence describing the data, for the report"),
     rows: str = typer.Option("rows", help="what one row is, in the plural: patients, models"),
+    units: str = typer.Option(
+        None, help="what every numeric column is, in tables like 'Year, Ohio, Iowa, ...': state"
+    ),
     ignore: list[str] = typer.Option(None, "--ignore", help="column to leave out (repeatable)"),
+    outcome: list[str] = typer.Option(
+        None, "--outcome", help="look only for breaks in this column (repeatable; default: every "
+        "column): fewer questions, so weaker effects can be seen"
+    ),
     at: list[str] = typer.Option(
         None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
     ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, its, did, policy, density, arrivals (repeatable)"
+        None, "--design", help="only these: rd, its, did, policy, waves, density, arrivals "
+        "(repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),
@@ -384,10 +420,11 @@ def sweep(
     if not files:
         typer.echo("no tables found")
         raise typer.Exit(code=2)
-    workers = workers if workers > 0 else (os.cpu_count() or 1)
+    workers = _cpus(workers)
     results, failed = [], {}
     for f in files:
-        options = {"about": about, "rows": rows, "ignore": list(ignore or []), "at": known,
+        options = {"about": about, "rows": rows, "units": units, "ignore": list(ignore or []),
+                   "at": known, "targets": list(outcome) if outcome else None,
                    "designs": list(design) if design else None, **f.options}
         try:
             df = read_table(f.path)
@@ -398,14 +435,15 @@ def sweep(
         try:
             res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
                             max_findings=max_findings, workers=workers, name=f.name, **options)
-        except ValueError as exc:  # a cutoff in a column that does not exist
-            typer.echo(f"{f.name}: --at: {exc}")
+        except ValueError as exc:  # a column that does not exist, no dates
+            option = "--units" if "dates" in str(exc) else (
+                "--outcome" if "no usable column" in str(exc) else "--at")
+            typer.echo(f"{f.name}: {option}: {exc}")
             raise typer.Exit(code=2) from None
         results.append(res)
         typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
                    f"{len(res.findings)} findings")
-        for found in res.findings:
-            typer.echo(f"  [{found.grade}] {found.headline}")
+        _echo_findings((found.grade, found.headline) for found in res.findings)
     if not results:
         raise typer.Exit(code=2)
     page = write_report(results, out, failed=failed, workers=workers)
@@ -491,23 +529,74 @@ def _discover_plan(
     if fallback_inference is not None:
         budget["fallback_inference"] = fallback_inference
     # The intake profile drives exhaustive role enumeration (every treatment
-    # x forcing pair, coverage recorded) and every scanned boundary is
-    # estimated against every candidate outcome; only prep-plan-declared
-    # outcomes are reserved from the forcing space.
+    # x forcing pair, coverage recorded) and every design is measured against
+    # every candidate outcome; the prep plan's roles are declarations.
     rep = run_discover(
         ds, design=plan_design, guidance=guidance, search_plan=report.search_plan,
         rng=np.random.default_rng(seed), budget=budget, out=out,
         profile=report.profile, outcome_candidates=report.outcome_candidates(ds.df_input),
-        known_outcomes=report.known_outcomes(),
+        known_outcomes=report.known_outcomes(), roles=report.prep_plan.column_roles,
     )
+    _finish_discover(rep, out, ds, report, seed)
+
+
+def _dataset(csv: Path, **roles) -> Dataset:
+    """The table with its roles; a column that is missing or cannot be used ends the command."""
+    try:
+        return Dataset.from_csv(csv, **roles)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
+
+
+def _discover_rdd(
+    csv: Path, *, treatment: str, outcome: str | None, forcing: list[str],
+    covariates: list[str], k: int, q: int, seed: int, out: Path,
+) -> None:
+    """Direct CSV mode: the search and the verdict of ``natex survey`` for one treatment.
+
+    With ``forcing`` only the named running variables are searched, alone and together;
+    otherwise every one that the intake finds. ``covariates`` limits the table to the
+    named columns.
+    """
+    frame, _ = typed_frame(pd.read_csv(csv))
+    missing = [c for c in (treatment, outcome, *forcing, *covariates)
+               if c and c not in frame.columns]
+    if missing:
+        typer.echo(f"columns not in {csv}: {', '.join(missing)}")
+        raise typer.Exit(code=2)
+    try:
+        treatment, outcome = (c and in_numbers(c, frame) for c in (treatment, outcome))
+        if covariates:
+            frame = frame[[c for c in frame.columns
+                           if c in {treatment, outcome, *forcing, *covariates}]]
+        ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
+                                        covariates=[]))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
+    rng = np.random.default_rng(seed)
+    intake, found = None, {}
+    if not forcing:
+        intake = run_study(frame, rng=rng)
+        found = {"profile": intake.profile, "known_outcomes": set(),
+                 "outcome_candidates": intake.outcome_candidates(frame),
+                 "roles": {treatment: "treatment"} | ({outcome: "outcome"} if outcome else {})}
+    rep = run_discover(ds, design="rdd", rng=rng, budget={"k": k, "q": q}, out=out, **found)
+    params = {"treatment": treatment, "outcome": outcome, "forcing": forcing,
+              "covariates": covariates, "k": k, "q": q, "seed": seed, "csv": str(csv)}
+    _finish_discover(rep, out, ds, intake, seed, params)
+
+
+def _finish_discover(
+    rep: DiscoverReport, out: Path, ds: Dataset, intake: IntakeReport | None, seed: int,
+    params: dict | None = None,
+) -> None:
+    """Save the report and the results bundle that ``paper`` and ``brief`` read, and say
+    what was found."""
     path = rep.save(out)
-    # Issue #2: also save the full ResultsBundle — seed, natex version, the
-    # prepared dataset's data block and the intake provenance — so paper/brief
-    # stop rendering "seed —" / "No dataset metadata was recorded".
-    # discover_report.json above stays: it is a documented output and the
-    # compat load path for pre-bundle directories.
     bundle_path = ResultsBundle.from_discover(
-        rep, out, dataset=ds, intake=report, seed=seed
+        rep, out, dataset=ds, intake=intake, seed=seed, params=params
     ).save()
     s = rep.searched
     typer.echo(
@@ -516,13 +605,18 @@ def _discover_plan(
     )
     best = rep.best()
     if best is None:
-        typer.echo(f"no configuration scanned successfully; report: {path}")
-        raise typer.Exit(code=1)
-    typer.echo(
-        f"best: {_candidate_line(best.candidate)}  "
-        f"llr={best.llr:.2f}  p={best.p_value:.3f}"
-    )
+        typer.echo("no configuration scanned successfully")
+    else:
+        corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.2g}"
+        typer.echo(
+            f"best: {_candidate_line(best.candidate)}  "
+            f"llr={best.llr:.2f}  p={best.p_value:.2g}{corrected}"
+        )
+    if rep.status is not None:
+        typer.echo(f"{rep.status}: {rep.reason}")
     typer.echo(f"report: {path}")
+    if best is None:
+        raise typer.Exit(code=1)
     typer.echo(f"results: {bundle_path}")
 
 
@@ -545,11 +639,16 @@ def discover(
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
-    degree: int = typer.Option(1, help="background polynomial degree of the treatment model"),
+    degree: int = typer.Option(
+        1, help="background polynomial degree of the treatment model (did, lord3)"
+    ),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
-                                help="coarse-to-fine scan (large datasets)"),
-    n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size"),
-    design: str = typer.Option("rdd", help="rdd (LoRD3 scan) | did (SuDDDS panel scan)"),
+                                help="coarse-to-fine scan of large tables (--design lord3)"),
+    n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size (lord3)"),
+    design: str = typer.Option(
+        "rdd", help="rdd (cutoffs, with the verdict of `natex survey`) | did (SuDDDS panel "
+                    "scan) | lord3 (the scan of the LoRD3 paper with fixed --k, one test)"
+    ),
     time: str = typer.Option(None, help="panel time column (required for --design did)"),
     unit: str = typer.Option(None, help="panel unit column (optional; --design did)"),
     bins: int = typer.Option(4, help="quantile bins per numeric covariate (--design did)"),
@@ -591,12 +690,14 @@ def discover(
     ),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
-    """Scan for natural experiments: LoRD3 RDD scan or SuDDDS DiD scan, with
-    the validation battery and honest effect estimates.
+    """Search one table for natural experiments: cutoffs of a treatment (rdd; one running
+    variable or several, the latter with LoRD3) or its adoption by a group (did), with
+    checks and effect estimates.
 
     Requires CSV + --treatment, or --plan intake_report.json from `natex study`
     (plan candidates scan first, the exhaustive remainder runs within budget).
-    Writes OUT/results.json; plan mode also writes OUT/discover_report.json.
+    Writes OUT/results.json, and for rdd and with --plan also OUT/discover_report.json
+    and OUT/discover_report.md.
     """
     if fallback_inference not in ("none", "permutation"):
         typer.echo(
@@ -633,9 +734,17 @@ def discover(
             "(or --plan intake_report.json from `natex study`)"
         )
         raise typer.Exit(code=2)
-    if design not in ("rdd", "did"):
-        typer.echo(f"--design must be 'rdd' or 'did', got {design!r}")
+    if design not in ("rdd", "did", "lord3"):
+        typer.echo(f"--design must be 'rdd', 'did' or 'lord3', got {design!r}")
         raise typer.Exit(code=2)
+    if design == "rdd":
+        _discover_rdd(
+            csv, treatment=treatment, outcome=outcome,
+            forcing=forcing.split(",") if forcing else [],
+            covariates=covariates.split(",") if covariates else [],
+            k=k, q=q, seed=seed, out=out,
+        )
+        return
     if design == "did":
         _discover_did(
             csv, treatment=treatment, outcome=outcome, forcing=forcing,
@@ -645,13 +754,14 @@ def discover(
             fallback_inference=fallback,
         )
         return
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
         # Issue #35: --covariates/--dims restricts the scan space; the spec
         # still auto-unions any explicit forcing back in (issue #39).
         covariates=covariates.split(",") if covariates else "auto",
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
     coarse_block, geometry, search = None, None, None
     if coarse:
@@ -686,7 +796,7 @@ def discover(
                               geometry=geometry, search=search)
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
-    dens = density_test(ds, top)
+    dens = density_test(ds, top, rng)
     effects = {}
     if ds.y is not None:
         for est in (local_2sls(ds, top), wald_estimate(ds, top)):
@@ -1026,7 +1136,7 @@ def debias(
     k: int = typer.Option(50, help="scan neighborhood size"),
     degree: int = typer.Option(1, help="background polynomial degree of the treatment model"),
     m_prime: int = typer.Option(25, "--m-prime",
-                                help="top-LLR candidates offered to the VKNN repair"),
+                                help="top-LLR candidates each half offers to the VKNN repair"),
     q_null: int = typer.Option(0, "--q-null",
                                help="> 0: select M' from a Q=q-null fitted-null Monte Carlo"),
     k_prime: int = typer.Option(250, "--k-prime", help="k'-NN ball size per experiment"),
@@ -1038,49 +1148,51 @@ def debias(
 ):
     """DEE debiasing: scan -> VKNN repair -> local 2SLS -> GP debiasing.
 
-    Runs the LoRD3 scan, repairs the top M' candidates into disjoint
-    quasi-experiments, estimates local effects, cross-fits the observational
-    T-learner (audit 9), fits the bias/direct GP surfaces, and writes
-    ``out/dee_result.json`` with the model weights, the per-experiment effects
-    table, raw/debiased/direct/mixture predictions (mean + sd) on a
-    ``grid``-per-dimension query lattice spanning the observed forcing ranges,
-    and the pipeline diagnostics. NaN values are serialized as null, never 0.
+    Runs the LoRD3 scan in one half of the rows, repairs its top M' candidates
+    into disjoint quasi-experiments and estimates their local effects in the
+    other half, and the other way round, so that no row measures a place it
+    helped to find. Then cross-fits the observational T-learner (audit 9), fits
+    the bias/direct GP surfaces, and writes ``out/dee_result.json`` with the
+    model weights, the per-experiment effects table, the average effect over
+    the observed rows with its interval, raw/debiased/direct/mixture
+    predictions (mean + sd) on a ``grid``-per-dimension query lattice spanning
+    the observed forcing ranges (on at most 500 observed rows when the lattice
+    would exceed 20,000 points), and the pipeline diagnostics. NaN values are
+    serialized as null, never 0.
     """
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
         raise typer.Exit(code=2)
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
-    res_scan = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    null = None
     if q_null > 0:
-        rand = randomization_test(
-            ds, res_scan, Q=q_null, rng=rng, scan_kwargs={"k": k, "degree": degree}
-        )
-        m_prime_used = select_m_prime(res_scan, rand.null_max_llrs)
-    else:
-        m_prime_used = int(m_prime)
-    # query lattice: `grid` points per forcing dim spanning the observed range
-    axes = [np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), grid)
-            for j in range(ds.Z.shape[1])]
-    mesh = np.meshgrid(*axes, indexing="ij")
-    query = np.column_stack([m.ravel() for m in mesh])
-    res = dee_debias(
-        ds, query, res_scan, m_prime=m_prime_used, k_prime=k_prime,
-        t_side=t_side, weighting=weighting, rng=rng,
+        null = randomization_test(
+            ds, lord3_scan(ds, k=k, degree=degree, rng=rng), Q=q_null, rng=rng,
+            scan_kwargs={"k": k, "degree": degree},
+        ).null_max_llrs
+    found = honest_experiments(
+        ds, k=k, degree=degree, null_max_llrs=null, m_prime=m_prime, k_prime=k_prime,
+        t_side=t_side, rng=rng,
     )
+    m_prime_used = int(found.accepted.size + found.rejected.size)  # both halves together
+    # query lattice: `grid` points per forcing dim spanning the observed range
+    query = None
+    if grid ** ds.Z.shape[1] <= 20_000:
+        axes = [np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), grid)
+                for j in range(ds.Z.shape[1])]
+        query = np.column_stack([m.ravel() for m in np.meshgrid(*axes, indexing="ij")])
+    res = dee_debias(ds, query, found, weighting=weighting, rng=rng)
 
-    def _mean_sd(mean: np.ndarray, cov: np.ndarray | None) -> dict:
-        sd = np.sqrt(np.maximum(np.diag(cov), 0.0)) if cov is not None else np.full(
-            mean.shape[0], np.nan
-        )
-        return {"mean": mean, "sd": sd}
+    def _mean_sd(mean: np.ndarray, posterior) -> dict:
+        nothing = np.full(mean.shape[0], np.nan)
+        return {"mean": mean, "sd": nothing if posterior is None else np.sqrt(posterior.var)}
 
-    # model A cov = bias posterior cov; model B cov = direct posterior cov
-    cov_a = res.mixture.post_a.cov if res.mixture is not None else None
-    cov_b = res.mixture.post_b.cov if res.mixture is not None else None
+    mix, average = res.mixture, res.average_effect()
     payload = _clean(
         {
             "params": {"k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
@@ -1088,6 +1200,7 @@ def debias(
                        "grid": grid, "weighting": weighting, "seed": seed, "csv": str(csv)},
             "weights": {"w_debias": res.weights.w_debias, "strategy": res.weights.strategy,
                         "detail": res.weights.detail},
+            "average": average,
             "experiments": [
                 {
                     "center_z": ds.Z[e.center_index].tolist(),
@@ -1110,12 +1223,10 @@ def debias(
             "grid": {
                 "query": res.query,
                 "cate_raw": res.cate_raw,
-                "cate_debiased": _mean_sd(res.cate_debiased, cov_a),
-                "cate_direct": _mean_sd(res.cate_direct, cov_b),
+                "cate_debiased": _mean_sd(res.cate_debiased, mix and mix.post_a),
+                "cate_direct": _mean_sd(res.cate_direct, mix and mix.post_b),
                 "mixture": _mean_sd(
-                    res.mixture.mean if res.mixture is not None
-                    else np.full(res.cate_raw.shape[0], np.nan),
-                    res.mixture.cov if res.mixture is not None else None,
+                    np.full(res.cate_raw.shape[0], np.nan) if mix is None else mix.mean, mix
                 ),
             },
             "diagnostics": res.diagnostics,
@@ -1124,18 +1235,24 @@ def debias(
     out.mkdir(parents=True, exist_ok=True)
     (out / "dee_result.json").write_text(json.dumps(payload, indent=1))
     diag = res.diagnostics
+    clear = strong_experiments(ds, res.vknn).n_places
     typer.echo(
         f"experiments: {diag['n_experiments']} repaired, "
-        f"{diag['n_experiments_used']} used (m_prime={m_prime_used})"
+        f"{diag['n_experiments_used']} used (m_prime={m_prime_used}); "
+        f"places with a clear jump in treatment: {clear}"
     )
+    if clear < 3:
+        typer.echo("fewer than 3 places have a clear jump: do not trust the corrected effect")
     if "reason" in diag:
         typer.echo(f"degenerate: {diag['reason']}")
+    elif not diag["share_comparable"]:
+        typer.echo("no average effect: the forcing columns settle the treatment of every row")
     else:
         typer.echo(
-            f"w_debias={res.weights.w_debias:.2f} ({res.weights.strategy})  "
-            f"grid mean cate: raw={float(np.nanmean(res.cate_raw)):.3f} "
-            f"debiased={float(np.nanmean(res.cate_debiased)):.3f} "
-            f"direct={float(np.nanmean(res.cate_direct)):.3f}"
+            f"average effect over the rows: plain comparison {average['plain']:.3f}, corrected "
+            f"{average['effect']:.3f} (95% interval {average['ci_low']:.3f} to "
+            f"{average['ci_high']:.3f}); w_debias={res.weights.w_debias:.2f} "
+            f"({res.weights.strategy})"
         )
     typer.echo(f"results: {out / 'dee_result.json'}")
 
@@ -1154,21 +1271,22 @@ def instruments(
     ),
     honest: bool = typer.Option(
         True, "--honest/--no-honest",
-        help="select on a discovery half, estimate on the other (post-selection guarantee)",
+        help="select on one half of the rows, estimate on the other",
     ),
     lam: str = typer.Option("plugin", help="plugin|cv|<positive float>"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
-    """Belloni-style instrument selection (+ honest 2SLS/J/AR estimation block).
+    """Choose instruments from many candidates with the Lasso, then estimate with them.
 
-    Runs :func:`natex.iv.pipeline.discover_instruments`: plug-in Lasso
-    first-stage selection over the candidate pool (reads only treatment, pool
-    and controls), then — when ``--outcome`` is given — 2SLS with HC1 SEs,
-    the Anderson-Rubin/Fieller confidence set and the Hansen J diagnostic on
-    the estimation half. Writes ``out/instruments.json`` (NaN serialized as
-    null, never 0). ``--no-honest`` selects and estimates on the full sample
-    and records the post-selection caveat string in the payload.
+    One half of the rows picks the instruments that move the treatment, without reading the
+    outcome. With ``--outcome``, the other half then gives the 2SLS effect, the
+    Anderson-Rubin interval (valid for weak instruments) and, with several instruments, the
+    test whether they agree (Hansen J). Rows that share one draw of an instrument stay in the
+    same half, and errors count such groups instead of rows. A single instrument needs no
+    choice, so all rows are used. ``--no-honest`` picks and estimates on all rows and says so
+    in the file. Writes ``out/instruments.json``. The survey (``--instrument``) does the same
+    for every treatment and outcome, with a verdict.
     """
     df = pd.read_csv(csv)
     controls_list = [c.strip() for c in controls.split(",")] if controls else None
@@ -1414,7 +1532,7 @@ def _discover_did(
     if time is None:
         typer.echo("--design did requires --time COLUMN (the panel time variable)")
         raise typer.Exit(code=2)
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else [],
         # Issue #35: --covariates/--dims restricts the panel dims (build_panel
@@ -1423,6 +1541,7 @@ def _discover_did(
         covariates=covariates.split(",") if covariates else "auto",
         time=time, unit=unit,
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     window_grid = tuple(float(w) for w in windows.split(",")) if windows else None
     rng = np.random.default_rng(seed)
     panel = build_panel(ds, bins=bins)

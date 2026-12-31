@@ -138,7 +138,7 @@ def is_date(t: np.ndarray | float) -> bool:
 
 
 def show_time(x: float) -> str:
-    """2005, or Mar 2005 for a decimal year; other fractions as they are."""
+    """2005, Mar 2005 for a decimal year, and 4.5 for a count of hours."""
     if is_date(x):
         return decimal_year_to_date(x).strftime("%b %Y")
     return f"{x:.0f}" if x == round(x) else f"{x:.4g}"

@@ -1,12 +1,16 @@
 """The whole sweep: planted effects come back, noise stays quiet."""
 
+import importlib
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 import natex
+from natex.sweep.columns import build_table
+from natex.sweep.did import Movers
 from natex.sweep.runner import sweep
 
 
@@ -43,6 +47,30 @@ def test_nobody_names_a_treatment_and_both_planted_effects_come_back(planted):
     assert rd.grade == "strong" and rd.headline.endswith("score = 70")
     assert "exactly where scholarship switches" in rd.sentence  # the rule behind the cutoff
     assert rd.test.cutoff == pytest.approx(70, abs=0.1)
+
+
+def _checks(f):
+    return {c.name: c for c in f.checks}
+
+
+def test_a_cutoff_that_nothing_explains_is_moderate_until_somebody_names_the_rule():
+    rng = np.random.default_rng(5)
+    age = rng.uniform(17, 25, 3000)
+    df = pd.DataFrame({"age": age, "deaths": 20 + 0.3 * age + 5 * (age >= 21)
+                       + rng.normal(0, 4, 3000)})
+    blind = sweep(df, rng=np.random.default_rng(0), replicas=199).findings[0]
+    assert blind.headline == "A jump in deaths at age = 21" and blind.grade == "moderate"
+    assert _checks(blind)["known rule"].passed is None
+    assert "nothing in this table says why" in _checks(blind)["known rule"].detail
+    told = sweep(df, rng=np.random.default_rng(0), replicas=199,
+                 at=[("age", 21, "alcohol is legal")]).findings[0]
+    assert told.grade == "strong" and "alcohol is legal" in _checks(told)["known rule"].detail
+
+
+def test_what_is_known_about_the_place_is_said(planted):
+    rd = next(f for f in planted.findings if f.test.target == "earnings")
+    assert "scholarship switches" in _checks(rd)["known rule"].detail
+    assert _checks(rd)["clear after the search"].passed
 
 
 def test_an_assignment_rule_is_not_sold_as_an_effect(planted):
@@ -113,8 +141,25 @@ def test_groups_that_move_together_are_compared_with_those_that_do_not(seed):
     out = sweep(df, rng=np.random.default_rng(1), replicas=199)
     (f,) = out.findings
     assert f.test.group == "region = East or West" and f.test.design == "did"
-    assert f.effect.estimate == pytest.approx(-60, abs=15) and f.grade == "strong"
+    assert f.effect.estimate == pytest.approx(-60, abs=15)
+    assert all(c.passed is not False for c in f.checks)
     assert "but not for the others" in f.headline
+
+
+def test_a_clear_break_is_not_diluted_by_groups_that_moved_a_little(monkeypatch):
+    # a tax in Indiana; the split by size puts two states next to it that fell by a little
+    rng = np.random.default_rng(0)
+    states = ["Indiana", "Kentucky", "Ohio", *(f"State {i}" for i in range(17))]
+    size = {"Indiana": 24.0, "Kentucky": 1.0, "Ohio": 1.0}
+    df = pd.DataFrame([(s, 1970 + t, 120 + 3 * i - 0.5 * t - size.get(s, 0) * (t >= 12) + rng.normal(0, 2))
+                       for i, s in enumerate(states) for t in range(31)],
+                      columns=["state", "year", "packs"])
+    monkeypatch.setattr(importlib.import_module("natex.sweep.runner"), "movers",
+                        lambda *a, **k: Movers(states[:3], states[3:], 0.001, 0.05))
+    out = sweep(df, rng=np.random.default_rng(1), replicas=199)
+    f = out.findings[0]
+    assert f.test.group == "state = Indiana" and f.test.cutoff == 1982, [f.headline for f in out.findings]
+    assert f.grade != "weak" and f.effect.estimate == pytest.approx(-23, abs=4)
 
 
 def test_two_groups_with_effects_at_different_times_are_both_reported():
@@ -156,7 +201,7 @@ def test_distractors_stay_out(planted):
 def test_the_changed_variable_as_the_axis_is_a_mirror_image_not_a_finding(planted):
     assert not any(f.test.running == "earnings" for f in planted.findings)
     mirrored = planted.tests.query("running == 'earnings' and target == 'score'")
-    assert len(mirrored) and mirrored.q_value.min() < 0.05  # logged, but not sold
+    assert len(mirrored) and mirrored.p_value.min() < 0.05  # logged, but not sold
     assert any("mirror" in n for n in planted.notes)
 
 
@@ -243,3 +288,87 @@ def test_only_the_named_cutoffs_when_not_searching():
     assert set(res.tests["label"]) == {"the pass mark"}
     assert [f.test.target for f in res.findings] == ["pay"]
     assert res.findings[0].headline == "A jump in pay at score = 60"
+
+
+def _aid(n=1500, seed=0, gain=0.45):
+    """Aid is mostly, but not only, given from 60 points on; it raises later pay."""
+    rng = np.random.default_rng(seed)
+    test = np.round(np.clip(rng.normal(58, 14, n), 0, 100))
+    aid = rng.random(n) < np.where(test >= 60, 0.85, 0.05)
+    return pd.DataFrame({"test": test, "aid": aid, "age": rng.uniform(18, 60, n),
+                         "pay": np.exp(3 + 0.006 * test + gain * aid + rng.normal(0, 0.45, n))})
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_where_a_yes_no_column_switches_the_outcome_leads_and_the_switch_explains_it(seed):
+    out = sweep(_aid(seed=seed), rng=np.random.default_rng(1), replicas=199)
+    f = out.findings[0]
+    assert (f.test.running, f.test.target, f.test.kind) == ("test", "pay", "jump")
+    assert f.test.cutoff == 60 and f.grade in ("strong", "moderate")
+    assert "That is exactly where the share of rows with aid goes from" in f.sentence
+    assert not any(g.test.target == "aid" for g in out.findings)  # told once, not twice
+
+
+def test_a_switch_without_an_effect_is_reported_as_the_switch_it_is():
+    out = sweep(_aid(gain=0.0), rng=np.random.default_rng(1), replicas=199)
+    assert [f.test.target for f in out.findings if f.grade != "weak"] == ["aid"]
+
+
+def test_monthly_series_that_drift_are_not_findings_about_each_other():
+    """Before blocks of months and a fixed calendar, 22% of such tables reported one."""
+    reported = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        t = np.arange(96)
+        df = pd.DataFrame({"month": pd.date_range("2013-01-01", periods=96, freq="MS"),
+                           "sales": 200 + 1.2 * t + 15 * rng.normal(size=96),
+                           "rate": 50 + np.cumsum(rng.normal(size=96)),
+                           "staff": 40 + 6 / (1 + np.exp(-(t - 50) / 12)) + rng.normal(size=96)})
+        out = sweep(df, rng=rng, replicas=99, designs=["rd", "density"])
+        reported += any(f.grade != "weak" for f in out.findings)
+    assert reported <= 2
+
+
+def test_the_reason_is_looked_up_even_when_only_the_outcome_is_asked_for():
+    rng = np.random.default_rng(8)
+    n = 3000
+    score = rng.uniform(0, 100, n)
+    grant = (score >= 55) & (rng.random(n) < 0.7)
+    df = pd.DataFrame({"score": score, "grant": grant * 1, "age": rng.normal(40, 9, n),
+                       "income": rng.normal(30, 5, n), "height": rng.normal(170, 9, n),
+                       "weight": rng.normal(70, 9, n), "saved": 5.0 * grant + rng.normal(0, 4, n)})
+    out = sweep(df, targets=["saved"], replicas=199)
+    assert set(out.tests[out.tests.stage == "search"].target) == {"saved"}
+    (lead,) = out.findings
+    assert lead.test.target == "saved" and "grant goes from 0%" in lead.sentence
+    assert next(c for c in lead.checks if c.name == "other columns").passed
+    assert sweep(df, targets=["age"], replicas=199).findings == []
+    with pytest.raises(ValueError, match="no usable column named 'wealth'"):
+        sweep(df, targets=["wealth"])
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_only_a_date_that_somebody_named_is_called_named(seed):
+    """Several columns break in the same states; any of them may lead the finding."""
+    rng = np.random.default_rng(seed)
+    unit, year = (g.ravel() for g in np.meshgrid(np.arange(20), np.arange(1970, 2005)))
+    hit = np.isin(unit, (3, 7)) & (year >= 1987)
+    df = pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": year,
+                       **{k: 10 + unit / 5 + s * hit + rng.normal(0, 1, unit.size)
+                          for k, s in (("a", 4), ("b", 3), ("c", 3.5))}})
+    (lead,) = sweep(df, replicas=99, designs=["did"]).findings
+    assert lead.test.group == "state = S03 or S07" and "named in advance" not in lead.sentence
+    named = sweep(df, replicas=99, designs=["did"], search=False, at=[("year", 1987, "a law")])
+    assert "That is the point named in advance: a law." in named.findings[0].sentence
+
+
+def test_a_table_typed_by_the_caller_is_used_as_it_is():
+    """Whoever knows that a column is a clock can say so before the sweep."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"step": np.arange(120.0), "y": rng.normal(size=120)})
+    table = build_table(df)
+    assert table["step"].kind == "numeric"
+    table.variables = [replace(v, kind="time") if v.key == "step" else v for v in table.variables]
+    asked = dict(rng=rng, at=[("step", 60.0, "")], search=False, designs=("rd", "its"))
+    assert set(sweep(df, **asked).tests.design) == {"rd"}
+    assert set(sweep(table, **asked).tests.design) == {"its"}

@@ -1,10 +1,12 @@
 """Guidance backends: request/response models, protocol, and MockBackend.
 
 Spec 6c contract: guidance PROPOSES and VETOES but never fabricates
-statistics. Every hook is optional — the pipeline produces identical
-statistical output with or without a backend (a veto is only ever a flag in
-the results). Every request+response is appended to the JSONL guidance log
-(see ``natex.llm.log``) for reproducibility.
+statistics. Every hook is optional. A backend can change what is looked at (the
+roles of columns, the order of the search, dropped columns and rows, cutoffs
+and instruments to test), so results can differ from a run without one. It
+cannot change how anything is tested: settings such as k and q are natex's own,
+and a veto is only ever a flag in the results. Every request+response is
+appended to the JSONL guidance log (see ``natex.llm.log``) for reproducibility.
 """
 
 from __future__ import annotations
@@ -67,20 +69,24 @@ TASK_INSTRUCTIONS: dict[str, str] = {
     "understand": (
         "You are given a column-level profile of a tabular dataset plus any user-supplied "
         "context. Describe what each column most likely measures and which columns could serve "
-        "as treatment, outcome, forcing (running) variable, time, or unit identifiers. Answer "
-        "as JSON matching the provided schema; do not invent columns."
+        "as treatment, outcome, forcing (running) variable, time, or unit identifiers. A column "
+        "named like \"tier = gold\" is a yes/no column that natex made from the category tier. "
+        "Answer as JSON matching the provided schema; do not invent columns."
     ),
     "prepare": (
         "Propose a declarative data-preparation plan (column roles, encodings, discretization, "
-        "drops, row filters, optional subsample) for the profiled dataset. You may only name "
-        "existing columns and the allowed operations in the schema; you never write code — the "
-        "plan is executed by natex itself."
+        "drops, row filters, optional subsample) for the profiled dataset. Several columns may "
+        "be outcomes. Gaps are no reason to drop a column or rows: every design uses the rows "
+        "that are complete for its own columns. Filters name values as the file writes them "
+        "(\"2010-01-01\", \"Yes\"). You may only name existing columns and the "
+        "allowed operations in the schema; you never write code, the plan is executed by natex "
+        "itself."
     ),
     "search_plan": (
         "Rank candidate natural-experiment designs (RDD forcing variables, DiD unit/time "
-        "panels) for the prepared dataset, most promising first, with brief reasons and budget "
-        "hints. Ranked candidates are scanned first; the exhaustive remainder is still scanned "
-        "within budget, so omissions are never silently dropped."
+        "panels) for the prepared dataset, most promising first, with brief reasons. Ranked "
+        "candidates are scanned first and everything else after them, so omissions are never "
+        "silently dropped. Leave the budget empty: the statistical settings are natex's own."
     ),
     "interpret_discovery": (
         "You are shown a validated discovery (location, neighborhood, validation p-values) "
@@ -136,25 +142,19 @@ class MockBackend:
 # --- NullBackend heuristics: named module-level constants -------------------
 _AGG_MAX_ROWS = 5000  # "aggregated-cells" only plausible below this row count
 _QUIRK_MISSING = 0.2  # missing_frac above which a column is flagged as a quirk
-_DROP_MISSING = 0.5  # missing_frac above which prepare() drops the column
-_PREFIX_EXPLAINED = 0.95  # missingness this prefix-concentrated is structural (issue #6)
-_BOUNDARY_TOL = 0.01  # boundary rows within this fraction of n_rows share one filter
-_SUB_N = 20000  # subsample size when the profile is large
-_SUB_MAX = 50000  # rows above which prepare() proposes a subsample
-_COARSE_MIN = 10000  # rows above which the search-plan budget suggests coarse scan
-_PLAN_K = 50  # search-plan budget hint: neighborhood size
-_PLAN_Q = 99  # search-plan budget hint: randomization-test draws
-_PLAN_N_COARSE = 2000  # search-plan budget hint: coarse-pass centers
+_SUB_N = 200_000  # rows drawn from a table with more than _SUB_MAX rows
+_SUB_MAX = 500_000  # below it all rows are used: the coarse scan needs 22 s for 200,000
 # column names that suggest each row is an aggregated cell, not one observation
 _COUNT_NAME = re.compile(r"^(n|count|n_obs|weight|wt|pop|population|cells?)$", re.IGNORECASE)
 
 
 class NullBackend:
-    """Deterministic profile-only heuristics — the no-LLM degradation path (spec 6a).
+    """Deterministic profile-only rules: what natex does without a language model (spec 6a).
 
     Every answer is derived from the request payload alone: NO rng, NO data
     access, NO network. Identical payload => identical content and bitwise
-    identical ``raw_text``. NullBackend NEVER vetoes. Per-task heuristics:
+    identical ``raw_text``. NullBackend NEVER vetoes, and it cannot read the
+    free text of ``context`` (``natex.study`` notes that it was not used).
 
     ``understand`` (payload ``{"profile": <IntakeProfile dict>, "context": str|None}``):
       * ``shape``: ``"panel"`` if ``panel_candidates`` else ``"aggregated-cells"``
@@ -162,39 +162,29 @@ class NullBackend:
         else ``"time-series"`` if some time-like column has ``n_unique == n_rows``
         else ``"cross-section"``.
       * ``unit_of_observation``: first panel candidate's unit column, else ``"row"``.
-      * ``treatments`` = profile ``treatment_candidates`` (reason "binary 0/1 column").
-      * ``outcomes`` = numeric, non-binary, non-time-like columns (reason
-        "numeric, non-binary").
-      * ``forcing`` = profile ``forcing_candidates`` minus time-like columns
-        (reason "numeric with >= 20 distinct values").
-      * ``did_structures`` from ``panel_candidates`` (reason "unit x time grid
-        covers >= 95% of rows").
+      * ``treatments``: columns with two values, then single values of longer
+        categories ("tier = gold").
+      * ``outcomes``: numbers (no clocks, codes or row counters), then the columns
+        with two values: a yes/no answer can be an outcome as well.
+      * ``forcing``: numbers with six different values or more, except clocks.
+      * ``did_structures``: the panels with one row per unit and time; only without any
+        of these the groups whose rows have to be averaged (``cells_to_average``).
       * ``quirks``: "<col>: constant column" for ``n_unique <= 1``;
         "<col>: {pct}% missing" for ``missing_frac > _QUIRK_MISSING``.
       * ``notes`` = "NullBackend heuristics (no LLM)".
 
-    ``prepare`` (payload adds ``"understanding"`` and ``"seed"``): PrepPlan dict with
-    ``drop_cols`` = constant columns + columns with ``missing_frac > _DROP_MISSING``,
-    EXCEPT clusters of >= 2 such columns whose missingness is structural (issue #6):
-    >= ``_PREFIX_EXPLAINED`` of it lies in the all-missing row prefix before
-    ``first_valid_index``, the boundary rows agree within ``_BOUNDARY_TOL * n_rows``,
-    a fully observed monotone column can express the shared boundary (profile
-    ``boundary_values``), and every member's post-boundary missing_frac falls
-    below ``_QUIRK_MISSING`` — those columns are kept and ONE shared row filter
-    ``monotone_col >= boundary value`` is emitted instead (still profile-only:
-    all evidence is precomputed by the profiler).
-    ``subsample = {"n": _SUB_N, "seed": payload["seed"]}`` iff ``n_rows > _SUB_MAX``;
-    everything else empty (profile-only degradation, spec 6a).
+    ``prepare`` (payload adds ``"understanding"`` and ``"seed"``): ``drop_cols`` =
+    empty and constant columns, never a column with gaps. ``subsample`` = _SUB_N
+    rows only for tables with more than _SUB_MAX rows that are no panel. Nothing else.
 
     ``search_plan`` (payload ``{"profile": <post-prep profile>, "understanding", "context"}``):
-    understanding guesses naming columns absent from the (post-prep) profile are
-    discarded first (the understanding predates the prep plan's drops); then
-    for each treatment guess ``t`` (profile order) one ``rdd`` candidate — outcome =
-    first outcome guess != t (else None), forcing = all forcing guesses not in
-    {t, outcome}, skipped if forcing empty; then for each (t x did_structure) one
-    ``did`` candidate (unit/time from the structure, outcome as above). ``priority``
-    is the running index; ``rationale`` states the rule that fired. ``budget`` =
-    ``{"k": _PLAN_K, "q": _PLAN_Q, "coarse": n_rows > _COARSE_MIN, "n_coarse": _PLAN_N_COARSE}``.
+    guesses naming columns that the preparation dropped are discarded. Then one
+    ``rdd`` candidate per two-valued treatment (outcome = the first guess that leaves a
+    number to jump along, forcing = all other forcing guesses), and one ``did`` candidate
+    per two-valued treatment and did structure. ``priority`` is the running index.
+    The plan only sets the order: ``discover`` tries every combination, and
+    ``natex.study`` adds the single values of categories. ``budget`` stays empty, since
+    the statistical settings are ``natex.study``'s own.
 
     ``interpret_discovery``: a deterministic sentence naming the design, the
     dominant forcing column (max |influence|) and the location; ``matched_policies``
@@ -237,6 +227,8 @@ class NullBackend:
         cols = prof.get("columns", [])
         n_rows = int(prof.get("n_rows", 0))
         panel = [tuple(p) for p in prof.get("panel_candidates", [])]
+        averaged = [tuple(p) for p in prof.get("cells_to_average", [])]
+        single = [p for p in panel if p not in averaged]
         time_like = {c["name"] for c in cols if c.get("is_time_like")}
 
         if panel:
@@ -259,117 +251,49 @@ class NullBackend:
             "shape": shape,
             "unit_of_observation": panel[0][0] if panel else "row",
             "treatments": [
-                {"column": t, "reason": "binary 0/1 column"}
-                for t in prof.get("treatment_candidates", [])
+                {"column": t, "reason": "two values"} for t in prof.get("treatment_candidates", [])
+            ] + [
+                {"column": t, "reason": "one value of a category against the others"}
+                for t in prof.get("level_candidates", [])
             ],
             "outcomes": [
-                {"column": c["name"], "reason": "numeric, non-binary"}
+                {"column": c["name"], "reason": "a number"}
                 for c in cols
-                if c.get("is_numeric") and not c.get("is_binary") and not c.get("is_time_like")
-                # issue #52: a monotone integer counter (row/run id) is a
-                # bookkeeping column, never an auto-proposed outcome.
-                and not (
-                    c.get("is_monotone")
-                    and str(c.get("dtype", "")).lower().startswith(("int", "uint"))
-                )
+                if c.get("is_numeric") and not c.get("is_binary")
+                and not c.get("is_time_like") and not c.get("is_code")
+                and not c.get("counts_rows")  # issue #52: a row number is never an outcome
+                and c["n_unique"] > 1
+            ] + [
+                {"column": t, "reason": "a yes/no answer"}
+                for t in prof.get("treatment_candidates", [])
             ],
             "forcing": [
-                {"column": f, "reason": "numeric with >= 20 distinct values"}
+                {"column": f, "reason": "a number with six values or more"}
                 for f in prof.get("forcing_candidates", [])
                 if f not in time_like
             ],
             "did_structures": [
-                {"unit": u, "time": t, "reason": "unit x time grid covers >= 95% of rows"}
-                for (u, t) in panel
+                {"unit": u, "time": t, "reason": "each unit is observed again and again"}
+                for (u, t) in single or panel
             ],
             "quirks": quirks,
             "notes": "NullBackend heuristics (no LLM)",
         }
 
     @staticmethod
-    def _prefix_filters(prof: dict, high: list[dict]) -> tuple[list[dict], set[str]]:
-        """Shared structural-missingness filters (issue #6), profile-only.
-
-        Among the high-missingness columns ``high``, cluster those whose
-        missingness is >= ``_PREFIX_EXPLAINED`` prefix-explained and whose
-        boundary rows agree within ``_BOUNDARY_TOL * n_rows``. A cluster of
-        >= 2 columns is rescued when a monotone column has a recorded value at
-        the cluster boundary and every member's post-boundary missing_frac
-        falls below ``_QUIRK_MISSING``: one ``>=`` filter per cluster.
-        Returns ``(filters, rescued column names)``.
-        """
-        n_rows = int(prof.get("n_rows", 0))
-        # profile dicts arrive JSON-round-tripped: boundary keys are strings
-        boundary_values = {int(b): v for b, v in (prof.get("boundary_values") or {}).items()}
-        if not n_rows or not boundary_values:
-            return [], set()
-        structural = sorted(
-            (
-                (int(c["first_valid_index"]), c)
-                for c in high
-                if c.get("first_valid_index")
-                and c.get("prefix_missing_frac") is not None
-                and c["prefix_missing_frac"] >= _PREFIX_EXPLAINED
-            ),
-            key=lambda item: (item[0], item[1]["name"]),
-        )
-        # monotone columns that can express a boundary; time-like ones first
-        # (stable sort keeps profile order within each tier — deterministic)
-        monotone = [
-            c["name"]
-            for c in sorted(
-                (c for c in prof.get("columns", []) if c.get("is_monotone") and c["n_unique"] > 1),
-                key=lambda c: not c.get("is_time_like"),
-            )
-        ]
-        clusters: list[list[tuple[int, dict]]] = []
-        for row, col in structural:
-            if clusters and row - clusters[-1][0][0] <= _BOUNDARY_TOL * n_rows:
-                clusters[-1].append((row, col))
-            else:
-                clusters.append([(row, col)])
-        filters: list[dict] = []
-        rescued: set[str] = set()
-        for cluster in clusters:
-            if len(cluster) < 2:
-                continue  # a shared structural boundary needs >= 2 witnesses
-            boundary = max(row for row, _ in cluster)
-            values = boundary_values.get(boundary) or {}
-            expressed_by = next((m for m in monotone if m in values), None)
-            tail = n_rows - boundary
-            if expressed_by is None or tail <= 0:
-                continue
-            residual = [
-                c["missing_frac"] * n_rows * (1.0 - c["prefix_missing_frac"]) / tail
-                for _, c in cluster
-            ]
-            if max(residual) >= _QUIRK_MISSING:
-                continue
-            filters.append({"col": expressed_by, "op": ">=", "value": values[expressed_by]})
-            rescued |= {c["name"] for _, c in cluster}
-        return filters, rescued
-
-    @staticmethod
     def _prepare(payload: dict) -> dict:
         prof = payload["profile"]
-        cols = prof.get("columns", [])
-        drop = [c["name"] for c in cols if c["n_unique"] <= 1]
-        high = [c for c in cols if c["missing_frac"] > _DROP_MISSING and c["name"] not in drop]
-        # Issue #6: structurally prefix-missing column clusters are kept behind
-        # one shared boundary filter instead of being dropped wholesale.
-        filters, rescued = NullBackend._prefix_filters(prof, high)
-        drop += [c["name"] for c in high if c["name"] not in rescued]
         subsample = None
-        if int(prof.get("n_rows", 0)) > _SUB_MAX:
+        if int(prof.get("n_rows", 0)) > _SUB_MAX and not prof.get("panel_candidates"):
             subsample = {"n": _SUB_N, "seed": int(payload.get("seed", 0))}
         return {
             "version": 1,
             "column_roles": {},
             "encodings": {},
             "discretize": {},
-            "drop_cols": drop,
+            "drop_cols": [c["name"] for c in prof.get("columns", []) if c["n_unique"] <= 1],
             "subsample": subsample,
-            "filters": filters,
+            "filters": [],
         }
 
     @staticmethod
@@ -381,7 +305,9 @@ class NullBackend:
         # study()'s column validation drops again (dogfood finding), so keep a
         # guess only when its column still exists in the profile.
         known = {c["name"] for c in prof.get("columns", [])}
-        treatments = [g["column"] for g in und.get("treatments", []) if g["column"] in known]
+        levels = set(prof.get("level_candidates", []))
+        treatments = [g["column"] for g in und.get("treatments", [])
+                      if g["column"] in known - levels]
         outcome_guesses = [g["column"] for g in und.get("outcomes", []) if g["column"] in known]
         forcing_guesses = [g["column"] for g in und.get("forcing", []) if g["column"] in known]
         structures = [
@@ -389,30 +315,26 @@ class NullBackend:
             if s["unit"] in known and s["time"] in known
         ]
 
-        def first_outcome(t: str) -> str | None:
-            return next((o for o in outcome_guesses if o != t), None)
-
         candidates: list[dict] = []
         for t in treatments:
-            outcome = first_outcome(t)
-            forcing = [f for f in forcing_guesses if f != t and f != outcome]
-            if not forcing:
-                continue  # rdd needs a forcing variable; nothing left after t/outcome
+            # The first outcome that leaves a number for the treatment to jump along.
+            for outcome in [o for o in outcome_guesses if o != t] + [None]:
+                if forcing := [f for f in forcing_guesses if f not in (t, outcome)]:
+                    break
+            else:
+                continue
             candidates.append(
                 {
                     "design": "rdd",
                     "treatment": t,
                     "outcome": outcome,
                     "forcing": forcing,
-                    "rationale": (
-                        f"NullBackend: binary treatment '{t}' with numeric forcing "
-                        f"candidates {forcing}"
-                    ),
+                    "rationale": f"NullBackend: does '{t}' jump along {' or '.join(forcing)}?",
                     "priority": len(candidates),
                 }
             )
         for t in treatments:
-            outcome = first_outcome(t)
+            outcome = next((o for o in outcome_guesses if o != t), None)
             for s in structures:
                 candidates.append(
                     {
@@ -421,21 +343,13 @@ class NullBackend:
                         "outcome": outcome,
                         "unit": s["unit"],
                         "time": s["time"],
-                        "rationale": (
-                            f"NullBackend: binary treatment '{t}' on panel "
-                            f"({s['unit']} x {s['time']})"
-                        ),
+                        "rationale": f"NullBackend: does '{t}' start in some {s['unit']} only?",
                         "priority": len(candidates),
                     }
                 )
         return {
             "candidates": candidates,
-            "budget": {
-                "k": _PLAN_K,
-                "q": _PLAN_Q,
-                "coarse": int(prof.get("n_rows", 0)) > _COARSE_MIN,
-                "n_coarse": _PLAN_N_COARSE,
-            },
+            "budget": {},
         }
 
     @staticmethod

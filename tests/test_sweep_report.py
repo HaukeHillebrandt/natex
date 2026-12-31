@@ -170,12 +170,29 @@ def test_a_cutoff_known_in_advance_can_be_named_on_the_command_line(tmp_path):
     assert "the point named in advance: the pass mark" in text
 
 
-@pytest.mark.parametrize("args", [["--at", "score"], ["--at", "nothing=3"]])
-def test_a_wrong_cutoff_is_an_error_message(tmp_path, args):
+def test_an_outcome_can_be_named_so_that_fewer_questions_are_asked(tmp_path):
+    df = _students().rename(columns={"pay <gross>": "pay"})
+    df["club"] = np.random.default_rng(1).choice(["chess", "choir", "judo"], len(df))
+    df.to_csv(tmp_path / "s.csv", index=False)
+    asked = {}
+    for args in ([], ["--outcome", "pay"], ["--outcome", "club"]):
+        r = CliRunner().invoke(app, ["sweep", str(tmp_path / "s.csv"), "--out",
+                                     str(tmp_path / "o"), "--replicas", "99", *args])
+        assert r.exit_code == 0, r.output
+        tests = pd.read_csv(tmp_path / "o" / "s" / "tests.csv")
+        asked["".join(args)] = set(tests.target)
+        assert ("A jump in pay" in r.output) == ("club" not in args)
+    assert asked["--outcomepay"] < asked[""] and "pay" in asked["--outcomepay"]
+    assert {"club = chess", "club = choir", "club = judo"} <= asked["--outcomeclub"]
+
+
+@pytest.mark.parametrize("args", [
+    ["--at", "score"], ["--at", "nothing=3"], ["--outcome", "nothing"]])
+def test_a_wrong_name_is_an_error_message(tmp_path, args):
     _students().to_csv(tmp_path / "s.csv", index=False)
     r = CliRunner().invoke(app, ["sweep", str(tmp_path / "s.csv"), "--out",
                                  str(tmp_path / "o"), *args])
-    assert r.exit_code == 2 and "--at" in r.output and "Traceback" not in r.output
+    assert r.exit_code == 2 and args[0] in r.output and "Traceback" not in r.output
 
 
 def test_a_missing_file_is_an_error_message(tmp_path):

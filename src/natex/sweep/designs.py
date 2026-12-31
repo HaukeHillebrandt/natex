@@ -4,13 +4,20 @@
 ``its``       any variable against time: interrupted time series
 ``did``       one group against all others, date unknown: difference-in-differences
 ``policy``    a yes/no column that switches on or off for some units: difference-in-differences
+``waves``     two groups before and after, for tables with two periods or a column
+              ``treated × after``: the textbook difference-in-differences
 ``density``   the number of rows along a measured variable: bunching, avoidance
 ``arrivals``  the number of new rows per period, in total and per group
 
 Nobody has to say which column is the treatment. A threshold is searched for in
 one column at a time, so what happens to the OTHER columns at that threshold is
 a clean second question (``at=``), and a cutoff known in advance — a deadline, an
-eligibility limit — is tested without any search penalty.
+eligibility limit — is tested without any search penalty. So is zero, where a
+margin or a balance changes its sign, and one half of a share.
+
+In a single series (one row per month, or one per age) the columns are only compared
+with the axis of the series. Prices that rise together "jump" along each other
+wherever one of them jumps in time, which says nothing about either.
 """
 
 from __future__ import annotations
@@ -20,6 +27,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from natex.data.parse import name_words
 from natex.sweep.breaks import (
     LR_CRIT_95,
     MAX_BINS,
@@ -30,12 +38,18 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.did import adoption_effect, group_break
+from natex.sweep.derived import raw, schedule
+from natex.sweep.did import adoption_effect, group_break, two_periods
+from natex.sweep.season import cycles_of, seasonal
 
 KINDS = ("jump", "kink")
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
+AXIS = 10  # distinct values a variable needs before a break along it can be searched
+ROWS_NEEDED = {"rd": 40}  # complete rows, when not 20: two curves through a cloud, not a series
+SHORT = 3  # periods a policy panel needs
+NATURAL = ("zero", "one half")  # thresholds that no data had to show
 
 
 @dataclass(frozen=True)
@@ -75,12 +89,20 @@ class Test:
     q_value: float = float("nan")
 
 
-def benjamini_hochberg(p: np.ndarray) -> np.ndarray:
-    """False-discovery-rate adjusted p-values; NaN in, NaN out."""
-    p = np.asarray(p, dtype=float)
+def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
+    """False-discovery-rate adjusted p-values; NaN in, NaN out.
+
+    With ``kind``, one label per question, every kind of question gets an equal part of the
+    allowed false alarms however many questions it has (Genovese, Roeder and Wasserman 2006).
+    Otherwise the thousands of questions about groups of rows drown the few about dates.
+    """
+    p = np.array(p, dtype=float)
     q = np.full(p.shape, np.nan)
     ok = np.flatnonzero(np.isfinite(p))
     if ok.size:
+        if kind is not None:
+            _, at, size = np.unique(np.asarray(kind)[ok], return_inverse=True, return_counts=True)
+            p[ok] *= size[at] * size.size / ok.size  # divided by weights that average one
         order = ok[np.argsort(p[ok], kind="stable")]
         scaled = p[order] * ok.size / np.arange(1, ok.size + 1)
         q[order] = np.minimum(1.0, np.minimum.accumulate(scaled[::-1])[::-1])
@@ -97,10 +119,12 @@ class Relations:
     """Pairs that are the same quantity, and columns that follow a rule."""
 
     same: set[tuple[str, str]] = field(default_factory=set)  # (finer, coarser or equal)
+    apart: set[tuple[str, str]] = field(default_factory=set)  # yes/no columns, never both yes
     rules: dict[tuple[str, str], list[float]] = field(default_factory=dict)
+    schedules: set[tuple[str, str]] = field(default_factory=set)  # rules that bend, not switch
 
     def linked(self, a: str, b: str) -> bool:
-        return (a, b) in self.same or (b, a) in self.same
+        return any((a, b) in s or (b, a) in s for s in (self.same, self.apart))
 
 
 def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
@@ -112,9 +136,41 @@ def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
     return None if tied.any() or change.size > 0.2 * x.size else xs[change]
 
 
+def _recurring(table: ColumnTable, v: Variable) -> bool:
+    """Does a column switch back and forth along the series? A policy that starts once does so
+    at one value of everything else that grows, but is no function of it."""
+    y = v.values[np.argsort(table[table.series].values, kind="stable")]
+    y = y[np.isfinite(y)]
+    return int((y[1:] != y[:-1]).sum()) >= 4
+
+
+def _alternatives(table: ColumnTable, least: int = 10) -> set[tuple[str, str]]:
+    """Yes/no columns that are never both yes, though chance would make it happen often.
+
+    A primary and a secondary seat belt law, or one column per brand: where one begins the
+    other ends by definition.
+    """
+    flags = [v for v in table.of_kind("binary") if v.transform in ("flag", "level")]
+    if len(flags) < 2:
+        return set()
+    k = len(flags)
+    both, known, ones = np.zeros((k, k)), np.zeros((k, k)), np.zeros((k, k))
+    for rows in np.array_split(np.arange(table.n), max(1, table.n // 20_000)):
+        y = np.stack([v.values[rows] for v in flags]).astype(np.float32)
+        seen = np.isfinite(y).astype(np.float32)
+        yes = np.where(seen > 0, y, 0)
+        both += yes @ yes.T
+        known += seen @ seen.T
+        ones += yes @ seen.T  # yes in the first, known in the second
+    with np.errstate(invalid="ignore"):
+        chance = ones * ones.T / known
+    pairs = np.argwhere(np.triu((both == 0) & (chance >= least), 1))
+    return {(flags[i].key, flags[j].key) for i, j in pairs if flags[i].source != flags[j].source}
+
+
 def relations(table: ColumnTable) -> Relations:
     """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
-    rel = Relations()
+    rel = Relations(apart=_alternatives(table))
     axes = table.of_kind("time", "numeric")
     for a in axes:
         for b in table.variables:
@@ -130,6 +186,18 @@ def relations(table: ColumnTable) -> Relations:
                 if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999:
                     rel.same.add((a.key, b.key))
                     continue
+                if b.kind == "numeric" and (b.key, a.key) not in rel.rules and \
+                        table.series in (None, a.key):
+                    u, v = raw(a)[ok], raw(b)[ok]
+                    bends = schedule(u, v)
+                    if bends is None and u.min() > 0:  # the log of an amount with a cap
+                        bends = schedule(np.log(u), v)
+                        bends = None if bends is None else [float(np.exp(c)) for c in bends]
+                    if bends is not None:
+                        rel.rules[(a.key, b.key)] = [float(np.log10(c)) if a.transform == "log10"
+                                                     else c for c in bends]
+                        rel.schedules.add((a.key, b.key))
+                        continue
             levels = np.unique(y).size
             if levels < 2 or levels > 0.2 * n:
                 continue
@@ -137,7 +205,10 @@ def relations(table: ColumnTable) -> Relations:
             if steps is None:
                 continue
             if steps.size <= MAX_STEPS and b.kind != "time":
-                rel.rules[(a.key, b.key)] = [float(s) for s in steps]
+                if b.transform == "level" and not (b.outcome or b.law):
+                    continue  # where the schools of district 82010 lie is no rule
+                if table.series in (None, a.key) or _recurring(table, b):
+                    rel.rules[(a.key, b.key)] = [float(s) for s in steps]
             elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
                 rel.same.add((a.key, b.key))
     return rel
@@ -153,16 +224,48 @@ def _ranks(x: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------------------
 
 
+def _distinct(v: Variable) -> int:
+    return np.unique(v.values[np.isfinite(v.values)]).size
+
+
 def _axes(table: ColumnTable, rel: Relations) -> list[Variable]:
     """Running variables: one per piece of information, with enough distinct values."""
+    if table.series is not None:
+        return [table[table.series]]
     out: list[Variable] = []
     for v in table.of_kind("time", "numeric"):
-        if np.unique(v.values[np.isfinite(v.values)]).size < 10:
+        if _distinct(v) < AXIS:
             continue
         if any((o.key, v.key) in rel.same for o in table.variables if o is not v and
                ((v.key, o.key) not in rel.same or o in out)):
             continue
         out.append(v)
+    return out
+
+
+SHARES = {"share", "percent", "pct", "perc", "percentage", "vote", "votes", "fraction", "proportion"}
+
+
+def natural_points(table: ColumnTable, rel: Relations) -> list[tuple[str, float, str]]:
+    """(running variable, cutoff, label) for thresholds that nobody has to look for.
+
+    Zero, for what can be positive or negative: a vote margin, a profit, a distance to a limit.
+    One half, for shares: a majority. Both need a tenth of the rows on either side. Numbers up
+    to 100 are shares when their name says so; ages and test scores are not.
+    """
+    out = []
+    for v in _axes(table, rel) if table.series is None else []:
+        if v.kind != "numeric" or v.transform != "identity":
+            continue
+        x = v.values[np.isfinite(v.values)]
+        points = [(0.0, "zero")] if x.min() < 0 else []
+        if x.min() >= 0 and x.max() <= 1:
+            points = [(0.5, "one half")]
+        elif x.min() >= 0 and 50 < x.max() <= 100 and (
+                name_words(v.source) & SHARES or "%" in v.source):
+            points = [(50.0, "one half")]
+        out += [(v.key, c, label) for c, label in points
+                if min((x < c).mean(), (x > c).mean()) >= 0.1]
     return out
 
 
@@ -199,6 +302,70 @@ def _policy(table: ColumnTable, t: Variable, column: Variable) -> tuple[str, str
     return None
 
 
+CALENDAR = {"year", "yr", "date", "month", "quarter", "week", "day", "wave", "period", "round"}
+
+
+def _tells_time(v: Variable) -> bool:
+    """A yes/no column that says when a row was observed: "post", "year = 87"."""
+    return v.after is not None or v.level is not None and bool(name_words(v.source) & CALENDAR)
+
+
+def _period_and_group(table: ColumnTable, a: Variable, g: Variable, product: str) -> bool:
+    """Is ``a`` a period and ``g`` a group of people, by what the rows look like?
+
+    The same kind of people is asked before and after, so nearly all other columns are alike
+    (a quarter of them, or two, may be effects). Groups of people differ in most of them.
+    """
+    ours = {table[k].source for k in (a.key, g.key, product)}
+    size, clear = {a.key: [], g.key: []}, {a.key: [], g.key: []}
+    for v in table.of_kind("numeric", "binary"):
+        for f in (a, g) if v.source not in ours else ():
+            ok = np.isfinite(v.values) & np.isfinite(f.values)
+            y, on = v.values[ok], f.values[ok] == 1
+            least = min(on.sum(), (~on).sum())
+            if least >= 20 and y.std() > 0:
+                size[f.key].append(abs(y[on].mean() - y[~on].mean()) / y.std())
+                clear[f.key].append(size[f.key][-1] * np.sqrt(on.mean() * (~on).mean() * y.size))
+    k = len(size[a.key])
+    if k < 5:
+        return False
+    alike = k - max(2, k // 4)
+    return bool(np.sort(size[a.key])[alike - 1] <= 0.1 and np.sort(clear[a.key])[alike - 1] <= 3
+                and np.median(clear[g.key]) > 3)
+
+
+def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]]:
+    """(after, group) pairs that make a two-by-two comparison.
+
+    A column ``treated × after`` declares one; when the names do not say which of the two is
+    the period, it is the one whose rows are alike in everything else. In a table with just two
+    periods every other yes/no column is a group that may have changed differently.
+    """
+    timed = {k for a, k in rel.rules if table[a].kind == "time"}
+
+    def after(v: Variable) -> Variable | None:
+        if v.after is False:
+            return table.ended(v.key)
+        return v if v.after or v.transform == "flag" and v.key in timed else None
+
+    out = []
+    for key, (p, q) in table.products.items():
+        pair = ((table[p], table[q]), (table[q], table[p]))
+        for a, g in pair:
+            if (late := after(a)) is not None and after(g) is None:
+                out.append((late, g))
+                break
+        else:  # the names do not say: people differ between groups, but not between periods
+            out += [ag for ag in pair if _period_and_group(table, *ag, key)]
+    if not table.of_kind("time"):
+        late = [w for v in table.of_kind("binary") if (w := after(v)) is not None]
+        for v in table.of_kind("binary") if len(late) == 1 else []:
+            if v.transform in ("flag", "level") and v.key not in table.products and (
+                    v.source != late[0].source):
+                out.append((late[0], v))
+    return list({(a.key, g.key): (a, g) for a, g in out}.values())
+
+
 def plan(
     table: ColumnTable,
     *,
@@ -216,16 +383,20 @@ def plan(
     """
     rel = relations(table) if rel is None else rel
     wanted = None if designs is None else set(designs)
-    axes = _axes(table, rel) if running is None and at is None else [
-        table[k] for k in dict.fromkeys(running if at is None else [a[0] for a in at])
-    ]
+    short: list[Variable] = []  # time with a few periods only: enough for policies
+    if running is None and at is None:
+        axes = _axes(table, rel)
+        short = [v for v in table.of_kind("time") if SHORT <= _distinct(v) < AXIS
+                 and not any((o.key, v.key) in rel.same for o in table.variables if o is not v)]
+    else:
+        axes = [table[k] for k in dict.fromkeys(running if at is None else [a[0] for a in at])]
     goal = [v for v in table.of_kind("numeric", "binary")] if targets is None else [
         table[k] for k in targets
     ]
     flags = [v for v in table.of_kind("binary") if v.transform in ("level", "flag")]
     if groups is not None:
         flags = [table[k] for k in groups]
-    where = {v.key: [(None, None)] for v in axes}
+    where = {v.key: [(None, None)] for v in (*axes, *short)}
     if at is not None:
         where = {v.key: [(c, lab) for k, c, lab in at if table[k] is v] for v in axes}
 
@@ -239,20 +410,40 @@ def plan(
             jobs.extend(Job(design, r.key, tuple(keys), at=c, label=lab, **kw)
                         for c, lab in where[r.key])
 
-    for r in axes:
+    one_series = table.series is not None
+    declared = table.products if targets is None else {}  # treatments, not outcomes
+    if at is None and running is None:
+        for late, g in _waves(table, rel):
+            if groups is None or g in flags:
+                keys = tuple(v.key for v in goal if v.key not in declared
+                             and (targets is not None or v.outcome and not _tells_time(v))
+                             and v.source not in (late.source, g.source)
+                             and not rel.linked(v.key, g.key))
+                if keys and (wanted is None or "waves" in wanted):
+                    jobs.append(Job("waves", late.key, keys, group=g.key))
+    for r in (*axes, *short):
         timed = r.kind == "time"
         policies = {v.key: p for v in table.of_kind("binary")
                     if (p := _policy(table, r, v)) is not None} if timed else {}
         # a column that follows a rule along r, or that units adopt, is a treatment: its own
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
-              and v.key not in policies]
-        add("its" if timed else "rd", r, [v.key for v in ys])
-        if not timed:
-            add("density", r, [ROWS])
+              and v.key not in policies and v.key not in declared
+              and (targets is not None or v.outcome and not _tells_time(v))]
+        if r not in short:
+            add("its" if timed else "rd", r, [v.key for v in ys])
+            # rows are events, unless there is one per period, or one per unit and period
+            if one_series or targets is not None:
+                pass
+            elif not timed:
+                add("density", r, [ROWS])
+            else:
+                add("arrivals", r, [ROWS, *[
+                    f"{ROWS}: {g.key}" for g in flags
+                    if table.panel is None and g.source != r.source and g.key not in policies
+                    and (r.key, g.key) not in rel.rules]])
+        if not timed or one_series:
             continue
-        add("arrivals", r, [ROWS, *[f"{ROWS}: {g.key}" for g in flags
-                                    if g.source != r.source and g.key not in policies]])
         single = None if table.panel is None else table.panel.unit
 
         def is_rate(v: Variable, g: Variable) -> bool:
@@ -260,15 +451,17 @@ def plan(
             return v.kind != "binary" or g.source != single
 
         for g in flags:
+            if (r.key, g.key) in rel.rules:
+                continue  # "after 2010" is a time, not a group
             keys = [v.key for v in ys if eligible(v, g)]
             if at is None and g.key in policies:
                 unit, policy = policies[g.key]
                 add("policy", r, [k for k in keys if table[k].source != unit], unit=unit,
                     group=policy)
-            else:
+            elif r not in short and not g.law and table.fixed(g):
                 add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
         for g in table.unit_flags:
-            if groups is None:
+            if groups is None and r not in short:
                 add("did", r, [v.key for v in ys if eligible(v, g) and is_rate(v, g)], group=g.key)
     return jobs
 
@@ -288,7 +481,9 @@ def count_grid(x: np.ndarray, timed: bool) -> np.ndarray:
             width = next((w for w in (1 / 12, 0.25, 0.5) if span / w <= MAX_BINS), 1.0)
             start = float(np.floor(x.min() / width) * width)
         return start + width * np.arange(int(np.ceil((x.max() - start) / width + 1e-9)) + 1)
-    lo, hi = np.quantile(x, [0.01, 0.99])
+    lo, q1, q3, hi = np.quantile(x, [0.01, 0.25, 0.75, 0.99])
+    if q3 > q1:  # a few extreme values would make every bin so wide that a bell has cliffs
+        lo, hi = max(lo, q1 - 3 * (q3 - q1)), min(hi, q3 + 3 * (q3 - q1))
     bins = int(np.clip(2 * np.sqrt(x.size), 20, 100))
     values = np.unique(x)
     step = float(np.min(np.diff(values))) if values.size > 1 else 1.0
@@ -308,10 +503,30 @@ def _align(edges: np.ndarray, at: float | None) -> np.ndarray:
     return edges + (at - near)
 
 
-def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
-    """Rows per bin on a variance-stabilised scale (roughly normal with variance one)."""
-    c = np.histogram(x if keep is None else x[keep], edges)[0]
+def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
+           unit: np.ndarray | None = None) -> np.ndarray:
+    """Rows per bin on a variance-stabilised scale (roughly normal with variance one).
+
+    With ``unit``, how many different units a bin has seen."""
+    x, unit = (x, unit) if keep is None else (x[keep], None if unit is None else unit[keep])
+    if unit is None:
+        c = np.histogram(x, edges)[0]
+    else:
+        inside = np.isfinite(x) & (x >= edges[0]) & (x <= edges[-1])
+        at = np.minimum(np.searchsorted(edges, x[inside], side="right") - 1, edges.size - 2)
+        c = np.bincount(np.unique(np.c_[unit[inside], at], axis=0)[:, 1], minlength=edges.size - 1)
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
+
+
+def without_season(r: Variable, edges: np.ndarray, z: np.ndarray, *,
+                   shape: np.ndarray | None = None) -> tuple[np.ndarray, str | None]:
+    """Counts per period without what repeats every year: births, holidays, deadlines."""
+    if r.kind != "time":
+        return z, None
+    dated = r.transform == "date"
+    start = edges[:-1] + (1e-3 if dated else 0.0)  # the month that begins there
+    s = seasonal(z, cycles_of(r.key, start if dated else np.round(start), dated), shape=shape)
+    return (z, None) if s is None else (z - s.values, s.every)
 
 
 def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
@@ -353,7 +568,7 @@ def _record(job: Job, target: str, t: BreakTest) -> Test:
 
 def failed_tests(job: Job, reason: str) -> list[Test]:
     """The job's questions, marked as not answered."""
-    kinds = ("jump",) if job.design in ("policy", "density") else KINDS
+    kinds = ("jump",) if job.design in ("policy", "density", "waves") else KINDS
     return [_record(job, key, untestable(k, reason, 0)) for key in job.targets for k in kinds]
 
 
@@ -368,11 +583,13 @@ def run_job(
         return _count_tests(table, job, x[np.isfinite(x)], timed, rng, replicas)
     if job.design == "policy":
         return [_policy_test(table, job, key, rng, replicas) for key in job.targets]
+    if job.design == "waves":
+        return [_waves_test(table, job, key) for key in job.targets]
     out: list[Test] = []
     if job.design == "did":
         g = table[job.group].values
         for key in job.targets:
-            y = table[key].values
+            y = table.along(r.key, key, job.group).values
             result = group_break(x, y, g, rng, replicas=replicas, at=job.at)
             for t in result.tests.values():
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
@@ -381,17 +598,20 @@ def run_job(
                     t = refined(t, x, own, s.start, s.end)
                 out.append(_record(job, key, t))
         return out
-    unit = table.cluster if not timed else None
-    cache: dict[bytes, tuple | str] = {}
+    cache: dict[tuple, tuple | str] = {}
+    alone = timed or r.key == table.series  # the rows of a series are not those of units
+    need = 20 if alone else ROWS_NEEDED.get(job.design, 20)
     for key in job.targets:
-        y = table[key].values
+        y = table.along(r.key, key).values
+        unit = None if alone else table.dependent(job.running, key)
         ok = np.isfinite(x) & np.isfinite(y) & (True if unit is None else unit >= 0)
-        sig = np.packbits(ok).tobytes()
+        sig = np.packbits(ok).tobytes(), 0 if unit is None else int(unit.max())
         if sig not in cache:
             if len(cache) >= 24:
                 cache.clear()
-            cache[sig] = f"only {int(ok.sum())} complete rows (need 20)" if ok.sum() < 20 else (
-                row_scanner(x[ok], serial=timed, unit=None if unit is None else unit[ok],
+            cache[sig] = f"only {int(ok.sum())} complete rows (need {need})" if ok.sum() < need else (
+                row_scanner(x[ok], serial=table.serial(r.key),
+                            unit=None if unit is None else unit[ok],
                             at=job.at))
         ready = cache[sig]
         if isinstance(ready, str):
@@ -419,22 +639,38 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
         edges = edges[:-1]  # the newest period is still filling up
     n = np.histogram(x, edges)[0]
     # a density is a bell, not a trend: it needs a flexible background even over few values
+    # rows that hang together lie together: neighbouring bins are not independent then
+    clumped = timed or table.panel is not None or table.series is not None
     grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
-                        end=edges[1:], serial=timed, kinds=kinds, min_side=5, min_bins=5,
+                        end=edges[1:], serial=clumped, kinds=kinds, min_side=5, min_bins=5,
+                        counted=True,
                         per_df=6 if timed else 3, at=job.at)
-    out = []
+    out, known = [], np.isfinite(table[job.running].values)
+    unit = table.repeated(job.running)
+    unit = None if unit is None else unit[known]
     for key in job.targets:
-        c = counts(x, edges)
+        c = counts(x, edges, unit=unit)
         total = int(n.sum())
         if key != ROWS:
-            g = table[key.removeprefix(f"{ROWS}: ")].values[np.isfinite(table[job.running].values)]
-            c, total = counts(x, edges, g == 1), int((g == 1).sum())
+            g = table[key.removeprefix(f"{ROWS}: ")].values[known]
+            c, total = counts(x, edges, g == 1, unit), int((g == 1).sum())
+        c = without_season(table[job.running], edges, c)[0]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
             k: untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
         if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:
             tests["jump"] = _refine_density(tests["jump"], x, float(edges[1] - edges[0]))
         out += [_record(job, key, t) for t in tests.values()]
     return out
+
+
+def _waves_test(table, job, key) -> Test:
+    late, group = table[job.running], table[job.group]
+    e = two_periods(table[key].values, late.values, group.values, table.pairs,
+                    table.made_of(group, late))
+    nan = float("nan")
+    return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
+                nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
+                int(e.counts[:, 1].sum()), job.label, e.reason)
 
 
 def _policy_test(table, job, key, rng, replicas) -> Test:

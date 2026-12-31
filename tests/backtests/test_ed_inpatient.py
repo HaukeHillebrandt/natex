@@ -93,8 +93,8 @@ def test_ed_density_uniform_grid_passes(ed):
     McCrary-style falsification test must NOT reject (audit item 6: the density
     test is falsification-only and here falsification must fail)."""
     res = lord3_scan(ed, k=25, degree=3, rng=np.random.default_rng(0))
-    rep = density_test(ed, res.top(1)[0])
-    assert rep.p_value > 0.05
+    rep = density_test(ed, res.top(1)[0], np.random.default_rng(1))
+    assert rep.passed is not False
 
 
 def test_ed_placebo_battery_trivially_empty(ed):

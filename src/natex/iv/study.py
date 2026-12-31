@@ -1,0 +1,585 @@
+"""Everything a table can say about its declared instruments.
+
+An instrument is something that pushes people into a treatment without
+touching the outcome in any other way: a lottery for places in a program. If
+the lottery moves enrolment, and winners later earn more, the program is the
+only explanation left. :func:`study_instruments` asks four questions about
+every treatment and every outcome in the table:
+
+1. Do the instruments move the treatment? (first stage, F of at least 10)
+2. Do they move the outcome? (the Anderson-Rubin test of "no effect", which is
+   right however weak the first stage is; corrected for all pairs tried)
+3. Do they also move something they should not? A lottery that is related to
+   household size was not drawn blindly, or reaches the outcome another way.
+4. Do several instruments tell the same story, and is the story possible? No
+   training raises the chance of a job by more than 100 percentage points.
+
+What no table can say is whether the instrument also acts on the outcome
+directly. The result therefore states how large such a direct effect would
+have to be to leave nothing of the finding.
+
+Years differ in more than the weather. Where a table has a clock and the
+instrument varies between rows of the same date, only those are compared.
+
+Instruments and first stages are chosen without looking at any outcome.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from natex.estimate.iv2sls import (
+    _WEAK_F_THRESHOLD,
+    IVEstimate,
+    _effective_instruments,
+    _residualize,
+    grouped_fit,
+    iv_2sls,
+)
+from natex.iv.assignment import (
+    MANY_VALUES,
+    MIN_GROUPS,
+    OTHER_ROWS,
+    Assignment,
+    common_level,
+    find_assignment,
+)
+from natex.iv.pipeline import choose_instruments, complete, split_groups
+from natex.sweep.columns import ColumnTable
+from natex.sweep.designs import benjamini_hochberg
+
+ALPHA = 0.05
+# Of the columns that could be the treatment, at most this many (the most moved) are followed up.
+MAX_TREATMENTS = 10
+# Up to this many instruments are used as they were declared. Among more, the useful ones are
+# searched for in one half of the draws and tested in the other, which costs half the evidence.
+AS_DECLARED = 3
+# Rows are compared within dates, or within the values of a column, that hold this many on average.
+_ROWS_TO_COMPARE = 5
+_COPY = 0.999  # correlation from which on two columns are the same thing
+_NAN = float("nan")
+
+
+@dataclass(frozen=True)
+class Relation:
+    """How strongly the instruments move one column, on a scale from -1 to 1."""
+
+    r: float  # correlation; for several instruments the (unsigned) multiple correlation
+    low: float
+    high: float
+    f: float
+    p: float
+    n: int
+    n_groups: int  # independent draws among these rows
+
+
+@dataclass
+class FirstStage:
+    """The instruments that go with one treatment, and how strongly they move it."""
+
+    treatment: str
+    names: list[str]
+    z: np.ndarray  # one column per name, over the rows used for estimation
+    relation: Relation
+    x: np.ndarray  # the instrument, or the treatment that several of them lead to
+    step: float  # the change in x that effects are quoted for: no to yes, or one standard deviation
+    size: float  # what that does to the treatment
+
+    @property
+    def weakness(self) -> str | None:
+        """Why these instruments cannot show an effect of the treatment, or None."""
+        f, p = self.relation.f, self.relation.p
+        if not np.isfinite(f):
+            return "too few rows, or nothing varies"
+        if f < _WEAK_F_THRESHOLD:
+            return f"first stage F = {f:.2g}; at least {_WEAK_F_THRESHOLD:.0f} is needed"
+        if p > 0.01:
+            return (f"first stage F = {f:.2g}, but so few independent draws carry it that it could "
+                    f"be chance, p = {p:.2g}")
+        if self.names[0].endswith(OTHER_ROWS) and len(self.names) == 1 and self.relation.r < 0:
+            return "the more often the others are treated, the less often this one is"
+        return None
+
+
+@dataclass(frozen=True)
+class Check:
+    """One way in which the instruments could be related to another column."""
+
+    column: str
+    gaps: bool  # about whether the column is reported at all
+    values: np.ndarray
+    relation: Relation
+
+
+@dataclass
+class Pair:
+    """One treatment and one outcome, seen through the instruments."""
+
+    treatment: str
+    outcome: str
+    y: np.ndarray  # as compared: within the same date if the study does so, NaN next to a gap
+    t: np.ndarray
+    z: np.ndarray
+    group: np.ndarray  # the draw every row belongs to
+    absorbed: int  # the number of dates compared within
+    stage: FirstStage
+    estimate: IVEstimate
+    relation: Relation  # of the instruments with the outcome
+    problem: str | None = None  # why these rows cannot answer
+    q: float = _NAN  # Anderson-Rubin p, corrected for all pairs
+    outcome_step: float = _NAN  # what one step of the instruments does to the outcome
+    explains_away: float = _NAN  # direct effect per step that would leave nothing
+    outcome_sd: float = _NAN
+    excess: str | None = None  # "impossible" or "unlikely": every compatible effect is that large
+    checked: dict[str, Relation] = field(default_factory=dict)  # every other variable
+    related: dict[str, float] = field(default_factory=dict)  # those that move too, corrected p
+    checked_columns: list[str] = field(default_factory=list)  # the same two by table column
+    related_columns: dict[str, float] = field(default_factory=dict)
+    untested_columns: list[str] = field(default_factory=list)  # known for too few rows
+
+    @property
+    def contradictory(self) -> bool:
+        """Do the instruments disagree about the effect?"""
+        j = self.estimate.j_p
+        return self.estimate.ar_kind == "empty" or (j is not None and j <= ALPHA)
+
+
+@dataclass
+class InstrumentStudy:
+    dropped: dict[str, str]  # instrument -> why it could not be used
+    level: Assignment | None  # the groups of rows that share one draw; everything counts them
+    rows: np.ndarray  # rows used for estimation
+    n_discovery: int  # rows used to pick among several instruments
+    stages: list[FirstStage]  # strongest first
+    pairs: list[Pair]
+    within: str | None = None  # the clock, when only rows of the same date are compared
+    strata: np.ndarray | None = None  # ... the date of every row used
+
+
+def relate(
+    v: np.ndarray, z: np.ndarray, codes: np.ndarray, strata: np.ndarray | None = None
+) -> Relation:
+    """How strongly the columns ``z`` move ``v``, counting the groups in ``codes``."""
+    ok, m, absorbed = complete(strata, v, z)
+    n, k = len(m), z.shape[1]
+    draws, draw = np.unique(codes[ok], return_inverse=True)
+    nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, draws.size)
+    if n < k + 5 or np.ptp(m[:, 0]) == 0:
+        return nothing
+    v, w = m[:, 0], np.c_[np.ones(n), m[:, 1:]]
+    if k > 1:  # miles next to kilometres say the same thing twice
+        k, axes = _effective_instruments(m[:, 1:], m[:, 1:] - m[:, 1:].mean(axis=0))
+        w = np.c_[np.ones(n), axes]
+    fit = grouped_fit(w, v[:, None], draw, k, absorbed)
+    if fit is None:
+        return nothing
+    one = np.ones(1)
+    f = float(fit.f(fit.wald(one, careful=False))[0])
+    p = float(fit.p(fit.wald(one))[0])
+    if z.shape[1] > 1:
+        left = _residualize(v, w)
+        r = float(np.sqrt(max(1 - left.var() / v.var(), 0)))
+        return Relation(r, _NAN, _NAN, f, p, n, draws.size)
+    scale = float(w[:, 1].std() / v.std())
+    r = float(fit.b[0, 0]) * scale
+    reach = float(stats.t.ppf(1 - ALPHA / 2, fit.dof)) * fit.se(one, one) * scale
+    return Relation(r, r - reach, r + reach, f, p, n, draws.size)
+
+
+def alike(
+    values: np.ndarray, z: np.ndarray, codes: np.ndarray, strata: np.ndarray | None = None
+) -> Relation:
+    """Do rows with the same value in a column have similar instruments? In any pattern, not a line.
+
+    The odds of a lottery may be best for the youngest and the oldest, or
+    differ from village to village. Draws that have nothing to do with the
+    column cancel out within each of its values; the statistic adds up what is
+    left. By chance it follows a chi-square distribution whose mean and spread
+    come from the size of the single draws, so a village that is one draw is no
+    sign of anything.
+    """
+    known = np.isfinite(values) & np.isfinite(z).all(axis=1)
+    n = int(known.sum())
+    value, draw = (np.unique(c[known], return_inverse=True)[1] for c in (values, codes))
+    n_groups = int(draw.max(initial=-1)) + 1
+    nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, n_groups)
+    if n < z.shape[1] + 5:
+        return nothing
+    z = complete(None if strata is None else strata[known], z[known])[1]
+    rank, axes = _effective_instruments(z, z - z.mean(axis=0))
+    cells, cell = np.unique(value * n_groups + draw, return_inverse=True)
+    owner = cells // n_groups
+    parts = np.column_stack([np.bincount(cell, c) for c in axes.T]) if rank else np.zeros((1, 1))
+    if not parts.any():
+        return nothing
+    own = np.column_stack([np.bincount(owner, c**2) for c in parts.T])
+    total = np.column_stack([np.bincount(owner, c) ** 2 for c in parts.T])
+    scale = (own**2).sum() / own.sum()
+    free = own.sum() / scale - rank
+    if free < 0.5:
+        return nothing
+    size = np.bincount(cell)
+    others = float((np.bincount(value) ** 2).sum() - (size**2).sum())  # pairs of rows, two draws
+    r = np.sqrt(np.clip((total - own).sum() / rank * n / others, 0, 1)) if others else 0.0
+    f = float(total.sum() / scale / free)
+    return Relation(float(r), _NAN, _NAN, f, float(stats.chi2.sf(f * free, free)), n, n_groups)
+
+
+def _unusable(s: pd.Series, level: Assignment) -> str | None:
+    """Why an instrument handed out like this can prove nothing, or None."""
+    counts = s.value_counts()
+    if counts.size < 2:
+        return "has a single value"
+    if counts.size > 0.5 * len(s) and not pd.api.types.is_numeric_dtype(s):
+        return "has a different text in almost every row"
+    if level.n_groups < MIN_GROUPS:
+        return (f"counts only {level.n_groups} independent draws ({level.how}), and at least "
+                f"{MIN_GROUPS} are needed to tell it apart from whatever else sets the rows apart")
+    if counts.size < MANY_VALUES:
+        holders = pd.DataFrame({"value": s.to_numpy(), "group": level.codes}).dropna()
+        holders = holders.drop_duplicates()["value"].value_counts()
+        others = int(holders.sum() - holders.iloc[0])
+        if others < 3:
+            what = "rows" if level.by_row else "independent draws"
+            return f"differs from {holders.index[0]} in only {others} {what}"
+    return None
+
+
+def is_flag(v: np.ndarray) -> bool:
+    """Is this a yes/no column?"""
+    return bool(np.isin(v[np.isfinite(v)], (0.0, 1.0)).all())
+
+
+def _is_copy(a: np.ndarray, b: np.ndarray, bands: bool = False) -> bool:
+    """Is one column only another way to write the other: in other units, or as its logarithm?
+
+    With ``bands`` also as a coarser or finer version of it: passed or failed
+    for a score, hours of attendance for attended.
+    """
+    ok = np.isfinite(a) & np.isfinite(b)
+    if ok.sum() < 3 or np.ptp(a[ok]) == 0 or np.ptp(b[ok]) == 0:
+        return False
+    a, b = a[ok], b[ok]
+    r = float(np.corrcoef(a, b)[0, 1])
+    if abs(r) > _COPY or abs(r) < 0.1:
+        return abs(r) > _COPY
+    if bands:
+        a = a if r > 0 else -a
+        return bool(np.all(np.diff(a[np.lexsort((a, b))]) >= 0))
+    return bool(abs(stats.spearmanr(a, b)[0]) > _COPY)
+
+
+def _stage(treatment: str, columns: dict[str, np.ndarray], t: np.ndarray, codes: np.ndarray,
+           strata: np.ndarray | None) -> FirstStage:
+    """How strongly the instruments in ``columns`` move the treatment ``t``."""
+    z = np.column_stack([*columns.values()])
+    m = complete(strata, t, z)[1]
+    x, step = z[:, 0], 1.0
+    if z.shape[1] > 1:
+        w = np.c_[np.ones(len(m)), m[:, 1:]]
+        x = np.c_[np.ones(len(z)), z] @ np.linalg.lstsq(w, m[:, 0], rcond=None)[0]
+    m = complete(strata, t, x)[1]
+    if z.shape[1] > 1 or not is_flag(x):
+        step = float(m[:, 1].std()) if len(m) else _NAN
+    spread = float(m[:, 1].var()) if len(m) else 0.0
+    slope = float(np.mean((m[:, 0] - m[:, 0].mean()) * m[:, 1]) / spread) if spread else _NAN
+    return FirstStage(treatment, [*columns], z, relate(t, z, codes, strata), x, step, slope * step)
+
+
+def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: np.ndarray,
+          strata: np.ndarray | None, within: str | None, relation: Relation) -> Pair:
+    """The effect of one treatment on one outcome, and what it would take to explain it away."""
+    ok, m, absorbed = complete(strata, y, t, stage.x, stage.z)
+    full = np.full((y.size, m.shape[1]), np.nan)
+    full[ok] = m
+    est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], cluster=group, absorbed=absorbed)
+    pair = Pair(stage.treatment, outcome, full[:, 0], full[:, 1], full[:, 3:], group, absorbed,
+                stage, est, relation)
+    pair.problem = _shortfall(pair, m, within)
+    if pair.problem or not np.isfinite(est.tau):
+        return pair
+    pair.outcome_sd = float(m[:, 0].std())
+    if est.ar_ci is not None and est.ar_ci[0] * est.ar_ci[1] > 0:
+        least = min(map(abs, est.ar_ci))
+        if is_flag(t) and least > np.ptp(y[ok]):
+            pair.excess = "impossible"
+        elif least * float(m[:, 1].std()) > pair.outcome_sd:
+            pair.excess = "unlikely"
+    fit = grouped_fit(np.c_[np.ones(len(m)), m[:, 2]], m[:, :1],
+                      np.unique(group[ok], return_inverse=True)[1], 1, absorbed)
+    if fit is not None:
+        effect = float(fit.b[0, 0])
+        reach = float(stats.t.ppf(1 - ALPHA / 2, fit.dof)) * fit.se(np.ones(1), np.ones(1))
+        pair.outcome_step = effect * stage.step
+        pair.explains_away = max(abs(effect) - reach, 0.0) * stage.step
+    return pair
+
+
+def _shortfall(pair: Pair, m: np.ndarray, within: str | None) -> str | None:
+    """Why the rows ``m`` that report both columns cannot say how one acts on the other, or None."""
+    est, y = pair.estimate, pair.outcome
+    names = [name.removesuffix(OTHER_ROWS) for name in pair.stage.names]
+    same = f" of the same {within}" if within else ""
+    if len(m) and np.ptp(m[:, 0]) == 0:
+        return f"{y} has the same value in every row{same}"
+    if len(m) and not np.ptp(m[:, 3:], axis=0).any():
+        return (f"{y} is reported only where {' and '.join(names)} "
+                f"{'has' if len(names) == 1 else 'have'} one and the same value"
+                f"{' for each ' + within if within else ''}")
+    if not np.isfinite(est.tau) or est.n_groups < MIN_GROUPS:
+        counted = f"{len(m):,} rows" if est.n_groups in (None, len(m)) else \
+            f"{est.n_groups} independent draws"
+        return f"only {counted} report {y}"
+    if not est.first_stage_F >= _WEAK_F_THRESHOLD:
+        return (f"among the rows that report {y} the first stage is weak "
+                f"(F = {est.first_stage_F:.2g})")
+    return None
+
+
+def study_instruments(
+    df: pd.DataFrame,
+    table: ColumnTable,
+    instruments: list[str],
+    treatments: list[str],
+    outcomes: list[str],
+    *,
+    rng: np.random.Generator,
+    known_outcomes: Collection[str] = (),
+    unit: str | None = None,
+    time: str | None = None,
+    times: Collection[str] = (),
+) -> InstrumentStudy:
+    """Try every treatment and every outcome with the declared ``instruments``.
+
+    ``table`` holds every column of ``df`` in testable form (the sweep's
+    reading of it), for question 3. ``known_outcomes`` were measured after the
+    treatment, so being moved by the instruments is what is expected of them.
+    ``time`` is the table's clock, ``times`` are all columns that hold dates.
+    A column offered both as a treatment and as an outcome takes the likelier
+    role: a yes/no column is the treatment of a measured one, and between two
+    of a kind the treatment is the one that the instruments move more, since
+    they reach the outcome only through it.
+    """
+    n = len(df)
+    dropped: dict[str, str] = {}
+    levels: dict[str, Assignment] = {}
+    for name in instruments:
+        level = find_assignment(df, name, unit=unit, times=times, after=known_outcomes)
+        why = _unusable(df[name], level)
+        if why:
+            dropped[name] = why
+        else:
+            levels[name] = level
+    if not levels:
+        return InstrumentStudy(dropped, None, np.arange(n), 0, [], [])
+    level, misfits = common_level(levels)
+    dropped |= misfits
+    pool = [name for name in levels if name not in misfits]
+    search = len(pool) > AS_DECLARED
+    if search and level.n_groups < 2 * MIN_GROUPS:
+        why = (f"share only {level.n_groups} independent draws ({level.how}), too few to choose among "
+               f"{len(pool)} instruments with one half and to test with the other. Declare at most "
+               f"{AS_DECLARED} of them")
+        return InstrumentStudy(dropped | dict.fromkeys(pool, why), None, np.arange(n), 0, [], [])
+    first = rows = np.arange(n)
+    if search:
+        first, rows = split_groups(level, 0.5, rng)
+    codes = level.codes[rows]
+    within = dates = strata = None
+    if time in df.columns and repeats(df[time]) and not any(levels[name].by_date for name in pool):
+        within, dates = time, pd.factorize(df[time])[0]
+        strata = dates[rows]
+
+    values = {name: df[name].to_numpy(dtype=float)[rows] for name in (*treatments, *outcomes)}
+    stages = []
+    for t in dict.fromkeys(treatments):
+        columns = choose_instruments(df, t, pool, level, first, rows, search, strata=dates)[1]
+        if columns:
+            stages.append(_stage(t, columns, values[t], codes, strata))
+    stages.sort(key=lambda s: (-abs(np.nan_to_num(s.relation.r)), s.treatment))
+    pairs = []
+    for stage in [s for s in stages if s.weakness is None][:MAX_TREATMENTS]:
+        t = values[stage.treatment]
+        for outcome in outcomes:
+            y = values[outcome]
+            if outcome == stage.treatment or _is_copy(t, y):
+                continue
+            moved = relate(y, stage.z, codes, strata)
+            if (outcome not in treatments or is_flag(t) and not is_flag(y)
+                    or not abs(moved.r) >= abs(stage.relation.r)):
+                pairs.append(_pair(stage, outcome, t, y, codes, strata, within, moved))
+    for pair, q in zip(pairs, benjamini_hochberg([
+            _NAN if p.problem else p.estimate.ar_p for p in pairs]), strict=True):
+        pair.q = float(q)
+    silent = {*instruments, unit, within, *(c for name in pool for c in levels[name].labels)}
+    texts = {str(c): pd.factorize(df[c])[0][rows] for c in df.columns
+             if c not in silent and not pd.api.types.is_numeric_dtype(df[c])}
+    _check_other_columns(table, texts, pairs, values, silent, rows, strata, set(known_outcomes))
+    return InstrumentStudy(dropped, level, rows, first.size if search else 0, stages, pairs,
+                           within, strata)
+
+
+def _checks(
+    table: ColumnTable, texts: dict[str, np.ndarray], z: np.ndarray, codes: np.ndarray,
+    strata: np.ndarray | None, rows: np.ndarray, silent: set,
+) -> dict[str, Check]:
+    """Every column of the table against the instruments: along a line, and value by value.
+
+    ``texts`` holds the text columns as codes, with villages of five rows too,
+    which are too small for a yes/no column of their own in ``table``.
+    """
+    out = {}
+    for v in table.variables:
+        x = v.values[rows]
+        if v.source in silent or any(_is_copy(x, column) for column in z.T):
+            continue
+        if strata is not None and (m := complete(strata, x)[1]).size and np.ptp(m) == 0:
+            continue  # the same for everybody on a date, so it is held fixed anyway
+        out[v.key] = Check(v.source, v.transform == "reported", x, relate(x, z, codes, strata))
+        if v.kind != "binary":
+            levels = np.unique(x[np.isfinite(x)])
+            if levels.size > max(20, len(x) / 10):  # hardly repeats: twenty equally filled bins
+                edges = np.quantile(x[np.isfinite(x)], np.linspace(0, 1, 21)[1:-1])
+                x = np.where(np.isfinite(x), np.searchsorted(edges, x), np.nan)
+            out[f"{v.key} (any pattern)"] = Check(v.source, False, v.values[rows],
+                                                  alike(x, z, codes, strata))
+    for name, ids in texts.items():
+        if 2 * (np.unique(ids).size - 1) <= ids.size:  # names that repeat
+            x = np.where(ids < 0, np.nan, ids)
+            out[f"{name} (any pattern)"] = Check(name, False, x, alike(x, z, codes, strata))
+    return out
+
+
+def _check_other_columns(
+    table: ColumnTable, texts: dict[str, np.ndarray], pairs: list[Pair],
+    values: dict[str, np.ndarray], silent: set, rows: np.ndarray, strata: np.ndarray | None,
+    known: set[str],
+) -> None:
+    """Fill in, for every pair, which other columns the instruments move as well.
+
+    Whether a column is reported at all counts as a column of its own, also for
+    the outcome at hand: a lottery that decides who answers the survey is not
+    harmless.
+    """
+    found: dict[tuple, dict[str, Check]] = {}
+    restated: dict[tuple[str, str], bool] = {}
+    for pair in pairs:
+        names = pair.stage.names
+        key = (*names, pair.treatment if any(n.endswith(OTHER_ROWS) for n in names) else "")
+        if key not in found:
+            found[key] = _checks(table, texts, pair.stage.z, pair.group, strata, rows, silent)
+        own = {pair.treatment, pair.outcome}
+        checks = {name: c for name, c in found[key].items()
+                  if c.column not in own | known or c.gaps and c.column in own}
+        pair.checked = {name: c.relation for name, c in checks.items()}
+        q = dict(zip(checks, benjamini_hochberg([c.relation.p for c in checks.values()]),
+                     strict=True))
+        for name in sorted(q, key=lambda name: (q[name], name)):
+            c = checks[name]
+            if not q[name] <= ALPHA:
+                continue
+            for role in own:
+                if (name, role) not in restated:
+                    restated[name, role] = _is_copy(c.values, values[role], bands=True)
+            if not any(restated[name, role] for role in own):
+                pair.related[name] = float(q[name])
+                what = f"whether {c.column} is reported" if c.gaps else c.column
+                pair.related_columns.setdefault(what, float(q[name]))
+        others = [c for c in checks.values() if c.column not in own]
+        pair.checked_columns = list(dict.fromkeys(
+            c.column for c in others if np.isfinite(c.relation.p)))
+        pair.untested_columns = list(dict.fromkeys(
+            c.column for c in others if c.column not in pair.checked_columns))
+
+
+def one_by_one(pair: Pair) -> dict[str, IVEstimate]:
+    """What every instrument says on its own."""
+    return {name: iv_2sls(pair.y, pair.t, pair.z[:, [j]], cluster=pair.group,
+                          absorbed=pair.absorbed)
+            for j, name in enumerate(pair.stage.names)}
+
+
+def repeats(s: pd.Series) -> bool:
+    """Are there enough rows with the same value to compare them with each other?"""
+    return not pd.api.types.is_numeric_dtype(s) or s.count() >= _ROWS_TO_COMPARE * s.nunique()
+
+
+def hold_fixed(pair: Pair, others: pd.DataFrame, strata: np.ndarray | None) -> IVEstimate:
+    """The estimate among rows with the same values of the columns in ``others``.
+
+    Columns whose values repeat are compared value by value (and ``strata``
+    stay what they are); the rest enter as straight lines.
+    """
+    same = [] if strata is None else [strata.astype(float)]
+    lines = []
+    for name in others.columns:
+        s = others[name]
+        if repeats(s):
+            codes = pd.factorize(s)[0]
+            same.append(np.where(codes < 0, np.nan, codes))
+        else:
+            lines.append(s.to_numpy(dtype=float, na_value=np.nan))
+    k = pair.z.shape[1]
+    ok, m, _ = complete(None, pair.y, pair.t, pair.z, *lines, *same)
+    held, same = m[:, : m.shape[1] - len(same)], m[:, m.shape[1] - len(same):].T
+    spread, absorbed = held.std(axis=0), 0
+    for _ in range(30 if len(same) > 1 else 1):  # in turn, until all of them are level
+        before, absorbed = held, 0
+        for s in same:
+            _, held, lost = complete(s, held)
+            absorbed += lost
+        if np.all(np.abs(held - before).max(axis=0) <= 1e-6 * spread):
+            break
+    held[:, held.std(axis=0) < 1e-4 * spread] = 0.0  # nothing left but rounding
+    return iv_2sls(held[:, 0], held[:, 1], held[:, 2: 2 + k], controls=held[:, 2 + k:],
+                   cluster=pair.group[ok], absorbed=absorbed)
+
+
+def binned(
+    x: np.ndarray, v: np.ndarray, codes: np.ndarray, names: np.ndarray | None = None,
+    most: int = 20,
+) -> dict[str, np.ndarray]:
+    """Means of ``v`` along ``x`` with 95% intervals: one dot per value, per group, or per bin.
+
+    One dot per group (a county, a judge) when the instrument was handed out to
+    at most 60 groups; otherwise one per distinct value, or ``most`` equally
+    filled bins. Intervals count groups wherever a dot holds several of them.
+    ``names`` labels the rows; a dot gets a label when all of its rows share it.
+    """
+    ok = np.isfinite(x) & np.isfinite(v)
+    x, v, group = x[ok], v[ok], np.unique(codes[ok], return_inverse=True)[1]
+    if x.size == 0:
+        return {name: np.empty(0) for name in ("x", "mean", "low", "high", "n", "label")}
+    n_groups = int(group.max()) + 1
+    if n_groups <= 60 and n_groups < x.size:
+        dot = group
+    elif (levels := np.unique(x)).size <= most:
+        dot = np.searchsorted(levels, x)
+    else:
+        edges = np.unique(np.quantile(x, np.linspace(0, 1, most + 1)[1:-1]))
+        dot = np.unique(np.searchsorted(edges, x), return_inverse=True)[1]
+    n = np.bincount(dot)
+    mean, middle = np.bincount(dot, v) / n, np.bincount(dot, x) / n
+    left = v - mean[dot]
+    cells, cell = np.unique(dot * n_groups + group, return_inverse=True)
+    owner = cells // n_groups
+    draws = np.bincount(owner, minlength=n.size)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        spread = np.bincount(owner, np.bincount(cell, left) ** 2, n.size)
+        between = np.sqrt(spread * draws / (draws - 1)) / n
+        within = np.sqrt(np.bincount(dot, left**2) / (n - 1) / n)
+        reach = np.where(draws > 1, between, within) * stats.t.ppf(
+            1 - ALPHA / 2, np.where(draws > 1, draws, n) - 1)
+    label = np.full(n.size, "", dtype=object)
+    if names is not None:
+        pairs = pd.DataFrame({"dot": dot, "name": names[ok]}).dropna().drop_duplicates()
+        single = pairs[~pairs["dot"].duplicated(keep=False)]
+        label[single["dot"].to_numpy()] = single["name"].astype(str).to_numpy()
+    order = np.argsort(middle, kind="stable")
+    return {"x": middle[order], "mean": mean[order], "low": (mean - reach)[order],
+            "high": (mean + reach)[order], "n": n[order], "label": label[order]}

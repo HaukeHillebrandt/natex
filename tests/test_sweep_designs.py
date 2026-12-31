@@ -5,7 +5,16 @@ import pandas as pd
 import pytest
 
 from natex.sweep.columns import build_table
-from natex.sweep.designs import benjamini_hochberg, plan, relations, run_job
+from natex.sweep.designs import (
+    ROWS,
+    Job,
+    benjamini_hochberg,
+    count_grid,
+    counts,
+    plan,
+    relations,
+    run_job,
+)
 
 
 def _run(table, jobs, seed=0, replicas=199):
@@ -52,7 +61,8 @@ def test_the_calendar_year_of_a_date_is_not_a_finding():
     df["income in cents"] = df["income"] * 100
     table = build_table(df)
     rel = relations(table)
-    assert ("joined", "join year") in rel.same and ("income", "income in cents") in rel.same
+    assert ("joined", "join year") in rel.same
+    assert table.skipped["income in cents"] == "a rescaled copy of income"
     assert rel.rules[("score", "grant")] == [np.sort(df["score"][df["score"] >= 60])[0]]
     pairs = {(j.running, t) for j in plan(table) for t in j.targets}
     assert ("joined", "join year") not in pairs and ("income", "income in cents") not in pairs
@@ -134,6 +144,17 @@ def test_a_known_cutoff_runs_every_design_there():
     assert {j.design for j in dated} == {"its", "did", "arrivals"}
 
 
+def test_few_questions_of_one_kind_are_not_drowned_by_many_of_another():
+    p = np.r_[0.001, 0.5, 0.6, np.linspace(0.01, 1, 2000)]
+    kind = np.r_[["dates"] * 3, ["groups"] * 2000]
+    assert benjamini_hochberg(p)[0] > 0.05
+    assert benjamini_hochberg(p, kind)[0] < 0.01
+    # and the promise stands: without any effect 5% of the tables have a false alarm
+    rng = np.random.default_rng(0)
+    alarms = [(benjamini_hochberg(rng.random(2003), kind) <= 0.05).any() for _ in range(1000)]
+    assert 0.03 < np.mean(alarms) < 0.07
+
+
 def test_benjamini_hochberg_ignores_untestable_rows():
     q = benjamini_hochberg(np.array([0.001, np.nan, 0.02, 0.9]))
     np.testing.assert_allclose(q[[0, 2, 3]], [0.003, 0.03, 0.9])
@@ -141,10 +162,45 @@ def test_benjamini_hochberg_ignores_untestable_rows():
 
 
 def test_the_density_is_searched_for_jumps_not_for_bends():
-    df = pd.DataFrame({"staff": np.random.default_rng(0).poisson(30, 2000), "z": np.arange(2000)})
+    df = pd.DataFrame({"staff": np.random.default_rng(0).poisson(30, 2000), "z": np.random.default_rng(1).normal(size=2000)})
     table = build_table(df)
     job = next(j for j in plan(table, designs=["density"]) if j.running == "staff")
     assert {t.kind for t in run_job(table, job, np.random.default_rng(1), replicas=99)} == {"jump"}
+
+
+def test_a_few_extreme_values_do_not_blur_the_counting():
+    """Returns and profit margins: with a few extreme rows, bins of equal width put the whole
+    middle into three of them, and the slope of the bell looked like a cliff."""
+    false = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        x = rng.standard_t(2, 220) * 10 + 15
+        table = build_table(pd.DataFrame({"roe": x, "size": rng.normal(size=x.size)}))
+        job = next(j for j in plan(table, designs=["density"]) if j.running == "roe")
+        edges = count_grid(x, timed=False)
+        middle = np.quantile(x, [0.25, 0.75])
+        assert np.histogram(middle, edges)[0].sum() == 2
+        assert (middle[1] - middle[0]) / (edges[1] - edges[0]) >= 4
+        false += run_job(table, job, rng, replicas=199)[0].p_value <= 0.05
+    assert false <= 2
+
+
+def test_the_date_of_a_row_is_never_an_outcome():
+    """Two surveys in one table: prices tell them apart, which is no effect of prices."""
+    rng = np.random.default_rng(2)
+    year = rng.choice([82, 87], 400)
+    df = pd.DataFrame({"year": year, "income": 8000 + 200 * (year - 82) + rng.normal(0, 300, 400),
+                       "post": (year == 87) * 1, "crime": rng.normal(size=400)})
+    targets = {k for j in plan(build_table(df)) for k in j.targets}
+    assert "crime" in targets and not {"year = 87", "post"} & targets
+
+
+def test_a_discontinuity_needs_more_rows_than_a_series():
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"x": rng.random(30), "y": rng.normal(size=30)})
+    table = build_table(df)
+    job = next(j for j in plan(table, designs=["rd"]) if j.running == "x")
+    assert "need 40" in run_job(table, job, rng)[0].reason
 
 
 def test_a_single_unit_is_not_tested_against_yes_no_columns():
@@ -162,6 +218,63 @@ def _districts(seed=0, ban=None):
              - 4 * (i < 8 and t >= 6) + rng.normal(0, 1.2)) for i in range(30) for t in range(18)]
     df = pd.DataFrame(rows, columns=["district", "year", "ban", "admissions"])
     return df if ban is None else df.assign(ban=ban(rng, len(df)))
+
+
+def test_units_and_codes_are_groups_but_never_outcomes():
+    """Every state has one row per year, so its share of the rows cannot change."""
+    df = _districts()
+    rng = np.random.default_rng(1)
+    df["income"] = rng.normal(30, 5, len(df))
+    jobs = plan(build_table(df))
+    assert {"rd", "did"} <= {j.design for j in jobs}
+    assert not any(t.startswith("district = ") for j in jobs for t in j.targets)
+    assert any(j.group and j.group.startswith("district = ") for j in jobs if j.design == "did")
+    schools = pd.DataFrame({"district_id": rng.integers(1, 9, 900) * 1000, "year": rng.integers(
+        1990, 2010, 900), "score": rng.normal(60, 9, 900), "income": rng.normal(30, 5, 900)})
+    jobs = plan(build_table(schools))
+    assert not any(t.startswith("district_id") for j in jobs for t in j.targets)
+    assert any(j.group and j.group.startswith("district_id = ") for j in jobs)
+
+
+def test_alternatives_are_no_effects_of_each_other():
+    """The police may stop a car for a missing belt (primary) or not (secondary): one law
+    replaces the other by definition."""
+    df = _districts()
+    i, t = df.district.str[1:].astype(int), df.year - 2000
+    df["primary"] = ((i < 14) & (t >= 5 + i % 5)).astype(int)
+    df["secondary"] = ((i < 26) & (t >= 2) & (df.primary == 0)).astype(int)
+    df["other"] = ((i % 2 == 0) & (t >= 4)).astype(int)
+    table = build_table(df.drop(columns="ban"))
+    jobs = plan(table, targets=["secondary", "other", "admissions"])
+    asked = {(j.group, t) for j in jobs for t in j.targets}
+    assert ("primary", "admissions") in asked and ("other", "secondary") in asked
+    assert ("primary", "secondary") not in asked
+
+
+def test_in_a_panel_a_group_keeps_its_members():
+    """States with a law in force are not the same states every year; that is a policy."""
+    df = _districts(ban=lambda rng, n: rng.integers(0, 2, n))
+    df["south"] = df.district.str[1:].astype(int) < 12
+    groups = {j.group for j in plan(build_table(df), designs=["did"])}
+    assert "south" in groups and "ban" not in groups
+
+
+def test_a_unit_counts_once_wherever_it_stays():
+    """Countries grow slowly: their 40 years in one bin are one country, not 40 rows."""
+    rng = np.random.default_rng(2)
+    size = np.repeat(rng.normal(0, 1, 150), 40) + np.cumsum(rng.normal(0.01, 0.01, (150, 40)),
+                                                            axis=1).ravel()
+    df = pd.DataFrame({"country": np.repeat(np.arange(150), 40), "year": np.tile(
+        np.arange(1970, 2010), 150), "size": size})
+    table = build_table(df)
+    edges = np.linspace(-3, 3, 41)
+    once = counts(size, edges, unit=table.repeated("size"))
+    assert (once <= counts(size, edges) + 1e-9).all() and once.sum() < 0.5 * counts(size, edges).sum()
+    p = [next(iter(run_job(build_table(df.assign(size=np.repeat(rng.normal(0, 1, 150), 40)
+                                                 + rng.normal(0, 0.02, 6000))),
+                           Job("density", "size", (ROWS,)), rng, replicas=99))).p_value
+         for _ in range(25)]
+    assert np.mean(np.array(p) <= 0.05) <= 0.16
 
 
 def test_the_introduction_of_a_policy_is_not_an_outcome():
@@ -187,6 +300,68 @@ def test_a_notch_is_placed_where_the_rows_stop(seed):
     t = _best(_run(table, [j for j in plan(table, designs=["density"])
                            if j.running == "turnover"]), kind="jump")
     assert t.p_value < 1e-3
-    assert t.cutoff == pytest.approx(50000, abs=400)
-    assert t.gap[0] <= 50000 <= t.gap[1]
+    assert table["turnover"].transform == "log10"  # skewed and positive
+    assert 10**t.cutoff == pytest.approx(50000, abs=400)
+    assert t.gap[0] <= np.log10(50001) and np.log10(50000) <= t.gap[1]
     assert t.cutoff_ci[0] <= t.gap[0] and t.gap[1] <= t.cutoff_ci[1]
+
+
+def _months(rng, n=96):
+    def drifting(rho):
+        e = rng.normal(size=n)
+        for i in range(1, n):
+            e[i] = rho * e[i - 1] + np.sqrt(1 - rho**2) * e[i]
+        return e
+    t = np.arange(n)
+    return pd.DataFrame({"month": pd.date_range("2013-01-01", periods=n, freq="MS"),
+                         "sales": 200 + 1.2 * t + 15 * drifting(0.5),
+                         "rate": 50 + np.cumsum(rng.normal(size=n)),
+                         "staff": 40 + 6 / (1 + np.exp(-(t - 50) / 12)) + drifting(0.4)})
+
+
+def test_two_series_that_both_drift_rarely_look_related_by_a_jump():
+    """Neighbouring months are not independent rows. Treated as such, 38% of such tables with
+    250 months contain a "jump" of one series along another at p < .001; in blocks 14% do.
+    (The checks in ``findings`` hold the calendar fixed and remove most of the rest.)"""
+    alarms = 0
+    for seed in range(30):
+        table = build_table(_months(np.random.default_rng(seed), 250))
+        jobs = plan(table, designs=["rd"], running=["sales", "rate", "staff"])  # on request only
+        tests = _run(table, jobs, seed=seed, replicas=199)
+        alarms += min(t.p_value for t in tests if t.kind == "jump") < 0.001
+    assert alarms <= 6
+
+
+def test_rows_with_scattered_dates_are_independent_and_a_monthly_series_is_not():
+    rng = np.random.default_rng(0)
+    table = build_table(_months(rng))
+    assert table.series == "month"
+    blocks = table.dependent("sales", "rate")
+    assert np.unique(blocks).size == 8 and np.all(np.diff(blocks) >= 0)
+    people = build_table(_people())
+    assert people.series is None and people.dependent("score", "income") is None
+
+
+def test_a_law_of_a_place_is_no_outcome_even_when_it_ends_again():
+    """States replace one kind of seat belt law by another; people marry, which is an outcome."""
+    df = _districts()
+    i, t = df.district.str[1:].astype(int), df.year - 2000
+    on = ((i % 3 > 0) & (t >= 3 + i % 4) & ~((i % 3 == 2) & (t >= 9 + i % 4))).astype(int)
+    states = df.assign(belts=on)
+    jobs = plan(build_table(states))
+    assert not any("belts" in j.targets for j in jobs)
+    people = states.rename(columns={"district": "person", "belts": "married"})
+    jobs = plan(build_table(people))
+    assert any("married" in j.targets for j in jobs)
+    assert any("belts" in j.targets for j in plan(build_table(states), targets=["belts"]))
+
+
+def test_a_code_that_covers_the_high_values_is_no_rule():
+    """All schools of district 7 have the most free lunches. That is no reason for anything."""
+    rng = np.random.default_rng(0)
+    n = 1200
+    lunch = rng.uniform(0, 100, n)
+    df = pd.DataFrame({"lunch": lunch, "district_id": np.where(lunch >= 80, 7000, rng.integers(
+        1, 6, n) * 1000), "score": rng.normal(size=n), "grant": (lunch >= 40) * 1})
+    rel = relations(build_table(df))
+    assert set(rel.rules) == {("lunch", "grant")}

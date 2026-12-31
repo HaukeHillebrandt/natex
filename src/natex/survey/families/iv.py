@@ -1,4 +1,4 @@
-"""Instrument family: declared instruments, selected on one half and estimated on the other."""
+"""Instrument family: every treatment and outcome, seen through the declared instruments."""
 
 from __future__ import annotations
 
@@ -7,16 +7,227 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.parse import name_words
+from natex.estimate.iv2sls import IVEstimate
 from natex.intake.analyst import IntakeReport
-from natex.iv.pipeline import discover_instruments
+from natex.iv.assignment import OTHER_ROWS, clock
+from natex.iv.pipeline import complete
+from natex.iv.study import (
+    AS_DECLARED,
+    InstrumentStudy,
+    Pair,
+    binned,
+    hold_fixed,
+    is_flag,
+    one_by_one,
+    repeats,
+    study_instruments,
+)
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
+    ALPHA,
     FamilyResult,
-    is_finite,
-    first_outcome_guess,
-    numeric_columns,
+    declared_outcomes,
+    outcome_columns,
+    time_like_columns,
+    treatment_columns,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
+from natex.sweep.columns import build_table, format_number
+
+
+# ---------------------------------------------------------------------------------------
+# saying it in words
+# ---------------------------------------------------------------------------------------
+
+
+def _list(names: list[str], most: int = 4) -> str:
+    """a, b and c"""
+    if len(names) > most:
+        names = [*names[: most - 1], f"{len(names) - most + 1} more"]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _p(p: float) -> str:
+    return "p < 0.0001" if p < 0.0001 else f"p = {p:.2g}"
+
+
+def _estimate(est: IVEstimate) -> str:
+    """The estimate with its Anderson-Rubin interval."""
+    if est.ar_kind != "interval":
+        return f"{format_number(est.tau)} (the data set no limit to it)"
+    low, high = map(format_number, est.ar_ci)
+    return f"{format_number(est.tau)} (95% interval {low} to {high})"
+
+
+def _instruments(pair: Pair) -> str:
+    """The instruments as the subject of a sentence."""
+    return _list([name.removesuffix(OTHER_ROWS) for name in pair.stage.names])
+
+
+def _step(pair: Pair) -> str:
+    """The change in the instruments that effects are quoted for."""
+    names = pair.stage.names
+    if len(names) > 1:
+        return f"for one standard deviation more of {_instruments(pair)} taken together"
+    if names[0].endswith(OTHER_ROWS):
+        return (f"where the other rows of the same {_instruments(pair)} have one standard "
+                f"deviation more {pair.treatment}")
+    if is_flag(pair.stage.z):
+        return f"where {names[0]} is 1"
+    return f"for one standard deviation more of {names[0]}"
+
+
+def _first_stage(pair: Pair, study: InstrumentStudy) -> str:
+    size, stage = pair.stage.size, pair.stage
+    draws = f"{stage.relation.n:,} rows" if study.level.by_row else (
+        f"{stage.relation.n_groups:,} independent draws, because {study.level.how}")
+    within = f" in the same {study.within}" if study.within else ""
+    return (f"{pair.treatment} is {format_number(abs(size))} {'higher' if size > 0 else 'lower'} "
+            f"{_step(pair)}{within} (first stage F = {format_number(stage.relation.f)}, {draws}).")
+
+
+def _limits(pair: Pair, explain: bool) -> str:
+    """What was checked, and what no table can show."""
+    z, y, est = _instruments(pair), pair.outcome, pair.estimate
+    checked, untested = len(pair.checked_columns), pair.untested_columns
+    text = (f"None of the {checked} other columns moves with {z}. " if checked > 1
+            else f"{pair.checked_columns[0]} does not move with {z}. " if checked
+            else f"The table has no other column to check {z} against. ")
+    if untested:
+        text += (f"{_list(untested)} cannot be compared (reported in too few rows, or only for one "
+                 f"value of {z}). ")
+    if est.j_p is not None:
+        text += f"The {len(pair.stage.names)} instruments agree ({_p(est.j_p)}). "
+    text += f"No table can show that {pair.treatment} is the only way from {z} to {y}"
+    if explain:
+        text += (f": a direct effect of {format_number(pair.explains_away)} {_step(pair)} "
+                 f"({format_number(pair.explains_away / pair.outcome_sd)} standard deviations of "
+                 f"{y}) would be enough to explain the result away")
+    return text + "."
+
+
+# ---------------------------------------------------------------------------------------
+# judging one treatment and one outcome
+# ---------------------------------------------------------------------------------------
+
+_REFUTED = ("That an instrument works only through the treatment can be refuted, as here, but "
+            "never proven.")
+
+
+def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str]) -> str:
+    """What else the instruments move, what remains when it is held fixed, and what to do."""
+    t, y, z = pair.treatment, pair.outcome, _instruments(pair)
+    moves, was = ("moves", "was") if len(pair.stage.names) == 1 else ("move", "were")
+    # Years and villages set rows apart; an income is something that could be moved.
+    apart = [c for c in pair.related_columns if c in others and (
+        c in times or not pd.api.types.is_numeric_dtype(others[c]))][:3]
+    moved = [c for c in pair.related_columns if c not in apart]
+    columns = [c for c in moved if c in others][:5]
+    text = "But "
+    if apart:
+        ways = " and ".join(f"from one {c} to another" for c in apart)
+        text += (f"{z} {'differs' if moves == 'moves' else 'differ'} {ways}, and so may everything "
+                 f"else that acts on {y}. ")
+    if moved:
+        text += (f"{z} also {moves} {_list(moved)}. " + (
+            f"If {'that' if len(moved) == 1 else 'any of that'} was settled before, {z} {was} not "
+            "handed out blindly. " if columns else
+            "The rows that do report it are then no fair comparison. "))
+    text += f"The effect of {t} on {y} that follows, {_estimate(pair.estimate)}, cannot be trusted"
+    if apart or columns:
+        same = [c for c in (*apart, *columns) if repeats(others[c])]
+        line = [c for c in (*apart, *columns) if c not in same]
+        how = " and ".join([*([f"among rows with the same {_list(same)}"] if same else []),
+                            *([f"after a straight-line adjustment for {_list(line)}"] if line else [])])
+        held = hold_fixed(pair, others[[*apart, *columns]], study.strata)
+        text += f"; {how} " + (f"it is {_estimate(held)}" if np.isfinite(held.tau) else
+                               f"{z} no longer varies")
+    if study.within is None and (clock := next((c for c in apart if c in times), None)):
+        text += f". Declare {clock} as the time column to compare only rows of the same {clock}"
+    if columns:
+        text += (f". If {_list(columns)} came after {t}, declare "
+                 f"{'it as an outcome' if len(columns) == 1 else 'them as outcomes'}")
+    return f"{text}. No table can show that {t} is the only way from {z} to {y}."
+
+
+def _judge(
+    pair: Pair, others: pd.DataFrame, study: InstrumentStudy, given: bool, known: set[str],
+    times: set[str],
+) -> tuple[str, str]:
+    """Verdict on one pair, and what it rests on.
+
+    ``others`` are the table's columns over the rows used, ``given`` says that
+    the user named the treatment, ``known`` are columns measured after it and
+    ``times`` hold dates. The text stays empty where another estimate belongs
+    in it (:func:`_doubt`), which only the pair that is reported needs.
+    """
+    t, y, z, est = pair.treatment, pair.outcome, _instruments(pair), pair.estimate
+    n_pairs = len(study.pairs)
+    moves, was = ("moves", "was") if len(pair.stage.names) == 1 else ("move", "were")
+    if pair.problem:
+        return "inconclusive", f"But {pair.problem}, so nothing follows about the effect of {t}."
+    if pair.contradictory:
+        alone = [f"{name} alone gives {format_number(e.tau)}"
+                 for name, e in one_by_one(pair).items()]
+        return "null", (
+            f"But the instruments contradict each other about the effect of {t} on {y} "
+            f"({_list(alone)}; {_p(est.j_p)}), so at least one of them reaches {y} without {t}. "
+            + _REFUTED)
+    clocks = [c for c in pair.related_columns if c in times]
+    if len(pair.related_columns) > len(clocks) and y not in known:
+        moved = [*([y] if pair.q <= ALPHA else []),
+                 *(c for c in pair.related_columns if c not in clocks)]
+        return "inconclusive", (
+            f"But {z} {moves} {_list(moved)} as well. What was measured after {t} may move; what "
+            f"was settled before must not, or {z} {was} not handed out blindly. Declare the outcomes to "
+            f"tell the two apart. No table can show that {t} is the only way from {z} to them.")
+    if pair.related:
+        return "inconclusive", ""
+    if not pair.q <= ALPHA:
+        many = f"none of the {n_pairs} pairs of treatment and outcome shows a clear effect; the " \
+               f"closest is {t} on {y} with" if n_pairs > 1 else f"{y} did not clearly move with " \
+               f"it: the effect of {t} is"
+        return "design", f"But {many} {_estimate(est)}. {_limits(pair, False)}"
+    flags = [is_flag(others[c].to_numpy(dtype=float)) for c in (t, y)]
+    open_roles = not given and y not in known
+    if open_roles and abs(pair.relation.r) >= abs(pair.stage.relation.r):
+        return "inconclusive", (
+            f"But {z} {moves} {y} even more than {t}. If {y} is the treatment, declare it; if {t} "
+            f"is, there must be a second way from {z} to {y}. {_limits(pair, False)}")
+    if open_roles and flags == [False, True]:
+        return "inconclusive", (
+            f"But {z} {moves} {t} more than the yes/no column {y}, so it is open which of the two "
+            f"is the treatment. Declare the treatment. {_limits(pair, False)}")
+    if pair.excess:
+        least = format_number(min(map(abs, est.ar_ci)))
+        if pair.excess == "impossible":
+            low, high = map(format_number, (others[y].min(), others[y].max()))
+            return "null", (
+                f"But the effect of {t} on {y} would have to be at least {least}, and no yes/no "
+                f"treatment can do that to a column between {low} and {high}. There must be a "
+                f"second way from {z} to {y}, or {z} keeps some people from {t}. {_REFUTED}")
+        return "inconclusive", (
+            f"But the effect of {t} on {y} would have to be {_estimate(est)}, at the very least "
+            f"{least}: more than all the variation of {y} (standard deviation "
+            f"{format_number(pair.outcome_sd)}). Either there is a second way from {z} to {y}, or "
+            f"whatever else leads to {t} pushes {y} the other way, as when the sickest are treated or "
+            f"strong demand raises the price. The table cannot tell which. {_limits(pair, False)}")
+    tried = f" after correcting for {n_pairs} pairs of columns" if n_pairs > 1 else ""
+    unit = "" if flags[0] else f" per unit of {t}"
+    text = f"{y} moves with it: the effect of {t} is {_estimate(est)}{unit}, {_p(pair.q)}{tried}."
+    if open_roles:
+        text += (f" This takes {t} as the treatment and {y} as measured after it; declare both if "
+                 "that is wrong.")
+    elif y not in known:
+        text += (f" This takes {y} as measured after {t}; if it was settled before, {z} {was} not "
+                 "handed out blindly.")
+    return "credible", f"{text} {_limits(pair, pair.explains_away > 0)}"
+
+
+# ---------------------------------------------------------------------------------------
+# the family
+# ---------------------------------------------------------------------------------------
 
 
 def run_iv(
@@ -29,106 +240,162 @@ def run_iv(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
-    numeric = numeric_columns(intake)
-    treatment = next(
-        (g.column for g in intake.understanding.treatments if g.column in df.columns),
-        None,
-    )
-    if treatment is None:
-        if not intake.profile.treatment_candidates:
-            raise ValueError("no treatment candidate available for the iv family")
-        treatment = intake.profile.treatment_candidates[0]
+    """Try all treatments and outcomes with the declared instruments.
 
-    dropped: dict[str, str] = {}
-    pool: list[str] = []
-    for col in declared.instruments:
-        if col not in df.columns:
-            dropped[col] = "not in the dataset"
-        elif col not in numeric:
-            dropped[col] = "not numeric"
-        elif col == treatment:
-            dropped[col] = "is the treatment column"
-        else:
-            pool.append(col)
-    if not pool:
-        reason = (
-            "no usable declared instrument column ("
-            + "; ".join(f"{c}: {r}" for c, r in dropped.items()) + ")"
-        )
+    ``artifacts`` get what a figure needs: ``first_stage`` and
+    ``reduced_form`` (dots with intervals: the instrument against treatment and
+    outcome, plus the straight ``line``), their labels, the ``estimate``, and
+    ``moved``: how strongly the instruments move every column of the table.
+    """
+    dropped = {c: "is not in the table" for c in declared.instruments if c not in df.columns}
+    if declared.treatment in declared.instruments:
+        dropped[declared.treatment] = "is the declared treatment"
+    pool = [c for c in declared.instruments if c not in dropped]
+    diagnostics: dict = {"caveats": [FAMILIES["iv"].caveat], "pool": pool}
+
+    def result(status: str, reason: str, **numbers) -> FamilyResult:
+        if dropped:
+            diagnostics["dropped_instruments"] = dropped
+            if "level" in diagnostics:  # the others were used
+                reason += "".join(f" {c} was not used: it {why}." for c, why in dropped.items())
         return FamilyResult(
-            family="iv", status="needs_input", reason=reason,
-            diagnostics={"caveats": [FAMILIES["iv"].caveat],
-                         "dropped_instruments": dropped},
-        )
-    outcome = first_outcome_guess(intake, df, exclude={treatment, *pool}, declared=declared)
+            family="iv", status=status, reason=reason, key_numbers=numbers,
+            diagnostics=diagnostics,
+            no_figure_reason=None if artifacts else "no figure: no treatment and outcome to draw")
 
-    res = discover_instruments(
-        df, treatment, pool, outcome=outcome, honest=True, rng=fam_rng
-    )
-    search, est = res.search, res.estimate
-    diagnostics = {
-        "caveats": [FAMILIES["iv"].caveat],
-        "honest_split": (
-            f"instruments selected on a {res.n_discovery}-row discovery half and "
-            f"estimated on a held-out {res.n_estimation}-row half"
-        ),
-        "treatment": treatment, "outcome": outcome, "pool": pool,
-        "selected": list(search.selected),
-        "first_stage_F_discovery": search.first_stage_F,
-        "partial_r2_discovery": search.partial_r2,
-    }
-    if dropped:
-        diagnostics["dropped_instruments"] = dropped
-    key_numbers: dict = {
-        "n_selected": len(search.selected),
-        "first_stage_F": est.first_stage_F if est is not None else search.first_stage_F,
-        "partial_r2": est.partial_r2 if est is not None else search.partial_r2,
-        "n_discovery": res.n_discovery, "n_estimation": res.n_estimation,
-    }
-    if est is not None:
-        key_numbers.update(
-            tau=est.tau, se=est.se, ci_low=est.ci[0], ci_high=est.ci[1],
-            j_p=est.j_p, ar_kind=est.ar_kind,
-        )
-        if est.ar_ci is not None:
-            key_numbers.update(ar_ci_low=est.ar_ci[0], ar_ci_high=est.ar_ci[1])
-        # Figure payload (task 7): forest of the 2SLS row (+ finite AR interval).
-        artifacts["estimate"] = est
+    if not pool:
+        return result("needs_input", "no usable declared instrument column ("
+                      + "; ".join(f"{c} {why}" for c, why in dropped.items()) + ")")
+    table = build_table(df)
+    numeric = {c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])}
+    known = {*declared.outcomes, *declared_outcomes(intake)}
+    given = declared.treatment is not None
+    treatments = treatment_columns(intake, df, declared, exclude={*pool, *known})
+    if not given:
+        measured = [v.source for v in table.of_kind("numeric") if v.source not in {*pool, *known}]
+        treatments = [*dict.fromkeys((*treatments, *measured))]
+    outcomes = outcome_columns(intake, df, declared, exclude={*pool, declared.treatment})
+    text_columns = [c for c in (declared.treatment, *declared.outcomes)
+                    if c is not None and c not in numeric]
+    if text_columns:
+        return result("needs_input", f"{_list(text_columns)} has to be a number or a yes/no "
+                      "column of the table to serve as a treatment or an outcome")
 
-    if not search.selected:
-        status, reason = "null", "no instrument selected from the declared pool"
-    elif search.weak or (est is not None and est.weak_instrument):
-        # audit 10: first-stage relevance is measured, never assumed — a weak
-        # first stage on EITHER half demotes the family.
-        weak_f = search.first_stage_F if search.weak else est.first_stage_F
-        half = "discovery" if search.weak else "estimation"
-        status = "null"
-        if is_finite(weak_f):
-            reason = (
-                f"weak first stage (F={weak_f:.1f} on the {half} half) — "
-                "instrument relevance not established (audit 10)"
-            )
-        else:
-            reason = (
-                f"first-stage F unavailable on the {half} half — "
-                "instrument relevance not established (audit 10)"
-            )
-    else:
-        f_used = key_numbers["first_stage_F"]
-        tail = (
-            " (selection only — no outcome column identified)"
-            if est is None else " on the held-out estimation half"
-        )
-        status = "credible"
-        reason = (
-            f"{len(search.selected)} instrument(s) selected with "
-            f"first-stage F={f_used:.1f}{tail}"
-        )
-    return FamilyResult(
-        family="iv", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-        no_figure_reason=(
-            "no figure: selection-only run (no outcome column)"
-            if outcome is None else None
-        ),
-    )
+    time = declared.time or (table.panel.time if table.panel else None)
+    times = {*time_like_columns(intake), *(v.source for v in table.of_kind("time"))}
+    times |= {time} - {None}
+    study = study_instruments(
+        df, table, pool, [c for c in treatments if c in numeric],
+        [c for c in outcomes if c in numeric], rng=fam_rng, known_outcomes=known,
+        unit=declared.unit or (table.panel.unit if table.panel else None), time=time, times=times)
+    dropped.update(study.dropped)
+    if study.level is None:
+        reasons: dict[str, list[str]] = {}
+        for c, why in study.dropped.items():
+            reasons.setdefault(why, []).append(c)
+        return result("inconclusive",
+                      ". ".join(f"{_list(c)} {why}" for why, c in reasons.items()) + ".")
+    level = study.level
+    numbers = {"n_discovery": study.n_discovery, "n_estimation": study.rows.size,
+               "n_groups": level.n_groups, "n_pairs": len(study.pairs)}
+    diagnostics["level"] = {"column": level.column, "n_groups": level.n_groups, "how": level.how,
+                            "within": study.within}
+    if study.n_discovery:
+        diagnostics["split"] = (
+            f"instruments picked on {study.n_discovery:,} rows, everything else computed from "
+            f"the other {study.rows.size:,} rows")
+    diagnostics["first_stages"] = [
+        {"treatment": s.treatment, "instruments": s.names, "F": s.relation.f, "p": s.relation.p,
+         "r": s.relation.r} for s in study.stages]
+    relevant = [s for s in study.stages if s.weakness is None]
+    if not relevant:
+        target = declared.treatment if given else "any column that could be the treatment"
+        text = f"{_list(pool)} {'does' if len(pool) == 1 else 'do'} not clearly move {target}"
+        hint = ""
+        if study.n_discovery:
+            hint = (f" Choosing among {len(pool)} instruments took {study.n_discovery:,} of the rows; "
+                    f"declare at most {AS_DECLARED} to use all of them for testing.")
+        if study.stages:
+            best = max(study.stages, key=lambda s: np.nan_to_num(s.relation.f, nan=-1.0))
+            numbers["first_stage_F"] = best.relation.f
+            text += f" ({'' if given else f'at best {best.treatment}: '}{best.weakness})"
+        return result("inconclusive", f"{text}, so nothing follows about its effects.{hint}",
+                      **numbers)
+    if not study.pairs:
+        verb = "moves" if len(relevant[0].names) == 1 else "move"
+        return result("inconclusive", f"{_list(relevant[0].names)} {verb} "
+                      f"{relevant[0].treatment}, but the table has no column that could be its "
+                      "outcome.", first_stage_F=relevant[0].relation.f, **numbers)
+
+    others = df.iloc[study.rows].reset_index(drop=True)
+    # "parents_years" sounds like a clock, but 12 years of school are no date
+    times = {c for c in times if c in numeric and np.isfinite(clock(df[c])).any()
+             and not (name_words(c) & {"year", "years"} and df[c].max() < 1000)}
+    judged = [(pair, *_judge(pair, others, study, given, known, times)) for pair in study.pairs]
+    # A finding first, then what looks like one but fails a check, then a design without an effect.
+    order = {"credible": 0, "null": 1, "inconclusive": 1, "design": 2}
+    pair, status, text = min(judged, key=lambda j: (
+        order[j[1]] if j[1] != "inconclusive" or j[0].q <= ALPHA else 3,
+        -abs(j[0].stage.relation.r), j[0].q, j[0].estimate.ar_p))
+    text = text or _doubt(pair, others, study, times)
+    more = [f"{p.outcome} by {_estimate(p.estimate)}" for p, verdict, _ in judged
+            if verdict == status == "credible" and p is not pair and p.treatment == pair.treatment]
+    if more:
+        text += f" {pair.treatment} also moves {_list(more)}."
+    est = pair.estimate
+    diagnostics.update(
+        treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
+        other_columns={"checked": len(pair.checked_columns), "moved": pair.related_columns,
+                       "untested": pair.untested_columns},
+        pairs=[{"treatment": q.treatment, "outcome": q.outcome, "verdict": verdict,
+                "tau": q.estimate.tau, "ar_ci": q.estimate.ar_ci, "p": q.estimate.ar_p,
+                "q": q.q, "first_stage_F": q.stage.relation.f, "j_p": q.estimate.j_p,
+                "also_moved": [*q.related_columns]} for q, verdict, _ in judged])
+    if len(pair.stage.names) > 1:
+        diagnostics["each_instrument"] = {
+            name: {"tau": e.tau, "ar_ci": e.ar_ci} for name, e in one_by_one(pair).items()}
+    numbers.update(
+        n_selected=len(pair.stage.names), first_stage_F=pair.stage.relation.f,
+        partial_r2=est.partial_r2, tau=est.tau, se=est.se, ci_low=est.ci[0], ci_high=est.ci[1],
+        j_p=est.j_p, ar_kind=est.ar_kind, ar_p=est.ar_p, ar_q=pair.q,
+        effective_groups=est.extras.get("effective_groups"),
+        direct_effect_to_explain=pair.explains_away,
+        direct_effect_to_explain_sd=pair.explains_away / pair.outcome_sd)
+    if est.ar_ci is not None:
+        numbers.update(ar_ci_low=est.ar_ci[0], ar_ci_high=est.ar_ci[1])
+    _draw(artifacts, pair, study, others)
+    return result(status, f"{_first_stage(pair, study)} {text}", **numbers)
+
+
+def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFrame) -> None:
+    """The arrays behind the figure: instrument against treatment, and against outcome."""
+    names, stage = pair.stage.names, pair.stage
+    plain = len(names) == 1
+    source = names[0].removesuffix(OTHER_ROWS).split(" = ")[0]
+    label = (names[0] if plain and not names[0].endswith(OTHER_ROWS) else
+             f"{pair.treatment} in the other rows of the same {source}" if plain else
+             f"{pair.treatment} as predicted by {_instruments(pair)}")
+    named = next((c for c in (study.level.column, source) if c in others
+                  and not pd.api.types.is_numeric_dtype(others[c])), None)
+    dots = None if named is None else others[named].to_numpy(dtype=object)
+
+    def panel(column: str) -> dict:
+        ok, m, _ = complete(study.strata, stage.x, others[column].to_numpy(dtype=float))
+        x, v = m.T
+        slope = np.cov(x, v)[0, 1] / x.var(ddof=1) if len(m) > 1 and np.ptp(x) > 0 else np.nan
+        ends = np.array([x.min(), x.max()]) if len(m) else np.full(2, np.nan)
+        return {**binned(x, v, pair.group[ok], None if dots is None else dots[ok]),
+                "ylabel": column, "line": (ends, v.mean() + slope * (ends - x.mean()))
+                if len(m) else (ends, ends)}
+
+    role = {pair.treatment: "treatment", pair.outcome: "outcome"}
+    moved = [(pair.treatment, stage.relation), (pair.outcome, pair.relation),
+             *((name, relation) for name, relation in pair.checked.items()
+               if name in pair.related or not name.endswith("(any pattern)"))]
+    artifacts.update(
+        estimate=pair.estimate, treatment=pair.treatment, outcome=pair.outcome,
+        instruments=names, xlabel=label, step=_step(pair), within=study.within,
+        first_stage=panel(pair.treatment), reduced_form=panel(pair.outcome),
+        moved=[{"name": name, "r": r.r, "low": r.low, "high": r.high, "p": r.p,
+                "role": role.get(name, "also moved" if name in pair.related else "not moved")}
+               for name, r in moved])

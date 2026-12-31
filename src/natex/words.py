@@ -1,0 +1,54 @@
+"""How numbers and lists are written in sentences, tables and on axes."""
+
+from __future__ import annotations
+
+import numpy as np
+
+MINUS = "\u2212"
+
+
+def format_number(x: float) -> str:
+    """Compact, readable number: 1.2 million, 12,345, 2012, 3.4e25, 0.013."""
+    if not np.isfinite(x):
+        return "n/a"
+    if x < 0:
+        return f"{MINUS}{format_number(-x)}"
+    if x == 0:
+        return "0"
+    if x >= 1e15 or x < 1e-4:
+        digits, power = f"{x:.1e}".split("e")
+        return f"{digits.removesuffix('.0')}e{int(power)}"
+    for size, word in ((1e12, "trillion"), (1e9, "billion"), (1e6, "million")):
+        if x >= size:
+            return f"{x / size:.3g} {word}"
+    if x >= 1000:  # four digits stay together: they are often years
+        return f"{x:,.0f}" if round(x) >= 10_000 else f"{x:.0f}"
+    if x >= 10 or abs(x - round(x, 2)) < 1e-9:  # a wage of 4.25 is not 4.2
+        return f"{x:.3g}"
+    return f"{x:.2g}"
+
+
+def tick_text(x: float) -> str:
+    """A number on an axis: 1.25 stays 1.25, where a sentence would say 1.2."""
+    if abs(x) >= 10_000 or 0 < abs(x) < 1e-4:
+        return format_number(float(f"{x:.4g}"))
+    return f"{x:.4g}".replace("-", MINUS)
+
+
+def number_or_dash(x: object) -> str:
+    """The number, or a dash when it is missing; never "nan" and never "None"."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, np.integer, np.floating)):
+        return "\u2014"
+    return format_number(float(x)) if np.isfinite(x) else "\u2014"
+
+
+def any_of(names: list[str], most: int = 4) -> str:
+    """A, B or C"""
+    if len(names) > most:
+        names = [*names[: most - 1], f"{len(names) - most + 1} more"]
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def capitalized(s: str) -> str:
+    """The sentence with a capital letter; the rest stays as it is."""
+    return s[:1].upper() + s[1:]

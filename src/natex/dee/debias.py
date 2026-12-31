@@ -1,20 +1,26 @@
 """DEE orchestrator: end-to-end debiasing of an observational CATE estimator.
 
+Comparing treated with untreated rows that look alike goes wrong when something
+unseen drives treatment. At a few places a rule makes treatment jump, and there
+the jump in the outcome tells the effect without that problem. The difference
+between the two is the error of the comparison at these places; DEE carries it
+over to the other rows.
+
 Pipeline (each stage consumes the PREVIOUS stage's object -- the VKNN index
 sets are computed once and passed by object, never recomputed downstream,
 fixing the paper repo's silent step-4 row-mismatch truncation, repo risk 4):
 
-    voronoi_knn_repair -> [balance_filter] -> experiment_effects (frozen-side
-    2SLS, HC1) -> drop non-finite tau/se into diagnostics ->
-    experiment_crossfit_cate (audit 9) -> bias_obs = obs - tau ->
-    stage-1 noise (chi-square measurement model, dee/noise.py) ->
-    HeteroskedasticGP bias + direct surfaces -> model weights -> query
-    predictions and the audit-8 mixture posterior.
+    honest_experiments, or voronoi_knn_repair of given discoveries ->
+    [balance_filter] -> experiment_effects (frozen-side 2SLS, HC1) -> drop
+    non-finite tau/se into diagnostics -> experiment_crossfit_cate (audit 9) ->
+    bias_obs = obs - tau -> stage-1 noise (chi-square measurement model,
+    dee/noise.py) -> HeteroskedasticGP bias + direct surfaces -> model weights
+    -> query predictions, the audit-8 mixture posterior, and the average effect.
 
 Conventions that bind here (docs/math_audit_final.md + phase-4 plan):
 
-- **Sign convention (pinned, Codex #30):** ``bias_u = cate_obs(center_u) -
-  tau_hat_u``; ``cate_debiased(x) = cate_raw(x) - bias_gp_mean(x)``.
+- **Sign convention (pinned, Codex #30):** ``bias_u = cate_obs_u - tau_hat_u``;
+  ``cate_debiased(x) = cate_raw(x) - bias_gp_mean(x)``.
 - All GP/estimator geometry lives in Z_std space; ``query`` arrives in RAW
   forcing units and is standardized once via ``Dataset.standardize`` (bitwise
   consistent with ``Z_std``).
@@ -48,6 +54,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from scipy import stats
 
 from natex.data.spec import Dataset
 from natex.dee.bma import (
@@ -62,6 +69,7 @@ from natex.dee.gp import GPPosterior, HeteroskedasticGP, _require_rng
 from natex.dee.noise import smooth_noise
 from natex.dee.observational import (
     ObservationalEstimator,
+    comparable_rows,
     default_factory,
     experiment_crossfit_cate,
 )
@@ -76,6 +84,7 @@ from natex.estimate.local2sls import EffectEstimate
 from natex.rdd.lord3 import Discovery, LoRD3Result
 
 _WEIGHTINGS = ("stacking", "loo", "mll")
+_AVERAGED_ROWS = 500  # observed rows behind the average effect, drawn at random
 
 
 @dataclass
@@ -86,7 +95,7 @@ class DEEResult:
     vknn: VKNNResult
     effects: list[EffectEstimate]  # aligned with vknn.experiments
     used: np.ndarray  # bool over experiments: finite tau & se, post-filter
-    obs_at_centers: np.ndarray  # cross-fitted obs-CATE at projected centers (audit 9)
+    obs_at_centers: np.ndarray  # cross-fitted obs-CATE, averaged over each one's rows (audit 9)
     bias_obs: np.ndarray  # obs_at_centers - tau_hat (pinned sign convention)
     noise_var: np.ndarray  # smoothed (stage-1) noise variances actually used
     gp_bias: HeteroskedasticGP | None  # fit on used & finite(obs_at_centers) rows (issue #23)
@@ -96,8 +105,30 @@ class DEEResult:
     cate_raw: np.ndarray  # full-fit obs estimator at query
     cate_debiased: np.ndarray  # cate_raw - gp_bias posterior mean at query
     cate_direct: np.ndarray  # gp_direct posterior mean at query
-    mixture: MixturePosterior | None  # over query points
+    mixture: MixturePosterior | None  # over query points, variances only
+    average_raw: float  # full-fit obs estimator averaged over observed, comparable rows
+    average: MixturePosterior | None  # the same average as the two models see it (one "point")
     diagnostics: dict[str, Any]
+
+    def average_effect(self, alpha: float = 0.05) -> dict[str, float]:
+        """The average effect over the comparable rows with its ``1 - alpha`` interval; NaN
+        when it could not be computed. ``plain`` is the uncorrected comparison, ``debiased``
+        and ``direct`` are what the two models say, ``effect`` weighs them.
+
+        The interval uses t quantiles: a handful of places says little about how much
+        places differ, and the fit takes its best guess of that for the truth.
+        """
+        out = dict.fromkeys(("effect", "se", "ci_low", "ci_high", "debiased", "direct"),
+                            float("nan"))
+        out["plain"] = self.average_raw
+        if self.average is not None:
+            effect, se = float(self.average.mean[0]), float(np.sqrt(self.average.var[0]))
+            reach = se * float(stats.t.isf(alpha / 2, np.count_nonzero(self.used) - 1))
+            out |= {"effect": effect, "se": se,
+                    "ci_low": effect - reach, "ci_high": effect + reach,
+                    "debiased": float(self.average.post_a.mean[0]),
+                    "direct": float(self.average.post_b.mean[0])}
+        return out
 
 
 def _model_weights(
@@ -127,10 +158,10 @@ def _model_weights(
 
 def dee_debias(
     dataset: Dataset,
-    query: np.ndarray,
-    discoveries: LoRD3Result | Sequence[Discovery],
+    query: np.ndarray | None,
+    discoveries: VKNNResult | LoRD3Result | Sequence[Discovery],
     *,
-    m_prime: int,
+    m_prime: int | None = None,
     k_prime: int = 200,
     t_side: int = 30,
     factory: Callable[[], ObservationalEstimator] | None = None,
@@ -144,15 +175,23 @@ def dee_debias(
 
     Parameters
     ----------
-    query : (m, d) query points in RAW forcing units (standardized internally).
-    discoveries : a ``LoRD3Result`` or any sequence of ``Discovery`` objects.
+    query : (m, d) query points in RAW forcing units (standardized internally);
+        None for a random sample of at most 500 observed rows with a counterpart
+        (:func:`~natex.dee.observational.comparable_rows`), the same rows over
+        which the average effect is taken.
+    discoveries : experiments from :func:`~natex.dee.vknn.honest_experiments`,
+        used as they are, or a ``LoRD3Result`` or any sequence of ``Discovery``
+        objects, which are repaired into experiments here. Discoveries that were
+        found in the same rows keep a good part of the confounding.
     m_prime : number of top-LLR candidates offered to the VKNN repair
-        (``select_m_prime`` supplies it from the randomization-test null).
+        (``select_m_prime`` supplies it from the randomization-test null);
+        required unless the experiments are given.
     factory : zero-arg ``ObservationalEstimator`` factory; ``None`` selects the
         core-deps T-learner via ``default_factory(rng)``.
     weighting : "stacking" (default; buffered predictive stacking) | "loo" | "mll".
     smooth_noise_stage1 : when True (default), SE^2 pass through the chi-square
-        measurement-model GP (``smooth_noise``, df = n_used - 4); when False,
+        measurement-model GP (``smooth_noise``, df = n_used - 4, with the luck in
+        the treatment jump); when False,
         raw HC1 SE^2 are used directly.
     balance_alpha : placebo-battery level for the balance filter; ``None``
         disables the filter entirely.
@@ -165,17 +204,20 @@ def dee_debias(
         raise ValueError(f"weighting must be one of {list(_WEIGHTINGS)}, got {weighting!r}")
     if dataset.y is None:
         raise ValueError("dee_debias needs a dataset with an outcome column")
-    query = np.asarray(query, dtype=float)
-    query_std = dataset.standardize(query)  # validates (m, d); ValueError on mismatch
+    if query is not None:
+        query = np.asarray(query, dtype=float)
+        dataset.standardize(query)  # validates (m, d) before the expensive stages
     if factory is None:
         factory = default_factory(rng)
 
     # --- discovery-side stages (never read y) --------------------------------
-    if isinstance(discoveries, LoRD3Result):
-        discs: Sequence[Discovery] = discoveries.discoveries
+    if isinstance(discoveries, VKNNResult):
+        vknn = discoveries
+    elif m_prime is None:
+        raise ValueError("m_prime is required when discoveries are to be repaired")
     else:
-        discs = list(discoveries)
-    vknn = voronoi_knn_repair(dataset, discs, m_prime, k_prime=k_prime, t_side=t_side)
+        discs = discoveries.discoveries if isinstance(discoveries, LoRD3Result) else discoveries
+        vknn = voronoi_knn_repair(dataset, list(discs), m_prime, k_prime=k_prime, t_side=t_side)
     if balance_alpha is not None:
         vknn = balance_filter(dataset, vknn, alpha=balance_alpha)
     u = len(vknn.experiments)
@@ -222,14 +264,17 @@ def dee_debias(
     if used.any():
         if smooth_noise_stage1:
             df = np.array([float(e.n_used - 4) for e in effects])
-            noise_var[used] = smooth_noise(centers[used], se2[used], df[used], rng=rng)
+            jump_t = np.array([e.first_stage_t for e in effects])
+            noise_var[used] = smooth_noise(
+                centers[used], se2[used], df[used], rng=rng, first_stage_t=jump_t[used]
+            )
         else:
             noise_var[used] = se2[used]
 
-    n_used = int(used.sum())
-    n_used_bias = int(used_bias.sum())
+    # --- the result, filled in as far as the experiments allow ------------------
+    n_used, n_used_bias = int(used.sum()), int(used_bias.sum())
     diagnostics: dict[str, Any] = {
-        "m_prime": int(m_prime),
+        "m_prime": None if m_prime is None else int(m_prime),
         "dropped": dropped,
         "radii": np.array([experiment_radius(dataset, e) for e in vknn.experiments]),
         "n_experiments": u,
@@ -238,124 +283,104 @@ def dee_debias(
         "buffer": None,
         "fold_sizes": None,
     }
-    m = query_std.shape[0]
-
     if n_used < 3:
-        # Degenerate: no surface to fit. Every GP-derived field is None/NaN --
-        # never 0.0 -- and cate_raw is skipped too (nothing to debias against).
         diagnostics["reason"] = (
             f"only {n_used} usable experiments (< 3); GP-derived outputs are NaN"
         )
-        return DEEResult(
-            vknn=vknn,
-            effects=effects,
-            used=used,
-            obs_at_centers=obs_at_centers,
-            bias_obs=bias_obs,
-            noise_var=noise_var,
-            gp_bias=None,
-            gp_direct=None,
-            weights=ModelWeights(
-                w_debias=float("nan"),
-                strategy=weighting,
-                detail={"reason": diagnostics["reason"]},
-            ),
-            query=query,
-            cate_raw=np.full(m, np.nan),
-            cate_debiased=np.full(m, np.nan),
-            cate_direct=np.full(m, np.nan),
-            mixture=None,
-            diagnostics=diagnostics,
-        )
-
-    if n_used_bias < 3:
-        # Bias-side degenerate (issue #23): the debias model has no surface to
-        # fit -- gp_bias/weights/mixture/cate_debiased are None/NaN, never
-        # 0.0 -- but the direct model is healthy, so fit and keep it.
+    elif n_used_bias < 3:
+        # Issue #23: no bias surface to fit, but the direct model is healthy.
         diagnostics["reason"] = (
             f"only {n_used_bias} experiments with a finite cross-fitted obs CATE (< 3); "
             "bias-side outputs are NaN, direct-side outputs are kept"
         )
-        gp_direct = HeteroskedasticGP.fit(centers[used], tau[used], noise_var[used], rng=rng)
-        full_model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
-        cate_raw = np.asarray(full_model.predict_cate(query_std), dtype=float)
-        return DEEResult(
-            vknn=vknn,
-            effects=effects,
-            used=used,
-            obs_at_centers=obs_at_centers,
-            bias_obs=bias_obs,
-            noise_var=noise_var,
-            gp_bias=None,
-            gp_direct=gp_direct,
-            weights=ModelWeights(
-                w_debias=float("nan"),
-                strategy=weighting,
-                detail={"reason": diagnostics["reason"]},
-            ),
-            query=query,
-            cate_raw=cate_raw,
-            cate_debiased=np.full(m, np.nan),
-            cate_direct=np.asarray(gp_direct.posterior(query_std).mean, dtype=float),
-            mixture=None,
-            diagnostics=diagnostics,
-        )
-
-    # --- bias / direct surfaces ------------------------------------------------
-    # gp_bias fits the bias-usable rows EXPLICITLY (issue #23) so its
-    # fit_report matches diagnostics; gp_direct keeps every usable experiment.
-    gp_bias = HeteroskedasticGP.fit(
-        centers[used_bias], bias_obs[used_bias], noise_var[used_bias], rng=rng
-    )
-    gp_direct = HeteroskedasticGP.fit(centers[used], tau[used], noise_var[used], rng=rng)
-
-    # --- model weights -----------------------------------------------------------
-    # Stacking scores model A's held-out predictive, which needs a finite obs
-    # CATE -- so the weighting sees the bias-usable rows (identical to the
-    # previous internal drop, but with consistent detail/fold indices).
-    weights = _model_weights(
-        weighting,
-        centers[used_bias],
-        tau[used_bias],
-        obs_at_centers[used_bias],
-        noise_var[used_bias],
-        gp_bias,
-        gp_direct,
-        n_folds,
-        rng,
-    )
-    if weights.strategy == "stacking":
-        diagnostics["buffer"] = weights.detail.get("buffer")
-        diagnostics["fold_sizes"] = [
-            {"fold": f["fold"], "n_train": f["n_train"], "n_test": len(f["test_idx"])}
-            for f in weights.detail.get("folds", [])
-        ]
-
-    # --- query predictions -------------------------------------------------------
-    full_model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
-    cate_raw = np.asarray(full_model.predict_cate(query_std), dtype=float)
-    post_bias = gp_bias.posterior(query_std)
-    post_direct = gp_direct.posterior(query_std)
-    cate_debiased = cate_raw - post_bias.mean
-    # Model A posterior: the bias posterior shifted by cate_raw (the estimator's
-    # own uncertainty is not modeled -- paper behavior, documented above).
-    post_a = GPPosterior(mean=cate_debiased.copy(), cov=post_bias.cov)
-    mixture = mixture_posterior(post_a, post_direct, weights.w_debias)
-
-    return DEEResult(
+    nothing = np.full(0 if query is None else query.shape[0], np.nan)
+    res = DEEResult(
         vknn=vknn,
         effects=effects,
         used=used,
         obs_at_centers=obs_at_centers,
         bias_obs=bias_obs,
         noise_var=noise_var,
-        gp_bias=gp_bias,
-        gp_direct=gp_direct,
-        weights=weights,
-        query=query,
-        cate_raw=cate_raw,
-        cate_debiased=cate_debiased,
-        cate_direct=np.asarray(post_direct.mean, dtype=float),
-        mixture=mixture,
+        gp_bias=None,
+        gp_direct=None,
+        weights=ModelWeights(
+            w_debias=float("nan"),
+            strategy=weighting,
+            detail={"reason": diagnostics.get("reason")},
+        ),
+        query=np.empty((0, dataset.Z.shape[1])) if query is None else query,
+        cate_raw=nothing,
+        cate_debiased=nothing.copy(),
+        cate_direct=nothing.copy(),
+        mixture=None,
+        average_raw=float("nan"),
+        average=None,
         diagnostics=diagnostics,
     )
+    if n_used < 3:
+        return res
+
+    # --- bias / direct surfaces and their weights --------------------------------
+    # gp_bias fits the bias-usable rows EXPLICITLY (issue #23) so its
+    # fit_report matches diagnostics; gp_direct keeps every usable experiment.
+    both = n_used_bias >= 3
+    if both:
+        res.gp_bias = HeteroskedasticGP.fit(
+            centers[used_bias], bias_obs[used_bias], noise_var[used_bias], rng=rng
+        )
+    res.gp_direct = HeteroskedasticGP.fit(centers[used], tau[used], noise_var[used], rng=rng)
+    if both:
+        # Stacking scores model A's held-out predictive, which needs a finite
+        # obs CATE -- so the weighting sees the bias-usable rows.
+        res.weights = _model_weights(
+            weighting,
+            centers[used_bias],
+            tau[used_bias],
+            obs_at_centers[used_bias],
+            noise_var[used_bias],
+            res.gp_bias,
+            res.gp_direct,
+            n_folds,
+            rng,
+        )
+    if res.weights.strategy == "stacking":
+        diagnostics["buffer"] = res.weights.detail.get("buffer")
+        diagnostics["fold_sizes"] = [
+            {"fold": f["fold"], "n_train": f["n_train"], "n_test": len(f["test_idx"])}
+            for f in res.weights.detail.get("folds", [])
+        ]
+
+    # --- predictions at the query points and on average ---------------------------
+    comparable = np.flatnonzero(comparable_rows(dataset, rng))
+    diagnostics["share_comparable"] = comparable.size / dataset.n
+    rows = np.sort(rng.choice(comparable, min(comparable.size, _AVERAGED_ROWS), replace=False))
+    if query is None:
+        res.query = dataset.Z[rows]
+        if rows.size == 0:
+            diagnostics["reason"] = "the forcing columns settle the treatment of every row"
+            return res
+    model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
+    at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows]
+    res.cate_raw = np.asarray(model.predict_cate(at), dtype=float)
+    if rows.size:
+        res.average_raw = float(np.mean(model.predict_cate(rows_std)))
+    direct = res.gp_direct.posterior(at, full_cov=False)
+    res.cate_direct = direct.mean
+    if both:
+        # Model A posterior: the bias posterior shifted by cate_raw (the estimator's
+        # own uncertainty is not modeled -- paper behavior, documented above).
+        bias = res.gp_bias.posterior(at, full_cov=False)
+        res.cate_debiased = res.cate_raw - bias.mean
+        w = res.weights.w_debias
+        res.mixture = mixture_posterior(
+            GPPosterior(mean=res.cate_debiased.copy(), var=bias.var), direct, w
+        )
+    if both and rows.size:
+        bias_mean, bias_var = res.gp_bias.average(rows_std)
+        direct_mean, direct_var = res.gp_direct.average(rows_std)
+        res.average = mixture_posterior(
+            GPPosterior(mean=np.array([res.average_raw - bias_mean]), var=np.array([bias_var])),
+            GPPosterior(mean=np.array([direct_mean]), var=np.array([direct_var])),
+            w,
+        )
+    return res

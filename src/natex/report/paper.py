@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from natex.words import format_number
+
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
 
@@ -243,7 +245,7 @@ def _fmt(x, nd: int = 3) -> str:
         return s if s else _EM
     if not math.isfinite(v):
         return _EM
-    return f"{v:.{nd}g}"
+    return format_number(v) if abs(v) >= 1000 else f"{v:.{nd}g}"  # 2012, never 2.01e+03
 
 
 def _cards_dir(explicit: str | Path | None) -> Path | None:
@@ -341,24 +343,30 @@ def _method_cards(designs: list[str], cards_dir: str | Path | None) -> list[dict
 def _effects_rows(design: str, effects) -> list[dict]:
     """Effects table rows: estimator | tau | SE | 95% CI | flags (all strings).
 
-    rdd flags carry the weak-IV first-stage diagnostic (audit 3/10); did rows
-    compute the CI as tau +/- 1.96 se and carry the placebo p in the flags
-    (the SE footnote lives in the template)."""
+    rdd: the jump of the outcome, then the same per treated row, whose flags carry the
+    first-stage diagnostic (audit 3/10). The Wald ratio ignores every trend and has no error,
+    so it stays in results.json as a diagnostic. did: the CI is tau +/- 1.96 se, and the flags
+    carry the placebo p (the SE footnote lives in the template)."""
     rows: list[dict] = []
     if not isinstance(effects, dict):
         return rows
     if design == "rdd":
-        for name in ("2sls", "wald"):
-            block = effects.get(name)
-            if not isinstance(block, dict):
-                continue
+        jump = effects.get("jump")
+        if isinstance(jump, dict):
+            ci = jump.get("ci") or [None, None]
+            rows.append({
+                "estimator": "jump at the cutoff", "tau": _fmt(jump.get("estimate")),
+                "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
+                "flags": _EM})
+        block = effects.get("2sls")
+        if isinstance(block, dict):
             ci = block.get("ci") or [None, None]
             if block.get("weak_instrument"):
                 flags = f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})"
             else:
                 flags = _EM
             rows.append({
-                "estimator": name,
+                "estimator": "2sls",
                 "tau": _fmt(block.get("tau")),
                 "se": _fmt(block.get("se")),
                 "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
@@ -454,6 +462,19 @@ def _validation_block(cfg: dict) -> dict:
         v["composition"] = _passfail(summ.get("composition_passed"))
         v["anticipation"] = _passfail(summ.get("anticipation_passed"))
     return v
+
+
+def _outcome_note(best: dict | None, configs: list[dict]) -> str:
+    """What the scans of this run read of the reported outcome, and what they did not."""
+    note = ("The scan of a configuration sees its treatment, its forcing columns and the "
+            "covariates, never its outcome. The outcome enters when the effect is estimated.")
+    y = ((best or {}).get("candidate") or {}).get("outcome")
+    others = [c.get("candidate") or {} for c in configs if c is not best]
+    k = sum(y in (c.get("treatment"), *(c.get("forcing") or [])) for c in others) if y else 0
+    if k:
+        note += (f" In {k} other configuration{'s' if k > 1 else ''} of the same run {y} was "
+                 "itself scanned as a treatment or a forcing column.")
+    return note
 
 
 def _paper_context(bundle: ResultsBundle, fmt: str,
@@ -552,6 +573,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         "figures": figures,
         "references": references,
         "corrections_note": _CORRECTIONS_NOTE,
+        "outcome_note": _outcome_note(best_cfg, configs),
     }
 
 

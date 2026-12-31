@@ -64,6 +64,57 @@ def test_tied_running_values_are_clusters():
     assert f.se > 5 * naive  # 30 independent values, not 1200 rows
 
 
+@pytest.mark.parametrize("draw, jump", [
+    (lambda x, rng: 0.02 * x + 0.4 * (x >= 6) + rng.normal(0, 1, x.size), 0.4),
+    (lambda x, rng: (rng.random(x.size) < 0.02 + 0.10 * (x >= 6)) * 1.0, 0.10)],
+    ids=["a number", "a rare answer"])
+def test_intervals_hold_when_the_running_variable_has_a_dozen_values(draw, jump):
+    """School years, ages, a score of 12 points: errors clustered on the score miss the truth
+    in half of all cases, because a dozen averages can lie on two lines by luck."""
+    rng = np.random.default_rng(5)
+    x = np.repeat(np.arange(12.0), 15)
+    fits = [local_fit(x, draw(x, rng), 6.0, "jump") for _ in range(300)]
+    covered = np.mean([f.ci[0] <= jump <= f.ci[1] for f in fits])
+    assert covered >= 0.90
+
+
+def test_noise_along_whole_numbers_does_not_jump():
+    """Each value of a rounded score fills many rows. Counting every value as one observation
+    leaves so few of them that their error comes out too small: noise jumped in one of five."""
+    jumped = []
+    for seed in range(120):
+        rng = np.random.default_rng(seed)
+        age = rng.integers(18, 39, 1000).astype(float)
+        jumped.append(local_fit(age, rng.normal(size=1000), 30.0, "jump").robust_p <= 0.05)
+    assert np.mean(jumped) < 0.1
+
+
+@pytest.mark.parametrize(("units", "rows"), [(100, 1), (40, 10)])
+def test_noise_seldom_jumps_when_few_observations_carry_the_fit(units, rows):
+    """100 rows, or 40 schools with ten pupils each: ordinary robust errors are too small
+    near the edge of a window, so that noise jumped in 11% and 18% of such tables."""
+    jumped = []
+    for seed in range(200):
+        rng = np.random.default_rng(seed)
+        school = np.repeat(np.arange(units), rows)
+        x = rng.uniform(0, 100, units)[school]
+        y = rng.normal(0, 0.6, units)[school] + rng.normal(0, 0.8, school.size)
+        jumped.append(local_fit(x, y, 50.0, "jump", unit=school).robust_p <= 0.05)
+    assert np.mean(jumped) < 0.09
+
+
+def test_a_side_that_rests_on_too_few_units_has_no_error():
+    """Three schools above the cutoff: a bent line runs through all three of them, so nothing
+    is left to tell how far off it is. That used to count as no error at all."""
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        school = np.repeat(np.arange(33), 20)
+        x = np.r_[rng.uniform(0, 50, 30), rng.uniform(50, 80, 3)][school]
+        y = rng.normal(size=33)[school] + rng.normal(size=school.size)
+        f = local_fit(x, y, 50.0, "jump", unit=school)
+        assert np.isnan(f.robust_p) and np.all(np.isnan(f.robust_ci))
+
+
 def test_placebo_cutoffs_rank_a_real_jump_first():
     x, y = _rd(tau=1.5)
     f = local_fit(x, y, 0.5, "jump")
@@ -81,6 +132,19 @@ def test_held_out_halves_confirm_a_real_break_and_not_noise():
     assert real.effect == pytest.approx(1.0, abs=0.4)
     noise = held_out_check(x, rng.normal(size=x.size), "jump", rng)
     assert noise.confirmed <= 0.4
+
+
+def test_halves_that_cannot_find_a_break_there_say_nothing_about_it():
+    """Of 60 readings, 18 follow the break, 9 in each half. The scan looks at places with ten on
+    either side, so it found another one, and a jump of 12 standard deviations was "confirmed in
+    0 of 5 halves"."""
+    x = np.arange(60.0)
+    y = -0.5 * x + 12.0 * (x >= 42) + np.random.default_rng(12).normal(size=60)
+    late = held_out_check(x, y, "jump", np.random.default_rng(0), serial=True, at=42.0)
+    assert late.n_halves == 0 and np.isnan(late.confirmed)
+    y = -0.5 * x + 12.0 * (x >= 30) + np.random.default_rng(12).normal(size=60)
+    middle = held_out_check(x, y, "jump", np.random.default_rng(0), serial=True, at=30.0)
+    assert middle.n_halves == 10 and middle.confirmed == 1.0
 
 
 def test_held_out_halves_never_share_a_unit_or_a_running_value():
@@ -139,3 +203,17 @@ def test_placebo_kinks_use_the_same_window_and_stay_away_from_the_edges():
     assert np.abs(p.effects).max() < 0.7 * f.estimate  # an edge window gave 6 times the effect
     assert p.own == pytest.approx(100, rel=0.25)
     assert np.all((p.cutoffs > 0.05) & (p.cutoffs < 0.95))
+
+
+def test_whole_numbers_leave_enough_different_values_in_the_window():
+    """Many rows share each school grade. The window counted rows, shrank to one grade per side,
+    and the size of a jump could not be measured in half of the tables."""
+    found = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        grade = rng.integers(0, 15, 2000).astype(float)
+        score = 0.05 * grade + (grade >= 9) + rng.normal(size=2000)
+        fit = local_fit(grade, score, 9.0, "jump")
+        assert np.isfinite([fit.estimate, fit.se]).all(), fit.reason
+        found.append(fit.estimate)
+    assert np.mean(found) == pytest.approx(1.0, abs=0.1)

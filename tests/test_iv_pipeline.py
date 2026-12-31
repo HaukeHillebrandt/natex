@@ -6,6 +6,7 @@ ranges are recorded in a comment next to each threshold.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from natex.data.synthetic_iv import make_iv_synthetic
@@ -205,3 +206,62 @@ def test_invalid_arguments_raise():
         )
     with pytest.raises(TypeError, match="Generator"):
         discover_instruments(data.df, "T", data.pool_names, outcome="y", rng=123)
+
+
+# --------------------------------------------------- one instrument, groups, categories
+
+
+def test_a_single_instrument_is_not_split_so_the_seed_does_not_matter():
+    # One named instrument is not selected from anything. The old 50/50 split threw away half
+    # of the rows and called the same table strong or weak depending on the seed.
+    data = make_iv_synthetic(n=400, p=3, s=1, mu2=25.0, rng=np.random.default_rng(8))
+    runs = [discover_instruments(data.df, "T", ["z1"], outcome="y", rng=np.random.default_rng(s))
+            for s in range(4)]
+    assert {r.estimate.tau for r in runs} == {runs[0].estimate.tau}
+    assert all(r.n_discovery == r.n_estimation == r.estimate.n_used == 400 for r in runs)
+    assert runs[0].search.selected == ["z1"] and "caveat" not in runs[0].extras
+    assert runs[0].search.first_stage_F == pytest.approx(runs[0].estimate.first_stage_F)
+    assert discover_instruments(data.df, "T", ["z1"], outcome="y").estimate.tau == runs[0].estimate.tau
+
+
+def _county_frame(rng, pull):
+    county = np.repeat(np.arange(60), 25)
+    rain, wind = rng.normal(size=(2, 60))
+    shock, u = rng.normal(0, 0.7, 60), rng.normal(size=county.size)
+    t = (pull * rain[county] + shock[county] + u + rng.normal(size=county.size) > 0).astype(float)
+    y = 1.0 * t + 1.5 * u + shock[county] + rng.normal(size=county.size)
+    return pd.DataFrame({"y": y, "t": t, "rain": rain[county], "wind": wind[county],
+                         "county": [f"c{k}" for k in county]})
+
+
+def test_a_pool_handed_out_by_county_is_split_by_county():
+    df = _county_frame(np.random.default_rng(9), pull=1.0)
+    res = discover_instruments(df, "t", ["rain", "wind"], outcome="y", rng=np.random.default_rng(0))
+    assert res.extras["level"].column == "county"
+    first = set(df.county.iloc[res.extras["idx_discovery"]])
+    second = set(df.county.iloc[res.extras["idx_estimation"]])
+    assert not first & second and len(first) == len(second) == 30
+    assert res.search.selected == ["rain"] and res.estimate.n_groups == 30
+
+
+def test_county_noise_is_not_selected():
+    # Counting rows, the Lasso takes a useless county-level instrument in 0.11 of these tables;
+    # counting counties in none (200 tables).
+    rng = np.random.default_rng(10)
+    picked = [bool(discover_instruments(_county_frame(rng, 0.0), "t", ["rain", "wind"], rng=rng)
+                   .search.selected) for _ in range(40)]
+    assert np.mean(picked) <= 0.03
+
+
+def test_a_judge_works_as_an_instrument():
+    # True effect -0.5; the leniency of 40 judges, estimated without the case at hand.
+    rng = np.random.default_rng(11)
+    j = rng.integers(0, 40, 4000)
+    u = rng.normal(size=4000)
+    held = (rng.normal(0, 0.7, 40)[j] + u + rng.normal(size=4000) > 0).astype(float)
+    df = pd.DataFrame({"score": -0.5 * held + u + rng.normal(size=4000), "held": held,
+                       "judge": [f"J{k}" for k in j]})
+    res = discover_instruments(df, "held", ["judge"], outcome="score")
+    assert res.search.selected == ["judge (other rows)"]
+    assert res.estimate.n_groups == 40 and res.estimate.first_stage_F > 10
+    assert abs(res.estimate.tau + 0.5) < 0.35 and res.estimate.ar_ci[0] < -0.5 < res.estimate.ar_ci[1]

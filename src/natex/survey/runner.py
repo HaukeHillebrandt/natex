@@ -1,36 +1,18 @@
-"""One-command survey runner: every method family against one dataset.
+"""One command for a table: search everything in it, then ask each of seven methods.
 
-Flow (plan task 5):
+1. The table is read once (:func:`natex.intake.study`): what every column is, which could be
+   treatments, outcomes and running variables, what was not used and why.
+2. The search (:func:`natex.sweep.sweep`) tests every column along every other one. Its
+   findings come first on the page, each with its figure.
+3. Every method family (:mod:`natex.survey.families`) whose requirements the table meets gives
+   its own verdict. A rule decides that, and an analyst with a stated reason may overrule it.
+   The cutoffs, thresholds and instruments that somebody named go to the methods, and the
+   cutoffs also to the search. DEE runs last: it checks the discontinuity result.
+4. Figures, ``survey.json``, one file per family with every number, and the page.
 
-1. Load df (csv path or DataFrame), ``declared = DeclaredInputs(...)`` from the
-   kwargs.
-2. ``fam_rngs = dict(zip(FAMILY_ORDER, rng.spawn(7)))`` FIRST (stream
-   stability), then ``intake = study(csv_or_df, context=context,
-   guidance=guidance, rng=rng, out=out_dir/"intake")`` (study-style
-   understanding; NullBackend heuristics when guidance=None; its
-   guidance_log.jsonl is the survey's log).
-3. ``plans, declared = resolve_applicability(intake.profile, None, declared,
-   wrapped_guidance, context=context)`` where wrapped_guidance appends to the
-   SAME ``out_dir/"intake"/guidance_log.jsonl`` via ``LoggedBackend``
-   (GuidanceLog appends); ``guidance_log_path`` = that file when guidance is
-   not None else None.
-4. For each family in FAMILY_ORDER: not run => FamilyResult(status = "skipped"
-   if analyst said no or heuristic inapplicable, "needs_input" if heuristic
-   needs_input and no override, reason from the plan). Run => call
-   ``RUNNERS[family](...)`` inside the documented isolation boundary
-   (``except Exception``; BaseException still propagates).
-5. Write per-family ``out_dir/families/<name>.json`` (jsonable full detail),
-   figures under ``out_dir/figures/`` (task 7), ``survey.json``, then reports
-   (task 8).
-
-The survey layer adds NO new inference code: rdd and did REUSE
-``natex.discover`` end to end; kink, iv, sc, bunching and dee REUSE
-``regression_kink``/``sensitivity_grid``, ``discover_instruments``,
-``unit_time_matrix``/``select_donors``/``sc_placebo_test``,
-``binned_poisson_jump`` and ``lord3_scan``/``dee_debias`` respectively (one
-module each under ``natex.survey.families``).
-dee carries one runtime gate ON TOP of applicability: it only runs after a
-CREDIBLE rdd family result (there must be a validated discovery to debias).
+One generator is split before anything runs, one stream per family and one for the search,
+so that a family that does not run changes nothing for the others. A family that fails is
+reported as failed and never ends the run. :mod:`natex.survey` itself computes no statistic.
 """
 
 from __future__ import annotations
@@ -50,12 +32,16 @@ from natex.data.parse import decimal_year_to_date, typed_frame
 from natex.intake.analyst import study
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, LoggedBackend
-from natex.report.survey_html import render_survey_html, render_survey_md
 from natex.survey.applicability import FamilyPlan, resolve_applicability
 from natex.survey.families import RUNNERS
 from natex.survey.families.common import FamilyResult
 from natex.survey.figures import missing_matplotlib_reason, render_family_figures
 from natex.survey.registry import FAMILY_ORDER, DeclaredInputs
+from natex.survey.report import write_survey_report
+from natex.sweep.report import sweep_page
+from natex.sweep.runner import sweep
+
+USABLE = ("credible", "design")  # verdicts of a discontinuity at which treatment does jump
 
 
 @dataclass
@@ -63,13 +49,14 @@ class SurveyResult:
     out_dir: Path
     families: dict[str, FamilyResult]  # ALWAYS all seven, FAMILY_ORDER order
     coverage: dict  # {"ran", "not_run", "rdd": <discover.searched or None>, "did": <...>}
-    dataset: dict  # source/n_rows/n_cols/columns_truncated/time_column/time_range
+    dataset: dict  # source, size, first columns, time column, how columns were read, not used
     natex_version: str
     seed: int | None
     created: str  # UTC isoformat — the ONLY nondeterministic survey.json field
     context: str | None
     guidance_log_path: str | None
-    report_html: str | None = None  # set by task 8
+    search: dict | None = None  # findings of the sweep, as a page (natex.report.page)
+    report_html: str | None = None
     report_md: str | None = None
 
     def to_json(self) -> str:
@@ -85,6 +72,7 @@ class SurveyResult:
             "created": self.created,
             "context": self.context,
             "guidance_log_path": self.guidance_log_path,
+            "search": self.search,
             "report_html": self.report_html,
             "report_md": self.report_md,
         }
@@ -110,6 +98,7 @@ class SurveyResult:
             created=d["created"],
             context=d.get("context"),
             guidance_log_path=d.get("guidance_log_path"),
+            search=d.get("search"),
             report_html=d.get("report_html"),
             report_md=d.get("report_md"),
         )
@@ -137,7 +126,9 @@ def _natex_version() -> str:
     return natex.__version__
 
 
-def _dataset_meta(df: pd.DataFrame, source: str, declared: DeclaredInputs, intake) -> dict:
+def _dataset_meta(raw: pd.DataFrame, df: pd.DataFrame, source: str, declared: DeclaredInputs,
+                  intake) -> dict:
+    """What there was to work with. ``df`` is the typed ``raw``, with a column per category."""
     time_col = declared.time or next(
         (c.name for c in intake.profile.columns if c.is_time_like), None
     )
@@ -150,13 +141,32 @@ def _dataset_meta(df: pd.DataFrame, source: str, declared: DeclaredInputs, intak
                 time_range = [decimal_year_to_date(x).date().isoformat() for x in time_range]
     return {
         "source": source,
-        "n_rows": int(len(df)),
-        "n_cols": int(df.shape[1]),
-        "columns_truncated": [str(c) for c in df.columns[:20]],
+        "n_rows": int(len(raw)),
+        "n_cols": int(raw.shape[1]),
+        "columns_truncated": [str(c) for c in raw.columns[:20]],
         "time_column": time_col,
         "time_range": time_range,
         "read_as": dict(intake.read_as),
+        "not_searched_along": dict(intake.profile.not_scanned),
+        "preparation": list(intake.prep_log),
+        "advice_not_used": list(intake.guidance_errors),
     }
+
+
+def _search(df: pd.DataFrame, declared: DeclaredInputs, out_dir: Path, notes: list[str],
+            **options) -> dict | None:
+    """The exhaustive search; the cutoffs and thresholds somebody named are tested as such."""
+    named = [(column, value, None) for where in (declared.cutoffs, declared.thresholds)
+             for column, values in where.items() for value in values]
+    for at in (named, []) if named else ([],):
+        try:
+            found = sweep(df, at=list(dict.fromkeys(at)), targets=declared.outcomes or None,
+                          **options)
+        except ValueError as exc:  # e.g. a cutoff outside the data: the methods say so too
+            notes.append(f"the search ignored what was named in advance: {exc}")
+            continue
+        return sweep_page([found], out_dir, workers=options["workers"])
+    return None
 
 
 def survey(
@@ -175,6 +185,9 @@ def survey(
     bunching_window: float | None = None,  # issue #42: |x - threshold| <= window
     treatment: str | None = None,  # default: every 0/1 column in turn
     outcomes: Sequence[str] | None = None,  # default: every candidate outcome
+    search: bool = True,  # False runs only the seven methods
+    replicas: int = 499,  # of the search, see natex.sweep
+    workers: int = 1,  # processes of the search; the result does not depend on it
     seed: int | None = None,  # metadata only; rng governs randomness
 ) -> SurveyResult:
     """Run every applicable method family against one dataset; see module docstring."""
@@ -187,7 +200,7 @@ def survey(
     else:
         source = "<dataframe>"
         df = csv_or_df
-    df, _ = typed_frame(df)
+    raw, (df, _) = df, typed_frame(df)
     unknown = [c for c in (time, unit, treatment, *(outcomes or ())) if c and c not in df.columns]
     if unknown:
         raise ValueError(f"declared columns not in the table: {unknown}")
@@ -198,8 +211,9 @@ def survey(
     )
 
     # ONE upfront spawn in registry order, BEFORE any other rng use: a skipped
-    # family never shifts another family's stream.
-    fam_rngs = dict(zip(FAMILY_ORDER, rng.spawn(7), strict=True))
+    # family never shifts another family's stream. The last stream is the search's.
+    *streams, search_rng = rng.spawn(len(FAMILY_ORDER) + 1)
+    fam_rngs = dict(zip(FAMILY_ORDER, streams, strict=True))
 
     intake = study(csv_or_df, context=context, guidance=guidance, rng=rng,
                    out=out_dir / "intake")
@@ -214,6 +228,14 @@ def survey(
     plans, declared = resolve_applicability(
         intake.profile, None, declared, wrapped, context=context
     )
+
+    notes: list[str] = []
+    ignored = [c for c, role in intake.prep_plan.column_roles.items() if role == "ignore"]
+    page = _search(
+        raw, declared, out_dir, notes, rng=search_rng, ignore=ignored, replicas=replicas,
+        workers=workers, name=Path(source).name if source != "<dataframe>" else "table",
+        about=(context or "").strip(),
+    ) if search else None
 
     families: dict[str, FamilyResult] = {}
     ran: list[str] = []
@@ -234,10 +256,8 @@ def survey(
             )
             not_run[name] = plan.reason
             continue
-        if name == "dee" and families["rdd"].status != "credible":
-            # Runtime gate ON TOP of applicability (plan task 6): dee debiases
-            # a VALIDATED rdd discovery; without one there is nothing to debias.
-            reason = "no validated rdd discovery to debias"
+        if name == "dee" and families["rdd"].status not in USABLE:
+            reason = "no usable discontinuity with which the plain comparison could be checked"
             families[name] = FamilyResult(
                 family=name, status="skipped", reason=reason,
                 applicability=_plan_dict(plan),
@@ -245,6 +265,8 @@ def survey(
             )
             not_run[name] = reason
             continue
+        if name == "dee":  # it checks what was found, not a configuration of its own
+            family_artifacts["dee"] = {"rdd": family_artifacts["rdd"].pop("dee", {})}
         fam_dir = out_dir / "families" / name
         try:
             result = RUNNERS[name](df, intake, declared, plan, budget, fam_rngs[name],
@@ -253,8 +275,9 @@ def survey(
             # a family failure must never abort the survey; BaseException
             # (KeyboardInterrupt/SystemExit) still propagates.
             result = FamilyResult(
-                family=name, status="failed", reason="family raised",
-                error=str(exc),
+                family=name, status="failed",
+                reason=f"stopped with an error: {str(exc) or type(exc).__name__}",
+                error=str(exc) or type(exc).__name__,
                 diagnostics={"traceback": traceback.format_exc()},
             )
         result.applicability = _plan_dict(plan)
@@ -299,30 +322,23 @@ def survey(
         "not_run": not_run,
         "rdd": families["rdd"].diagnostics.get("searched"),
         "did": families["did"].diagnostics.get("searched"),
+        "notes": notes,
     }
     result = SurveyResult(
         out_dir=out_dir,
         families=families,
         coverage=coverage,
-        dataset=jsonable(_dataset_meta(df, source, declared, intake)),
+        dataset=jsonable(_dataset_meta(raw, df, source, declared, intake)),
         natex_version=_natex_version(),
         seed=seed,
         created=datetime.now(UTC).isoformat(),
         context=context,
         guidance_log_path=guidance_log_path,
+        search=page,
+        report_html="report.html",
+        report_md="report.md",
     )
     result.save()
-
-    # Reports (plan task 8): report.md ALWAYS (pure Python); report.html only
-    # with the report extra — a missing jinja2 degrades to the md report plus
-    # a recorded install message, never an exception. Both renderers consume
-    # the JSON-NATIVE dict, the same path a re-render from survey.json takes.
-    payload = json.loads(result.to_json())
-    result.report_md = render_survey_md(payload, out_dir).name  # out_dir-relative
-    try:
-        result.report_html = render_survey_html(payload, out_dir).name
-    except ImportError as exc:  # message names natex-discovery[report]
-        result.report_html = None
-        coverage.setdefault("notes", []).append(str(exc))
-    result.save()  # re-save with the report paths recorded
+    # written from the saved form, so that the page can be made again from survey.json
+    write_survey_report(json.loads(result.to_json()), out_dir)
     return result

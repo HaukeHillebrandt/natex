@@ -1,0 +1,189 @@
+"""Categories as yes/no columns: "tier = gold" is 1 for gold and 0 for every other tier.
+
+A treatment is often written in words: group = treated, tier = gold, status = open. Every
+method here compares 1 with 0, so the frequent values of a category become columns of
+their own, named after the column they come from. A column with two values gives one
+such column; a longer category gives its most frequent values, a bounded number.
+
+An age group is no such category: it only spells the age (:func:`cut_from`).
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Collection
+
+import numpy as np
+import pandas as pd
+from scipy.special import gammaln
+
+SEPARATORS = (";", "|", "\n", ",")
+MOST_VALUES = 5  # tried per category with three values or more
+MOST_GROUPS = 20  # tried per table, categories with few values first
+FEW = 5  # rows that each of two values needs
+BEFORE = {"before", "pre", "prior", "baseline", "pretest", "pretreatment"}
+AFTER = {"after", "post", "prepost", "later", "followup", "endline", "posttest", "posttreatment"}
+# Of two values the one with such a word is the 0: "arm = treated", not "arm = control".
+_REST = {
+    "no", "not", "non", "without", "never", "none", "control", "controls", "comparison", "placebo",
+    "untreated", "other", "refused", "denied", "rejected", "failed", "lost",
+}
+
+
+def join_follow_up(text: str) -> str:
+    return re.sub(r"follow[\s_-]*up", "followup", text, flags=re.IGNORECASE)
+
+
+def _words(value: str) -> set[str]:
+    return set(re.findall("[a-z]+", join_follow_up(str(value).lower())))
+
+
+def _says_no(value: str, other: str) -> bool:
+    """Is ``value`` the one without: "control", "no aid", or "uninsured" beside "insured"?"""
+    return bool(_words(value) & _REST) or re.fullmatch(
+        rf"(?:un|in|il|ir|non)[\s-]?{re.escape(other)}", value, re.IGNORECASE) is not None
+
+
+def later(values: Collection[str]) -> str | None:
+    """Of two periods in words ("before 2010" and "after 2010") the second; else None."""
+    if len(values) == 2:
+        for first, second in (tuple(values), tuple(values)[::-1]):
+            if _words(first) & BEFORE and _words(second) & AFTER:
+                return second
+    return None
+
+
+def split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
+    """Detect list-valued cells ("Google, OpenAI") and return their tokens per row."""
+    for sep in SEPARATORS:
+        has = text.str.contains(sep, regex=False)
+        if has.mean() < 0.03:
+            continue
+        rows = [[t.strip() for t in cell.split(sep) if t.strip()] for cell in text]
+        tokens = Counter(t for row in rows for t in set(row))
+        total = sum(tokens.values())
+        singles = {cell.strip() for cell in text[~has]}
+        reused = sum(1 for t in tokens if t in singles and tokens[t] > 1)
+        if len(tokens) < 0.5 * total and reused >= 1 and max(map(len, tokens)) <= 60:
+            return sep, rows
+    return None
+
+
+class Category:
+    """A column of names: its values, and which of them fill enough rows to compare."""
+
+    def __init__(self, s: pd.Series) -> None:
+        self.present = s.notna().to_numpy()
+        text = s[self.present].astype(str).str.strip()
+        split = split_cells(text)
+        self.rows = [[t] for t in text] if split is None else split[1]
+        self.count = Counter(t for row in self.rows for t in set(row))
+        self.two = split is None and len(self.count) == 2
+        n = len(self.rows)
+        self.support = FEW if self.two else max(20, int(np.ceil(0.05 * n)))
+        order = sorted(self.count, key=lambda t: (-self.count[t], t))
+        self.usable = [t for t in order if self.support <= self.count[t] <= n - self.support]
+
+    def tried(self) -> list[str]:
+        """Of two values the rarer one, unless it says "control" or "before", and group 2 of 1
+        and 2; else the first few."""
+        if not self.two:
+            return self.usable[:MOST_VALUES]
+        return sorted(self.usable, key=lambda t: (
+            not any(_says_no(t, u) for u in self.usable), not _words(t) & BEFORE,
+            t.isdigit() and int(t)))[-1:]
+
+    def flag(self, value: str) -> np.ndarray:
+        out = np.full(self.present.size, np.nan)
+        out[self.present] = [float(value in row) for row in self.rows]
+        return out
+
+
+def made_from(name: str, columns: Collection[str]) -> str | None:
+    """The column that "tier = gold" or the clock "year + month" was made from, else None."""
+    parts = str(name).split(" = ")
+    heads = [" = ".join(parts[:i]) for i in range(1, len(parts))]
+    year, _, month = str(name).partition(" + ")
+    if month and month in columns:
+        heads.append(year)
+    return next((head for head in heads if head in columns), None)
+
+
+def in_numbers(name: str, df: pd.DataFrame) -> str:
+    """The column to use when somebody names ``name`` in a table that was read: the yes/no
+    column of a category with two values ("arm = treated" for arm), else the column itself."""
+    if name not in df.columns:
+        return name
+    n = df[name].nunique()
+    if n < 2:
+        raise ValueError(f"{name} has {'one' if n else 'no'} value, so there is nothing to compare")
+    flags = [c for c in df.columns if c.startswith(f"{name} = ") and made_from(c, df.columns) == name]
+    if len(flags) > 1:
+        raise ValueError(f"{name} has {n} values: name one, for example {flags[0]!r}")
+    if not flags and not pd.api.types.is_numeric_dtype(df[name]):
+        raise ValueError(f"{name} is text, and none of its values is frequent enough to compare the "
+                         "rows with it to the others")
+    return flags[0] if flags else name
+
+
+def same_category(names: Collection[str], columns: Collection[str]) -> set[str]:
+    """``names`` and all that spells the same: "tier = gold" brings tier and "tier = tin"."""
+    sources = {made_from(c, columns) or c for c in names}
+    return {c for c in columns if c in sources or made_from(c, columns) in sources}
+
+
+def _stretches(category: np.ndarray, x: np.ndarray) -> np.ndarray | None:
+    """How many different numbers each value of a category covers, None when two overlap."""
+    order = np.lexsort((x, category))
+    category, x = category[order], x[order]
+    first = np.r_[True, category[1:] != category[:-1]]
+    start = np.flatnonzero(first)
+    low, high = x[start], x[np.r_[start[1:], x.size] - 1]
+    by = np.lexsort((high, low))
+    if np.any(high[by][:-1] > low[by][1:]):
+        return None
+    return np.add.reduceat(first | np.r_[True, x[1:] != x[:-1]], start)
+
+
+def cut_from(s: pd.Series, numbers: dict[str, np.ndarray]) -> str | None:
+    """The number that a category spells in words: an age group is cut from the age.
+
+    Each of its values then covers a stretch of that number of its own, too neatly for
+    chance. It changes at 65 by definition, so a change there is no event. Two values are
+    left alone, since "65 or older: yes" may be the very rule that gives a pension.
+    """
+    code = pd.factorize(s)[0]
+    for name, x in numbers.items():
+        rows = np.flatnonzero((code >= 0) & np.isfinite(x))
+        few = rows[:200]  # most pairs of columns are done after a glance
+        if few.size == 0 or _stretches(code[few], x[few]) is None:
+            continue
+        places = _stretches(code[rows], x[rows])
+        if places is None or places.size < 3:
+            continue
+        chance = gammaln(places.size + 1) + gammaln(places + 1).sum() - gammaln(places.sum() + 1)
+        if chance < np.log(1e-3):
+            return name
+    return None
+
+
+def level_flags(
+    categories: dict[str, pd.Series], columns: Collection[str], numbers: dict[str, np.ndarray],
+) -> dict[str, np.ndarray]:
+    """New yes/no columns for the values of ``categories``, unless ``columns`` has some already.
+
+    Categories cut from one of the ``numbers`` come last when the places are given out.
+    """
+    known = Counter(made_from(c, columns) for c in columns)
+    read = {name: Category(s) for name, s in categories.items() if name not in known}
+    long = [c for c in read if not read[c].two and read[c].usable]
+    cut = {c for c in long if cut_from(categories[c], numbers)}
+    chosen = {name: read[name].tried() for name in read if read[name].two}
+    left = MOST_GROUPS - sum(k for c, k in known.items()
+                             if c in categories and categories[c].nunique() > 2)
+    for name in sorted(long, key=lambda c: (c in cut, len(read[c].usable))):
+        chosen[name] = read[name].tried()[:left]
+        left -= len(chosen[name])
+    return {f"{name} = {value}": read[name].flag(value)
+            for name in read for value in chosen.get(name, [])}

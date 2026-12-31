@@ -1,263 +1,199 @@
-"""Per-family survey figures (phase survey task 7) — GLUE ONLY.
+"""What every method shows: one function per family, drawn from what the family prepared.
 
-Rendering stays in :mod:`natex.report.figures`; this module maps each
-executed family's live-object artifacts — small payloads of arrays/objects
-the runner stashed while it had them in hand (never re-reading the CSV) —
-onto those figure functions. Files land under ``out_dir/figures/`` with
-stems prefixed ``<family>_``; the returned map holds ``out_dir``-relative
-posix paths to the PNGs (a PDF twin sits beside each).
+A family leaves the arrays behind its verdict in ``artifacts``; nothing is read,
+scanned or fitted again here. Each function yields a caption, which says what is to be
+seen, and the files. The page shows the first figure of a family large.
 
-rdd is the one family whose artifacts carry no drawable discovery arrays:
-its renderer performs ONE presentational re-scan of the best config's
-dataset (``lord3_scan(ds, k, degree, rng=fam_rng)``); the randomization
-test is NOT re-run, so the extra cost is ~1/(q+1) of the family's
-statistical run. The re-scan feeds no statistic — summaries and verdicts were
-frozen by the runner before figures start. did and sc draw the arrays of the
-pair they report, so the figure cannot show another discovery than the text.
-
-Figures are presentation: a rendering failure must never change a family's
-statistical verdict, so :func:`render_family_figures` isolates the
-per-family renderer behind the NAMED exception list ``_FIGURE_EXCEPTIONS``
-(no blanket ``except Exception`` — that boundary is reserved for the
-runner's per-family isolation, plan task 5) and reports the failure as
-``figure rendering failed: ...``.
-
-matplotlib importability is probed ONCE per survey (the runner calls
-:func:`missing_matplotlib_reason` before any rendering); when the extra is
-absent every executed family gets the exact install message instead.
+Figures are presentation: when one cannot be drawn, the verdict stands and the reason
+is reported. matplotlib is an optional extra, looked for once per survey.
 """
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable, Iterator
 from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
 
 from natex.report import figures as report_figures
+from natex.report.raincloud import raincloud_plot
+from natex.report.style import FigurePaths
+from natex.survey.drawings import check_figure, gap_figure, map_figure, mix_figure, pile_figure
+from natex.sweep.figures import break_figure, column, lead_figure
+from natex.words import any_of, number_or_dash
 
 __all__ = ["NO_MPL_REASON", "missing_matplotlib_reason", "render_family_figures"]
 
 NO_MPL_REASON = 'no figure: matplotlib not installed (pip install "natex-discovery[plot]")'
+MOST = 3  # designs, cutoffs or thresholds drawn per family; the tables list all of them
 
-# Presentation-only isolation (module docstring): named, never BaseException,
-# never a blanket Exception. LinAlgError/ImportError cover degenerate fits and
-# a matplotlib that imports but fails; OSError covers unwritable out_dirs.
+# LinAlgError and ImportError cover degenerate fits and a broken matplotlib, OSError a
+# folder that cannot be written; anything else is a bug and must surface
 _FIGURE_EXCEPTIONS = (
     ValueError, TypeError, KeyError, IndexError, RuntimeError,
     OSError, ImportError, np.linalg.LinAlgError,
 )
 
-_MAX_PER_COLUMN = 3  # kink/bunching: at most 3 declared cutoffs/thresholds drawn
-_MAX_DEE_ROWS = 15  # dee forest cap
-_TOP_M = 5  # rdd scatter: top discoveries starred
+Drawn = Iterator[tuple[str, FigurePaths]]
 
 
 def missing_matplotlib_reason() -> str | None:
-    """:data:`NO_MPL_REASON` when matplotlib is not importable, else None.
-
-    Probed via ``importlib.util.find_spec`` — the runner calls this ONCE per
-    survey and, when the extra is absent, applies the reason to every
-    executed family instead of attempting any rendering.
-    """
+    """:data:`NO_MPL_REASON` when matplotlib cannot be imported, else None."""
     return None if find_spec("matplotlib") is not None else NO_MPL_REASON
 
 
 def render_family_figures(
     name: str, artifacts: dict, out_dir: str | Path
 ) -> tuple[dict[str, str], str | None]:
-    """Render one executed family's figures from its live-object artifacts.
+    """Draw one family's figures: ({caption: path below ``out_dir``}, why there is none).
 
-    Returns ``(figures, no_figure_reason)``: ``figures`` maps figure name to
-    an ``out_dir``-relative posix PNG path under ``figures/``;
-    ``no_figure_reason`` is None exactly when rendering completed with at
-    least one figure. On an isolated failure, figures saved before the
-    failing call stay in the map and the reason records the error.
+    Figures drawn before one fails are kept, and the reason says what went wrong.
     """
-    if name not in _RENDERERS:
-        raise ValueError(f"unknown family {name!r}; known: {sorted(_RENDERERS)}")
-    fig_dir = Path(out_dir) / "figures"
-    figs: dict[str, str] = {}
+    if name not in _DRAW:
+        raise ValueError(f"unknown family {name!r}; known: {sorted(_DRAW)}")
+    figures: dict[str, str] = {}
+    before = _open_figures()
     try:
-        _RENDERERS[name](artifacts, fig_dir, figs)
-    except _FIGURE_EXCEPTIONS as exc:  # presentation-only isolation (module docstring)
-        return figs, f"figure rendering failed: {exc}"
-    if not figs:
-        return figs, f"no figure: nothing to draw for the {name} family"
-    return figs, None
+        for caption, paths in _DRAW[name](artifacts, Path(out_dir) / "figures"):
+            while caption in figures:
+                caption += " (another one)"
+            figures[caption] = f"figures/{paths.png.name}"
+    except _FIGURE_EXCEPTIONS as exc:  # presentation only, see the module docstring
+        for half_done in _open_figures() - before:
+            sys.modules["matplotlib.pyplot"].close(half_done)
+        return figures, f"figure rendering failed: {exc}"
+    return figures, None if figures else f"no figure: nothing to draw for the {name} family"
 
 
-def _record(figs: dict[str, str], key: str, paths) -> None:
-    """Register a saved figure under its out_dir-relative posix PNG path."""
-    figs[key] = f"figures/{paths.png.name}"
+def _open_figures() -> set[int]:
+    plt = sys.modules.get("matplotlib.pyplot")
+    return set() if plt is None else set(plt.get_fignums())
 
 
-def _safe(name: object) -> str:
-    """Filesystem-safe stem fragment for a column name."""
-    return "".join(ch if (ch.isalnum() or ch in "_-.") else "_" for ch in str(name))
+# ---------------------------------------------------------------------------------------
+# one function per family
+# ---------------------------------------------------------------------------------------
 
 
-def _unique_stem(name: object, used: set[str]) -> str:
-    """Allocate a safe stem, accounting for sanitization and case collisions."""
-    base = _safe(name)
-    stem = base
-    suffix = 2
-    while stem.casefold() in used:
-        stem = f"{base}_{suffix}"
-        suffix += 1
-    used.add(stem.casefold())
-    return stem
+def _rdd(art: dict, folder: Path) -> Drawn:
+    """What the cutoff does to an outcome, and how it moves the treatment."""
+    designs = art.get("designs", [])
+    usable = [d for d in designs if d["status"] in ("credible", "design")]
+    for i, d in enumerate((usable or designs[:1])[:MOST], 1):
+        one = d["running_scale"] != "distance"
+        name = d["running"][0] if one else f"distance to the boundary in {any_of(d['running'])}"
+        r = column(name, d["running_values"], d["running_scale"] if one else "distance")
+        cut = d["where"].split(" = ")[-1] if one else "boundary"
+        same = dict(cutoff=d["cutoff"], cut=cut, method="Regression discontinuity")
+        o = min(d["outcomes"], key=lambda o: (not o["moved"], o["p_corrected"]), default=None)
+        if o is not None:
+            step = "jump" if o["effect"] > 0 else "drop"
+            title = (f"A {step} in {o['name']} at {d['where']}" if o["moved"] else
+                     f"No clear change in {o['name']} at {d['where']}")
+            yield title, break_figure(
+                r, column(o["name"], o["values"]), folder, f"rdd_{i}", width=o["bandwidth"],
+                lines=o["lines"], title=title, **same)
+        title = f"How {d['treatment']} changes at {d['where']}"
+        yield title, break_figure(
+            r, column(d["treatment"], d["treatment_values"]), folder, f"rdd_{i}_treatment",
+            width=d["treatment_bandwidth"], lines=d["treatment_lines"], title=title, **same)
+        if d.get("line") is not None:
+            title = f"Where {d['treatment']} changes: {d['where']}"
+            yield title, map_figure(d, folder, f"rdd_{i}_map", title)
 
 
-# ---------------------------------------------------------------------------
-# per-family renderers (imports lazy: glue must import on a core-only install)
-# ---------------------------------------------------------------------------
-
-
-def _render_rdd(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Presentational re-scan -> scatter + density; forest from the summary."""
-    from natex.rdd.lord3 import lord3_scan
-    from natex.validate.placebo import signed_distance
-
-    ds = art["ds"]
-    res = lord3_scan(ds, k=art["k"], degree=art["degree"], rng=art["rng"])
-    if res.discoveries:
-        idx = [d.center_index for d in res.discoveries]
-        llr = np.array([d.llr for d in res.discoveries], dtype=float)
-        top = res.top(_TOP_M)
-        _record(figs, "discovery_scatter", report_figures.discovery_scatter(
-            ds.Z[idx], llr,
-            top_centers=ds.Z[[d.center_index for d in top]],
-            top_normals=np.array([d.normal for d in top], dtype=float),
-            names=list(ds.spec.forcing),
-            out_dir=fig_dir, stem="rdd_discovery_scatter",
-        ))
-        _record(figs, "density_hist", report_figures.density_hist(
-            signed_distance(ds, res.discoveries[0]),
-            out_dir=fig_dir, p_value=art["summary"].get("density_p"),
-            stem="rdd_density_hist",
-        ))
-    effects = art["summary"].get("effects") or {}
-    labels: list[str] = []
-    tau: list[float] = []
-    se: list[float] = []
-    lo: list[float] = []
-    hi: list[float] = []
-    for eff_name in ("2sls", "wald"):
-        block = effects.get(eff_name)
-        if not isinstance(block, dict):
+def _did(art: dict, folder: Path) -> Drawn:
+    """The paths of both groups, and how much every single unit changed."""
+    for i, lead in enumerate(art.get("leads", [])[:MOST], 1):
+        f = lead["finding"]
+        yield f.headline, lead_figure(lead["table"], f, folder, f"did_{i}")
+        units = lead.get("unit_effects")
+        if units is None:
             continue
-        ci = block.get("ci") or [None, None]
-        labels.append(eff_name)
-        tau.append(report_figures._num(block.get("tau")))
-        se.append(report_figures._num(block.get("se")))
-        lo.append(report_figures._num(ci[0]))
-        hi.append(report_figures._num(ci[1]))
-    if labels:
-        from natex.report.bundle import ivw_pooled  # lazy: avoids an import cycle
-
-        pooled = ivw_pooled(tau, se)  # indicative — same convention as rdd_figures
-        _record(figs, "effect_forest", report_figures.effect_forest(
-            labels, tau, lo, hi,
-            pooled=("IVW pooled (indicative)", pooled.tau, pooled.ci[0], pooled.ci[1]),
-            out_dir=fig_dir, stem="rdd_effect_forest",
-        ))
+        treated = np.asarray(units["treated"], dtype=bool)
+        change = np.asarray(units["effect"], dtype=float)
+        title = f"The change in {lead['outcome']} of every single {lead['unit'] or 'unit'}"
+        yield title, raincloud_plot(
+            [change[~treated], change[treated]], labels=["others", "with the policy"],
+            out_dir=folder, stem=f"did_{i}_units", title=title, xlabel="change after the date",
+            mark=(0.0, "no change"))
 
 
-def _gap(lead: dict, fig_dir: Path, stem: str) -> report_figures.FigurePaths:
-    """The reported pair of did or sc: distance to the comparison by time since the start."""
-    since = np.asarray(lead["event_time"], dtype=float)
-    start = (since[since < 0].max(initial=-1.0) + since[since >= 0].min(initial=0.0)) / 2
-    return report_figures.pretrend_plot(
-        since, lead["gap"], start, n=lead["gap_n"], out_dir=fig_dir, stem=stem,
-        ylabel=f"{lead['outcome']}: with the policy − expected without it",
-    )
+def _kink(art: dict, folder: Path) -> Drawn:
+    for i, item in enumerate(art.get("cutoffs", [])[:MOST], 1):
+        f, stem = item.get("finding"), f"kink_{i}"
+        if f is not None:
+            yield f.headline, lead_figure(item["table"], f, folder, stem)
+            continue
+        at = number_or_dash(item["cutoff"])
+        yield (f"No clear change in {item['outcome']} at {item['column']} = {at}",
+               report_figures.kink_fit_plot(
+                   item["running"], item["outcome_values"], item["cutoff"], item["bandwidth"],
+                   folder / stem, estimate=item["estimate"], cutoff_label=at,
+                   names=(item["column"], item["outcome"])))
 
 
-def _render_did(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """The reported pair around the policy's start, then every examined pair in its units."""
-    lead = art["leads"][0]
-    _record(figs, "pretrend", _gap(lead, fig_dir, "did_pretrend"))
-    rows = [x["row"] for x in art["leads"]]
-    rows = [r for r in rows if r["effect_in"] == lead["row"]["effect_in"]]
-    _record(figs, "effect_forest", report_figures.effect_forest(
-        [f"{r['policy']} → {r['outcome']}" for r in rows], [r["effect"] for r in rows],
-        [r["ci_low"] for r in rows], [r["ci_high"] for r in rows],
-        out_dir=fig_dir, stem="did_effect_forest",
-    ))
+def _iv(art: dict, folder: Path) -> Drawn:
+    """The instrument against treatment and outcome, and against everything else."""
+    title = f"What {any_of(art['instruments'])} does to {art['treatment']} and to {art['outcome']}"
+    yield title, report_figures.instrument_plot(
+        art["first_stage"], art["reduced_form"], xlabel=art["xlabel"], title=title,
+        out_dir=folder, stem="iv_1")
+    moved = art.get("moved", [])
+    if len(moved) > 2:
+        names = [m["name"] if m["role"] in ("treatment", "outcome", "not moved") else
+                 f"{m['name']} (should not move)" for m in moved]
+        yield "Which columns move with the instrument", report_figures.effect_forest(
+            names, *([m[k] for m in moved] for k in ("r", "low", "high")),
+            out_dir=folder, stem="iv_1_columns", title="Which columns move with the instrument",
+            xlabel="correlation with the instrument, 95% interval")
 
 
-def _render_kink(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """kink_fit_plot per usable declared cutoff (max 3), estimate annotated."""
-    used: set[str] = set()
-    for item in art.get("cutoffs", [])[:_MAX_PER_COLUMN]:
-        col = item["column"]
-        key = item.get("key", col)
-        _record(figs, f"fit_{key}", report_figures.kink_fit_plot(
-            item["running"], item["outcome_values"], item["cutoff"],
-            item["bandwidth"], fig_dir / f"kink_fit_{_unique_stem(key, used)}",
-            estimate=item["estimate"],
-            cutoff_label=f"declared cutoff on {key}",
-        ))
+def _sc(art: dict, folder: Path) -> Drawn:
+    """The treated units against their mix, among units that were treated only on paper."""
+    for i, lead in enumerate(art.get("leads", [])[:MOST], 1):
+        if np.unique(lead["dates"]).size == 1:
+            title = lead["headline"] if lead["moved"] else (
+                f"No clear change in {lead['outcome']} once {lead['row']['policy']} starts")
+            yield title, mix_figure({**lead, "headline": title}, folder, f"sc_{i}")
+        title = f"The gap in {lead['outcome']} between the treated and their mix of others"
+        yield title, gap_figure(lead, folder, f"sc_{i}_gap", title)
+        units = lead["unit_effects"]
+        treated = np.asarray(units["treated"], dtype=bool)
+        if treated.sum() > 2:
+            effect = np.asarray(units["effect"], dtype=float)
+            title = f"The gap in {lead['outcome']} of every single {lead['unit']}"
+            yield title, raincloud_plot(
+                [effect[~treated], effect[treated]], labels=["others", "treated"],
+                out_dir=folder, stem=f"sc_{i}_units", title=title, xlabel="gap after the start",
+                mark=(0.0, "no gap"))
 
 
-def _render_iv(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Forest: the 2SLS row plus, when finite, the AR interval (whiskers only
-    — AR inverts a test into an interval and has no point estimate)."""
-    est = art["estimate"]
-    labels = ["2sls"]
-    tau = [report_figures._num(est.tau)]
-    lo = [report_figures._num(est.ci[0])]
-    hi = [report_figures._num(est.ci[1])]
-    ar = est.ar_ci
-    if ar is not None and np.isfinite(ar[0]) and np.isfinite(ar[1]):
-        labels.append("AR (weak-IV robust)")
-        tau.append(float("nan"))
-        lo.append(float(ar[0]))
-        hi.append(float(ar[1]))
-    _record(figs, "effect_forest", report_figures.effect_forest(
-        labels, tau, lo, hi, out_dir=fig_dir, stem="iv_effect_forest",
-    ))
+def _bunching(art: dict, folder: Path) -> Drawn:
+    """The rows counted around each threshold, and the jump in their number if there is one."""
+    for i, item in enumerate(art.get("thresholds", [])[:MOST], 1):
+        r, f = item["table"][item["column"]], item["finding"]
+        at = r.show(item["threshold"]) if r.transform == "date" else (
+            f"{item['column']} = {number_or_dash(item['threshold'])}")
+        if f is not None:
+            yield f.headline, lead_figure(item["table"], f, folder, f"bunching_{i}_jump")
+        if np.size(item["observed"]):
+            title = (f"Rows pile up at {at}" if item["p_value"] <= 0.05 else
+                     f"No clear pile of rows at {at}")
+            yield title, pile_figure(item, folder, f"bunching_{i}", title)
 
 
-def _render_sc(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Average distance of the treated units to their synthetic controls."""
-    _record(figs, "gap_plot", _gap(art["leads"][0], fig_dir, "sc_gap"))
+def _dee(art: dict, folder: Path) -> Drawn:
+    """At every place: rows alike compared, and what the jump there shows."""
+    if np.isfinite(np.asarray(art.get("tau", []), dtype=float)).sum():
+        title = (f"What {art['treatment']} does to {art['outcome']}: "
+                 "the plain comparison and its correction")
+        yield title, check_figure(art, folder, "dee_1", title)
 
 
-def _render_bunching(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """bunching_hist per usable declared threshold (max 3), p annotated."""
-    used: set[str] = set()
-    for item in art.get("thresholds", [])[:_MAX_PER_COLUMN]:
-        col = item["column"]
-        key = item.get("key", col)
-        _record(figs, f"hist_{key}", report_figures.bunching_hist(
-            item["values"], item["threshold"], out_dir=fig_dir,
-            p_value=item["p_value"], name=str(key),
-            stem=f"bunching_hist_{_unique_stem(key, used)}",
-        ))
-
-
-def _render_dee(art: dict, fig_dir: Path, figs: dict[str, str]) -> None:
-    """Forest of per-experiment local-2SLS taus (ci = tau ± 1.96 se; NaN rows
-    point-only), capped at 15 rows in experiment acceptance order."""
-    tau = np.asarray(art["tau"], dtype=float)[:_MAX_DEE_ROWS]
-    se = np.asarray(art["se"], dtype=float)[:_MAX_DEE_ROWS]
-    if tau.size == 0:
-        return
-    labels = [f"exp {i}" for i in range(tau.size)]
-    _record(figs, "effect_forest", report_figures.effect_forest(
-        labels, tau, tau - 1.96 * se, tau + 1.96 * se,
-        out_dir=fig_dir, stem="dee_effect_forest",
-    ))
-
-
-_RENDERERS = {
-    "rdd": _render_rdd,
-    "did": _render_did,
-    "kink": _render_kink,
-    "iv": _render_iv,
-    "sc": _render_sc,
-    "bunching": _render_bunching,
-    "dee": _render_dee,
+_DRAW: dict[str, Callable[[dict, Path], Drawn]] = {
+    "rdd": _rdd, "did": _did, "kink": _kink, "iv": _iv, "sc": _sc, "bunching": _bunching,
+    "dee": _dee,
 }

@@ -104,9 +104,10 @@ class Setting:
         return "year" if self.dated or "year" in self.time.lower() else self.time
 
     def when(self, x: float) -> str:
-        """A date in words; a column that only tells before from after is named."""
-        flag = set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}
-        return f"{self.time} = {x:.0f}" if flag else show_time(x)
+        """A date in words. Of a counter or a column for before and after it tells the name."""
+        if set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}:
+            return self.time if " = " in self.time and x == 1 else f"{self.time} = {x:.0f}"
+        return show_time(x) if x >= 1000 else f"{self.time} {show_time(x)}"
 
 
 def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> list[str]:
@@ -228,7 +229,9 @@ def read_setting(
     terms = terms_of_one_period(df, best.t, measured)
     terms.pop(declared.treatment, None)
     taken |= {*terms}
-    wanted = [c for c in treatment_columns(intake, df, declared) if c not in taken]
+    of = {c.name: c.made_from for c in intake.profile.columns}  # "village = v07" names a unit
+    wanted = [c for c in treatment_columns(intake, df, declared)
+              if c not in taken and of.get(c) not in {*best.units, *terms}]
     numbers = [] if declared.treatment is not None else [c for c in measured if c not in terms]
     r = read_policies(
         df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
@@ -855,7 +858,8 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
 def _figure_data(table: ColumnTable, df: pd.DataFrame, s: Setting, p: Pair) -> dict:
     """Everything a figure of one pair needs, as plain arrays."""
     f, v = p.finding, table[p.test.target]
-    out = {"row": p.row(), "headline": f.headline, "sentence": f.sentence,
+    out = {"table": table, "finding": f, "row": p.row(),
+           "headline": f.headline, "sentence": f.sentence,
            "outcome": v.source, "outcome_scale": v.transform, "time": s.time, "unit": p.unit,
            "effect": f.effect.estimate, "ci": f.effect.ci,
            "checks": [(c.name, c.passed, c.detail) for c in f.checks]}

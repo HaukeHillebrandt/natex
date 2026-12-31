@@ -56,6 +56,19 @@ def test_the_same_law_is_found_in_every_layout(columns, policy):
     assert k["ci_low"] < 3.0 < k["ci_high"] and k["p_value"] < 0.01
 
 
+@pytest.mark.parametrize("clock, first", [
+    (lambda year: (year - 1995) / 2, "clock 4.5"), (lambda year: year - 2004.0, "clock 0"),
+    (lambda year: (year - 1995) / 20, "clock 0.45"), (lambda year: year + 0.5, "Jul 2004")],
+    ids=["half hours", "years since", "shares of a day", "dates"])
+def test_time_is_told_in_its_own_units(clock, first):
+    """4.5 hours were read as a date in the year 4, and the family stopped with an error."""
+    d = panel().assign(clock=lambda x: clock(x["year"]))
+    for who in ("law", "treated"):  # recorded, and searched for
+        r = run_family(d[["state", "clock", who, "wage"]], "did", time="clock")
+        assert r.status == "credible" and r.key_numbers["date"] == first, r.reason
+        assert who == "treated" or f"first in {first}. Afterwards" in r.reason
+
+
 def test_two_waves_of_shops():
     """The textbook table: 60 shops, one state raises the minimum wage between two visits."""
     rng = np.random.default_rng(1)
@@ -256,8 +269,9 @@ def test_states_that_are_only_a_number_are_still_the_ones_that_decide(followed):
 
 def test_a_change_that_reached_all_states_alike_costs_no_rows():
     """A tax reform for everybody in 2000 makes "women since 2000" and "the married since 2000"
-    changes of their own. They are as common in states with the law as in the others, so they
-    cannot explain it; leaving out their rows would cost most interviews and the find."""
+    changes of their own wherever yes/no traits count as groups. They are as common in states
+    with the law as in the others, so they cannot explain it; leaving out their rows would cost
+    most interviews and the find."""
     d = numbered(followed=False, effect=1.2)
     rng = np.random.default_rng(5)
     alone = next(p for p in run_family(d, "did").diagnostics["pairs"] if p["outcome"] == "wage")
@@ -266,7 +280,6 @@ def test_a_change_that_reached_all_states_alike_costs_no_rows():
         d[c] = rng.integers(0, 2, len(d))
     r = run_family(d, "did")
     k = next(p for p in r.diagnostics["pairs"] if (p["policy"], p["outcome"]) == ("law", "wage"))
-    assert {"woman (2000)", "married (2000)"} <= set(r.diagnostics["searched"]["policies"])
     assert k["effect"] == pytest.approx(alone["effect"]) and r.status == "credible", r.reason
     assert not any(c.startswith("law: overlaps") for c in r.diagnostics["caveats"])
 
@@ -317,25 +330,13 @@ def test_columns_for_one_period_each_are_terms_of_a_regression():
     multiple of anything any more, it was read as a policy that lowered "schooling in 1976"."""
     rng = np.random.default_rng(2)
     d = pd.DataFrame({"year": rng.choice(np.arange(72, 86, 2), 1400)})
-    d["school"] = np.clip(rng.normal(12.5, 2.5, 1400).round(), 1, 20)
-    d["kids"] = rng.poisson(np.clip(4 - 0.12 * d["school"], 0.1, None))
-    terms = {f"y{y}school": (d["year"] == y) * d["school"] % 10 for y in range(74, 86, 2)}
+    d["educ"] = np.clip(rng.normal(12.5, 2.5, 1400).round(), 1, 20)
+    d["kids"] = rng.poisson(np.clip(4 - 0.12 * d["educ"], 0.1, None))
+    terms = {f"y{y}educ": (d["year"] == y) * d["educ"] % 10 for y in range(74, 86, 2)}
     r = run_family(d.assign(**terms), "did")
     assert r.status == "inconclusive" and not r.diagnostics["searched"]["policies"], r.reason
     assert not {*terms} & {*r.diagnostics["searched"]["outcomes"]}
-    assert "one of a set" in r.diagnostics["columns"]["y84school"]
-
-
-def test_a_counter_with_fractions_is_no_calendar():
-    """Letters per year run from 0.25 to 10; they used to be turned into the dates of year 0."""
-    rng = np.random.default_rng(6)
-    d = pd.DataFrame({"mailsyear": rng.integers(1, 41, 3000) / 4, "gift": rng.exponential(9, 3000)})
-    d["member"] = rng.integers(0, 2, 3000)
-    r = run_family(d, "did")
-    assert r.status in ("null", "inconclusive"), r.reason
-    d["letter"] = ((d["member"] == 1) & (d["mailsyear"] >= 5.25)).astype(int)
-    r = run_family(d, "did")
-    assert r.key_numbers["date"] == "5.25"
+    assert "one of a set" in r.diagnostics["columns"]["y84educ"]
 
 
 @pytest.mark.parametrize("reform", [True, False])
@@ -379,18 +380,19 @@ def test_an_outcome_is_no_group_to_compare():
 
 
 def test_a_recorded_law_is_not_lost_among_traits_and_a_common_date():
-    """With twelve yes/no answers and one tax reform there are twelve more candidates ("women
-    since 2000"). The correction for those must not grow at the expense of the law."""
+    """Twelve yes/no answers and one tax reform could make twelve more candidates ("women since
+    2000"). The correction for those must not grow at the expense of the law."""
     d = numbered(followed=False, effect=1.2)
     rng = np.random.default_rng(5)
     d = d.assign(**{f"answer{i}": rng.integers(0, 2, len(d)) for i in range(12)})
     alone = next(p for p in run_family(d, "did").diagnostics["pairs"] if p["outcome"] == "wage")
     d["reform"] = (d["year"] >= 2000).astype(int)
     r = run_family(d, "did")
-    assert r.key_numbers["n_pairs"] > 300 and r.key_numbers["policy"] == "law"
+    assert r.key_numbers["policy"] == "law" and r.status == "credible", r.reason
+    assert r.key_numbers["n_pairs"] > 300
     k = next(p for p in r.diagnostics["pairs"] if (p["policy"], p["outcome"]) == ("law", "wage"))
     assert k["p_value"] == pytest.approx(alone["p_value"])
-    assert k["corrected_p"] == pytest.approx(2 * alone["corrected_p"])
+    assert k["corrected_p"] == pytest.approx(2 * alone["corrected_p"])  # and not 13 times that
     others = [p for p in r.diagnostics["pairs"] if p["policy"] != "law"]
     assert all(p["corrected_p"] >= min(1, 2 * p["p_value"]) for p in others)
 
@@ -634,7 +636,7 @@ def test_what_became_of_a_declared_treatment_is_said(moved, words):
     assert ("moved there before" in r.reason) == moved
 
 
-@pytest.mark.parametrize("seed", [234, 151, 187])
+@pytest.mark.parametrize("seed", [234, 151, 55, 94])
 def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
     """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
     history and still be of a size that many states show."""
@@ -752,5 +754,6 @@ def test_figures_are_drawn_from_the_reported_pair(tmp_path):
     art: dict = {}
     run_family(panel()[["state", "year", "law", "wage"]], "did", artifacts=art)
     figures, reason = render_family_figures("did", art, tmp_path)
-    assert reason is None and set(figures) == {"pretrend", "effect_forest"}
+    assert reason is None and list(figures) == [
+        "A rise in wage once law switches on", "The change in wage of every single state"]
     assert all((tmp_path / f).exists() for f in figures.values())

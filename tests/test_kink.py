@@ -1337,3 +1337,14 @@ def test_fuzzy_hc3_flows_through_first_stage_and_combined_fit():
     assert est.tau == pytest.approx(plain.tau, rel=1e-12)
     assert np.isfinite(est.se) and est.se > plain.se
     assert est.fieller_kind is not None
+
+
+def test_small_windows_use_the_t_distribution():
+    """Rows minus coefficients, as in any regression: 26 of them do not give 1.96."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-1, 1, 30)
+    est = regression_kink(x + rng.normal(size=30), x, policy_kink=1.0, bandwidth=1.0)
+    assert est.extras["critical_df"] == est.n_used - 4
+    critical = stats.t.isf(0.025, est.n_used - 4)
+    assert est.extras["critical_value"] == pytest.approx(critical)
+    assert est.ci[1] - est.ci[0] == pytest.approx(2 * critical * est.se)
