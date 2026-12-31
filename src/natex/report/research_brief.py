@@ -156,7 +156,7 @@ def _design_lines(cfg: dict) -> list[str]:
         ]
     else:
         lines += [
-            f"- Treated subset: {_subset_str(summ)}",
+            f"- Group whose treatment changed: {_subset_str(summ)}",
             f"- Onset T0 = {_fmt(summ.get('t0'))}; window = {_fmt(summ.get('window'))}",
         ]
     lines.append(
@@ -240,7 +240,7 @@ def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
                 f"What other policies changed at {time} = {t0} that could "
                 f"affect {subset}?",
                 f"What documented intervention explains why {treatment} "
-                f"switched on for {subset} at {time} = {t0}?",
+                f"changed for {subset} at {time} = {t0}?",
                 f"What quasi-experimental studies exploit staggered adoption "
                 f"of {treatment} in comparable settings?",
             ]

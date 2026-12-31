@@ -346,7 +346,8 @@ def _effects_rows(design: str, effects) -> list[dict]:
     rdd: the jump of the outcome, then the same per treated row, whose flags carry the
     first-stage diagnostic (audit 3/10). The Wald ratio ignores every trend and has no error,
     so it stays in results.json as a diagnostic. did: the CI is tau +/- 1.96 se, and the flags
-    carry the placebo p (the SE footnote lives in the template)."""
+    carry the placebo p and by how much the treatment changed, unless everybody in the group
+    switched it on (the SE footnote lives in the template)."""
     rows: list[dict] = []
     if not isinstance(effects, dict):
         return rows
@@ -383,6 +384,8 @@ def _effects_rows(design: str, effects) -> list[dict]:
                 and math.isfinite(float(tau)) and math.isfinite(float(se))):
             lo, hi = tau - 1.96 * se, tau + 1.96 * se
         flags = [f"placebo p = {_fmt(block.get('p'))}"]
+        if block.get("dose") is not None:
+            flags.append(f"per unit of the treatment, which changed by {_fmt(block['dose'])}")
         if block.get("vetoed_by_guidance"):
             flags.append("guidance veto (advisory)")
         rows.append({
