@@ -427,3 +427,20 @@ def test_a_law_of_a_few_years_is_a_rule_of_the_calendar(first, last):
     df = pd.DataFrame({"year": years, "law": ((years >= first) & (years <= last)).astype(int),
                        "deaths": np.random.default_rng(0).normal(300, 10, 40)})
     assert set(relations(build_table(df)).rules) == {("year", "law")}
+
+
+@pytest.mark.parametrize("classes", ["decades", "fifths", "lower limits", "codes"])
+def test_the_classes_of_a_variable_are_no_rule_of_it(classes):
+    """Each border of an age group was tested as a known cutoff, for every other column."""
+    rng = np.random.default_rng(1)
+    age = rng.integers(18, 90, 2000)
+    limits = {"decades": np.arange(20, 90, 10), "fifths": np.quantile(age, [0.2, 0.4, 0.6, 0.8]),
+              }.get(classes, np.array([25, 40, 65]))
+    group = np.digitize(age, limits)
+    if classes in ("decades", "lower limits"):
+        group = np.r_[age.min() if classes == "lower limits" else 10, limits][group]
+    df = pd.DataFrame({"age": age, "band": group, "pay": rng.normal(30, 5, 2000),
+                       "fare": np.select([age < 25, age < 40, age < 65], [40, 90, 100], 30)})
+    rel = relations(build_table(df))
+    assert {b for a, b in rel.rules if a == "age"} == {"fare"}
+    assert ("age", "band") in rel.same and ("band", "age") not in rel.same

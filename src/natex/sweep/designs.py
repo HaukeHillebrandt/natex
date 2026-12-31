@@ -146,6 +146,26 @@ def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
     return None if tied.any() or change.size > most else xs[change]
 
 
+def in_classes(x: np.ndarray, y: np.ndarray) -> bool:
+    """Is y the variable x itself, cut into four classes or more?
+
+    An age by decades, the fifth of all incomes, the lower limits of brackets. The steps between
+    classes are all of one size, or every value lies within its own class.
+    """
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    steps = _steps(x, y)
+    if steps is None or steps.size < 3:
+        return False
+    order = np.argsort(x)
+    x, y = x[order], y[order]
+    first = np.searchsorted(x, steps)  # the first row of every class but the lowest
+    value = y[np.r_[0, first]]
+    size = np.diff(value)
+    return bool(np.allclose(size, size[0]) or
+                np.all(value[1:] >= x[first - 1]) and np.all(value[:-1] <= x[first]))
+
+
 def _recurring(table: ColumnTable, v: Variable) -> bool:
     """Does a column switch back and forth along the series? A policy that starts once does so
     at one value of everything else that grows, but is no function of it."""
@@ -191,6 +211,11 @@ def relations(table: ColumnTable) -> Relations:
             if n < 20:
                 continue
             x, y = a.values[ok], b.values[ok]
+            levels = np.unique(y).size
+            if a.kind == b.kind == "numeric" and levels <= 0.2 * n and \
+                    table.series in (None, a.key) and in_classes(raw(a), raw(b)):
+                rel.same.add((a.key, b.key))
+                continue
             if b.kind != "binary":
                 xr, yr = _ranks(x), _ranks(y)
                 if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999:
@@ -208,7 +233,6 @@ def relations(table: ColumnTable) -> Relations:
                                                      else c for c in bends]
                         rel.schedules.add((a.key, b.key))
                         continue
-            levels = np.unique(y).size
             if levels < 2 or levels > 0.2 * n:
                 continue
             steps = _steps(x, y)
