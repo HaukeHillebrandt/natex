@@ -180,7 +180,15 @@ def straight_lines(
     lines = [p for p in lines if p[1] - p[0] >= short]
     if sum(j - i for i, j, _ in lines) < 0.95 * m:
         return None
-    return ux, [(i, j, a, b) for i, j, (a, b, _) in lines], max(p[2][2] for p in lines)
+    parts = lines[:1]
+    for start, end, (a, b, wide) in lines[1:]:
+        begin, stop, (a1, b1, wide1) = parts[-1]
+        ends = ux[[begin, stop - 1, start, end - 1]]
+        if np.abs(a - a1 + (b - b1) * ends).max() <= wide + wide1:  # a slip in one row broke it
+            parts[-1] = begin, end, (a, b, wide) if end - start > stop - begin else (a1, b1, wide1)
+        else:
+            parts.append((start, end, (a, b, wide)))
+    return ux, [(i, j, a, b) for i, j, (a, b, _) in parts], max(p[2][2] for p in parts)
 
 
 def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False) -> list[float] | None:
