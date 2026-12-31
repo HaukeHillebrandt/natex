@@ -349,12 +349,15 @@ def test_a_minimum_wage_is_found_by_a_sweep_that_is_told_nothing():
 
 
 def test_the_other_answers_do_not_depend_on_the_questions_about_amounts():
+    """Amounts are corrected as a family of their own, as policies are: a law that is a yes or no is
+    judged as if nobody had asked about the wage as well."""
     d = _fine(_wages(effect=0.0))
+    d["law"] = ((d["state"] > "S20") & (d["year"] >= 1996 + d["state"].str[1:].astype(int) % 5)) * 1
     with_it, without = _sweep(d).tests, _sweep(d, designs=[
         "rd", "its", "did", "subset", "policy", "density", "arrivals", "feast"]).tests
     rest = with_it[with_it["design"] != "dose"].reset_index(drop=True)
-    assert (with_it["design"] == "dose").sum() == 1
-    pd.testing.assert_series_equal(rest["p_value"], without["p_value"])
+    assert (with_it["design"] == "dose").sum() == 1 == (rest["design"] == "policy").sum()
+    pd.testing.assert_frame_equal(rest[["p_value", "q_value"]], without[["p_value", "q_value"]])
 
 
 def test_a_column_is_told_once_in_the_version_that_says_more():

@@ -859,8 +859,7 @@ def sweep(
     signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: "policy" if t.design in ("policy", "dose") else t.design if
-                       t.design == "trial" else "search" if
+                       lambda t: t.design if t.design in ("policy", "dose", "trial") else "search" if
                        t.design != "feast" else f"feast, {t.target in table}", level)
     if fdr >= 1:  # every answer is wanted, also why there is none
         searched = [explained(table, t) for t in searched]
