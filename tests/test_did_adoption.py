@@ -10,6 +10,7 @@ import pytest
 
 from natex.data.parse import dates_to_decimal_years
 from natex.did.adoption import (
+    group_name,
     made_for_regressions,
     one_of,
     periods_of,
@@ -674,6 +675,13 @@ def test_the_other_units_are_shown_over_as_long_a_time_as_the_treated_ones():
     first[:5], Y[:5, 7:] = 6.0, np.nan
     others = unit_changes(Y, first, np.arange(12.0))[5:]
     assert np.std(others) == pytest.approx(np.sqrt(1 + 1 / 6), rel=0.2)  # and not sqrt(1/6 + 1/6)
+
+
+def test_groups_are_named_the_way_people_write_them():
+    assert group_name("state", ["CA", "NY"]) == "state = CA or NY"
+    assert group_name("shop", [3.0]) == "shop = 3" and group_name("female", [1]) == "female = 1"
+    assert group_name("job = cook", [1.0]) == "job = cook"
+    assert group_name("job = cook", [0]) == "not job = cook"
 
 
 def test_times_are_shown_and_grouped_the_way_people_write_them():

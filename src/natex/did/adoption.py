@@ -35,6 +35,7 @@ import pandas as pd
 
 from natex.data.parse import dates_to_decimal_years, decimal_year_to_date, name_words
 from natex.sweep.did import _gaps, _one_in
+from natex.words import any_of
 
 ODD = 0.02  # tolerated share of odd rows in a cell, and of odd cells in a table
 MOSTLY = 0.8  # share of the changing units (all but one, if few) that must change alike, once
@@ -155,6 +156,14 @@ def show_time(x: float, dated: bool = False) -> str:
 def plain(v: object) -> str:
     """The value of a unit column as people write it: 12, not 12.0."""
     return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def group_name(column: str, values: Sequence[object]) -> str:
+    """"state = CA or NY". A yes/no column that is called "job = cook" names its own group."""
+    names = [plain(v) for v in values]
+    if " = " in column and names in (["1"], ["0"]):
+        return column if names == ["1"] else f"not {column}"
+    return f"{column} = {any_of(names)}"
 
 
 def periods_of(t: np.ndarray) -> np.ndarray:
@@ -748,6 +757,7 @@ def read_policies(
     df: pd.DataFrame, t: np.ndarray, units: Sequence[str], wanted: Collection[str], *,
     flags: Collection[str] = (), numbers: Collection[str] = (), named: Collection[str] = (),
     levels: Collection[str] = (), keep_units: bool = False,
+    show: Callable[[float], str] | None = None,
 ) -> Reading:
     """Read every policy recorded in the ``wanted`` columns of ``df``.
 
@@ -758,9 +768,9 @@ def read_policies(
     ``named`` are columns that somebody called a treatment. ``levels`` are columns that
     become a unit only if a policy turns out to be decided by their values, such as the
     number of a state. With ``keep_units`` such a policy stays with its unit and only
-    names the column (``Policy.shared``).
+    names the column (``Policy.shared``). ``show`` tells a period in words.
     """
-    out, show = Reading(), partial(show_time, dated=is_date(t))
+    out, show = Reading(), show or partial(show_time, dated=is_date(t))
     order = [*units, *(c for c in levels if c not in units)]
     ids = {u: pd.factorize(df[u])[0] for u in order}
     dates: dict[str, tuple[float, np.ndarray]] = {}  # column -> its date, 1 while it lasts

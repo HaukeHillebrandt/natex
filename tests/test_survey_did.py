@@ -67,6 +67,68 @@ def test_time_is_told_in_its_own_units(clock, first):
         r = run_family(d[["state", "clock", who, "wage"]], "did", time="clock")
         assert r.status == "credible" and r.key_numbers["date"] == first, r.reason
         assert who == "treated" or f"first in {first}. Afterwards" in r.reason
+    d["after"] = (d["year"] >= 2004).astype(int)
+    r = run_family(d[["state", "clock", "treated", "after", "wage"]], "did", time="clock")
+    assert r.key_numbers["policy"] == f"treated ({first})"
+
+
+@pytest.mark.parametrize("name", [int, "S{}".format], ids=["numbers", "text"])
+@pytest.mark.parametrize("years", [6, 14])
+def test_a_state_that_breaks_away_is_found_under_its_number_too(years, name):
+    """Counties of six states and no policy in the table: states were only searched if their
+    column held text, and with numbers the answer was that no group could be compared."""
+    rng = np.random.default_rng(0)
+    d = pd.DataFrame([(c, y) for c in range(60) for y in range(2000, 2000 + years)],
+                     columns=["county", "year"])
+    state = rng.choice([4, 17, 23, 36, 41, 55], 60)[d["county"]]
+    d["state_code"] = pd.Series(state).map(name)
+    d["crime"] = rng.normal(50, 5, 60)[d["county"]] + rng.normal(size=len(d))
+    d["crime"] += 3 * ((state == 36) & (d["year"] >= 2000 + years // 2))
+    r = run_family(d, "did")
+    k = r.key_numbers
+    assert r.status == "credible", r.reason
+    assert (k["policy"], k["group"]) == ("(none recorded)", f"state_code = {name(36)}")
+    assert k["date"] == str(2000 + years // 2) and k["ci_low"] < 3 < k["ci_high"]
+
+
+def counties(states: int, per_state: int, years: int = 14, seed: int = 0) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    d = pd.DataFrame([(c, 2000 + y) for c in range(states * per_state) for y in range(years)],
+                     columns=["county", "year"])
+    d["state"] = "S" + (10 + d["county"] // per_state).astype(str)
+    d["crime"] = rng.normal(50, 5, states * per_state)[d["county"]] + rng.normal(size=len(d))
+    return d
+
+
+@pytest.mark.parametrize("years", [14, 18])
+def test_every_state_is_tried_and_not_only_the_first_ones(years):
+    d = counties(40, 6, years)
+    d["crime"] += 5 * ((d["state"] == "S48") & (d["year"] >= 2007))
+    r = run_family(d, "did")
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["group"], r.key_numbers["date"]) == ("state = S48", "2007")
+    assert r.key_numbers["n_pairs"] <= 80  # forty states; 240 single counties are no groups
+
+
+def test_a_state_that_reacts_differently_to_a_change_for_everybody_is_no_natural_experiment():
+    """The census recorded something differently from 1993 on, and one state moved less."""
+    d = counties(10, 6)
+    d["crime"] += (d["year"] >= 2007) * np.where(d["state"] == "S13", 3, 8)
+    r = run_family(d, "did")
+    assert r.status == "null" and "state = S13" in r.reason, r.reason
+    assert "something happened to everybody" in r.reason
+
+
+def test_a_group_that_a_text_column_names_is_called_by_its_name():
+    """Texts become yes/no columns, "job = cook": the report said "in job = cook = 1"."""
+    rng = np.random.default_rng(3)
+    d = pd.DataFrame({"person": np.repeat(np.arange(240), 2), "wave": np.tile([1, 2], 240),
+                      "job": np.repeat(rng.choice(["cook", "driver", "nurse"], 240), 2)})
+    d["pay"] = rng.normal(20, 3, 240)[d["person"]] + rng.normal(size=480)
+    d["pay"] += 3 * ((d["job"] == "cook") & (d["wave"] == 2))
+    k = run_family(d, "did").key_numbers
+    assert (k["group"], k["date"]) == ("job = cook", "wave 2")
+    assert k["ci_low"] < 3 < k["ci_high"]
 
 
 def test_two_waves_of_shops():

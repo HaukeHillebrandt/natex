@@ -400,8 +400,11 @@ two groups looks the same.
 ### 4. Without any recorded policy
 
 Tables with ten or more periods get the sweep's search for a group that left the path of the
-others; in shorter ones every group is tried from every date on. A find needs a check of the
-trend before. The search has **low power**: a jump of four standard deviations in one of 24
+others; in shorter ones every group is tried from every date on. Groups are the values of every
+category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single
+units if there are at most 200 of them. A find needs a check of the trend before. If all others
+moved at the same moment as well, it is not credible: a state may just feel more, or less, of what
+hit everybody. The search has **low power**: a jump of four standard deviations in one of 24
 states over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
 
 ### 5. How well does it work?
