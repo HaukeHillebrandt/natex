@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.levels import in_other_words
+from natex.data.parse import are_dates
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.observational import comparable_rows
@@ -84,9 +85,9 @@ def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.nd
     """
     groups = groupings(ColumnTable(len(frame), [], {}, []), frame, t, unit)
     values, spot, count = np.unique(x, return_inverse=True, return_counts=True)
-    step = lattice_step(x)
+    step = 1 / 365.25 if are_dates(x) else lattice_step(x)
     rough = step is not None and values.size >= np.subtract(
-        *np.quantile(values, [0.75, 0.25])) / step  # whole numbers repeat among strangers
+        *np.quantile(values, [0.75, 0.25])) / step  # points and birthdays repeat among strangers
     if unit in frame.columns:
         ids = groups[0][1]
     elif np.median(count) >= 2 and not rough:
