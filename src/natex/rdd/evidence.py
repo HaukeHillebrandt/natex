@@ -32,6 +32,7 @@ from natex.sweep.designs import benjamini_hochberg
 from natex.sweep.findings import round_number_in
 from natex.validate.density import RowJump, heaps, lattice_step, row_jump, stretches
 from natex.validate.placebo import _holm, covariate_jump
+from natex.words import value_text
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
 TELLING = 40  # fewer rows cannot tell a running variable from a result that separates two groups
@@ -289,8 +290,8 @@ def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
         ends = np.array([lo, hi, *b.interval, b.cutoff])
         lo, hi, low, high, c = 10.0**ends if v.transform == "log10" else ends
         c = (float(f"{c:.12g}") if b.mixed is not None
-             else round_number_in(float(lo + 1e-12 * abs(lo)), float(hi)))
-        return f"{v.key} = {format_number(c)}", c, (float(low), float(high))
+             else round_number_in(float(lo), float(hi), above=True))  # lo is still below it
+        return f"{v.key} = {value_text(c)}", c, (float(low), float(high))
     nan = float("nan")
     main = int(np.abs(b.normal).argmax())
     at = [f"{v.key} = {v.show(z)}" for v, z in zip(b.running, b.center, strict=True)]

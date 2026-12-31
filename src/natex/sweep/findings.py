@@ -185,7 +185,7 @@ def cut_words(r: Variable, t: Test) -> str:
         if pile is not None:
             return format_number(10.0**pile if r.transform == "log10" else pile)
     # the last value on the left side is not the threshold itself, except next to a notch
-    return format_number(round_number_in(lo, hi, above=t.design != "density"))
+    return value_text(round_number_in(lo, hi, above=t.design != "density"))
 
 
 def _pile(x: np.ndarray, gap: tuple[float, float]) -> float | None:
