@@ -42,7 +42,6 @@ from natex.jsonutil import jsonable
 from natex.sweep.amounts import told_once
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
-from natex.sweep.derived import raw
 from natex.sweep.designs import (
     KINDS_OF_ROWS,
     LEVEL,
@@ -62,7 +61,6 @@ from natex.sweep.designs import (
     run_job,
 )
 from natex.sweep.did import apart, movers
-from natex.sweep.dose import unit_of
 from natex.sweep.findings import (
     CURVED,
     FILLED_IN,
@@ -91,6 +89,7 @@ from natex.sweep.refusals import (
     NOTHING,
     explained,
     fitted,
+    no_amount,
     no_answers,
     not_asked,
     nothing_to_test,
@@ -822,7 +821,7 @@ def sweep(
         if table[g].kind != "binary" and table[g] not in table.amounts:
             raise ValueError(f"{g!r} is no group: it is neither a yes/no column nor one value of a "
                              f"column, such as 'town = Ash', and no amount that units change in "
-                             f"steps: {_no_amount(table, table[g])}")
+                             f"steps: {no_amount(table, table[g])}")
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
     asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
@@ -981,15 +980,6 @@ def _keys(
                                  f"{unusable(table, df, name)}") from None
             out += levels
     return list(dict.fromkeys(out))
-
-
-def _no_amount(table: ColumnTable, v: Variable) -> str:
-    """Why a number that somebody named as a group is no treatment."""
-    times = table.of_kind("time")
-    if table.series is not None or not times:
-        return "that takes a date and several units"
-    return next(why for t in times for why in [unit_of(table, t.values, raw(v), named=True)[1]]
-                if why is not None or t is times[-1]) or "it is set aside"
 
 
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:

@@ -13,9 +13,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from textwrap import fill
 
 import numpy as np
 
+from natex.data.parse import name_parts
+from natex.report.raincloud import rain_offsets, raincloud
+from natex.report.style import AXIS, INK, MUTED, SIDES, SOFT_INK
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import Test
 from natex.sweep.dose import DoseEffect, Part, dose_effect
@@ -145,11 +149,9 @@ class Step:
         """"10%", "dollar", "10 points", "0.1"."""
         if self.amount.transform == "log10":
             return "10%"
-        size, words = abs(self.size), [w for w in UNITS if w in self.amount.key.lower().replace(
-            "_", " ").split()]
-        if words or self.amount.top == 100:
-            return _many(size, words[0] if words else "points")
-        return format_number(size)
+        named = next((w for part in name_parts(self.amount.key) for w in part if w in UNITS),
+                     "points" if self.amount.top == 100 else None)
+        return format_number(abs(self.size)) if named is None else _many(abs(self.size), named)
 
     def for_every(self, one: str) -> str:
         """"For every 1 by which a state raised minwage"."""
@@ -167,12 +169,11 @@ class Step:
 
     @property
     def with_it(self) -> str:
-        """"With minwage higher by 1"."""
-        way = "higher" if self.up else "lower"
+        """"With minwage up by 1"."""
         if self.twice:
-            return f"With {self.amount.key} {'twice' if self.up else 'half'} as high"
+            return f"With {self.amount.key} {'doubled' if self.up else 'halved'}"
         one = self.much if self.much[0].isdigit() else f"one {self.much}"
-        return f"With {self.amount.key} {way} by {one}"
+        return f"With {self.amount.key} {'up' if self.up else 'down'} by {one}"
 
 
 def told_step(amount: Variable, change: np.ndarray) -> Step:
@@ -192,9 +193,10 @@ def how_far(amount: Variable, change: np.ndarray) -> str:
     up, down = int((change > 0).sum()), int((change < 0).sum())
     who = f"{up} raised it and {down} lowered it" if up and down else (
         f"{'all' if max(up, down) > 1 else 'it'} {'raised' if up else 'lowered'} it")
-    size = np.abs(change)
-    show = (lambda s: _percent(10.0**s)) if amount.transform == "log10" else format_number
-    low, high = show(float(size.min())), show(float(size.max()))
+    logs = amount.transform == "log10"
+    size = np.abs(10.0**change - 1 if logs else change)
+    low, high = (_percent(1 + q) if logs else format_number(q)
+                 for q in (float(size.min()), float(size.max())))
     each = " each" if size.size > 1 else ""
     return f"{who}, by {low}{each}" if low == high else f"{who}, by {low} to {high}"
 
@@ -219,9 +221,10 @@ def _larger_steps(e: DoseEffect, v: Variable, step: Step) -> Check:
         return Check(MORE, None, "all units went about as far" if np.isnan(more.estimate) else
                      "too few units, or steps that are too much alike, to see whether larger ones do "
                      "more")
-    low, high = sorted(step.size * (more.estimate + k * more.se) for k in (-2, 2))
-    size = (f"({_steepness(v, step.size * more.estimate)} {step.per}; 95% interval "
-            f"{_steepness(v, low)} to {_steepness(v, high)})")
+    low, high = (_steepness(v, q) for q in sorted(
+        step.size * (more.estimate + k * more.se) for k in (-2, 2)))
+    low = low.removesuffix(" points") if high.endswith(" points") else low
+    size = (f"({_steepness(v, step.size * more.estimate)} {step.per}; 95% interval {low} to {high})")
     return Check(MORE, alike, f"among the units that changed it, those that went further changed more "
                  f"{size}" if alike else
                  f"among the units that changed it, those that went further did not change more {size}:"
@@ -328,3 +331,65 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
 def _one_unit(amount: Variable) -> str:
     """What a slope is measured per: 1 on the scale of the column."""
     return f"tenfold increase in {amount.key}" if amount.transform == "log10" else f"1 of {amount.key}"
+
+
+# ---------------------------------------------------------------------------------------
+# the picture
+# ---------------------------------------------------------------------------------------
+
+
+def draw_amount(plt, table: ColumnTable, f: Finding):
+    """What every unit did against how far it went, next to those that did not move; and the course
+    before and after the first step."""
+    from natex.sweep import figures as draw  # drawn on demand, and it needs the words of findings
+
+    def scale(axis, v: Variable, name: str, wide: int) -> str:
+        """Readable ticks, and the name of what differs with its unit, which stays in one piece."""
+        unit = draw.change_axis(axis, v).removeprefix(", ").replace(" ", "\N{NO-BREAK SPACE}")
+        return fill(f"{name}, {unit}" if unit else name, wide)
+
+    t, e, step = f.test, f.evidence["dose"], f.evidence["step"]
+    v, amount, many = table[t.target], table[t.group], unit_words(t.unit)[1]
+    fig, (ax, side) = draw.canvas(plt, f.headline, f"{draw.DESIGN_NAMES[t.design, t.kind]} · "
+                                  f"{e.n_treated} {many} that changed {amount.key}, {e.n_control} "
+                                  f"that kept theirs, {e.n_periods} periods")
+    size, change = e.steps["size"], e.steps["change"]
+    ends = np.array([min(size.min(), 0.0), max(size.max(), 0.0)]) * 1.04
+    wide = 0.16 * np.ptp(ends)  # of the cloud of those that did not move, on the axis of the steps
+    if e.stayed.size:
+        cloud = ax.inset_axes([-wide / 2, 0, wide, 1], transform=ax.get_xaxis_transform(), sharey=ax)
+        raincloud(cloud, [e.stayed], labels=[""], colors=[MUTED])
+        cloud.axis("off")
+    if np.isfinite(e.ci).all():
+        ax.fill_between(ends, e.ci[0] * ends, e.ci[1] * ends, color=SIDES[1], alpha=0.12, linewidth=0)
+    line, = ax.plot(ends, e.estimate * ends, color=SIDES[1], linewidth=2.4, zorder=2.5)
+    beside = np.array([(size[:i] == s).sum() for i, s in enumerate(size)])  # as far as another one
+    draw.dots(ax, size + 0.02 * np.ptp(ends) * (rain_offsets(size.size)[beside] - 0.5) * (
+        np.array([(size == s).sum() for s in size]) > 1), change, SIDES[1],
+        44 if size.size <= 60 else 24)
+    ax.axhline(0, color=AXIS, linewidth=1, zorder=1)
+    ax.set_xlim(min(ends[0], -0.6 * wide) - 0.02 * np.ptp(ends),
+                max(ends[1], 0.6 * wide) + 0.02 * np.ptp(ends))
+    ax.set_ylim(*draw.limits(np.r_[change, e.stayed], change, [0.0]))
+    ax.grid(True, axis="y")
+    ax.set_xlabel(scale(ax.xaxis, amount, f"how far {amount.key} went", 80))
+    ax.set_ylabel(scale(ax.yaxis, v, f"change in {_the(v, table.rows_are)}", 46))
+    dot = [plt.Line2D([], [], marker="o", linestyle="", markersize=6, color=c)
+           for c in (SIDES[1], MUTED)]
+    named = [(dot[0], f"{many} that changed it, one dot each"),
+             (line, "the effect in the text, and its 95% interval"),
+             (dot[1], f"{many} that kept theirs")]
+    ax.legend(*zip(*named[:3 if e.stayed.size else 2], strict=True), loc="best", fontsize=8.5,
+              frameon=True, framealpha=0.85, edgecolor="none", labelcolor=INK)
+
+    k, gap = e.path["event_time"], step.size * e.path["gap"]
+    for m, color in ((k < 0, SIDES[0]), (k >= 0, SIDES[1])):
+        side.plot(k[m], gap[m], color=color, linewidth=2, zorder=2)
+        draw.dots(side, k[m], gap[m], color, 26 if k.size <= 30 else 14)
+    side.axhline(0, color=AXIS, linewidth=1, zorder=1)
+    draw.cut_line(side, -0.5, "")
+    side.xaxis.set_major_locator(plt.MaxNLocator(nbins=6, integer=True))
+    side.set_xlabel("periods since the first step")
+    side.grid(True, axis="y")
+    side.set_title(scale(side.yaxis, v, step.with_it, 36), loc="left", color=SOFT_INK)
+    return fig

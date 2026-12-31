@@ -374,3 +374,218 @@ def test_a_named_amount_is_asked_about_and_no_outcome():
 def test_a_named_number_that_is_no_treatment_says_why(change, why):
     with pytest.raises(ValueError, match=why):
         _sweep(change(_fine(_wages())), groups=["minwage"])
+
+
+def test_breaks_of_single_states_are_the_same_story():
+    r = _sweep(_fine(_wages(periods=34, movers=12, dates=(12, 14, 16, 18, 20), noise=0.7)))
+    did = r.tests[(r.tests["design"] == "did") & (r.tests["target"] == "jobs")]
+    assert (did["q_value"] < 0.05).sum() > 3  # some states alone show it as well
+    assert [f.test.design for f in r.found if f.test.target == "jobs"] == ["dose"]
+    assert any("the same break within state = S" in line for line in r.found[0].also)
+
+
+def test_workers_do_not_matter():
+    d = _fine(_wages(effect=-0.6))
+    one, two = (_sweep(d, designs=["dose", "policy", "did"], workers=n) for n in (1, 2))
+    pd.testing.assert_frame_equal(one.tests, two.tests)
+    assert [f.sentence for f in one.findings] == [f.sentence for f in two.findings]
+
+
+# ---------------------------------------------------------------------------------------
+# words and checks
+# ---------------------------------------------------------------------------------------
+
+
+def _told(d, **kw):
+    r = _sweep(d, designs=["dose"], **kw)
+    assert len(r.findings) == 1, [t for t in r.tests["reason"]]
+    f = r.findings[0]
+    return f, {c.name: c for c in f.checks}
+
+
+def test_steps_down_and_steps_up_check_each_other():
+    f, checks = _told(_wages(down=0.4, movers=20, units=40))
+    assert f.grade == "strong" and checks["back when it goes back"].passed
+    assert "11 raised it and 9 lowered it, by 0.5 to 2.5." in f.sentence
+    assert "where the amount went down (9 units) the outcome went the other way, too (+" in checks[
+        "back when it goes back"].detail
+    up, checks = _told(_fine(_wages()))
+    assert checks["back when it goes back"].passed is None
+    assert "no unit went down" in checks["back when it goes back"].detail and up.grade == "strong"
+
+
+def test_where_most_states_lower_it_the_story_is_about_lowering():
+    f, _ = _told(_wages(down=1.0))
+    assert f.headline == "The more minwage goes down, the higher jobs"
+    assert "For every 1 by which a state lowered minwage, the average of jobs rose by " in f.sentence
+    assert "all lowered it, by " in f.sentence
+    assert f.effect.estimate > 0 > f.effect.per_unit.estimate  # for a wage that is higher by one
+
+
+def test_a_mere_switch_fails_the_more_the_more():
+    f, checks = _told(_ages(switch=-4.0))
+    assert f.headline == "A fall in deaths when minage goes up" and f.grade != "strong"
+    assert checks["the more, the more"].passed is False
+    assert "it may count that the amount changed, and not how far" in checks[
+        "the more, the more"].detail
+    assert "Larger steps did not do more: it may count that it changed, not how far." in f.sentence
+
+
+def test_steps_of_one_size_say_nothing_about_larger_ones():
+    f, checks = _told(_wages(sizes=(1.0,), again=0.0, movers=16))
+    assert checks["the more, the more"].passed is None
+    assert checks["the more, the more"].detail == "all units went about as far"
+    assert "all raised it, by 1 each." in f.sentence
+    assert "Whether larger steps do more cannot be told from these data." in f.sentence
+
+
+def test_amounts_and_outcomes_in_their_own_units():
+    d, rng = _wages(movers=24, units=50), np.random.default_rng(0)
+    many = d.loc[d.index.repeat(25)].reset_index(drop=True)
+    many["smokes"] = np.where(
+        rng.random(len(many)) < np.clip(0.45 + 0.05 * many.pop("jobs"), 0, 1), "yes", "no")
+    f, _ = _told(many.rename(columns={"minwage": "wage_dollars"}))
+    assert f.headline.startswith("The more wage_dollars goes up, the lower the share of rows with")
+    assert "For every dollar by which a state raised wage_dollars, the share of rows with" in f.sentence
+    assert "percentage points (95% interval −" in f.sentence
+
+    state = d["state"].str[1:].astype(int)
+    price = np.round(10.0 ** rng.uniform(1, 3, 50)[state] * 2.0 ** (d["minwage"] - 5), 2)
+    sales = np.exp(8 + rng.normal(0, 1.5, 50)[state] + 0.1 * d["jobs"])
+    f, _ = _told(pd.DataFrame({"firm": d["state"], "year": d["year"], "price": price,
+                               "sales": sales}))
+    assert f.sentence.startswith("Each time a firm doubled price, the typical value of sales fell by "
+                                 "1") and "% (95% interval −" in f.sentence
+    assert f.effect.per_unit.unit == "tenfold increase in price"
+    assert f.effect.per_unit.estimate == pytest.approx(f.effect.estimate / np.log10(2))
+    assert f.effect.scale.endswith(", for every doubling of price")
+
+
+def test_an_answer_of_no_says_how_large_it_could_be():
+    f, _ = _told(_fine(_wages(effect=0.0)), fdr=1)
+    assert f.headline == "No clear change in jobs when minwage goes up"
+    assert "With minwage up by 1, the average of jobs is " in f.sentence
+    assert "and states that kept theirs imply " in f.sentence and "The data allow " in f.sentence
+    assert f.grade == "weak" and "As an answer about cause and effect" in f.assumption
+
+
+def test_a_unit_without_a_name_is_called_a_unit():
+    d = _wages().rename(columns={"state": "fcode"})
+    f, _ = _told(d, groups=["minwage"])
+    assert "For every 1 by which a unit (fcode) raised minwage" in f.sentence
+    assert "compared with units (fcode) that kept theirs" in f.sentence
+
+
+def test_few_units_say_how_low_p_can_get():
+    f, _ = _told(_wages(units=8, movers=2, again=0.0, noise=0.2, dates=(8,)), groups=["minwage"],
+                 fdr=1)
+    assert "With so few units p cannot fall below 1/28, however large the change is." in f.sentence
+    assert f.grade != "strong"
+
+
+# ---------------------------------------------------------------------------------------
+# odd tables, and questions without an answer
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("change", [
+    lambda d, rng: d.assign(jobs=d["jobs"].where(rng.random(len(d)) > 0.15)),
+    lambda d, rng: d.assign(minwage=d["minwage"].where(rng.random(len(d)) > 0.1)),
+    lambda d, rng: d.assign(jobs=d["jobs"].map("{:.2f}".format), minwage=d["minwage"].map(
+        "${:,.2f}".format)),
+    lambda d, rng: d.assign(nothing=np.nan, always=1, same="x"),
+    lambda d, rng: d.sample(frac=1, random_state=1).reset_index(drop=True),
+    lambda d, rng: d[(d["state"] > "S04") | (d["year"] > 1998)],  # some come late
+], ids=["outcome missing", "amount missing", "text", "empty columns", "shuffled", "newcomers"])
+def test_odd_tables_get_the_same_answer(change):
+    d = change(_fine(_wages()), np.random.default_rng(0))
+    f, _ = _told(d)
+    assert f.headline == "The more minwage goes up, the lower jobs"
+    assert f.effect.per_unit.estimate == pytest.approx(-2, abs=0.5)
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d[d["state"] == "S00"], lambda d: d.head(12), lambda d: d.assign(jobs=3.0),
+    lambda d: d[d["year"] < 1992], lambda d: d.assign(jobs=np.nan), lambda d: d.assign(minwage=5.0),
+], ids=["one state", "few rows", "constant outcome", "two years", "no outcome", "constant amount"])
+def test_tables_that_say_nothing_give_no_finding(change):
+    assert "dose" not in {f.test.design for f in _sweep(change(_fine(_wages()))).findings}
+
+
+def test_a_design_without_a_question_says_why():
+    d = _fine(_wages())
+    d["minwage"] = 5 + (d["year"] >= 1998) * (1 + d["state"].str[1:].astype(int) * 0.1)
+    said = " ".join(_sweep(d, designs=["dose"]).notes)
+    assert "nothing to test with dose: it needs a date and a number that units change in steps, " \
+           "some of them while others do not." in said
+    assert "minwage: all units (state) change it in the same period, so nobody is left" in said
+    assert "jobs: it changes in 100% of the periods" in said
+
+
+def test_a_date_is_not_asked_for():
+    said = " ".join(_sweep(_fine(_wages()), designs=["dose"], at=[("year", 1996, None)]).notes)
+    assert "dose reads its dates from the amount that units change, so ask without a date" in said
+
+
+def test_an_outcome_that_is_the_amount_in_other_words_gets_no_answer():
+    d = _fine(_wages())
+    d["wage_with_tax"] = 1.2 * d["minwage"] + (d["year"] - 1990) * 0.3
+    r = _sweep(d, designs=["dose"], targets=["wage_with_tax"], fdr=1)
+    assert not r.findings and any(
+        "no answer for wage_with_tax when minwage changes: the outcome is computed from the amount "
+        "itself" in n for n in r.notes), r.notes
+
+
+# ---------------------------------------------------------------------------------------
+# figures and the command
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fdr, effect", [(0.05, -2.0), (1, 0.0)])
+def test_the_figure_shows_every_unit_and_the_course(tmp_path, monkeypatch, fdr, effect):
+    plt = pytest.importorskip("matplotlib.pyplot", reason="needs natex-discovery[plot]")
+    from natex.sweep import figures
+
+    f, _ = _told(_fine(_wages(effect=effect)), fdr=fdr)
+    table, kept = build_table(_fine(_wages(effect=effect))), []
+    assert figures.support_figure(table, f, tmp_path).png.stat().st_size > 10_000
+    monkeypatch.setattr(figures, "store", lambda fig, *a: kept.append(fig))
+    monkeypatch.setattr(plt, "close", lambda *a: None)
+    figures.lead_figure(table, f, tmp_path)
+    ax, side = kept[0].axes[:2]
+    assert ax.get_xlabel() == "how far minwage went" and ax.get_ylabel() == "change in jobs"
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == [
+        "states that changed it, one dot each", "the effect in the text, and its 95% interval",
+        "states that kept theirs"]
+    dots = max((c.get_offsets() for c in ax.collections if len(c.get_offsets()) > 1), key=len)
+    assert len(dots) == 14
+    assert side.get_title(loc="left") == "With minwage up by 1"
+    assert side.get_xlabel() == "periods since the first step"
+    monkeypatch.undo()
+    plt.close(kept[0])
+
+
+def test_the_command_takes_a_design_and_a_group(tmp_path):
+    import json
+
+    from typer.testing import CliRunner
+
+    from natex.cli import app
+
+    pytest.importorskip("matplotlib", reason="needs natex-discovery[plot]")
+    d = _fine(_wages())
+    d.to_csv(tmp_path / "wages.csv", index=False)
+    done = CliRunner().invoke(app, ["sweep", str(tmp_path / "wages.csv"), "--design", "dose",
+                                    "--group", "minwage", "--out", str(tmp_path / "out"),
+                                    "--workers", "1"])
+    assert done.exit_code == 0, done.output
+    assert "The more minwage goes up, the lower jobs" in done.output
+    found, = json.loads((tmp_path / "out" / "wages" / "findings.json").read_text())["findings"]
+    assert found["effect"]["per_unit"]["estimate"] == pytest.approx(-2, abs=0.4)
+    wrong = CliRunner().invoke(app, ["sweep", str(tmp_path / "wages.csv"), "--group", "jobs",
+                                     "--design", "dose", "--out", str(tmp_path / "out")])
+    assert wrong.exit_code == 2 and "--group: 'jobs' is no group" in " ".join(wrong.output.split())
+    missing = CliRunner().invoke(app, ["sweep", str(tmp_path / "wages.csv"), "--group", "minwge",
+                                       "--out", str(tmp_path / "out")])
+    assert missing.exit_code == 2 and "--group: no usable column named 'minwge'" in " ".join(
+        missing.output.split())

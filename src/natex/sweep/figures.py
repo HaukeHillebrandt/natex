@@ -64,6 +64,7 @@ DESIGN_NAMES = {
     ("its", "jump"): "Interrupted time series", ("its", "kink"): "Interrupted time series",
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
+    ("dose", "jump"): "Difference-in-differences with an amount",
     ("waves", "jump"): "Difference-in-differences with two periods",
     ("trial", "jump"): "Two settings compared",  # whether somebody drew lots is not known here
     ("density", "jump"): "Jump in the density", ("density", "pile"): "Bunching",
@@ -226,8 +227,10 @@ def lead_figure(
     table: ColumnTable, f: Finding, out_dir: str | Path, stem: str = "lead"
 ) -> FigurePaths:
     """The one picture that shows the effect."""
+    from natex.sweep.amounts import draw_amount  # it needs this module
+
     plt = mpl()
-    draw = {"did": _draw_did, "policy": _draw_policy, "waves": _draw_waves,
+    draw = {"did": _draw_did, "policy": _draw_policy, "dose": draw_amount, "waves": _draw_waves,
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     draw = _draw_pile if f.test.kind == "pile" else draw
@@ -834,6 +837,7 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
     where = {
         "did": f"for {n} other groups, same date",
         "policy": f"for {n} random assignments of the policy",
+        "dose": f"for {n} random assignments of the steps",
         "waves": f"for {n} other groups, same {'periods' if _timed(f) else 'settings'}",
         "trial": f"in {n} other draws of the lot", "feast": f"for {n} other calendars",
         "its": f"at {n} other dates", "arrivals": f"at {n} other dates",
@@ -845,7 +849,8 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
                 textcoords="offset points", ha="center", va="bottom", fontsize=9, color=INK,
                 fontweight="bold")
     unit = change_axis(ax.xaxis, v)
-    slope = f": change of slope {per}".rstrip() if f.test.kind == "kink" else ""
+    slope = f": change of slope {per}".rstrip() if f.test.kind == "kink" else (
+        f", {f.evidence['per']}" if "per" in f.evidence else "")
     ax.set_title(f"Same estimate {where}{slope}{unit}", loc="left", color=SOFT_INK, pad=16)
     if why:
         lines = textwrap.wrap(why, 100 if len(fig.axes) > 1 else 150)
