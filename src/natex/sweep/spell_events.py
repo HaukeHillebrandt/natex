@@ -119,6 +119,11 @@ def ended_again(
     by far. A series can hold both: a deadline brings a rush and then a new rule. So the lasting
     change is asked for ``again`` without the time of the spell. It has to be clear both times."""
     best: dict[tuple, Test] = {}
+    lasts: dict[tuple, float] = {}  # how well the better one of a jump and a bend describes it
+    for t in tests:
+        if t.kind != SPELL and np.isfinite(t.gain):
+            k = (*series_of(t), t.without)
+            lasts[k] = max(t.gain, lasts.get(k, -np.inf))
     for o in spells:
         if o.kind == SPELL and np.isfinite(o.gain):
             k = (*series_of(o), o.without)
@@ -126,8 +131,9 @@ def ended_again(
                 best[k] = o
     out = {}
     for i, t in enumerate(tests):
-        o = best.get((*series_of(t), t.without)) if t.kind != SPELL and t.clear else None
-        if o is None or not (o.clear or o.gain > t.gain + CLEARER):
+        k = (*series_of(t), t.without)
+        o = best.get(k) if t.kind != SPELL and t.clear else None
+        if o is None or not (o.clear or o.gain > lasts.get(k, np.inf) + CLEARER):
             continue
         left = None if again is None else again(t, o)
         out[i] = None if left is None or not left.p_value <= LEVEL else replace(

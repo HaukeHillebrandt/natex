@@ -58,11 +58,15 @@ if TYPE_CHECKING:
 
 SPELL = "spell"
 LONGEST = 0.25  # of all positions
-GROWTH = 1.35  # from one length that is tried to the next one: 1, 2, 3, 4, 5, 7, 9, 12, 16, ...
-STARTS = 6  # that are tried within the length of a spell: one of 24 periods at every fourth place
-# The ends of the best one are then moved by up to five periods, and at last by half of one: what
+GROWTH = 1.35  # from one length that is tried to the next one: 2, 3, 4, 5, 7, 9, 12, 16, 22, ...
+STARTS = 3  # that are tried within the length of a spell: one of 22 periods at every seventh place
+# The ends of the best ones are then moved by up to five periods, and at last by half of one: what
 # begins in the middle of a month changes only half of its days. Counted in halves of a period
 MOVES = (np.arange(-10, 11, 2)[:, None],) * 3 + (np.array([[-1], [1]]),) * 3
+REFINED = 3  # curves whose best spell gets better ends, of all curves behind a series
+WORTH = 2.0  # BIC points by which a spell has to be the better description to be asked about
+STAGES = ((39, 0.3), (199, 0.1))  # replicas, and the p-value up to which it takes more of them
+BLOCK = 50  # series that are looked at together: what is computed for them fits into the cache
 # Slow waves: humps at least this many positions wide, and this share of them, up to that share.
 # What comes and goes within less than an eighth of the time is no slow wave
 NARROWEST, NARROW, WIDEST, WIDER = 6.0, 0.125, 0.3, 1.4
@@ -182,15 +186,21 @@ class _Shocks:
 
 @dataclass(frozen=True)
 class _Look:
-    """The best model of every kind: its BIC per background and column, and which one it is."""
+    """The best model of every kind for some series."""
 
-    bic: dict[str, np.ndarray]
-    which: dict[str, np.ndarray]
-    pair: dict[str, np.ndarray]  # (first position, first one after it) of the best spells;
-    # 7.5: only the second half of position 7 belongs to it
+    bic: dict[str, np.ndarray]  # by background and series
+    place: dict[str, np.ndarray]  # by background: which shape it is for the first series
+    ends: np.ndarray  # of the best spell of every series: its first position and the first one
+    # after it. 7.5: only the second half of position 7 belongs to it
 
     def best(self, kind: str) -> np.ndarray:
         return self.bic[kind].min(axis=0)
+
+    def first(self, kind: str) -> tuple[int, np.ndarray]:
+        """The background of the best spell or odd period of the first series, and its ends."""
+        r = int(self.bic[kind][:, 0].argmin())
+        j = int(self.place[kind][r])
+        return r, self.ends[0] if kind == "spell" else np.array([j, j + 1.0])
 
 
 class SpellScanner:
@@ -209,33 +219,32 @@ class SpellScanner:
         m, at = s.m, s.position
         self.models = [i for i, mod in enumerate(s.models)
                        if mod.curves is None and (every or s._easy[i])]
+        self._open = np.zeros(m + 1, dtype=bool)  # where a spell can begin or end
+        self._open[at] = True
         self.pairs = self._pairs()
         if not len(self.pairs):
             self.reason = "no spell leaves enough rows and periods before it and after it"
             return
-        size = self.pairs[:, 1] - self.pairs[:, 0]
-        self.groups = [(int(k), np.flatnonzero(size == k)) for k in np.unique(size)]
         wide = s.center[-1] - s.center[0]
         u = (s.center - s.center[0]) / wide
-        bend = np.clip(u - (s.start[at] - s.center[0])[:, None] / wide, 0, None)
+        corner = (s.start[at[:: max(1, m // 40)]] - s.center[0]) / wide
         steps = (np.arange(m) >= np.arange(m + 1)[:, None]).astype(float)  # row p: from p on
-        self.shapes = np.r_[steps, bend, _bells(at, m)]
-        self.rows = {"jump": at, "kink": m + 1 + np.arange(at.size),
-                     "hump": np.arange(m + 1 + at.size, len(self.shapes))}
+        self.shapes = np.r_[steps, np.clip(u - corner[:, None], 0, None), _bells(at, m)]
+        n = m + 1 + corner.size
+        self.rows = {"jump": slice(0, m + 1), "kink": slice(m + 1, n), "hump": slice(n, None)}
         self._lagged = {rho: _lag((self.shapes * s.root_w).T, rho).T
                         for rho in {s.models[i].rho for i in self.models}}
         self._prepare()
 
     def _pairs(self) -> np.ndarray:
-        """(first position, first one after it) of every spell that is tried."""
-        s = self.scanner
-        ok = np.zeros(s.m + 1, dtype=bool)
-        ok[s.position] = True
+        """(first position, first one after it) of every spell that is tried. A single period is
+        tried everywhere, with all others that may be odd."""
+        s, ok = self.scanner, self._open
         if self.ends is not None:
             fine = self.ends[0] < self.ends[1] and ok[list(self.ends)].all()
             return np.array([self.ends] if fine else []).reshape(-1, 2)
         out = []
-        for k in lengths(max(int(LONGEST * s.m), 2)):
+        for k in lengths(max(int(LONGEST * s.m), 2), 2):
             first = s.position[:: max(1, k // STARTS)]
             first = first[first + k <= s.m]
             first = first[ok[first + k]]
@@ -243,70 +252,32 @@ class SpellScanner:
         return np.concatenate(out)
 
     def _prepare(self) -> None:
-        """What every model takes out of every shape, and how much of the shape is left."""
-        s, m = self.scanner, self.scanner.m
-        a, b = self.pairs.T
-        one, half = np.arange(m), np.arange(2 * m + 1)
-        ok = np.zeros(m + 1, dtype=bool)
-        ok[s.position] = True
-        ok = ok[half // 2] & ok[(half + 1) // 2]
-        # two periods at least that it covers completely
-        fine = ok[:, None] & ok & (half // 2 - (half[:, None] + 1) // 2 > 1) & (
-            half - half[:, None] <= 2 * max(int(LONGEST * m), 2))
-        fine |= fine.T
-
-        def between(z: np.ndarray) -> np.ndarray:
-            """The squared distances of all steps, and of those in the middle of a period."""
-            z = (z[half // 2] + z[(half + 1) // 2]) / 2
-            size = (z**2).sum(axis=1)
-            return size[:, None] + size - 2 * z @ z.T
-
-        def share(raw: np.ndarray, taken: np.ndarray) -> np.ndarray:
-            left = raw - (taken**2).sum(axis=1)
-            fine = left > 1e-6 * raw
-            return np.where(fine, 1.0 / np.where(fine, left, 1.0), 0.0)[:, None]
-
-        self._taken, self._weight, self._any = {}, {}, {}
-        norm = {rho: (z**2).sum(axis=1) for rho, z in self._lagged.items()}
-        both = {rho: tuple(((z[p] - z[q]) ** 2).sum(axis=1) for p, q in ((a, b), (one, one + 1)))
-                for rho, z in self._lagged.items()}
-        apart = {rho: between(z) for rho, z in self._lagged.items()} if self.ends is None else {}
-        for i in self.models:
-            mod = s.models[i]
-            taken = self._taken[i] = self._lagged[mod.rho] @ mod.q
-            w = {k: share(norm[mod.rho][r], taken[r]) for k, r in self.rows.items()}
-            spells, odd = both[mod.rho]
-            w["odd"] = share(odd, taken[one] - taken[one + 1])
-            pairs = share(spells, taken[a] - taken[b])
-            self._weight[i] = w, [pairs[g] for _, g in self.groups]
-            if self.ends is None:  # the same for every spell, tried or not
-                left = apart[mod.rho] - between(taken)
-                known = fine & (left > 1e-6 * apart[mod.rho])
-                self._any[i] = np.where(known, 1.0 / np.where(known, left, 1.0), 0.0
-                                        ).astype(np.float32)
-
-    def _refined(self, i: int, score: np.ndarray, gain: np.ndarray, pair: np.ndarray
-                 ) -> tuple[np.ndarray, np.ndarray]:
-        """The best spells of the grid with their ends moved, one after the other.
-
-        Of a long spell only some places are tried, and two periods on the wrong side cost it more
-        than it wins by its shape: a jump that is tried everywhere would look better."""
-        weight, columns, last = self._any[i], np.arange(gain.size), 2 * self.scanner.m
-        ends = list(2 * pair.T)
-
-        def value(p: np.ndarray) -> np.ndarray:
-            return (score[p // 2, columns] + score[(p + 1) // 2, columns]) / 2
-
-        for n, move in enumerate(MOVES):
-            this, other = ends[(n + 1) % 2], ends[n % 2]
-            p = np.clip(this + move, 0, last)
-            gains = (value(p) - value(other)) ** 2 * weight[p, other]
-            gains *= np.abs(move) <= np.maximum(np.abs(other - this) // 4, 2)
-            j = gains.argmax(axis=0)
-            better = gains[j, columns] > gain
-            gain = np.where(better, gains[j, columns], gain)
-            ends[(n + 1) % 2] = np.where(better, p[j, columns], this)
-        return gain, np.c_[ends[0], ends[1]] / 2
+        """What every curve takes out of every shape, and how much of the shape is left. The curves
+        with the same autocorrelation are one block, and those with fewer terms have zeros."""
+        s, m, (first, stop) = self.scanner, self.scanner.m, self.pairs.T
+        one, fine = np.arange(m), np.r_[self._open, np.ones(len(self.shapes) - m - 1, dtype=bool)]
+        most, count = max(s.models[i].q.shape[1] for i in self.models), len(self.models)
+        self._left, self._size, self._blocks = np.empty((count, m + 1, m + 1)), np.empty(count), []
+        self._weight = np.empty((count, first.size), dtype=np.float32)
+        rhos = np.array([s.models[i].rho for i in self.models])
+        for rho, z in self._lagged.items():
+            mine, raw = np.flatnonzero(rhos == rho), (z**2).sum(axis=1)
+            q = np.zeros((mine.size, m, most))
+            for r, own in zip(mine, q):
+                terms = s.models[self.models[r]].q
+                own[:, : terms.shape[1]] = terms
+            taken = np.swapaxes(z @ q, 1, 2)
+            steps = taken[:, :, : m + 1]
+            left = z[: m + 1] @ z[: m + 1].T - np.swapaxes(steps, 1, 2) @ steps
+            self._left[mine], self._size[mine] = left, raw.max()
+            shapes, single, pairs = (_inverse(w, raw.max())[:, None].astype(np.float32) for w in (
+                np.where(fine, raw - (taken**2).sum(axis=1), 0.0),
+                _apart(left, one, one + 1), _apart(left, first, stop)))
+            self._weight[mine] = pairs[:, 0]
+            self._blocks.append((rho, mine, q, taken, (shapes, single, pairs)))
+        # The step in the middle of a period is the average of those at its beginning and its end
+        self._halves = a, b = np.arange(2 * m + 1) // 2, np.arange(1, 2 * m + 2) // 2
+        self._own = (self._left[:, a, a] + 2 * self._left[:, a, b] + self._left[:, b, b]) / 4
 
     # -- likelihoods ---------------------------------------------------------------
     def _look(self, y: np.ndarray, more: float | np.ndarray = 0.0,
@@ -315,69 +286,95 @@ class SpellScanner:
 
         ``more`` is what the scatter inside the positions adds to the sums of squares. ``alone``
         marks the positions at which one period by itself can be a spell; None: nowhere."""
-        s, m, b = self.scanner, self.scanner.m, y.shape[1]
-        kinds = [*SMOOTH, "odd", "spell", *([] if alone is None else ["single", "second"])]
-        bic = {k: np.full((len(self.models), b), np.inf) for k in kinds}
-        which = {k: np.zeros((len(self.models), b), dtype=int) for k in kinds}
+        more = np.broadcast_to(more, y.shape[1])
+        if y.shape[1] > BLOCK:
+            looks = [self._look(y[:, k: k + BLOCK], more[k: k + BLOCK], alone)
+                     for k in range(0, y.shape[1], BLOCK)]
+            return _Look({k: np.hstack([look.bic[k] for look in looks]) for k in looks[0].bic},
+                         looks[0].place, np.concatenate([look.ends for look in looks]))
+        s, m, columns = self.scanner, self.scanner.m, np.arange(y.shape[1])
+        kinds = [*SMOOTH, "spell", "odd", *([] if alone is None else ["single", "second"])]
+        shape = len(self.models), columns.size
+        won = {k: np.zeros(shape) for k in kinds}  # what the best one takes away
+        place = {k: np.zeros(len(self.models), dtype=int) for k in kinds}
+        left, scores = np.empty(shape), np.empty((*shape, m + 1))
+        for rho, mine, q, taken, weights in self._blocks:
+            lagged = _lag(y, rho).T
+            fits = lagged @ q
+            left[mine] = (lagged**2).sum(axis=1) + more - (fits**2).sum(axis=2)
+            score = lagged @ self._lagged[rho].T - fits @ taken
+            scores[mine] = score[:, :, : m + 1]
+            for kind, gains in self._gains(score.astype(np.float32), weights, alone):
+                won[kind][mine] = gains.max(axis=2)
+                place[kind][mine] = gains[:, 0].argmax(axis=1)
+                if kind == "odd" and alone is not None:
+                    won["second"][mine] = np.partition(gains, m - 2, axis=2)[:, :, m - 2]
+        n = s._size
         floor = 1e-13 * ((y**2).sum(axis=0) + more) + 1e-300
-        pair = {k: np.zeros((len(self.models), b, 2)) for k in ("spell", "single")}
-        columns, size = np.arange(b), s._size
-        lagged = {rho: _lag(y, rho) for rho in self._lagged}
-        raw = {rho: self._lagged[rho] @ v for rho, v in lagged.items()}
-        total = {rho: (v**2).sum(axis=0) + more for rho, v in lagged.items()}
-        for r, i in enumerate(self.models):
-            mod = s.models[i]
-            c = mod.q.T @ lagged[mod.rho]
-            left = total[mod.rho] - (c**2).sum(axis=0)
-            score = raw[mod.rho] - self._taken[i] @ c
-            weight, spells = self._weight[i]
-            fixed = s._k[i] * np.log(size) - np.log(1 - mod.rho**2)
+        fixed = (s._k * np.log(n) - np.log(1 - s._rho**2))[self.models]
 
-            def put(kind: str, gain, j=0) -> None:
-                bic[kind][r] = fixed + EXTRA[kind] * np.log(size) + size * np.log(
-                    np.maximum(left - gain, floor) / size)
-                which[kind][r] = j
+        def bic(kind: str, gain: np.ndarray, r: np.ndarray) -> np.ndarray:
+            rest = np.maximum(left[r, columns] - gain, floor)
+            return fixed[r] + EXTRA[kind] * np.log(n) + n * np.log(rest / n)
 
-            def top(kind: str, gains: np.ndarray) -> None:
-                j = gains.argmax(axis=0)
-                put(kind, gains[j, columns], j)
+        found = {k: bic(k, won[k], np.arange(len(fixed))[:, None]) for k in kinds}
+        # The best spells of every series once more, with ends that need not be those of the grid
+        best = np.argsort(found["spell"], axis=0, kind="stable")[:REFINED]
+        gain, ends = self._refined(best.ravel(), scores[best, columns].reshape(-1, m + 1))
+        found["spell"][best, columns] = bic("spell", gain.reshape(best.shape), best)
+        k = found["spell"][best, columns].argmin(axis=0)
+        return _Look(found, place, ends.reshape(*best.shape, 2)[k, columns])
 
-            put("smooth", 0.0)
-            for kind, rows in self.rows.items():
-                top(kind, score[rows] ** 2 * weight[kind])
-            odd = (score[:m] - score[1: m + 1]) ** 2 * weight["odd"]
-            top("odd", odd)
-            if alone is not None:
-                put("second", np.partition(odd, m - 2, axis=0)[m - 2])
-            most, at = np.zeros(b), np.zeros(b, dtype=int)
-            for (k, g), w in zip(self.groups, spells):
-                single = k == 1 and self.ends is None
-                if single and alone is None:
-                    continue
-                first = self.pairs[g, 0]
-                step = first[1] - first[0] if first.size > 1 else 1
-                even = first.size < 2 or (np.diff(first) == step).all()
-                rows = slice(first[0], first[-1] + 1, step) if even else first
-                after = slice(first[0] + k, first[-1] + k + 1, step) if even else first + k
-                gains = score[rows] - score[after]
-                gains *= gains
-                gains *= w
-                if single:
-                    gains[~alone[first]] = 0.0
-                j = gains.argmax(axis=0)
-                gain = gains[j, columns]
-                if single:
-                    put("single", gain)
-                    pair["single"][r] = self.pairs[g[j]]
-                    continue
-                better = gain > most
-                most[better], at[better] = gain[better], g[j][better]
-            ends = self.pairs[at]
-            if self.ends is None:
-                most, ends = self._refined(i, score, most, ends)
-            pair["spell"][r] = ends
-            put("spell", most)
-        return _Look(bic, which, pair)
+    def _gains(self, score: np.ndarray, weights: list[np.ndarray], alone: np.ndarray | None
+               ) -> Iterator[tuple[str, np.ndarray]]:
+        """What every shape takes away from the squares that every curve leaves, by kind."""
+        m, (first, stop), (shapes, single, pairs) = self.scanner.m, self.pairs.T, weights
+        gains = score * score
+        gains *= shapes
+        for kind, rows in self.rows.items():
+            yield kind, gains[:, :, rows]
+        gains = score[:, :, first]
+        gains -= score[:, :, stop]
+        gains *= gains
+        gains *= pairs
+        yield "spell", gains
+        gains = score[:, :, :m] - score[:, :, 1: m + 1]
+        gains *= gains
+        gains *= single
+        yield "odd", gains
+        if alone is not None:
+            yield "single", gains * (alone & self._open[:-1] & self._open[1:])
+
+    def _refined(self, r: np.ndarray, score: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The best spell on every background ``r``, one per row of ``score``, and its ends: the
+        best one of the grid with its ends moved, one after the other.
+
+        Of a long spell only some places are tried, and two periods on the wrong side cost it more
+        than it wins by its shape: a jump that is tried everywhere would look better."""
+        m, rows, (first, stop), (a, b) = (
+            self.scanner.m, np.arange(r.size), self.pairs.T, self._halves)
+        gains = (score[:, first] - score[:, stop]) ** 2 * self._weight[r]
+        j = gains.argmax(axis=1)
+        gain, ends = gains[rows, j], list(2 * self.pairs[j].T)  # in halves of a period
+        longest, free = 2 * max(int(LONGEST * m), 2), self._open[a] & self._open[b]
+        score = (score[:, a] + score[:, b]) / 2
+        for n, move in enumerate(MOVES if self.ends is None else ()):
+            this, other = ends[(n + 1) % 2], ends[n % 2]
+            p = np.clip(this + move, 0, 2 * m)
+            begin, end = np.minimum(p, other), np.maximum(p, other)
+            # two periods at least that it covers completely, and only ends that can be tried
+            fine = free[p] & (a[end] - b[begin] > 1) & (end - begin <= longest) & (
+                np.abs(move) <= np.maximum(np.abs(other - this) // 2, 4))
+            # the middle of a period counts only once one of the ends may be there
+            some = (a, b) if ((move | this | other) & 1).any() else (a,)
+            both = sum(self._left[r, x[p], y[other]] for x in some for y in some) / len(some) ** 2
+            gains = fine * (score[rows, p] - score[rows, other]) ** 2 * _inverse(
+                self._own[r, p] + self._own[r, other] - 2 * both, self._size[r])
+            j = gains.argmax(axis=0)
+            better = gains[j, rows] > gain
+            gain = np.where(better, gains[j, rows], gain)
+            ends[(n + 1) % 2] = np.where(better, p[j, rows], this)
+        return gain, np.stack(ends, axis=1) / 2
 
     def _lead(self, look: _Look) -> dict[str, np.ndarray]:
         """By how much a spell describes the series better than everything else, in BIC points."""
@@ -433,35 +430,30 @@ class SpellScanner:
         # one period and several in a row are two questions, and the clearer answer counts for one
         # of two: how far a single period may stray says nothing about several that stray together
         kind = max(lead, key=lead.get)
-        r = int(look.bic[kind][:, 0].argmin())
-        i, pair = self.models[r], look.pair[kind][r, 0]
-        p = 1.0  # something else is the better description
-        if lead[kind] > 0:
+        r, pair = look.first(kind)
+        i, p = self.models[r], 1.0  # something else is as good a description
+        if lead[kind] > (WORTH if self.ends is None else 0.0):
             null = _Null(self, y, look, i, pair, noise, center, spread)
-
-            def leads(b: int) -> np.ndarray:
-                drawn, scatter = null.draw(rng, b)
-                return self._lead(self._look(drawn, scatter, alone))[kind]
-
-            sup = leads(min(99, replicas))
-            for enough, total in ((0.15, replicas), (0.02, 4 * replicas)):
-                p = (1 + int((sup >= lead[kind]).sum())) / (sup.size + 1)
-                if p > enough or total <= sup.size:
+            sup = np.zeros(0)
+            for most, enough in (*((min(k, replicas), p) for k, p in STAGES), (replicas, 0.02),
+                                 (4 * replicas, 0.0)):
+                while sup.size < most:
+                    drawn, scatter = null.draw(rng, min(most - sup.size, 500))
+                    sup = np.r_[sup, self._lead(self._look(drawn, scatter, alone))[kind]]
+                if (1 + int((sup >= lead[kind]).sum())) / (sup.size + 1) > enough:
                     break
-                sup = np.r_[sup, leads(total - sup.size)]
             size = s._size
             p = min(1.0, len(lead) * tail_p_value(
                 sup, lead[kind], size / max(size - s._k[i] - 3, 1.0)))
         if p == 1.0 and self.ends is None and alone is None and (
                 look.best("odd")[0] + np.log(s._size) < look.best("spell")[0]):
-            r = int(look.bic["odd"][:, 0].argmin())
-            j = int(look.which["odd"][r, 0])
-            if np.isin([j, j + 1], s.position).all():
+            one, both = look.first("odd")
+            if self._open[both.astype(int)].all():
                 # one odd period: a change that ends again, though nobody can tell it from noise
-                kind, i, pair = "odd", self.models[r], (j, j + 1)
+                kind, r, pair = "odd", one, both
         extra = 2 - EXTRA[kind] - (self.ends is not None)
         gain = float((look.best("smooth") - look.best(kind))[0]) - extra * np.log(s._size)
-        return self._result(y, more, i, pair, gain, p)
+        return self._result(y, more, r, pair, gain, p)
 
     def locate(self, ybar: np.ndarray, alone: np.ndarray | None = None
                ) -> tuple[int, int, float] | None:
@@ -474,30 +466,29 @@ class SpellScanner:
         look = self._look(y, 0.0, alone)
         kind = min((k for k in ("spell", "single") if k in look.bic),
                    key=lambda k: look.best(k)[0])
-        r = int(look.bic[kind][:, 0].argmin())
-        score, gains = self._explains(y, self.models[r])
-        a, b = _whole(look.pair[kind][r, 0], gains)
+        r, pair = look.first(kind)
+        score, gains = self._explains(y, r)
+        a, b = _whole(pair, gains)
         return a, b, float(np.sign(score[a] - score[b]))
 
-    def _explains(self, y: np.ndarray, i: int) -> tuple[np.ndarray, Callable]:
-        """The products of the steps from every position on with what model ``i`` leaves over, and
-        how much of that the spells from the positions ``first`` up to ``b`` take away."""
-        mod = self.scanner.models[i]
-        v, z, taken = _lag(y, mod.rho)[:, 0], self._lagged[mod.rho], self._taken[i]
-        score = (z @ v - taken @ (mod.q.T @ v))[: y.size + 1]
+    def _explains(self, y: np.ndarray, r: int) -> tuple[np.ndarray, Callable]:
+        """The products of the steps from every position on with what background ``r`` leaves over,
+        and how much of that the spells from the positions ``first`` up to ``b`` take away."""
+        mod = self.scanner.models[self.models[r]]
+        steps = self._lagged[mod.rho][: y.size + 1]
+        v = _lag(y, mod.rho)[:, 0]
+        score = steps @ (v - mod.q @ (mod.q.T @ v))
 
         def gains(first: np.ndarray, b: int) -> np.ndarray:
-            left = ((z[first] - z[b]) ** 2).sum(axis=1) - (
-                (taken[first] - taken[b]) ** 2).sum(axis=1)
-            known = left > 1e-9
-            return np.where(known, (score[first] - score[b]) ** 2 / np.where(known, left, 1.0), 0.0)
+            return (score[first] - score[b]) ** 2 * _inverse(
+                _apart(self._left[r], first, b), self._size[r])
 
         return score, gains
 
-    def _result(self, y, more, i: int, pair, gain: float, p: float) -> BreakTest:
+    def _result(self, y, more, r: int, pair, gain: float, p: float) -> BreakTest:
         """The answer, with all starts that describe the series about as well."""
-        s, mod = self.scanner, self.scanner.models[i]
-        _, gains = self._explains(y, i)
+        s, mod = self.scanner, self.scanner.models[self.models[r]]
+        _, gains = self._explains(y, r)
         a, b = _whole(pair, gains)
         first = np.arange(1, b)
         seen = gains(first, b)
@@ -512,6 +503,19 @@ class SpellScanner:
             gap=(float(s.end[a - 1]), float(s.start[a])), gain=gain, p_value=float(p),
             p_sharp=float(p), df_smooth=mod.df, rho=mod.rho, n=int(s.n),
             n_left=int(s.n) - inside, n_right=inside, end=float(s.start[b]))
+
+
+def _apart(products: np.ndarray, a: np.ndarray, b: np.ndarray | int) -> np.ndarray:
+    """The squared distances of two rows, from the ``products`` of all rows with each other."""
+    size = np.diagonal(products, axis1=-2, axis2=-1)
+    return size[..., a] + size[..., b] - 2 * products[..., a, b]
+
+
+def _inverse(left: np.ndarray, size: float | np.ndarray) -> np.ndarray:
+    """1 / ``left``, or 0 for a shape of which nothing is left, as the curve can do the same.
+    ``size`` are the squares of the largest shape."""
+    known = left > 1e-9 * size
+    return np.where(known, 1.0 / np.where(known, left, 1.0), 0.0)
 
 
 def _whole(pair: np.ndarray, gains: Callable) -> tuple[int, int]:
@@ -543,11 +547,11 @@ class _Null:
         mod = s.models[s._looser(scan.models[r])]
         design = mod.design
         if kind != "smooth":
-            shape = scan.shapes[scan.rows[kind][int(look.which[kind][r, 0])]]
+            shape = scan.shapes[scan.rows[kind]][int(look.place[kind][r])]
             design = np.c_[design, shape * s.root_w]
         full, odd = design, None
         if look.best("odd")[0] < look.best(kind)[0]:
-            odd = int(look.which["odd"][int(look.bic["odd"][:, 0].argmin()), 0])
+            odd = int(look.first("odd")[1][0])
             full = np.c_[design, (at == odd) * s.root_w]
         self.mean = design @ fit(full, mod.rho)[: design.shape[1]]
         # how much periods hang together shows next to the spell, not when it is taken for noise
