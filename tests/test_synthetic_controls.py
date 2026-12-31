@@ -66,6 +66,7 @@ def test_a_policy_without_effect_is_rarely_significant(starts):
     p = [_judge(*_panel(rng, starts, n=14, periods=14), seed=i, draws=39).effects["y"].p_value
          for i in range(120)]
     assert np.mean(np.array(p) <= 0.10) <= 0.16
+    assert abs(np.mean(p) - 0.5) < 0.1  # nor too careful: every p-value is as likely
 
 
 def test_a_programme_of_one_year_is_judged_by_single_years():

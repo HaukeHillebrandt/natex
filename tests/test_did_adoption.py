@@ -546,8 +546,8 @@ def test_a_firm_alone_in_its_industry_does_not_make_an_industry_policy(others):
 @pytest.mark.parametrize("marked", [True, False])
 def test_a_law_for_the_young_only_is_still_decided_by_states(marked):
     """In every state the law covers two age groups, from that state's own year on. If a column
-    says who is young, "the young of a state" are the unit. If not, the cells are, but forty of
-    them share twenty decisions, and the report has to say so."""
+    says who is young, "the young of a state" are the unit. If not, those with the law and the
+    rest of the state are: forty cells share twenty decisions."""
     d = in_ten_ages(table(n_units=30))
     d["young"] = (d["age"] <= 20).astype(int)
     start = d["fips"].map(lambda c: 1999 + c % 5 if c < 61 else 9999)
@@ -562,7 +562,27 @@ def test_a_law_for_the_young_only_is_still_decided_by_states(marked):
         d = d.assign(**r.combined)
         assert set(d.loc[p.on == 1, "young"]) == {1} and "1 and 1" in dates_of(p, d)
     else:
-        assert (p.unit, p.shared) == ("cell", ("fips", 20)) and not r.combined
+        assert (p.unit, p.shared) == ("part of fips", None)
+        assert "20 of 50 values" in r.roles["law"]  # ten states have no law and stay whole
+        d = d.assign(**r.combined)
+        assert set(d.loc[p.on == 1, "young"]) == {1} and "1" in dates_of(p, d)
+        assert set(d.loc[d["part of fips"] == "rest of 1", "young"]) == {0}
+
+
+@pytest.mark.parametrize("groups, treated, unit, shared", [
+    (20, [0, 1, 2, 10, 11, 12], "part of state", None),  # the law of two states of twenty
+    (20, [0, 1, 2], "part of state", None),
+    (4, [0, 1, 2, 3, 4, 5], "county", ("state", 1)),  # four are too few for a test
+    (20, [0, 11, 22, 33, 44, 55], "county", None),  # scattered as if each decided for itself
+])
+def test_treated_counties_that_crowd_in_few_states_were_not_treated_one_by_one(
+        groups, treated, unit, shared):
+    d = pd.DataFrame([(f"c{s:02d}{c}", f"S{s:02d}", y) for s in range(groups)
+                      for c in range(10 if groups == 20 else 12)
+                      for y in range(2000, 2010)], columns=["county", "state", "year"])
+    d["law"] = (np.isin(pd.factorize(d["county"])[0], treated) & (d["year"] >= 2005)).astype(int)
+    (p,) = read(d, ["law"], units=["state", "county"]).policies
+    assert (p.unit, p.shared) == (unit, shared)
 
 
 def test_what_nobody_has_at_first_is_no_fixed_group():
