@@ -528,6 +528,29 @@ def test_a_date_that_means_never_is_missing(never, stamps):
     assert typed_frame(born)[0]["born"].notna().all()  # some people were born on that day
 
 
+@pytest.mark.parametrize("form, never", [
+    ("%Y-%m-%d", "0000-00-00"), ("%Y-%m-%d %H:%M:%S", "0000-00-00 00:00:00"), ("%d.%m.%Y", "0"),
+    ("%Y%m", 0), ("%Y%m%d", 0)])
+def test_a_date_of_zeros_is_no_date(form, never):
+    """MySQL writes 0000-00-00 for no date, others 0. In a third of the rows it made the date at
+    which a law starts in each state a text, or a number like 200,707, and no policy was found."""
+    rng = np.random.default_rng(0)
+    u, t = np.divmod(np.arange(24 * 36), 36)
+    month = pd.Series(pd.date_range("2006-01-01", periods=36, freq="MS"))
+    start = month[12 + u % 3 * 4].dt.strftime(form)
+    law = (u < 16) & (t >= 12 + u % 3 * 4)
+    df = pd.DataFrame({"state": [f"s{i}" for i in u], "month": month[t].dt.strftime("%Y-%m").array,
+                       "law_from": np.where(u < 16, start, str(never)),
+                       "sales": rng.normal(size=24)[u] + law + 0.7 * rng.normal(size=u.size)})
+    if isinstance(never, int):
+        df["law_from"] = df["law_from"].astype(int)
+    out, read_as = typed_frame(df)
+    assert read_as["law_from"] == "date" and read_as[f"'{never}' in law_from"] == "missing"
+    np.testing.assert_array_equal(out["law_from = reached"], law)
+    r = run_family(df, "did")
+    assert r.status == "credible" and abs(r.key_numbers["effect"] - 1) < 0.3, r.reason
+
+
 @pytest.mark.parametrize("family, column", [("did", "income"), ("rdd", "income"), ("rdd", "score")])
 def test_an_effect_is_found_beside_numbers_that_mean_no_answer(family, column):
     """With -999 in 6% of the rows "no outcome clearly moved" at a rule that adds 1.5 standard

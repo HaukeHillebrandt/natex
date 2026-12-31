@@ -113,6 +113,7 @@ _NO_ANSWER = np.array([6, 7, 8, 9, *(10.0**d - k for d in range(2, 11) for k in 
                        *(c * (10**d - 1) // 9 for d in range(2, 11) for c in (6, 7, 8)),
                        *(10.0**d - k for d in (2, 3, 4) for k in (0.1, 0.01)), 99991231]).round(3)
 _NO_DATE = (1900.0, 1970.0, 2099 + 364 / 365)  # 1900-01-01, 1970-01-01 and 2099-12-31
+_NO_DAY = (0, "0", "0000-00-00", "0000-00-00 00:00:00")
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
 _NAMED_PERIODS = {
     "baseline": 0, "pre": 0, "pretest": 0, "midline": 1, "post": 1, "posttest": 1, "endline": 2,
@@ -387,6 +388,7 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
     Only one number in eight ends in a valid month, so three different ones that all do
     are no accident.
     """
+    s = s.mask(s.isin(_NO_DAY))
     if s.isna().all():
         return None
     numeric = pd.api.types.is_numeric_dtype(s)
