@@ -37,7 +37,15 @@ from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
 from natex.rdd.evidence import Design, conclude, examine, place
-from natex.rdd.roles import copies, groupings, not_measured, one_measure, units, variable
+from natex.rdd.roles import (
+    copies,
+    groupings,
+    not_measured,
+    numbers_rows,
+    one_measure,
+    units,
+    variable,
+)
 from natex.rdd.search import ALPHA, Boundary, Search, corrected, search_across, search_along
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
@@ -275,10 +283,11 @@ def enumerate_role_configs(
     rdd: every treatment (the declared ones, else the bound one and every 0/1 column) x
     every running variable alone, x pairs of the first ``MOST_PAIRED`` of them, x all of
     them together. A variable that is missing in most rows is only searched alone: together
-    with others it would cost them these rows. did: every treatment x every profiled
-    ``(unit, time)`` panel with one row per unit and time (groups of rows only when there is
-    no such panel). The outcome is the bound spec's unless the candidate uses that column in
-    another role.
+    with others it would cost them these rows. So is one that may only number the rows
+    (:func:`natex.rdd.roles.numbers_rows`): in a file sorted by treatment it would leave the
+    others nothing to decide. did: every treatment x every profiled ``(unit, time)`` panel with
+    one row per unit and time (groups of rows only when there is no such panel). The outcome is
+    the bound spec's unless the candidate uses that column in another role.
 
     ``roles`` maps columns to their declared role (a prep plan's ``column_roles``);
     ``known_outcomes`` are further declared outcomes (default: the bound spec's). A
@@ -288,10 +297,10 @@ def enumerate_role_configs(
     What cannot be a running variable or a treatment is listed with the reason in the
     returned role-space dict: calendar time and treatments that are a global step in it
     (:func:`mechanical_step_column`, issue #52: everything before is compared with
-    everything after) unless it is a date of birth or declared as running variable; ids
-    and record numbers; copies of another column; what all rows share on a date, unless both
-    the treatment and the running variable do. The bound configuration from
-    :func:`enumerate_configs` is not filtered here.
+    everything after) unless it is a date of birth or declared as running variable; ids;
+    copies of another column; what all rows share on a date, unless both the treatment and the
+    running variable do. The bound configuration from :func:`enumerate_configs` is not
+    filtered here.
     """
     if design not in _DESIGNS:
         raise ValueError(f"design must be one of {_DESIGNS}, got {design!r}")
@@ -329,11 +338,13 @@ def enumerate_role_configs(
             treatments.append(t)
 
     forcing: list[str] = []
+    numbers: list[str] = []  # of the rows, perhaps
     for z in dict.fromkeys([*(c for c, role in roles.items() if role == "forcing"),
                             *profile.forcing_candidates]):
         if z not in df.columns or z in treatments or not pd.api.types.is_numeric_dtype(df[z]):
             continue
-        label = not_measured(z, df[z].to_numpy(dtype=float, na_value=np.nan))
+        x = df[z].to_numpy(dtype=float, na_value=np.nan)
+        label = not_measured(z, x)
         if z in time_cols:
             leave_out(z, "forcing", "time-like column: calendar time is a before/after "
                       "contrast, not a scannable running variable")
@@ -345,15 +356,16 @@ def enumerate_role_configs(
         elif label is not None and roles.get(z) != "forcing":
             leave_out(z, "forcing", label)
         else:
-            forcing.append(z)
+            (numbers if roles.get(z) != "forcing" and numbers_rows(x) else forcing).append(z)
     for c in profile.columns:
-        if c.is_numeric and c.name in profile.not_scanned and c.name not in forcing:
+        if c.is_numeric and c.name in profile.not_scanned and c.name not in (*forcing, *numbers):
             leave_out(c.name, "forcing", profile.not_scanned[c.name])
     if design in ("auto", "rdd") and forcing:
         table = build_table(df[forcing])
         for z, kept in copies([variable(table, df, z) for z in forcing]).items():
             forcing.remove(z)
             leave_out(z, "forcing", f"the same variable as {kept!r}, rounded or rescaled")
+    forcing += numbers  # the rows of a file sorted by age number no copy of the age
 
     shared = profile.shared(roles)
     along = {t: [z for z in forcing if z != t and (
@@ -372,7 +384,7 @@ def enumerate_role_configs(
     out: list[DesignCandidate] = []
     for t in treatments if design in ("auto", "rdd") else []:
         singles = along[t]
-        full = [z for z in singles if df[z].notna().mean() > 0.5]
+        full = [z for z in singles if z not in numbers and df[z].notna().mean() > 0.5]
         sets = [[z] for z in singles]
         sets += [list(pair) for pair in combinations(full[:MOST_PAIRED], 2)]
         if len(full) > 2:
@@ -630,7 +642,7 @@ class _Discontinuities:
                 others += [name] if not words else []
                 continue
             y = self._column(name)
-            if name == category or not_measured(name, y):
+            if name == category or not_measured(name, y) or numbers_rows(y):
                 continue
             if words:
                 repeats[name] = words[0]
@@ -919,9 +931,11 @@ def discover(
             return c, f"{c.treatment}: {reason}"
         why = {}
         for z in c.forcing:
+            x = frame[z].to_numpy(dtype=float, na_value=np.nan)
+            alone = "may only number the rows, so it is searched alone"
             reason = barred.get((z, "forcing")) or (
-                "a declared outcome" if z in declared else None) or not_measured(
-                    z, frame[z].to_numpy(dtype=float, na_value=np.nan)) or _cannot_decide(
+                "a declared outcome" if z in declared else None) or not_measured(z, x) or (
+                    alone if len(c.forcing) > 1 and numbers_rows(x) else None) or _cannot_decide(
                         z, c.treatment, shared)
             if reason is not None and roles.get(z) != "forcing":
                 why[z] = reason

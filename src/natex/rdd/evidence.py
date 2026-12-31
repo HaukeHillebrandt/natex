@@ -17,6 +17,7 @@ effect must never make a design less credible.
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
@@ -24,7 +25,7 @@ import pandas as pd
 from scipy import stats
 
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
-from natex.rdd.roles import one_measure, steady
+from natex.rdd.roles import numbers_rows, one_measure, steady
 from natex.rdd.search import ALPHA, Boundary
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
@@ -144,13 +145,16 @@ def _counted(b: Boundary) -> tuple[np.ndarray, float]:
 def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
-    Two signs. Treated and untreated rows are pushed apart, so that few rows are left near
+    Three signs. The variable numbers the rows, which a file sorted by treatment does. Treated
+    and untreated rows are pushed apart, so that few rows are left near
     the cutoff. Or the number of rows jumps: if the running variable were a result of a
     treatment given at random, a treated share that jumps from a to b could only come from
     one of the two groups starting or ending there, which changes the number of rows by
     (1 - a) / (1 - b) or a / b. Only a number of rows that clearly does neither, or a rule
     without exceptions, shows that the variable came first.
     """
+    if any(numbers_rows(v.values) for v in b.running):
+        return "it numbers the rows in their order, as in a file that was sorted by the treatment"
     x, c = _counted(b)
     for x in [x] if len(b.running) == 1 else [x, _along_the_line(b)]:
         still = steady(x, unit)
@@ -246,7 +250,8 @@ def _objection(d: Design) -> tuple[str, str] | None:
                         f"above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
     if d.doubt is not None:
         return "inconclusive", (
-            f"but {result}: {d.doubt}. Declare {names} as running variable{'s' * many} if "
+            f"but {result}: {d.doubt}. Declare {names} as running variable{'s' * many} "
+            f"(natex discover --forcing {shlex.quote(','.join(d.running))}) if "
             f"{'they were' if many else 'it was'} measured before the treatment")
     moved = [k for k, v in d.balance.items() if v["p_corrected"] <= ALPHA]
     if moved:

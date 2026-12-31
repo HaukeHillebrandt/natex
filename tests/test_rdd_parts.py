@@ -8,7 +8,15 @@ import pytest
 
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import _apart, place
-from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
+from natex.rdd.roles import (
+    copies,
+    determined,
+    groupings,
+    not_measured,
+    numbers_rows,
+    steady,
+    units,
+)
 from natex.rdd.search import _surface, corrected, search_across, search_along
 from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import Variable, build_table
@@ -37,7 +45,9 @@ def test_labels_and_record_numbers_measure_nothing():
     assert "identifier" in not_measured("student_id", mixed)
     for name in ("zip", "distid", "zipcode", "statefips", "county"):  # from published tables
         assert "identifier" in not_measured(name, rng.integers(100, 200, 200).astype(float))
-    assert "record number" in not_measured("x", count)
+    assert numbers_rows(count) and numbers_rows(count + 1001)
+    for values in (count - 100, mixed, np.repeat(count, 2), count / 2):
+        assert not numbers_rows(values)
     for name, values in (("points", mixed), ("age", rng.integers(18, 80, 200).astype(float)),
                          ("income", np.sort(rng.normal(size=200))),
                          ("pop", np.round(1000 * 1.01 ** count))):  # a town that grows
