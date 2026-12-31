@@ -803,17 +803,20 @@ def pile_axes(plt, title: str, item: dict, at: str, rows: str = "rows"):
 def support_figure(
     table: ColumnTable, f: Finding, out_dir: str | Path, stem: str = "support"
 ) -> FigurePaths | None:
-    """Placebo raincloud and sensitivity to the window, each if there is one; None without
-    either."""
+    """Placebo raincloud, sensitivity to the window, and the treatment behind a size per unit, each
+    if there is one; None without any."""
+    from natex.sweep.per_unit import draw_treatment  # it needs this module
+
     t = f.test
     v = table[t.target] if t.target in table else None
     if t.kind == "jump" and "counts" in f.evidence:  # numbers of rows are compared as ratios
         v = column("", [], "log10")
     fake = _compared(f, v)[0]
     widths = {m: w for m, w in sorted((f.evidence.get("widths") or {}).items()) if np.isfinite(w)}
-    if fake.size < 3 and len(widths) < 2:
+    treated = "treatment" in f.evidence
+    if fake.size < 3 and len(widths) < 2 and not treated:
         return None
-    ratios = [1.5] * (fake.size > 0) + [1.0] * (len(widths) >= 2)
+    ratios = [1.5] * (fake.size > 0) + [1.0] * (len(widths) >= 2) + [1.0] * treated
     plt = mpl()
     with plt.rc_context(STYLE):
         fig, axes = plt.subplots(1, len(ratios), figsize=(10.4, 2.5), width_ratios=ratios,
@@ -821,10 +824,18 @@ def support_figure(
         try:
             fig.subplots_adjust(left=0.085, right=0.985, bottom=0.2, top=0.8, wspace=0.24)
             axes = list(axes[0])
+            if treated:
+                draw_treatment(axes.pop(), f, table.rows_are)
             if fake.size:
                 _elsewhere(fig, axes.pop(0), f, v)
             if axes:
                 _other_widths(axes[0], f, v, widths)
+            if treated:  # one more picture leaves less room for the titles
+                fig.set_figheight(2.9)
+                fig.subplots_adjust(top=0.74, wspace=0.32)
+                for ax, part in zip(fig.axes, ratios, strict=True):
+                    ax.set_title(textwrap.fill(ax.get_title("left"), int(105 * part / sum(ratios))),
+                                 loc="left", color=SOFT_INK, pad=16)
             return store(fig, out_dir, stem)
         finally:
             plt.close(fig)

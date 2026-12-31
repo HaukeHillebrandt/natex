@@ -83,6 +83,7 @@ from natex.sweep.findings import (
     switches,
 )
 from natex.sweep.local import local_fit, pick_bandwidth
+from natex.sweep.per_unit import add_per_unit, is_treatment
 from natex.sweep.refusals import (
     INSTEAD,
     NO_ANSWER,
@@ -1065,7 +1066,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if not mine:
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
-        switch = next((f for f in mine if f.test.clear and switches(table, f)), None)
+        switch = next((f for f in mine if f.test.clear and (
+            switches(table, f) or is_treatment(table, f, e.given))), None)
         if switch is not None and one_sided(
                 table if e.lead.design != "within" else table.within(e.lead.group), switch):
             words = switch_words(table, switch).removeprefix("That is ").removesuffix(".")
@@ -1093,6 +1095,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             g = next(g for (owner, _), g in zip(picks, own) if owner is e)
             title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0])
             lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
+        add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     return sorted(findings, key=lambda f: (not f.test.clear, GRADES.index(f.grade),

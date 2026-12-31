@@ -104,6 +104,8 @@ class Variable:
     other: str | None = None  # what 0 stands for in a column with two values, if not for "no"
     top: float | None = None  # 1 or 100 for shares and percentages: no value can be larger
     base: float | None = None  # what the table holds are logarithms to this base
+    pairs: dict[str, tuple[float, float]] = field(default_factory=dict)  # columns of two numbers
+    # that this yes/no column stands for: their value where it is 0, and where it is 1
 
     @property
     def n(self) -> int:
@@ -763,6 +765,7 @@ def build_table(
         if twin is not None:
             if v.key != twin.key:
                 twin.aliases.append(v.key)
+                twin.pairs.update(v.pairs)
             return
         seen[sig] = v
         table.variables.append(v)
@@ -844,7 +847,8 @@ def build_table(
                 key = name if plain else f"{name} = {format_number(levels[1])}"
                 later_one = one_is_later(name) if plain else is_calendar_counter(name, v) or None
                 add(Variable(key, name, "binary", flag, "flag", after=later_one,
-                             other=None if plain else format_number(levels[0])))
+                             other=None if plain else format_number(levels[0]),
+                             pairs={} if plain or later_one else {name: tuple(levels.tolist())}))
                 continue
             if is_calendar_counter(name, number):
                 dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
@@ -1013,6 +1017,7 @@ def _set_copies_aside(table: ColumnTable, keep) -> None:
             table.copies[name] = (original, by_key[name].values, by_key[original].values)
     for name, opposite in found.opposites.items():
         by_key[opposite].aliases.append(name)
+        by_key[opposite].pairs.update({k: pair[::-1] for k, pair in by_key[name].pairs.items()})
     table.products = found.products
     gone = {*found.reasons, *found.opposites}
     # earlier values and changes are missing at the start: that says nothing about anybody

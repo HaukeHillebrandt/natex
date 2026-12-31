@@ -168,6 +168,11 @@ class Step:
         return f"for every {self.much} by which {self.amount.key} goes {'up' if self.up else 'down'}"
 
     @property
+    def more(self) -> str:
+        """"1000 more", "dollar less"."""
+        return f"{self.much} {'more' if self.up else 'less'}"
+
+    @property
     def with_it(self) -> str:
         """"With minwage up by 1"."""
         if self.twice:
