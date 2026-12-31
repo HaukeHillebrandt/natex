@@ -15,7 +15,6 @@ import numpy as np
 import pandas as pd
 
 from natex.data.levels import in_other_words
-from natex.data.parse import are_dates
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.observational import comparable_rows
@@ -34,7 +33,6 @@ from natex.survey.families.common import (
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.columns import ColumnTable
 from natex.sweep.local import pick_bandwidth
-from natex.validate.density import lattice_step
 from natex.words import format_number
 
 MIN_PLACES = 3  # fewer cannot tell how the error of the plain comparison varies
@@ -44,9 +42,8 @@ MAX_OUTCOMES = 10  # a check takes a second or two; the intervals allow for ever
 STRAIGHT = 0.7  # part of the widest window without a visible bend that the places use
 ACROSS = "position across the cutoff"
 _CAVEAT = (
-    "The places lie at the cutoff; that their correction also holds for rows far from it is an "
-    "assumption, and the interval does not include the error of the learner that makes the "
-    "plain comparison."
+    "The jumps show the effect for those who follow the rule; for those who break it, it may be "
+    "another. The interval leaves out the error of the learner that makes the plain comparison."
 )
 
 
@@ -74,6 +71,14 @@ def _second(frame: pd.DataFrame, names: list[str], t: np.ndarray, x: np.ndarray)
     return max(told, key=told.get) if told else None
 
 
+def _evenly_spaced(values: np.ndarray) -> bool:
+    """Do most values lie one step apart, like points, months of birth or round sums? Those
+    repeat among strangers."""
+    gaps = np.diff(values)
+    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1] if gaps.size else gaps
+    return alike.max(initial=0) >= gaps.size / 2
+
+
 def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.ndarray,
                   rng: np.random.Generator) -> np.ndarray:
     """Five visits of one patient are one patient: keep one row of each, drawn at random.
@@ -85,12 +90,9 @@ def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.nd
     """
     groups = groupings(ColumnTable(len(frame), [], {}, []), frame, t, unit)
     values, spot, count = np.unique(x, return_inverse=True, return_counts=True)
-    step = 1 / 365.25 if are_dates(x) else lattice_step(x)
-    rough = step is not None and values.size >= np.subtract(
-        *np.quantile(values, [0.75, 0.25])) / step  # points and birthdays repeat among strangers
     if unit in frame.columns:
         ids = groups[0][1]
-    elif np.median(count) >= 2 and not rough:
+    elif np.median(count) >= 2 and not _evenly_spaced(values[count > 1]):
         ids = spot
     else:
         ids = next((g for _, g in groups if steady(x, g) is not None

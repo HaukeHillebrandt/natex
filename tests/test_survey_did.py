@@ -669,6 +669,42 @@ def test_take_up_is_searched_among_states_and_not_among_ages(numbers):
     assert k["effect_per_dose"] == pytest.approx(4, abs=1.2)
 
 
+def test_levels_of_states_that_come_back_every_year_are_no_noise():
+    """A law of the whole south is judged by how much the gap to the north moves in other years.
+    That states differ in their level, by far more than a year changes them, is no part of it."""
+    rng = np.random.default_rng(7)
+    state, year = np.repeat(np.arange(24), 16), np.tile(np.arange(1995, 2011), 24)
+    law = ((state < 12) & (year >= 2003)).astype(int)
+    d = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": year, "law": law,
+                      "region": np.where(state < 12, "south", "north")})
+    noise = rng.normal(size=len(d))
+    p = {}
+    for spread in (0, 10):  # the same table, without and with differences between the states
+        d["wage"] = (30 + spread * np.linspace(-1, 1, 24)[(state * 7) % 24] + 1.5 * law
+                     + noise).round(3)
+        pair, = [x for x in run_family(d, "did").diagnostics["pairs"] if x["kind"] == "level"]
+        assert pair["judged_by"] == "how much the gap moves in other periods"
+        p[spread] = pair["p_value"]
+    assert p[0] < 0.01 and p[10] == pytest.approx(p[0], rel=0.3)
+
+
+@pytest.mark.parametrize("seed", [17, 18, 24])
+def test_a_good_year_of_one_state_is_no_break(seed):
+    """Interviews without any policy. Every state has years of its own that last a while, so the
+    people asked in one state and year do not show how uncertain its average is."""
+    rng = np.random.default_rng(seed)
+    state, t = np.repeat(np.arange(24), 17 * 8), np.tile(np.repeat(np.arange(17), 8), 24)
+    d = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": 1990 + t})
+    for name in ("wage", "hours"):
+        own = rng.normal(size=(24, 17))
+        for j in range(1, 17):
+            own[:, j] = 0.6 * own[:, j - 1] + 0.8 * own[:, j]
+        d[name] = (30 + rng.normal(0, 1, 24)[state] + np.cumsum(rng.normal(0, 0.2, 17))[t]
+                   + 0.35 * own[state, t] + rng.normal(size=len(d))).round(3)
+    r = run_family(d, "did")
+    assert r.status == "null", r.reason
+
+
 def test_a_case_that_could_be_checked_comes_before_one_that_could_not():
     """Two things happened in the towns: rents jumped in the second year, by far, and fares in
     the fifth. Only for the fares are there years enough to see that the towns were not

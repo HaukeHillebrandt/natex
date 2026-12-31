@@ -12,6 +12,7 @@ import pytest
 
 from natex.data.parse import typed_frame
 from natex.intake.analyst import study
+from natex.iv.study import binned
 from natex.survey.families.iv import run_iv
 from natex.survey.registry import DeclaredInputs
 
@@ -49,7 +50,8 @@ def test_a_lottery_with_an_effect_is_credible_and_says_what_it_rests_on():
     assert k["n_estimation"] == 1200 and k["n_discovery"] == 0  # nothing had to be picked
     assert ("attended is 40 percentage points more common where won_lottery is 1 (first stage"
             in r.reason)
-    assert "None of the 5 other columns moves with won_lottery" in r.reason
+    assert "None of the 5 other columns clearly moves with won_lottery" in r.reason
+    assert "those whose attended changes with won_lottery" in r.diagnostics["caveats"][1]
     assert "No table can show that attended is the only way from won_lottery to math" in r.reason
     assert "would be enough to explain the result away" in r.reason
     # a direct effect of that size on math removes the significance and no more
@@ -189,10 +191,13 @@ def test_instruments_that_contradict_each_other_are_no_finding():
              treatment="college", outcomes=["log_wage"])
     assert r.status == "null"
     assert "contradict each other" in r.reason and "distance_km alone gives" in r.reason
+    # Not "so at least one of them reaches the outcome without the treatment": a letter that moves
+    # the old and a call that moves the young may both be right, about different people.
+    assert "or they move different people, for whom" in r.reason
     assert set(r.diagnostics["each_instrument"]) == {"lottery", "distance_km"}
     fine = _run(_distance(np.random.default_rng(10), by_wealth=0), ["lottery", "distance_km"],
                 treatment="college", outcomes=["log_wage"])
-    assert fine.status == "design" and "The instruments agree about" in fine.reason
+    assert fine.status == "design" and "The instruments do not contradict each other" in fine.reason
 
 
 def test_two_good_instruments_and_many_outcomes_do_not_contradict_each_other():
@@ -244,6 +249,20 @@ def _trial(rng, n=2000):
                        "score": attended + 0.7 * talent + rng.normal(size=n)})
     columns = {f"arm_{a}": (arm == a).astype(int) for a in ("control", "letter", "call")}
     return df.assign(**columns, arm=arm)
+
+
+def test_several_instruments_are_drawn_with_a_direction_and_an_interval():
+    """Before: a multiple correlation, which is never below zero and had no interval, so every
+    column of the table seemed to move a little with the arms."""
+    art, df = {}, _trial(np.random.default_rng(5))[["age", "attended", "arm", "score"]]
+    r = _run(df.assign(debt=-df.score), ["arm"], art=art, treatment="attended",
+             outcomes=["score", "debt"])
+    assert r.status == "credible", r.reason
+    moved = {m["name"]: m for m in art["moved"]}
+    assert set(moved) == {"attended", "score", "age"}
+    assert all(m["low"] < m["r"] < m["high"] for m in moved.values())
+    assert moved["age"]["low"] < 0 < moved["age"]["high"] and moved["score"]["low"] > 0
+    assert moved["attended"]["r"] ** 2 == pytest.approx(r.key_numbers["partial_r2"])
 
 
 def test_the_arms_of_a_trial_may_be_spread_over_columns():
@@ -365,7 +384,58 @@ def test_judges_are_an_instrument_as_names_and_as_numbers(as_text):
     assert r.key_numbers["n_groups"] == 30 and r.key_numbers["ar_ci_low"] < -1 < r.key_numbers["ar_ci_high"]
     assert "the other rows of the same judge" in r.reason
     assert art["first_stage"]["x"].size == 30  # one dot per judge
+    assert art["instruments"] == ["judge"]
     assert (art["first_stage"]["label"][0].startswith("J")) == as_text
+
+
+def test_a_dot_is_a_county_only_if_the_county_has_one_rainfall():
+    """Rain that changes from year to year was drawn as one average per county: a cloud in the
+    middle of a long line."""
+    rng = np.random.default_rng(3)
+    county = np.repeat(np.arange(40), 25)
+    once, yearly, crop = rng.normal(size=40)[county], rng.normal(size=1000), rng.normal(size=1000)
+    assert binned(once, once + crop, county)["x"].size == 40
+    dots = binned(yearly, yearly + crop, county)
+    assert dots["x"].size == 20 and np.ptp(dots["x"]) > 3
+    assert np.mean((dots["low"] < dots["x"]) & (dots["x"] < dots["high"])) >= 0.8  # the truth
+    # A law is there or not, whether states keep it or start with it: two dots, not 40 on two lines.
+    kept = (county < 15).astype(float)
+    started = (np.tile(np.arange(25), 40) >= rng.integers(5, 20, 40)[county]).astype(float)
+    for law in (kept, started):
+        assert binned(law, crop, county)["x"].tolist() == [0, 1]
+
+
+def test_yes_and_no_stay_yes_and_no_in_the_figure():
+    """Before: compared within the year, a yes/no law was drawn at values between -0.3 and 1.2."""
+    rng = np.random.default_rng(8)
+    state, year = np.repeat(np.arange(40), 25), np.tile(np.arange(1990, 2015), 40)
+    law = (year >= rng.integers(1992, 2030, 40)[state]).astype(int)
+    talent, boom = rng.normal(size=1000), np.cumsum(rng.normal(size=25))[year - 1990]
+    school = 1.2 * law + talent + boom + rng.normal(size=1000)
+    df = pd.DataFrame({"state": [f"s{i}" for i in state], "year": year, "law": law,
+                       "school": school, "wage": school + talent + boom + rng.normal(size=1000)})
+    art = {}
+    r = _run(df, ["law"], art=art, treatment="school", outcomes=["wage"], time="year", unit="state")
+    assert r.diagnostics["level"]["within"] == "year"
+    dots = art["first_stage"]
+    assert dots["x"].tolist() == [0, 1]
+    assert np.diff(dots["mean"]) == pytest.approx(np.diff(dots["line"][1]))  # the effect in a year
+    assert abs(np.diff(dots["mean"])[0] - 1.2) < 0.4 < abs(school[law == 1].mean() -
+                                                           school[law == 0].mean() - 1.2)
+
+
+def test_the_arms_of_villages_are_drawn_by_arm():
+    """Before: one dot per village, twenty of them on top of each other for each arm."""
+    rng = np.random.default_rng(12)
+    village = np.repeat(np.arange(48), 25)
+    arm, talent = np.array(["none", "letter", "call"])[village % 3], rng.normal(size=1200)
+    took = np.select([arm == "letter", arm == "call"], [1.0, 1.8]) + talent + rng.normal(size=1200) > 1
+    df = pd.DataFrame({"village": [f"v{i}" for i in village], "arm": arm, "took": took.astype(int),
+                       "score": took + talent + rng.normal(size=1200)})
+    art = {}
+    r = _run(df, ["arm"], art=art, treatment="took", outcomes=["score"])
+    assert r.key_numbers["n_groups"] == 48
+    assert art["first_stage"]["label"].tolist() == ["none", "letter", "call"]
 
 
 def test_a_measured_treatment_needs_no_yes_no_column():
@@ -388,8 +458,10 @@ def test_arms_of_a_trial_are_encoded():
     push = np.select([arm == "letter", arm == "call"], [0.8, 1.4], 0.0)
     took = (push + u + rng.normal(size=1500) > 0.8).astype(int)
     df = pd.DataFrame({"saved": 1.5 * took + u + rng.normal(size=1500), "enrolled": took, "arm": arm})
-    r = _run(df, ["arm"], treatment="enrolled", outcomes=["saved"])
+    art = {}
+    r = _run(df, ["arm"], art=art, treatment="enrolled", outcomes=["saved"])
     assert r.status == "credible", r.reason
+    assert art["instruments"] == ["arm"]  # in the title of the figure
     assert len(r.diagnostics["selected"]) == 2 and r.key_numbers["j_p"] is not None
     # Before: "where arm predicts one standard deviation more of enrolled". Now from the arm with
     # the least of it to the arm with the most.
@@ -398,7 +470,7 @@ def test_arms_of_a_trial_are_encoded():
                                "where arm is call instead of control (first stage F = ")
     direct = r.key_numbers["direct_effect_to_explain"]
     assert f"a direct effect of {direct:.2g} where arm is call instead of control" in r.reason
-    assert "The values of arm agree about the effect (p = " in r.reason
+    assert "The values of arm do not contradict each other (p = " in r.reason
     assert "None of" not in r.reason and "to check arm against" in r.reason
 
 
@@ -497,7 +569,12 @@ def test_an_instrument_with_a_national_part_is_compared_within_the_year():
     people = _years(rng, rain, 18, 200, own=1.0, pull=0.6)
     r = _run(people, ["law"], **OVER_TIME)
     assert r.status == "inconclusive" and "differs from one year to another" in r.reason
+    assert "Declare year as the time column to compare only rows of the same year" in r.reason
     assert _run(people, ["law"], time="year", **OVER_TIME).diagnostics["level"]["within"] == "year"
+    # A year of birth has to be held fixed as well, but it is no clock of the table.
+    r = _run(people.rename(columns={"year": "birth_year"}), ["law"], **OVER_TIME)
+    assert r.status == "inconclusive" and "among rows with the same birth_year it is" in r.reason
+    assert "as the time column" not in r.reason
 
 
 # ---------------------------------------------------------------------------------------
@@ -557,7 +634,7 @@ def test_a_second_program_that_the_offer_opens_is_no_consequence_of_the_first():
         assert r.status == "inconclusive" and "program = counselling moves with won" in r.reason
     # Where the offer only draws people from one to the other, the effect stands.
     r = _run(_two_programs(both_open=False), ["won"], **asked)
-    assert r.status == "credible" and "age does not move with won" in r.reason
+    assert r.status == "credible" and "age does not clearly move with won" in r.reason
     assert ("counselling becomes rarer where training becomes more common, so for some the "
             "alternative to training is counselling" in r.reason)
 
@@ -570,11 +647,11 @@ def test_other_ways_to_write_a_role_are_not_counted_among_the_other_columns():
     df["result"] = np.where(df.math.isna(), None, np.where(df.math > 55, "passed", "failed"))
     art = {}
     r = _run(df, ["won_lottery"], art=art, **DECLARED)
-    assert r.status == "credible" and "None of the 2 other columns moves" in r.reason, r.reason
+    assert r.status == "credible" and "None of the 2 other columns clearly moves" in r.reason, r.reason
     assert not {m["name"] for m in art["moved"]} & {"hours", "result", "result = passed"}
     r = _run(df.drop(columns="math"), ["won_lottery"], treatment="attended",
              outcomes=["result = passed"])
-    assert r.status == "credible" and "None of the 2 other columns moves" in r.reason, r.reason
+    assert r.status == "credible" and "None of the 2 other columns clearly moves" in r.reason, r.reason
 
 
 def test_outcomes_in_words_can_be_declared():
@@ -586,7 +663,7 @@ def test_outcomes_in_words_can_be_declared():
     df["status"] = np.where(works, "employed", rng.choice(["student", "idle"], 1200))
     asked = {"treatment": "attended", "outcomes": ["math", "result = passed", "status = employed"]}
     r = _run(df, ["won_lottery"], **asked)
-    assert r.status == "credible" and "age does not move with won_lottery" in r.reason, r.reason
+    assert r.status == "credible" and "age does not clearly move with won_lottery" in r.reason, r.reason
     r = _run(df, ["won_lottery"], **asked | {"outcomes": ["math", "result = passed"]})
     assert r.status == "inconclusive" and "from one status to another" in r.reason
     assert "If status is a consequence of attended, declare it as an outcome" in r.reason
@@ -697,7 +774,7 @@ def test_a_column_that_cannot_be_compared_has_not_passed_the_check():
     df["baseline"] = np.where(df.won_lottery == 1, score, np.nan)  # asked of winners only
     r = _run(df, ["won_lottery"], **DECLARED)
     assert r.status == "credible", r.reason
-    assert "None of the 5 other columns moves with won_lottery" in r.reason
+    assert "None of the 5 other columns clearly moves with won_lottery" in r.reason
     assert "baseline cannot be compared" in r.reason
     r = _run(df[["won_lottery", "attended", "math", "baseline"]], ["won_lottery"], **DECLARED)
     assert "no other column to check won_lottery against" in r.reason

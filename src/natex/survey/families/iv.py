@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -17,11 +18,13 @@ from natex.iv.study import (
     FirstStage,
     InstrumentStudy,
     Pair,
+    Relation,
     binned,
     hold_fixed,
     is_flag,
     never_both,
     one_by_one,
+    relate,
     repeats,
     study_instruments,
 )
@@ -65,14 +68,18 @@ def _estimate(pair: Pair, est: IVEstimate, tried: int = 1) -> str:
     return f"{tau} (95% interval {low} to {high}{allowing})"
 
 
-def _instruments(stage: FirstStage) -> tuple[str, str, str]:
-    """The instruments as the subject of a sentence, and the verbs that go with it: moves, was.
-    The arms of a trial are the one column arm."""
+def _names(stage: FirstStage) -> list[str]:
+    """The instruments as the table knows them: the arms of a trial are the one column arm."""
     names = [name.removesuffix(OTHER_ROWS) for name in stage.names]
     columns = [name.split(" = ")[0] for name in names]
-    known = [*dict.fromkeys(c if stage.arms or columns.count(c) > 1 else name
-                            for c, name in zip(columns, names, strict=True))]
-    return (_list(known), "moves", "was") if len(known) == 1 else (_list(known), "move", "were")
+    return [*dict.fromkeys(c if stage.arms or columns.count(c) > 1 else name
+                           for c, name in zip(columns, names, strict=True))]
+
+
+def _instruments(stage: FirstStage) -> tuple[str, str, str]:
+    """The instruments as the subject of a sentence, and the verbs that go with it."""
+    names = _names(stage)
+    return (_list(names), "moves", "was") if len(names) == 1 else (_list(names), "move", "were")
 
 
 def _step(pair: Pair) -> str:
@@ -112,8 +119,8 @@ def _limits(pair: Pair, explain: bool) -> str:
     z, moves, _ = _instruments(pair.stage)
     y, est = pair.outcome, pair.estimate
     checked, untested = len(pair.checked_columns), pair.untested_columns
-    text = (f"None of the {checked} other columns moves with {z}. " if checked > 1
-            else f"{pair.checked_columns[0]} does not move with {z}. " if checked
+    text = (f"None of the {checked} other columns clearly moves with {z}. " if checked > 1
+            else f"{pair.checked_columns[0]} does not clearly move with {z}. " if checked
             else f"The table has no other column to check {z} against. ")
     if again := pair.settled:
         one = len(again) == 1
@@ -130,7 +137,7 @@ def _limits(pair: Pair, explain: bool) -> str:
                  f"{left[0] if one else 'one of these'}. ")
     if est.j_p is not None:
         who = f"values of {z}" if moves == "moves" else "instruments"
-        text += f"The {who} agree about the effect ({_p(pair.j_q)}). "
+        text += f"The {who} do not contradict each other ({_p(pair.j_q)}). "
     text += f"No table can show that {pair.treatment} is the only way from {z} to {y}"
     if explain:
         text += (f": a direct effect of {size_text(pair.explains_away, pair.y_flag)} {_step(pair)} "
@@ -143,10 +150,6 @@ def _limits(pair: Pair, explain: bool) -> str:
 # judging one treatment and one outcome
 # ---------------------------------------------------------------------------------------
 
-_REFUTED = ("That an instrument works only through the treatment can be refuted, as here, but "
-            "never proven.")
-
-
 def _other_arms(pair: Pair, others: pd.DataFrame) -> tuple[list[str], str]:
     """The moved columns that nobody has together with an instrument, and what to do about them."""
     names = [name for name in pair.stage.names if name in others]
@@ -157,8 +160,10 @@ def _other_arms(pair: Pair, others: pd.DataFrame) -> tuple[list[str], str]:
                   "instruments." if arms else "")
 
 
-def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str]) -> str:
-    """What else the instruments move, what remains when it is held fixed, and what to do."""
+def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str],
+           clocks: set[str]) -> str:
+    """What else the instruments move, what remains when it is held fixed, and what to do. A
+    date of birth is one of the ``times``, but none of the ``clocks`` of the table."""
     t, y = pair.treatment, pair.outcome
     z, moves, was = _instruments(pair.stage)
     # Years and villages set rows apart; an income is something that could be moved.
@@ -185,7 +190,7 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
         held = hold_fixed(pair, others[[*apart, *columns]], study.strata)
         text += f"; {how} " + (f"it is {_estimate(pair, held)}" if np.isfinite(held.tau) else
                                f"{z} no longer varies")
-    if study.within is None and (clock := next((c for c in apart if c in times), None)):
+    if study.within is None and (clock := next((c for c in apart if c in clocks), None)):
         text += f". Declare {clock} as the time column to compare only rows of the same {clock}"
     arms, hint = _other_arms(pair, others)
     # a village is no consequence of anything, but passed or failed could be
@@ -218,9 +223,9 @@ def _judge(
                  for name, e in one_by_one(pair).items()]
         return "null", (
             f"But {f'the values of {z}' if moves == 'moves' else 'the instruments'} contradict "
-            f"each other about the effect of {t} on {y} "
-            f"({_list(alone)}; {_p(pair.j_q)}), so at least one of them reaches {y} without {t}. "
-            + _REFUTED)
+            f"each other about the effect of {t} on {y} ({_list(alone)}; {_p(pair.j_q)}). Either one "
+            f"of them reaches {y} without {t}, or they move different people, for whom {t} does "
+            "different things. No single effect follows.")
     if pair.rivals:
         rivals, one = [*pair.rivals], len(pair.rivals) == 1
         both = "" if y in rivals else (f" A column that says yes to {'either' if one else 'any'} of them "
@@ -264,7 +269,8 @@ def _judge(
             return "null", (
                 f"But the effect of {t} on {y} would have to be at least {least}, and no yes/no "
                 f"treatment can do that to a column between {low} and {high}. There must be a "
-                f"second way from {z} to {y}, or {z} keeps some people from {t}. {_REFUTED}")
+                f"second way from {z} to {y}, or {z} keeps some people from {t}. That an instrument "
+                "works only through the treatment can be refuted, as here, but never proven.")
         return "inconclusive", (
             f"But the effect of {t} on {y} would have to be {_estimate(pair, est)}, at the very least "
             f"{least}: more than all the variation of {y} (standard deviation "
@@ -395,12 +401,16 @@ def run_iv(
     pair, status, text = min(judged, key=lambda j: (
         order[j[1]] if j[1] != "inconclusive" or j[0].q <= ALPHA else 3,
         -abs(j[0].stage.relation.r), j[0].q, j[0].estimate.ar_p))
-    text = text or _doubt(pair, others, study, times)
+    text = text or _doubt(pair, others, study, times, times & intake.profile.times())
     more = [f"{p.outcome} by {_estimate(p, p.estimate)}" for p, verdict, _ in judged
             if verdict == status == "credible" and p is not pair and p.treatment == pair.treatment]
     if more:
         text += f" {pair.treatment} also moves {_list(more)}."
     est = pair.estimate
+    if status in ("credible", "design"):
+        diagnostics["caveats"].append(
+            f"This is the effect for those whose {pair.treatment} changes with "
+            f"{_instruments(pair.stage)[0]}. For everybody else it may differ.")
     diagnostics.update(
         treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
         other_columns={"checked": len(pair.checked_columns),
@@ -435,7 +445,7 @@ def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFr
     label = (names[0] if plain and not names[0].endswith(OTHER_ROWS) else
              f"{pair.treatment} in the other rows of the same {source}" if plain else
              f"{pair.treatment} as predicted by {_instruments(stage)[0]}")
-    named = next((c for c in (study.level.column, source) if c in others
+    named = next((c for c in (source, study.level.column) if c in others
                   and not pd.api.types.is_numeric_dtype(others[c])), None)
     dots = None if named is None else others[named].to_numpy(dtype=object)
 
@@ -443,18 +453,30 @@ def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFr
         ok, m, _ = complete(study.strata, stage.x, others[column].to_numpy(dtype=float))
         x, v = m.T
         slope = np.cov(x, v)[0, 1] / x.var(ddof=1) if len(m) > 1 and np.ptp(x) > 0 else np.nan
+        if np.unique(stage.x[ok]).size < MANY_VALUES:
+            # Compared within a year, yes and no stay yes and no: rows move along the line.
+            x, v = stage.x[ok], v + slope * (stage.x[ok] - x)
         ends = np.array([x.min(), x.max()]) if len(m) else np.full(2, np.nan)
         return {**binned(x, v, pair.group[ok], None if dots is None else dots[ok]),
                 "ylabel": column, "line": (ends, v.mean() + slope * (ends - x.mean()))
                 if len(m) else (ends, ends)}
 
+    def along(v: np.ndarray, found: Relation) -> Relation:
+        """Several instruments are drawn as the treatment they lead to, which has a direction."""
+        return found if plain else replace(
+            relate(v, stage.x[:, None], pair.group, study.strata), p=found.p)
+
     role = {pair.treatment: "treatment", pair.outcome: "outcome"}
-    moved = [(pair.treatment, stage.relation), (pair.outcome, pair.relation),
-             *((name, relation) for name, relation in pair.checked.items()
-               if name in pair.related or not name.endswith("(any pattern)"))]
+    moved = [(name, along(others[name].to_numpy(dtype=float), found)) for name, found in (
+        (pair.treatment, stage.relation), (pair.outcome, pair.relation))]
+    for name, c in pair.checked.items():
+        if not name.endswith("(any pattern)"):
+            moved.append((name, along(c.values, c.relation)))
+        elif name in pair.related:
+            moved.append((name, c.relation))
     artifacts.update(
         estimate=pair.estimate, treatment=pair.treatment, outcome=pair.outcome,
-        instruments=names, xlabel=label, step=_step(pair), within=study.within,
+        instruments=_names(stage), xlabel=label, step=_step(pair), within=study.within,
         first_stage=panel(pair.treatment), reduced_form=panel(pair.outcome),
         moved=[{"name": name, "r": r.r, "low": r.low, "high": r.high, "p": r.p,
                 "role": role.get(name, "also moved" if name in pair.related else "not moved")}

@@ -233,7 +233,8 @@ def _by_date(
             continue
         dates, date = np.unique(when[rows], return_inverse=True)
         path = np.unique(date * (z.max() + 1) + z[rows], return_index=True)[1]  # in order of time
-        if path.size <= 1.05 * dates.size:
+        # a birthday that nobody shares has one value of anything
+        if path.size - dates.size <= 0.05 * np.count_nonzero(np.bincount(date) > 1):
             readings.append((dates.size, str(time), rows, date, rows[path]))
     if not readings:
         return None

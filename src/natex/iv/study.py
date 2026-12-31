@@ -144,7 +144,7 @@ class Pair:
     explains_away: float = _NAN  # a direct effect this large, per step, would explain it all
     outcome_sd: float = _NAN
     excess: str | None = None  # "impossible" or "unlikely": every compatible effect is that large
-    checked: dict[str, Relation] = field(default_factory=dict)  # every other variable
+    checked: dict[str, Check] = field(default_factory=dict)  # every other variable
     related: dict[str, float] = field(default_factory=dict)  # those that move too, corrected p
     # The same by table column. Of yes/no columns that nobody has together with the treatment,
     # rivals move the way it does, and people give up what stands in ``instead`` for it.
@@ -609,7 +609,7 @@ def _check_other_columns(
             if moved is not pair.instead:
                 pair.related[name] = float(q[name])
         aside = {pair.outcome, *pair.instead}
-        pair.checked = {name: c.relation for name, c in checks.items() if name not in aside}
+        pair.checked = {name: c for name, c in checks.items() if name not in aside}
         others = [c for name, c in checks.items()
                   if name not in aside and c.column not in {*own, source}]
         pair.checked_columns = list(dict.fromkeys(
@@ -667,9 +667,10 @@ def binned(
 ) -> dict[str, np.ndarray]:
     """Means of ``v`` along ``x`` with 95% intervals: one dot per value, per group, or per bin.
 
-    One dot per group (a county, a judge) when the instrument was handed out to
-    at most 60 groups; otherwise one per distinct value, or ``most`` equally
-    filled bins. Intervals count groups wherever a dot holds several of them.
+    One dot per value when there is a handful (with and without the law); one
+    per group (a county, a judge) when each of at most 60 groups has about one
+    ``x``; otherwise one per value again, or ``most`` equally filled bins.
+    Intervals count groups wherever a dot holds several of them.
     ``names`` labels the rows; a dot gets a label when all of its rows share it.
     """
     ok = np.isfinite(x) & np.isfinite(v)
@@ -677,9 +678,12 @@ def binned(
     if x.size == 0:
         return {name: np.empty(0) for name in ("x", "mean", "low", "high", "n", "label")}
     n_groups = int(group.max()) + 1
-    if n_groups <= 60 and n_groups < x.size:
+    levels = np.unique(x)
+    own = x - (np.bincount(group, x) / np.bincount(group))[group]  # what differs within groups
+    if (levels.size >= MANY_VALUES and n_groups <= 60 and n_groups < x.size
+            and own.var() <= 0.2 * x.var()):
         dot = group
-    elif (levels := np.unique(x)).size <= most:
+    elif levels.size <= most:
         dot = np.searchsorted(levels, x)
     else:
         edges = np.unique(np.quantile(x, np.linspace(0, 1, most + 1)[1:-1]))

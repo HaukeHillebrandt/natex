@@ -194,6 +194,20 @@ def test_a_value_shared_by_everybody_on_a_date_is_drawn_by_date():
     assert find_assignment(df, "world_price", unit="country").n_groups == 30
 
 
+def test_a_lottery_is_not_drawn_by_birthday():
+    """Two people share a birthday in 156 of 2,000 cases, and half of these pairs drew the same.
+    Counted among all 1,844 birthdays the other half looked like slips of the pen, so the offer
+    was called "the same for all rows with the same birthday"."""
+    rng = np.random.default_rng(5)
+    day = 1960 + rng.integers(0, 12_000, 2000) / 365.25
+    df = pd.DataFrame({"birthday": day, "won": rng.integers(0, 2, 2000)})
+    df["old_enough"] = (day < 1980).astype(int)
+    assert find_assignment(df, "won", times=["birthday"]).by_row
+    assert find_assignment(df, "old_enough", times=["birthday"]).n_groups < 5
+    df.loc[rng.choice(2000, 10), "old_enough"] = 0  # a few errors
+    assert find_assignment(df, "old_enough", times=["birthday"]).n_groups < 50
+
+
 def test_a_column_that_hardly_repeats_does_not_name_the_draws():
     # A change in unemployment had 563 values in 714 rows, and equal values never differed in a
     # rare rule. The rule was not drawn by the change in unemployment for all that.
