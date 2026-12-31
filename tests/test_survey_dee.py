@@ -217,7 +217,10 @@ def test_nobody_is_made_alike_in_something_that_the_grant_moves():
     df["region"] = rng.choice(["north", "south", "east"], len(df))
     r, _ = _run(df, _given(df, also=["training"]), treatment="grant", outcomes=["income"])
     assert r.status == "design", r.reason
-    assert "not made alike in training, because that may be an effect of grant" in r.reason
+    # the other possibility is no less real: with a trait that jumps by half a standard deviation
+    # the corrected effect was off by 0.6
+    assert ("Rows were not made alike in training, because that may be an effect of grant. If it is "
+            "not, it may be what moves income.") in r.reason
     assert r.diagnostics["alike_in"] == ["score", "distance", "mood", "region"]
 
 

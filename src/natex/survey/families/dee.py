@@ -205,7 +205,7 @@ def run_dee(
         reason += f" The {p.lost:.0%} of the rows that do not report {gaps} were left out."
     if also := [c for c in p.moved if c not in outcomes]:
         reason += (f" Rows were not made alike in {listed(also)}, because that may be an "
-                   f"effect of {treatment}.")
+                   f"effect of {treatment}. If it is not, it may be what moves {outcome}.")
     return FamilyResult(
         family="dee", status="design", reason=with_codes(reason, intake.read_as),
         key_numbers=key_numbers, diagnostics=diagnostics)
