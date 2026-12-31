@@ -83,10 +83,12 @@ directions. Cutoffs of single variables belong to the background, so a second va
 cannot find them again. Tried are all pairs of the first four running variables and all
 variables together.
 
-**A rule without exception** needs no background: the cutoff, or the straight boundary, is
-read off, and p is the chance that treated and untreated rows in random order separate that
-cleanly. Such a rule decides every row, so all other places of the same treatment are
-explained by it. When a score was rounded after the rule had been applied, the rows at the
+**A rule without exception** needs no background: the cutoff, or the straight boundary, is read
+off, and p is the chance that treated and untreated rows in random order separate that cleanly.
+Such a rule decides every row, so all other places of the same treatment are explained by it. A
+rule in several variables keeps only those it needs: the least important one is left out as
+long as a straight boundary still sorts every row, so that a rule in three scores does not
+swallow the outcome. When a score was rounded after the rule had been applied, the rows at the
 cutoff itself are a mixture (69.6 and 70.4 points are both 70 in the file); they are left out,
 which the caveats say. When two variables decide the treatment equally well, one may be a
 result of it: both are `inconclusive` until one is declared as running variable.
@@ -169,6 +171,9 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | by 80 points across an oblique line in two scores | 25% | 90% |
 | by 80 points in one corner, or inside a circle | 15%, 12% | 80%, 60% |
 
+A rule for the sum of three scores, among five columns, is found and an effect of one standard
+deviation noticed in 5 of 15 tables with 150 rows, 9 of 15 with 200 and 13 of 15 with 400.
+
 | At a known cutoff | 300 rows | 1000 rows |
 |---|---|---|
 | outcome without an effect reported as moved | 4% | 6% |
@@ -203,8 +208,10 @@ minute.
   most when the values are evenly spread and hardly ever when they are bell-shaped. A trial
   whose arms the result just separates passes for a design in 1 to 3% of tables with 60 rows,
   but in half of them (and up to 100 rows) if the result is evenly spread within each arm: that
-  looks exactly like a rule. Declaring outcomes, running variables and what was fixed before the
-  treatment settles all of this.
+  looks exactly like a rule. A boundary with exceptions that is only found with all columns
+  together also takes undeclared outcomes for running variables, so they are not measured.
+  Declaring outcomes, running variables and what was fixed before the treatment settles all
+  of this.
 * **The row count check** cannot tell in most tables with fewer than 300 rows, and often not
   where values are guessed. It accuses 22 to 30% of honest tables when the most common value
   lies right beside the cutoff.

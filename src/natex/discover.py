@@ -518,9 +518,9 @@ class _Discontinuities:
             return search_along(vs[0], t, unit, self.rng, self.replicas)
         known = {z: [b.cutoff for b in self.search(treatment, [z]).tests if b.p_value <= ALPHA]
                  for z in forcing}
-        rules = [b for (other, fewer), done in self.searches.items()
-                 if other == treatment and fewer < frozenset(forcing)
-                 for b in done.tests if b.decides and b.p_value <= ALPHA]
+        rules = [b for (other, _), done in self.searches.items() if other == treatment
+                 for b in done.tests if b.decides and b.p_value <= ALPHA
+                 and {v.key for v in b.running} <= set(forcing)]
         if rules:
             return Search(note=f"{place(rules[0])[0]} alone decides {treatment}, so nothing is "
                                "left for several variables together")

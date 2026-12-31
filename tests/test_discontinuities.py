@@ -275,6 +275,20 @@ def test_the_design_with_the_clearest_effect_speaks_first(tmp_path):
     assert found.reason.startswith("subsidy drops at income = 30 ")
 
 
+def test_a_rejected_rule_speaks_before_the_places_that_it_explains(tmp_path):
+    """The rows of this table chose their side of a rule in two scores. The report spoke of the
+    outcome instead, along which the treated share rises because the treatment works."""
+    rng = np.random.default_rng([0, 120, 2, 8])
+    scores = rng.uniform(40, 100, (120, 2)).round(1)
+    award = (scores.sum(axis=1) >= 150).astype(int)
+    df = pd.DataFrame(scores, columns=["reading", "maths"]).assign(
+        award=award, later=(0.02 * scores.sum(axis=1) + award + rng.normal(size=120)).round(2),
+        age=rng.normal(17, 1, 120).round(2))
+    found = look(df, tmp_path)
+    assert found.status == "null" and "rows may have chosen their side" in found.reason
+    assert [d["running"] for d in found.diagnostics["designs"]] == [["reading", "maths"], ["later"]]
+
+
 def test_the_treatment_in_other_words_is_no_effect(tmp_path):
     """The amount of a grant (0 for everybody without it), its label and the reversed column
     jump with it. None of them is a result, and none is a second treatment."""
@@ -437,6 +451,22 @@ def test_rules_with_two_edges_or_two_variables(rule, where, tmp_path):
     usable = [d["where"] for d in found.diagnostics["designs"] if d["status"] in USABLE]
     assert re.search(where, " ".join(usable)), usable
     assert not any("unrelated" in place for place in usable)  # the same rule, not another one
+
+
+def test_a_rule_in_three_columns_leaves_the_outcome_to_be_measured(tmp_path):
+    """Three scores are only searched together with all other columns. The outcome passed for a
+    fourth part of the rule, so that there was nothing left to compare."""
+    rng = np.random.default_rng(3)
+    scores = rng.uniform(40, 100, (400, 3)).round(1)
+    award = (scores.sum(axis=1) >= 225).astype(int)
+    df = pd.DataFrame(scores, columns=["reading", "maths", "science"]).assign(
+        award=award, later=(2 * award + rng.normal(size=400)).round(2),
+        age=np.where(np.arange(400) % 10 == 0, np.nan, rng.normal(17, 1, 400).round(2)))
+    found = look(df, tmp_path)
+    best = found.diagnostics["designs"][0]
+    assert found.status == "credible" and found.diagnostics["headline_outcome"] == "later"
+    assert set(best["running"]) == {"reading", "maths", "science"}
+    assert best["n_rows"] == 400  # a gap in the age costs nothing
 
 
 # -- what decides the verdict ---------------------------------------------------------------

@@ -143,6 +143,7 @@ def _sorted_anyway(z: np.ndarray, side: np.ndarray, rng: np.random.Generator) ->
     because bell-shaped groups in their place overlap.
     """
     z = z[:, np.ptp(z, axis=0) > 0]
+    z = z / z.std(axis=0)
     part = min(1.0, MOST_ROWS / side.size)  # fewer rows are only easier to sort
     groups = [(g.mean(axis=0), np.cov(g.T), max(MIN_SIDE, round(part * len(g))))
               for g in (z[~side], z[side])]
@@ -169,7 +170,8 @@ def _maybe_a_result(
     without exceptions, shows that the variable came first.
 
     A rule in several columns needs another question. Its boundary was drawn where the rows
-    left room for it, which says nothing about how common rows are there.
+    left room for it, which says nothing about how common rows are there. The question is
+    asked about all columns among which the rule could choose.
     """
     x, c = _counted(b)
     still = steady(x, unit)
@@ -178,9 +180,10 @@ def _maybe_a_result(
         x, rows = still, np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]
     rows = rows[np.isfinite(x[rows])]
     if b.rule and len(b.running) > 1:
-        z = np.stack([v.values[rows] for v in b.running], axis=1) / b.scale
+        z = np.stack([v.values[rows] for v in b.offered or b.running], axis=1)
+        full = np.isfinite(z).all(axis=1)
         return ("two groups that merely differ as much in these columns could be sorted without "
-                "exception, too") if _sorted_anyway(z, x[rows] >= c, rng) else None
+                "exception, too") if _sorted_anyway(z[full], x[rows][full] >= c, rng) else None
     x = stretches(x[rows], c)
     if x.size < TELLING:
         return f"{x.size} {'rows' if still is None else 'units'} are too few to tell which came first"
@@ -383,6 +386,8 @@ def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
                      default=(True, 1.0))
         # an exact rule that moves nothing is often a mere recoding of its running variable
         size = abs(b.above - b.below) if d.yes_no else 0.0
-        return RANK[d.status], nothing_to_see, effect, b.rule, -size, b.p_corrected, d.where
+        explained = d.rule is not None  # by another place, which should be the one to speak
+        return (RANK[d.status], explained, nothing_to_see, effect, b.rule, -size, b.p_corrected,
+                d.where)
 
     return sorted(designs, key=order)

@@ -77,6 +77,7 @@ class Boundary:
     center: np.ndarray  # a point on it, one value per running variable
     decides: bool = False  # a rule for the whole table: no other place can add to it
     mixed: np.ndarray | None = None  # rows at the cutoff itself, treated and not: no side
+    offered: tuple[Variable, ...] = ()  # columns searched together, when the rule needs fewer
     p_corrected: float = float("nan")  # over all configurations, set by the caller
     p_sharp_corrected: float = float("nan")  # over the columns tried for the treatment
 
@@ -586,6 +587,14 @@ def search_across(
     straight = plane(zs, ts) if yes_no and group is None else None
     if straight is not None:
         normal, offset, llr, p = straight
+        needed = _needed(zs, ts, normal)
+        if len(needed) < d:
+            fewer = search_across([vs[j] for j in needed], t, unit, rng, replicas, k, known, groups)
+            if fewer.tests and fewer.tests[0].decides:
+                b = fewer.tests[0]
+                fewer.tests = [replace(b, p_value=max(p, b.p_value), p_sharp=max(p, b.p_sharp),
+                                       offered=tuple(vs))]
+                return fewer
         found = boundary(ok, offset * normal, normal, llr, (p, p), decides=True)
         if found is None:
             return Search([], n, "a rule decides the treatment, but on one side of it the "
@@ -681,6 +690,17 @@ def plane(z: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, float, float, float
     return (weight[1:] / size, -float(weight[0]) / size,
             -n * (share * np.log(share) + (1 - share) * np.log(1 - share)),
             float(min(1.0, np.exp(sortable - ways))))
+
+
+def _needed(z: np.ndarray, t: np.ndarray, normal: np.ndarray) -> list[int]:
+    """The columns that a rule needs. One after another is left out, the least important first,
+    as long as a straight boundary still sorts every row."""
+    use = list(range(z.shape[1]))
+    for j in np.argsort(np.abs(normal)):
+        fewer = [i for i in use if i != j]
+        if len(fewer) > 1 and plane(z[:, fewer], t) is not None:
+            use = fewer
+    return use
 
 
 def _boundary(
