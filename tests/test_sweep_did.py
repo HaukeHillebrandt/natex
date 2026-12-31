@@ -386,7 +386,7 @@ def test_thousands_of_counties_are_not_compared_with_each_other_again_and_again(
     """A table of 2,200 counties took a quarter of an hour, all of it for this one step."""
     rng = np.random.default_rng(0)
     county, year = np.repeat(np.arange(1500), 20), np.tile(np.arange(20.0), 1500)
-    y = rng.normal(size=year.size) + 3.0 * ((county < 2) & (year >= 12))
+    y = rng.normal(size=year.size) + 8.0 * ((county < 2) & (year >= 12))
     measured = []
     monkeypatch.setattr(did, "group_series",
                         lambda *a, _was=did.group_series, **k: measured.append(1) or _was(*a, **k))
