@@ -432,6 +432,29 @@ def test_placebo_windows_can_be_kept_clear_of_the_true_kink():
     assert np.isnan(on_it.estimate) and on_it.reason  # nothing on its other side
 
 
+def test_a_date_near_the_end_is_ranked_among_equally_short_windows():
+    """4 of 240 months lie after the date, so its slope change is far noisier than that of a
+    date with a full window: without any bend it won the ranking in 46 of 100 series."""
+    t, date, h = np.arange(240.0), 236.0, 118.0
+    shifted = np.linspace(12.0, 200.0, 40)
+    passed = {}
+    for bend in (0.0, 6.0):  # 0 or 14 standard errors
+        passed[bend] = 0
+        for seed in range(20):
+            y = 0.1 * t + bend * np.maximum(t - date, 0) + np.random.default_rng(seed).normal(size=240)
+            est = regression_kink(y, t, policy_kink=1.0, cutoff=date, bandwidth=h)
+            grid = placebo_kinks(y, t, shifted, bandwidth=h, true_cutoff=date)
+            passed[bend] += placebo_calibrated_p(est, grid) <= 0.05
+    assert passed[0.0] <= 2
+    assert passed[6.0] >= 18
+    # The second grid is the fit to the rows of the shorter windows: 118 values before, 4 after.
+    row, rows = grid.short.placebos[30], (t < shifted[30] + 4) & (t >= shifted[30] - 118)
+    direct = regression_kink(y[rows], t[rows], policy_kink=1.0, cutoff=shifted[30], bandwidth=h)
+    assert (row.estimate, row.se, row.n_used) == (direct.tau, direct.se, direct.n_used)
+    # A date in the middle has a full window itself, so nothing has to be shortened.
+    assert placebo_kinks(y, t, shifted, bandwidth=60.0, true_cutoff=120.0).short is None
+
+
 def test_exact_zero_placebos_count_as_no_change():
     """An exact schedule: nothing at the shifted cutoffs is the strongest contrast there is."""
     wage = np.arange(0.0, 100.0, 0.25)

@@ -218,6 +218,15 @@ not optional:
   contains the true kink sees that kink. With a bend of 0.3 standard deviations per step in
   120 steps, 25% of the placebo dates "rejected"; 9% did once every window kept to its own
   side, the same share as without any bend.
+  A date near the start or end of the data also needs its name there. It has few readings on
+  one side, so its `z` is far noisier than at a date with a full window: in 240 months of
+  pure noise 44, 24 and 12% of the series passed at 5% with 4, 8 and 24 months from the date
+  on. The grid then holds the placebo dates a second time with no more readings on a side
+  than the true cutoff has there (`grid.short`), and `placebo_calibrated_p` returns the
+  larger of the two p-values: 4 to 5% passed. The rank only asks whether the date stands out
+  from the others, and in a smooth curve one date is always bent the most: of 40 series that
+  grow by 22% a year, 39 passed with a date five years before the end, but only one in logs.
+  `natex survey --cutoff` also asks whether the series bends there at all (below).
   **Use at least 19 placebo positions**: with N evaluable
   placebos the calibrated p cannot go below `min_attainable_p = 1/(N+1)`, so a 7-placebo
   grid bottoms out at 0.125 and "0 of 7 reject" is the floor of the test, not evidence
