@@ -539,7 +539,7 @@ def build_table(
         split = split_cells(text)
         if split is not None:
             _, rows = split
-            counts = Counter(t for row in rows for t in set(row))
+            counts = Counter(t for row in rows for t in dict.fromkeys(row))  # a set has no order
         else:
             rows = [[t] for t in text]
             counts = Counter(text)
