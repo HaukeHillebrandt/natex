@@ -44,6 +44,17 @@ def test_one_treated_state():
     assert "s00" not in lead["donors"] and sum(lead["donors"].values()) > 0.9
 
 
+@pytest.mark.parametrize("name", ["time", "unit"])
+def test_the_outcome_may_be_a_time(name):
+    """The time a race took overwrote the years: "attempt to get argmax of an empty sequence"."""
+    df = _table()
+    as_wage = run_family(df, "sc")
+    outcome = as_wage.key_numbers["outcome"]
+    r = run_family(df.rename(columns={outcome: name}), "sc")
+    assert (r.status, r.key_numbers["outcome"]) == ("credible", name)
+    assert r.key_numbers["effect"] == as_wage.key_numbers["effect"]
+
+
 def test_every_treated_state_gets_its_own_mix_and_date():
     """They used to be averaged into one series that started with the first of them."""
     r = run_family(_table(starts=(1997, 2000, 2003), noise=0.2), "sc")

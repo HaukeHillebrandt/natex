@@ -13,7 +13,12 @@ from pydantic import BaseModel, model_validator
 from natex.data.files import read_table
 from natex.data.levels import in_numbers, in_other_words, made_from, other_values
 from natex.data.parse import (
-    code_text, counts_rows, is_calendar_counter, is_code, typed_frame,
+    code_text,
+    counts_rows,
+    is_calendar_counter,
+    is_code,
+    typed_frame,
+    with_columns,
 )
 
 MOST_VALUES = 10  # of a category among the controls; and at least 20 rows per value
@@ -208,7 +213,7 @@ class Dataset:
         drawn from the background to see what chance alone finds."""
         self.X  # what the background leaves out depends on the treatment: settle it here
         other = copy.copy(self)
-        other.df = self.df.assign(**{self.spec.treatment: values})
+        other.df = with_columns(self.df, {self.spec.treatment: values})
         return other
 
     def spread_ties(self, rng: np.random.Generator) -> Dataset:
@@ -237,7 +242,7 @@ class Dataset:
             return self
         other = copy.copy(self)
         other.__dict__.pop("X", None)
-        other.df = self.df.assign(**moved)
+        other.df = with_columns(self.df, moved)
         other.spread, other._recorded = tuple(moved), self
         return other
 

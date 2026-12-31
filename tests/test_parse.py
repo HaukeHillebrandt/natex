@@ -19,7 +19,7 @@ from natex.data.parse import (
     read_value,
     typed_frame,
 )
-from natex.data.spec import Dataset
+from natex.data.spec import Dataset, DatasetSpec
 from natex.intake.analyst import IntakeReport, study
 from natex.intake.profiler import profile
 from natex.survey.applicability import resolve_applicability
@@ -27,6 +27,7 @@ from natex.survey.registry import DeclaredInputs
 from natex.survey.runner import survey
 from natex.sweep.columns import build_table
 from natex.sweep.runner import _cutoffs
+from survey_helpers import run_family
 
 
 def _messy(n=60):
@@ -326,7 +327,12 @@ _MONTHS = pd.Series(pd.date_range("2018-03-01", periods=30, freq="MS").repeat(4)
     lambda m: m.dt.strftime("%b-%Y"), lambda m: m.dt.strftime("%m/%Y"),
     lambda m: m.dt.strftime("%d.%m.%Y"), lambda m: m.dt.strftime("%d/%m/%Y"),
     lambda m: m.dt.strftime("%m/%d/%Y"), lambda m: m.dt.strftime("%a %b %d %Y"),
-    lambda m: m.dt.strftime("%YM%m"),
+    lambda m: m.dt.strftime("%YM%m"), lambda m: m.dt.strftime("%Y:%m"),
+    lambda m: m.dt.strftime("%d%b%Y").str.upper(), lambda m: m.dt.strftime("%d%b%Y:%H:%M:%S"),  # SAS
+    lambda m: m.dt.strftime("%b%Y").str.upper(), lambda m: m.dt.strftime("%Y %b").str.upper(),
+    lambda m: m.dt.strftime("%b%y").str.upper(), lambda m: m.dt.strftime("%b %y"),
+    lambda m: m.dt.strftime("%m.%Y"), lambda m: m.dt.strftime("%m.%Y").astype(float),
+    lambda m: m.dt.strftime("%B 1st, %Y"), lambda m: m.dt.strftime("%Y\u5e74%m\u6708%d\u65e5"),
     lambda m: m.dt.year * 100 + m.dt.month, lambda m: (m.dt.year * 100 + m.dt.month).astype(str),
     lambda m: m.dt.year * 10_000 + m.dt.month * 100 + m.dt.day,
 ])
@@ -362,11 +368,21 @@ def test_dates_written_as_numbers_by_other_programs(name, spell):
     np.testing.assert_allclose(typed_frame(df)[0][name], clock.values)
 
 
+def test_a_day_without_a_year_is_no_month_of_a_year():
+    """"Mar 18" is a month of 2018 only where 18, 19 and 20 come with many months each."""
+    days = pd.Series(pd.date_range("2018-01-01", periods=300, freq="D")).dt.strftime("%b %d")
+    assert typed_frame(pd.DataFrame({"day": days, "party": days.str[:4] + "14"}))[1] == {}
+    weeks = pd.DataFrame({"week": [f"Week {i}" for i in range(100, 160)]})  # none of 2000 to 2059
+    assert typed_frame(weeks)[0]["week"].tolist() == list(range(100, 160))
+
+
 def test_numbers_that_are_no_dates_stay_numbers():
     rng = np.random.default_rng(3)
     df = pd.DataFrame({"zip": rng.integers(10101, 10130, 90), "price": rng.uniform(1, 9, 90),
                        "revenue": rng.integers(1_500_000_000, 1_700_000_000, 90),
-                       "steps": np.arange(90) * 30, "wage": 1800 + rng.integers(1, 99, 90) / 100})
+                       "steps": np.arange(90) * 30, "wage": 1800 + rng.integers(1, 99, 90) / 100,
+                       "rate": np.arange(90) % 12 + 1.2, "race": [f"Marathon{i}" for i in range(1930, 2020)],
+                       "weight": 1800 + np.arange(90) // 9 + (np.arange(90) % 9 + 1) / 10})
     assert not [v.key for v in build_table(df).of_kind("time")]
     days = pd.DataFrame({"date": np.arange(10775, 11075), "y": 1.0})  # 10775 is no 7 January 1975
     assert build_table(days)["date"].transform == "identity"
@@ -375,10 +391,13 @@ def test_numbers_that_are_no_dates_stay_numbers():
 @pytest.mark.parametrize("spell, start", [
     ("{q}Q{s}", "Q"), ("{q}Q{y}", "Q"), ("Q{q} '{s}", "Q"), ("{y}H{h}", "H"), ("H{h} {y}", "H"),
     ("{h}H{s}", "H"), ("FY{y}", "Y"), ("FY{s}", "Y"), ("{y}/{t}", "Y"), ("{y}-{t}", "Y"),
-    ("{y}–{z}", "Y")])
+    ("{y}–{z}", "Y"), ("{season} {y}", "Q"), ("{y} {season}", "Q"), ("{y}:{q}", "Q"),
+    ("Q{q}, {y}", "Q"), ("Quarter {q} {y}", "Q"), ("{y} quarter {q}", "Q"), ("AY {y}-{t}", "Y")])
 def test_quarters_half_years_and_seasons_begin_with_their_first_day(spell, start):
     cells = [spell.format(y=m.year, s=f"{m.year % 100:02d}", q=m.quarter, h=1 + (m.month > 6),
-                          t=f"{m.year % 100 + 1:02d}", z=m.year + 1) for m in _MONTHS]
+                          t=f"{m.year % 100 + 1:02d}", z=m.year + 1,
+                          season=["Winter", "spring", "Summer", "Fall"][m.quarter - 1])
+             for m in _MONTHS]
     month = {"Q": 3 * (_MONTHS.dt.quarter - 1) + 1, "H": 1 + 6 * (_MONTHS.dt.month > 6), "Y": 1}[start]
     want = pd.to_datetime(pd.DataFrame({"year": _MONTHS.dt.year, "month": month, "day": 1}))
     clock = build_table(pd.DataFrame({"when": cells, "y": np.arange(120.0)}))["when"]
@@ -396,6 +415,9 @@ def test_a_year_and_its_quarter_or_week_in_one_number(name, letter, base, most):
     np.testing.assert_allclose(read, want)
     assert is_calendar_counter(name, read.to_numpy())
     assert "date" not in typed_frame(pd.DataFrame({"revenue": codes}))[1].values()
+    if letter == "Q":  # 2018.4, under any name
+        read = typed_frame(pd.DataFrame({"x": np.array(codes) / 10}))[0]["x"]
+        np.testing.assert_allclose(read, want)
 
 
 def test_weeks_of_a_year_and_months_with_a_common_beginning():
@@ -461,18 +483,38 @@ def test_commas_are_thousands_or_decimals():
     (["USD 1,200", "USD 3"], [1200, 3]), (["36 months", "60 months", "1 month"], [36, 60, 1]),
     (["12.5kg", "80 kg", "7"], [12.5, 80, 7]), (["€110.5M", "€500K", "0"], [110.5e6, 5e5, 0]),
     (["1.2 million", "3 thousand"], [1.2e6, 3000]), (["<5", "85+", "7"], [5, 85, 7]),
-    (["10,000+", "500+", "1,000,000+"], [1e4, 500, 1e6]), (["1.2e5", "3E-2"], [1.2e5, 0.03])])
+    (["10,000+", "500+", "1,000,000+"], [1e4, 500, 1e6]), (["1.2e5", "3E-2"], [1.2e5, 0.03]),
+    (["12.3[1]", "1,200 [note 2]", "5"], [12.3, 1200, 5]), (["\u20135.5", "3"], [-5.5, 3]),
+    (["12.3 (e)", "(7) (p)", "5*", "6 ***", "8\u2020"], [12.3, -7, 5, 6, 8]),
+    (["2019 (est.)", "2018", "2017 (P)"], [2019, 2018, 2017]),
+    (["14:35", "8:05", "0:30"], [14.583333, 8.083333, 0.5]),
+    (["2:35 PM", "12:05 a.m.", "12:30 pm"], [14.583333, 0.083333, 12.5]),
+    (["3:59:58", "59:58", "4:00:03.6"], [3.999444, 0.999444, 4.001]),
+    (["0 days 03:00:00", "1 days 02:30:00"], [3, 26.5])])
 def test_numbers_are_read_with_their_units_and_signs(texts, numbers):
     x = parse_numbers(pd.Series(texts, dtype=object))
-    np.testing.assert_allclose(x, numbers)
+    np.testing.assert_allclose(x, numbers, rtol=1e-5)
 
 
 @pytest.mark.parametrize("texts", [
     ["10-19", "20-29", "30-39"], ["<50", "50+"], ["1/2", "3/4"], ["5 km", "300 miles"], ["15B", "3A", "12C"],
-    ["12:30", "8:05"], ["030 555 1234", "030 555 9876"], ["10.0.0.1", "10.0.0.2"], ["B12", "B7"],
+    ["25:23", "17:25"], ["16:9", "4:3"], ["5 (km)", "3 (mi)"], ["030 555 1234", "030 555 9876"], ["10.0.0.1", "10.0.0.2"], ["B12", "B7"],
     ["12 High Street", "7 Low Road"], ["1st", "2nd", "3rd"], ["1,2,3", "4,5"]])
 def test_texts_that_only_begin_with_a_number_stay_texts(texts):
     assert parse_numbers(pd.Series(texts)) is None
+
+
+def test_a_rule_can_start_at_a_time_of_day():
+    """No alcohol is sold from 22:00 on. When the police was called was a text without a use."""
+    rng = np.random.default_rng(1)
+    minute = rng.integers(18 * 60, 24 * 60, 900)
+    ban = minute >= 22 * 60
+    df = pd.DataFrame({"called": [f"{m // 60}:{m % 60:02d}" for m in minute], "ban": ban * 1,
+                       "injured": (10 - 3 * ban + rng.normal(0, 2, 900)).round(1)})
+    assert typed_frame(df)[1] == {"called": f"number ({df['called'][0]} is {minute[0] / 60:.4g})"}
+    r = run_family(df, "rdd")
+    assert r.status == "credible" and "at called = 22" in r.reason, r.reason
+    assert read_value("22:00") == 22
 
 
 @pytest.mark.parametrize("mark", ["..", ":", ".", "-", "\u2013", "*", "n.a.", "N.A.", "missing", "#DIV/0!", "unknown"])
@@ -494,6 +536,167 @@ def test_marks_for_no_value_do_not_hide_numbers_or_dates(mark):
     assert (kinds["gdp"], kinds["ended"], kinds["gdp is reported"]) == ("numeric", "time", "binary")
 
 
+def _whole(low, high, n=600, digits=0, seed=0):
+    return np.round(np.random.default_rng(seed).uniform(low, high, n), digits)
+
+
+@pytest.mark.parametrize("name, answers, codes", [
+    ("wage", _whole(10, 40, digits=2), [-999]), ("wage", _whole(3, 40, digits=2), [-9, -8]),
+    ("wage", np.append(_whole(3, 40, digits=2), [0] * 90), [-1]),
+    ("income", _whole(0, 200_000, digits=-3), [-1, -2, -4, -5]),
+    ("income", _whole(0, 60_000, digits=-2), [99_998, 99_999]),
+    ("change", _whole(-50, 80), [-999]), ("score", _whole(0, 100), [-1]),
+    ("schooling", _whole(0, 20), [97, 98, 99]), ("weight", _whole(80, 400), [7777, 9999]),
+    ("wind", _whole(0, 60, digits=1), [999.9]), ("rain", _whole(0, 9, digits=2), [99.99]),
+    ("treated", _whole(0, 1), [9]), ("works", _whole(0, 1), [-5, -4, -2, -1]),
+    ("smokes", _whole(1, 2), [7, 9]), ("lives", _whole(1, 2), [6, 7, 8]),
+    ("voted", _whole(1, 2), [-1]), ("trusts", _whole(1, 4), [-2, -1]),
+    ("agrees", _whole(1, 5), [8, 9]), ("agrees", _whole(1, 5), [7, 8, 9]),
+    ("agrees", _whole(1, 5), [-9, -8]), ("likes", _whole(1, 7), [-9, -8, -1]),
+    ("trust", _whole(0, 10), [77, 88, 99]), ("trust", _whole(0, 10), [-5]),
+    ("year", _whole(1990, 2020), [9999]), ("year", _whole(1990, 2020), [-9]),
+    ("week", _whole(0, 12), [99]),
+    ("closed", np.resize([20150131, 20150210, 20160305], 600), [99991231])])
+def test_numbers_that_mean_no_answer_are_missing(name, answers, codes):
+    """Surveys write -999, 99 or 9 for "no answer". As an outcome 6% of such rows hid an effect
+    of one standard deviation, and as a running variable they hid the cutoff."""
+    x = answers.copy()
+    x[::17] = np.resize(codes, x[::17].size)
+    out, read_as = typed_frame(pd.DataFrame({name: x}))
+    gone = np.zeros(x.size, dtype=bool)
+    gone[::17] = True
+    np.testing.assert_array_equal(out[name].isna(), gone)
+    assert {f"'{c}' in {name}" for c in codes[:3]} <= {
+        how for how, what in read_as.items() if what == "missing"}
+    assert typed_frame(out)[1] == {}
+    kinds = [v.key for v in build_table(pd.DataFrame({name: x})).variables]
+    assert f"{name} is reported" in kinds
+    mixed = pd.Series(x).astype(str)
+    mixed[1::17] = ".."  # one mark makes the whole column a text
+    gone[1::17] = True
+    out, _ = typed_frame(pd.DataFrame({name: mixed}))
+    np.testing.assert_array_equal(out[name].isna(), gone)
+
+
+@pytest.mark.parametrize("never", ["9999-12-31", "0001-01-01", "1900-01-01", "1970-01-01", "2099-12-31"])
+@pytest.mark.parametrize("stamps", [True, False])
+def test_a_date_that_means_never_is_missing(never, stamps):
+    """Databases write 9999-12-31 for a contract without an end. It made a clock to the year 10,000."""
+    ended = pd.Series(pd.date_range("2001-01-01", periods=300, freq="20D").strftime("%Y-%m-%d"))
+    ended[::7] = never
+    if stamps:
+        ended = pd.to_datetime(ended, format="%Y-%m-%d")
+    df = pd.DataFrame({"ended": ended, "y": np.arange(300.0)})
+    out, read_as = typed_frame(df)
+    assert out["ended"].isna().tolist() == (np.arange(300) % 7 == 0).tolist()
+    assert read_as == {"ended": "date", f"'{never.lstrip('0' * stamps)}' in ended": "missing"}
+    assert next(c for c in profile(df).columns if c.name == "ended").is_time_like
+    born = pd.DataFrame({"born": pd.date_range("1900-01-01", "1999-12-31", periods=300).normalize()})
+    assert typed_frame(born)[0]["born"].notna().all()  # some people were born on that day
+
+
+@pytest.mark.parametrize("form, never", [
+    ("%Y-%m-%d", "0000-00-00"), ("%Y-%m-%d %H:%M:%S", "0000-00-00 00:00:00"), ("%d.%m.%Y", "0"),
+    ("%Y%m", 0), ("%Y%m%d", 0)])
+def test_a_date_of_zeros_is_no_date(form, never):
+    """MySQL writes 0000-00-00 for no date, others 0. In a third of the rows it made the date at
+    which a law starts in each state a text, or a number like 200,707, and no policy was found."""
+    rng = np.random.default_rng(0)
+    u, t = np.divmod(np.arange(24 * 36), 36)
+    month = pd.Series(pd.date_range("2006-01-01", periods=36, freq="MS"))
+    start = month[12 + u % 3 * 4].dt.strftime(form)
+    law = (u < 16) & (t >= 12 + u % 3 * 4)
+    df = pd.DataFrame({"state": [f"s{i}" for i in u], "month": month[t].dt.strftime("%Y-%m").array,
+                       "law_from": np.where(u < 16, start, str(never)),
+                       "sales": rng.normal(size=24)[u] + law + 0.7 * rng.normal(size=u.size)})
+    if isinstance(never, int):
+        df["law_from"] = df["law_from"].astype(int)
+    out, read_as = typed_frame(df)
+    assert read_as["law_from"] == "date" and read_as[f"'{never}' in law_from"] == "missing"
+    np.testing.assert_array_equal(out["law_from = reached"], law)
+    r = run_family(df, "did")
+    assert r.status == "credible" and abs(r.key_numbers["effect"] - 1) < 0.3, r.reason
+
+
+@pytest.mark.parametrize("family, column", [("did", "income"), ("rdd", "income"), ("rdd", "score")])
+def test_an_effect_is_found_beside_numbers_that_mean_no_answer(family, column):
+    """With -999 in 6% of the rows "no outcome clearly moved" at a rule that adds 1.5 standard
+    deviations, and a cutoff was "described as well by a steep smooth curve"."""
+    rng = np.random.default_rng(0)
+    if family == "did":
+        u, t = np.divmod(np.arange(480), 16)
+        on = (u < 10) & (t >= 8)
+        df = pd.DataFrame({"state": [f"s{i}" for i in u], "year": 2000 + t})
+    else:
+        df = pd.DataFrame({"score": rng.uniform(0, 100, 600).round(1)})
+        on = df["score"] >= 60
+    df = df.assign(law=on * 1, income=(400 + 40 * (1.5 * on + rng.normal(size=len(df)))).round())
+    df.loc[rng.random(len(df)) < 0.06, column] = -999
+    r = run_family(df, family)
+    assert r.status == "credible"
+    assert r.key_numbers["effect"] == pytest.approx(60, abs=25)
+
+
+@pytest.mark.parametrize("name, values, often", [
+    ("age", range(18, 100), 7), ("points", range(101), 6), ("rooms", range(1, 10), 60),
+    ("hours", [*range(61), 99], 9), ("price", [*range(1, 301), 999], 3),
+    ("price", [*np.arange(5, 40, 0.07), 99.99], 3), ("profit", [*range(-50, 500, 3), -99], 3),
+    ("goals", range(-3, 6), 60), ("side", [-1, 1], 300), ("leaning", [-2, -1, 1, 2], 150),
+    ("leaning", [-2, -1, 1, 2], [20, 40, 200, 180]), ("trend", [-1, 0, 1], [500, 90, 10]),
+    ("celsius", range(-9, 30), 15), ("celsius", range(-9, 2), 50), ("tilt", [-2, 0, 2], 90),
+    ("angle", [-5, 0, 5, 10], 90), ("degrees", [-5, 0, 10, 20], 90), ("dose", [0, 1, 3, 9], 90),
+    ("change", [-4, -1, 0, 1], [2, 9, 60, 30]), ("change", [-8, -5, -3, *range(15, 400, 11)], 1),
+    ("change", [-66, *range(3, 900)], 1), ("change", range(-2, 4), 90),
+    ("change", [*range(-9, 3), 14], [90] * 9 + [40, 9, 9, 9]),
+    ("margin", [*range(-9, 0), *range(1, 31)], 9), ("delay", range(-9, 60), 9),
+    ("week", [0, 1, 2, 4, 8], 90), ("event_time", range(-9, 10), [90] * 9 + [9] * 10),
+    ("store", [*range(1, 10), 99], 60), ("grade", [4, 5, 9], 200), ("never", [0, 99], 300)])
+def test_numbers_that_only_look_like_no_answer_stay(name, values, often):
+    x = np.random.default_rng(0).permutation(np.repeat(np.array(values, dtype=float), often))
+    out, read_as = typed_frame(pd.DataFrame({name: x}))
+    assert out[name].notna().all() and "missing" not in read_as.values()
+
+
+def test_a_home_of_eight_people_is_an_answer():
+    """Nobody lives in a home of six or seven, but all eight rows of the last one are one home."""
+    sizes = np.repeat([1, 2, 3, 4, 5, 8], [9, 30, 24, 20, 12, 1])
+    people = np.concatenate([[k] * k for k in np.random.default_rng(0).permutation(sizes)])
+    assert typed_frame(pd.DataFrame({"persons": people}))[0]["persons"].notna().all()
+
+
+def test_a_word_in_capitals_or_with_a_blank_is_the_same_word():
+    """People spell a state in several ways. Each was a state of its own."""
+    n = np.arange(420)
+    state = pd.Series(np.array(["Ohio", "New York", "Utah", "Iowa"])[n % 4])
+    spelled = state.where(n % 3 > 0, state.str.upper()).where(n % 5 > 0, state + " ")
+    spelled = spelled.where(n % 7 > 0, state.str.replace(" ", "  "))
+    df = pd.DataFrame({"state": spelled, "gene": np.array(["AA", "Aa", "aa"])[n % 3], "y": n / 7})
+    out, read_as = typed_frame(df)
+    assert out["state"].tolist() == state.tolist()
+    assert read_as == {
+        "state": "text ('IOWA' is Iowa, 'NEW YORK' is New York, 'OHIO' is Ohio, ...)"}
+    assert typed_frame(out)[1] == {}
+    levels = {"state = Iowa", "state = New York", "state = Ohio", "state = Utah",
+              "gene = AA", "gene = Aa", "gene = aa"}  # three genotypes
+    assert levels == {c for c in out if " = " in c}
+    assert levels == {v.key for v in build_table(df).variables if " = " in v.key}
+
+
+@pytest.mark.parametrize("role", ["treatment", "forcing"])
+def test_a_column_may_be_called_self(role):
+    """Surveys call it "self" whether somebody works for himself, 1 or 2. The table could not be
+    read: "DataFrame.assign() got multiple values for argument 'self'"."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"self": rng.integers(1, 3 if role == "treatment" else 30, 300),
+                       "score": rng.integers(0, 50, 300), "new": rng.integers(0, 2, 300)})
+    frame = typed_frame(df)[0]
+    build_table(df)
+    treatment, x = ("self", "score") if role == "treatment" else ("new", "self")
+    data = Dataset(frame, DatasetSpec(treatment=treatment, covariates=[], forcing=[x]))
+    drawn = data.spread_ties(rng).with_treatment(1.0 * (rng.random(300) < 0.5))
+    assert set(drawn.T) == {0, 1} and drawn.Z.shape == (300, 1)
+
+
 def test_growth_from_zero_is_a_gap():
     """pandas writes inf for it. One such year turned sixty prices that only drift, one draw of an
     instrument, into sixty draws."""
@@ -501,6 +704,16 @@ def test_growth_from_zero_is_a_gap():
     df, read_as = typed_frame(pd.DataFrame({"growth": growth, "firm": np.arange(42)}))
     assert np.isnan(df.growth[:2]).all() and (df.growth[2:] == growth[2:]).all()
     assert read_as == {"'inf' in growth": "missing", "'-inf' in growth": "missing"}
+
+
+def test_words_beside_few_numbers_are_answers():
+    """Somebody who never drinks does so on 0 days, and three ages are groups like "older"."""
+    n = np.arange(120) % 4
+    for cells in (["never", "1", "2", "3"], ["2019", "2020", "older", "newer"],
+                  ["baseline", "2005", "2007", "2009"]):
+        df = pd.DataFrame({"x": np.array(cells)[n]})
+        out, read_as = typed_frame(df)
+        assert read_as == {} and list(out["x"]) == list(df["x"])
 
 
 def test_signs_and_words_that_are_answers_stay():
@@ -555,24 +768,55 @@ def test_a_yes_no_column_that_tells_two_periods_apart(later, names):
     ("wave", ["Wave 1", "Wave 2", "Wave 3"], [1, 2, 3]), ("time", ["T0", "T1"], [0, 1]),
     ("visit", ["Baseline", "Week 4", "Week 12"], [0, 4, 12]), ("month", ["M01", "M02", "M12"], [1, 2, 12]),
     ("time", ["baseline", "6 months", "12 months"], [0, 6, 12]),
-    ("period", ["period 1", None, "period 2"], [1, np.nan, 2])])
+    ("period", ["period 1", None, "period 2"], [1, np.nan, 2]),
+    ("month", ["January", "february", "March", "October"], [1, 2, 3, 10]),
+    ("Month", ["Jan", "Sept", "Dec"], [1, 9, 12]), ("month", ["May", "Oct."], [5, 10]),
+    ("round", ["3rd round", "1st round", "2nd round"], [3, 1, 2]),
+    ("survey_round", ["Baseline", "Midline", "Endline"], [0, 1, 2]),
+    ("time", ["Pre", "Post", "Follow-up"], [0, 1, 2]),
+    ("visit", ["baseline", "follow-up 1", "Follow up 2"], [0, 1, 2]),
+    ("visit", ["Baseline", "3", "6", "12"], [0, 3, 6, 12]),
+    ("week", ["Week -4", "Week 0", "Week 4"], [-4, 0, 4]), ("time", ["T-1", "T0", "T+1"], [-1, 0, 1]),
+    ("time", ["-6 months", "baseline", "6 months"], [-6, 0, 6]),
+    ("wave", ["wave-1", "wave-2", "wave-3"], [1, 2, 3]), ("wave", ["wave - 1", "wave - 2"], [1, 2])])
 def test_numbered_periods_are_a_clock(name, cells, numbers):
-    """Surveys and trials write "Wave 2" and "Week 12": the column was a category, so nobody
-    was seen to be followed over time."""
+    """Surveys and trials write "Wave 2", "Week 12" or "March": the column was a category, so
+    nobody was seen to be followed over time."""
     n = len(cells)
     df = pd.DataFrame({"person": np.repeat(np.arange(40), n), name: cells * 40,
                        "y": np.random.default_rng(0).normal(size=40 * n)})
     out, read_as = typed_frame(df)
     np.testing.assert_array_equal(out[name][:n], numbers)
-    assert read_as == {name: "number"} and typed_frame(out)[1] == {}
+    words = ", ".join(f"{c} is {k}" for c, k in zip(cells, numbers, strict=True)
+                      if c and not any(map(str.isdigit, c)))
+    assert read_as == {name: f"number ({words})" if words else "number"}
+    assert typed_frame(out)[1] == {}
     p = profile(df)
     assert p.panel_candidates == [("person", name)] and not p.level_candidates
     assert build_table(df).panel is not None or len({*filter(None, cells)}) == 2
 
 
+@pytest.mark.parametrize("name, follow", [("visit", "Week {}"), ("visit", "{}"), ("year", "{}")])
+def test_the_first_of_many_periods_is_no_missing_value(name, follow):
+    """Next to more than five visits "Baseline" counted as a word for "no value", and all that
+    was measured before the treatment was lost. Beside the years 2001 to 2012 it is none."""
+    first = 2000 if name == "year" else 0
+    cells = ["Screening", "Baseline", *(follow.format(first + k) for k in range(1, 13))]
+    df = pd.DataFrame({name: cells * 20, "y": np.arange(280.0)})
+    out, read_as = typed_frame(df)
+    want = [np.nan, np.nan if first else 0, *range(first + 1, first + 13)]
+    np.testing.assert_array_equal(out[name][:14], want)
+    assert read_as.get(f"'Screening' in {name}") == "missing"
+    assert (f"'Baseline' in {name}" in read_as) is bool(first)
+    np.testing.assert_array_equal(build_table(df)[name].values[:14], want)
+
+
 @pytest.mark.parametrize("name, cells", [
+    ("round", ["baseline", "endline", "follow-up 1"]), ("visit", ["May", "5", "6"]),
     ("arm", ["T1", "T2", "T3"]), ("visit", ["Room 1", "Room 2", "Room 3"]),
-    ("wave", ["Wave 1", "Wave 2", "refreshment"]), ("time", ["T1", "W1", "W2"])])
+    ("wave", ["Wave 1", "Wave 2", "refreshment"]), ("time", ["T1", "W1", "W2"]),
+    ("manager", ["April", "June", "May"]), ("time", ["March", "Mayor", "April"]),
+    ("season", ["spring", "summer", "fall"]), ("day", ["Monday", "Tuesday", "Friday"])])
 def test_other_numbered_names_stay_names(name, cells):
     df = pd.DataFrame({name: cells * 40, "y": np.arange(120.0)})
     assert typed_frame(df)[0][name].tolist() == cells * 40
@@ -664,3 +908,17 @@ def test_an_index_that_says_something_is_part_of_the_table():
         assert list(read.columns) == ["date", "sales"] and read_as == {"date": "date"}
     # the row numbers that are left after a filter say nothing
     assert list(plain_columns(df[df["wage"] > 1]).columns) == list(df.columns)
+
+
+def test_a_survey_with_hundreds_of_questions_is_read_without_complaint(recwarn):
+    """Every answer in words becomes yes/no columns, and pandas complained that adding them one by
+    one tears the table to pieces."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({f"q{i}": np.array(["often", "sometimes", "never"])[rng.integers(0, 3, 80)]
+                       for i in range(150)}, index=np.repeat(5, 80))
+    out, _ = typed_frame(df)
+    flags = [c.split(" = ") for c in out if " = " in c]
+    assert flags and out.index.tolist() == df.index.tolist()
+    for question, answer in flags:
+        np.testing.assert_array_equal(out[f"{question} = {answer}"], df[question] == answer)
+    assert not [w for w in recwarn if issubclass(w.category, pd.errors.PerformanceWarning)]

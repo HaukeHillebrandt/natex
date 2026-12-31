@@ -522,7 +522,7 @@ def test_filters_name_values_as_the_table_writes_them():
     income = rng.normal(30_000, 5_000, n).round()
     df = pd.DataFrame({
         "when": when.strftime("%Y-%m-%d"), "member": rng.choice(["Yes", "No"], n),
-        "arm": rng.integers(1, 3, n), "tier": rng.choice(["gold", "tin", "zinc"], n),
+        "arm": rng.integers(1, 3, n), "tier": rng.choice(["gold", "tin", "Tin", "zinc "], n),
         "income": [f"${v:,.0f}" for v in income], "x": rng.normal(size=n)})
 
     def filtered(col, op, value):
@@ -534,7 +534,9 @@ def test_filters_name_values_as_the_table_writes_them():
         ("when", ">=", "2010-01-01", when >= "2010-01-01"), ("when", "<", 2010, when < "2010-01-01"),
         ("member", "==", "Yes", df["member"] == "Yes"), ("member", "in", [False], df["member"] == "No"),
         ("arm", "in", [1], df["arm"] == 1), ("arm", ">=", 2, df["arm"] == 2),
-        ("tier", "!=", "tin", df["tier"] != "tin"), ("income", ">", "$30,000", income > 30_000),
+        ("tier", "!=", "tin", ~df["tier"].isin(["tin", "Tin"])),
+        ("tier", "in", ["zinc ", "GOLD"], df["tier"].isin(["zinc ", "gold"])),
+        ("income", ">", "$30,000", income > 30_000),
     ]:
         report = filtered(col, op, value)
         assert report.prep_log[0].endswith(f"{n} -> {keep.sum()} rows")

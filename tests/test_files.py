@@ -43,6 +43,16 @@ def test_every_ordinary_export_is_the_same_table(name, how, tmp_path):
     assert done.exit_code == 0 and "förderung = ja jumps at points = 60" in done.output
 
 
+def test_blanks_beside_the_separator_belong_to_no_cell(tmp_path):
+    """After ", " a quote was no quote: the comma in "1,200" began a new cell, all others moved
+    on, and the towns became the names of the rows. No column was called wage, only " wage"."""
+    path = tmp_path / "wages.csv"
+    path.write_text('town, wage, year \nUlm, "1,200", 2001\nBonn, "1,300", 2002\nJena, , 2003\n')
+    df = read_table(path)
+    assert list(df.columns) == ["town", "wage", "year"] and list(df["town"]) == ["Ulm", "Bonn", "Jena"]
+    assert list(df["wage"][:2]) == ["1,200", "1,300"] and df["wage"].isna()[2]
+
+
 def test_the_header_is_found_below_the_titles_of_a_statistical_office(tmp_path):
     path = tmp_path / "gdp.csv"
     path.write_text('"Data Source","World Indicators",\n\n"Last Updated Date","2024-01-02",\n\n'

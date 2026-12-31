@@ -208,6 +208,16 @@ def test_a_bare_time_count_is_shown_with_its_name():
     assert t["year"].show(2015.0) == "2015"
 
 
+def test_equally_frequent_words_of_a_list_keep_the_order_of_the_table():
+    """Their order changed from run to run, and with it the draws that every p-value rests on."""
+    fruit = ["pear", "fig", "lime", "plum", "kiwi", "date", "apple", "melon"]
+    baskets = [fruit[:4], fruit[4:], fruit[::2], fruit[1::2], fruit[:2] + fruit[4:6],
+               fruit[2:4] + fruit[6:]]
+    table = build_table(pd.DataFrame({"basket": [", ".join(b) for b in baskets] * 20 + ["pear"] * 2,
+                                      "y": np.arange(122.0)}))
+    assert [v.level for v in table.of_kind("binary")] == fruit
+
+
 def test_lists_in_cells_are_also_groups_that_share_no_row():
     """"Industry" and "Academia" overlap where both worked together, so neither can be compared
     with the other. The whole cells can, whatever the order of the names in them."""

@@ -38,7 +38,7 @@ def _layout(head: str) -> dict:
     lines = lines[:-1] if len(lines) > 1 and not head.endswith(("\n", "\r")) else lines
     best, layout = (False, 0.0), {"sep": ",", "skiprows": 0}
     for sep in "\t|;,":
-        rows = list(csv.reader(lines, delimiter=sep))
+        rows = list(csv.reader(lines, delimiter=sep, skipinitialspace=True))
         sizes = [len(r) for r in rows if r]
         size = statistics.mode(sizes) if sizes else 0
         fit = (size > 1, sizes.count(size) / max(len(sizes), 1))
@@ -66,8 +66,9 @@ def read_table(path: str | Path) -> pd.DataFrame:
     # latin-1 accepts every byte, but has no euro sign
     for encoding in ("utf-16",) if wide else ("utf-8-sig", "cp1252", "latin-1"):
         try:
-            return pd.read_csv(path, encoding=encoding, low_memory=False,
-                               **_layout(head.decode(encoding, errors="ignore")))
+            df = pd.read_csv(path, encoding=encoding, low_memory=False, skipinitialspace=True,
+                             **_layout(head.decode(encoding, errors="ignore")))
+            return df.rename(columns=str.strip)
         except UnicodeDecodeError:
             continue
     raise ValueError(f"cannot decode {path.name}")

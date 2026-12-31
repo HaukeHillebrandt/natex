@@ -1073,10 +1073,11 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     kept = [q for q in without.values() if np.isfinite(q)]
     path_k, path_gap = e.path["event_time"], e.path["gap"]
     before = path_gap[path_k < 0]
+    adopters = "adopting units" if e.n_control else "early adopters"
     checks = [
         _verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
-                 f"adopting units were not already drifting away (p = {e.pretrend_p:.2g})",
-                 f"adopting units were already drifting away before (p = {e.pretrend_p:.2g})",
+                 f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
+                 f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
         _placebo(e.p_value, e.placebo.size, "assignments", e.p_value if e.p_value < 0.1 else 0),
         _verdict("no single group", min(kept) if kept else None, bool(kept) and min(kept) > 0.4,

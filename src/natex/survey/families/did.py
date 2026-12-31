@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from natex.data.parse import clock_parts, date_in, decimal_year_to_date
+from natex.data.parse import clock_parts, date_in, decimal_year_to_date, same_word
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.adoption import (
     Policy,
@@ -166,7 +166,7 @@ def _names(
     for c in df.columns:
         if c != time and (not pd.api.types.is_numeric_dtype(df[c]) or c in codes or is_id(c)):
             known.append(c)
-    months = clock_parts(df.columns)  # and quarters: parts of the date, not places
+    months = clock_parts(df)  # and quarters: parts of the date, not places
     return [c for c in dict.fromkeys(known) if c in df.columns and c not in {time, *months}]
 
 
@@ -204,7 +204,7 @@ def _rows_of_unit(df: pd.DataFrame, units: list[str], name: str) -> dict[str, np
     """The rows of the unit with this name in every column that knows it; 36 is also 36.0."""
     found = {}
     for u in units:
-        same = df[u].astype(str) == str(name)
+        same = df[u].map(same_word) == same_word(name)
         if not same.any() and pd.api.types.is_numeric_dtype(df[u]):
             same = df[u] == pd.to_numeric(name, errors="coerce")
         if same.any():
@@ -301,7 +301,7 @@ def read_setting(
     compared = {*best.units, *(p.column for p in r.policies)}
     fixed = {*(c for c in r.roles if c not in r.take_up), *compared} - {
         c for c in r.answers if compared - {c}}
-    fixed |= {best.time, *clock_parts(df.columns)}
+    fixed |= {best.time, *clock_parts(df)}
     best.outcomes = [c for c in outcome_columns(intake, df, declared, exclude=fixed)
                      if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 1]
     if not declared.outcomes:
@@ -962,11 +962,9 @@ def _changes(ids: np.ndarray, t: np.ndarray, on: np.ndarray, y: np.ndarray, plac
 def _drift(f: Finding) -> Check:
     """Would the drift before the policy, had it gone on, explain the effect?"""
     e = f.evidence["adoption"]
-    k, n = e.path["event_time"], e.path["n"].astype(float)
-    if not np.isfinite(e.pretrend_slope) or not (k < 0).any() or not (k >= 0).any():
+    if not np.isfinite(e.drift):
         return Check("drift continued", None, "too few earlier periods to extend their trend")
-    ahead = np.average(k[k >= 0], weights=n[k >= 0]) - np.average(k[k < 0], weights=n[k < 0])
-    share = e.pretrend_slope * ahead / e.estimate
+    share = e.drift / e.estimate
     if share < 0.5:
         return Check("drift continued", True, "the trend before, continued, does not explain it")
     return Check("drift continued", False, f"the trend before, continued, would explain "

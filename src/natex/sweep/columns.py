@@ -31,6 +31,7 @@ from natex.data.parse import (
     ID_WORDS,
     blanks_missing,
     code_text,
+    dates_among_words,
     dates_to_decimal_years,
     decimal_comma,
     decimal_year_to_date,
@@ -40,12 +41,15 @@ from natex.data.parse import (
     joined_clocks,
     name_words,
     one_is_later,
+    one_spelling,
     parse_dates,
     parse_numbers,
     plain_columns,
+    start_dates,
+    with_columns,
     yes_no,
 )
-from natex.data.units import PER_CELL, find_panels
+from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
@@ -463,6 +467,7 @@ def build_table(
     support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
     table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
     seen: dict[bytes, Variable] = {}
+    dates: dict[str, np.ndarray | None] = {}  # 2005, 2008 and "never"
     comma = decimal_comma(df)
 
     def add(v: Variable) -> None:
@@ -501,6 +506,7 @@ def build_table(
         values = s[present]
         distinct = values.astype(str).nunique()
         if distinct == 1:
+            dates[name] = dates_among_words(s)
             if not made:
                 table.skipped[name] = "constant"
             continue
@@ -561,11 +567,14 @@ def build_table(
             continue
 
         # ---- text: categories, lists of categories, or free text / names ----
-        text = values.astype(str).str.strip()
+        values, _ = one_spelling(values)
+        df[col] = values.reindex(df.index)
+        dates[name] = dates_among_words(s)
+        text = values.astype(str)
         split = split_cells(text)
         if split is not None:
             _, rows = split
-            counts = Counter(t for row in rows for t in set(row))
+            counts = Counter(t for row in rows for t in dict.fromkeys(row))  # a set has no order
         else:
             rows = [[t] for t in text]
             counts = Counter(text)
@@ -598,8 +607,10 @@ def build_table(
             add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level,
                          outcome=not coded))
 
-    clocks = {v.source: v.values for v in table.of_kind("time")}
-    for name, clock in joined_clocks(df.drop(columns=list(ignore)).assign(**clocks)).items():
+    dated = with_columns(
+        df.drop(columns=list(ignore)), {v.source: v.values for v in table.of_kind("time")})
+    clocks = joined_clocks(dated)
+    for name, clock in clocks.items():
         add(Variable(name, name, "time", clock, "date"))
         for part in name.split(" + ")[1:]:
             if table.categories.pop(part, None) is not None:  # January is no group of rows
@@ -608,6 +619,16 @@ def build_table(
             for v in table.variables:
                 if v.source == part and v.kind == "time":
                     v.kind = "numeric"  # the month of the year comes round again
+    dated = with_columns(dated, clocks | {c: x for c, x in dates.items() if x is not None})
+    starts = started(dated)
+    for name, on in starts.items():
+        add(Variable(name, name, "binary", on, "flag"))
+    df = df.assign(**starts)
+    for date, name in start_dates(dated.assign(**starts)).items():
+        df[date] = dated[date]
+        table.variables = [v for v in table.variables if v.source != date]
+        table.categories.pop(date, None)
+        table.skipped[date] = f"the date at which something starts, read as {name}"
     _one_clock(table)
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():

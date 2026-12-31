@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.parse import is_code
+from natex.data.parse import is_code, typed_frame
 from natex.intake.analyst import study
 from natex.intake.profiler import profile
 from natex.llm.backends import MockBackend
@@ -19,7 +19,10 @@ _WHOLE = np.repeat(np.arange(1001.0, 1301.0, 3), 4)
     "firm_id", "id_person", "PatientID", "state", "County", "zip code", "industry_code",
     "home_zip", "store", "judge", "participant 1", "permno", "studyid", "distid", "hhid", "pid",
     "countyfips", "statefip", "personnr", "bcode", "puma", "geoid", "birth_state", "sales_region",
-    "traffic_zone", "area_code", "occupation", "industry", "race", "blood_type", "age_group"])
+    "traffic_zone", "area_code", "occupation", "industry", "race", "blood_type", "age_group",
+    "iso3n", "iso_num", "isonum", "gwno", "commune", "canton", "parish", "airline", "carrier",
+    "hotel", "metarea", "icpsr", "upc", "npi", "seqn", "psu", "strata", "block", "diagnosis",
+    "village_no", "store_nr", "subj"])
 def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
     assert is_code(name, _WHOLE)
 
@@ -32,7 +35,8 @@ def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
     # the thing comes last, and a measurement first
     "income_household", "distance_school", "population_city", "size_firm", "employees_firm",
     "age_patient", "beds_hospital", "score_team", "mean wage worker", "n_school", "votes_district",
-    "num_firm", "n_group", "number_store"])
+    "num_firm", "n_group", "number_store", "size_farm", "block_size", "hotel_price", "airports",
+    "isolation", "no_schools", "employees_no"])
 def test_measurements_are_not_codes(name):
     assert not is_code(name, _WHOLE)
     assert not is_code("firm_id", _WHOLE + 0.5)
@@ -261,6 +265,89 @@ def test_before_and_after_in_words_are_two_periods_in_that_order(name, first, se
         f.headline for f in found]
 
 
+def _laws(name, never, clock="year", start=1998, gain=3.0):
+    """Half of 30 states start something, each in its own year, which only ``name`` tells."""
+    rng = np.random.default_rng(0)
+    state, year = np.divmod(np.arange(600), 20)
+    first = np.where(np.arange(30) < 15, start + rng.integers(5, 15, 30), np.nan)[state]
+    on = start + year >= first
+    return pd.DataFrame({
+        "state": [f"S{i:02d}" for i in state], clock: start + year,
+        name: np.where(np.isfinite(first), first, never),
+        "deaths": rng.normal(50, 5, 30)[state] + rng.normal(size=600) + gain * on}), on
+
+
+@pytest.mark.parametrize("name, never, clock, start", [
+    ("first.treat", 0, "year", 1998), ("effyear", np.nan, "year", 1998),
+    ("gvar", 9999, "year", 1998), ("first_treated", 0, "wave", 1)])
+def test_the_date_at_which_each_unit_starts_is_a_policy(name, never, clock, start, tmp_path):
+    """Many tables say when a state got its law and nothing else. An effect of three standard
+    deviations was "null" for did, sc asked for the treated unit, and the sweep was silent."""
+    df, on = _laws(name, never, clock, start)
+    frame, reached = typed_frame(df)[0], f"{name} = reached"
+    assert (frame[reached] == on).all() and list(typed_frame(frame)[0]) == list(frame)
+    some, late = df[name].between(1, 9000), start + 9
+    for alone in (0, np.nan):  # one date for all who start
+        once = typed_frame(df.assign(**{name: np.where(some, late, alone)}))[0]
+        assert (once[reached] == some & (df[clock] >= late)).all()
+        assert profile(once).treatment_candidates == [reached]
+    p = profile(df)
+    assert p.treatment_candidates == [reached] and name not in p.forcing_candidates
+    assert reached in p.not_scanned[name]
+    out = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False)
+    for family in ("did", "sc"):
+        found = out.families[family]
+        assert found.status == "credible" and abs(found.key_numbers["effect"] - 3) < 0.6
+    assert out.families["rdd"].status not in ("credible", "design")
+    best = sweep(df, rng=np.random.default_rng(0), replicas=99, designs=["policy"]).findings[0]
+    assert best.grade == "strong" and best.test.group == reached
+
+
+@pytest.mark.parametrize("years", [1, 3, 8])
+@pytest.mark.parametrize("word, date", [
+    ("never", "{}"), ("Never treated", "{}-07-01"), ("none", "1 Jan {}"), (None, "{}-01-01")])
+def test_a_state_without_the_law_says_never(years, word, date):
+    """Beside five different years or fewer the word made them a category, and beside any number
+    of them if most states never got the law. The policy was not found."""
+    state, year = np.divmod(np.arange(600), 20)
+    start = 2004 + state % years
+    law = (state % 3 == 0) & (2000 + year >= start)
+    effect = 3 * law + np.random.default_rng(0).normal(size=600)
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": 2000 + year,
+                       "since": np.where(state % 3 == 0, [date.format(y) for y in start], word),
+                       "deaths": effect.round(2)})
+    if "07" in date:
+        law &= 2000 + year > start  # 1 July is after the first look of the year
+    if word is None:
+        df["since"] = pd.to_datetime(df["since"])
+    frame, read_as = typed_frame(df)
+    assert read_as["since"] == ("number" if date == "{}" else "date")
+    assert word is None or read_as[f"'{word}' in since"] == "missing"
+    assert (frame["since = reached"] == law).all() and list(typed_frame(frame)[0]) == list(frame)
+    assert profile(df).treatment_candidates == ["since = reached"]
+    found = {v.key: v for v in build_table(df).variables}
+    assert (found["since = reached"].values == law).all() and f"since = {word}" not in found
+
+
+def test_other_years_of_a_unit_start_nothing():
+    df, on = _laws("first.treat", 0)
+    first, year = df.pop("first.treat"), df["year"]
+    lost = first.where(first > 0, 2017)
+    others = {
+        "birth_year": 1950 + first % 60, "same_for_all": 2005, "distance": 1990 + first % 97 * 7,
+        "year_of_visit": year - year % 3, "first_seen": 1998, "score": first + df.index % 4,
+        "altitude": 1990.0 + first % 97 / 7}
+    assert not [c for c in typed_frame(df.assign(**others))[0] if "reached" in c]
+    # firms that are seen from their first year on, or until their last
+    entry = df.assign(entered=first)[year >= first]
+    leaving = df.assign(closed=lost)[year <= lost]
+    for frame in (entry, leaving, df.assign(size=first % 9), _laws("children", 0, "wave", 1)[0]):
+        assert not [c for c in typed_frame(frame)[0] if "reached" in c]
+    told = profile(df.assign(first=first, law=on * 1))  # a date that repeats a yes/no column
+    assert told.treatment_candidates == ["law"] and "first" not in told.forcing_candidates
+    assert told.not_scanned["first"].endswith("used as the yes/no column law")
+
+
 def test_an_analyst_can_name_a_period_in_words():
     """The candidate was dropped as "text without values to compare"."""
     df = _farms(["before", "after"], "period")
@@ -285,3 +372,15 @@ def test_a_declared_time_has_to_count_up(name, values, why, tmp_path):
     assert not any(c.is_time_like for c in profile(df).columns)
     with pytest.raises(ValueError, match=why):
         survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=name)
+
+
+def test_a_declared_time_may_be_called_like_a_code(tmp_path):
+    """--time survey_id with the values 1 to 6 was refused: "it is not clear which value of
+    survey_id comes first"."""
+    state, survey_id = np.divmod(np.arange(26 * 6), 6)
+    law = (state < 9) & (survey_id >= 3)
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "survey_id": 1 + survey_id,
+                       "law": law * 1, "wage": 2 * law + np.random.default_rng(0).normal(size=156)})
+    out = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time="survey_id")
+    did = out.families["did"]
+    assert did.status == "credible" and abs(did.key_numbers["effect"] - 2) < 0.6, did.reason

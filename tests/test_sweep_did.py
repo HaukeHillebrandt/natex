@@ -235,6 +235,52 @@ def test_diverging_pre_trends_are_reported_as_such():
     assert r.pretrend_p < 0.05
 
 
+@pytest.mark.parametrize("starts", [(12,), (6, 9, 12, 15)])
+def test_a_drift_before_is_told_in_full(starts):
+    """Units that adopt take part in the fit until then, which hid a third to a half of their
+    drift: with .1 per year and no effect at all, 16 of 60 tables were credible, now 6."""
+    runs = []
+    for seed in range(6):
+        df = _panel(effect=0.0, trend=0.3, starts=starts, seed=seed)
+        runs.append(adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                                    np.random.default_rng(seed), permutations=19))
+    assert abs(np.mean([r.drift for r in runs]) / np.mean([r.estimate for r in runs]) - 1) < 0.15
+
+
+@pytest.mark.parametrize("starts", [(12,), (6, 9, 12, 15)])
+def test_a_large_effect_is_no_drift_before_it(starts):
+    """The drift was compared with that of units in new roles, whose data still held the effect.
+    With an effect of nine times the noise 37 of 100 tables without any drift were "already
+    drifting away before", which made "null" out of the clearest effects; with staggered dates
+    even a real drift was hardly seen."""
+    for seed in range(4):
+        none, large = (adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                                       np.random.default_rng(seed), permutations=99)
+                       for df in (_panel(effect, starts=starts, seed=seed) for effect in (0.0, 9.0)))
+        assert large.estimate == pytest.approx(none.estimate + 9)
+        assert large.pretrend_p == none.pretrend_p and large.drift == pytest.approx(none.drift)
+
+
+def test_early_adopters_are_compared_with_late_ones_if_everybody_adopts():
+    """The fit absorbs a steady drift that all share, so its slope was 0 up to rounding, and the
+    rank of rounding errors decided: four of six tables were "already drifting away before"."""
+    starts, drifting, effects, added = np.arange(5, 17), [], [], []
+    for faster in (0.0, 0.1):  # how much more those rise per year who start a year earlier
+        for seed in range(8):
+            df = _panel(effect=3.0, n_treated=30, starts=starts, seed=seed)
+            start = df["unit"].map(df[df["policy"] == 1].groupby("unit")["year"].min())
+            df["y"] += faster * (2010 - start) * (df["year"] - 2000)
+            r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                                np.random.default_rng(seed), permutations=99)
+            drifting.append(r.pretrend_p <= 0.05)
+            effects.append(r.estimate)
+            added.append(r.drift)  # what the drift adds to the estimate
+            assert r.n_control == 0
+    assert np.abs(np.array(effects[:8]) - 3).max() < 0.6 and min(effects[8:]) > 4.5
+    assert np.abs(np.subtract(effects, added) - 3).max() < 1
+    assert sum(drifting[:8]) <= 1 and sum(drifting[8:]) >= 7
+
+
 def test_pure_noise_panels_do_not_produce_effects():
     p = []
     for seed in range(20):
@@ -489,3 +535,27 @@ def test_thousands_of_counties_are_not_compared_with_each_other_again_and_again(
     m = apart(year, y, np.array([f"c{v}" for v in county], dtype=object), 12.0, "jump")
     assert m.moved == ["c0", "c1"] and len(m.still) == 1498
     assert len(measured) <= 3 * did.MOST_GROUPS
+
+
+@pytest.mark.parametrize("all_adopt", [False, True])
+def test_a_drift_inside_the_states_is_measured_there(all_adopt):
+    """Counties are compared inside their state. Those with the policy had been drifting away from
+    their neighbours by 0.3 a year and just went on: the drift explains the whole difference. What
+    happens to a whole state, and a state in which every county has the policy at last, do not
+    disturb that."""
+    rng = np.random.default_rng(1)
+    unit, year = (x.ravel() for x in np.indices((60, 16)))
+    state, law = unit // 10, unit % 10 < 3 + unit // 10
+    start = np.where(law, 8 + unit % 2 * 2, np.inf)
+    if all_adopt:
+        start = np.where(state == 5, 8 + unit % 2 * 2, start)
+        law = law | (state == 5)
+    boom = rng.normal(0, 2, (6, 16))[state, year]
+    y = rng.normal(size=60)[unit] + boom + 0.3 * law * year + 0.3 * rng.normal(size=unit.size)
+    r = adoption_effect(unit, year, year >= start, y, np.random.default_rng(0), place=state)
+    assert r.estimate > 1.5 and r.pretrend_p < 0.01
+    assert r.drift == pytest.approx(r.estimate, rel=0.15)
+    quiet = adoption_effect(unit, year, year >= start, y - 0.3 * law * year + 2 * (year >= start),
+                            np.random.default_rng(0), place=state)
+    assert quiet.estimate == pytest.approx(2, abs=0.2) and quiet.pretrend_p > 0.05
+    assert abs(quiet.drift) < 0.3

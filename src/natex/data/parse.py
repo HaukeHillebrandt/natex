@@ -12,13 +12,14 @@ from __future__ import annotations
 import datetime
 import re
 import warnings
-from collections.abc import Callable, Collection
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping
 from numbers import Number
 
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import AFTER, BEFORE, FEW, join_follow_up, level_flags
+from natex.data.levels import AFTER, BEFORE, FEW, join_follow_up, later, level_flags
 from natex.words import any_of
 
 TRUE_WORDS = {"yes", "true", "y", "t"}
@@ -67,23 +68,27 @@ _ONE_WORD = {"weekday", "weekdays", "weekend", "weekends", "daytime", "today", "
 _SPELLED = {"mon": "month", "mo": "month", "wk": "week", "count": "number"}  # inside such words
 ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", "doi", "unnamed"}
 # Whole numbers under these words tell things apart: person_id, zip code, state.
-_ID = {"id", "ids", "uuid"}
+_ID = {"id", "ids", "uuid", "iso"}  # and iso3n, the number of a country
 _CODE = {
     "code", "codes", "url", "link", "links", "doi", "isbn", "fips", "zip", "zipcode", "postcode",
     "msa", "sic", "naics", "permno", "gvkey", "cusip", "puma", "cbsa", "geoid", "cik", "isin",
+    "isonum", "gwno", "icpsr", "npi", "upc", "seqn", "psu",
 }
 _THING = {
     "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
     "village", "zone", "station", "tract", "precinct", "firm", "company", "store", "shop", "plant",
     "school", "hospital", "clinic", "bank", "branch", "site", "household", "person", "individual",
-    "patient", "participant", "respondent", "subject", "student", "pupil", "teacher", "judge",
+    "patient", "participant", "respondent", "subject", "subj", "student", "pupil", "teacher", "judge",
+    "commune", "canton", "prefecture", "parish", "borough", "metarea", "farm", "hotel", "restaurant",
+    "airport", "airline", "carrier", "provider", "establishment", "facility",
     "officer", "user", "customer", "client", "worker", "employee", "player", "team", "product",
     "brand", "sku", "unit", "entity",
 }
 _KIND = {
     "group", "category", "cat", "type", "kind", "race", "ethnicity", "religion", "nationality",
     "occupation", "occ", "industry", "ind", "sector", "department", "dept", "ward", "division",
-    "classroom", "neighborhood", "neighbourhood", "cluster", "stratum",
+    "classroom", "neighborhood", "neighbourhood", "cluster", "stratum", "strata", "block",
+    "diagnosis",
 }
 # What is measured stays a number when a thing or a time follows: income household, age month.
 _HOW_MANY = {"n", "num", "number", "count"}
@@ -107,7 +112,21 @@ _NO_ID = {
     "acid", "amid", "arid", "bid", "covid", "did", "fluid", "grid", "humid", "hybrid", "invalid",
     "kid", "lid", "lipid", "liquid", "mid", "morbid", "pyramid", "rapid", "skid", "solid", "valid",
 }
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+# 99, 98 to 96, 88, 77 and 66, the same with more digits, 6 to 9 alone, and 99.9 or 99.99.
+_NO_ANSWER = np.array([6, 7, 8, 9, *(10.0**d - k for d in range(2, 11) for k in (1, 2, 3, 4)),
+                       *(c * (10**d - 1) // 9 for d in range(2, 11) for c in (6, 7, 8)),
+                       *(10.0**d - k for d in (2, 3, 4) for k in (0.1, 0.01)), 99991231]).round(3)
+_NO_DATE = (1900.0, 1970.0, 2099 + 364 / 365)  # 1900-01-01, 1970-01-01 and 2099-12-31
+_NO_DAY = (0, "0", "0000-00-00", "0000-00-00 00:00:00")
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+          r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_NAMED_PERIODS = {
+    "baseline": 0, "pre": 0, "pretest": 0, "midline": 1, "post": 1, "posttest": 1, "endline": 2,
+    "followup": 2} | {month[:letters]: i for letters in (3, 4, 9) for i, month in enumerate((
+        "january", "february", "march", "april", "may", "june", "july", "august", "september",
+        "october", "november", "december"), start=1)}  # march, mar and sept
+_SEASONS = {"winter": 1, "spring": 2, "summer": 3, "fall": 4, "autumn": 4}  # their quarter
+_SEASON = f"(?P<s>{'|'.join(_SEASONS)})"
 _CLOCK_TIME = r"(?:[T ]\d{1,2}:\d{2}.*)?"
 _DATE_TEXT = re.compile(
     r"^\s*(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(?:"
@@ -123,11 +142,17 @@ _DATE_TEXT = re.compile(
 # Spellings that pandas does not know. A period is read as its first day.
 _Y = r"(?P<y>\d{4}|\d{2})"
 _PERIODS = [re.compile(rf"\s*(?:{p})\s*", re.IGNORECASE) for p in (
-    r"(?P<y>\d{4})[-\s/]?(?:q(?P<q>[1-4])|h(?P<h>[12])|m(?P<m>\d{1,2})|w(?P<w>\d{1,2}))",  # 2023Q2
-    rf"(?:q(?P<q>[1-4])|h(?P<h>[12])|w(?P<w>\d{{1,2}}))[-/\s']*{_Y}",  # Q2 2023, H1'23
+    r"(?P<y>\d{4})[-\s/]?(?:q(?:uarter\s)?(?P<q>[1-4])|h(?P<h>[12])|m(?P<m>\d{1,2})|w(?P<w>\d{1,2}))",
+    rf"(?:q(?:uarter\s)?(?P<q>[1-4])|h(?P<h>[12]))[-/\s',]*{_Y}",  # Q2 2023, H1'23
+    rf"w(?:eek\s)?(?P<w>\d{{1,2}})[-/\s',]+{_Y}",  # Week 12, 2023, but week 104 is none of 2004
     rf"(?:(?P<q>[1-4])q|(?P<h>[12])h)[-/\s']*{_Y}",  # 2Q23
     rf"(?P<b>{_MONTH})\.?\s*[-']\s*(?P<y>\d{{2}})",  # May-23
-    rf"fy[-\s']*{_Y}(?:[-/]\d{{2,4}})?",  # FY2023
+    rf"(?P<b>{_MONTH})(?P<y>\d{{4}})", rf"(?P<y>\d{{4}})[-/\s]*(?P<b>{_MONTH})\.?",  # MAY2023, 2023 May
+    rf"(?P<d>\d{{1,2}})(?P<b>{_MONTH})(?P<y>\d{{4}}|\d{{2}})(?:[:\s]\d{{2}}:.*)?",  # 04MAY2023:00:00:00
+    r"(?P<m>\d{1,2})\.(?P<y>(?:1[89]|2[01])\d{2})",  # 05.2023
+    "(?P<y>\\d{4})\u5e74(?P<m>\\d{1,2})\u6708(?:(?P<d>\\d{1,2})\u65e5)?",
+    rf"{_SEASON}[-/\s']*{_Y}", rf"(?P<y>\d{{4}})[-/\s]*{_SEASON}",  # Fall 2010
+    rf"[afs]y[-\s']*{_Y}(?:[-/]\d{{2,4}})?",  # FY2023
 )]
 _SPAN = r"^\s*(\d{4})\s*[-/–]\s*(\d{4}|\d{2})\s*$"  # the season 2023/24
 _DAY_ONE = ("1960-01-01", "1970-01-01", "1899-12-30")  # of Stata and SAS, of R, of Excel
@@ -138,6 +163,9 @@ _DECIMAL_COMMA = r"[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?(?:[eE][-+]?\d+)?"
 _BELOW_ONE = r"[-+]?0+,\d"  # 0,072 groups no thousands
 _MONEY = r"[$€£¥₹]|\b(?:USD|EUR|GBP|CHF)\b"
 _LIMIT = r"^[<>≤≥]=?\s*|\+$"  # <5 and 85+
+# 12.3[1], 12.3 (e), 2019 (est.) and 5*, but not 5 (km)
+_NOTE = r"(?<=[\d)])(?:\s*(?:\[[^\]]*\]|\((?i:[a-z]|est|prov|prelim|rev)\.?\)|[*†‡§#^]))+$"
+_HOURS = r"^(?:(\d+) days? )?(\d{1,3}):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?(?:\s?([ap])\.?m\.?)?$"
 _GAPS = r"^(\D*[1-9]\d{0,2}(?:[\s'’]\d{3})+)(?!\d)"  # 1 200 and 1'200, but no phone number 030 555 123
 _WITH_UNIT = (r"^([-+]?[\d.,]*\d[.,]?(?:[eE][-+]?\d+)?)\s*"
               r"((?!(?:st|nd|rd|th)$)[^\W\d_]\D*|[%°]\D*)?$")  # 1st and 2nd are no amounts
@@ -186,13 +214,27 @@ def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def with_columns(df: pd.DataFrame, columns: Mapping[str, np.ndarray]) -> pd.DataFrame:
+    """A copy with these columns. ``df.assign(**columns)`` cannot name one "self", and it takes
+    longer and longer for hundreds of new ones."""
+    df = df.copy(deep=False)
+    for name in [name for name in columns if name in df]:
+        df[name] = columns[name]
+    new = {name: values for name, values in columns.items() if name not in df}
+    return pd.concat([df, pd.DataFrame(new, index=df.index)], axis=1) if new else df
+
+
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
-    """Datetimes -> decimal years (2020.5 = 2 July 2020); NaT -> NaN."""
+    """Datetimes -> decimal years (2020.5 = 2 July 2020); NaT and dates for "never" -> NaN."""
     year = d.dt.year.to_numpy(dtype=float)
     day = d.dt.dayofyear.to_numpy(dtype=float) - 1.0
     leap = d.dt.is_leap_year.to_numpy()
     out = year + day / np.where(leap, 366.0, 365.0)
-    out[d.isna().to_numpy()] = np.nan
+    out[d.isna().to_numpy() | (year < 1000) | (year > 2300)] = np.nan  # 9999-12-31 says never
+    told = out[np.isfinite(out) & ~np.isin(out, _NO_DATE)]
+    for never in _NO_DATE if told.size else ():
+        if np.abs(told - never).min() >= np.ptp(told) > 0:
+            out[out == never] = np.nan
     return out
 
 
@@ -329,7 +371,8 @@ def _coded_dates(x: np.ndarray, words: set[str] = frozenset()) -> np.ndarray | N
 
 
 def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
-    """1997.11 for November 1997, and dates counted in days or seconds from some day one.
+    """1997.11 and 11.1997 for November 1997, 1997.4 for its last quarter, and dates counted in
+    days or seconds from some day one.
 
     That a dozen different numbers of days all lead to the first (or the last) day of a
     month is no accident. Seconds need a name that speaks of a date or a time.
@@ -341,6 +384,13 @@ def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
     if 1800 < v[0] and v[-1] < 2201 and np.abs(100 * v - month).max() < 0.02 and np.all(
             (month % 100 >= 1) & (month % 100 <= 12)):
         return _coded_dates(np.round(100 * x))
+    quarter, year = np.round(10 * v), np.round(1e4 * (v % 1))
+    if 1800 < v[0] and v[-1] < 2201 and np.abs(10 * v - quarter).max() < 0.01 and set(
+            quarter % 10) == {1, 2, 3, 4}:
+        return _coded_dates(np.round(10 * x), {"quarter"})
+    if 1 <= v[0] and v[-1] < 13 and np.abs(1e4 * v - np.round(1e4 * v)).max() < 1e-4 and np.all(
+            (year >= 1800) & (year < 2201)) and np.any(year % 100):
+        return _coded_dates(100 * np.round(1e4 * (x % 1)) + np.floor(x))
     if np.any(v != np.round(v)):
         return None
     nat = np.where(np.isfinite(x), x, 0)
@@ -360,10 +410,12 @@ def _counted_dates(x: np.ndarray, words: set[str]) -> np.ndarray | None:
 
 
 def _first_day(cell: str) -> str:
-    """The first day of "Q2 2023", "1H23", "May-23", "2023-W12" or "FY2023"; else as it was.
+    """The first day of "Q2 2023", "1H23", "May-23", "2023-W12", "FY2023" or "Fall 2023", which
+    is the last quarter, and the day in "04MAY2023"; else as it was, but "4th May" as "4 May".
 
     Two digits of a year mean 1969 to 2068, as in spreadsheets.
     """
+    cell = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", cell)
     found = next((m for p in _PERIODS if (m := p.fullmatch(cell))), None)
     if found is None:
         return cell
@@ -376,9 +428,28 @@ def _first_day(cell: str) -> str:
             return str(pd.Timestamp.fromisocalendar(year, int(part["w"]), 1).date())
         except ValueError:  # there is no week 60
             return cell
+    if "s" in part:
+        part["q"] = _SEASONS[part["s"].lower()]
     month = 3 * int(part["q"]) - 2 if "q" in part else 6 * int(part["h"]) - 5 if "h" in part \
         else int(part.get("m", 1))
-    return f"{part['b'][:3]} 1 {year}" if "b" in part else f"{year}-{month:02d}-01"
+    day = int(part.get("d", 1))
+    return f"{part['b'][:3]} {day} {year}" if "b" in part else f"{year}-{month:02d}-{day:02d}"
+
+
+def _one_way(text: pd.Series) -> pd.Series:
+    """Spellings that only the whole column explains, in another one: "2023:2" as "2023Q2", but
+    as "2023M2" if there is a 5, too, and "Mar 18" as "Mar-18" if 18 is a year, for it comes with
+    many months, and so does 19. Numbers from 1 to 28 or more are the days of the months."""
+    if text.str.fullmatch(r"\s*\d{4}:\d{1,2}\s*").mean() > 0.85:
+        quarters = text.str.fullmatch(r"\s*\d{4}:[1-4]\s*").all()
+        return text.str.replace(":", "Q" if quarters else "M")
+    parts = text.str.extract(rf"(?i)^\s*({_MONTH})\.?\s*(\d{{2}})\s*$").dropna()
+    months = parts.groupby(parts[1].astype(int))[0].nunique()
+    days = months.size > 0 and months.index.min() == 1 and months.index.max() >= 28
+    if len(parts) > 0.85 * len(text) and np.ptp(months.index) == months.size - 1 > 0 \
+            and months.median() >= 6 and not days:
+        return text.str.replace(r"\.?\s*(\d\d)\s*$", r"-\1", regex=True)
+    return text
 
 
 def _seasons(text: pd.Series) -> bool:
@@ -401,11 +472,14 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
     Only one number in eight ends in a valid month, so three different ones that all do
     are no accident.
     """
+    s = s.mask(s.isin(_NO_DAY))
     if s.isna().all():
         return None
     numeric = pd.api.types.is_numeric_dtype(s)
     clean = s if numeric else s.where(s.isna(), s.astype(str))
     if not numeric:
+        known = clean.notna().to_numpy()
+        clean[known] = _one_way(clean[known]).to_numpy()
         clean = clean.map({c: _first_day(c) for c in clean.dropna().unique()})
         if _seasons(clean.dropna()):
             clean = clean.str.strip().str[:4] + "-01-01"
@@ -429,18 +503,19 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
 def _bare(s: pd.Series) -> tuple[pd.Series, np.ndarray]:
     """The numbers in a column of texts without what stands around them, and their factors.
 
-    A currency goes, (1,200) is negative, 1 200 and 1'200 are one number, and "<5" and "85+"
-    count as the limit. A unit goes if all cells have the same one ("36 months"), while k, M
-    and million are factors. Other cells become missing.
+    A currency goes, and so do notes such as [1], (e) or *. (1,200) is negative, 1 200 and
+    1'200 are one number, and "<5" and "85+" count as the limit. A unit goes if all cells have
+    the same one ("36 months"), while k, M and million are factors. Other cells become missing.
     """
     text = s.astype("string").reset_index(drop=True).str.replace(_MONEY, "", regex=True).str.strip()
     factor, unit = np.ones(len(text)), text.where(text.isna(), "")
     odd = ~text.str.fullmatch(f"{_NUMBER_TEXT}|{_DECIMAL_COMMA}").fillna(True).to_numpy(dtype=bool)
     if odd.any():
-        cells = text[odd].str.replace("\u2212", "-").str.replace(r"^\((.*)\)$", r"-\1", regex=True)
-        limit = cells.str.replace(_LIMIT, "", regex=True)
+        cells = text[odd].str.replace("[\u2212\u2013](?=[\\d.])", "-", regex=True)
+        limit = cells.str.replace(_NOTE, "", regex=True).str.replace(_LIMIT, "", regex=True)
         if limit.nunique() >= 0.8 * cells.nunique():  # but <50 and 50+ are two groups
             cells = limit
+        cells = cells.str.replace(r"^\((.*)\)$", r"-\1", regex=True)
         cells = cells.str.replace(_GAPS, lambda m: re.sub(r"[\s'’]", "", m[1]), regex=True)
         parts = cells.str.extract(_WITH_UNIT)
         text[odd] = parts[0]
@@ -487,24 +562,54 @@ def decimal_comma(df: pd.DataFrame) -> bool:
 
 
 def _numbered_periods(s: pd.Series) -> np.ndarray | None:
-    """"Wave 2", "Week 12" or "T1" as the number, and "baseline" as 0, if the name of the
-    column speaks of time and all cells are written alike; else None."""
+    """"Wave 2", "Week -4", "3rd round", "T1" or "follow-up 1" as the number, March as 3, and
+    "baseline" as 0, also before plain numbers, if the name of the column speaks of time and
+    all cells are written alike; else None. Of two periods that are only before and after
+    (:func:`natex.data.levels.later`) none has a number.
+    """
     if _time_words(s.name) is None:
         return None
-    text = s.astype("string").str.strip().str.lower()
-    text = text.str.replace(r"^(\d+)[\s-]*([a-z]+)$", r"\2 \1", regex=True)  # 6 months
-    first = (text == "baseline").fillna(False)
-    parts = text.where(~first).str.extract(r"^([a-z]+)[\s_.-]*(\d{1,4})$")
-    words = parts[0].dropna().unique()
-    if len(words) != 1 or not {*words} <= _TIME | _NUMBERED_TIME or (
-            parts[0].isna() & text.notna() & ~first).any():
+    text = s.astype("string").str.strip(" .").str.lower().map(join_follow_up, na_action="ignore")
+    if later(text.dropna().unique()) is not None:
         return None
-    return parts[1].where(~first, "0").to_numpy(dtype=float, na_value=np.nan)
+    text = text.str.replace(r"^([-+]?\d+)(?:st|nd|rd|th)?[\s-]*([a-z]+)$", r"\2 \1", regex=True)
+    named = text.map(_NAMED_PERIODS).astype(float)
+    if named.notna().any():
+        text = text.str.replace(r"^[-+]?\d{1,3}$", r"t \g<0>", regex=True)  # baseline, 6, 12
+    parts = text[named.isna() & text.notna()].str.extract(
+        r"^([a-z]+)([\s_.]*)([-+]?)(\s*)(\d{1,4})$")
+    words = set(parts[0].dropna())
+    if parts[0].isna().any() or len(words) > 1 or words and named.max() > 0 or (
+            not words <= _TIME | _NUMBERED_TIME | {"followup"}):
+        return None
+    dash = parts[2] == "-"  # wave-2 and wave - 2, but week -4, and T-1 beside T1
+    minus = dash & ((parts[1] != "") & (parts[3] == "") | (not dash.all()))
+    named[parts.index] = parts[4].astype(float).where(~minus, -parts[4].astype(float))
+    return named.to_numpy()
+
+
+def _hours(s: pd.Series) -> np.ndarray | None:
+    """14:35, 2:35 PM, 3:59:58 and "1 days 02:30:00" in hours, if nearly all cells are such
+    times; else None.
+
+    Beside 1:02:03, 59:58 is 59 minutes. A game can end 25:23, so without seconds hours after
+    23 need minutes after 29.
+    """
+    parts = s.astype("string").str.strip().str.lower().str.extract(_HOURS)
+    days, first, second, third = parts[[0, 1, 2, 3]].astype(float).to_numpy().T
+    known, exact = np.isfinite(first), np.isfinite(third)
+    if known.sum() < 0.9 * s.notna().sum() or (
+            not exact.any() and np.nanmax(first) > 23 and np.nanmax(second) < 30):
+        return None
+    x = first + second / 60 + np.nan_to_num(third) / 3600
+    noon = parts[4].map({"a": 0.0, "p": 12.0}).to_numpy(dtype=float)  # 12:05 a.m. is 0:05
+    x = np.where(np.isfinite(noon), x % 12 + noon, np.where(exact.any() & ~exact, x / 60, x))
+    return x + 24 * np.nan_to_num(days)
 
 
 def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
-    """"$1,200", "12%", "12,5", "36 months" and "wave 2" as numbers, if nearly every cell is
-    one; else None.
+    """"$1,200", "12%", "12,5", "36 months", "14:35" (in hours) and "wave 2" as numbers, if
+    nearly every cell is one; else None.
 
     ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
     without it 2,000 is two thousand.
@@ -515,6 +620,8 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
         return periods
     if s.dropna().astype("string").str.contains(r"\d").mean() < 0.9:
         return None
+    if (hours := _hours(s)) is not None:
+        return hours
     text, factor = _bare(s)
     read = _comma(text[s.notna().to_numpy()])
     if read is None:
@@ -523,7 +630,8 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
         text = text.str.replace(",", "", regex=False)
     else:
         text = text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
-    return pd.to_numeric(text, errors="coerce").to_numpy(dtype=float, na_value=np.nan) * factor
+    x = pd.to_numeric(text, errors="coerce").to_numpy(dtype=float, na_value=np.nan) * factor
+    return np.where(_no_answer(s.name, x), np.nan, x)
 
 
 def _time_words(name: str) -> str | None:
@@ -695,6 +803,8 @@ def is_code(name: str, x: np.ndarray) -> bool:
         return False
     if _time_words(name) is not None and is_calendar_counter(name, v):
         return False
+    if len(words) > 1 and words[-1] in {"no", "nr"} and words[-2] in _THING:  # village_no
+        return True
     if _ID & set(words) or words[-1] in _CODE | _KIND:
         return True
     if words[-1] in _THING:
@@ -739,14 +849,106 @@ def code_text(x: np.ndarray) -> pd.Series:
     return pd.Series(x, dtype=object).map("{:.0f}".format, na_action="ignore")
 
 
+def _no_answer(name: str, x: np.ndarray) -> np.ndarray:
+    """Rows in which a number means "no answer": -999 in a column of wages, 99 beside 0 to 20
+    years of school, 7 and 9 beside 1 (yes) and 2 (no).
+
+    Such numbers look like it (:data:`_NO_ANSWER`, or -1 to -9), stand in three rows or more and
+    lie far outside all others: by three times their range, or half of it for 9999 and more.
+    Where nothing else is below 0 even -99 is far enough, but -1 to -9 may belong to the answers
+    (:func:`_below_zero`), and so may 6 to 9 above a scale from 0 or 1 to at most 7
+    (:func:`_whole_scale`). One row will do for -999 below 0, or 999 at ten times the range.
+    Equal numbers in rows that follow each other count once, for they may come from one home.
+    Codes that name things have no such numbers, and weeks or waves none of one digit.
+    """
+    seen = x[np.isfinite(x)]
+    change = np.diff(seen)
+    if change.min(initial=0) < 0 < change.max(initial=0):  # else the table is sorted by it
+        seen = seen[np.append(True, change != 0)]
+    v, count = np.unique(seen, return_counts=True)
+    small = (v < 0) & (v > -10) & (v % 1 == 0)
+    looks = small | np.isin(np.abs(v).round(3), _NO_ANSWER)
+    if looks.all() or not looks.any() or is_code(name, x):
+        return np.zeros(x.size, dtype=bool)
+    low, high = min(v[~looks][0], v[v > 0].min(initial=np.inf)), v[~looks][-1]
+    timed = low < 100 and _time_words(name) is not None  # weeks 0, 1, 2, 9, but no year -9
+
+    def far(u: float) -> bool:
+        if 0 < u < 10:
+            return not timed and _whole_scale(u, v, count, low, high)
+        return max(u - high, low - u) >= (3 if abs(u) < 1000 else 0.5) * (high - low) > 0
+
+    for u in v[v > high]:
+        if far(u):
+            break
+        high = u  # 99 after 98: one more answer
+    inside = (v >= low) & (v <= high)
+    if low >= 0 and small.any() and (
+            timed or not _below_zero(-v[small][::-1], count[small][::-1], v[inside], count[inside])):
+        low = v[small][0]
+    for u in v[v < low][::-1] if low < 0 else ():
+        if far(u):
+            break
+        low = u
+    gap = np.maximum(v - high, low - v)
+    sure = (np.abs(v) >= 100) & ((gap >= 10 * (high - low)) | (v < 0) & (low >= 0))
+    return np.isin(x, v[(gap > 0) & (sure | (count[gap > 0].sum() >= 3))])
+
+
+def _whole_scale(u: float, v: np.ndarray, count: np.ndarray, low: float, high: float) -> bool:
+    """Do 6 to 9, from ``u`` on, mean "no answer" above the answers ``low`` to ``high``?
+
+    Yes, if these are all numbers from 0 or 1 to at most 7, and if so many rows lie on both sides
+    of the gap that it is no accident. If only one number is missing, as 6 between 5 and 7, there
+    have to be two such numbers.
+    """
+    scale, codes = v[(v >= low) & (v <= high)], v > high
+    rows = np.sqrt(float(count[v == high].sum() * count[codes].sum()))
+    return low in (0, 1) and low < high <= 7 and (u - high - 1) * rows >= 25 and (
+        u - high > 2 or codes.sum() > 1) and np.array_equal(scale, np.arange(low, high + 1))
+
+
+def _below_zero(codes: np.ndarray, often: np.ndarray, v: np.ndarray, count: np.ndarray) -> bool:
+    """Do -1 to -9 (here ``codes`` 1 to 9) mean "no answer" beside the answers ``v`` >= 0?
+
+    Yes, if two or more numbers are missing between them, though many rows lie on both sides and
+    the answers have no such gap or are much rarer each (-9 beside 0 to 10, or beside wages). Or
+    if only one is missing, below a short scale without a gap (-1 beside 1 to 4). Or if they are
+    five times as frequent as the usual number from 1 to 9 in a column that goes beyond 10. Or if
+    the last of them is far away, some between are missing and it is no rarer than -1 (-1, -2 and
+    -4 beside 0 and 1). -2 to 2 are answers, and so is what most rows have.
+    """
+    if often.sum() < 3 or often.sum() > count.sum() or v.size == 1 or np.array_equal(codes, v):
+        return False
+    step = np.diff(v).min()
+    whole = v.size == round((v[-1] - v[0]) / step) + 1
+    gap = v[0] + codes[0] - step
+    beside = count[v < v[0] + gap].sum()  # as far above the lowest answer as the gap is wide
+    if gap >= 2 * step and often.sum() * beside >= 100 and (
+            whole or often.mean() >= 3 * np.median(count)):
+        return True
+    if gap >= step and whole and v[-1] <= 10 and 3 * often.mean() <= count.mean():
+        return True
+    if v[-1] > 10:
+        near = (v > 0) & (v < 10)
+        usual = 0 if step >= 100 else np.median(count[near if near.any() else v > 0])
+        return bool(often.mean() >= max(3, 5 * usual))
+    return codes[-1] >= 3 * v[-1] and codes.size < codes[-1] and often[-1] >= max(5, often[0])
+
+
 def blanks_missing(s: pd.Series) -> pd.Series:
     """Cells that hold no value as missing: empty ones, "..", "-", "*", "n.a." or "missing".
 
-    In a column of numbers or dates this goes for up to five words, such as "unknown" and
-    "refused". Signs that are the answers stay: + and -, or * and **.
+    Up to five words, such as "unknown" and "refused", are missing beside more than five dates,
+    and beside numbers if they stand in at most half of the cells. Signs that are the answers
+    stay: + and -, or * and **.
     """
-    if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_datetime64_any_dtype(s):
+    if pd.api.types.is_datetime64_any_dtype(s) or pd.api.types.is_bool_dtype(s):
         return s
+    if pd.api.types.is_numeric_dtype(s):
+        x = s.to_numpy(dtype=float, na_value=np.nan)
+        none = _no_answer(s.name, x) | np.isinf(x)  # pandas writes inf for growth from zero
+        return s.where(~none) if none.any() else s
     text = s.astype("string").str.strip()
     there = text.notna().to_numpy()
     none = text.str.fullmatch(_NOTHING, case=False).fillna(False).to_numpy(dtype=bool)
@@ -755,11 +957,62 @@ def blanks_missing(s: pd.Series) -> pd.Series:
     s = s.where(~none) if none.any() else s
     word = there & ~none & ~text.str.contains(r"\d").fillna(False).to_numpy(dtype=bool)
     told = there & ~none & ~word
-    if 0 < word.sum() <= told.sum() and text[word].nunique() <= 5 and text[told].nunique() > 5:
+    if word.any() and text[word].nunique() <= 5 and text[told].nunique() > 5:
+        period = text.str.lower().isin(_NAMED_PERIODS).to_numpy(dtype=bool)
+        if _numbered_periods(s.where(~word | period)) is not None:  # baseline, week 1, week 2
+            return s.where(~word | period)
         rest = s.where(~word)
-        if parse_numbers(rest) is not None or parse_dates(rest) is not None:
+        if dates_among_words(s) is not None or (
+                word.sum() <= told.sum() and parse_numbers(rest) is not None):
             return rest
     return s
+
+
+def dates_among_words(s: pd.Series) -> np.ndarray | None:
+    """"2005", "2008" and "never" as numbers, dates as decimal years, and words as NaN.
+
+    None if there are more than five words, or numbers that are no years. Several dates without a
+    word among them are nothing for this function either: :func:`parse_dates` reads those.
+    """
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return dates_to_decimal_years(s)
+    text = s.astype("string").str.strip()
+    told = text.str.contains(r"\d").fillna(False).to_numpy(dtype=bool)
+    words = text[~told].nunique()
+    if not told.any() or words > 5 or words == 0 and text.nunique() > 1:
+        return None
+    if text[told].str.fullmatch(r"(?:1[5-9]|2[0-2])\d\d(?:\.0)?").all():
+        return text.where(told).to_numpy(dtype=float, na_value=np.nan)
+    return parse_dates(s.where(told))
+
+
+def same_word(text: object) -> str:
+    """What stays the same if a word is written in capitals or with other blanks. AA, Aa and aa
+    are three genotypes, though."""
+    word = " ".join(str(text).split())
+    return word if re.fullmatch(r"(?:(\w)\1)+", word, re.IGNORECASE) else word.casefold()
+
+
+def one_spelling(s: pd.Series) -> tuple[pd.Series, str]:
+    """Every word in a column of texts as most rows spell it, and what was changed.
+
+    "OHIO" and "Ohio " are Ohio: "text ('OHIO' is Ohio, 'Ohio ' is Ohio)".
+    """
+    codes, texts = pd.factorize(s.astype("string"))
+    count = np.bincount(codes[codes >= 0], minlength=len(texts))
+    rows: Counter[str] = Counter()
+    for t, n in zip(texts, count, strict=True):
+        rows[" ".join(t.split())] += int(n)
+    usual: dict[str, str] = {}
+    for word, _ in rows.most_common():
+        usual.setdefault(same_word(word), word)
+    words = [usual[same_word(t)] for t in texts]
+    if words == list(texts):
+        return s, ""
+    other = sorted((-n, t, w) for t, n, w in zip(texts, count, words, strict=True) if t != w)
+    told = [f"{t!r} is {w}" for _, t, w in other[:3]] + ["..."] * (len(other) > 3)
+    cells = np.array([*words, None], dtype=object)[codes]  # an empty cell has the code -1
+    return pd.Series(cells, index=s.index, name=s.name, dtype=s.dtype), f"text ({', '.join(told)})"
 
 
 def yes_no(s: pd.Series) -> np.ndarray | None:
@@ -780,10 +1033,9 @@ def _part_of_year(s: pd.Series) -> np.ndarray:
     """1 to 12 for months and 1 to 4 for quarters, also when written March, Mar or Q2."""
     if pd.api.types.is_numeric_dtype(s):
         return s.to_numpy(dtype=float, na_value=np.nan)
-    text = s.astype(str).str.strip()
-    month = pd.to_datetime(text.str[:3], format="%b", errors="coerce").dt.month
-    number = pd.to_numeric(text.str.lstrip("Qq"), errors="coerce")
-    return month.fillna(number).to_numpy(dtype=float)
+    text = s.astype(str).str.strip().str.lower()
+    number = pd.to_numeric(text.str.lstrip("q"), errors="coerce")
+    return text.str[:3].map(_NAMED_PERIODS).fillna(number).to_numpy(dtype=float)
 
 
 def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
@@ -825,9 +1077,18 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
     return made
 
 
-def clock_parts(names: Collection[str]) -> set[str]:
-    """The columns that make up joined clocks: a month of the year is no unit and no group."""
-    return {part for name in names for part in str(name).split(" + ") if " + " in str(name)}
+def start_dates(df: pd.DataFrame) -> dict[str, str]:
+    """Numbers that say when something starts in each unit -> the yes/no column made from
+    them, "first.treat = reached" (see :func:`natex.data.units.started`)."""
+    return {str(c): made for c in df.columns if (made := f"{c} = reached") in df.columns
+            and pd.api.types.is_numeric_dtype(df[c])}
+
+
+def clock_parts(df: pd.DataFrame) -> set[str]:
+    """Columns that only help to tell the time: a year and its month next to "year + month",
+    and the date at which something starts. None is a unit, a group or an outcome."""
+    joined = [str(c).split(" + ") for c in df.columns if " + " in str(c)]
+    return {*start_dates(df), *(part for parts in joined for part in parts)}
 
 
 def measured(df: pd.DataFrame) -> dict[str, np.ndarray]:
@@ -841,20 +1102,27 @@ def measured(df: pd.DataFrame) -> dict[str, np.ndarray]:
 def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     """``df`` with dates, numbers and yes/no answers as numbers, and what was read as what.
 
-    The second value maps each converted column to "date" (decimal years), "number",
-    "yes/no" (1/0), or, for a column with two other numbers, to what counts as 1
-    ("5.05 counts as 1, 4.25 as 0"), unless it counts periods or names things. It also says
-    which texts stand for no value ("'..' in gdp" is "missing"). Names, categories and free
-    text stay as they are.
+    The second value maps each converted column to "date" (decimal years), "number", also with
+    the words among them ("number (baseline is 0)"), "yes/no" (1/0), or, for a column with two
+    other numbers, to what counts as 1 ("5.05 counts as 1, 4.25 as 0"), unless it counts
+    periods or names things. It also says which cells stand for no value ("'..' in gdp" is
+    "missing"). Names, categories and free text stay as they are, but a word that is spelled
+    in several ways gets the usual one ("text ('OHIO' is Ohio)").
 
-    Columns are added at the end: one clock for a year and a month column ("year + month"),
-    and yes/no columns for the frequent values of categories ("tier = gold", see
-    :mod:`natex.data.levels`). Reading a frame twice changes nothing.
+    Columns are added at the end: one clock for a year and a month column ("year + month"), a
+    yes/no column for the date at which something starts in each unit ("first.treat = reached",
+    see :func:`natex.data.units.started`), and yes/no columns for the frequent values of
+    categories ("tier = gold", see :mod:`natex.data.levels`). Reading a frame twice changes
+    nothing.
     """
+    from natex.data.units import started  # that module imports this one
+
     df = plain_columns(df)
     out = df.copy()
     read_as: dict[str, str] = {}
     categories: dict[str, pd.Series] = {}
+    two_numbers: dict[str, np.ndarray] = {}
+    dates: dict[str, np.ndarray] = {}  # 2005, 2008 and "never"
     comma = decimal_comma(df)
     for name in df.columns:
         s = blanks_missing(df[name])
@@ -869,13 +1137,24 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             out[name], read_as[str(name)] = when, "date"
             continue
         if pd.api.types.is_numeric_dtype(s):
-            x = s.to_numpy(dtype=float, na_value=np.nan)
-            if np.isinf(x).any():  # growth from zero
-                out[name] = x = np.where(np.isinf(x), np.nan, x)
+            out[name], x = s, s.to_numpy(dtype=float, na_value=np.nan)
         elif (x := parse_numbers(s, comma)) is not None:
-            out[name], read_as[str(name)] = x, "number"
+            words = {str(c).strip(): v for c, v in zip(s, x, strict=True) if np.isfinite(v)}
+            words = [f"{c} is {v:g}" for c, v in sorted(words.items(), key=lambda w: w[1])
+                     if not re.search(r"\d", c)]
+            words[1:-1] = words[1:-1] if len(words) < 5 else ["..."]  # January to December
+            i = int(np.argmax(np.isfinite(x)))
+            if ":" in (cell := str(s.iloc[i]).strip()):  # a time of day
+                words = [f"{cell} is {x[i]:.4g}"]
+            out[name] = x
+            read_as[str(name)] = f"number ({', '.join(words)})" if words else "number"
         elif s.notna().any():
-            categories[str(name)] = s
+            out[name], spelled = one_spelling(s)
+            categories[str(name)] = out[name]
+            if spelled and out[name].nunique() < s.nunique():
+                read_as[str(name)] = spelled
+            if (x := dates_among_words(s)) is not None:
+                dates[str(name)] = x
             continue
         else:
             continue
@@ -887,17 +1166,26 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
                 and not is_calendar_counter(name, x):
             out[name] = np.where(np.isfinite(x), (x == values[1]).astype(float), np.nan)
             read_as[str(name)] = f"{values[1]:g} counts as 1, {values[0]:g} as 0"
+            two_numbers[str(name)] = x  # 0 and 2004: never, and since 2004
+    for name, clock in joined_clocks(out).items():
+        out[name], read_as[name] = clock, "date"
+    starts = started(with_columns(out, two_numbers | dates))
+    for name in start_dates(pd.DataFrame(dates).assign(**starts)):
+        plain = pd.to_numeric(categories.pop(name), errors="coerce").max() == np.nanmax(dates[name])
+        out[name], read_as[name] = dates[name], "number" if plain else "date"
+    out = out.assign(**starts)
     gaps: dict[str, list[str]] = {}
     for name in df.columns:
         lost = pd.isna(categories.get(str(name), out[name])).to_numpy() & df[name].notna().to_numpy()
-        cells = df[name][lost].astype(str).str.strip().value_counts().index if lost.any() else []
+        cells = df[name][lost]
+        if pd.api.types.is_numeric_dtype(cells):  # -999, not -999.0
+            cells = cells.map(lambda u: np.format_float_positional(u, trim="-"))
+        cells = cells.astype(str).str.strip().value_counts().index if lost.any() else []
         for cell in [c for c in cells if c][:3]:
             gaps.setdefault(cell, []).append(str(name))
     read_as |= {f"{cell!r} in {any_of(where)}": "missing" for cell, where in gaps.items()}
-    for name, clock in joined_clocks(out).items():
-        out[name], read_as[name] = clock, "date"
     names = [str(c) for c in out.columns]
-    return out.assign(**level_flags(categories, names, measured(out))), read_as
+    return with_columns(out, level_flags(categories, names, measured(out))), read_as
 
 
 def read_value(raw: object, date: bool = False) -> float:
@@ -921,10 +1209,10 @@ def read_like(raw: object, s: pd.Series, how: str = "") -> object:
     """A value that somebody names for the column ``s``, as it stands in the table that was read.
 
     ``how`` is what :func:`typed_frame` says about the column. "2010-01-01" is 2010.0 in a
-    column of dates, "Yes" is 1, and where "2 counts as 1, 1 as 0", 2 is 1.
+    column of dates, "Yes" is 1, where "2 counts as 1, 1 as 0", 2 is 1, and OHIO is Ohio.
     """
     if not pd.api.types.is_numeric_dtype(s):
-        return raw
+        return next((v for v in s.dropna().unique() if same_word(v) == same_word(raw)), raw)
     word = str(raw).strip().lower()
     if how == "yes/no" and word in TRUE_WORDS | FALSE_WORDS:
         return float(word in TRUE_WORDS)
