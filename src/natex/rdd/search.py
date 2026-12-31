@@ -32,6 +32,7 @@ from sklearn.neighbors import NearestNeighbors
 
 from natex.rdd.roles import MIN_UNITS, WORTH, between, loss, steady
 from natex.sweep.breaks import (
+    FEWEST,
     BreakTest,
     refine_jump,
     refined,
@@ -76,6 +77,7 @@ class Boundary:
     scale: np.ndarray  # the standard deviations
     center: np.ndarray  # a point on it, one value per running variable
     decides: bool = False  # a rule for the whole table: no other place can add to it
+    few: str | None = None  # too few different values to tell a cutoff from a slope
     mixed: np.ndarray | None = None  # rows at the cutoff itself, treated and not: no side
     p_corrected: float = float("nan")  # over all configurations, set by the caller
     p_sharp_corrected: float = float("nan")  # over the columns tried for the treatment
@@ -296,15 +298,26 @@ def _kin(
     return widest, levels
 
 
+def _few(x: np.ndarray, c: float, name: str) -> str | None:
+    """In words: too few different values, or too few on one side of ``c``."""
+    values = np.unique(x)
+    below, n, where = int((values < c).sum()), values.size, ""
+    if n >= FEWEST:
+        n, where = (below, " below it") if 2 * below < n else (n - below, " from there on")
+        if n >= MIN_VALUES:
+            return None
+    return f"{name} has only {n} different values{where}"
+
+
 def _scan(
     x: np.ndarray, t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
-    replicas: int,
+    replicas: int, few: bool = False,
 ) -> BreakTest:
     """The strongest jump of ``t`` along ``x``; its ``p_sharp`` faces the S-curve.
 
     The most flexible wavy curve only has to fail at 5%, because it can imitate half a jump.
     """
-    scanner, bins = row_scanner(x, kinds=("jump",), unit=unit)
+    scanner, bins = row_scanner(x, kinds=("jump",), unit=unit, few=few)
     test = scanner.scan(bins.mean(t), rng, replicas=replicas, rows=t)["jump"]
     if not test.p_value <= ALPHA:
         return test
@@ -328,7 +341,10 @@ def search_along(
     After a cutoff is found the rows on either side of it are searched again; when none is
     found in all rows, each half is searched on its own. A treatment that follows a rule
     without exception needs no background: its cutoffs are read off, and the p-value is the
-    chance of a perfect separation. Units that stand still along the variable are one
+    chance of a perfect separation. Where nothing is found, the places with fewer than
+    ``MIN_VALUES`` values on one side are searched, too, and so are variables with fewer than
+    ``FEWEST``: nobody can compare rows there, but nobody should read that the treatment
+    does not switch (``Boundary.few``). Units that stand still along the variable are one
     observation each, however many rows they have. A rule may still hold for the rows only,
     when some units cross the cutoff over the years, or only for the averages of units.
     """
@@ -379,6 +395,13 @@ def search_along(
         else:
             continue
         todo += [rows & (xs < at), rows & (xs >= at)]
+    count = np.unique(xs, return_counts=True)[1]
+    crowded = max(count[:MIN_VALUES - 1].sum(), count[1 - MIN_VALUES:].sum()) >= MIN_SIDE
+    if not any(f[4] <= ALPHA for f in found) and (count.size < FEWEST or crowded):
+        test = _scan(xs, ts, group, rng, replicas, few=True)
+        if np.isfinite(test.p_value) and _few(xs, test.cutoff, v.key):
+            found.append((test.cutoff, test.cutoff_ci, test.gap, max(test.gain, 0.0) / 2,
+                          test.p_value, 1.0, False))
     # only a neighbour that is clear among all places tried here may narrow the view of another
     cuts = np.sort([f[0] for f in found if f[5] * len(found) <= ALPHA])
     out = []
@@ -391,6 +414,7 @@ def search_along(
         below, above, strength = _describe(place, t, c, unit)
         out.append(Boundary(place, c, interval, gap, llr, p, p_sharp, rule, below, above,
                             strength, (v,), np.ones(1), np.ones(1), np.array([c]), rule,
+                            few=None if rule else _few(xs, c, v.key),
                             mixed=here if here.any() else None))
     return Search(out, n, None if out else reason, unit=unit)
 

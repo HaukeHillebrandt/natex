@@ -63,6 +63,7 @@ DF_GRID = (0, 1, 2, 3, 4, 5, 6, 8, 10, 12)
 RHO_GRID = (0.0, 0.3, 0.6, 0.8, 0.95)
 EDGE = 0.02  # how close to an edge the steep shapes bend, as a share of the range
 RHO_MARGIN = 30.0  # below this many positions the autocorrelation is rounded up, see below
+FEWEST = 10  # positions: with fewer, a jump and a slope look the same
 MAX_BINS = 120
 # S-shaped changes that count as smooth in the second look: the scale of a logistic curve in
 # shares of the rows (going from 10% to 90% takes 4.4 times as many)
@@ -264,6 +265,7 @@ class BreakScanner:
         kinds: tuple[str, ...] = ("jump", "kink"),
         min_side: int | None = None,
         min_bins: int = 4,
+        fewest: int = FEWEST,
         max_df: int = 12,
         per_df: int = 6,
         cluster: tuple[np.ndarray, np.ndarray] | None = None,
@@ -307,8 +309,8 @@ class BreakScanner:
         self.position = np.zeros(0, dtype=int)
         self.reason: str | None = None
         self._rows: np.ndarray | None = None
-        if m < 10:
-            self.reason = f"only {m} distinct positions (need 10)"
+        if m < fewest:
+            self.reason = f"only {m} distinct positions (need {fewest})"
             return
         if min_side is None:
             min_side = int(np.clip(0.03 * n, 10, 40))
@@ -801,12 +803,15 @@ def scan_breaks(
 def row_scanner(
     x: np.ndarray, *, serial: bool = False, kinds: tuple[str, ...] = ("jump", "kink"),
     max_bins: int = MAX_BINS, unit: np.ndarray | None = None, at: float | None = None,
+    few: bool = False,
 ) -> tuple[BreakScanner, Bins]:
-    """Scanner and bins for complete rows ``x``; reuse them for every outcome."""
+    """Scanner and bins for complete rows ``x``; reuse them for every outcome. ``few`` accepts
+    five values, and two on one side of a break: there, a jump and a slope look the same."""
     b = bin_series(x, max_bins, split=at)
     cluster = None
     if unit is not None and not serial:
         cluster = (b.index, np.unique(unit, return_inverse=True)[1])
     scanner = BreakScanner(b.center, b.start, b.count, end=b.end, serial=serial, kinds=kinds,
-                           cluster=cluster, index=b.index if unit is None else None, at=at)
+                           cluster=cluster, index=b.index if unit is None else None, at=at,
+                           **({"min_bins": 2, "fewest": 5} if few else {}))
     return scanner, b

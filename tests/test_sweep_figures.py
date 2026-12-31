@@ -13,7 +13,13 @@ pytest.importorskip("matplotlib", reason="needs natex-discovery[plot]")
 
 from natex.sweep import figures  # noqa: E402
 from natex.sweep.columns import Variable  # noqa: E402
-from natex.sweep.figures import change_axis, lead_figure, support_figure  # noqa: E402
+from natex.sweep.figures import (  # noqa: E402
+    _draw_break,
+    change_axis,
+    column,
+    lead_figure,
+    support_figure,
+)
 
 
 def _table(which: str) -> pd.DataFrame:
@@ -145,3 +151,16 @@ def test_the_line_is_drawn_at_the_number_that_names_it():
     assert cut_place(out.table["age"], f.test) == 21
     # with rows in between the line stays where the two sides meet
     assert cut_place(out.table["age"], replace(f.test, gap=(21.02, first))) == first
+
+
+def test_without_a_line_the_rows_next_to_the_cutoff_are_compared():
+    """Two values above a cutoff show no line. The panel beside the chart was empty then."""
+    age = np.repeat(np.arange(50.0, 67.0), 20)
+    none = ((np.nan, np.nan), (np.nan, np.nan))
+    fig, (_, side) = _draw_break(
+        figures.mpl(), column("age", age), column("insured", (age >= 65) * 1.0), cutoff=65.0,
+        width=3.0, lines=none, title="", method="", cut="65", rows="rows")
+    dots = np.vstack([np.ma.filled(c.get_offsets(), np.nan) for c in side.collections
+                      if len(c.get_offsets())])
+    assert side.get_title(loc="left") == "The rows next to the cutoff"
+    assert set(dots[:, 1]) == {0.0, 1.0}

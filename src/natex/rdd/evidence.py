@@ -252,6 +252,8 @@ def _no_jump(d: Design) -> str | None:
     b = d.boundary
     if b.decides:
         return None
+    if b.few is not None:
+        return f"but {b.few}: too few to tell a cutoff from a slope"
     # no exception among a hundred neighbours is no rule: two groups that lie apart, like the
     # treated and the others along a result of the treatment, do that as well
     if not b.p_sharp_corrected <= ALPHA:

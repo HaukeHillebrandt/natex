@@ -40,7 +40,7 @@ the others are listed, so a bad design never hides a good one.
 | Part | If declared | Else |
 |---|---|---|
 | treatment | the declared columns | every yes/no column |
-| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 6 different values (a cutoff needs 4 on both sides) |
+| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 6 different values (a usable cutoff needs 10 of them, and 4 on both sides) |
 | outcome | the declared columns, always measured | the columns that the intake takes for outcomes, and every yes/no column |
 | fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason |
 
@@ -76,6 +76,12 @@ this comparison (`p_sharp`) is multiplied by the number of columns tried for the
 because the share of the sick can climb steeply along each of twenty blood values. Then the
 rows on both sides of a cutoff are searched again; when nothing is found in all rows, each
 half is searched on its own.
+
+**Few values.** School grades from 1 to 9, or a rule from age 65 on in a table of people from 50
+to 66: with fewer than ten different values, or fewer than four on one side, a jump and a slope
+look the same. When nothing else is found these places are searched, too, down to two values on
+a side, and the answer is `inconclusive` with the place and the reason. A single value on one
+side is never named: it is often the zero of everybody without a loan.
 
 **Along several variables together** (`search_across`): LoRD3 itself, because only
 neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
@@ -147,7 +153,7 @@ the table with `natex.validate.honest.honest_split`; this search does not do it 
 |---|---|
 | `credible` | a usable place, and an outcome that clearly moved |
 | `design` | a usable place, but no measured outcome clearly moved |
-| `inconclusive` | could not be judged: too few rows, a slope that may be a cutoff, a running variable that may be a result |
+| `inconclusive` | could not be judged: too few rows or values, a slope that may be a cutoff, a running variable that may be a result |
 | `null` | no treatment jumps, or a check speaks against the place |
 
 ## How often it is right
@@ -165,6 +171,10 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | people who choose the treatment by skill and motivation | 0 of 60 |
 | 300 sick and healthy people who differ a lot in 6 or 12 blood values | 2 of 120 |
 | trials of 24 to 200 people whose result moves by 3 to 8 standard deviations | 0 of 600 |
+
+Four columns with answers from 1 to 7 beside a lottery: a place is named in 3 of 80 tables, as
+`inconclusive`. A rule with and without exceptions along 6 to 9 values, or from age 64 or 65 on
+in a table of people from 50 to 66, is named in 99 of 100 tables of 600 or 800 rows.
 
 | Tables of two scores, a treatment and its result, nothing declared: usable at the right place | 300 rows | 1000 rows |
 |---|---|---|
