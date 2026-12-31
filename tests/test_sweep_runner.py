@@ -224,7 +224,7 @@ def test_a_policy_panel_leads_with_the_outcome_not_with_the_policy_itself():
 def test_one_failing_computation_does_not_lose_the_sweep(monkeypatch):
     from natex.sweep import runner
 
-    def broken(table, test, rng):
+    def broken(*args, **kwargs):
         raise np.linalg.LinAlgError("singular")
 
     monkeypatch.setattr(runner, "examine", broken)

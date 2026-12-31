@@ -330,9 +330,15 @@ given by a number (`fips = 7, 22`). That column must be known for nearly all row
 values must hold several treated units, and it must not just repeat the start date. In a panel it
 must also be constant within the units that are followed; in interviews with new people every
 year any whole number may have decided, an age as well as a state. If the law covers only the
-young of each state, "state and young" is the unit. If no column says who is covered, the cells
-stay the units and a caveat names the number of decisions behind them. A declared unit is always
-kept, with the same caveat.
+young of each state, "state and young" is the unit. If no column says who is covered, those with
+the law are "part of state" and the others "rest of" it. The same holds if all treated units crowd
+in few states, far fewer than chance would pick (1% level), although all of them start in one year.
+Fifteen counties in three of twenty states counted as fifteen before: .33 of the tables without an
+effect had p ≤ .05 when a state's good years moved its counties as much as their own; now .02.
+
+Two exceptions keep the unit and name the column in a caveat: a declared unit, and groups that are
+too few for any test, such as eight treated states in one of four regions. There the effect must
+also stand against the other states of the same region (`same group` below).
 
 **Interviews with new people every year.** Nobody is followed, so a yes/no answer ("mother",
 "has work") can be three things, and all three are tried: a group for the date of a change for
@@ -389,14 +395,16 @@ state or village is searched instead), unless the column is declared as the trea
 ### 3. Checks and verdict
 
 Parallel before (drift of the gap), placebo assignments, no single unit behind it, quiet before,
-and whether the drift before, continued, would explain half of the effect. Three answers each:
-passed, failed, not computable. If every unit adopts sooner or later, nobody is left to drift away
-from, and a drift that all share does no harm. Then the question is whether early adopters drift
-away from late ones.
+and whether the drift before, continued, would explain half of the effect. If the treated units
+crowd in few values of a coarser column, half of the effect must also be left beside units with the
+same value (`same group`): a boom in the whole South is not the law of some of its states. If every
+unit adopts sooner or later, nobody is left to drift away from, and a drift that all share does no
+harm. Then the question is whether early adopters drift away from late ones. Three answers each:
+passed, failed, not computable.
 
 | Verdict | When |
 |---|---|
-| credible | a policy (or a group that left the path of the others) and an outcome that moved, corrected p ≤ .05, neither drifting before nor explained by a continued drift |
+| credible | a policy (or a group that left the path of the others) and an outcome that moved, corrected p ≤ .05, neither drifting before nor explained by a continued drift or by what happened to the whole region |
 | design | the comparison works, but no outcome clearly moved |
 | null | tested, and a check speaks against it, or a finished search without a find |
 | inconclusive | too few units for any p-value below .05, only two groups, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
@@ -414,7 +422,8 @@ A column that only changes for everybody (a recession, one column per year) does
 Tables with ten or more periods get the sweep's search for a group that left the path of the
 others; in shorter ones every group is tried from every date on. Groups are the values of every
 category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single
-units if there are at most 200 of them. A find needs a check of the trend before. If all others
+units if there are at most 200 of them. What happened there is for the reader to find out, and the
+reason says so. A find needs a check of the trend before. If all others
 moved at the same moment as well, it is not credible: a state may just feel more, or less, of what
 hit everybody. The search has **low power**: a jump of four standard deviations in one of 24
 states over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.

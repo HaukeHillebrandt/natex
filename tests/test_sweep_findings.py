@@ -1,5 +1,7 @@
 """From a test result to a checked, graded, readable finding."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -19,7 +21,7 @@ from natex.sweep.findings import (
     who,
 )
 from natex.sweep.runner import sweep
-from natex.words import format_number
+from natex.words import format_number, value_text
 
 
 def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):
@@ -143,7 +145,7 @@ def test_the_top_of_a_hump_is_no_bend(curve, noise):
     found = list(_bends(curve, noise, timed=True))
     assert sum(f.grade != "weak" for f in found) <= 1
     why = [c for f in found for c in f.checks if c.name == "placebo dates"]
-    assert sum("as it does along smooth curves" in c.detail for c in why) >= 5
+    assert sum("as it does around the turn of a smooth curve" in c.detail for c in why) >= 5
 
 
 def test_a_trend_that_changes_at_one_point_is_a_bend():
@@ -153,6 +155,51 @@ def test_a_trend_that_changes_at_one_point_is_a_bend():
     assert sum(f.grade != "weak" for f in found) >= 9
     assert {c.name for c in found[0].checks} >= {"placebo cutoffs", "window", "held-out halves"}
     assert "at 95% of" in found[0].checks[0].detail
+
+
+@pytest.mark.parametrize("halves", [False, True])
+def test_outcomes_that_share_a_hump_do_not_bend_at_its_top(halves):
+    """A trend that turns round needs more than one that only gets steeper. As long as it did not,
+    one of three outcomes with a common age profile passed for a bend in 5 of these 15 tables.
+    A column that says who is in the upper half switches at the top, but it is no policy."""
+    passed = 0
+    for seed in range(15):
+        rng = np.random.default_rng(seed)
+        age = rng.uniform(0, 100, 1000)
+        hump = 2 * np.exp(-((age - 50) / 25) ** 2 / 2)
+        df = pd.DataFrame({"age_index": age} | {
+            name: hump + rng.normal(size=1000) for name in ("wage", "hours", "savings")})
+        if halves:
+            df["upper_half"] = (age >= 50).astype(int)
+        found = sweep(df, designs=("rd",), rng=rng, workers=1).findings
+        passed += any(f.test.kind == "kink" and f.grade != "weak" for f in found)
+    assert passed <= 1
+
+
+def test_only_a_rule_at_that_point_makes_it_easier_for_a_bend_to_count():
+    """Another outcome that bends there is none: the humps of two outcomes often share a top."""
+    asked = []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 1000)
+        df = pd.DataFrame({"x": x, "y": 0.1 * np.maximum(x - 60, 0) + rng.normal(0, 1.5, 1000),
+                           "other": rng.normal(size=1000)})
+        t, test, _ = _find(df, design="rd", target="y", kind="kink", running="x", seed=seed)
+        asked.append([examine(t, replace(test, label=label), np.random.default_rng(0), rule=rule)
+                      .checks[0].passed for label, rule in ((None, False), ("other", False),
+                                                            (None, True))])
+    alone, beside, ruled = map(sum, zip(*asked))
+    assert alone == beside < ruled
+
+
+def test_the_size_of_a_bend_in_a_curve():
+    """Straight lines take the curve for a part of the bend: their interval contained the true
+    size in 3 of these 10 tables."""
+    found = list(_bends(lambda u: 6 * u**2 + 8 * np.clip(u - 0.6, 0, None), 0.3, timed=False))
+    sizes = [f.effect for f in found]
+    assert sum(e.ci[0] <= 0.08 <= e.ci[1] for e in sizes) >= 9
+    assert all(e.ci[0] <= e.estimate <= e.ci[1] for e in sizes)
+    assert np.mean([e.estimate for e in sizes]) == pytest.approx(0.08, rel=0.15)
 
 
 def test_group_divergence_reports_parallel_trends_and_placebo_groups():
@@ -387,6 +434,12 @@ def test_round_numbers_inside_the_interval_are_preferred():
     assert round_number_in(9.6e24, 1.3e25) == 1e25
     assert round_number_in(0.0123, 0.0124) == pytest.approx(0.0123)
     assert round_number_in(-3.2, 4.0) == 0
+
+
+def test_a_value_with_few_digits_is_written_in_full():
+    values = [2.345, 0.4375, -59.98, 41313.25, 1234567.0, 0.7583412, 1e-6]
+    assert [value_text(x) for x in values] == [
+        "2.345", "0.4375", "\u221259.98", "41,313.25", "1,234,567", "0.76", "1e-6"]
 
 
 def test_numbers_and_sentences_are_typeset():

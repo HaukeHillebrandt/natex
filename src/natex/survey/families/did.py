@@ -195,29 +195,54 @@ def _levels(
     return [c for c in found if steady[c]]
 
 
-def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) -> list[Policy]:
-    """The policies of the table, narrowed to a treated unit or a date the user declared."""
-    if d.treated_unit is None and d.t0 is None:
-        return r.policies
-    out = []
-    for u in s.units if d.treated_unit is not None else []:
-        same = df[u].astype(str) == str(d.treated_unit)
+def _rows_of_unit(df: pd.DataFrame, units: list[str], name: str) -> dict[str, np.ndarray]:
+    """The rows of the unit with this name in every column that knows it; 36 is also 36.0."""
+    found = {}
+    for u in units:
+        same = df[u].astype(str) == str(name)
         if not same.any() and pd.api.types.is_numeric_dtype(df[u]):
-            same = df[u] == pd.to_numeric(d.treated_unit, errors="coerce")
-        if same.any() and d.t0 is not None:
-            on = np.where(df[u].notna(), (same & (s.t >= d.t0)).astype(float), np.nan)
-            mine = Policy("declared treatment", u, u, on)
-            others = [replace(p, on=np.where(same, 0.0, p.on)) for p in r.policies]
-            return [without_other_policies(mine, others, df, s.t)[0]]
-        for p in r.policies if same.any() else []:
-            treated = _treated_rows(p, df)
-            if p.unit == u and (treated & same).any():
-                out.append(replace(p, on=np.where(treated & ~same, np.nan, p.on)))
-    if d.treated_unit is not None:
-        return out
-    return [replace(p, on=np.where(np.isnan(p.on) & ~_treated_rows(p, df), np.nan,
-                                   (_treated_rows(p, df) & (s.t >= d.t0)).astype(float)))
-            for p in r.policies]
+            same = df[u] == pd.to_numeric(name, errors="coerce")
+        if same.any():
+            found[u] = same.to_numpy()
+    return found
+
+
+def _named_by_user(r: Reading, df: pd.DataFrame, s: Setting, d: DeclaredInputs) -> list[Policy]:
+    """The policies of the table, narrowed to a treated unit or a date the user declared.
+
+    Together they are a treatment of their own. One alone chooses among the policies: those
+    this unit takes up, or those that start then. For a unit without one, a column that
+    changes for everybody gives the date. What does not fit the table is noted and left aside.
+    """
+    mine, t0 = {}, d.t0
+    if d.treated_unit is not None and not (mine := _rows_of_unit(df, s.units, d.treated_unit)):
+        r.notes.append(f"no unit is called {d.treated_unit}")
+    if t0 is not None and not np.nanmin(s.t) < t0 <= np.nanmax(s.t):
+        r.notes.append(f"{s.when(t0)} is outside the time of the table")
+        t0 = None
+
+    chosen, others = [], r.policies
+    if mine and t0 is None:
+        for p in (p for p in r.policies if p.unit in mine):
+            treated, same = _treated_rows(p, df), mine[p.unit]
+            if np.any(treated & same):
+                chosen.append(replace(p, on=np.where(treated & ~same, np.nan, p.on)))
+    elif t0 is not None and not mine:
+        chosen = [p for p in r.policies if p.starts_in(t0, pd.factorize(df[p.unit])[0], s.t)]
+        if r.policies and not chosen:
+            r.notes.append(f"nothing starts in {s.when(t0)}")
+    chosen = [p for p in chosen if not p.trait]
+    if mine and not chosen:
+        u, same = next(iter(mine.items()))
+        on = r.common if t0 is None else {"declared treatment": (s.t >= t0).astype(float)}
+        chosen = [Policy(c, c, u, np.where(df[u].notna(), same * x, np.nan))
+                  for c, x in on.items() if np.any(same & (x == 1))]
+        others = [replace(p, on=np.where(same, 0.0, p.on)) for p in r.policies]
+        if t0 is None:
+            r.roles |= {c: f"gives the date for {group_name(u, [d.treated_unit])}" for c in on}
+    if not chosen:
+        return [] if mine else r.policies
+    return [without_other_policies(p, others, df, s.t)[0] for p in chosen]
 
 
 def _treated_rows(p: Policy, df: pd.DataFrame) -> np.ndarray:
@@ -258,7 +283,8 @@ def read_setting(
         df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
         numbers=numbers, named=(declared.treatment,), keep_units=declared.unit is not None,
         levels=_levels(df, best.t, best.units, declared.unit is not None,
-                       {best.time, *flags, *declared.outcomes, *terms}), show=best.when)
+                       {best.time, *flags, *declared.outcomes, *terms}),
+        date=declared.t0 if declared.treated_unit is None else None, show=best.when)
     r.roles |= terms
     df = df.assign(**r.combined)
     best.units += [u for u in dict.fromkeys(p.unit for p in r.policies) if u not in best.units]
@@ -361,9 +387,9 @@ def separated(
             column, n = p.shared
             own = int(np.isfinite(p.dates(pd.factorize(df[p.unit])[0], t)).sum())
             caveats.append(
-                f"{p.name} starts at the same time in all treated {p.unit} values that share a "
-                f"value of {column}. These are {n} decisions, not {own}, and p-values that count "
-                f"every {p.unit} by itself may be too small")
+                f"{p.name}: the {own} treated {p.unit} values share {n} value{'s' * (n > 1)} of "
+                f"{column}. Whatever else happened there would look the same, and p-values that "
+                f"count every {p.unit} by itself may be too small")
         if p.left_out:
             caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
                            "from the start, or on and off)")
@@ -520,7 +546,7 @@ class Pair:
         bad = [c for c in self.finding.checks if c.passed is False]
         if not self.moved:  # nothing to explain away: only the comparison itself matters
             return [c for c in bad if c.name == "parallel before"]
-        names = ("parallel before", "drift continued", "placebo groups")
+        names = ("parallel before", "drift continued", "placebo groups", "same group")
         if self.policy == UNRECORDED:  # it may just feel more, or less, of what hit everybody
             names += ("others stay calm",)
         serious = [c for c in bad if c.name in names]
@@ -591,10 +617,12 @@ def _pairs(
         group = table.group(p.unit, list(names[np.isfinite(first)]), list(names[np.isinf(first)]))
         job = Job("did", s.time, tuple(v.key for v in outcomes), group.key, at=float(when[0]),
                   label=p.name)
-        return [Pair(**base, outcome=table[t.target].source, test=t, rng=rng.spawn(1)[0],
-                     kind="level" if t.kind == "jump" else "trend", p_value=t.p_value,
-                     reason=t.reason, judged_by="how much the gap moves in other periods")
-                for t in run_job(table, job, rng)]
+        tests = run_job(table, job, rng)
+        if any(np.isfinite(t.p_value) for t in tests):  # one row per year is mostly too little
+            return [Pair(**base, outcome=table[t.target].source, test=t, rng=rng.spawn(1)[0],
+                         kind="level" if t.kind == "jump" else "trend", p_value=t.p_value,
+                         reason=t.reason, judged_by="how much the gap moves in other periods")
+                    for t in tests]
     out = []
     draws, known = int(np.clip(CELLS / max(first.size * periods.size, 1), 99, 299)), ids >= 0
     for v in outcomes:
@@ -811,6 +839,27 @@ def _drift(f: Finding) -> Check:
                  f"{min(share, 9.99):.0%} of it")
 
 
+def _same_group(table: ColumnTable, df: pd.DataFrame, s: Setting, p: Pair) -> Check:
+    """Few regions hold all treated states: does the change stand against the other states of
+    the same regions? Whatever else happened to a region moved those as well."""
+    column, _ = p.source.shared
+    ids, place = table.units[p.unit], pd.factorize(df[column])[0]
+    on, y = table[p.source.name].values, table[p.test.target].values
+    changes, treated, who = _changes(ids, s.t, on, y)
+    whole, near = [np.zeros(0)], [np.zeros(0)]
+    for g in np.unique(place[(on == 1) & (place >= 0)]):
+        inside, start, _ = _changes(np.where(place == g, ids, -1), s.t, on, y)
+        if not start.all():
+            near.append(inside[start])
+            whole.append(changes[treated & np.isin(who, ids[place == g])])
+    share = _mean(np.concatenate(near)) / _mean(np.concatenate(whole))
+    if not np.isfinite(share):
+        return Check("same group", None, f"no {p.unit} without the policy has the same {column}")
+    left = "nothing" if share <= 0 else f"{'only ' * (share < 0.5)}{share:.0%}"
+    return Check("same group", share >= 0.5, f"against the other {p.unit} values with the same "
+                                             f"{column}, {left} of it is left")
+
+
 def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
     """The change in the words of its outcome; a change of slope counts per unit of time."""
     size = show_change(v, e.estimate, e.ci)
@@ -819,7 +868,7 @@ def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
     return size
 
 
-def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
+def _look_closely(table: ColumnTable, df: pd.DataFrame, s: Setting, pairs: list[Pair]) -> None:
     """All checks for the pairs that moved; if none did, for the closest with a usable comparison."""
     tested = sorted((p for p in pairs if np.isfinite(p.p_value)), key=lambda p: p.p_value)
     moved = [p for p in tested if p.moved][:EXAMINED]
@@ -831,6 +880,8 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
                 if p.policy == UNRECORDED:
                     p.finding.headline, p.finding.sentence = _told_by_date(
                         table, table[p.test.target], p.finding.effect, p.group, p.date)
+            if p.source is not None and p.source.shared is not None:
+                p.finding.checks.append(_same_group(p.table or table, df, s, p))
         if not np.isfinite(p.effect):
             for k, v in _size(s, table[p.test.target], p.test, p.finding.effect).items():
                 setattr(p, k, v)
@@ -1027,7 +1078,8 @@ def _verdict(
         found = f"{best.finding.sentence} ({p})"
         alike = next((c for c in best.finding.checks if c.name == "parallel before"), None)
         if alike is None or alike.passed is not None:
-            return "credible", found
+            return "credible", found if policies else (
+                f"{found}. The table does not say what happened there at that time.")
         if policies:
             return "credible", f"{found}, but {alike.detail}"
         return "inconclusive", (
@@ -1068,6 +1120,7 @@ def run_did(
         return FamilyResult("did", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
     df = df.assign(**s.reading.combined)
+    diagnostics["caveats"] += s.reading.notes
     found, scans, notes = _searched_policies(df, s, declared, budget, fam_rng, fam_dir)
     diagnostics["caveats"] += notes
     r, policies = s.reading, [*s.reading.policies, *found]
@@ -1105,7 +1158,7 @@ def run_did(
     else:
         table, pairs = _breaks(df, s, fam_rng)
     if pairs:
-        _look_closely(table, s, pairs)
+        _look_closely(table, df, s, pairs)
     best = _best(pairs)
     status, reason = _verdict(s, pairs, best, diagnostics["searched"])
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))

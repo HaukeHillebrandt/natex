@@ -510,6 +510,21 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
         time=c.time, unit=c.unit))
 
 
+def best_dataset(data: Dataset, report: DiscoverReport) -> Dataset:
+    """The rows and columns of ``report.best()``, with the outcome that its verdict names.
+
+    A run begins with a guess, and often another treatment wins: figures and further estimates
+    of what was reported need this table, not ``data``.
+    """
+    best = report.best()
+    if best is None:
+        return data
+    outcomes = {r.candidate.outcome for r in report.configs} | {data.spec.outcome}
+    ds = _dataset_for(data, best.candidate, outcomes - {None})
+    outcome = reported_outcome(best.to_dict())
+    return ds if outcome is None else ds.with_outcome(outcome)
+
+
 class _Discontinuities:
     """All rdd configurations of one run: searched without outcomes, corrected together,
     then examined where a treatment switches."""
@@ -678,6 +693,14 @@ def _effects(d: Design) -> dict:
             "wald": {"tau": o.wald, "se": float("nan"), "ci": [float("nan")] * 2},
         }
     return out
+
+
+def reported_outcome(record: dict) -> str | None:
+    """The outcome that the verdict on a configuration names: the one that moved most clearly,
+    else the one that the configuration began with, which may be a guess."""
+    effects = (record.get("summary") or {}).get("effects_by_outcome") or {}
+    moved = {y: e["jump"]["p"] for y, e in effects.items() if e.get("jump", {}).get("moved")}
+    return min(moved, key=moved.get) if moved else (record.get("candidate") or {}).get("outcome")
 
 
 def _rdd_summary(c: DesignCandidate, tests: list[Boundary], designs: dict[int, Design],

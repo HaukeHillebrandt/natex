@@ -18,12 +18,12 @@ Every check returns numbers, not just a verdict, and NaN when it cannot run.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import stats
 
-from natex.sweep.breaks import row_scanner, spline_basis
+from natex.sweep.breaks import bin_series, row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10  # rows
@@ -106,8 +106,8 @@ def leave_one_out(
     some unit. An observation is a row, all rows of one ``unit``, or the average at one running
     value ``u`` (see ``_repeats``). The spread of the changes is the jackknife error (HC3 and
     CR3). Unlike HC1 and CR1 it stays large enough when few observations carry the fit, and at
-    a cutoff (``u`` = 0) the ones next to it do. ``shares`` gives yes/no columns the spread of
-    a share, which is not zero on a side where everybody says no.
+    a cutoff (``u`` = 0) the ones next to it do. ``shares`` says that ``Y`` is yes (1) or no (0)
+    and gives it the spread of a share, which is not zero on a side where everybody says no.
 
     With 14 rows on one side of a cutoff and 600 on the other, the error of a jump is that of
     the 14. So the side with fewer observations gives the degrees of freedom.
@@ -134,7 +134,7 @@ def leave_one_out(
             return leave_one_out(X[first], X[first] @ beta + mean, w[first] * size, u[first])
     pull = Xw @ inverse
     own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 0.05, None)[:, None]
-    if shares and ((Y == 0) | (Y == 1)).all():
+    if shares:
         share = X @ beta
         for side in sides:
             size = w[side].sum() ** 2 / (w[side] ** 2).sum()  # rows that count there, about
@@ -165,9 +165,9 @@ def spread(change: np.ndarray) -> np.ndarray:
     return change.T @ change * (len(change) - 1) / len(change)
 
 
-def _wls(X, y, w, u=None, unit=None):
+def _wls(X, y, w, u=None, unit=None, shares=False):
     """(coefficients, covariance, degrees of freedom) for one outcome; None when impossible."""
-    fit = leave_one_out(X, y[:, None], w, u, unit, shares=u is not None)
+    fit = leave_one_out(X, y[:, None], w, u, unit, shares)
     return None if fit is None else (fit[0][:, 0], spread(fit[1][:, :, 0]), fit[2])
 
 
@@ -183,13 +183,20 @@ def _fit(x, y, c, kind, h, degree, unit, weight, rho):
     if u.size == 0:
         return None
     X, j = _design(u, kind, degree)
+    shares = weight is None and bool(((v == 0) | (v == 1)).all() and np.ptp(v) > 0)
+    # taken off, so that rounding errors of a constant do not look like scatter
+    first = 0.0 if shares else v[0]
+    v = v - first
     if weight is None:
-        fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m))
+        fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m), shares)
     else:  # an ordered series: flat kernel, AR(1) errors
         r = np.sqrt(weight[m] / weight[m].mean())
         A, v = _ar(X * r[:, None], rho), _ar(v * r, rho)
         fit = _wls(A, v, np.ones(v.size))
-    return None if fit is None else (u, j, *fit)
+    if fit is None:
+        return None
+    fit[0][0] += first
+    return (u, j, *fit)
 
 
 def _ar(v: np.ndarray, rho: float) -> np.ndarray:
@@ -293,6 +300,40 @@ def local_fit(
         left=float(left), right=float(right), bandwidth=float(h), n_left=nl, n_right=nr,
         reason=None if se > 0 else "the outcome does not vary around the cutoff", lines=lines,
     )
+
+
+def measure(
+    x: np.ndarray, y: np.ndarray, c: float, kind: str, rng: np.random.Generator, *,
+    serial: bool = False, unit: np.ndarray | None = None, rho: float = 0.0,
+) -> LocalFit:
+    """Size of the break at the frozen cutoff ``c`` and its interval, as they are reported.
+
+    A jump is what two straight lines leave open between them (see :func:`local_fit`). They
+    measure a bend badly: a curve too weak to notice moves their slopes by more than their
+    own error, and in a narrow window they are erratic. The size of a bend therefore comes from
+    the model of the scan, a smooth curve that bends at ``c`` (see ``BreakScanner.size``).
+    ``lines`` touch that curve on either side, the window is still that of the two lines, and
+    ``se`` is the error that would give the interval.
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if serial:
+        b = bin_series(x[ok], split=c)
+        fit = local_fit(b.center, b.mean(y[ok]), c, kind, weight=b.count, rho=rho)
+    else:
+        fit = local_fit(x, y, c, kind, unit=unit)
+    if kind == "jump" or not np.isfinite(fit.estimate):
+        return fit
+    scan, b = row_scanner(x[ok], serial=serial, kinds=(kind,), unit=_take(unit, ok), at=c)
+    size = scan.size(b.mean(y[ok]), kind, rng, rows=y[ok])
+    if size is None:
+        return _nan_fit(kind, fit.cutoff, fit.bandwidth, fit.n_left, fit.n_right,
+                        "too few different values to tell a bend from a curve")
+    nan, (lo, hi), right = float("nan"), size.ci, size.slope + size.estimate
+    return replace(
+        fit, estimate=size.estimate, se=(hi - lo) / 2 / stats.norm.ppf(0.975), ci=(lo, hi),
+        p_value=nan, robust_estimate=nan, robust_ci=(nan, nan), robust_p=nan,
+        left=size.slope, right=right, lines=((size.level, size.slope), (size.level, right)))
 
 
 # ---------------------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import pytest
 from scipy import stats
 
 from natex.kink import difference_in_kinks, regression_kink
-from natex.kink.estimate import _fieller, _kernel_weights
+from natex.kink.estimate import _kernel_weights, fieller
 
 
 def _grid(n_side: int = 30) -> np.ndarray:
@@ -701,18 +701,18 @@ def test_clustered_fuzzy_fieller_uses_the_same_t_critical_value():
 def test_fieller_handles_exact_zero_numerator_and_denominator_limits():
     critical = stats.norm.ppf(0.975)
 
-    strong_zero_numerator = _fieller(0.0, 2.0, 0.0, 0.1, 0.0, critical)
-    denominator_zero_numerator_excludes_zero = _fieller(
+    strong_zero_numerator = fieller(0.0, 2.0, 0.0, 0.1, 0.0, critical)
+    denominator_zero_numerator_excludes_zero = fieller(
         1.0, 0.0, 0.1, 0.0, 0.0, critical
     )
-    denominator_zero_numerator_includes_zero = _fieller(
+    denominator_zero_numerator_includes_zero = fieller(
         0.1, 0.0, 0.1, 0.0, 0.0, critical
     )
-    both_exactly_zero = _fieller(0.0, 0.0, 0.0, 0.0, 0.0, critical)
-    tiny_strong_zero_numerator = _fieller(
+    both_exactly_zero = fieller(0.0, 0.0, 0.0, 0.0, 0.0, critical)
+    tiny_strong_zero_numerator = fieller(
         0.0, 2e-200, 0.0, 0.0, 0.0, critical
     )
-    tiny_nonzero_numerator_zero_denominator = _fieller(
+    tiny_nonzero_numerator_zero_denominator = fieller(
         1e-200, 0.0, 0.0, 0.0, 0.0, critical
     )
 
