@@ -133,17 +133,32 @@ def _effective_instruments(z_mat: np.ndarray, z_res: np.ndarray) -> tuple[int, n
     control-collinear instruments also collapse, with the matrix_rank-style
     tolerance anchored to the PRE-partialling spectral norm of ``z_mat``
     (residualization is a contraction, so a residual that is pure float
-    noise relative to the original columns counts as rank 0). The basis
-    spans exactly col(z_res), leaving the 2SLS projection — and hence tau —
-    unchanged.
+    noise relative to the original columns counts as rank 0). Every column is
+    measured in its own standard deviations: next to one in dollars, one in
+    shares would count as rounding. The basis spans exactly col(z_res),
+    leaving the 2SLS projection — and hence tau — unchanged.
     """
     if z_res.shape[1] == 0:
         return 0, z_res
-    u, s, _ = np.linalg.svd(z_res, full_matrices=False)
-    scale = max(float(np.linalg.norm(z_mat, ord=2)), float(s.max(initial=0.0)))
+    spread = z_mat.std(axis=0)
+    constant = spread <= len(z_mat) * np.finfo(float).eps * np.abs(z_mat).max(axis=0)
+    spread = np.where(constant, np.inf, spread)
+    u, s, _ = np.linalg.svd(z_res / spread, full_matrices=False)
+    scale = max(float(np.linalg.norm(z_mat / spread, ord=2)), float(s.max(initial=0.0)))
     tol = scale * max(z_res.shape) * np.finfo(float).eps
     r = int(np.count_nonzero(s > tol))
     return r, u[:, :r]
+
+
+def control_basis(controls: np.ndarray) -> np.ndarray:
+    """Orthonormal columns that say the same as an intercept and all ``controls``.
+
+    There are fewer of them when a control follows from others: a yes/no
+    column for every region, or a total next to its parts.
+    """
+    n = len(controls)
+    axes = _effective_instruments(controls, controls - controls.mean(axis=0))[1]
+    return np.c_[np.full(n, n**-0.5), axes]
 
 
 def explained(column: np.ndarray, left: np.ndarray) -> bool:
@@ -254,20 +269,18 @@ def ar_confidence_set(
         & np.isfinite(c_all).all(axis=1)
     )
     n = int(finite.sum())
-    q = 1 + c_all.shape[1]
-    if n <= q:
+    if n < 3:
         raise ValueError("underdetermined: need n - q - k_eff >= 1 finite rows")
-    cfull = np.c_[np.ones(n), c_all[finite]]
+    cfull = control_basis(c_all[finite])
     y_t = _residualize(y[finite], cfull)
     t_t = _residualize(t_all[finite], cfull)
-    z_t = _residualize(z_all[finite], cfull)
-    k_eff, z_basis = _effective_instruments(z_all[finite], z_t)
+    k_eff, z_t = _effective_instruments(z_all[finite], _residualize(z_all[finite], cfull))
     if k_eff == 0:
         raise ValueError("instruments collinear with controls (no variation after partialling)")
-    dof = n - q - k_eff
+    dof = n - cfull.shape[1] - k_eff
     if dof < 1:
         raise ValueError("underdetermined: need n - q - k_eff >= 1 finite rows")
-    return _ar_set_partialled(y_t, t_t, z_t if k_eff == k else z_basis, dof, alpha)
+    return _ar_set_partialled(y_t, t_t, z_t, dof, alpha)
 
 
 # From this many groups on, the plain sum of squared group scores (CR1) is as good as the
@@ -519,9 +532,10 @@ def iv_2sls(
     """2SLS of ``y`` on ``T`` with ``instruments`` (n, k), k >= 1.
 
     An intercept is added internally; ``controls`` (n, q) enter both the
-    structural equation and the instrument set. Rows with any non-finite value
-    in (y, T, instruments, controls) are dropped and counted in
-    ``extras["n_dropped"]``. ``cluster`` gives the group of every
+    structural equation and the instrument set. Those that follow from the
+    others are left out and counted in ``extras["redundant_controls"]``. Rows
+    with any non-finite value in (y, T, instruments, controls) are dropped and
+    counted in ``extras["n_dropped"]``. ``cluster`` gives the group of every
     row; the whole inference then counts groups (:func:`grouped_fit`), and rows
     without it. Either way, some rows may scatter more than others.
     ``absorbed`` says how many means were taken out of all columns before.
@@ -549,7 +563,9 @@ def iv_2sls(
     if n_used < p + 3:
         extras["reason"] = "underdetermined: fewer than p + 3 finite rows"
         return _nan_estimate(k, n_used, extras)
-    cfull = np.c_[np.ones(n_used), c_all[finite]]
+    cfull = control_basis(c_all[finite])
+    if redundant := 1 + c_all.shape[1] - cfull.shape[1]:
+        extras["redundant_controls"] = redundant
     z_mat = z_all[finite]
     k_eff, axes = _effective_instruments(z_mat, _residualize(z_mat, cfull))
     if k_eff == 0:

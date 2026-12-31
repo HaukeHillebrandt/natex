@@ -303,3 +303,19 @@ def test_ar_confidence_set_input_validation():
         ar_confidence_set(y, T, np.empty((20, 0)))
     with pytest.raises(ValueError, match="underdetermined"):
         ar_confidence_set(y[:2], T[:2], z[:2, None])
+
+
+def test_units_and_redundant_controls_do_not_move_the_set():
+    # A control around 1e13 (a GDP in dollars) pushed the intercept below the rank tolerance and
+    # moved the set to (0.16, 0.76); a control given twice cost a degree of freedom.
+    rng = np.random.default_rng(15)
+    w, v = rng.normal(size=(2, 200))
+    z = 0.5 * w + rng.normal(size=200)
+    T = 3.0 + 0.8 * z + w + v
+    y = 1.0 + T - w + 0.6 * v + rng.normal(size=200)
+    base = ar_confidence_set(y, T, z, w)
+    assert base.f_crit == pytest.approx(float(stats.f.ppf(0.95, 1, 197)))
+    for controls in (1e8 * w, 1e13 * (w + 5.0), np.c_[w, w], np.c_[w, 1e6 * w]):
+        ar = ar_confidence_set(y, T, z, controls)
+        assert ar.f_crit == base.f_crit
+        assert ar.interval == pytest.approx(base.interval, rel=1e-7)
