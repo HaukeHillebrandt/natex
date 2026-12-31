@@ -119,8 +119,8 @@ def _limits(pair: Pair, explain: bool) -> str:
     z, moves, _ = _instruments(pair.stage)
     y, est = pair.outcome, pair.estimate
     checked, untested = len(pair.checked_columns), pair.untested_columns
-    text = (f"None of the {checked} other columns moves with {z}. " if checked > 1
-            else f"{pair.checked_columns[0]} does not move with {z}. " if checked
+    text = (f"None of the {checked} other columns clearly moves with {z}. " if checked > 1
+            else f"{pair.checked_columns[0]} does not clearly move with {z}. " if checked
             else f"The table has no other column to check {z} against. ")
     if again := pair.settled:
         one = len(again) == 1
@@ -137,7 +137,7 @@ def _limits(pair: Pair, explain: bool) -> str:
                  f"{left[0] if one else 'one of these'}. ")
     if est.j_p is not None:
         who = f"values of {z}" if moves == "moves" else "instruments"
-        text += f"The {who} agree about the effect ({_p(pair.j_q)}). "
+        text += f"The {who} do not contradict each other ({_p(pair.j_q)}). "
     text += f"No table can show that {pair.treatment} is the only way from {z} to {y}"
     if explain:
         text += (f": a direct effect of {size_text(pair.explains_away, pair.y_flag)} {_step(pair)} "

@@ -50,7 +50,7 @@ def test_a_lottery_with_an_effect_is_credible_and_says_what_it_rests_on():
     assert k["n_estimation"] == 1200 and k["n_discovery"] == 0  # nothing had to be picked
     assert ("attended is 40 percentage points more common where won_lottery is 1 (first stage"
             in r.reason)
-    assert "None of the 5 other columns moves with won_lottery" in r.reason
+    assert "None of the 5 other columns clearly moves with won_lottery" in r.reason
     assert "No table can show that attended is the only way from won_lottery to math" in r.reason
     assert "would be enough to explain the result away" in r.reason
     # a direct effect of that size on math removes the significance and no more
@@ -196,7 +196,7 @@ def test_instruments_that_contradict_each_other_are_no_finding():
     assert set(r.diagnostics["each_instrument"]) == {"lottery", "distance_km"}
     fine = _run(_distance(np.random.default_rng(10), by_wealth=0), ["lottery", "distance_km"],
                 treatment="college", outcomes=["log_wage"])
-    assert fine.status == "design" and "The instruments agree about" in fine.reason
+    assert fine.status == "design" and "The instruments do not contradict each other" in fine.reason
 
 
 def test_two_good_instruments_and_many_outcomes_do_not_contradict_each_other():
@@ -469,7 +469,7 @@ def test_arms_of_a_trial_are_encoded():
                                "where arm is call instead of control (first stage F = ")
     direct = r.key_numbers["direct_effect_to_explain"]
     assert f"a direct effect of {direct:.2g} where arm is call instead of control" in r.reason
-    assert "The values of arm agree about the effect (p = " in r.reason
+    assert "The values of arm do not contradict each other (p = " in r.reason
     assert "None of" not in r.reason and "to check arm against" in r.reason
 
 
@@ -633,7 +633,7 @@ def test_a_second_program_that_the_offer_opens_is_no_consequence_of_the_first():
         assert r.status == "inconclusive" and "program = counselling moves with won" in r.reason
     # Where the offer only draws people from one to the other, the effect stands.
     r = _run(_two_programs(both_open=False), ["won"], **asked)
-    assert r.status == "credible" and "age does not move with won" in r.reason
+    assert r.status == "credible" and "age does not clearly move with won" in r.reason
     assert ("counselling becomes rarer where training becomes more common, so for some the "
             "alternative to training is counselling" in r.reason)
 
@@ -646,11 +646,11 @@ def test_other_ways_to_write_a_role_are_not_counted_among_the_other_columns():
     df["result"] = np.where(df.math.isna(), None, np.where(df.math > 55, "passed", "failed"))
     art = {}
     r = _run(df, ["won_lottery"], art=art, **DECLARED)
-    assert r.status == "credible" and "None of the 2 other columns moves" in r.reason, r.reason
+    assert r.status == "credible" and "None of the 2 other columns clearly moves" in r.reason, r.reason
     assert not {m["name"] for m in art["moved"]} & {"hours", "result", "result = passed"}
     r = _run(df.drop(columns="math"), ["won_lottery"], treatment="attended",
              outcomes=["result = passed"])
-    assert r.status == "credible" and "None of the 2 other columns moves" in r.reason, r.reason
+    assert r.status == "credible" and "None of the 2 other columns clearly moves" in r.reason, r.reason
 
 
 def test_outcomes_in_words_can_be_declared():
@@ -662,7 +662,7 @@ def test_outcomes_in_words_can_be_declared():
     df["status"] = np.where(works, "employed", rng.choice(["student", "idle"], 1200))
     asked = {"treatment": "attended", "outcomes": ["math", "result = passed", "status = employed"]}
     r = _run(df, ["won_lottery"], **asked)
-    assert r.status == "credible" and "age does not move with won_lottery" in r.reason, r.reason
+    assert r.status == "credible" and "age does not clearly move with won_lottery" in r.reason, r.reason
     r = _run(df, ["won_lottery"], **asked | {"outcomes": ["math", "result = passed"]})
     assert r.status == "inconclusive" and "from one status to another" in r.reason
     assert "If status is a consequence of attended, declare it as an outcome" in r.reason
@@ -773,7 +773,7 @@ def test_a_column_that_cannot_be_compared_has_not_passed_the_check():
     df["baseline"] = np.where(df.won_lottery == 1, score, np.nan)  # asked of winners only
     r = _run(df, ["won_lottery"], **DECLARED)
     assert r.status == "credible", r.reason
-    assert "None of the 5 other columns moves with won_lottery" in r.reason
+    assert "None of the 5 other columns clearly moves with won_lottery" in r.reason
     assert "baseline cannot be compared" in r.reason
     r = _run(df[["won_lottery", "attended", "math", "baseline"]], ["won_lottery"], **DECLARED)
     assert "no other column to check won_lottery against" in r.reason
