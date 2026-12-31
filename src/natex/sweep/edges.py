@@ -7,6 +7,8 @@ only these findings have, and their words:
                     most of them, and in none of them the other way round
 ``the other edge``  a rule with two conditions has two edges. Whoever gets help from 65 on if the
                     income is low enough also loses it above that income
+``held-out halves``  every finding has this check. A corner that no column records may not leave it
+                    open: nothing else says that it is more than a few rows that are alike
 """
 
 from __future__ import annotations
@@ -20,12 +22,14 @@ from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.corners import Made, TwoColumns, own_words
 from natex.sweep.cuts import Cut, as_written, halves, meets
 from natex.sweep.designs import Test
-from natex.sweep.findings import Check, Effect, Finding, _change, _verdict, _where
-from natex.sweep.local import LocalFit, measure
+from natex.sweep.findings import Check, Effect, Finding, _change, _held_out, _verdict, _where
+from natex.sweep.local import LocalFit, held_out_check, measure
 from natex.words import value_text
 
 VISIBLE = 1.0  # standard errors that a change has to be worth in a group that has a say
 AGAINST = 2.5  # standard errors by which a group clearly goes the other way
+HALVES = "held-out halves"
+TO_SPLIT = 24  # different values of x that local.halves needs
 
 
 def cutoffs_of(r: Variable) -> str:
@@ -191,6 +195,29 @@ def _crossed(table: ColumnTable, t: Test, running: str, at: float, group: Variab
         f"fades out along {running} instead of stopping at once: {told}" if least else
         f"it does not turn back at the other limit: {told}",
         f"too few {table.rows_are} to see whether the change turns back {place}")
+
+
+def confirmed(table: ColumnTable, f: Finding, rng: np.random.Generator) -> None:
+    """A corner that only the search has seen needs other rows that confirm it. Twenty people under
+    four contracts are four cases, however clear the picture is: therefore rows that share a value
+    of x are always in the same half. Where x has too few values for that, as school years have,
+    those are kept together that share the value of the other column as well."""
+    g, r = table[f.test.group], table[f.test.running]
+    i = next((i for i, c in enumerate(f.checks) if c.name == HALVES and c.passed is None), None)
+    if i is None or not isinstance(g, Cut) or not g.tried:
+        return
+    mine, c = g.values == 1, f.checks[i]
+    x = r.values[mine]
+    if np.unique(x[np.isfinite(x)]).size < TO_SPLIT and table.dependent(r.key, f.test.target) is None:
+        alike = np.unique(np.column_stack([x, table[g.of].values[mine]]), axis=0,
+                          return_inverse=True)[1].ravel()
+        held = held_out_check(x, f.evidence["values"].values, f.test.kind, rng, unit=alike,
+                              at=f.test.cutoff)
+        f.evidence.update(held_out=held.cutoffs, held_out_effect=held.effect)
+        c = _held_out(held.confirmed, held.n_halves, held.effect)
+    f.checks[i] = c if c.passed is not None else replace(c, passed=False, detail=(
+        "too few independent cases to find it in one half of the data and confirm it in the other"))
+    f.regrade()
 
 
 def both_sharp(g: Variable, f: Finding) -> None:

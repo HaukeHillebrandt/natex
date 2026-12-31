@@ -430,6 +430,44 @@ def test_a_change_that_fades_out_has_no_other_edge(seed):
         "it." in lead.sentence and "may lie anywhere" not in lead.sentence
 
 
+def _contracts(seed, n=600):
+    """Twenty people build houses, under four contracts with many benefits and few paid holidays."""
+    rng = np.random.default_rng(seed)
+    benefits = np.round(rng.gamma(4, 220, n), 2)
+    holidays, building = np.round(benefits * rng.uniform(0.3, 0.9, n), 2), rng.random(n) < 0.04
+    terms = [(1428.5, 343.3, 4), (1708.39, 0.0, 8), (2098.06, 149.99, 3), (2475.44, 0.0, 5)]
+    for i, (worth, free, people) in enumerate(terms):
+        rows = slice(i * 10, i * 10 + people)
+        benefits[rows], holidays[rows], building[rows] = worth, free, True
+    return pd.DataFrame({
+        "benefits": benefits, "holidays": holidays, "building": np.where(building, "yes", "no"),
+        "wage": np.round(rng.gamma(8, 1.2, n), 2), "age": rng.integers(18, 65, n)})
+
+
+def test_twenty_people_under_four_contracts_are_four_cases():
+    """Both edges show it, but with the same people. Other rows that confirm it do not exist."""
+    (lead,) = _corners(_sweep(_contracts(21)))
+    halves = _checks(lead)["held-out halves"]
+    assert lead.test.target == "building" and lead.test.p_value < 1e-3
+    assert lead.grade == "weak" and halves.passed is False
+    assert halves.detail == ("too few independent cases to find it in one half of the data and "
+                             "confirm it in the other")
+
+
+@pytest.mark.parametrize("seed", [1, 3])
+def test_a_corner_along_few_values_can_be_confirmed(seed):
+    """Seventeen school years cannot be split into two halves of years, but their people can."""
+    rng = np.random.default_rng(seed)
+    years, income = rng.integers(4, 21, 2000), np.round(np.exp(rng.normal(10, 0.8, 2000)))
+    df = pd.DataFrame({"schooling": years, "income": income, "weight": rng.normal(70, 10, 2000)})
+    df["health"] = 50 + 0.3 * years + 3 * np.log10(income) + rng.normal(0, 6, 2000) + 6 * (
+        (years >= 12) & (income <= 20_000))
+    (lead,) = _corners(_sweep(df))
+    assert (lead.test.running, lead.test.cutoff, lead.grade) == ("schooling", 12, "moderate")
+    halves = _checks(lead)["held-out halves"]
+    assert halves.passed and halves.detail.startswith("found in one half of the data, confirmed")
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_a_break_of_all_rows_is_no_corner(seed):
     rng = np.random.default_rng(seed)
