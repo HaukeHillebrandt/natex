@@ -338,8 +338,10 @@ def _plain(v: Variable | None, x: float) -> float:
 
 
 def _percent(r: float) -> str:
-    x = 100 * abs(r - 1)
-    return f"{x:.0f}%" if x >= 9.95 else f"{x:.1f}%"
+    """How far a ratio is from one. What is not all gone is not told as 100%."""
+    x, left = 100 * abs(r - 1), 100 * r
+    digits = int(np.ceil(-np.log10(left))) if 0 < left < 0.6 else 0 if x >= 9.95 else 1
+    return f"{x:.{digits}f}%"
 
 
 def _ratio(r: float, many: bool = False) -> str:
@@ -362,8 +364,8 @@ def _signed(x: float, spec: str) -> str:
 
 
 def _factors(*r: float) -> list[str]:
-    """Shares of a value: +12% while they are small, 3.4x when one of them is not."""
-    if all(0.1 < q < 2 for q in r):
+    """Ratios: −30% and +12%, or 3.4x when one of them is twice as much or more."""
+    if all(q < 2 for q in r):
         return [f"{'+' if q >= 1 else MINUS}{_percent(q)}" for q in r]
     return [f"{q:.2g}x" if q < 100 else f"{q:.0f}x" for q in r]
 

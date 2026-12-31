@@ -571,6 +571,16 @@ def test_twice_as_many_is_not_two_times_more():
         g.sentence)
 
 
+def test_the_ends_of_an_interval_below_one_are_told_in_percent():
+    """Nobody pictures "0.016x to 0.71x"."""
+    from natex.sweep.findings import _factors
+
+    assert _factors(0.016, 0.71) == ["−98%", "−29%"]
+    assert _factors(0.0046, 1.15) == ["−99.5%", "+15%"]
+    assert _factors(0.00002, 0.5) == ["−99.998%", "−50%"]
+    assert _factors(1.8, 3.0) == ["1.8x", "3x"] and _factors(0.05, 4.0) == ["0.05x", "4x"]
+
+
 def test_numbers_that_differ_do_not_look_the_same():
     from natex.words import apart
 
