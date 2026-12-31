@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep import did
 from natex.sweep.did import (
     adoption_effect,
     apart,
@@ -440,3 +441,16 @@ def test_a_group_about_which_nothing_is_known_does_not_hide_who_moved():
     y[g == "d"] = rng.normal(0, 1e7, 12)
     out = movers(t, y, g, 6.0, "jump", 6.0, np.random.default_rng(0))
     assert "a" in out.moved and out.still == ["b", "c"] and out.p_value < 0.01
+
+
+def test_thousands_of_counties_are_not_compared_with_each_other_again_and_again(monkeypatch):
+    """A table of 2,200 counties took a quarter of an hour, all of it for this one step."""
+    rng = np.random.default_rng(0)
+    county, year = np.repeat(np.arange(1500), 20), np.tile(np.arange(20.0), 1500)
+    y = rng.normal(size=year.size) + 8.0 * ((county < 2) & (year >= 12))
+    measured = []
+    monkeypatch.setattr(did, "group_series",
+                        lambda *a, _was=did.group_series, **k: measured.append(1) or _was(*a, **k))
+    m = apart(year, y, np.array([f"c{v}" for v in county], dtype=object), 12.0, "jump")
+    assert m.moved == ["c0", "c1"] and len(m.still) == 1498
+    assert len(measured) <= 3 * did.MOST_GROUPS

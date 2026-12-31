@@ -41,14 +41,30 @@ _NUMBERED_TIME = {"w", "m", "d", "y", "q", "v", "p", "wk", "mo", "yr"}  # W12, M
 _NO_PERIOD = {"school", "hours", "tax", "office", "graduate", "secondary", "natal", "partum",
               "menopausal", "treated", "treat"}
 _SINCE = {"since", "after", "before", "until"}
+_POLICY = {  # what the time to treatment leads up to, in each state its own year
+    "treat", "treatment", "policy", "reform", "law", "adoption", "intervention", "launch"}
+# Words that change nothing about a time: event time, elapsed time; time step, time trend.
+_BEFORE_TIME = {"event", "rel", "relative", "calendar", "elapsed", "unix", "decimal"}
+_AFTER_TIME = {"elapsed", "step", "point", "trend", "decimal", "frac", "fraction"}
 _OVER = {  # hours worked last week, grade in the first year
     "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third", "final",
 }
 _PARTS = {"month": 12, "mon": 12, "quarter": 4, "qtr": 4}
 _CYCLE = _PARTS | {"semester": 2, "week": 52, "day": 31}  # the last one, counted from 1
+_UNITS = {"day", "week", "month", "quarter", "of", "year"}  # nothing else: day, week of year
 _SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
 _PREPOSITIONS = {"of", "to", "in", "per", "for", "by", "from", "on", "at"}
 _NUMBERED = {"id", "index", "idx", "no", "nr", "num", "number"}
+# Written as one word: yearqtr, monthindex, timetotreat, mdate. All of it has to be such parts
+# and one of them a time, so candidate, monthly and update stay the words that they are.
+_IN_ONE_WORD = _TIME - {"t"} | _NUMBERED | _POLICY | _BEFORE_TIME | _AFTER_TIME | {
+    "mon", "mo", "wk", "count", "to", "of", "since", "until", "start", "end", "first", "last",
+    "open", "close", "entry", "exit", "birth", "built", "pub", "release", "report", "filing",
+    "trade", "sale", "data", "cal", "fiscal", "school", "tax", "model", "election", "survey"}
+_PARTS_OF_IT = "|".join(sorted(_IN_ONE_WORD, key=lambda w: (-len(w), w))) + "|[a-z](?=date$)"
+_PIECE = re.compile(rf"({_PARTS_OF_IT})(?=(?:{_PARTS_OF_IT})*$)")
+_ONE_WORD = {"weekday", "weekdays", "weekend", "weekends", "daytime", "today", "monday", "birthday"}
+_SPELLED = {"mon": "month", "mo": "month", "wk": "week", "count": "number"}  # inside such words
 ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", "doi", "unnamed"}
 # Whole numbers under these words tell things apart: person_id, zip code, state.
 _ID = {"id", "ids", "uuid"}
@@ -191,8 +207,19 @@ def decimal_year_to_date(x: float) -> pd.Timestamp:
     return first + pd.Timedelta(days=round(day))
 
 
+def _words(name: str) -> list[str]:
+    """The words of a column name in lower case: "timeToTreat" and "timetotreat" are three."""
+    words = []
+    for w in _WORD.findall(re.sub("2(?=treat)", " to ", str(name), flags=re.IGNORECASE)):
+        w = w.lower()
+        parts = [] if w in _TIME | _ONE_WORD else _PIECE.findall(w)
+        split = "".join(parts) == w and not _TIME.isdisjoint(parts)
+        words += [_SPELLED.get(part, part) for part in parts] if split else [w]
+    return words
+
+
 def name_words(name: str) -> set[str]:
-    return {w.lower() for w in _WORD.findall(str(name))}
+    return set(_words(name))
 
 
 def name_parts(name: str) -> tuple[list[str], list[str]]:
@@ -201,7 +228,7 @@ def name_parts(name: str) -> tuple[list[str], list[str]]:
     The last word of the first part says what is measured: the number of patients is a
     number, and sales per store are sales.
     """
-    words = [w.lower() for w in _WORD.findall(str(name))]
+    words = _words(name)
     cut = next((i for i, w in enumerate(words) if w in _PREPOSITIONS), len(words))
     return words[:cut], words[cut:]
 
@@ -214,8 +241,7 @@ def _amounts(words: Collection[str]) -> bool:
 
 def _others(words: Collection[str]) -> set[str]:
     """The words that neither speak of time nor number something."""
-    return {w for w in words if not w.isdigit()} - _TIME - _NUMBERED - {
-        "n", "event", "relative", "calendar"}
+    return {w for w in words if not w.isdigit()} - _TIME - _NUMBERED - _BEFORE_TIME - {"n"}
 
 
 def _day_first(text: pd.Series) -> bool:
@@ -237,11 +263,19 @@ def _coded_dates(x: np.ndarray, words: set[str] = frozenset()) -> np.ndarray | N
     """202305 and 20230504 as decimal years, if every number is such a date; else None.
 
     111597 (15 November 1997) only where the ``words`` of the column name say that it is a
-    date: many zip codes in New York look like that too.
+    date: many zip codes in New York look like that too. The same goes for 20234, a year and
+    its quarter, and 202352, a year and its week.
     """
     v = x[np.isfinite(x)]
     if v.size == 0 or np.any(v != np.round(v)):
         return None
+    for said, base, letter in (({"quarter", "qtr"}, 10, "Q"), ({"week", "wk"}, 100, "W")):
+        if words & said and 1800 * base < v.min() and v.max() < 2201 * base:
+            text = pd.Series(x).map(
+                lambda c: _first_day(f"{c // base:.0f}{letter}{c % base:.0f}"), na_action="ignore")
+            when = pd.to_datetime(text, format="%Y-%m-%d", errors="coerce")
+            if when.notna().sum() == v.size:
+                return dates_to_decimal_years(when)
     forms = [(180001, 220012, "%Y%m"), (18000101, 22001231, "%Y%m%d")]
     if words & _STAMP:
         forms += [(10100, 123199, "%m%d%y"), (10100, 311299, "%d%m%y")]
@@ -458,27 +492,35 @@ def _time_words(name: str) -> str | None:
     """How a column name speaks of time, read as whole words; None when it does not.
 
     "stamp" (start date), "year" (birth year), "count" (week, survey wave, time), "several"
-    (weeks), "since" (days since launch), "part" (year built: a year among other words),
-    "place" (birth month) or "amount" (sales month). The last word before a preposition says
-    what is measured: a birth month is a month, but month sales are sales; and the time to
-    failure, benefit days, years of education, hours worked last week or the time since one's
-    own last visit are lengths of time or amounts, which are measurements.
+    (weeks, elapsed time), "since" (days since launch), "until" (time to treatment), "part"
+    (year built: a year among other words), "place" (birth month) or "amount" (sales month).
+    The last word before a preposition says what is measured: a birth month is a month, but
+    month sales are sales; and the time to failure, benefit days, years of education, hours
+    worked last week or the time since one's own last visit are lengths of time or amounts,
+    which are measurements.
     """
     words, rest = name_parts(name)
     said = name_words(name)
     if _SINCE & said and said & (_TIME | _SHORT):
         lead = words[:next(i for i, w in enumerate([*words, *rest]) if w in _SINCE)]
-        return None if _others(lead) - _SHORT or said & {"birth", "last"} else "since"
+        return None if _others(lead) - _SHORT or said & (_BORN | {"last"}) else "since"
     if len(words) > 1 and words[-1] in _SHORT and words[-2] in {"time", "t"}:
         words.pop()  # time (hours)
-    rest, numbered = set(rest), set(words) & _NUMBERED
-    head = [w for w in words if w not in _NUMBERED]
+    numbered, head = set(words) & _NUMBERED, [w for w in words if w not in _NUMBERED]
+    while head and head[-1] in _AFTER_TIME:
+        head.pop()
+    if head and rest == ["of", "year"] and head[-1] in _CYCLE:  # day of year
+        return "count"
+    if head and head[-1] in _STRETCH and rest[:1] == ["to"] and _POLICY & set(rest):
+        return None if _others(head) else "until"
+    rest = set(rest)
     if not head or rest & _TIME or {"visit", "id"} <= said:  # day of week, year to date
         return None
     if head[-1] in _STRETCH:
         if _others(head) or rest or numbered and head[-1].endswith("s"):
             return None
-        return "count" if head[-1] in {"time", "t", "period"} else "several"
+        lasts = head[-1] not in {"time", "t", "period"} or "elapsed" in said
+        return "several" if lasts else "count"
     if head[-1] in _MOMENT:
         if head[-1] in _STAMP:
             return "stamp"
@@ -556,7 +598,12 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
         return whole or said != "part"
     if said == "year" and whole and u[0] >= 50 and u[-1] <= 99:  # 92, 95 and 99
         return True
-    if said in ("since", "stamp") and whole:
+    if whole and (said in ("since", "stamp") or words <= _UNITS):
+        return True
+    around = whole and u[0] < 0 <= u[-1]
+    if said == "until":  # how long somebody waited for a treatment is never below 0
+        return around
+    if around and words & {"event", "rel", "relative"}:  # -1000 in states without the event
         return True
     if said == "several" and not _evenly(v, np.min):  # weeks worked, years in office: lengths
         return False

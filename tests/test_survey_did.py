@@ -933,6 +933,36 @@ def test_what_happens_to_a_whole_state_is_not_the_law_of_its_counties():
     assert k["ci_low"] < 1.0 < k["ci_high"]
 
 
+def test_one_county_that_the_user_named_is_compared_with_all_others():
+    """Its state has five counties without the law, too few for a test. Handing the date to every
+    other county in turn is fair as well: their states have good and bad years, too."""
+    d = _counties(4, 6.0)
+    name = d["county"][d["law"] == 1].iloc[0]
+    r = run_family(d, "did", treated_unit=name)
+    k = r.key_numbers
+    assert r.status == "credible" and k["group"] == f"county = {name}", r.reason
+    assert (k["n_treated"], k["n_control"]) == (1, 185)
+    assert not any("in the same state" in c for c in r.diagnostics["caveats"])
+
+
+def test_a_trait_is_no_place():
+    """"The units without it in the same urban" is no English."""
+    d = _counties(0, 1.5, shock=0.0, shares=np.repeat([0.1, 0.8], 10))
+    d["urban"] = (d.pop("state") >= "S10").astype(int)
+    r = run_family(d, "did")
+    assert "than the units without it with the same value of urban imply" in r.reason, r.reason
+    assert "is only compared with others with the same value of urban." in r.diagnostics["caveats"][1]
+
+
+def test_an_outcome_that_nobody_else_in_the_state_has_cannot_be_judged():
+    """The wages of the counties without the law are only known in other states."""
+    d = _counties(4, 1.0)
+    d.loc[d["state"].isin(d["state"][d["law"] == 1]) & d["county"].str[-1].ge("5"), "wage"] = np.nan
+    r = run_family(d, "did")
+    assert r.status == "inconclusive" and not r.key_numbers
+    assert "too few comparison units in the same state" in r.reason, r.reason
+
+
 def test_counties_that_mostly_follow_their_state_are_compared_inside_it():
     """Each county decides for itself, but nearly all do in some states and hardly any in others.
     Two in five of these tables were "already drifting" without any reason, and with fewer and
@@ -942,8 +972,8 @@ def test_counties_that_mostly_follow_their_state_are_compared_inside_it():
         results.append(run_family(_counties(seed, 0.0, shares=shares), "did", seed=seed))
     assert [r.status for r in results].count("design") >= 10
     assert results[0].diagnostics["caveats"][1:] == [
-        "law: more common in some values of state than in others, so every county is compared with "
-        "others of the same state only. Whatever else happened there moved both sides",
+        "law: more common in some values of state than in others, so every county is only compared "
+        "with others in the same state. Whatever else happened there moved both sides",
         "law: left out 10 of its 89 treated county values and 30 of the 111 others, in values of "
         "state where all or none have it"]
     found: dict = {}
@@ -966,7 +996,7 @@ def test_a_boom_in_the_south_is_not_the_law_of_its_states(effect, boom):
                       "law": law.astype(int), "wage": rng.normal(20, 2, 48)[state] + effect * law
                       + boom * south + rng.normal(size=state.size)})
     r = run_family(d, "did")
-    assert "every state is compared with others of the same region" in r.diagnostics["caveats"][1]
+    assert "every state is only compared with others in the same region" in r.diagnostics["caveats"][1]
     assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (8, 4)
     assert r.status == ("credible" if effect else "design"), r.reason
 
@@ -982,7 +1012,7 @@ def test_three_of_five_states_of_a_region_are_compared_with_the_other_two(effect
                       "wage": rng.normal(20, 2, 50)[state] + effect * law + boom * south
                       + rng.normal(size=state.size)})
     r = run_family(d, "did")
-    assert "every state is compared with others of the same region" in r.diagnostics["caveats"][1]
+    assert "every state is only compared with others in the same region" in r.diagnostics["caveats"][1]
     assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (3, 2), r.key_numbers
     assert r.status == ("credible" if effect else "design"), r.reason
 
@@ -1064,6 +1094,19 @@ def test_too_few_units_say_nothing_either_way(n_units, words):
     r = run_family(d[["state", "year", "law", "wage"]], "did")
     assert r.status == "inconclusive" and words in r.reason
     assert r.key_numbers["effect"] == pytest.approx(6.0, abs=1.5)
+
+
+@pytest.mark.parametrize("effect", [0.0, 6.0])
+def test_one_state_with_one_row_a_year_still_gets_an_effect(effect):
+    """14 rows are too few to judge the gap by its own past, and with a second outcome chance
+    alone reaches p = 2/19. The answer was the first half of this, without any effect."""
+    d = panel(effect=effect)
+    d = d[~d["state"].isin(ADOPTERS[1:]) & (d["year"] >= 1996)]
+    d["gdp"] = np.random.default_rng(1).normal(size=len(d))
+    r = run_family(d[["state", "year", "law", "gdp", "wage"]], "did")
+    assert r.status == "inconclusive" and "with so few units and 2 pairs tried" in r.reason
+    effects = {p["outcome"]: p["effect"] for p in r.diagnostics["pairs"]}
+    assert effects["wage"] == pytest.approx(effect, abs=1.5) and np.isfinite(effects["gdp"])
 
 
 def test_noise_policies_are_rarely_credible():

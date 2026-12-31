@@ -2,11 +2,13 @@
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from natex.sweep.local import (
     held_out_check,
     leave_one_group_out,
     local_fit,
+    measure,
     placebo_cutoffs,
     pick_bandwidth,
     width_check,
@@ -46,6 +48,41 @@ def test_kink_estimate_is_the_slope_change():
     f = local_fit(x, y, 0.5, "kink")
     assert f.ci[0] <= 5.0 <= f.ci[1] and f.ci[1] - f.ci[0] < 1.5
     assert f.estimate == pytest.approx(f.right - f.left)
+
+
+BENT = {
+    "straight": lambda u: u, "square": lambda u: 3 * u**2, "wave": lambda u: np.sin(2 * np.pi * u)}
+
+
+@pytest.mark.parametrize("name", [*BENT, "months", "people"])
+def test_the_size_of_a_bend_allows_for_a_curved_background(name):
+    """The interval of two straight lines misses the truth in none of these draws on a straight
+    background and in 13 to 19 of 25 on the curved ones."""
+    hit, error, lines = [], [], []
+    for seed in range(25):
+        rng = np.random.default_rng(seed)
+        size, unit, serial = 5.0 * (seed % 5 > 0), None, name == "months"
+        u = np.arange(120) / 120 if serial else rng.uniform(0, 1, 2000)
+        noise = rng.normal(0, 0.1 if serial else 0.3, u.size)
+        if name == "people":  # ten answers each
+            unit = np.repeat(np.arange(200), 10)
+            u, noise = u[unit], noise + 0.3 * rng.normal(size=200)[unit]
+        y = BENT.get(name, BENT["square"])(u) + size * np.maximum(u - 0.4, 0) + noise
+        f = measure(u, y, 0.4, "kink", rng, serial=serial, unit=unit)
+        hit.append(f.ci[0] <= size <= f.ci[1])
+        error.append(abs(f.estimate - size))
+        lines.append(abs(local_fit(u, y, 0.4, "kink").estimate - size))
+        assert f.ci[0] <= f.estimate <= f.ci[1]
+        assert f.right - f.left == pytest.approx(f.estimate)
+        assert f.lines[1][1] - f.lines[0][1] == pytest.approx(f.estimate)
+    assert np.mean(hit) >= 0.92
+    assert np.mean(error) < np.mean(lines)
+
+
+def test_a_bend_that_cannot_be_measured_has_no_size():
+    u = np.repeat(np.arange(6.0), 20)  # six different values
+    f = measure(u, u**2, 3.0, "kink", np.random.default_rng(0))
+    assert np.isnan([f.estimate, f.se, *f.ci]).all() and f.reason
 
 
 def test_bandwidth_is_wide_for_straight_lines_and_narrow_for_curves():
@@ -101,6 +138,53 @@ def test_noise_seldom_jumps_when_few_observations_carry_the_fit(units, rows):
         y = rng.normal(0, 0.6, units)[school] + rng.normal(0, 0.8, school.size)
         jumped.append(local_fit(x, y, 50.0, "jump", unit=school).robust_p <= 0.05)
     assert np.mean(jumped) < 0.09
+
+
+def test_the_smaller_side_tells_how_well_the_error_is_known():
+    """12 rows below a cutoff and 888 above: the error of the jump is that of the 12."""
+    rng = np.random.default_rng(0)
+    x = np.sort(rng.normal(size=900))
+    y, c = rng.normal(size=900), float(x[11:13].mean())
+    fit = local_fit(x, y, c, "jump")
+    assert (fit.ci[1] - fit.estimate) / fit.se == pytest.approx(stats.t.ppf(0.975, 12 - 2))
+    firm = np.r_[np.repeat(np.arange(8), 5), np.repeat(np.arange(8, 100), 5)]
+    x = np.r_[rng.uniform(-1, 0, 8), rng.uniform(0, 1, 92)][firm]
+    fit = local_fit(x, rng.normal(size=500), 0.0, "jump", unit=firm, bandwidth=2.0)
+    assert (fit.ci[1] - fit.estimate) / fit.se == pytest.approx(stats.t.ppf(0.975, 8 - 2))
+
+
+def test_answers_of_a_dozen_people_seldom_look_clear():
+    """All of the few next to the cutoff say yes: that happens. A p-value below 0.005 came up in
+    3% of tables without a jump, and with 15 outcomes a table easily had one."""
+    clear = 0
+    for seed in range(200):
+        rng = np.random.default_rng([seed, 0])
+        x = np.sort(rng.normal(size=900))
+        y = (rng.random(900) < 0.5).astype(float)
+        clear += local_fit(x, y, float(x[11:13].mean()), "jump").robust_p <= 0.005
+    assert clear <= 1
+
+
+def test_yes_and_no_can_change_places():
+    """The error of a share was that of a share only when the first row said no."""
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(-1, 1, 60)
+        y = (rng.random(60) < np.where(x > 0, 0.95, 0.5)).astype(float)
+        yes, no = local_fit(x, y, 0.0, "jump"), local_fit(x, 1 - y, 0.0, "jump")
+        assert no.estimate == pytest.approx(-yes.estimate) and no.se == pytest.approx(yes.se)
+        assert no.robust_p == pytest.approx(yes.robust_p)
+
+
+@pytest.mark.parametrize("level", [0.0, 1.0, 1 / 3, 5.3, 1e6])
+def test_an_outcome_that_is_constant_around_the_cutoff_has_no_effect(level):
+    """Rounding errors of the size 1e-16 were an "effect" with p = 0.0001 in every second table."""
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(-1, 1, 400)
+        y = level + np.where(np.abs(x) < 0.6, 0, rng.normal(size=400))
+        fit = local_fit(x, y, 0.0, "jump", bandwidth=0.5)
+        assert fit.estimate == 0 and np.isnan(fit.p_value) and "does not vary" in fit.reason
 
 
 def test_a_side_that_rests_on_too_few_units_has_no_error():

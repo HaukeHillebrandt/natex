@@ -1,15 +1,19 @@
 """Every design has a lead figure that shows the break, drawn from the finding's own numbers."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep.findings import cut_place
 from natex.sweep.runner import sweep
 
 pytest.importorskip("matplotlib", reason="needs natex-discovery[plot]")
 
 from natex.sweep import figures  # noqa: E402
-from natex.sweep.figures import lead_figure, support_figure  # noqa: E402
+from natex.sweep.columns import Variable  # noqa: E402
+from natex.sweep.figures import change_axis, lead_figure, support_figure  # noqa: E402
 
 
 def _table(which: str) -> pd.DataFrame:
@@ -104,3 +108,40 @@ def test_files_are_written_and_the_support_figure_shows_the_placebos(tmp_path):
     assert support.png.exists() and support.png != lead.png
     f.evidence.update(placebo=np.zeros(0), widths={})
     assert support_figure(out.table, f, tmp_path) is None
+
+
+@pytest.mark.parametrize("scale, kind, limits, unit, shown", [
+    ("log10", "numeric", (-1.8, 0.4), ", as a factor", ["×0.03", "×0.1", "×0.3", "×1"]),
+    ("log10", "numeric", (-0.05, 0.3), ", as a factor", ["×1", "×1.2", "×1.4", "×1.6", "×1.8"]),
+    ("flag", "binary", (-0.35, 0.05), ", in points", ["−30", "−20", "−10", "0"]),
+    ("identity", "numeric", (-3, 7), "", ["−2", "0", "2", "4", "6"]),
+])
+def test_differences_are_shown_in_a_unit_that_can_be_read(scale, kind, limits, unit, shown):
+    """Before: a fall to 3% was drawn as a gap of -1.5, the change of the logarithm."""
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        ax.set_ylim(*limits)
+        if kind == "binary":
+            ax.set_yticks([-0.3, -0.2, -0.1, 0.0])
+        assert change_axis(ax.yaxis, Variable("y", "y", kind, np.ones(3), scale)) == unit
+        fig.canvas.draw()
+        assert [t.get_text() for t in ax.get_yticklabels() if limits[0] <= t.get_position()[1]
+                <= limits[1]] == shown
+    finally:
+        plt.close(fig)
+
+
+def test_the_line_is_drawn_at_the_number_that_names_it():
+    """The legal drinking age of 21 was drawn at 21.04, the age of the first row above it."""
+    age = np.linspace(19.04, 22.96, 48)
+    first = age[age >= 21][0]
+    df = pd.DataFrame({"age": age, "deaths": 90 + 9 * (age >= 21) - 2 * (age - 19)
+                       + np.random.default_rng(0).normal(0, 1, 48)})
+    out = sweep(df, rng=np.random.default_rng(0), replicas=99, at=[("age", 21, "legal age")])
+    f = out.findings[0]
+    assert f.test.cutoff == pytest.approx(first) and first > 21
+    assert cut_place(out.table["age"], f.test) == 21
+    # with rows in between the line stays where the two sides meet
+    assert cut_place(out.table["age"], replace(f.test, gap=(21.02, first))) == first

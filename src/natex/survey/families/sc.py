@@ -42,7 +42,15 @@ from natex.survey.families.did import (
 from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, any_of, format_number
 from natex.sweep.designs import benjamini_hochberg
-from natex.sweep.findings import Effect, _average, _change, _the, capitalized, policy_words
+from natex.sweep.findings import (
+    Effect,
+    _average,
+    _change,
+    _the,
+    capitalized,
+    policy_words,
+    same_place,
+)
 
 MAX_TREATED = 30  # of more treated units a random sample; difference-in-differences uses all
 EXAMINED = 6  # results that get all checks and a figure
@@ -78,7 +86,7 @@ class Result:
     flag: Variable | None = None
     controls: SyntheticControls | None = None
     names: np.ndarray | None = None
-    within: str | None = None  # units are only mixed with others of the same value of it
+    within: str | None = None  # "in the same state", if units are only mixed with those
     lead: dict | None = None  # arrays for the figure, once examined
 
     @property
@@ -138,7 +146,8 @@ def _results(
     place, alone = place_of_units(table, p, dates), ""
     if place is not None:
         long &= np.bincount(place[np.isinf(first)], minlength=place.max() + 1)[place] > 1
-        alone = f", or fewer than two {p.unit} values without it in the same {p.within}"
+        alone = (f", or fewer than two {p.unit} values without it "
+                 f"{same_place(p.within, df[p.within].nunique())}")
     if 0 < long.sum() < n:
         caveats.append(f"{p.name}: no synthetic control for {n - long.sum()} of its {n} treated "
                        f"units, with fewer than {MIN_BEFORE} periods before the start or none "
@@ -160,7 +169,8 @@ def _results(
             n_donors=e.n_donors, n_placebos=e.n_placebos, **show_change(v, e.effect, e.ci),
             misfit_before=show_change(v, e.misfit, e.ci)["effect"], p_value=e.p_value,
             corrected_p=e.p_corrected, reason=e.reason, reachable_p=least, variable=v,
-            flag=table[p.name], controls=controls, names=names, within=p.within))
+            flag=table[p.name], controls=controls, names=names,
+            within=None if p.within is None else same_place(p.within, df[p.within].nunique())))
     return out, caveats
 
 
@@ -191,7 +201,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
         spread = f" ({LEVEL:.0%} interval {interval})" if np.isfinite(e.ci[0]) else ""
         known = np.isfinite(d["unit_effects"])
         main = np.argsort(-d["weights"], kind="stable")[: int((d["weights"] > 0.01).sum())]
-        others = f"{r.unit} values" + ("" if r.within is None else f" of the same {r.within}")
+        others = f"{r.unit} values" if r.within is None else f"{r.unit} values {r.within}"
         r.lead = {
             "row": r.row(), "outcome": v.source, "outcome_scale": v.transform, "time": s.time,
             "unit": r.unit, "effect": e.effect, "ci": e.ci, "checks": d["checks"],
@@ -269,6 +279,7 @@ def run_sc(
     r, df = s.reading, df.assign(**s.reading.combined)
     # two states, or mothers and others: whatever happens to one of them, no mix can show it
     policies = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
+    diagnostics["caveats"] += r.notes
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
@@ -284,9 +295,12 @@ def run_sc(
             f"{any_of([p.name for p in r.policies])} divides the table in two groups, and a mix "
             "needs several without the policy"), diagnostics=diagnostics)
     if not policies:
-        return FamilyResult("sc", "needs_input", (
-            "no column records which units took something up and when; name a treated unit and "
-            "the date (treated_unit, t0)"), diagnostics=diagnostics)
+        missing = [words for words, known in (
+            ("a treated unit (treated_unit)", declared.treated_unit), ("the date (t0)", declared.t0))
+            if known is None]
+        return FamilyResult("sc", "needs_input", "; ".join((
+            "no column records which units took something up and when", *r.notes,
+            *([f"name {' and '.join(missing)}"] if missing else []))), diagnostics=diagnostics)
     clean, caveats = separated(policies, df, s)
     table, results = setting_table(df, s, clean), []
     for p in clean:

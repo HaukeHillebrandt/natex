@@ -306,6 +306,28 @@ def test_a_policy_that_switched_for_the_whole_group_needs_no_dose():
     assert did_effect(panel, disc).dose is None
 
 
+@pytest.mark.parametrize("wrong_cells", [0, 1])
+def test_the_end_of_a_policy_keeps_the_sign_of_having_it(wrong_cells):
+    # Three of nine states end a law that adds 3. With one wrong cell the effect of the law was
+    # +3, without any it was -3: in the clean table nothing said that the law had ended there.
+    rng = np.random.default_rng(2)
+    unit, t = np.repeat(np.arange(9), 10), np.tile(np.arange(10.0), 9)
+    ends = unit < 3
+    law = np.where(ends & (t >= 5), 0.0, 1.0)
+    y = 3 * law + rng.normal(0, 2, 9)[unit] + 0.4 * t + rng.normal(0, 0.3, 90)
+    law[70 : 70 + wrong_cells] = 0.0
+    df = pd.DataFrame({"g": ends * 1, "state": unit, "t": t, "law": law, "y": y})
+    panel = build_panel(Dataset(df, DatasetSpec(treatment="law", outcome="y", forcing=[],
+                                                covariates=["g"], time="t", unit="state")))
+    disc = DiDDiscovery(subset_values={"g": [1]}, mask=ends, t0=5.0, window=5.0, llr=1.0,
+                        model="normal", method="single_delta")
+    for control in ("dd", "synthetic", "gess"):
+        eff = did_effect(panel, disc, control=control)
+        assert eff.tau == pytest.approx(3.0, abs=0.5)
+        assert eff.dose == pytest.approx(-1.0, abs=0.05)
+        assert eff.extras["tau_rf"] == pytest.approx(-3.0, abs=0.5)
+
+
 def test_near_zero_dose_gives_nan_never_zero():
     # Constant non-binary theta: dose contrast is exactly 0 -> tau NaN.
     panel, disc = toy_panel(theta_override=lambda u, tt: 0.5)

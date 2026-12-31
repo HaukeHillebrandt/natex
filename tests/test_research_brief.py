@@ -13,7 +13,12 @@ import pytest
 from natex.report.bundle import ResultsBundle
 from natex.report.paper import _fmt
 from natex.report.research_brief import research_brief
-from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
+from report_helpers import (
+    make_did_bundle,
+    make_other_winner_bundle,
+    make_rdd_bundle,
+    make_scan_payload_bundle,
+)
 
 HEADINGS = (
     "## Discovery context",
@@ -62,6 +67,20 @@ def test_rdd_brief_headings_and_questions(rdd, tmp_path):
     best = bundle.results["configs"][bundle.results["best_index"]]
     for value in best["summary"]["center_z"]:
         assert _fmt(value) in text
+
+
+def test_the_brief_is_about_what_was_found(tmp_path):
+    """The run began with lottery and age and searched six configurations. The brief asked for
+    studies of thresholds in the lottery, and did not say what the grant changes."""
+    bundle, report, _ = make_other_winner_bundle(tmp_path)
+    text = research_brief(bundle, tmp_path).read_text(encoding="utf-8")
+    assert "- Treatment: grant; outcome: savings" in text
+    assert f"Verdict on discontinuities: credible. {report.reason}" in text
+    assert "### rdd: grant ~ income" in text and "### rdd: lottery" not in text
+    assert "income = 41,313.25" in text
+    assert "- savings, jump at the cutoff: tau = " in text
+    questions = _lit_section(text)
+    assert "for grant on savings?" in questions and "lottery" not in questions
 
 
 def test_rdd_weak_iv_flag(tmp_path):

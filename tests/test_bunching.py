@@ -177,6 +177,20 @@ def test_a_round_number_is_compared_with_other_round_numbers():
     assert not np.isclose(list(more.others), 50.0).any()
 
 
+@pytest.mark.parametrize("step", [5000.0, 10_000.0])
+def test_a_narrow_range_does_not_hide_the_other_round_numbers(step):
+    """Within 5,000 of a limit at 50,000 there is no second value that people round to as often.
+    All of these tables without any bunching had a pile."""
+    p = []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        x = heaped(rng, step=step, x=rng.uniform(10_000, 90_000, 3000))
+        e = excess_mass(x, 50_000.0, rng, within=5000.0, replicas=199)
+        assert e.round_step == 10_000.0 and len(e.others) >= 5
+        p.append(e.p_value)
+    assert np.mean(np.array(p) <= 0.05) <= 0.1
+
+
 def test_a_pile_is_not_mistaken_for_one_when_other_places_have_it_too():
     rng = np.random.default_rng(5)
     alone = np.r_[rng.uniform(0, 100, 3000), rng.normal(50, 0.4, 120)]

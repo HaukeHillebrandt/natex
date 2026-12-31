@@ -40,18 +40,22 @@ the others are listed, so a bad design never hides a good one.
 | Part | If declared | Else |
 |---|---|---|
 | treatment | the declared columns | every yes/no column |
-| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 20 different values |
+| running variable | role `forcing`, searched in addition to the others | every numeric column with at least 6 different values (a cutoff needs 4 on both sides) |
 | outcome | the declared columns, always measured | the columns that the intake takes for outcomes, and every yes/no column |
 | fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason |
 
 Not searched, and listed with the reason under `searched.excluded`: declared outcomes; rounded
 or rescaled copies of another running variable; and, unless declared as running variable,
-ids, record numbers and calendar time (everything before a date is compared with everything
-after it, which is the interrupted time series of `natex sweep`).
+ids and calendar time (everything before a date is compared with everything after it, which is
+the interrupted time series of `natex sweep`).
+
+A column that counts 1, 2, 3 ... from the first row to the last may be a rank, or the number of
+the row in a file that was sorted by treatment. It is searched, but a cutoff along it is
+`inconclusive` until somebody declares the column as running variable.
 
 Missing values cost only the rows of the step that needs the column: an outcome known for a
 third of the rows is measured on that third. A running variable that is missing in most rows
-is searched alone, not together with others.
+is searched alone, not together with others; so is one that may only number the rows.
 
 Never reported as an effect or used as a placebo: the treatment in other words (another
 coding, another unit, or its amount, which is the same in every untreated row), and columns
@@ -67,9 +71,11 @@ with all rows and a smooth background as flexible as the data ask for. Rows with
 values stay together, so whole-number scores work. The best cutoff is compared with the
 best cutoffs of at least 199 tables drawn from the background, each searched in the same
 way. A yes/no treatment must also beat the steepest smooth selection: an S-shaped curve from
-0 to 100%, and a climb from one level to another within a fifth of the range. Then the rows
-on both sides of a cutoff are searched again; when nothing is found in all rows, each half
-is searched on its own.
+0 to 100%, and a climb from one level to another within a fifth of the range. The p-value of
+this comparison (`p_sharp`) is multiplied by the number of columns tried for the treatment,
+because the share of the sick can climb steeply along each of twenty blood values. Then the
+rows on both sides of a cutoff are searched again; when nothing is found in all rows, each
+half is searched on its own.
 
 **Along several variables together** (`search_across`): LoRD3 itself, because only
 neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
@@ -112,7 +118,7 @@ corrected for the search inside one configuration, `p_corrected` for the whole t
 |---|---|---|
 | Is it a cutoff at all? | a smooth curve describes it as well, or the treatment jump is below √10 = 3.2 times its error: `inconclusive` | |
 | Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%: `null` | a doubling would have been missed, or guessed values pile up at a few round numbers |
-| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 40 rows: `inconclusive`, with the advice to declare it | |
+| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | it numbers the rows in their order; or nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 60 rows; or, for a rule in several columns, two bell-shaped groups with the same averages and spreads could be sorted without exception, too (in more than 5% of 99 drawn tables): `inconclusive`, with the advice to declare it | |
 | Is it a place of its own? | the running variable itself changes at a better place of the same treatment, so it is a result of the treatment or of its rule; or the same boundary was found with fewer variables: `null` | |
 | Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
 
@@ -123,9 +129,10 @@ speak against a design, none can prove it (audit item 6).
 
 The place is frozen before any outcome is read. Each outcome gets a straight line on both
 sides, triangular weights and a window chosen from the data, among all rows with a value.
-The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), which
-keeps them honest in small samples; interval and p-value are corrected for a bend that
-straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
+The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), and the
+side with fewer of them gives the degrees of freedom: with 12 rows below a cutoff and 900
+above, the error is only known from the 12. Interval and p-value are corrected for a bend
+that straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
 divides the jump of the outcome by that of the treatment, with the Anderson-Rubin interval,
 which stays right when the treatment jump is imprecise (audit item 10). The ratio of plain
 means (Wald) ignores every trend; it is kept as a diagnostic without an error.
@@ -156,14 +163,17 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | every row two or three times; households in villages and pupils in schools, with and without their names | 4 of 360 |
 | 30 regions over 20 years with a law that starts at different times | 1 of 60 |
 | people who choose the treatment by skill and motivation | 0 of 60 |
+| 300 sick and healthy people who differ a lot in 6 or 12 blood values | 2 of 120 |
+| trials of 24 to 200 people whose result moves by 3 to 8 standard deviations | 0 of 600 |
 
-| Tables with a cutoff | 300 rows | 1000 rows |
+| Tables of two scores, a treatment and its result, nothing declared: usable at the right place | 300 rows | 1000 rows |
 |---|---|---|
-| treated share jumps by 30 points: usable | 7% | 47% |
-| by 50 points | 37% | 93% |
-| by 80 points | 89% | 100% |
-| by 80 points across an oblique line in two variables | 63% | 100% |
-| by 80 points in one corner, or inside a circle | 26% | 80%, 94% |
+| a rule without exception | 95% | 95% |
+| treated share jumps by 80 points | 75% | 95% |
+| by 50 points | 5% | 85% |
+| by 30 points | 0% | 23% |
+| by 80 points across an oblique line in two scores | 25% | 90% |
+| by 80 points in one corner, or inside a circle | 15%, 12% | 80%, 60% |
 
 | At a known cutoff | 300 rows | 1000 rows |
 |---|---|---|
@@ -184,8 +194,8 @@ minute.
 ## Where it is weak
 
 * **Very steep smooth selection.** When the chance of treatment climbs from 20 to 80% within
-  15% of the range, 12 to 18% of tables get a cutoff; within 10% of the range 16% of tables
-  with 300 rows and 47% with 1500. Look at the figure.
+  15% of the range of the only running variable, 12 to 18% of tables get a cutoff; within 10%
+  of the range 16% of tables with 300 rows and 47% with 1500. Look at the figure.
 * **Small jumps in small tables**, two moderate steps in one variable, and corners need about
   1000 rows. Many are then reported as `inconclusive`: a slope may describe them.
 * **Few units.** A rule for whole schools that raises results by two standard deviations of
@@ -193,10 +203,11 @@ minute.
 * **Cutoffs that differ between groups** (another threshold in every state) are not found in
   the pooled table. Search each group by itself.
 * **Columns that nobody declared.** An outcome can then be searched as a running variable. The
-  check for this needs rows: it doubts an honest rule in 1 to 22% of tables with 60 rows, 1 to
-  11% with 100 and at most 3% from 200 on, and a trial whose arms the result just separates
-  passes for a design in 3 to 12% of tables with 40 rows and hardly ever with 60. Declaring
-  outcomes, running variables and what was fixed before the treatment settles both.
+  check for this needs rows: it doubts an honest rule in all tables with fewer than 60 rows (or
+  schools, if whole schools are treated), in up to 31% with 60, 19% with 100 and 6% with 200,
+  most when the values are evenly spread and hardly ever when they are bell-shaped. A trial
+  whose arms the result just separates passes for a design in 1 to 3% of tables with 60 rows.
+  Declaring outcomes, running variables and what was fixed before the treatment settles both.
 * **The row count check** cannot tell in most tables with fewer than 300 rows, and often not
   where values are guessed. It accuses 22 to 30% of honest tables when the most common value
   lies right beside the cutoff.
@@ -211,11 +222,19 @@ minute.
 published, with the corrections below. It serves the replications in `tests/backtests/`,
 DEE, and `natex discover --design lord3` (with `--degree`, `--coarse`, `--n-coarse`). It
 uses one neighbourhood size k and one global model of the treatment. Therefore more rows do
-not show smaller jumps, a wavy background can pass for a cutoff, and running variables with
-few different values often give nothing, because rows that tie with the centre all fall on
-one side. The logistic background is shrunk (ridge penalty): without that it would follow a
-rule without exceptions exactly, and every drawn table would be a copy of the data. The
-price is a gap that can look like a cutoff when selection is steep.
+not show smaller jumps, and a wavy background can pass for a cutoff. The logistic background
+is shrunk (ridge penalty): without that it would follow a rule without exceptions exactly, so
+that every drawn table would be a copy of the data. The price is a gap that can look like a
+cutoff when selection is steep.
+
+The scan cuts between rows. Where many rows share a value of the running variable (age in
+years, exam marks) there is little to cut, and the cutoff stays hidden. This command and
+`natex debias` therefore move equal values apart at random, by less than half a step, so that
+14 stays below 15. In Python, call `Dataset.spread_ties` once before `lord3_scan` and give its
+copy to every step. A column with fewer than ten different values stays as it is: its few steps
+make a smooth rise look like a jump (7 of 40 tables with six values, 1 of 40 with ten). Places
+are reported by the recorded value. Where one side of a place has a single recorded value, 2SLS
+stays empty and says why: no slope was recorded there.
 
 ### Corrected math (audit items in parentheses)
 

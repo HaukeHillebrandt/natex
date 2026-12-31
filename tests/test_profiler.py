@@ -125,6 +125,18 @@ def test_a_number_that_only_rises_with_the_date_is_time_again():
     assert running_variables(profile(people)) == ["birth_year", "age"]
 
 
+@pytest.mark.parametrize("name", ["time_to_treat", "eventtime", "rel_year", "years_since_law"])
+def test_the_time_to_a_policy_is_time_but_not_the_time_of_the_panel(name):
+    """Each state starts in its own year. Time counted from there tells before from after, and
+    the states are still compared year by year, whichever column comes first."""
+    state, year = np.divmod(np.arange(400), 20)
+    df = pd.DataFrame({name: year - 5 - state % 9, "state": state, "year": 1990 + year,
+                       "deaths": np.random.default_rng(0).normal(size=400)})
+    for columns in (list(df), list(df)[::-1]):
+        p = profile(df[columns])
+        assert running_variables(p) == ["deaths"] and p.panel_candidates[0] == ("state", "year")
+
+
 @pytest.mark.parametrize("name", ["birth_year", "yob", "Year of birth", "yr_built", "founded"])
 def test_a_rule_can_start_at_a_date_of_birth(name):
     """A year of birth is an age in other words, not the time at which people are observed.
@@ -172,3 +184,12 @@ def test_what_all_rows_share_on_a_date_is_known():
     # nothing is known from one row per date, and two rows are both zero by luck
     assert profile(df[df["state"] == "s0"]).shared({}) == {}
     assert profile(df[df["state"].isin(["s0", "s1"])]).shared({}) == {"us_unemployment": "year"}
+
+
+def test_a_year_that_only_the_treated_have_is_no_date_of_everybody():
+    """The year of a grant made the grant "the same for all rows at the same grant_year", and
+    the score that decides who gets it was not looked at."""
+    rng = np.random.default_rng(0)
+    grant = rng.integers(0, 2, 600)
+    year = np.where(grant == 1, rng.integers(2010, 2020, 600), np.nan)
+    assert profile(pd.DataFrame({"grant": grant, "grant_year": year})).shared({}) == {}

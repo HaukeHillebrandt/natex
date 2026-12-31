@@ -22,6 +22,7 @@ difference, so the finding asks for one.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -55,10 +56,13 @@ from natex.sweep.did import (
     two_periods,
 )
 from natex.sweep.local import (
+    LocalFit,
+    Placebo,
     drop_groups,
     held_out_check,
     leave_one_group_out,
     local_fit,
+    measure,
     placebo_cutoffs,
     width_check,
     with_categories,
@@ -69,8 +73,24 @@ from natex.words import MINUS, any_of, capitalized, format_number, value_text
 GRADES = ("strong", "moderate", "weak")
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE = "clear after the search", "known rule"
+# columns whose values are names, which need no "country = " in front of them
+NAMED = {
+    "agency", "bank", "brand", "categorization", "category", "city", "company", "continent",
+    "country", "county", "district", "domain", "field", "firm", "hospital", "industry", "maker",
+    "manufacturer", "nation", "occupation", "organisation", "organization", "owner", "party",
+    "product", "profession", "province", "publisher", "region", "school", "sector", "species",
+    "state", "team", "town", "university", "vendor", "village",
+}
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
+# A curve bends everywhere a little. At 19 in 20 other points the trend may change by this share
+# of a bend at most, and by less where it turns round, as the top of every smooth hump is its
+# sharpest point. Of smooth curves tested at their sharpest point 1 in 1,000 passes (1 in 35 with
+# one third for all). Clear bends pass in 97 of 100 cases, clear turns in 75
+ELSEWHERE, TURNING = 1 / 3, 1 / 5
+# Where a policy bends nobody picked the place by looking at the outcome. Curves that have nothing
+# to do with it are rarely sharpest there: of these 1 in 60 passes at one half, of bends 2 in 3
+KNOWN = 1 / 2
 
 
 @dataclass(frozen=True)
@@ -150,6 +170,13 @@ def name_of(v: Variable, rows: str = "rows") -> str:
     return f"share of {rows} with {v.key}"
 
 
+def who(g: Variable) -> str:
+    """A group in a headline: "China" says enough, but "certainty = likely" does not."""
+    value = g.key.removeprefix(f"{g.source} = ")
+    named = set(re.findall("[a-z]+", g.source.lower())) & NAMED
+    return value if named and re.search("[A-Za-z]{2}", value) else g.key
+
+
 def _the(v: Variable, rows: str) -> str:
     return f"the {name_of(v, rows)}" if v.kind == "binary" else v.key
 
@@ -174,18 +201,32 @@ def cut_words(r: Variable, t: Test) -> str:
         return r.show(t.cutoff)
     if t.kind == "pile":  # one of the round values that were tried, or named
         return value_text(natural(r, t.cutoff))
+    if t.design == "density":  # rows that pile up name the value themselves
+        pile = _pile(r.values[np.isfinite(r.values)], t.gap)
+        if pile is not None:
+            return format_number(10.0**pile if r.transform == "log10" else pile)
+    return value_text(_roundest(r, t))
+
+
+def _roundest(r: Variable, t: Test) -> float:
+    """The round number that the data allow as the cutoff, in the units of the table."""
     x = r.values[np.isfinite(r.values)]
     near = 0.015 * float(np.subtract(*np.quantile(x, [0.99, 0.01])))
     lo = min(max(t.cutoff_ci[0], t.cutoff - near), t.gap[0])
     hi = max(min(t.cutoff_ci[1], t.cutoff + near), t.gap[1])
     if r.transform == "log10":
         lo, hi = 10.0**lo, 10.0**hi
-    if t.design == "density":  # rows that pile up name the value themselves
-        pile = _pile(x, t.gap)
-        if pile is not None:
-            return format_number(10.0**pile if r.transform == "log10" else pile)
     # the last value on the left side is not the threshold itself, except next to a notch
-    return format_number(round_number_in(lo, hi, above=t.design != "density"))
+    return round_number_in(lo, hi, above=t.design != "density")
+
+
+def cut_place(r: Variable, t: Test) -> float:
+    """Where a figure draws the cutoff: at the number that names it, if no row lies between."""
+    if r.kind == "time":
+        return t.cutoff
+    named = _roundest(r, t)
+    named = np.log10(named) if r.transform == "log10" else named
+    return float(named) if t.gap[0] < named <= t.gap[1] else t.cutoff
 
 
 def _pile(x: np.ndarray, gap: tuple[float, float]) -> float | None:
@@ -418,6 +459,35 @@ def _placebo(p: float, k: int, what: str, best: float) -> Check:
     )
 
 
+def most_elsewhere(fit: LocalFit | Effect, rule: bool = False) -> float:
+    """How much the trend may change at other points, as a share of this bend."""
+    flatter = min(abs(fit.left), abs(fit.right))
+    turns = fit.left * fit.right < 0 and flatter > 0.15 * abs(fit.estimate)  # neither side is flat
+    return KNOWN if rule else TURNING if turns else ELSEWHERE
+
+
+def _bends_most(fake: Placebo, what: str, most: float) -> Check:
+    """Does the trend change here far more than anywhere else? Otherwise it is a curve."""
+    k, share = fake.effects.size, fake.share
+    much = f"{share:.0%} of this" if share < 1 else "more than this"
+    where = "around the turn of a smooth curve" if most == TURNING else "along smooth curves"
+    return replace(_verdict(
+        f"placebo {what}", share, share <= most,
+        f"at 95% of {k} other {what} the trend changes by less than {share:.0%} of this",
+        f"among {k} other {what} are some where the trend changes by {much}, as it does {where}",
+        f"too few other {what} on both sides to see whether the trend changes as much there",
+    ), decisive=True)
+
+
+def _abrupt(t: Test, fit: LocalFit, fake: Placebo, timed: bool, rule: bool = False) -> list[Check]:
+    """Is this an event at that point, or how the curve runs anyway?"""
+    what = "dates" if timed else "cutoffs"
+    if t.kind == "kink":
+        return [_bends_most(fake, what, most_elsewhere(fit, rule))]
+    k = fake.effects.size
+    return [_sharp(t, timed), _placebo(fake.p_value, k, what, 1 / (k + 1))]
+
+
 def _held_out(share: float, k: int, effect: float) -> Check:
     hits = int(round(share * k)) if np.isfinite(share) else 0
     return _verdict(
@@ -470,8 +540,15 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
 # ---------------------------------------------------------------------------------------
 
 
-def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding:
-    """Measure, check, grade and describe one test result."""
+def examine(
+    table: ColumnTable, test: Test, rng: np.random.Generator, *, rule: bool = False,
+) -> Finding:
+    """Measure, check, grade and describe one test result.
+
+    ``rule`` says that a policy is known to bend at the cutoff, so that nobody had to look at
+    the outcome to find that place. Another outcome that bends there is no such reason, and
+    neither is a column that switches there: "over 50" may be a mere name for the upper half.
+    """
     r = table[test.running]
     if test.design == "policy":
         return _policy(table, test, r, rng)
@@ -483,10 +560,12 @@ def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding
         return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
         return _count(table, test, r)
-    return _along(table, test, r, rng)
+    return _along(table, test, r, rng, rule)
 
 
-def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+def _along(
+    table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator, rule: bool,
+) -> Finding:
     """Discontinuity or kink along a measured variable or along time."""
     v = table.along(r.key, t.target, break_at=(t.cutoff, t.kind))
     timed = r.kind == "time" and not tells_age(r.key)  # those born before and after are people
@@ -501,17 +580,21 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         sx, sy = b.center, b.mean(y[ok])
     else:
         series, sx, sy = {}, x, y
-    fit = local_fit(sx, sy, c, t.kind, unit=unit, **series)
+    fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho)
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
+    if t.kind == "kink" and r.transform == "log10":  # 60% of a wage is a curve on a log scale
+        units, cut = 10.0**sx, 10.0**c
+        wide = local_fit(units, sy, cut, "kink", **series).bandwidth
+        fake = min(fake, placebo_cutoffs(units, sy, cut, "kink", wide, **series),
+                   key=lambda p: p.share if np.isfinite(p.share) else np.inf)
     held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
-    checks = [
-        _sharp(t, r.kind == "time"), _window(width.estimates, width.stable),
-        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
-                 1 / (fake.effects.size + 1)),
+    checks = [  # a policy that starts at a date is often the answer to a peak
+        *_abrupt(t, fit, fake, timed, rule and not timed),
+        _window(width.estimates, width.stable),
         _held_out(held.confirmed, held.n_halves, held.effect),
     ]
     if not alone:
@@ -538,7 +621,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         # related at any value: only what remains when the calendar is held fixed is more
         dated = worst is not None and table[worst].kind in ("time", "binary")
         checks.append(replace(check, decisive=dated or table.series is not None))
-    checks.append(_size(fit.ci))
+    checks.append(replace(_size(fit.ci), decisive=t.kind == "kink"))
     if t.kind == "jump" and not alone:
         checks += _by_definition(v, x, c, h)
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
@@ -568,7 +651,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     return Finding(t, e, checks, grade_of(checks, comparison=alike), headline,
                    " ".join(sentence.split()), assumption, comparison=alike,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
-                             "widths": width.estimates,
+                             "widths": width.estimates | {1.0: e.estimate},
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
                              "season": v.season})
@@ -691,6 +774,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
     common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
     at, rows = cut_words(r, t), table.rows_are
+    where = f"in {at}"
+    if tells_age(r.key):  # nothing happened in the year in which these people were born
+        at = f"{r.key} = {at}"
+        where = f"at {at}"
     checks = [
         _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
                  "the gap to the others was drifting before, but steadily, and that drift is taken "
@@ -722,26 +809,26 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                bandwidth=treated.bandwidth)
     size, interval = _change(v, e)
     if t.kind == "jump":
-        headline = f"A {_jump(e)} in {_the(v, rows)} for {g.key} in {at}, but not for the others"
+        headline = f"A {_jump(e)} in {_the(v, rows)} for {who(g)} {where}, but not for the others"
         sentence = (f"From {at} on, {_average(v, rows)} for {g.key} is {_level(v, e.right)} "
                     f"instead of the {_level(v, e.left)} that all other {rows} imply ({size}; "
                     f"95% interval {interval}).")
     else:
-        headline = (f"The trend in {_the(v, rows)} for {g.key} bends {_bend(e)} in {at}, but not "
+        headline = (f"The trend in {_the(v, rows)} for {who(g)} bends {_bend(e)} {where}, but not "
                     "for the others")
         sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
                     f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
                     f"other {rows} imply.")
     if together:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
-        headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} in {at}, and for "
-                    f"{g.key} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
+        headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
+                    f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
     sentence += season_words(v.season)
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
-                   f"This is causal if {g.key} would otherwise have kept {path}.",
+                   f"This is causal if {who(g)} would otherwise have kept {path}.",
                    comparison=not drifting,
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
@@ -776,10 +863,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     checks = [
-        _sharp(t, r.kind == "time"), _window(width.estimates, width.stable),
-        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
-                 1 / (fake.effects.size + 1)),
-        _size(fit.ci),
+        *_abrupt(t, fit, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)
@@ -949,11 +1033,11 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     when = _later(late)
     return Finding(
         t, eff, checks, grade_of(checks, comparison=False),
-        f"A {_jump(eff)} in {_the(v, rows_are)} for {g.key} {when}, compared with the others",
+        f"A {_jump(eff)} in {_the(v, rows_are)} for {who(g)} {when}, compared with the others",
         f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {_level(v, eff.right)} "
         f"instead of the {_level(v, eff.left)} that the change among the others implies ({size}; "
         f"95% interval {interval}).",
-        f"This is causal if {g.key} and the others would otherwise have changed alike, which "
+        f"This is causal if {who(g)} and the others would otherwise have changed alike, which "
         "two periods cannot show." + (
             "" if late.after or late.transform == "ended" or table.of_kind("time") else
             f" {late.key} is taken for the later period."),
@@ -964,6 +1048,11 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
 def policy_words(v: Variable) -> tuple[str, str]:
     """(name, verb): "indoor ban", "switches on"."""
     return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
+
+
+def same_place(column: str, n: int) -> str:
+    """"in the same state", but for a trait with two values "with the same value of urban"."""
+    return f"in the same {column}" if n > 2 else f"with the same value of {column}"
 
 
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
@@ -1010,7 +1099,8 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     first = r.show(float(e.trajectories["adoption"][0]))
     rows = table.rows_are
     what, turns = policy_words(policy)
-    others = "it" if t.within is None else f"it in the same {t.within}"
+    others = "it" if t.within is None else (
+        f"it {same_place(t.within, np.unique(place[place >= 0]).size)}")
     headline = f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {what} {turns}"
     sentence = (f"{capitalized(what)} {turns} in {e.n_treated} of {n} units ({t.unit}), first in "
                 f"{first}. Afterwards {_average(v, rows)} is {size} there than the units without "

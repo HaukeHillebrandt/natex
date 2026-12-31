@@ -49,6 +49,7 @@ from natex.iv.assignment import (
     OTHER_ROWS,
     Assignment,
     common_level,
+    encode,
     find_assignment,
     same_name,
 )
@@ -65,6 +66,8 @@ AS_DECLARED = 3
 # Rows are compared within dates, or within the values of a column, that hold this many on average.
 _ROWS_TO_COMPARE = 5
 _COPY = 0.999  # correlation from which on two columns are the same thing
+# An instrument that goes with who names the group it was drawn for: 70 against 80% is about this.
+_MANY_WITHHELD = 0.1
 _NAN = float("nan")
 
 
@@ -171,6 +174,7 @@ class InstrumentStudy:
     pairs: list[Pair]
     within: str | None = None  # the clock, when only rows of the same date are compared
     strata: np.ndarray | None = None  # ... the date of every row used
+    undated: str | None = None  # the clock, when who has a date depends on the instruments
 
 
 def relate(
@@ -244,6 +248,8 @@ def alike(
 
 def _unusable(s: pd.Series, level: Assignment, unit: str | None) -> str | None:
     """Why an instrument handed out like this can prove nothing, or None."""
+    named = level.codes >= 0
+    s, codes = s[named], level.codes[named]
     counts = s.value_counts()
     if counts.size < 2:
         return "has a single value"
@@ -252,20 +258,30 @@ def _unusable(s: pd.Series, level: Assignment, unit: str | None) -> str | None:
     if level.n_groups < MIN_GROUPS:
         why = (f"counts only {level.n_groups} independent draws ({level.how}), and at least "
                f"{MIN_GROUPS} are needed to tell it apart from whatever else sets the rows apart")
-        if level.column not in (None, unit) and s.groupby(level.codes).nunique().max() == 1:
-            why += (f". If {level.column} is only another name for {s.name}, leave it out of the table"
-                    if level.n_groups == counts.size else
+        if level.column not in (None, unit) and s.groupby(codes).nunique().max() == 1:
+            why += (f". If {level.column} is only another name for {s.name}, leave it out of the "
+                    "table" if level.n_groups == counts.size else
                     f". If {level.column} was drawn for every row on its own, as in a trial, "
                     f"declare {level.column} as the instrument instead")
         return why
     if counts.size < MANY_VALUES:
-        holders = pd.DataFrame({"value": s.to_numpy(), "group": level.codes}).dropna()
+        holders = pd.DataFrame({"value": s.to_numpy(), "group": codes}).dropna()
         holders = holders.drop_duplicates()["value"].value_counts()
         others = int(holders.sum() - holders.iloc[0])
         if others < 3:
             what = "rows" if level.by_row else "independent draws"
             return f"differs from {holders.index[0]} in only {others} {what}"
     return None
+
+
+def _decide(df: pd.DataFrame, pool: list[str], codes: np.ndarray, flag: np.ndarray,
+            least: float = 0.0) -> float | None:
+    """The p-value with which an instrument decides, in part, for whom ``flag`` is true: beyond
+    chance, and with a correlation of ``least``. None if no instrument does."""
+    v = flag.astype(float)
+    offered = [np.column_stack([*z.values()]) for name in pool if (z := encode(df[name], v))]
+    return min((r.p for r in (relate(v, z, codes) for z in offered)
+                if r.p <= ALPHA and abs(r.r) >= least), default=None)
 
 
 def is_flag(v: np.ndarray) -> bool:
@@ -313,8 +329,9 @@ def _settled(columns: dict[str, np.ndarray], z: np.ndarray) -> list[str]:
     arms, first, arm = np.unique(z[known], axis=0, return_index=True, return_inverse=True)
     if not 1 < len(arms) < MANY_VALUES:
         return []
+    same = first[arm.ravel()]  # the first row of the same arm
     among = {name: codes[known] for name, codes in columns.items()}
-    return [name for name, x in among.items() if np.ptp(x) and np.array_equal(x, x[first][arm.ravel()])]
+    return [name for name, x in among.items() if np.ptp(x) and np.array_equal(x, x[same])]
 
 
 def never_both(a: np.ndarray, b: np.ndarray) -> bool:
@@ -452,17 +469,29 @@ def study_instruments(
     arms = one_of(flags)
     search = len({frozenset({c, *arms.get(c, ())}) for c in pool}) > AS_DECLARED
     if search and level.n_groups < 2 * MIN_GROUPS:
-        why = (f"share only {level.n_groups} independent draws ({level.how}), too few to choose among "
-               f"{len(pool)} instruments with one half and to test with the other. Declare at most "
-               f"{AS_DECLARED} of them")
+        why = (f"share only {level.n_groups} independent draws ({level.how}), too few to choose "
+               f"among {len(pool)} instruments with one half and to test with the other. Declare "
+               f"at most {AS_DECLARED} of them")
         return InstrumentStudy(dropped | dict.fromkeys(pool, why), None, np.arange(n), 0, [], [])
     first = rows = np.arange(n)
     if search:
         first, rows = split_groups(level, 0.5, rng)
-    codes = level.codes[rows]
-    within = dates = strata = None
+    within = undated = dates = strata = None
+    named = level.codes >= 0
     if time in df.columns and repeats(df[time]) and not any(levels[name].by_date for name in pool):
-        within, dates = time, pd.factorize(df[time])[0]
+        dated = df[time].notna().to_numpy()
+        if _decide(df, pool, level.codes, dated) is not None:  # as a year of enrolment
+            undated = time
+        else:
+            within, dates, named = time, pd.factorize(df[time])[0], named & dated
+    # Who does not say the state or the year cannot be compared with anybody. How many keep the
+    # state to themselves may differ from state to state, so only a clear difference counts.
+    alone = level.codes.max() + 1 + np.arange(n)
+    withheld = _decide(df, pool, np.where(level.codes < 0, alone, level.codes),
+                       level.codes >= 0, _MANY_WITHHELD)
+    first, rows = first[named[first]], rows[named[rows]]
+    codes = level.codes[rows]
+    if dates is not None:
         strata = dates[rows]
 
     values = {name: df[name].to_numpy(dtype=float)[rows] for name in (*treatments, *outcomes)}
@@ -504,8 +533,10 @@ def study_instruments(
                          set(known_outcomes))
     for pair in pairs:  # that arm_id goes with arm is no news
         pair.settled = [c for c in pair.settled if not any(same_name(c, z) for z in pool)]
+        if withheld is not None:
+            pair.related_columns[f"whether {level.column} is reported"] = withheld
     return InstrumentStudy(dropped, level, rows, first.size if search else 0, stages, pairs,
-                           within, strata)
+                           within, strata, undated)
 
 
 def _checks(

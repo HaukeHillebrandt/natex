@@ -37,6 +37,21 @@ def designs(found):
     return {(d["treatment"], d["where"]): d for d in found.diagnostics["designs"]}
 
 
+@pytest.mark.parametrize("name,least,most,decimals,cut,exceptions", [
+    ("age", 8, 34, 0, 18, 0.0), ("age", 8, 34, 0, 18, 0.15), ("score", 0, 99, 0, 59, 0.0),
+    ("gpa", 1.2, 3.8, 3, 2.345, 0.0)])
+def test_a_rule_is_named_by_the_first_value_that_it_covers(
+        name, least, most, decimals, cut, exceptions, tmp_path):
+    """A benefit from 18 on jumped "at age = 17", one from 2.345 grade points on "at gpa = 2.3"."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(least, most, 1500).round(decimals)
+    benefit = ((x >= cut) ^ (rng.random(1500) < exceptions)).astype(int)
+    found = look(pd.DataFrame({name: x, "benefit": benefit,
+                               "pay": 2.0 * benefit + rng.normal(size=1500)}), tmp_path)
+    assert ("benefit", f"{name} = {cut}") in designs(found), found.reason
+    assert found.key_numbers["cutoff"] == cut
+
+
 def scholarship(effect, n=300, seed=0):
     """A grant from 70 points on; ``effect`` is in standard deviations of the grades."""
     rng = np.random.default_rng(seed)
@@ -156,6 +171,50 @@ def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
     assert "names rows" in left_out["participant"]
 
 
+@pytest.mark.parametrize("n, refused", [(100, 0), (500, 20)])
+def test_a_rank_in_a_sorted_file_is_named_and_asked_about(n, refused, tmp_path):
+    """1, 2, 3 ... may be a rank or only number the rows of a file that was sorted by the
+    treatment. The numbers look the same, so the cutoff is reported and left to the user."""
+    rng = np.random.default_rng(0)
+    rank, last = np.arange(1, n + 1), n * 2 // 5
+    support = (rank <= last).astype(int)
+    support[rng.choice(last, refused, replace=False)] = 0
+    df = pd.DataFrame({"rank": rank, "support": support, "savings": rng.normal(size=n)})
+    where = f"support drops at rank = {last + 1}"
+    found = look(df, tmp_path / "asked")
+    assert found.status == "inconclusive"
+    for words in (where, "it numbers the rows in their order", "natex discover --forcing rank"):
+        assert words in found.reason, found.reason
+    said = look(df, tmp_path / "declared", roles={"rank": "forcing"})
+    assert said.status in USABLE and where in said.reason, said.reason
+
+
+@pytest.mark.parametrize("name, first", [("from_23", -60), ("rank", 1)])
+def test_a_distance_and_a_rank_in_random_order_do_not_number_the_rows(name, first, tmp_path):
+    """Months to the 23rd birthday, one row each from -60 to 60: no row has the number -60."""
+    x = np.arange(first, first + 121)
+    uninsured = (x > first + 60).astype(int)
+    df = pd.DataFrame({name: x, "uninsured": uninsured,
+                       "visits": np.random.default_rng(1).normal(size=121) - 2 * uninsured})
+    if first > 0:
+        df = df.sample(frac=1, random_state=1, ignore_index=True)
+    found = look(df, tmp_path)
+    assert found.status == "credible" and f"{name} = {first + 61}" in found.reason, found.reason
+
+
+def test_a_number_of_the_row_hides_no_other_cutoff(tmp_path):
+    """Sorted by age, and sorted by who was treated: the numbers follow both."""
+    df = scholarship(1.0, seed=3).drop(columns="student_id")
+    for by in ("score", "scholarship"):
+        table = df.sort_values(by, kind="stable", ignore_index=True)
+        table.insert(0, "position", np.arange(1, len(df) + 1))
+        found = look(table, tmp_path / by)
+        assert found.status == "credible" and "score = 70" in found.reason, found.reason
+        assert not any("position" in d["running"] and d["status"] in USABLE
+                       for d in found.diagnostics["designs"])
+        assert "position" in found.diagnostics["searched"]["role_space"]["forcing"]
+
+
 @pytest.mark.parametrize("ids", ["text", "code", "none"])
 def test_ten_rows_of_one_firm_are_one_firm(ids, tmp_path):
     """A coin decided for each of 40 firms; every firm has ten rows and hardly changes size."""
@@ -186,7 +245,7 @@ def test_a_rule_for_firms_with_ten_rows_each_raises_no_doubt(tmp_path):
 
 
 @pytest.mark.parametrize("n, draw", [
-    (24, lambda rng: rng.uniform(size=24)), (40, lambda rng: rng.normal(size=40)),
+    (24, lambda rng: rng.uniform(size=24)), (60, lambda rng: rng.normal(size=60)),
     (100, lambda rng: -rng.lognormal(0, 0.5, 100)),
 ], ids=["tiny", "normal", "skewed"])
 def test_an_effect_that_just_separates_the_arms_is_no_design(n, draw, tmp_path):
@@ -201,6 +260,20 @@ def test_an_effect_that_just_separates_the_arms_is_no_design(n, draw, tmp_path):
                                      "age": rng.normal(40, 9, n).round(1)}),
                        tmp_path).status in USABLE
     assert fooled <= 2
+
+
+def test_groups_that_differ_in_many_columns_are_no_design(tmp_path):
+    """The share of the sick climbs steeply along each of twelve blood values. Whether such a
+    climb is a jump was asked twelve times without a correction, so that every third table
+    gave a cutoff in one of them, or in several together."""
+    fooled = 0
+    for seed in range(8):
+        rng = np.random.default_rng([seed, 300, 12, 47])
+        sick = rng.permutation(np.arange(300) % 2)
+        blood = 3 * sick[:, None] * rng.uniform(0.5, 1.5, 12) + rng.normal(size=(300, 12))
+        fooled += look(pd.DataFrame(blood.round(3), columns=[f"value_{j}" for j in range(12)])
+                       .assign(sick=sick), tmp_path).status in USABLE
+    assert fooled <= 1
 
 
 # -- real designs are found and named -------------------------------------------------------
@@ -422,11 +495,11 @@ def test_a_score_that_was_rounded_after_the_rule_was_applied(n, step, tmp_path):
 def test_two_variables_that_both_decide_the_treatment_leave_the_question_open(tmp_path):
     """In a small table an outcome can separate the two groups as cleanly as the rule does.
     Nothing in the numbers says which of them came first."""
-    rng = np.random.default_rng(4)
-    score = rng.uniform(40, 100, 40).round(1)
+    rng = np.random.default_rng(2)
+    score = rng.uniform(40, 100, 100).round(1)
     grant = (score >= 70).astype(int)
     df = pd.DataFrame({"score": score, "grant": grant,
-                       "gpa": (3.4 * grant + rng.uniform(0, 3.3, 40)).round(2)})
+                       "gpa": (3.4 * grant + rng.uniform(0, 3.3, 100)).round(2)})
     found = look(df, tmp_path)
     assert found.status == "inconclusive"
     assert "decides grant just as completely" in found.reason
@@ -559,6 +632,21 @@ def test_a_computed_covariate_cannot_reject_a_design(tmp_path, column):
     assert np.isnan(check["p_value"]) and "determined by the running variable" in check["reason"]
 
 
+@pytest.mark.parametrize("name", ["time_to_treat", "eventtime"])
+def test_the_start_of_a_policy_is_no_cutoff_in_event_time(name, tmp_path):
+    """Each state starts the policy in its own year, so it switches at time_to_treat = 0 by
+    construction. A policy that did nothing was a usable design in 10 of 10 panels."""
+    rng = np.random.default_rng(0)
+    state, year = np.divmod(np.arange(14 * 24), 24)
+    since = year - rng.integers(6, 19, 14)[state]
+    df = pd.DataFrame({name: since, "state": state, "year": 1985 + year, "policy": (since >= 0) * 1,
+                       "deaths": rng.normal(50, 5, 14)[state] + rng.normal(size=336)})
+    for declared in ({}, {"unit": "state", "time": "year"}):
+        found = look(df, tmp_path, **declared)
+        assert found.status == "inconclusive"
+        assert f"policy is a deterministic step in the time column {name}" in found.reason
+
+
 def test_a_date_of_birth_is_a_running_variable(tmp_path):
     """Before and after a day in calendar time are no two groups of comparable rows, so dates
     are left to the search over time, unless the name or a declaration tells that a date is
@@ -583,7 +671,7 @@ def test_a_year_of_birth_hides_no_rule_by_age(tmp_path):
     pension = (born <= 1955).astype(int)
     df = pd.DataFrame({"age": 2020 - born, "birth_year": born, "pension": pension,
                        "health": 3 * pension + rng.normal(size=1500) - 0.1 * (2020 - born)})
-    for frame, where in ((df, "jumps at age = 65"), (df.drop(columns="age"), "drops at birth_year = 1955")):
+    for frame, where in ((df, "jumps at age = 65"), (df.drop(columns="age"), "drops at birth_year = 1956")):
         found = look(frame, tmp_path)
         assert found.status == "credible" and found.reason.startswith(f"pension {where} ")
 
