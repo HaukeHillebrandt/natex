@@ -298,13 +298,19 @@ months, ten rows per person, ages, shares; straight and curved), in 76 in the wo
 curved background. The interval of two straight lines held it in 3 to 65 of 100 on curved ones.
 
 **The policy variable.** A column that follows the running variable exactly (a benefit
-schedule, an age limit) is the policy itself and never an outcome. Its own change at the
-cutoff is the first stage. When policy and outcome both bend, the effect of one unit of the
-policy is the bend of the outcome over the bend of the policy, the ratio of the RKD above, but
-with both bends measured as just described and in units of the running variable. For an exact
-rule its interval is that of the outcome's bend, divided; for a noisy policy it is a Fieller
-interval. In 320 tables of benefits with a cap (straight and curved, exact and noisy) it was
-reported 209 times and held the true effect in 203 of them.
+schedule, an age limit) is the policy itself and never an outcome: in at most ten steps, or along
+at most ten straight lines. Both columns may be rounded, also after the benefit was computed.
+Along time a rule must fit to the last digit, because with one reading per date a few lines
+describe any smooth series, population say, once it is rounded. What an exact rule does at the
+cutoff is read off, not estimated. It may change a little beside it, because a limit of 60 can
+mean "above 60". Then the reason says where, because some rows are on the wrong side.
+
+The change of the policy at the cutoff is the first stage. When policy and outcome both bend,
+the effect of one unit of the policy is the bend of the outcome over the bend of the policy, the
+ratio of the RKD above, but with both bends measured as just described and in units of the
+running variable. For an exact rule its interval is that of the outcome's bend, divided; for a
+noisy policy it is a Fieller interval. In 320 tables of benefits with a cap (straight and
+curved, exact and noisy) it was reported 209 times and held the true effect in 203 of them.
 When the policy bends but no outcome clearly moves, the verdict is `design`. When the column
 declared as treatment shows no change at the cutoff, nothing says that the change in the outcome
 is its effect, and the verdict is `null`. When a noisy policy bends there hardly more than

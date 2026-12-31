@@ -224,9 +224,10 @@ def relations(table: ColumnTable) -> Relations:
                 if b.kind == "numeric" and (b.key, a.key) not in rel.rules and \
                         table.series in (None, a.key):
                     u, v = raw(a)[ok], raw(b)[ok]
-                    bends = schedule(u, v)
+                    exact = a.kind == "time" or table.series is not None
+                    bends = schedule(u, v, exact=exact)
                     if bends is None and u.min() > 0:  # the log of an amount with a cap
-                        bends = schedule(np.log(u), v)
+                        bends = schedule(np.log(u), v, exact=exact)
                         bends = None if bends is None else [float(np.exp(c)) for c in bends]
                     if bends is not None:
                         rel.rules[(a.key, b.key)] = [float(np.log10(c)) if a.transform == "log10"

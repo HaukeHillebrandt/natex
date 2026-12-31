@@ -58,6 +58,9 @@ def test_every_outcome_is_tested_whatever_the_order_of_the_columns():
         assert res.key_numbers["outcome"] == "y" and res.key_numbers["kind"] == "kink"
         assert res.key_numbers["effect"] == pytest.approx(0.3, abs=0.05)
         assert res.key_numbers["ci_low"] < 0.3 < res.key_numbers["ci_high"]
+    # it said "No column shows which policy changes there", also about an obvious one
+    assert res.reason.endswith("If one of the columns is the policy that changes there, declare "
+                               "it as the treatment.")
     asked = {(t["outcome"], t["kind"]) for t in res.diagnostics["tests"]}
     assert asked == {(o, k) for o in ("noise", "other", "y") for k in ("jump", "kink")}
     first = art["cutoffs"][0]
@@ -410,6 +413,208 @@ def test_an_exact_rule_is_the_policy_and_never_an_outcome():
     assert res.status == "credible", res.reason
     assert res.key_numbers["policy"] == "benefit"  # found without being declared
     assert res.key_numbers["effect_per_unit_of_policy"] == pytest.approx(0.8, abs=0.15)
+
+
+@pytest.mark.parametrize("digits", [2, 0, -2])
+def test_a_rule_that_was_applied_before_the_amounts_were_rounded(digits):
+    """The office knows the exact wage, the table a rounded one. The benefit was then no outcome,
+    because it follows the wage exactly, and no policy either, because it does not."""
+    rng = np.random.default_rng(1)
+    wage = rng.lognormal(10.4, 0.6, 1500)
+    df = table(wage=wage.round(digits), benefit=np.minimum(0.4 * wage, 12_000).round(2),
+               weeks=rng.normal(12, 4, 1500).round(1))
+    res, _ = ask(df, {"wage": 30_000.0})
+    assert res.status == "design", res.reason
+    assert "benefit follows a rule that bends (slope 0.4 to 0)" in res.reason
+    assert [t["outcome"] for t in res.diagnostics["tests"]] == ["weeks"] * 2
+
+
+def test_a_tax_with_seven_brackets_is_a_rule():
+    rng = np.random.default_rng(2)
+    income = rng.lognormal(10.4, 0.7, 2000)
+    tax = sum(rate * np.maximum(income - start, 0) for start, rate in (
+        (10_000, 0.1), (20_000, 0.05), (30_000, 0.07), (45_000, 0.05), (70_000, 0.06), (1e5, 0.07)))
+    df = table(income=income.round(), tax=tax.round(2), hours=rng.normal(38, 4, 2000).round(1))
+    res, _ = ask(df, {"income": 45_000.0})
+    assert res.status == "design", res.reason
+    assert "tax follows a rule that bends (slope 0.22 to 0.27)" in res.reason
+
+
+@pytest.mark.parametrize("year, tax, allowance", [
+    (1990, "steps (level 1 to 1.5)", None),
+    (1995, None, None),
+    (2000, "steps (level 1.5 to 4)", "bends (slope 0 to 10)"),
+    # a year late is close enough, and the answer says so
+    (2001, "steps (level 1.5 to 4) at 2000", "bends (slope 0 to 10) at 2000"),
+    (2005, None, None),
+])
+def test_what_an_exact_rule_does_at_a_date_is_read_off(year, tax, allowance):
+    """Lines were fitted through twenty years on either side. So a tax that rises in 1990 and in
+    2000 also "steps (level 1.6 to 1.3)" in 1995, and that year got the verdict design."""
+    years = np.arange(1980, 2021)
+    rules = {"tax": np.select([years < 1990, years < 2000], [1.0, 1.5], 4.0),
+             "allowance": 10.0 * np.maximum(years - 2000, 0)}
+    deaths = np.random.default_rng(3).normal(300, 10, 41).round()
+    for (name, rule), says in zip(rules.items(), (tax, allowance)):
+        res, _ = ask(table(year=years, deaths=deaths, **{name: rule}), {"year": float(year)})
+        assert res.status == ("null" if says is None else "design"), res.reason
+        policy = res.diagnostics["per_cutoff"]["year"]["policy"]
+        assert policy == (None if says is None else f"{name} follows a rule that {says}")
+
+
+@pytest.mark.parametrize("rule, says", [
+    (lambda s: (s >= 50) * 1.0, "steps (level 0 to 1)"),
+    (lambda s: (s > 50) * 1.0, "steps (level 0 to 1) at 51"),
+    (lambda s: (s >= 60) * 1.0, "changes at 60, not here"),
+    (lambda s: np.maximum(s - 60, 0.0), "changes at 60, not here"),
+    (lambda s: np.where(s < 20, s, 50.0), "changes at 20, not here"),  # its lines meet at 50
+    (lambda s: 2.0 * s, "does not change"),
+])
+def test_a_declared_rule_says_where_it_changes(rule, says):
+    """Somebody asks about 50. The line fitted from 50 to 100 through a step at 60 rises, and
+    that was a bend of the policy at 50."""
+    rng = np.random.default_rng(4)
+    score = rng.integers(0, 101, 2000).astype(float)
+    df = table(score=score, aid=rule(score), pay=rng.normal(30, 5, 2000).round(1))
+    res, _ = ask(df, {"score": 50.0}, treatment="aid")
+    assert res.status == ("design" if "steps" in says else "null"), res.reason
+    assert f"At score = 50 aid follows a rule that {says}" in res.reason
+
+
+@pytest.mark.parametrize("starts, says", [
+    (60.02, "steps (level 0 to 1), but"),  # hardly anybody is on the wrong side
+    (60.8, "steps (level 0 to 1) at 60.8, but"),
+    (65.0, "changes at 65, not here."),
+])
+def test_a_rule_may_change_as_near_to_the_named_value_as_an_outcome(starts, says):
+    """An outcome that jumps at 60.8 counts as a jump at 60, so the rule behind it must, too."""
+    rng = np.random.default_rng(6)
+    score = np.r_[60.02, 60.8, 65.0, rng.uniform(0, 100, 2000).round(2)]
+    df = table(score=score, aid=(score >= starts) * 1.0, pay=rng.normal(30, 5, 2003))
+    res, _ = ask(df, {"score": 60.0}, treatment="aid")
+    assert f"At score = 60 aid follows a rule that {says}" in res.reason, res.reason
+
+
+def test_a_law_that_starts_some_days_after_the_named_date():
+    """With a row per day, a law from 5 July on "changes at Jul 2012, not here" (in Jul 2012)."""
+    days = pd.date_range("2010-01-01", "2014-12-31")
+    df = table(day=days, law=(days >= "2012-07-05").astype(int),
+               visits=np.random.default_rng(7).normal(100, 5, days.size))
+    res, _ = ask(df, {"day": 2012.5})
+    assert res.status == "design", res.reason
+    assert res.reason.startswith("In Jul 2012 law follows a rule that steps (level 0 to 1), but")
+
+
+def test_a_named_amount_beside_the_cap_is_told_where_the_cap_is():
+    """The wages are rounded to hundreds, so the lines meet at 30,007."""
+    wage = np.random.default_rng(1).lognormal(10.4, 0.6, 1500)
+    df = table(wage=wage.round(-2), benefit=np.minimum(0.4 * wage, 12_000).round(2),
+               weeks=np.random.default_rng(2).normal(12, 4, 1500).round(1))
+    res, _ = ask(df, {"wage": 20_000.0}, treatment="benefit")
+    assert "benefit follows a rule that changes at 30,000, not here." in res.reason, res.reason
+
+
+def test_who_has_declared_the_policy_is_not_asked_to_declare_it():
+    """The dose is noisy and says nothing at 40, where the pay jumps. Undeclared it is just
+    another column; declared, the answer is about the dose and not about declaring one."""
+    rng = np.random.default_rng(5)
+    score = rng.integers(0, 101, 3000).astype(float)
+    df = table(score=score, dose=rng.normal(10, 1, 3000), pay=30 + 5 * (score >= 40)
+               + rng.normal(0, 5, 3000))
+    advice = "If one of the columns is the policy that changes there, declare it as the treatment."
+    res, _ = ask(df, {"score": 40.0})
+    assert res.status == "credible" and advice in res.reason, res.reason
+    res, _ = ask(df, {"score": 40.0}, treatment="dose")
+    assert res.status == "null" and "dose shows no clear change" in res.reason, res.reason
+    assert advice not in res.reason
+
+
+@pytest.mark.parametrize("known", ["one value", "above only", "in eight rows"])
+def test_a_declared_policy_that_cannot_be_tested_is_mentioned(known):
+    """Without a word about it, the reader takes the declared policy for the cause."""
+    rng = np.random.default_rng(5)
+    score = rng.integers(0, 101, 3000).astype(float)
+    aid = {"one value": np.ones(3000), "above only": np.where(score >= 40, score, np.nan),
+           "in eight rows": np.where(np.arange(3000) < 8, score >= 40, np.nan)}[known]
+    df = table(score=score, aid=aid, pay=30 + 5 * (score >= 40) + rng.normal(0, 5, 3000))
+    res, _ = ask(df, {"score": 40.0}, treatment="aid")
+    assert res.status == "credible", res.reason
+    assert res.reason.endswith(" What aid does there could not be tested."), res.reason
+
+
+@pytest.mark.parametrize("written, name", [
+    ("with gaps", "aid"), ("in words", "aid = full"),
+    ("as the amounts that were paid", "whether aid is reported"),
+])
+def test_a_policy_with_gaps_or_in_words_is_a_policy(written, name):
+    """It was no outcome, because it follows the score, but nobody said that it changes there."""
+    rng = np.random.default_rng(5)
+    score = rng.integers(0, 101, 3000).astype(float)
+    aid = {"with gaps": np.where(rng.random(3000) < 0.1, np.nan, score >= 40),
+           "in words": np.where(score >= 40, "full", "none"),
+           "as the amounts that were paid": np.where(score >= 40, rng.normal(9, 1, 3000), np.nan),
+           }[written]
+    res, _ = ask(table(score=score, aid=aid, pay=rng.normal(30, 5, 3000)), {"score": 40.0})
+    assert res.status == "design", res.reason
+    assert f"At score = 40 {name} follows a rule that steps (level 0 to 1)" in res.reason
+
+
+def test_an_age_in_decades_is_no_policy_at_the_age_of_sixty():
+    rng = np.random.default_rng(1)
+    age = rng.integers(18, 90, 2000)
+    tens = np.where(rng.random(2000) < 0.05, np.nan, age // 10 * 10)  # some do not say
+    df = table(age=age, age_in_tens=tens, pay=rng.normal(30, 5, 2000))
+    res, _ = ask(df, {"age": 60.0})
+    assert res.status == "null" and "age_in_tens" not in res.reason, res.reason
+    res, _ = ask(df, {"age": 60.0}, treatment="age_in_tens")  # unless somebody says so
+    assert res.status == "design" and "steps (level 50 to 60)" in res.reason, res.reason
+
+
+@pytest.mark.parametrize("amounts", [False, True])
+def test_a_rare_event_is_an_outcome_and_no_rule(amounts):
+    """Five deaths, or five fines, among 1,500 incomes "followed income exactly"."""
+    rng = np.random.default_rng(3)
+    income, rare = rng.lognormal(10.3, 0.5, 1500).round(2), np.zeros(1500)
+    rare[rng.choice(1500, 3, replace=False)] = rng.integers(50, 500, 3) if amounts else 1
+    res, _ = ask(table(income=income, rare=rare, pay=rng.normal(30, 5, 1500)), {"income": 30_000.0})
+    assert res.status == "null", res.reason
+    assert "rare" not in res.diagnostics["per_cutoff"]["income"]["not_outcomes"]
+
+
+@pytest.mark.parametrize("named", [60.0, 61.0])
+def test_a_rule_that_begins_one_value_later_says_which_rows_are_compared(named):
+    """Aid for more than 60 points: with 60 as the cutoff the people with 60 count as treated,
+    and an effect of 5 looked like 3.2 without a word."""
+    rng = np.random.default_rng(4)
+    score = rng.integers(0, 101, 2000)
+    df = table(score=score, aid=(score > 60).astype(int),
+               pay=(30 + 5 * (score > 60) + rng.normal(0, 5, 2000)).round(1))
+    res, _ = ask(df, {"score": named})
+    assert res.status == "credible", res.reason
+    hint = " aid changes at 61, not at the named point: name that value to compare the right rows."
+    assert (hint in res.reason) == (named == 60.0), res.reason
+    assert (res.key_numbers["effect"] > 4.5) == (named == 61.0)
+
+
+@pytest.mark.parametrize("make, found", [
+    (lambda rng, t: (73 + 0.22 * t - 0.15 * np.maximum(t - 20, 0)
+                     + rng.normal(0, 0.05, 41)).round(1), 8),
+    (lambda rng, t: (5.12 + np.cumsum(0.018 + rng.normal(0, 0.004, 41))).round(2), 0),
+    (lambda rng, t: (5.12 + np.cumsum(0.018 + 0.02 * (t >= 20)
+                                      + rng.normal(0, 0.003, 41))).round(2), 2),
+    (lambda rng, t: (40 + 0.5 * t + 4 * (t >= 20) + rng.normal(0, 0.5, 41)).round(), 8),
+], ids=["life expectancy", "population in millions", "population that grows faster",
+        "whole percent"])
+def test_a_series_with_few_digits_is_no_rule_of_the_calendar(make, found):
+    """Ten short lines describe 41 smooth readings within a rounding step. So life expectancy
+    "follows year exactly", was not tested, and was named as the policy that bends in 2000."""
+    said = []
+    for seed in range(12):
+        y = make(np.random.default_rng(seed), np.arange(41.0))
+        said.append(ask(table(year=np.arange(1980, 2021), y=y), {"year": 2000.0}, seed)[0])
+    assert all({t["outcome"] for t in r.diagnostics.get("tests", [])} == {"y"} for r in said)
+    assert sum(r.status == "credible" for r in said) >= found
+    assert all(r.status in ("credible", "inconclusive", "null") for r in said)
 
 
 def benefit_rule(rng, noise=1.0):
