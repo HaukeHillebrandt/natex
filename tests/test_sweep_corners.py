@@ -209,6 +209,23 @@ def test_what_is_refused_along_one_column_stays_refused_along_two():
     assert _rules(df)[2] == []
 
 
+@pytest.mark.parametrize("values, kept", [(8, False), (300, True), ("ages", True)])
+def test_a_rule_in_a_group_that_a_search_made_has_to_be_beyond_luck(values, kept):
+    """Eight states in 600 rows: the three with the highest index are in the South by chance."""
+    from natex.sweep.corners import without_luck
+
+    rng = np.random.default_rng(3)
+    x = rng.integers(20, 60, 600) if values == "ages" else np.round(
+        rng.normal(size=values), 3)[rng.integers(0, values, 600)]
+    df = pd.DataFrame({"index": x, "south": (x >= np.quantile(np.unique(x), 0.65)).astype(int),
+                       "pay": rng.normal(size=600)})
+    table = build_table(df)
+    rel = relations(table)
+    rel.rules.setdefault(("index", "south"), [float(np.quantile(x, 0.6))])
+    without_luck(table, rel, tried=60)
+    assert (("index", "south") in rel.rules) == kept
+
+
 def test_a_date_of_adoption_is_no_cutoff_in_what_grows():
     """Every town adopts the rule at a date of its own, and everything else grows meanwhile."""
     rng = np.random.default_rng(6)

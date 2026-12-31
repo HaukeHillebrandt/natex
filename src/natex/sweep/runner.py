@@ -41,7 +41,15 @@ from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
-from natex.sweep.corners import TwoColumns, edges_of, parents, rule_jobs, told_once, two_columns
+from natex.sweep.corners import (
+    TwoColumns,
+    edges_of,
+    parents,
+    rule_jobs,
+    told_once,
+    two_columns,
+    without_luck,
+)
 from natex.sweep.cuts import (
     Cut,
     columns_to_cut,
@@ -956,6 +964,8 @@ def sweep(
             if e.lead.group not in parts:
                 part = table.within(e.lead.group)
                 parts[e.lead.group] = part, relations(part)
+                if isinstance(side := table[e.lead.group], Cut) and side.tried:
+                    without_luck(*parts[e.lead.group], side.tried)
                 rel.schedules |= parts[e.lead.group][1].schedules
             ruled_before = bool(e.rule)
             jobs = _inside(table, e, *parts[e.lead.group])

@@ -891,6 +891,21 @@ def _adopted(table: ColumnTable, v: Variable, p: _Parts) -> bool:
     return False
 
 
+def without_luck(table: ColumnTable, rel, tried: float) -> None:
+    """Drop the rules that chance explains, in a table that is one of ``tried`` groups of rows: of
+    five states with large districts the three with a high index may well be the southern ones."""
+    rules = [(r, v) for r, v in rel.rules if table[v].kind == "binary"]
+    axes = len(table.of_kind("time", "numeric"))
+    pairs = max(tried, 1) * max(axes * len(table.of_kind("binary")), 1)
+    for r, v in rules:
+        x, y = table[r].values, table[v].values
+        ok = np.isfinite(x) & np.isfinite(y)
+        unit = None if table.panel is None else table.units[table.panel.unit][ok]
+        n0, n1 = _count(x[ok][:, None], y[ok], unit, _in_steps(x))
+        if np.log(2.0 * pairs * (n0 + n1 + 1)) - _log_choose(n0 + n1, n1) > np.log(RARE):
+            del rel.rules[r, v]
+
+
 def _note_down(table: ColumnTable, rel, rule: TwoColumns) -> None:
     """A treatment is no outcome of what decides about it, and a score none of its own parts."""
     parents = [k for k in rule.of if k in table and table[k].kind != "binary"]
@@ -1017,4 +1032,4 @@ def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) 
 
 
 __all__: Sequence[str] = ["Edge", "Made", "TwoColumns", "edges_of", "parents", "rule_jobs",
-                          "told_once", "two_columns"]
+                          "told_once", "two_columns", "without_luck"]
