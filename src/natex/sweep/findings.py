@@ -761,8 +761,8 @@ def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator)
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """One group leaves the path of all others."""
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
-    x, y, flag, c = r.values, v.values, g.values, t.cutoff
-    s = group_series(x, y, flag, split=c)
+    x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
+    s = group_series(x, y, flag, split=c, panel=panel)
     if s is None:
         raise ValueError("too few rows of the group or of the others next to the break")
     drift = t.df > 0
@@ -774,16 +774,16 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         estimates[m] = gap_effect(_subset(s, near), c, t.kind, drift=drift).estimate
     ratio = np.array([_over(e, gap.estimate) for m, e in estimates.items() if m != 1.0])
     ratio = ratio[np.isfinite(ratio)]
-    held = held_out_group(x, y, flag, t.kind, rng)
+    held = held_out_group(x, y, flag, t.kind, rng, panel=panel)
     own = _against(table, g)
     if own is not None:
-        space = in_space_placebo(x, y, own, ITSELF, c, t.kind, drift=drift)
+        space = in_space_placebo(x, y, own, ITSELF, c, t.kind, drift=drift, panel=panel)
         rivals, p_space = np.array(list(space.effects.values())), space.p_value
     else:
         rivals, p_space = np.zeros(0), float("nan")
 
     def effect(keep: np.ndarray) -> float:
-        part = group_series(x[keep], y[keep], flag[keep], split=c)
+        part = group_series(x[keep], y[keep], flag[keep], split=c, panel=panel)
         return float("nan") if part is None else gap_effect(
             part, c, t.kind, drift=drift).estimate
 
@@ -850,6 +850,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                     f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
     sentence += season_words(v.season)
+    total = s.lost + int((s.n_treated + s.n_control).sum())
+    if s.lost > 0.03 * total:
+        sentence += (f" {s.lost:,} of {total:,} {rows} are left out, because in their periods "
+                     f"{who(g)} or all others have none.")
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,

@@ -7,7 +7,7 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Test as Question
-from natex.sweep.did import GroupSeries, adoption_effect, gap_effect
+from natex.sweep.did import GroupSeries, adoption_effect, gap_effect, group_series
 from natex.sweep.findings import examine
 from natex.sweep.local import leave_one_out, local_fit, spread
 from natex.sweep.runner import sweep
@@ -477,3 +477,74 @@ def test_a_period_that_decides_alone_takes_its_noise_from_the_others():
     others = np.delete(y, 25)
     assert beta[1, 0] == pytest.approx(y[25] - others.mean())
     assert se == pytest.approx(others.std(ddof=1), rel=0.05) and dof == 38
+
+
+# ---------------------------------------------------------------------------------------
+# rows at times at which only one of two groups has any
+# ---------------------------------------------------------------------------------------
+
+
+def _releases(n=120, seed=0, step=1.0, date=2022.5):
+    """Events of two groups, each with a date of its own: most days have one of them only."""
+    rng = np.random.default_rng(seed)
+    when = np.sort(rng.choice(np.arange(40), n) / 12 + 2021)  # the month of the event
+    group = rng.random(n) < 0.3
+    y = 0.3 * rng.normal(size=n) + step * (group & (when >= date))
+    return when, y, group.astype(float)
+
+
+@pytest.mark.parametrize("n", [90, 400])  # every month by itself, and more times than bins
+def test_no_event_is_lost_because_the_other_group_has_none_at_that_time(n):
+    when, y, g = _releases(n)
+    if n > 100:
+        when = when + np.random.default_rng(1).random(n) / 12
+    s = group_series(when, y, g, split=2022.5)
+    assert s.n_treated.sum() == g.sum() and s.n_control.sum() == (g == 0).sum() and s.lost == 0
+    assert (s.n_treated > 0).all() and (s.n_control > 0).all()
+    # what is joined lies on the same side of the date
+    assert ((s.end < 2022.5) | (s.start >= 2022.5)).all() and (np.diff(s.start) > 0).all()
+    assert (s.n_treated * s.treated).sum() == pytest.approx(y[g == 1].sum())
+
+
+def test_the_periods_of_a_panel_are_not_joined_but_what_is_left_out_is_counted():
+    """A row per region and year: what one group did in 2010 is no comparison for 2011."""
+    region, year = (x.ravel() for x in np.indices((6, 20)))
+    there = ~((region == 0) & np.isin(year, [3, 11]))
+    y = np.random.default_rng(0).normal(size=region.size)
+    s = group_series(year[there], y[there], (region == 0)[there].astype(float), panel=True)
+    assert s.center.tolist() == [t for t in range(20) if t not in (3, 11)] and s.lost == 2 * 5
+
+
+def _dated(when, y, g):
+    day = pd.Timestamp("2021-01-01") + pd.to_timedelta((np.asarray(when) - 2021) * 365.25, "D")
+    return pd.DataFrame({"released": day.normalize(), "maker": np.where(g == 1, "ours", "theirs"),
+                         "size": y})
+
+
+def test_a_date_that_was_asked_for_stays_that_date():
+    """No event of the group falls into the three months after the date. The first one that does
+    was given as the date, and the events of the others in between were left out."""
+    when, y, g = _releases(300, step=1.5)
+    keep = ~((g == 1) & (when >= 2022.5) & (when < 2022.8)) & ~((when >= 2022.4) & (when < 2022.55))
+    d = _dated(when[keep], y[keep], g[keep])
+    res = sweep(d, at=[("released", "2022-07-01", "the new rule")], targets=["size"],
+                groups=["maker"], designs=("did",), search=False, replicas=199,
+                rng=np.random.default_rng(0))
+    t = res.tests[(res.tests["kind"] == "jump") & (res.tests["design"] == "did")].iloc[0]
+    assert t["cutoff"] == pytest.approx(2022 + 181 / 365)  # 1 July
+    assert t["n"] == len(d) == t["n_left"] + t["n_right"]  # rows, not those of the rarer group
+    assert t["n_left"] == (d["released"] < "2022-07-01").sum()
+    f = next(f for f in res.findings if f.test.kind == "jump")
+    assert "Jul 2022" in f.headline and "left out" not in f.sentence
+
+
+def test_a_finding_says_how_many_rows_of_a_panel_it_leaves_out():
+    d = _regions(8, noise=0.3)
+    d.loc[(d["region"] == "r00") & (d["year"] >= 2010), "y"] += 3.0
+    gone = (d["region"] == "r00") & d["year"].isin([2004, 2007, 2015])
+    table = build_table(d[~gone])
+    t = Question("did", "year", "y", "jump", "region = r00", None, 2010.0, (2010.0, 2010.0),
+                 (2009.0, 2010.0), 0.0, 0.001, 0.001, 0.0, 0, 157, 0, 0, None, None, q_value=0.001)
+    f = examine(table, t, np.random.default_rng(0))
+    assert "21 of 157 rows are left out" in f.sentence
+    assert "left out" not in examine(build_table(d), t, np.random.default_rng(0)).sentence

@@ -685,7 +685,9 @@ def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
                    cutoff_ci=(float(before[inside[0]]), float(after[inside[-1]])))
 
 
-def _record(job: Job, target: str, t: BreakTest) -> Test:
+def _record(job: Job, target: str, t: BreakTest, timed: bool = False) -> Test:
+    if timed and job.at is not None and t.gap[0] < job.at <= t.gap[1]:
+        t = replace(t, cutoff=job.at)  # the date in question, not that of the first row after it
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason)
@@ -723,13 +725,13 @@ def run_job(
             independent = table.dependent(r.key, key) is None and all(
                 independent_rows(x, y, places, g) for places in table.units.values())
             result = group_break(x, y, g, rng, replicas=replicas, at=job.at,
-                                 independent=independent)
+                                 independent=independent, panel=table.periods(r.key))
             for t in result.tests.values():
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
                     s = result.series  # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
                     t = refined(t, x, own, s.start, s.end)
-                out.append(_record(job, key, t))
+                out.append(_record(job, key, t, timed))
         return out
     cache: dict[tuple, tuple | str] = {}
     alone = timed or r.key == table.series  # the rows of a series are not those of units
@@ -755,7 +757,7 @@ def run_job(
             jump = tests["jump"]
             if jump.p_value <= REFINE_BELOW and job.at is None:
                 tests["jump"] = refined(jump, x[ok], y[ok], b.start, b.end)
-        out += [_record(job, key, t) for t in tests.values()]
+        out += [_record(job, key, t, timed) for t in tests.values()]
     return out
 
 

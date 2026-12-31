@@ -192,6 +192,10 @@ class ColumnTable:
         length = int(np.ceil(2 * (1 + r) / max(1 - r, 1e-9)))
         return None if r < 0.1 else rank // min(length, int(np.ceil(self.n / 8)))
 
+    def periods(self, key: str) -> bool:
+        """Is this the time of a panel, with a row for every unit and period?"""
+        return self.panel is not None and self[key].source == self.panel.time
+
     def repeated(self, key: str) -> np.ndarray | None:
         """In a panel, the unit of every row for counting along a measured variable: a country
         that stays where it is for ten years is one country (None: every row counts)."""

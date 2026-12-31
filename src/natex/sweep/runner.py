@@ -318,7 +318,8 @@ def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
         if m is not None and m.p_value <= 0.01 / len(columns)]
     if not found and t.group is None:  # too few rows near the date: look at the whole course
         found = [(m.p_value, k, m) for k in columns for m in [
-            apart(r.values, v.values, table.labels(k), t.cutoff, t.kind, rho=t.rho)]
+            apart(r.values, v.values, table.labels(k), t.cutoff, t.kind, rho=t.rho,
+                  panel=table.periods(r.key))]
             if m is not None and m.p_value <= 0.05 / len(columns)]
     if not found:
         return None
