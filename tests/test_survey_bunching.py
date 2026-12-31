@@ -89,6 +89,15 @@ def test_the_shape_of_a_distribution_is_not_bunching():
                     (lambda r: 20_000 * (1 - r.random(2000)) ** (-1 / 2), 50_000.0)) <= 0.1
 
 
+def test_a_null_says_that_the_clearest_range_was_picked():
+    """35 rows more, 95% interval +4 to +67, p = 0.33: no reader could put that together. The
+    interval is about one range, the p-value about all ranges that were tried."""
+    x = np.exp(np.random.default_rng(0).normal(np.log(35_000), 0.6, 2000)).round()
+    res, _ = ask(pd.DataFrame({"income": x}), {"income": 40_000.0})
+    assert res.status == "null" and res.key_numbers["ci_low"] > 0
+    assert "some range around it is as clear as that with p = 0.3" in res.reason, res.reason
+
+
 def test_whole_and_round_numbers_are_not_bunching():
     """Bins of unequal numbers of ages, and round incomes, used to count as pile-ups."""
     def rounded(r):

@@ -67,8 +67,9 @@ def _answer(
     if e.reason is not None:
         return ("null" if flat else "inconclusive",
                 f"{name} could not be tested for a pile: {e.reason}{flat}.", None)
-    return "null", (f"No clear pile at {name}: {counted}; p = {e.p_value:.2g}, corrected "
-                    f"{q_pile:.2g}{'; ' + compared if compared else ''}{flat}."), None
+    return "null", (f"No clear pile at {name}: {counted}. Where no rows pile up, some range around "
+                    f"it is as clear as that with p = {e.p_value:.2g}, corrected {q_pile:.2g}"
+                    f"{'; ' + compared if compared else ''}{flat}."), None
 
 
 def run_bunching(
