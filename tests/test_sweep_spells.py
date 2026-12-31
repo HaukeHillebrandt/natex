@@ -69,6 +69,18 @@ def test_a_spell_is_found_with_both_of_its_ends():
     assert (t.n, t.n_left, t.n_right) == (800, 730, 70)
 
 
+@pytest.mark.parametrize("part, ends", [
+    ([0.5, 1, 1, 0.5], [(40, 43), (40, 44), (41, 43), (41, 44)]),  # nobody can tell which
+    ([0.1, 1, 1, 1, 0.2], [(41, 44)]), ([0.9, 1, 0.8], [(40, 43)])])
+def test_a_change_that_begins_and_ends_within_a_period(part, ends):
+    """It began on the 15th. With whole months only, that looked like a wave that comes and goes."""
+    rng = np.random.default_rng(8)
+    y = 0.6 * rng.normal(size=80)
+    y[40:40 + len(part)] += 5 * np.array(part)
+    t = _scanner(80).scan(y, rng)
+    assert t.p_value <= 0.01 and (t.cutoff, t.end) in ends
+
+
 def test_a_drop_is_a_spell_as_well():
     rng = np.random.default_rng(2)
     t = _scanner(60).scan(rng.normal(size=60) - 6 * _during(60, 20, 4), rng)

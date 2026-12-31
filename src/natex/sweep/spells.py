@@ -60,13 +60,16 @@ SPELL = "spell"
 LONGEST = 0.25  # of all positions
 GROWTH = 1.35  # from one length that is tried to the next one: 1, 2, 3, 4, 5, 7, 9, 12, 16, ...
 STARTS = 6  # that are tried within the length of a spell: one of 24 periods at every fourth place
+# The ends of the best one are then moved by up to five periods, and at last by half of one: what
+# begins in the middle of a month changes only half of its days. Counted in halves of a period
+MOVES = (np.arange(-10, 11, 2)[:, None],) * 3 + (np.array([[-1], [1]]),) * 3
 # Slow waves: humps at least this many positions wide, and this share of them, up to that share.
 # What comes and goes within less than a tenth of the time is no slow wave
 NARROWEST, NARROW, WIDEST, WIDER = 6.0, 0.1, 0.3, 1.4
 FWHM = 2.3548  # width of a bell at half of its height, in standard deviations
 ROWS_INSIDE = 5  # rows that a period needs to say by itself how uncertain its average is
 TOP = 8  # one in so many shocks is drawn along a power law
-HALF, WIDE, MIX, BESIDE = 8, True, "mean", True
+BESIDE = 8  # periods before a place, and after it, that show how large shocks are there
 NEAR = 5  # positions on both sides of a spell that its size is measured with at least
 LEAST = 4  # dates, or rows per date, that a spell needs in each half of the data
 PRIOR = 4.0  # rows that the scatter of all periods counts for in that of a single one
@@ -132,35 +135,17 @@ def _bells(at: np.ndarray, m: int) -> np.ndarray:
     return np.concatenate(out)
 
 
-def _usual(e: np.ndarray, axis: int = -1) -> np.ndarray:
-    """The standard deviation of what is left over, from its nine smallest tenths."""
-    size = np.sort(np.abs(e), axis=axis)  # NaN last
-    known = np.isfinite(size).sum(axis=axis)
-    keep = np.maximum(np.ceil(0.9 * known).astype(int), 1)
-    total = np.take_along_axis(np.cumsum(np.nan_to_num(size), axis=axis),
-                               np.expand_dims(keep - 1, axis), axis).squeeze(axis)
-    return total / keep / 0.6573  # the average of a normal variable, without its largest tenth
-
-
-def _around(e: np.ndarray, inside: np.ndarray) -> np.ndarray:
-    """How large shocks are at every place, from those around it and all of them.
-    Those ``inside`` a spell do not count."""
-    m, half = e.size, max(HALF, e.size // 8) if WIDE else HALF
-    seen = np.where(inside, np.nan, e)
-    total = float(_usual(seen))
-    width = min(2 * half + 1, m)
-    window = np.lib.stride_tricks.sliding_window_view(seen, width)
-    near = _usual(window)
-    near = np.where(np.isfinite(window).sum(axis=1) >= 5, near, total)
-    at = np.clip(np.arange(m) - half, 0, m - width)
-    near = near[at]
-    if MIX == "mean":
-        out = np.sqrt((near**2 + total**2) / 2)
-    elif MIX == "max":
-        out = np.maximum(near, total)
-    else:
-        out = near
-    return np.maximum(out, 1e-12)
+def _around(e: np.ndarray) -> np.ndarray:
+    """How large the shocks ``e`` are at every place: as in the rougher one of the two stretches
+    that end and begin there, and no smaller than usual. A few months in which everything
+    scatters three times as much would otherwise pass for a change of the level."""
+    size, m = np.sort(np.abs(e)), e.size
+    usual = size[: max(int(np.ceil(0.9 * m)), 1)].mean() / 0.6573  # of a normal variable
+    at, total = np.arange(m), np.r_[0.0, np.cumsum(e**2)]
+    first, last = np.maximum(at - BESIDE, 0), np.minimum(at + BESIDE + 1, m)
+    sides = [np.where(n > BESIDE // 2, part / n, 0.0) for part, n in (
+        (total[at + 1] - total[first], at + 1 - first), (total[last] - total[at], last - at))]
+    return np.maximum(np.sqrt(np.maximum(*sides)), max(float(usual), 1e-12))
 
 
 class _Shocks:
@@ -201,6 +186,8 @@ class _Look:
 
     bic: dict[str, np.ndarray]
     which: dict[str, np.ndarray]
+    pair: dict[str, np.ndarray]  # (first position, first one after it) of the best spells;
+    # 7.5: only the second half of position 7 belongs to it
 
     def best(self, kind: str) -> np.ndarray:
         return self.bic[kind].min(axis=0)
@@ -245,7 +232,8 @@ class SpellScanner:
         ok = np.zeros(s.m + 1, dtype=bool)
         ok[s.position] = True
         if self.ends is not None:
-            return np.array([self.ends] if ok[list(self.ends)].all() else []).reshape(-1, 2)
+            fine = self.ends[0] < self.ends[1] and ok[list(self.ends)].all()
+            return np.array([self.ends] if fine else []).reshape(-1, 2)
         out = []
         for k in lengths(max(int(LONGEST * s.m), 2)):
             first = s.position[:: max(1, k // STARTS)]
@@ -258,17 +246,31 @@ class SpellScanner:
         """What every model takes out of every shape, and how much of the shape is left."""
         s, m = self.scanner, self.scanner.m
         a, b = self.pairs.T
-        one = np.arange(m)
+        one, half = np.arange(m), np.arange(2 * m + 1)
+        ok = np.zeros(m + 1, dtype=bool)
+        ok[s.position] = True
+        ok = ok[half // 2] & ok[(half + 1) // 2]
+        # two periods at least that it covers completely
+        fine = ok[:, None] & ok & (half // 2 - (half[:, None] + 1) // 2 > 1) & (
+            half - half[:, None] <= 2 * max(int(LONGEST * m), 2))
+        fine |= fine.T
+
+        def between(z: np.ndarray) -> np.ndarray:
+            """The squared distances of all steps, and of those in the middle of a period."""
+            z = (z[half // 2] + z[(half + 1) // 2]) / 2
+            size = (z**2).sum(axis=1)
+            return size[:, None] + size - 2 * z @ z.T
 
         def share(raw: np.ndarray, taken: np.ndarray) -> np.ndarray:
             left = raw - (taken**2).sum(axis=1)
             fine = left > 1e-6 * raw
             return np.where(fine, 1.0 / np.where(fine, left, 1.0), 0.0)[:, None]
 
-        self._taken, self._weight = {}, {}
+        self._taken, self._weight, self._any = {}, {}, {}
         norm = {rho: (z**2).sum(axis=1) for rho, z in self._lagged.items()}
         both = {rho: tuple(((z[p] - z[q]) ** 2).sum(axis=1) for p, q in ((a, b), (one, one + 1)))
                 for rho, z in self._lagged.items()}
+        apart = {rho: between(z) for rho, z in self._lagged.items()} if self.ends is None else {}
         for i in self.models:
             mod = s.models[i]
             taken = self._taken[i] = self._lagged[mod.rho] @ mod.q
@@ -277,6 +279,34 @@ class SpellScanner:
             w["odd"] = share(odd, taken[one] - taken[one + 1])
             pairs = share(spells, taken[a] - taken[b])
             self._weight[i] = w, [pairs[g] for _, g in self.groups]
+            if self.ends is None:  # the same for every spell, tried or not
+                left = apart[mod.rho] - between(taken)
+                known = fine & (left > 1e-6 * apart[mod.rho])
+                self._any[i] = np.where(known, 1.0 / np.where(known, left, 1.0), 0.0
+                                        ).astype(np.float32)
+
+    def _refined(self, i: int, score: np.ndarray, gain: np.ndarray, pair: np.ndarray
+                 ) -> tuple[np.ndarray, np.ndarray]:
+        """The best spells of the grid with their ends moved, one after the other.
+
+        Of a long spell only some places are tried, and two periods on the wrong side cost it more
+        than it wins by its shape: a jump that is tried everywhere would look better."""
+        weight, columns, last = self._any[i], np.arange(gain.size), 2 * self.scanner.m
+        ends = list(2 * pair.T)
+
+        def value(p: np.ndarray) -> np.ndarray:
+            return (score[p // 2, columns] + score[(p + 1) // 2, columns]) / 2
+
+        for n, move in enumerate(MOVES):
+            this, other = ends[(n + 1) % 2], ends[n % 2]
+            p = np.clip(this + move, 0, last)
+            gains = (value(p) - value(other)) ** 2 * weight[p, other]
+            gains *= np.abs(move) <= np.maximum(np.abs(other - this) // 4, 2)
+            j = gains.argmax(axis=0)
+            better = gains[j, columns] > gain
+            gain = np.where(better, gains[j, columns], gain)
+            ends[(n + 1) % 2] = np.where(better, p[j, columns], this)
+        return gain, np.c_[ends[0], ends[1]] / 2
 
     # -- likelihoods ---------------------------------------------------------------
     def _look(self, y: np.ndarray, more: float | np.ndarray = 0.0,
@@ -290,6 +320,7 @@ class SpellScanner:
         bic = {k: np.full((len(self.models), b), np.inf) for k in kinds}
         which = {k: np.zeros((len(self.models), b), dtype=int) for k in kinds}
         floor = 1e-13 * ((y**2).sum(axis=0) + more) + 1e-300
+        pair = {k: np.zeros((len(self.models), b, 2)) for k in ("spell", "single")}
         columns, size = np.arange(b), s._size
         lagged = {rho: _lag(y, rho) for rho in self._lagged}
         raw = {rho: self._lagged[rho] @ v for rho, v in lagged.items()}
@@ -327,8 +358,8 @@ class SpellScanner:
                 step = first[1] - first[0] if first.size > 1 else 1
                 even = first.size < 2 or (np.diff(first) == step).all()
                 rows = slice(first[0], first[-1] + 1, step) if even else first
-                ends = slice(first[0] + k, first[-1] + k + 1, step) if even else first + k
-                gains = score[rows] - score[ends]
+                after = slice(first[0] + k, first[-1] + k + 1, step) if even else first + k
+                gains = score[rows] - score[after]
                 gains *= gains
                 gains *= w
                 if single:
@@ -336,12 +367,17 @@ class SpellScanner:
                 j = gains.argmax(axis=0)
                 gain = gains[j, columns]
                 if single:
-                    put("single", gain, g[j])
+                    put("single", gain)
+                    pair["single"][r] = self.pairs[g[j]]
                     continue
                 better = gain > most
                 most[better], at[better] = gain[better], g[j][better]
-            put("spell", most, at)
-        return _Look(bic, which)
+            ends = self.pairs[at]
+            if self.ends is None:
+                most, ends = self._refined(i, score, most, ends)
+            pair["spell"][r] = ends
+            put("spell", most)
+        return _Look(bic, which, pair)
 
     def _lead(self, look: _Look) -> dict[str, np.ndarray]:
         """By how much a spell describes the series better than everything else, in BIC points."""
@@ -398,10 +434,10 @@ class SpellScanner:
         # of two: how far a single period may stray says nothing about several that stray together
         kind = max(lead, key=lead.get)
         r = int(look.bic[kind][:, 0].argmin())
-        i, j = self.models[r], int(look.which[kind][r, 0])
+        i, pair = self.models[r], look.pair[kind][r, 0]
         p = 1.0  # something else is the better description
         if lead[kind] > 0:
-            null = _Null(self, y, look, i, self.pairs[j], noise, center, spread)
+            null = _Null(self, y, look, i, pair, noise, center, spread)
 
             def leads(b: int) -> np.ndarray:
                 drawn, scatter = null.draw(rng, b)
@@ -416,7 +452,6 @@ class SpellScanner:
             size = s._size
             p = min(1.0, len(lead) * tail_p_value(
                 sup, lead[kind], size / max(size - s._k[i] - 3, 1.0)))
-        pair = self.pairs[j]
         if p == 1.0 and self.ends is None and alone is None and (
                 look.best("odd")[0] + np.log(s._size) < look.best("spell")[0]):
             r = int(look.bic["odd"][:, 0].argmin())
@@ -440,28 +475,36 @@ class SpellScanner:
         kind = min((k for k in ("spell", "single") if k in look.bic),
                    key=lambda k: look.best(k)[0])
         r = int(look.bic[kind][:, 0].argmin())
-        a, b = self.pairs[int(look.which[kind][r, 0])]
-        return int(a), int(b), float(np.sign(self._scores(y, self.models[r]) @ _pair(a, b, y.size)))
+        score, gains = self._explains(y, self.models[r])
+        a, b = _whole(look.pair[kind][r, 0], gains)
+        return a, b, float(np.sign(score[a] - score[b]))
 
-    def _scores(self, y: np.ndarray, i: int) -> np.ndarray:
-        """The products of the steps from every position on with what model ``i`` leaves over."""
+    def _explains(self, y: np.ndarray, i: int) -> tuple[np.ndarray, Callable]:
+        """The products of the steps from every position on with what model ``i`` leaves over, and
+        how much of that the spells from the positions ``first`` up to ``b`` take away."""
         mod = self.scanner.models[i]
-        v = _lag(y, mod.rho)[:, 0]
-        return (self._lagged[mod.rho] @ v - self._taken[i] @ (mod.q.T @ v))[: y.size + 1]
+        v, z, taken = _lag(y, mod.rho)[:, 0], self._lagged[mod.rho], self._taken[i]
+        score = (z @ v - taken @ (mod.q.T @ v))[: y.size + 1]
+
+        def gains(first: np.ndarray, b: int) -> np.ndarray:
+            left = ((z[first] - z[b]) ** 2).sum(axis=1) - (
+                (taken[first] - taken[b]) ** 2).sum(axis=1)
+            known = left > 1e-9
+            return np.where(known, (score[first] - score[b]) ** 2 / np.where(known, left, 1.0), 0.0)
+
+        return score, gains
 
     def _result(self, y, more, i: int, pair, gain: float, p: float) -> BreakTest:
         """The answer, with all starts that describe the series about as well."""
         s, mod = self.scanner, self.scanner.models[i]
-        a, b = (int(q) for q in pair)
-        score, z, taken = self._scores(y, i), self._lagged[mod.rho], self._taken[i]
+        _, gains = self._explains(y, i)
+        a, b = _whole(pair, gains)
         first = np.arange(1, b)
-        left = ((z[first] - z[b]) ** 2).sum(axis=1) - ((taken[first] - taken[b]) ** 2).sum(axis=1)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            gains = np.where(left > 1e-9, (score[first] - score[b]) ** 2 / left, 0.0)
+        seen = gains(first, b)
         v = _lag(y, mod.rho)[:, 0]
-        rest = float(v @ v - ((mod.q.T @ v) ** 2).sum()) + more - gains[a - 1]
+        rest = float(v @ v - ((mod.q.T @ v) ** 2).sum()) + more - seen[a - 1]
         s2 = max(rest / max(s._size - mod.q.shape[1] - 1, 1), 1e-300)
-        near = first[(gains[a - 1] - gains) / s2 <= LR_CRIT_95]
+        near = first[(seen[a - 1] - seen) / s2 <= LR_CRIT_95]
         inside = int(s.count[a:b].sum())
         return BreakTest(
             kind=SPELL, cutoff=float(s.start[a]),
@@ -471,11 +514,12 @@ class SpellScanner:
             n_left=int(s.n) - inside, n_right=inside, end=float(s.start[b]))
 
 
-def _pair(a: int, b: int, m: int) -> np.ndarray:
-    """Picks a spell from the products with all steps: that from ``a`` on less that from ``b``."""
-    out = np.zeros(m + 1)
-    out[a], out[b] = 1.0, -1.0
-    return out
+def _whole(pair: np.ndarray, gains: Callable) -> tuple[int, int]:
+    """The best spell of whole periods among those next to ``pair``, whose ends can lie within one."""
+    first, stop = (np.unique([np.floor(p), np.ceil(p)]).astype(int) for p in pair)
+    size = np.stack([gains(first, int(b)) for b in stop], axis=1)
+    a, b = np.unravel_index(int(size.argmax()), size.shape)
+    return int(first[a]), int(stop[b])
 
 
 class _Null:
@@ -486,7 +530,8 @@ class _Null:
         self.s = s = scan.scanner
         self.noise, self.center, self.spread = noise, center, spread
         m, at = s.m, np.arange(s.m)
-        inside = (at >= pair[0]) & (at < pair[1])
+        part = np.clip(pair[1] - at, 0, 1) - np.clip(pair[0] - at, 0, 1)  # of every position
+        inside = part > 0
 
         def fit(design: np.ndarray, rho: float) -> np.ndarray:
             return np.linalg.lstsq(_lag(design, rho), _lag(y, rho)[:, 0], rcond=None)[0]
@@ -507,7 +552,7 @@ class _Null:
         self.mean = design @ fit(full, mod.rho)[: design.shape[1]]
         # how much periods hang together shows next to the spell, not when it is taken for noise
         own = s.models[s._looser(i)]
-        beside = np.c_[own.design, inside * s.root_w]
+        beside = np.c_[own.design, part * s.root_w]
         rest = y[:, 0] - beside @ fit(beside, own.rho)
         self.rho = autocorrelation(rest, beside.shape[1] + 1)
         q = np.linalg.qr(_lag(full, mod.rho))[0]
@@ -518,13 +563,9 @@ class _Null:
         out = np.zeros(m, dtype=bool)
         if noise is not None:  # the spell is no noise where the noise is known
             out = inside | (np.r_[False, inside[:-1]] & (self.rho > 0.3))
-        if BESIDE:
-            q = np.linalg.qr(_lag(beside, own.rho))[0]
-            rest = _lag(rest[:, None], self.rho)[:, 0] / np.sqrt(
-                np.clip(1 - (q**2).sum(axis=1), 0.05, None))
-            self.scale = _around(rest, np.zeros(m, dtype=bool))
-        else:
-            self.scale = _around(shocks, out)
+        q = np.linalg.qr(_lag(beside, own.rho))[0]
+        self.scale = _around(_lag(rest[:, None], self.rho)[:, 0] / np.sqrt(
+            np.clip(1 - (q**2).sum(axis=1), 0.05, None)))
         self.shocks = _Shocks((shocks / self.scale)[~out], hidden=noise is not None)
         self.left = shocks**2
         if noise is not None:
