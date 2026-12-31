@@ -155,6 +155,26 @@ def test_a_named_group_works_with_the_design_corner_and_along_time():
     assert "for income below 20,000" in out.findings[0].headline
 
 
+def test_a_group_can_be_named_on_the_command_line(tmp_path):
+    from typer.testing import CliRunner
+
+    from natex.cli import app
+
+    _people().to_csv(tmp_path / "people.csv", index=False)
+    ask = ["sweep", str(tmp_path / "people.csv"), "--out", str(tmp_path / "out"), "--replicas",
+           "199", "--workers", "1", "--at", "age=65=Medicare"]
+    done = CliRunner().invoke(app, [*ask, "--group", "income < 20000", "--outcome", "health"])
+    assert done.exit_code == 0, done.output
+    said = " ".join(done.output.split())
+    assert ("A jump in health at age = 65 among rows with income below 20,000, and only there"
+            in said)
+    assert (tmp_path / "out" / "report.html").is_file()
+    for group, why in (("incom < 20000", "did you mean 'income'"),
+                       ("region < 5", "is no group: region holds names")):
+        wrong = CliRunner().invoke(app, [*ask, "--group", group])
+        assert wrong.exit_code == 2 and "--group: " in wrong.output and why in wrong.output
+
+
 @pytest.mark.parametrize("group, why", [
     ("income < 100", "no rows with income < 100 (need 100)"),
     ("age < 60", "age is the axis itself, so these are its rows on one side and no group"),
