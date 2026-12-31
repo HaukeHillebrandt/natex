@@ -82,6 +82,7 @@ from natex.sweep.findings import (
     than,
 )
 from natex.sweep.runner import sweep
+from natex.sweep.spells import SPELL
 
 UNRECORDED = "(none recorded)"
 LONG = 10  # periods the sweep needs to tell a break from ordinary movement
@@ -544,7 +545,7 @@ class Pair:
     unit: str
     date: str
     outcome: str
-    kind: str  # "level" or "trend"
+    kind: str  # "level", "trend", or "spell" for a level that returned
     judged_by: str  # what the p-value compares with
     effect: float = float("nan")
     ci_low: float = float("nan")
@@ -989,6 +990,15 @@ def _break_or_drift(f: Finding, date: str) -> Check:
         f"{date}", "too few earlier periods to extend their trend")
 
 
+def _dates(s: Setting, t: Test) -> str:
+    """When a group broke away, and until when if it came back."""
+    if not np.isfinite(t.cutoff):
+        return ""
+    known = s.t[np.isfinite(s.t) & (s.t < t.end - 1e-9)] if t.kind == SPELL else np.zeros(0)
+    ends = [s.when(t.cutoff), *([s.when(float(known.max()))] if known.size else [])]
+    return " to ".join(dict.fromkeys(ends))
+
+
 def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
     """The change in the words of its outcome; a change of slope counts per unit of time."""
     size = show_change(v, e.estimate, e.ci)
@@ -1083,8 +1093,8 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
         size = _size(s, v, test, f.effect) if f is not None else {}
         pairs.append(Pair(
             policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,
-            date=s.when(t.cutoff) if np.isfinite(t.cutoff) else "",
-            kind="level" if t.kind == "jump" else "trend",
+            date=_dates(s, test),
+            kind={"jump": "level", SPELL: "spell"}.get(t.kind, "trend"),
             judged_by="how much the gap moves at other dates", **size,
             p_value=t.p_value, corrected_p=t.q_value,
             reason=t.reason if isinstance(t.reason, str) else None,
