@@ -55,6 +55,34 @@ def test_interval_by_groups_covers_a_real_effect():
     assert all(e.n_groups == 25 for e in ests)
 
 
+def test_counties_that_share_the_rain_of_a_year_do_not_count_one_by_one():
+    # Rain and unrest both have a part for each of ten regions and twenty years. Counting only
+    # counties, 0.30 of such instruments "move" unrest that has nothing to do with them.
+    rng = np.random.default_rng(5)
+    county, year = np.repeat(np.arange(60), 20), np.tile(np.arange(20), 60)
+    counties, both, alone = [], [], []
+    for _ in range(100):
+        shared = 2 * rng.normal(size=(2, 10, 20))[:, county % 10, year]
+        z, u = shared + rng.normal(size=(2, county.size))
+        y, t = u + rng.normal(size=(2, county.size)) + np.array([0 * z, 0.8 * z])
+        counties.append(iv_2sls(y, t, z, cluster=county).ar_p <= 0.05)
+        est = iv_2sls(y, t, z, cluster=np.c_[county, year])
+        both.append(est.ar_p <= 0.05)
+        assert est.n_groups == 60 and est.extras["effective_groups"] <= 20  # years are fewer
+        # where nothing is shared the dates cost little
+        z, u = rng.normal(size=(2, county.size))
+        y, t = u + rng.normal(size=(2, county.size)) + np.array([0.15 * z, 0.8 * z])
+        alone.append([iv_2sls(y, t, z, cluster=c).ar_p <= 0.05
+                      for c in (county, np.c_[county, year])])
+    assert np.mean(counties) > 0.2 and np.mean(both) <= 0.08
+    before, after = np.mean(alone, axis=0)
+    assert after >= before - 0.1 and after > 0.8
+    # everybody follows the instrument: not even rounding is left of the first stage's variance
+    z = np.tile([0.0, 1.0], 600)
+    est = iv_2sls(z + rng.normal(size=z.size), z, z, cluster=np.c_[county, year])
+    assert est.ar_ci[0] < 1 < est.ar_ci[1] and est.first_stage_F > 1e9
+
+
 def test_two_groups_with_the_policy_count_as_two():
     # 50 states, two of them with the policy: the plain cluster formula is wrong in 1 of 3 tables.
     rng = np.random.default_rng(2)

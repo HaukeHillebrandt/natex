@@ -93,6 +93,17 @@ instrument varies between rows of the same date, only those are compared (each d
 mean). Rain that is partly the same everywhere, in a table with national ups and downs, was credible
 in 5 to 18% of tables without an effect, and its interval contained the truth in 75 to 78%.
 
+**Neighbours.** Counties of one region share the rain of a year, and often its unrest. From ten dates
+on, rows of the same date may therefore move together as well as rows of the same draw: an effect also
+has to be clear with the covariance by county plus by year minus by county and year (Cameron, Gelbach
+and Miller 2011), and the fewer of the two are counted. With sixty counties in ten regions that share
+most of both, 32% of tables without an effect were credible, and the interval covered the truth in
+0.68 (now 2% and 0.98). Where counties share nothing, the interval is 10% wider, and an effect that
+was found in 78% of tables is found in 72%. States differ in rain only if they do so year after year;
+before, a column for the state made all of these tables inconclusive. With fewer than ten dates this
+is not possible (4 to 8 years: 18 to 30% false alarms if neighbours share most of their rain); the
+caveats of the result say so. With one row per county nothing shows what neighbours share.
+
 **Gaps.** A column can name the draws when half of the rows report it, whatever the value of the
 instrument (a counselor whom only winners have names nothing). Of two names for the same groups the
 one with fewer gaps counts. Rows that do not say their state, or their year where years are compared
@@ -108,6 +119,14 @@ without a law, 16 of 16 tables without an effect were credible (now 0 of 24). An
 for comparison when the instrument decides who has one: only the enrolled have a year of enrolment,
 and compared within it they had nobody to be compared with. All rows are then used, and the reason
 says why.
+
+The instrument can have gaps too. A lottery number that was written down when people enrolled is on
+record for all who did and for few of the others; the losers among them are those who got in without
+luck. With one in ten of the others on record, 18 of 24 tables without an effect were credible (now
+none). The result is inconclusive when the shares on record differ by half or more, and the reason
+says what to do if the instrument was drawn only for some, as judges are for those who go to court:
+search a table with only them. It is also inconclusive when one instrument decides who reports
+another one. Other gaps only cost rows.
 
 **Categories become columns** (`iv.assignment.encode`). A category with fewer than 10 levels (the
 arm of a trial) becomes one yes/no column per level. One with more levels (the judge who got the
@@ -136,7 +155,8 @@ Treatments are the declared one, or else every yes/no and measured column; outco
 three declared instruments are used as they are, with all rows; the arms of one trial count as one,
 also when they are spread over yes/no columns. Among more, the useful ones are picked in one half of
 the draws and tested in the other, which costs half of the evidence and needs at least 20 draws. For
-each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
+each pair whose treatment the instruments clearly move (F ≥ 10, and p ≤ .01 after
+Benjamini–Hochberg over all columns that were tried as the treatment):
 
 | verdict | when |
 |---------|------|
@@ -187,7 +207,11 @@ rises, the offer moves people from one to the other; the verdict stands and name
 measured one, and between two of a kind the treatment is the one that moves more. If the outcome
 moves more than the treatment, the verdict asks for the treatment instead of guessing. Without
 declared outcomes exactly one other column may move; with two, the verdict asks which of them were
-measured after the treatment. The order of the columns never matters.
+measured after the treatment. The order of the columns never matters. Of many columns one moves with
+any lottery by chance: in tables with 20, 50, 100 and 300 columns that have nothing to do with it, one
+reached F = 10 in 2, 7, 16 and 39% of the tables, and was then called the way in which the lottery
+raised the outcome. Corrected for all columns that were tried it is 1% everywhere. A treatment that is
+declared is the only one that is tried, and needs no correction.
 
 *What no table can show* is that the treatment is the only way from the instrument to the outcome.
 Every verdict about an effect says so, and a credible one states the direct effect that would be

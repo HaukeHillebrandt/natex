@@ -18,10 +18,10 @@ from natex.survey.registry import DeclaredInputs
 
 
 def _run(df, instruments, seed=0, art=None, **declared):
-    df, _ = typed_frame(df)
     rng = np.random.default_rng(seed)
-    return run_iv(df, study(df, rng=rng), DeclaredInputs(instruments=list(instruments), **declared),
-                  None, None, rng, None, {} if art is None else art)
+    return run_iv(typed_frame(df)[0], study(df, rng=rng),
+                  DeclaredInputs(instruments=list(instruments), **declared), None, None, rng, None,
+                  {} if art is None else art)
 
 
 def _lottery(rng, effect=0.0, n=1200, by_parents=0.0, silent_losers=0.0):
@@ -126,6 +126,17 @@ def test_a_total_next_to_its_parts_is_held_fixed_like_any_other_column():
         r"straight-line adjustment for .* it is .* \(95% interval (\S+) to (\S+)\);?",
         r.reason).groups())
     assert low < 1 < high < 2
+
+
+def test_a_column_of_ones_and_twos_says_which_of_them_is_yes():
+    """Surveys write 1 for yes and 2 for no. The reason said that attending costs ten points of
+    math, and it was about those who did not attend."""
+    df = _lottery(np.random.default_rng(3), effect=1.0)
+    ones = df.assign(won_lottery=2 - df.won_lottery, attended=2 - df.attended)
+    plain, coded = (_run(d, ["won_lottery"], **DECLARED) for d in (df, ones))
+    assert coded.key_numbers["tau"] == pytest.approx(-plain.key_numbers["tau"])
+    assert "In won_lottery, attended the value 2 counts as yes and 1 as no." in coded.reason
+    assert "counts as yes" not in plain.reason
 
 
 def test_a_lottery_that_decides_who_reports_a_score_is_inconclusive():
@@ -462,6 +473,25 @@ def test_the_arms_of_villages_are_drawn_by_arm():
     assert art["first_stage"]["label"].tolist() == ["none", "letter", "call"]
 
 
+def test_of_many_columns_one_that_moves_by_chance_is_no_treatment():
+    """A lottery raises pay through a course that nobody recorded. Of 60 unrelated columns one
+    moves with it by chance (F = 12), and was credible as the treatment: 2 of 40 such tables."""
+    rng = np.random.default_rng(13)
+    n = 800
+    u, won = rng.normal(size=n), rng.integers(0, 2, n)
+    course = (1.6 * won + u + rng.normal(size=n) > 0.8).astype(int)
+    df = pd.DataFrame(rng.normal(size=(n, 60)), columns=[f"x{j}" for j in range(60)]).assign(
+        won=won, pay=10 + 2 * course + u + rng.normal(size=n))
+    r = _run(df, ["won"], outcomes=["pay"])
+    assert r.status == "inconclusive" and 11 < r.key_numbers["first_stage_F"] < 13, r.reason
+    assert ("won does not clearly move any column that could be the treatment (at best x58: first "
+            "stage F = 12, but among 60 columns one can move that much by chance), so nothing "
+            "follows about its effects. If x58 is the treatment, declare it: then it is the only "
+            "one that is tried.") in r.reason
+    r = _run(df.assign(course=course), ["won"], outcomes=["pay"])
+    assert r.status == "credible" and r.diagnostics["treatment"] == "course", r.reason
+
+
 def test_a_measured_treatment_needs_no_yes_no_column():
     # Years of schooling, moved by tuition; a yes/no column that has nothing to do with it.
     rng = np.random.default_rng(13)
@@ -606,6 +636,41 @@ def test_an_instrument_with_a_national_part_is_compared_within_the_year():
     assert "as the time column" not in r.reason
 
 
+def test_rain_that_neighbouring_counties_share_is_not_sixty_draws():
+    """Ten states share most of their rain and of their unrest every year. Without a column for
+    the state, 19 of 60 such tables were credible without any effect. With one, rain "differs from
+    one state to another" in all of them, which is so only where a state is wet year after year."""
+    def table(effect=0.0, climate=0.0):
+        rng = np.random.default_rng(4)
+        county, year = np.repeat(np.arange(60), 20), np.tile(np.arange(20), 60)
+        state, noise = county % 10, rng.normal(size=(5, 1200))
+        wet, unrest = 2 * rng.normal(size=(2, 10, 20))[:, state, year]
+        rain = climate * rng.normal(size=10)[state] + wet + noise[0]
+        own = noise[4, :60][county] + unrest + noise[1]
+        crops = 0.8 * rain + own + noise[2]
+        return pd.DataFrame({
+            "county": county, "state": [f"s{k}" for k in state], "year": 2000 + year,
+            "rain": rain.round(3), "crops": crops.round(3),
+            "unrest": (effect * crops + own + noise[3]).round(3)})
+
+    how = dict(treatment="crops", outcomes=["unrest"], unit="county", time="year")
+    r = _run(table().drop(columns="state"), ["rain"], **how)
+    assert r.status == "design" and r.key_numbers["n_groups"] == 60, r.reason
+    assert ("60 independent draws, because rows of the same county belong together; what several "
+            "of them share in the same year is allowed for)") in r.reason
+    assert len(r.diagnostics["caveats"]) == 2
+    few = _run(table()[lambda d: d.year < 2008].drop(columns="state"), ["rain"], **how)
+    assert few.diagnostics["caveats"][2] == (
+        "Neighbours often have the same weather. If several of the 60 draws are alike in the same "
+        "year, they count for less, and the table covers too few dates to allow for that: at least "
+        "10 are needed.")
+    r = _run(table(effect=0.5), ["rain"], **how)
+    assert r.status == "credible", r.reason
+    assert r.key_numbers["ar_ci_low"] < 0.5 < r.key_numbers["ar_ci_high"]
+    r = _run(table(effect=0.5, climate=1.5), ["rain"], **how)
+    assert r.status == "inconclusive" and "rain differs from one state to another" in r.reason
+
+
 def test_rows_that_do_not_say_their_year_or_state_are_left_out():
     """A quarter of the rows lack the year. They were compared with each other across all years,
     and 0.50 of tables without any effect were credible. Where they lacked the state, every row
@@ -656,6 +721,45 @@ def test_a_law_that_goes_with_who_names_the_state_is_inconclusive():
     assert ("But law also moves whether state is reported. The rows that do report it are then no "
             "fair comparison.") in hidden.reason
     assert fine.status == "design" and "whether state" not in fine.reason, fine.reason
+
+
+def test_an_instrument_on_record_mainly_for_the_treated_is_inconclusive():
+    """The lottery number was written down when people enrolled, and for one in ten of the others.
+    The losers in such a table are those who got in without luck: credible in 18 of 24 tables
+    without any effect. Gaps that have nothing to do with the course are only reported."""
+    rng = np.random.default_rng(2)
+    n = 1500
+    u, won = rng.normal(size=n), rng.integers(0, 2, n).astype(float)
+    course = (1.2 * won + u + rng.normal(size=n) > 0.6).astype(int)
+    df = pd.DataFrame({"course": course, "pay": 10 + 1.5 * u + rng.normal(size=n),
+                       "age": rng.integers(18, 65, n)})
+    late, some = (np.where(known, won, np.nan) for known in (
+        (course == 1) | (rng.random(n) < 0.1), rng.random(n) < 0.7))
+    r = _run(df.assign(won=late), ["won"], treatment="course", outcomes=["pay"])
+    assert r.status == "inconclusive" and r.key_numbers["ar_p"] < 0.01, r.reason
+    assert ("But won is reported for 100% of the rows with course and for 10% of those without. If "
+            "it was recorded because of course, the rows that have it are no fair comparison. If "
+            "it was drawn only for some, as judges are for those who go to court, search a table "
+            "with only them.") in r.reason
+    r = _run(df.assign(won=some), ["won"], treatment="course", outcomes=["pay"])
+    assert r.status == "design", r.reason
+    assert r.reason.endswith("The 30% of the rows that do not report won were left out.")
+
+
+def test_a_lottery_that_decides_who_reports_the_other_instrument_is_inconclusive():
+    """Losers told how far they live only if they were able. Rows without a distance were left
+    out in silence, and the winners that remained looked worse than the losers."""
+    rng = np.random.default_rng(1)
+    n = 2000
+    u, won, km = rng.normal(size=n), rng.integers(0, 2, n), np.exp(rng.normal(size=n))
+    course = (1.2 * won - 0.5 * np.log(km) + u + rng.normal(size=n) > 0.5).astype(int)
+    df = pd.DataFrame({"won": won, "course": course, "age": rng.integers(18, 65, n),
+                       "km": np.where((won == 1) | (u > 0), km.round(3), np.nan),
+                       "pay": 10 + 1.5 * u + rng.normal(size=n)})
+    r = _run(df, ["won", "km"], treatment="course", outcomes=["pay"])
+    assert r.status == "inconclusive" and r.key_numbers["ar_p"] < 0.01, r.reason
+    assert ("won and km also move whether km is reported. The rows that do report it are then no "
+            "fair comparison.") in r.reason
 
 
 def test_a_year_that_only_some_people_have_is_no_basis_for_comparing_within_it():

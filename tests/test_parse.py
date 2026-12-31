@@ -446,6 +446,15 @@ def test_marks_for_no_value_do_not_hide_numbers_or_dates(mark):
     assert (kinds["gdp"], kinds["ended"], kinds["gdp is reported"]) == ("numeric", "time", "binary")
 
 
+def test_growth_from_zero_is_a_gap():
+    """pandas writes inf for it. One such year turned sixty prices that only drift, one draw of an
+    instrument, into sixty draws."""
+    growth = np.r_[np.inf, -np.inf, np.linspace(-3, 3, 40)]
+    df, read_as = typed_frame(pd.DataFrame({"growth": growth, "firm": np.arange(42)}))
+    assert np.isnan(df.growth[:2]).all() and (df.growth[2:] == growth[2:]).all()
+    assert read_as == {"'inf' in growth": "missing", "'-inf' in growth": "missing"}
+
+
 def test_signs_and_words_that_are_answers_stay():
     n = np.arange(120)
     df = pd.DataFrame({"test": np.where(n % 2, "+", "-"), "stars": np.array(["*", "**", "***"])[n % 3],

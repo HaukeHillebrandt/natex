@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import re
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -58,6 +59,21 @@ def size_text(x: float, yes_no: bool, unit: str = " percentage points") -> str:
     """The size of a change in words. A yes/no column changes by percentage points, of which more
     than two digits say nothing."""
     return format_number(float(f"{100 * x:.2g}")) + unit if yes_no else format_number(x)
+
+
+def with_codes(reason: str, read_as: Mapping[str, str]) -> str:
+    """The reason, and which number counts as yes in the columns it names that hold two others.
+
+    Surveys often write 1 for yes and 2 for no. Read as 0 and 1, the effect "of the course" is
+    then the effect of having none.
+    """
+    codes = {c: found for c, how in read_as.items()
+             if (found := re.fullmatch(r"(\S+) counts as 1, (\S+) as 0", how))
+             and re.search(rf"(?<!\w){re.escape(c)}(?!\w)", reason)}
+    for one, zero in dict.fromkeys(found.groups() for found in codes.values()):
+        columns = ", ".join(c for c, found in codes.items() if found.groups() == (one, zero))
+        reason += f" In {columns} the value {one} counts as yes and {zero} as no."
+    return reason
 
 
 def _with_other_values(names: Collection[str], df: pd.DataFrame) -> set[str]:

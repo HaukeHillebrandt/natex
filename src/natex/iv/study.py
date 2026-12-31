@@ -27,7 +27,7 @@ Instruments and first stages are chosen without looking at any outcome.
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 
 import numpy as np
@@ -68,6 +68,8 @@ _ROWS_TO_COMPARE = 5
 _COPY = 0.999  # correlation from which on two columns are the same thing
 # An instrument that goes with who names the group it was drawn for: 70 against 80% is about this.
 _MANY_WITHHELD = 0.1
+# An instrument reported by 90% of the treated and by 40% of the others is on record for the treated.
+_MAINLY = 0.5
 _NAN = float("nan")
 
 
@@ -96,6 +98,10 @@ class FirstStage:
     step: float  # the change in x that effects are quoted for: no to yes, or one standard deviation
     size: float  # what that does to the treatment
     arms: tuple[str, str] | None = None  # ... or from the arm with the least of it to the most
+    tried: int = 1  # columns that were tried as the treatment
+    q: float = _NAN  # the p-value of the relation, corrected for them
+    # instruments on record mainly for the treated, or for the others: the share in both
+    partial: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     @property
     def weakness(self) -> str | None:
@@ -108,6 +114,9 @@ class FirstStage:
         if p > 0.01:
             return (f"first stage F = {f:.2g}, but so few independent draws carry it that it could "
                     f"be chance, p = {p:.2g}")
+        if self.q > 0.01:
+            return (f"first stage F = {f:.2g}, but among {self.tried:,} columns one can move that "
+                    "much by chance")
         if self.names[0].endswith(OTHER_ROWS) and len(self.names) == 1 and self.relation.r < 0:
             return "the more often the others are treated, the less often this one is"
         return None
@@ -134,6 +143,7 @@ class Pair:
     t: np.ndarray
     z: np.ndarray
     group: np.ndarray  # the draw every row belongs to
+    cluster: np.ndarray  # ... and next to it the date, if rows of one date may move together too
     absorbed: int  # the number of dates compared within
     stage: FirstStage
     estimate: IVEstimate
@@ -175,6 +185,15 @@ class InstrumentStudy:
     within: str | None = None  # the clock, when only rows of the same date are compared
     strata: np.ndarray | None = None  # ... the date of every row used
     undated: str | None = None  # the clock, when who has a date depends on the instruments
+    withheld: dict[str, float] = field(default_factory=dict)  # columns that rows had to report, ...
+    # ... although an instrument decides who does
+
+
+def _together(group: np.ndarray, strata: np.ndarray | None) -> np.ndarray:
+    """What rows may have in common: their draw and, from ten dates on, the date as well. The
+    rain of one year is alike in neighbouring counties."""
+    many = strata is not None and np.unique(strata).size >= MIN_GROUPS
+    return np.column_stack([group, strata]) if many else group
 
 
 def relate(
@@ -183,15 +202,15 @@ def relate(
     """How strongly the columns ``z`` move ``v``, counting the groups in ``codes``."""
     ok, m, absorbed = complete(strata, v, z)
     n, k = len(m), z.shape[1]
-    draws, draw = np.unique(codes[ok], return_inverse=True)
-    nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, draws.size)
+    draws = np.unique(codes[ok]).size
+    nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, draws)
     if n < k + 5 or np.ptp(m[:, 0]) == 0:
         return nothing
     v, w = m[:, 0], np.c_[np.ones(n), m[:, 1:]]
     if k > 1:  # miles next to kilometres say the same thing twice
         k, axes = _effective_instruments(m[:, 1:], m[:, 1:] - m[:, 1:].mean(axis=0))
         w = np.c_[np.ones(n), axes]
-    fit = grouped_fit(w, v[:, None], draw, k, absorbed)
+    fit = grouped_fit(w, v[:, None], _together(codes, strata)[ok], k, absorbed)
     if fit is None:
         return nothing
     one = np.ones(1)
@@ -200,11 +219,11 @@ def relate(
     if z.shape[1] > 1:
         left = _residualize(v, w)
         r = float(np.sqrt(max(1 - left.var() / v.var(), 0)))
-        return Relation(r, _NAN, _NAN, f, p, n, draws.size)
+        return Relation(r, _NAN, _NAN, f, p, n, draws)
     scale = float(w[:, 1].std() / v.std())
     r = float(fit.b[0, 0]) * scale
     reach = float(stats.t.ppf(1 - ALPHA / 2, fit.dof)) * fit.se(one, one) * scale
-    return Relation(r, r - reach, r + reach, f, p, n, draws.size)
+    return Relation(r, r - reach, r + reach, f, p, n, draws)
 
 
 def alike(
@@ -217,16 +236,24 @@ def alike(
     column cancel out within each of its values; the statistic adds up what is
     left. By chance it follows a chi-square distribution whose mean and spread
     come from the size of the single draws, so a village that is one draw is no
-    sign of anything.
+    sign of anything. Counties of one state share the rain of a year, so with
+    ten dates or more they have to resemble each other year after year.
     """
     known = np.isfinite(values) & np.isfinite(z).all(axis=1)
-    n = int(known.sum())
-    value, draw = (np.unique(c[known], return_inverse=True)[1] for c in (values, codes))
-    n_groups = int(draw.max(initial=-1)) + 1
+    value = np.unique(values[known], return_inverse=True)[1]
+    z = complete(None if strata is None else strata[known], z[known])[1]
+    found = [_alike(value, z, np.unique(draw, return_inverse=True)[1])
+             for draw in np.atleast_2d(_together(codes, strata)[known].T)]
+    return replace(max(found, key=lambda r: np.nan_to_num(r.p, nan=2.0)),
+                   n_groups=found[0].n_groups)
+
+
+def _alike(value: np.ndarray, z: np.ndarray, draw: np.ndarray) -> Relation:
+    """:func:`alike` for rows without gaps, when all that rows share is their ``draw``."""
+    n, n_groups = len(z), int(draw.max(initial=-1)) + 1
     nothing = Relation(_NAN, _NAN, _NAN, _NAN, _NAN, n, n_groups)
     if n < z.shape[1] + 5:
         return nothing
-    z = complete(None if strata is None else strata[known], z[known])[1]
     rank, axes = _effective_instruments(z, z - z.mean(axis=0))
     cells, cell = np.unique(value * n_groups + draw, return_inverse=True)
     owner = cells // n_groups
@@ -282,6 +309,16 @@ def _decide(df: pd.DataFrame, pool: list[str], codes: np.ndarray, flag: np.ndarr
     offered = [np.column_stack([*z.values()]) for name in pool if (z := encode(df[name], v))]
     return min((r.p for r in (relate(v, z, codes) for z in offered)
                 if r.p <= ALPHA and abs(r.r) >= least), default=None)
+
+
+def _on_record(df: pd.DataFrame, treatment: str, pool: list[str]) -> dict[str, tuple[float, float]]:
+    """The instruments that are reported mainly by the treated, or mainly by the others, and the
+    share in both: a distance to school that was written down when people enrolled."""
+    t = df[treatment].to_numpy(dtype=float)
+    high, low = t > np.nanmean(t), t <= np.nanmean(t)
+    known = {c: df[c].notna().to_numpy() for c in pool}
+    shares = {c: (float(k[high].mean()), float(k[low].mean())) for c, k in known.items()}
+    return {c: (a, b) for c, (a, b) in shares.items() if abs(a - b) >= _MAINLY}
 
 
 def is_flag(v: np.ndarray) -> bool:
@@ -377,12 +414,12 @@ def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: 
           alpha: float = ALPHA) -> Pair:
     """The effect of one treatment on one outcome, and what it would take to explain it away."""
     ok, m, absorbed = complete(strata, y, t, stage.x, stage.z)
-    full = np.full((y.size, m.shape[1]), np.nan)
+    full, cluster = np.full((y.size, m.shape[1]), np.nan), _together(group, strata)
     full[ok] = m
-    est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], alpha=alpha, cluster=group,
+    est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], alpha=alpha, cluster=cluster,
                   absorbed=absorbed)
-    pair = Pair(stage.treatment, outcome, full[:, 0], full[:, 1], full[:, 3:], group, absorbed,
-                stage, est, relation, is_flag(t), is_flag(y), alpha)
+    pair = Pair(stage.treatment, outcome, full[:, 0], full[:, 1], full[:, 3:], group, cluster,
+                absorbed, stage, est, relation, is_flag(t), is_flag(y), alpha)
     pair.problem = _shortfall(pair, m, within)
     if pair.problem or not np.isfinite(est.tau):
         return pair
@@ -393,8 +430,7 @@ def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: 
             pair.excess = "impossible"
         elif least * float(m[:, 1].std()) > pair.outcome_sd:
             pair.excess = "unlikely"
-    fit = grouped_fit(np.c_[np.ones(len(m)), m[:, 2]], m[:, :1],
-                      np.unique(group[ok], return_inverse=True)[1], 1, absorbed)
+    fit = grouped_fit(np.c_[np.ones(len(m)), m[:, 2]], m[:, :1], cluster[ok], 1, absorbed)
     if fit is not None:
         effect = float(fit.b[0, 0])
         reach = float(stats.t.ppf(1 - alpha / 2, fit.dof)) * fit.se(np.ones(1), np.ones(1))
@@ -484,11 +520,11 @@ def study_instruments(
             undated = time
         else:
             within, dates, named = time, pd.factorize(df[time])[0], named & dated
-    # Who does not say the state or the year cannot be compared with anybody. How many keep the
-    # state to themselves may differ from state to state, so only a clear difference counts.
-    alone = level.codes.max() + 1 + np.arange(n)
-    withheld = _decide(df, pool, np.where(level.codes < 0, alone, level.codes),
-                       level.codes >= 0, _MANY_WITHHELD)
+    # Who does not say the state, the year or the instrument cannot be compared with anybody. How
+    # many do not may differ from state to state, so only a clear difference counts.
+    draws = np.where(level.codes < 0, level.codes.max() + 1 + np.arange(n), level.codes)
+    withheld = {c: p for c in dict.fromkeys((level.column, *pool)) if c is not None and (
+        p := _decide(df, pool, draws, df[c].notna().to_numpy(), _MANY_WITHHELD)) is not None}
     first, rows = first[named[first]], rows[named[rows]]
     codes = level.codes[rows]
     if dates is not None:
@@ -502,6 +538,10 @@ def study_instruments(
             text = next((c for c in pool if all(z.startswith(f"{c} = ") for z in columns)), None)
             stages.append(_stage(t, columns, values[t], codes, strata,
                                  None if text is None else df[text].iloc[rows]))
+    for s, q in zip(stages, benjamini_hochberg([s.relation.p for s in stages]), strict=True):
+        s.tried, s.q = len(stages), float(q)
+        if s.weakness is None:
+            s.partial = _on_record(df, s.treatment, pool)
     stages.sort(key=lambda s: (-abs(np.nan_to_num(s.relation.r)), s.treatment))
     asked = []
     for stage in [s for s in stages if s.weakness is None][:MAX_TREATMENTS]:
@@ -533,10 +573,9 @@ def study_instruments(
                          set(known_outcomes))
     for pair in pairs:  # that arm_id goes with arm is no news
         pair.settled = [c for c in pair.settled if not any(same_name(c, z) for z in pool)]
-        if withheld is not None:
-            pair.related_columns[f"whether {level.column} is reported"] = withheld
+        pair.related_columns |= {f"whether {c} is reported": p for c, p in withheld.items()}
     return InstrumentStudy(dropped, level, rows, first.size if search else 0, stages, pairs,
-                           within, strata, undated)
+                           within, strata, undated, withheld)
 
 
 def _checks(
@@ -651,7 +690,7 @@ def _check_other_columns(
 
 def one_by_one(pair: Pair) -> dict[str, IVEstimate]:
     """What every instrument says on its own."""
-    return {name: iv_2sls(pair.y, pair.t, pair.z[:, [j]], alpha=pair.alpha, cluster=pair.group,
+    return {name: iv_2sls(pair.y, pair.t, pair.z[:, [j]], alpha=pair.alpha, cluster=pair.cluster,
                           absorbed=pair.absorbed)
             for j, name in enumerate(pair.stage.names)}
 
@@ -689,7 +728,7 @@ def hold_fixed(pair: Pair, others: pd.DataFrame, strata: np.ndarray | None) -> I
             break
     held[:, held.std(axis=0) < 1e-4 * spread] = 0.0  # nothing left but rounding
     return iv_2sls(held[:, 0], held[:, 1], held[:, 2: 2 + k], controls=held[:, 2 + k:],
-                   alpha=pair.alpha, cluster=pair.group[ok], absorbed=absorbed)
+                   alpha=pair.alpha, cluster=pair.cluster[ok], absorbed=absorbed)
 
 
 def binned(

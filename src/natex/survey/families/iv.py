@@ -11,7 +11,7 @@ import pandas as pd
 from natex.data.parse import name_words
 from natex.estimate.iv2sls import IVEstimate
 from natex.intake.analyst import IntakeReport
-from natex.iv.assignment import MANY_VALUES, OTHER_ROWS, clock
+from natex.iv.assignment import MANY_VALUES, MIN_GROUPS, OTHER_ROWS, clock
 from natex.iv.pipeline import complete
 from natex.iv.study import (
     AS_DECLARED,
@@ -37,9 +37,11 @@ from natex.survey.families.common import (
     size_text,
     time_like_columns,
     treatment_columns,
+    with_codes,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.columns import build_table, format_number
+from natex.words import any_of
 
 
 # ---------------------------------------------------------------------------------------
@@ -109,6 +111,8 @@ def _first_stage(pair: Pair, study: InstrumentStudy) -> str:
     draws = (f"each of the {stage.relation.n:,} rows{half} counts as a draw of its own"
              if study.level.by_row else
              f"{stage.relation.n_groups:,} independent draws{half}, because {study.level.how}")
+    if pair.cluster.ndim > 1:
+        draws += f"; what several of them share in the same {study.within} is allowed for"
     within = f" in the same {study.within}" if study.within else ""
     strength = ("every row follows it" if stage.relation.r**2 > 1 - 1e-9 else
                 f"first stage F = {format_number(stage.relation.f)}")
@@ -176,7 +180,7 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
     moved = [c for c in pair.related_columns if c not in apart]
     columns = [c for c in moved if c in others][:5]
     # who reports the outcome decides which rows are compared; another column's gaps do not
-    gaps = {f"whether {c} is reported": c for c in others if c not in (t, y, study.level.column)}
+    gaps = {f"whether {c} is reported": c for c in others if c not in (t, y)}
     text = "But "
     if apart:
         ways = " and ".join(f"from one {c} to another" for c in apart)
@@ -213,6 +217,27 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
     return f"{text}.{hint} No table can show that {t} is the only way from {z} to {y}."
 
 
+def _selected(pair: Pair, study: InstrumentStudy) -> str:
+    """Why the rows that report the instruments, and their groups, may be no fair comparison."""
+    t, partial = pair.treatment, pair.stage.partial
+    z, moves, _ = _instruments(pair.stage)
+    text = ""
+    if study.withheld:
+        text = (f"{z} also {moves} {_list([f'whether {c} is reported' for c in study.withheld])}. "
+                "The rows that do report it are then no fair comparison. ")
+    elif partial:
+        who = ("the rows with {t}", "those without") if pair.t_flag else (
+            "the rows with more {t} than average", "the others")
+        text = _list([f"{c} is reported for {a:.0%} of {who[0].format(t=t)} and for {b:.0%} of "
+                      f"{who[1]}" for c, (a, b) in partial.items()])
+        it, was, them = ("it", "was", "it") if len(partial) == 1 else ("they", "were", "them")
+        text += (f". If {it} {was} recorded because of {t}, the rows that have {them} are no fair "
+                 f"comparison. If {it} {was} drawn only for some, as judges are for those who go "
+                 "to court, search a table with only them. ")
+    return text and (f"But {text}The effect of {t} on {pair.outcome} that follows, "
+                     f"{_estimate(pair, pair.estimate)}, cannot be trusted.")
+
+
 def _judge(
     pair: Pair, others: pd.DataFrame, study: InstrumentStudy, given: bool, known: set[str],
     times: set[str],
@@ -229,6 +254,8 @@ def _judge(
     z, moves, was = _instruments(pair.stage)
     if pair.problem:
         return "inconclusive", f"But {pair.problem}, so nothing follows about the effect of {t}."
+    if doubt := _selected(pair, study):
+        return "inconclusive", doubt
     if pair.contradictory:
         alone = [f"{name} alone gives {size_text(e.tau, pair.y_flag)}"
                  for name, e in one_by_one(pair).items()]
@@ -339,8 +366,8 @@ def run_iv(
             if "level" in diagnostics:  # the others were used
                 reason += "".join(f" {c} was not used: it {why}." for c, why in dropped.items())
         return FamilyResult(
-            family="iv", status=status, reason=reason + left_out, key_numbers=numbers,
-            diagnostics=diagnostics,
+            family="iv", status=status, reason=with_codes(reason + left_out, intake.read_as),
+            key_numbers=numbers, diagnostics=diagnostics,
             no_figure_reason=None if artifacts else "no figure: no treatment and outcome to draw")
 
     if not pool:
@@ -376,11 +403,11 @@ def run_iv(
         return result("inconclusive",
                       ". ".join(f"{_list(c)} {why}" for why, c in reasons.items()) + ".")
     level = study.level
-    lost = 1 - (study.n_discovery + study.rows.size) / len(df)
-    gaps = [c for c in (level.column, study.within) if c is not None and df[c].isna().any()]
-    if gaps and lost >= 0.1:
-        left_out = (f" The {lost:.0%} of the rows that do not report {' or '.join(gaps)} were "
-                    "left out.")
+    needed = [level.column, study.within, *(pool if not study.n_discovery else [])]
+    gaps = [c for c in dict.fromkeys(needed) if c in df and c not in dropped and df[c].isna().any()]
+    lost = float(df[gaps].isna().any(axis=1).mean())
+    if lost >= 0.1:
+        left_out = f" The {lost:.0%} of the rows that do not report {any_of(gaps)} were left out."
     if study.undated:
         left_out += (f" Rows were not compared within the same {study.undated}: who has one "
                      f"depends on {_list([c for c in pool if c not in study.dropped])}.")
@@ -407,6 +434,9 @@ def run_iv(
             best = max(study.stages, key=lambda s: np.nan_to_num(s.relation.f, nan=-1.0))
             numbers["first_stage_F"] = best.relation.f
             text += f" ({'' if given else f'at best {best.treatment}: '}{best.weakness})"
+            if best.relation.p <= 0.01 < best.q:
+                hint += (f" If {best.treatment} is the treatment, declare it: then it is the only "
+                         "one that is tried.")
         return result("inconclusive", f"{text}, so nothing follows about its effects.{hint}",
                       **numbers)
     if not study.pairs:
@@ -435,6 +465,12 @@ def run_iv(
         diagnostics["caveats"].append(
             f"This is the effect for those whose {pair.treatment} changes with "
             f"{_instruments(pair.stage)[0]}. For everybody else it may differ.")
+        varies = pd.Series(pair.stage.x).groupby(pair.group).nunique().max() > 1
+        if study.within and varies and pair.cluster.ndim == 1:
+            diagnostics["caveats"].append(
+                f"Neighbours often have the same weather. If several of the {level.n_groups:,} draws "
+                f"are alike in the same {study.within}, they count for less, and the table covers "
+                f"too few dates to allow for that: at least {MIN_GROUPS} are needed.")
     diagnostics.update(
         treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
         other_columns={"checked": len(pair.checked_columns),

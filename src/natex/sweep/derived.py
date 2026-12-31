@@ -87,6 +87,15 @@ def _computed(y: np.ndarray, fx: np.ndarray, blur: np.ndarray, step: float) -> b
     return bool((np.abs(y - y.mean() - b * centred) <= allowed).all())
 
 
+def _one_way(y: np.ndarray, x: np.ndarray) -> bool:
+    """Whether y rises, or falls, along x or along its size, as all shapes do: of every two rows
+    that clearly differ in y, eight in ten agree on it."""
+    higher = y[:, None] - y > 0.2 * y.std()
+    most = 0.8 * np.count_nonzero(higher)
+    return any(max(np.count_nonzero(higher & (v[:, None] > v)),
+                   np.count_nonzero(higher & (v[:, None] < v))) >= most for v in (x, np.abs(x)))
+
+
 def function_of(y: np.ndarray, x: np.ndarray) -> str | None:
     """What y is as a function of x alone, in words, or None."""
     ok = np.isfinite(x) & np.isfinite(y)
@@ -95,6 +104,8 @@ def function_of(y: np.ndarray, x: np.ndarray) -> str | None:
         return None
     x, y = x[ok], y[ok]
     few = np.unique(np.linspace(0, n - 1, 60).astype(int))  # most pairs already fail on these
+    if not _one_way(y[few], x[few]):
+        return None
     sx, sy = _step(x), _step(y)
     for words, f in _shapes(x):
         def blur(v, f=f):
