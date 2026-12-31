@@ -419,7 +419,8 @@ A column that only changes for everybody (a recession, one column per year) does
 Tables with ten or more periods get the sweep's search for a group that left the path of the
 others; in shorter ones every group is tried from every date on. Groups are the values of every
 category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single
-units if there are at most 200 of them. A find needs a check of the trend before. If all others
+units if there are at most 200 of them. What happened there is for the reader to find out, and the
+reason says so. A find needs a check of the trend before. If all others
 moved at the same moment as well, it is not credible: a state may just feel more, or less, of what
 hit everybody. The search has **low power**: a jump of four standard deviations in one of 24
 states over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.

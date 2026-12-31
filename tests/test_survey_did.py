@@ -893,6 +893,7 @@ def test_a_change_for_everybody_does_not_end_the_search():
     assert r.status == "credible", r.reason
     assert (r.key_numbers["group"], r.key_numbers["date"]) == ("state = s05", "2001")
     assert r.diagnostics["searched"]["changed_for_everybody"] == ["post"]
+    assert r.reason.endswith("The table does not say what happened there at that time.")
 
 
 def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():

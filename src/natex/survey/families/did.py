@@ -1052,7 +1052,8 @@ def _verdict(
         found = f"{best.finding.sentence} ({p})"
         alike = next((c for c in best.finding.checks if c.name == "parallel before"), None)
         if alike is None or alike.passed is not None:
-            return "credible", found
+            return "credible", found if policies else (
+                f"{found}. The table does not say what happened there at that time.")
         if policies:
             return "credible", f"{found}, but {alike.detail}"
         return "inconclusive", (
