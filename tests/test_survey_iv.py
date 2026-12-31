@@ -75,6 +75,27 @@ def test_false_alarms_and_detection_on_lottery_tables():
     assert loud.count("credible") >= 24
 
 
+def test_the_interval_allows_for_every_outcome_that_was_tried():
+    """The closest of twelve outcomes is quoted. Without an effect its plain 95% interval left out
+    zero in 0.43 of tables, right after the words "none shows a clear effect"."""
+    rng = np.random.default_rng(23)
+    names = [f"score_{i}" for i in range(12)]
+    quiet = []
+    for _ in range(10):
+        talent, won = rng.normal(size=800), rng.integers(0, 2, 800)
+        df = pd.DataFrame(0.7 * talent[:, None] + rng.normal(size=(800, 12)), columns=names).assign(
+            won=won, attended=(1.2 * won + talent + rng.normal(size=800) > 0.6).astype(int))
+        r = _run(df, ["won"], treatment="attended", outcomes=names)
+        k = r.key_numbers
+        quiet.append(k["ar_ci_low"] <= 0 <= k["ar_ci_high"])
+        assert quiet[-1] == (r.status == "design") == (k["ar_q"] > 0.05), r.reason
+    assert sum(quiet) >= 9
+    assert "allowing for 12 pairs)" in r.reason, r.reason
+    alone = _run(df, ["won"], treatment="attended", outcomes=[r.diagnostics["outcome"]])
+    assert "allowing for" not in alone.reason and alone.key_numbers["tau"] == k["tau"]
+    assert k["ar_ci_low"] < alone.key_numbers["ar_ci_low"]
+
+
 def test_a_lottery_with_unequal_odds_names_the_column_and_compares_within_it():
     r = _run(_lottery(np.random.default_rng(3), by_parents=0.05), ["won_lottery"], **DECLARED)
     assert r.status == "inconclusive"
@@ -97,6 +118,16 @@ def test_without_declared_outcomes_two_moved_columns_leave_the_question_open():
     assert "But won_lottery moves" in r.reason and "math" in r.reason and "reading" in r.reason
     assert "Declare the outcomes" in r.reason
     assert _run(df, ["won_lottery"], outcomes=["math", "reading"]).status == "credible"
+
+
+def test_a_quiet_table_says_which_column_it_took_for_the_treatment():
+    """Everyone who won attended, so only the score is left to move. Before: "a usable natural
+    experiment: the closest is math on age", without a word that score is only a guess."""
+    df = _lottery(np.random.default_rng(2))[["age", "won_lottery", "math"]]
+    df["math"] += 5 * df.won_lottery
+    r = _run(df, ["won_lottery"])
+    assert r.status == "design" and r.diagnostics["treatment"] == "math"
+    assert "This takes math as the treatment; declare it if that is wrong." in r.reason, r.reason
 
 
 def test_the_order_of_the_columns_does_not_change_the_answer():
@@ -341,6 +372,76 @@ def test_other_ways_to_write_a_role_are_no_second_thing_moved():
     df["laptop"] = ((df.won_lottery == 1) & (rng.random(len(df)) < 0.5)).astype(int)
     r = _run(df, ["won_lottery"], **DECLARED)
     assert r.status == "inconclusive" and "also moves laptop" in r.reason
+
+
+def _two_programs(both_open, n=1500):
+    """An offer, and two programs of which nobody takes both. Training raises earnings by 1."""
+    rng = np.random.default_rng(3)
+    drive, won = rng.normal(size=n), rng.integers(0, 2, n)
+    takes = drive + 0.9 * won * both_open + rng.normal(size=n) > 0.6
+    first = rng.random(n) < (0.5 if both_open else 0.2 + 0.5 * won)
+    earnings = drive + rng.normal(size=n) + (takes & (first | both_open))
+    return pd.DataFrame({
+        "age": rng.integers(18, 70, n), "won": won, "training": (takes & first).astype(int),
+        "counselling": (takes & ~first).astype(int), "earnings": earnings})
+
+
+def test_a_second_program_that_the_offer_opens_is_no_consequence_of_the_first():
+    """Counselling helps as much as training, and the offer opens both. Before: "the effect of
+    training is 2.2. None of the 2 other columns moves with won", because a yes/no column that is
+    never yes together with training passed for another way to write it."""
+    df = _two_programs(both_open=True)
+    asked = {"treatment": "training", "outcomes": ["earnings"]}
+    r = _run(df, ["won"], **asked)
+    assert r.status == "inconclusive" and r.key_numbers["tau"] > 1.5
+    assert ("counselling moves with won in the same direction as training, although nobody has "
+            "both" in r.reason), r.reason
+    assert r.diagnostics["other_columns"]["moved"].keys() == {"counselling"}
+    # calling it an outcome does not make it one
+    assert _run(df, ["won"], treatment="training",
+                outcomes=["earnings", "counselling"]).status == "inconclusive"
+    # the same in one column of words, in whatever order they come
+    names = np.select([df.training == 1, df.counselling == 1], ["training", "counselling"], "none")
+    words = df.drop(columns=["training", "counselling"]).assign(program=names)
+    for frame in (words, words.sort_values("program"), words.sort_values("program")[::-1]):
+        r = _run(frame.reset_index(drop=True), ["won"], treatment="program = training",
+                 outcomes=["earnings"])
+        assert r.status == "inconclusive" and "program = counselling moves with won" in r.reason
+    # Where the offer only draws people from one to the other, the effect stands.
+    r = _run(_two_programs(both_open=False), ["won"], **asked)
+    assert r.status == "credible" and "age does not move with won" in r.reason
+    assert ("counselling becomes rarer where training becomes more common, so for some the "
+            "alternative to training is counselling" in r.reason)
+
+
+def test_other_ways_to_write_a_role_are_not_counted_among_the_other_columns():
+    """Before: "None of the 3 other columns moves with won_lottery", one of them the hours."""
+    df = _lottery(np.random.default_rng(1), effect=1.0)[
+        ["age", "female", "won_lottery", "attended", "math"]]
+    df["hours"] = np.where(df.attended == 1, 3 + df.age % 4, 0)
+    df["result"] = np.where(df.math.isna(), None, np.where(df.math > 55, "passed", "failed"))
+    art = {}
+    r = _run(df, ["won_lottery"], art=art, **DECLARED)
+    assert r.status == "credible" and "None of the 2 other columns moves" in r.reason, r.reason
+    assert not {m["name"] for m in art["moved"]} & {"hours", "result", "result = passed"}
+    r = _run(df.drop(columns="math"), ["won_lottery"], treatment="attended",
+             outcomes=["result = passed"])
+    assert r.status == "credible" and "None of the 2 other columns moves" in r.reason, r.reason
+
+
+def test_outcomes_in_words_can_be_declared():
+    """Before: with all three outcomes declared "won_lottery differs from one result to another"."""
+    rng = np.random.default_rng(3)
+    df = _lottery(rng, effect=1.0)[["age", "won_lottery", "attended", "math"]]
+    df["result"] = np.where(rng.normal(size=1200) + 1.2 * df.attended > 0.6, "passed", "failed")
+    works = rng.normal(size=1200) + 1.2 * df.attended > 0.9
+    df["status"] = np.where(works, "employed", rng.choice(["student", "idle"], 1200))
+    asked = {"treatment": "attended", "outcomes": ["math", "result = passed", "status = employed"]}
+    r = _run(df, ["won_lottery"], **asked)
+    assert r.status == "credible" and "age does not move with won_lottery" in r.reason, r.reason
+    r = _run(df, ["won_lottery"], **asked | {"outcomes": ["math", "result = passed"]})
+    assert r.status == "inconclusive" and "from one status to another" in r.reason
+    assert "If status is a consequence of attended, declare it as an outcome" in r.reason
 
 
 def test_a_strong_first_stage_from_a_handful_of_states_says_what_is_missing():

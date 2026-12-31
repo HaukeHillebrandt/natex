@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from natex.data.levels import made_from, same_category
 from natex.estimate.iv2sls import (
     _WEAK_F_THRESHOLD,
     IVEstimate,
@@ -114,6 +115,7 @@ class Check:
     gaps: bool  # about whether the column is reported at all
     values: np.ndarray
     relation: Relation
+    words: bool = False  # do the values only number the texts of the column?
 
 
 @dataclass
@@ -132,6 +134,7 @@ class Pair:
     relation: Relation  # of the instruments with the outcome
     t_flag: bool  # is the treatment a yes/no column?
     y_flag: bool
+    alpha: float  # the intervals leave out the truth in this share of tables
     problem: str | None = None  # why these rows cannot answer
     q: float = _NAN  # Anderson-Rubin p, corrected for all pairs
     outcome_step: float = _NAN  # what one step of the instruments does to the outcome
@@ -140,8 +143,12 @@ class Pair:
     excess: str | None = None  # "impossible" or "unlikely": every compatible effect is that large
     checked: dict[str, Relation] = field(default_factory=dict)  # every other variable
     related: dict[str, float] = field(default_factory=dict)  # those that move too, corrected p
-    checked_columns: list[str] = field(default_factory=list)  # the same two by table column
+    # The same by table column. Of yes/no columns that nobody has together with the treatment,
+    # rivals move the way it does, and people give up what stands in ``instead`` for it.
+    checked_columns: list[str] = field(default_factory=list)
     related_columns: dict[str, float] = field(default_factory=dict)
+    rivals: dict[str, float] = field(default_factory=dict)
+    instead: dict[str, float] = field(default_factory=dict)
     untested_columns: list[str] = field(default_factory=list)  # known for too few rows
 
     @property
@@ -276,6 +283,25 @@ def _is_copy(a: np.ndarray, b: np.ndarray, bands: bool = False) -> bool:
     return bool(abs(stats.spearmanr(a, b)[0]) > _COPY)
 
 
+def _restates(check: Check, role: np.ndarray) -> bool:
+    """Does a column only say the treatment or the outcome again, in finer or coarser words?"""
+    if not check.words:
+        return _is_copy(check.values, role, bands=True)
+    known = np.isfinite(check.values) & np.isfinite(role)
+    words = check.values[known]  # each of them has to fill one stretch along the role
+    words = words[np.lexsort((words, role[known]))]
+    return bool(np.count_nonzero(np.diff(words)) < np.unique(words).size)
+
+
+def _never_both(a: np.ndarray, b: np.ndarray) -> bool:
+    """Are these two yes/no columns that nobody has together, and not just a yes and its no?"""
+    if not (is_flag(a) and is_flag(b)):
+        return False
+    a, b = a[np.isfinite(a + b)], b[np.isfinite(a + b)]
+    expected = a.sum() * b.mean() if b.size else 0.0
+    return bool(expected >= 5 and not a @ b and not _is_copy(a, b))
+
+
 def _stage(treatment: str, columns: dict[str, np.ndarray], t: np.ndarray, codes: np.ndarray,
            strata: np.ndarray | None) -> FirstStage:
     """How strongly the instruments in ``columns`` move the treatment ``t``."""
@@ -294,14 +320,16 @@ def _stage(treatment: str, columns: dict[str, np.ndarray], t: np.ndarray, codes:
 
 
 def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: np.ndarray,
-          strata: np.ndarray | None, within: str | None, relation: Relation) -> Pair:
+          strata: np.ndarray | None, within: str | None, relation: Relation,
+          alpha: float = ALPHA) -> Pair:
     """The effect of one treatment on one outcome, and what it would take to explain it away."""
     ok, m, absorbed = complete(strata, y, t, stage.x, stage.z)
     full = np.full((y.size, m.shape[1]), np.nan)
     full[ok] = m
-    est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], cluster=group, absorbed=absorbed)
+    est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], alpha=alpha, cluster=group,
+                  absorbed=absorbed)
     pair = Pair(stage.treatment, outcome, full[:, 0], full[:, 1], full[:, 3:], group, absorbed,
-                stage, est, relation, is_flag(t), is_flag(y))
+                stage, est, relation, is_flag(t), is_flag(y), alpha)
     pair.problem = _shortfall(pair, m, within)
     if pair.problem or not np.isfinite(est.tau):
         return pair
@@ -316,7 +344,7 @@ def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: 
                       np.unique(group[ok], return_inverse=True)[1], 1, absorbed)
     if fit is not None:
         effect = float(fit.b[0, 0])
-        reach = float(stats.t.ppf(1 - ALPHA / 2, fit.dof)) * fit.se(np.ones(1), np.ones(1))
+        reach = float(stats.t.ppf(1 - alpha / 2, fit.dof)) * fit.se(np.ones(1), np.ones(1))
         pair.outcome_step = effect * stage.step
         pair.explains_away = max(abs(effect) - reach, 0.0) * stage.step
     return pair
@@ -404,7 +432,7 @@ def study_instruments(
         if columns:
             stages.append(_stage(t, columns, values[t], codes, strata))
     stages.sort(key=lambda s: (-abs(np.nan_to_num(s.relation.r)), s.treatment))
-    pairs = []
+    asked = []
     for stage in [s for s in stages if s.weakness is None][:MAX_TREATMENTS]:
         t = values[stage.treatment]
         for outcome in outcomes:
@@ -414,10 +442,16 @@ def study_instruments(
             moved = relate(y, stage.z, codes, strata)
             if (outcome not in treatments or is_flag(t) and not is_flag(y)
                     or not abs(moved.r) >= abs(stage.relation.r)):
-                pairs.append(_pair(stage, outcome, t, y, codes, strata, within, moved))
-    for pair, q in zip(pairs, benjamini_hochberg([
-            _NAN if p.problem else p.estimate.ar_p for p in pairs]), strict=True):
-        pair.q = float(q)
+                asked.append((stage, outcome, t, y, codes, strata, within, moved))
+    pairs = [_pair(*question) for question in asked]
+    q = benjamini_hochberg([_NAN if p.problem else p.estimate.ar_p for p in pairs])
+    # The most striking pair is quoted, so its interval has to allow for all that were tried. At
+    # this level (Benjamini and Yekutieli 2005) it leaves out "no effect" exactly where q does.
+    alpha = ALPHA * max(int((q <= ALPHA).sum()), 1) / max(int(np.isfinite(q).sum()), 1)
+    if alpha < ALPHA:
+        pairs = [_pair(*question, alpha) for question in asked]
+    for pair, value in zip(pairs, q, strict=True):
+        pair.q = float(value)
     silent = {*instruments, unit, within, *(c for name in pool for c in levels[name].labels)}
     texts = {str(c): pd.factorize(df[c])[0][rows] for c in df.columns
              if c not in silent and not pd.api.types.is_numeric_dtype(df[c])}
@@ -453,7 +487,7 @@ def _checks(
     for name, ids in texts.items():
         if 2 * (np.unique(ids).size - 1) <= ids.size:  # names that repeat
             x = np.where(ids < 0, np.nan, ids)
-            out[f"{name} (any pattern)"] = Check(name, False, x, alike(x, z, codes, strata))
+            out[f"{name} (any pattern)"] = Check(name, False, x, alike(x, z, codes, strata), True)
     return out
 
 
@@ -466,33 +500,52 @@ def _check_other_columns(
 
     Whether a column is reported at all counts as a column of its own, also for
     the outcome at hand: a lottery that decides who answers the survey is not
-    harmless.
+    harmless. A column that only restates the treatment or the outcome is no
+    other column. One that nobody has together with the treatment cannot be its
+    consequence, whether it was declared as an outcome or not.
     """
     found: dict[tuple, dict[str, Check]] = {}
     restated: dict[tuple[str, str], bool] = {}
+    columns = {*texts, *(v.source for v in table.variables)}
+    known = same_category(known, columns)
     for pair in pairs:
         names = pair.stage.names
         key = (*names, pair.treatment if any(n.endswith(OTHER_ROWS) for n in names) else "")
         if key not in found:
             found[key] = _checks(table, texts, pair.stage.z, pair.group, strata, rows, silent)
-        own = {pair.treatment, pair.outcome}
-        checks = {name: c for name, c in found[key].items()
-                  if c.column not in own | known or c.gaps and c.column in own}
-        pair.checked = {name: c.relation for name, c in checks.items()}
+        t, source = values[pair.treatment], made_from(pair.treatment, columns)
+        own = {pair.treatment, *same_category({pair.outcome}, columns)}
+        checks, apart = {}, set()
+        for name, c in found[key].items():
+            mine = c.column in own or name == pair.treatment or c.words and c.column == source
+            if not c.gaps and _never_both(c.values, t):
+                apart.add(name)
+            elif mine and not c.gaps or c.column in known - own:
+                continue
+            elif c.relation.p <= ALPHA and not c.gaps:
+                for role in (pair.treatment, pair.outcome):
+                    if (name, role) not in restated:
+                        restated[name, role] = _restates(c, values[role])
+                if restated[name, pair.treatment] or restated[name, pair.outcome]:
+                    continue
+            checks[name] = c
         q = dict(zip(checks, benjamini_hochberg([c.relation.p for c in checks.values()]),
                      strict=True))
         for name in sorted(q, key=lambda name: (q[name], name)):
-            c = checks[name]
             if not q[name] <= ALPHA:
                 continue
-            for role in own:
-                if (name, role) not in restated:
-                    restated[name, role] = _is_copy(c.values, values[role], bands=True)
-            if not any(restated[name, role] for role in own):
+            c, moved = checks[name], pair.related_columns
+            what = f"whether {c.column} is reported" if c.gaps else c.column
+            if name in apart:
+                m = complete(strata, c.values, t, pair.stage.x)[1]
+                along = (m[:, :2] - m[:, :2].mean(axis=0)).T @ m[:, 2]
+                what, moved = name, pair.rivals if along[0] * along[1] > 0 else pair.instead
+            if name != pair.outcome or moved is pair.rivals:
                 pair.related[name] = float(q[name])
-                what = f"whether {c.column} is reported" if c.gaps else c.column
-                pair.related_columns.setdefault(what, float(q[name]))
-        others = [c for c in checks.values() if c.column not in own]
+                moved.setdefault(what, float(q[name]))
+        pair.checked = {name: c.relation for name, c in checks.items() if name != pair.outcome}
+        others = [c for name, c in checks.items()
+                  if c.column not in {*own, source} and name not in pair.instead]
         pair.checked_columns = list(dict.fromkeys(
             c.column for c in others if np.isfinite(c.relation.p)))
         pair.untested_columns = list(dict.fromkeys(
@@ -501,7 +554,7 @@ def _check_other_columns(
 
 def one_by_one(pair: Pair) -> dict[str, IVEstimate]:
     """What every instrument says on its own."""
-    return {name: iv_2sls(pair.y, pair.t, pair.z[:, [j]], cluster=pair.group,
+    return {name: iv_2sls(pair.y, pair.t, pair.z[:, [j]], alpha=pair.alpha, cluster=pair.group,
                           absorbed=pair.absorbed)
             for j, name in enumerate(pair.stage.names)}
 
@@ -539,7 +592,7 @@ def hold_fixed(pair: Pair, others: pd.DataFrame, strata: np.ndarray | None) -> I
             break
     held[:, held.std(axis=0) < 1e-4 * spread] = 0.0  # nothing left but rounding
     return iv_2sls(held[:, 0], held[:, 1], held[:, 2: 2 + k], controls=held[:, 2 + k:],
-                   cluster=pair.group[ok], absorbed=absorbed)
+                   alpha=pair.alpha, cluster=pair.group[ok], absorbed=absorbed)
 
 
 def binned(
