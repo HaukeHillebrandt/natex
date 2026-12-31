@@ -107,6 +107,11 @@ _NO_ID = {
     "acid", "amid", "arid", "bid", "covid", "did", "fluid", "grid", "humid", "hybrid", "invalid",
     "kid", "lid", "lipid", "liquid", "mid", "morbid", "pyramid", "rapid", "skid", "solid", "valid",
 }
+# 99, 98 to 96, 88, 77 and 66, the same with more digits, 6 to 9 alone, and 99.9 or 99.99.
+_NO_ANSWER = np.array([6, 7, 8, 9, *(10.0**d - k for d in range(2, 11) for k in (1, 2, 3, 4)),
+                       *(c * (10**d - 1) // 9 for d in range(2, 11) for c in (6, 7, 8)),
+                       *(10.0**d - k for d in (2, 3, 4) for k in (0.1, 0.01)), 99991231]).round(3)
+_NO_DATE = (1900.0, 1970.0, 2099 + 364 / 365)  # 1900-01-01, 1970-01-01 and 2099-12-31
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
 _NAMED_PERIODS = {
     "baseline": 0, "pre": 0, "pretest": 0, "midline": 1, "post": 1, "posttest": 1, "endline": 2,
@@ -195,12 +200,16 @@ def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
-    """Datetimes -> decimal years (2020.5 = 2 July 2020); NaT -> NaN."""
+    """Datetimes -> decimal years (2020.5 = 2 July 2020); NaT and dates for "never" -> NaN."""
     year = d.dt.year.to_numpy(dtype=float)
     day = d.dt.dayofyear.to_numpy(dtype=float) - 1.0
     leap = d.dt.is_leap_year.to_numpy()
     out = year + day / np.where(leap, 366.0, 365.0)
-    out[d.isna().to_numpy()] = np.nan
+    out[d.isna().to_numpy() | (year < 1000) | (year > 2300)] = np.nan  # 9999-12-31 says never
+    told = out[np.isfinite(out) & ~np.isin(out, _NO_DATE)]
+    for never in _NO_DATE if told.size else ():
+        if np.abs(told - never).min() >= np.ptp(told) > 0:
+            out[out == never] = np.nan
     return out
 
 
@@ -507,7 +516,8 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
         text = text.str.replace(",", "", regex=False)
     else:
         text = text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
-    return pd.to_numeric(text, errors="coerce").to_numpy(dtype=float, na_value=np.nan) * factor
+    x = pd.to_numeric(text, errors="coerce").to_numpy(dtype=float, na_value=np.nan) * factor
+    return np.where(_no_answer(s.name, x), np.nan, x)
 
 
 def _time_words(name: str) -> str | None:
@@ -723,14 +733,104 @@ def code_text(x: np.ndarray) -> pd.Series:
     return pd.Series(x, dtype=object).map("{:.0f}".format, na_action="ignore")
 
 
+def _no_answer(name: str, x: np.ndarray) -> np.ndarray:
+    """Rows in which a number means "no answer": -999 in a column of wages, 99 beside 0 to 20
+    years of school, 7 and 9 beside 1 (yes) and 2 (no).
+
+    Such numbers look like it (:data:`_NO_ANSWER`, or -1 to -9), stand in three rows or more and
+    lie far outside all others: by three times their range, or half of it for 9999 and more.
+    Where nothing else is below 0 even -99 is far enough, but -1 to -9 may belong to the answers
+    (:func:`_below_zero`), and so may 6 to 9 above a scale from 0 or 1 to at most 7
+    (:func:`_whole_scale`). One row will do for -999 below 0, or 999 at ten times the range.
+    Equal numbers in rows that follow each other count once, for they may come from one home.
+    Codes that name things have no such numbers, and weeks or waves none of one digit.
+    """
+    seen = x[np.isfinite(x)]
+    change = np.diff(seen)
+    if change.min(initial=0) < 0 < change.max(initial=0):  # else the table is sorted by it
+        seen = seen[np.append(True, change != 0)]
+    v, count = np.unique(seen, return_counts=True)
+    small = (v < 0) & (v > -10) & (v % 1 == 0)
+    looks = small | np.isin(np.abs(v).round(3), _NO_ANSWER)
+    if looks.all() or not looks.any() or is_code(name, x):
+        return np.zeros(x.size, dtype=bool)
+    low, high = min(v[~looks][0], v[v > 0].min(initial=np.inf)), v[~looks][-1]
+    timed = low < 100 and _time_words(name) is not None  # weeks 0, 1, 2, 9, but no year -9
+
+    def far(u: float) -> bool:
+        if 0 < u < 10:
+            return not timed and _whole_scale(u, v, count, low, high)
+        return max(u - high, low - u) >= (3 if abs(u) < 1000 else 0.5) * (high - low) > 0
+
+    for u in v[v > high]:
+        if far(u):
+            break
+        high = u  # 99 after 98: one more answer
+    inside = (v >= low) & (v <= high)
+    if low >= 0 and small.any() and (
+            timed or not _below_zero(-v[small][::-1], count[small][::-1], v[inside], count[inside])):
+        low = v[small][0]
+    for u in v[v < low][::-1] if low < 0 else ():
+        if far(u):
+            break
+        low = u
+    gap = np.maximum(v - high, low - v)
+    sure = (np.abs(v) >= 100) & ((gap >= 10 * (high - low)) | (v < 0) & (low >= 0))
+    return np.isin(x, v[(gap > 0) & (sure | (count[gap > 0].sum() >= 3))])
+
+
+def _whole_scale(u: float, v: np.ndarray, count: np.ndarray, low: float, high: float) -> bool:
+    """Do 6 to 9, from ``u`` on, mean "no answer" above the answers ``low`` to ``high``?
+
+    Yes, if these are all numbers from 0 or 1 to at most 7, and if so many rows lie on both sides
+    of the gap that it is no accident. If only one number is missing, as 6 between 5 and 7, there
+    have to be two such numbers.
+    """
+    scale, codes = v[(v >= low) & (v <= high)], v > high
+    rows = np.sqrt(float(count[v == high].sum() * count[codes].sum()))
+    return low in (0, 1) and low < high <= 7 and (u - high - 1) * rows >= 25 and (
+        u - high > 2 or codes.sum() > 1) and np.array_equal(scale, np.arange(low, high + 1))
+
+
+def _below_zero(codes: np.ndarray, often: np.ndarray, v: np.ndarray, count: np.ndarray) -> bool:
+    """Do -1 to -9 (here ``codes`` 1 to 9) mean "no answer" beside the answers ``v`` >= 0?
+
+    Yes, if two or more numbers are missing between them, though many rows lie on both sides and
+    the answers have no such gap or are much rarer each (-9 beside 0 to 10, or beside wages). Or
+    if only one is missing, below a short scale without a gap (-1 beside 1 to 4). Or if they are
+    five times as frequent as the usual number from 1 to 9 in a column that goes beyond 10. Or if
+    the last of them is far away, some between are missing and it is no rarer than -1 (-1, -2 and
+    -4 beside 0 and 1). -2 to 2 are answers, and so is what most rows have.
+    """
+    if often.sum() < 3 or often.sum() > count.sum() or v.size == 1 or np.array_equal(codes, v):
+        return False
+    step = np.diff(v).min()
+    whole = v.size == round((v[-1] - v[0]) / step) + 1
+    gap = v[0] + codes[0] - step
+    beside = count[v < v[0] + gap].sum()  # as far above the lowest answer as the gap is wide
+    if gap >= 2 * step and often.sum() * beside >= 100 and (
+            whole or often.mean() >= 3 * np.median(count)):
+        return True
+    if gap >= step and whole and v[-1] <= 10 and 3 * often.mean() <= count.mean():
+        return True
+    if v[-1] > 10:
+        near = (v > 0) & (v < 10)
+        usual = 0 if step >= 100 else np.median(count[near if near.any() else v > 0])
+        return bool(often.mean() >= max(3, 5 * usual))
+    return codes[-1] >= 3 * v[-1] and codes.size < codes[-1] and often[-1] >= max(5, often[0])
+
+
 def blanks_missing(s: pd.Series) -> pd.Series:
     """Cells that hold no value as missing: empty ones, "..", "-", "*", "n.a." or "missing".
 
     In a column of numbers or dates this goes for up to five words, such as "unknown" and
     "refused". Signs that are the answers stay: + and -, or * and **.
     """
-    if pd.api.types.is_numeric_dtype(s) or pd.api.types.is_datetime64_any_dtype(s):
+    if pd.api.types.is_datetime64_any_dtype(s) or pd.api.types.is_bool_dtype(s):
         return s
+    if pd.api.types.is_numeric_dtype(s):
+        none = _no_answer(s.name, s.to_numpy(dtype=float, na_value=np.nan))
+        return s.where(~none) if none.any() else s
     text = s.astype("string").str.strip()
     there = text.notna().to_numpy()
     none = text.str.fullmatch(_NOTHING, case=False).fillna(False).to_numpy(dtype=bool)
@@ -869,7 +969,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             out[name], read_as[str(name)] = when, "date"
             continue
         if pd.api.types.is_numeric_dtype(s):
-            x = s.to_numpy(dtype=float, na_value=np.nan)
+            out[name], x = s, s.to_numpy(dtype=float, na_value=np.nan)
         elif (x := parse_numbers(s, comma)) is not None:
             words = {str(c).strip(): v for c, v in zip(s, x, strict=True) if np.isfinite(v)}
             words = [f"{c} is {v:g}" for c, v in sorted(words.items(), key=lambda w: w[1])
@@ -894,7 +994,10 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     gaps: dict[str, list[str]] = {}
     for name in df.columns:
         lost = pd.isna(categories.get(str(name), out[name])).to_numpy() & df[name].notna().to_numpy()
-        cells = df[name][lost].astype(str).str.strip().value_counts().index if lost.any() else []
+        cells = df[name][lost]
+        if pd.api.types.is_numeric_dtype(cells):  # -999, not -999.0
+            cells = cells.map(lambda u: np.format_float_positional(u, trim="-"))
+        cells = cells.astype(str).str.strip().value_counts().index if lost.any() else []
         for cell in [c for c in cells if c][:3]:
             gaps.setdefault(cell, []).append(str(name))
     read_as |= {f"{cell!r} in {any_of(where)}": "missing" for cell, where in gaps.items()}

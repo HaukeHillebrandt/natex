@@ -25,6 +25,7 @@ from natex.survey.registry import DeclaredInputs
 from natex.survey.runner import survey
 from natex.sweep.columns import build_table
 from natex.sweep.runner import _cutoffs
+from survey_helpers import run_family
 
 
 def _messy(n=60):
@@ -446,6 +447,111 @@ def test_marks_for_no_value_do_not_hide_numbers_or_dates(mark):
     assert read_as == {"gdp": "number", "ended": "date", f"{mark!r} in gdp or ended": "missing"}
     kinds = {v.key: v.kind for v in build_table(df).variables}
     assert (kinds["gdp"], kinds["ended"], kinds["gdp is reported"]) == ("numeric", "time", "binary")
+
+
+def _whole(low, high, n=600, digits=0, seed=0):
+    return np.round(np.random.default_rng(seed).uniform(low, high, n), digits)
+
+
+@pytest.mark.parametrize("name, answers, codes", [
+    ("wage", _whole(10, 40, digits=2), [-999]), ("wage", _whole(3, 40, digits=2), [-9, -8]),
+    ("wage", np.append(_whole(3, 40, digits=2), [0] * 90), [-1]),
+    ("income", _whole(0, 200_000, digits=-3), [-1, -2, -4, -5]),
+    ("income", _whole(0, 60_000, digits=-2), [99_998, 99_999]),
+    ("change", _whole(-50, 80), [-999]), ("score", _whole(0, 100), [-1]),
+    ("schooling", _whole(0, 20), [97, 98, 99]), ("weight", _whole(80, 400), [7777, 9999]),
+    ("wind", _whole(0, 60, digits=1), [999.9]), ("rain", _whole(0, 9, digits=2), [99.99]),
+    ("treated", _whole(0, 1), [9]), ("works", _whole(0, 1), [-5, -4, -2, -1]),
+    ("smokes", _whole(1, 2), [7, 9]), ("lives", _whole(1, 2), [6, 7, 8]),
+    ("voted", _whole(1, 2), [-1]), ("trusts", _whole(1, 4), [-2, -1]),
+    ("agrees", _whole(1, 5), [8, 9]), ("agrees", _whole(1, 5), [7, 8, 9]),
+    ("agrees", _whole(1, 5), [-9, -8]), ("likes", _whole(1, 7), [-9, -8, -1]),
+    ("trust", _whole(0, 10), [77, 88, 99]), ("trust", _whole(0, 10), [-5]),
+    ("year", _whole(1990, 2020), [9999]), ("year", _whole(1990, 2020), [-9]),
+    ("week", _whole(0, 12), [99]),
+    ("closed", np.resize([20150131, 20150210, 20160305], 600), [99991231])])
+def test_numbers_that_mean_no_answer_are_missing(name, answers, codes):
+    """Surveys write -999, 99 or 9 for "no answer". As an outcome 6% of such rows hid an effect
+    of one standard deviation, and as a running variable they hid the cutoff."""
+    x = answers.copy()
+    x[::17] = np.resize(codes, x[::17].size)
+    out, read_as = typed_frame(pd.DataFrame({name: x}))
+    gone = np.zeros(x.size, dtype=bool)
+    gone[::17] = True
+    np.testing.assert_array_equal(out[name].isna(), gone)
+    assert {f"'{c}' in {name}" for c in codes[:3]} <= {
+        how for how, what in read_as.items() if what == "missing"}
+    assert typed_frame(out)[1] == {}
+    kinds = [v.key for v in build_table(pd.DataFrame({name: x})).variables]
+    assert f"{name} is reported" in kinds
+    mixed = pd.Series(x).astype(str)
+    mixed[1::17] = ".."  # one mark makes the whole column a text
+    gone[1::17] = True
+    out, _ = typed_frame(pd.DataFrame({name: mixed}))
+    np.testing.assert_array_equal(out[name].isna(), gone)
+
+
+@pytest.mark.parametrize("never", ["9999-12-31", "0001-01-01", "1900-01-01", "1970-01-01", "2099-12-31"])
+@pytest.mark.parametrize("stamps", [True, False])
+def test_a_date_that_means_never_is_missing(never, stamps):
+    """Databases write 9999-12-31 for a contract without an end. It made a clock to the year 10,000."""
+    ended = pd.Series(pd.date_range("2001-01-01", periods=300, freq="20D").strftime("%Y-%m-%d"))
+    ended[::7] = never
+    if stamps:
+        ended = pd.to_datetime(ended, format="%Y-%m-%d")
+    df = pd.DataFrame({"ended": ended, "y": np.arange(300.0)})
+    out, read_as = typed_frame(df)
+    assert out["ended"].isna().tolist() == (np.arange(300) % 7 == 0).tolist()
+    assert read_as == {"ended": "date", f"'{never.lstrip('0' * stamps)}' in ended": "missing"}
+    assert next(c for c in profile(df).columns if c.name == "ended").is_time_like
+    born = pd.DataFrame({"born": pd.date_range("1900-01-01", "1999-12-31", periods=300).normalize()})
+    assert typed_frame(born)[0]["born"].notna().all()  # some people were born on that day
+
+
+@pytest.mark.parametrize("family, column", [("did", "income"), ("rdd", "income"), ("rdd", "score")])
+def test_an_effect_is_found_beside_numbers_that_mean_no_answer(family, column):
+    """With -999 in 6% of the rows "no outcome clearly moved" at a rule that adds 1.5 standard
+    deviations, and a cutoff was "described as well by a steep smooth curve"."""
+    rng = np.random.default_rng(0)
+    if family == "did":
+        u, t = np.divmod(np.arange(480), 16)
+        on = (u < 10) & (t >= 8)
+        df = pd.DataFrame({"state": [f"s{i}" for i in u], "year": 2000 + t})
+    else:
+        df = pd.DataFrame({"score": rng.uniform(0, 100, 600).round(1)})
+        on = df["score"] >= 60
+    df = df.assign(law=on * 1, income=(400 + 40 * (1.5 * on + rng.normal(size=len(df)))).round())
+    df.loc[rng.random(len(df)) < 0.06, column] = -999
+    r = run_family(df, family)
+    assert r.status == "credible"
+    assert r.key_numbers["effect"] == pytest.approx(60, abs=25)
+
+
+@pytest.mark.parametrize("name, values, often", [
+    ("age", range(18, 100), 7), ("points", range(101), 6), ("rooms", range(1, 10), 60),
+    ("hours", [*range(61), 99], 9), ("price", [*range(1, 301), 999], 3),
+    ("price", [*np.arange(5, 40, 0.07), 99.99], 3), ("profit", [*range(-50, 500, 3), -99], 3),
+    ("goals", range(-3, 6), 60), ("side", [-1, 1], 300), ("leaning", [-2, -1, 1, 2], 150),
+    ("leaning", [-2, -1, 1, 2], [20, 40, 200, 180]), ("trend", [-1, 0, 1], [500, 90, 10]),
+    ("celsius", range(-9, 30), 15), ("celsius", range(-9, 2), 50), ("tilt", [-2, 0, 2], 90),
+    ("angle", [-5, 0, 5, 10], 90), ("degrees", [-5, 0, 10, 20], 90), ("dose", [0, 1, 3, 9], 90),
+    ("change", [-4, -1, 0, 1], [2, 9, 60, 30]), ("change", [-8, -5, -3, *range(15, 400, 11)], 1),
+    ("change", [-66, *range(3, 900)], 1), ("change", range(-2, 4), 90),
+    ("change", [*range(-9, 3), 14], [90] * 9 + [40, 9, 9, 9]),
+    ("margin", [*range(-9, 0), *range(1, 31)], 9), ("delay", range(-9, 60), 9),
+    ("week", [0, 1, 2, 4, 8], 90), ("event_time", range(-9, 10), [90] * 9 + [9] * 10),
+    ("store", [*range(1, 10), 99], 60), ("grade", [4, 5, 9], 200), ("never", [0, 99], 300)])
+def test_numbers_that_only_look_like_no_answer_stay(name, values, often):
+    x = np.random.default_rng(0).permutation(np.repeat(np.array(values, dtype=float), often))
+    out, read_as = typed_frame(pd.DataFrame({name: x}))
+    assert out[name].notna().all() and "missing" not in read_as.values()
+
+
+def test_a_home_of_eight_people_is_an_answer():
+    """Nobody lives in a home of six or seven, but all eight rows of the last one are one home."""
+    sizes = np.repeat([1, 2, 3, 4, 5, 8], [9, 30, 24, 20, 12, 1])
+    people = np.concatenate([[k] * k for k in np.random.default_rng(0).permutation(sizes)])
+    assert typed_frame(pd.DataFrame({"persons": people}))[0]["persons"].notna().all()
 
 
 def test_signs_and_words_that_are_answers_stay():
