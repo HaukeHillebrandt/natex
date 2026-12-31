@@ -22,9 +22,10 @@ def _panel(rng, starts=(10,), n=20, periods=20, effect=0.0, noise=0.5, trend=0.0
     return Y, first
 
 
-def _judge(Y, first, seed=0, draws=99, periods=None, **more) -> SyntheticControls:
+def _judge(Y, first, seed=0, draws=99, periods=None, place=None, **more) -> SyntheticControls:
     periods = np.arange(Y.shape[1]) if periods is None else periods
-    return SyntheticControls({"y": Y, **more}, first, periods, np.random.default_rng(seed), draws)
+    return SyntheticControls({"y": Y, **more}, first, periods, np.random.default_rng(seed), draws,
+                             place)
 
 
 def _checks(c: SyntheticControls) -> dict:
@@ -171,6 +172,49 @@ def test_all_other_assignments_are_tried_when_there_are_few():
     assert a.p_value == b.p_value == pytest.approx(1 / 42)
 
 
+@pytest.mark.parametrize("effect", [0.0, 4.0])
+def test_a_boom_in_one_region_is_no_effect_among_its_own_units(effect):
+    """Five of the twelve units of one region are treated, and the whole region booms at the same
+    time. A mix from everywhere takes the boom for the effect; inside the region it cancels."""
+    Y, first = _panel(np.random.default_rng(0), (10,) * 5, n=36, effect=effect)
+    region = np.arange(36) // 12
+    Y[:12, 10:] += 4.0
+    everywhere, inside = _judge(Y, first), _judge(Y, first, place=region)
+    assert everywhere.effects["y"].effect > 2.5 + effect
+    e, d = inside.effects["y"], inside.look("y")
+    assert e.effect == pytest.approx(effect, abs=0.7)
+    assert e.p_value <= 0.05 if effect else e.p_value > 0.1
+    assert e.n_donors == 7 and d["weights"].sum() == pytest.approx(1.0)
+    assert not d["weights"][12:].any() and np.isnan(d["unit_effects"][12:]).all()
+    assert d["comparison"] == pytest.approx(Y[5:12].mean(axis=0))
+
+
+def test_dates_are_handed_to_units_of_the_same_place_only():
+    """Two units of one place start in period 8, one of another in period 12. A third place has a
+    treated unit and one other: nothing to mix. A fourth has nobody with the policy."""
+    place = np.repeat(np.arange(4), (6, 6, 2, 6))
+    first = np.full(20, np.inf)
+    first[[0, 1, 6, 12]] = 8, 8, 12, 9
+    c = _judge(_panel(np.random.default_rng(0), (), n=20)[0], first, place=place)
+    s = c.series["y"]
+    assert s.who.tolist() == [0, 1, 6] and np.flatnonzero(s.donor).tolist() == list(range(12))
+    stand_ins = np.array([c._stand_ins(s, order) for order in c.sets])
+    assert (place[stand_ins] == [0, 0, 1]).all()
+    assert len(np.unique(np.sort(stand_ins[:, :2]), axis=0)) == 15  # pairs out of six
+    assert np.unique(stand_ins[:, 2]).size == 6
+
+
+def test_a_place_with_two_donors_can_be_checked_as_well():
+    """Without its main donor a unit has one left, and that is compared all the same."""
+    Y, first = _panel(np.random.default_rng(0), (10, 10, 10), n=20, effect=5.0)
+    place = np.repeat([0, 1], (4, 16))
+    place[2] = 1  # units 0, 1 with unit 3 and one more, unit 2 with fifteen others
+    place[19] = 0
+    d = _judge(Y, first, place=place).look("y")
+    assert {name: passed for name, passed, _ in d["checks"]}["no single donor"]
+    assert np.flatnonzero(d["weights"][place == 0]).size == 2
+
+
 def test_too_few_units_give_an_effect_but_no_p_value():
     Y, first = _panel(np.random.default_rng(8), n=5, effect=5.0, noise=0.2)
     e = _judge(Y, first).effects["y"]
@@ -189,6 +233,9 @@ def test_two_untreated_units_are_the_minimum():
     Y, first = _panel(np.random.default_rng(10), (10,) * 5, n=6, effect=5.0)
     e = _judge(Y, first).effects["y"]
     assert np.isnan(e.effect) and "fewer than two units without the policy" in e.reason
+    Y, first = _panel(np.random.default_rng(10), (10,) * 5, n=20, effect=5.0)
+    e = _judge(Y, first, place=np.arange(20) > 5).effects["y"]  # one in the place of the treated
+    assert np.isnan(e.effect) and "fewer than two units without the policy" in e.reason, e.reason
 
 
 def test_the_checks_pass_for_a_clean_effect():

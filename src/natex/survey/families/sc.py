@@ -31,6 +31,7 @@ from natex.survey.families.did import (
     no_outcome_left,
     not_compared,
     outcomes_for,
+    place_of_units,
     read_setting,
     separated,
     setting_table,
@@ -77,6 +78,7 @@ class Result:
     flag: Variable | None = None
     controls: SyntheticControls | None = None
     names: np.ndarray | None = None
+    within: str | None = None  # units are only mixed with others of the same value of it
     lead: dict | None = None  # arrays for the figure, once examined
 
     @property
@@ -91,7 +93,8 @@ class Result:
         return bool(self.corrected_p <= SC_ALPHA)
 
     def row(self) -> dict:
-        hidden = ("n_started", "reachable_p", "variable", "flag", "controls", "names", "lead")
+        hidden = ("n_started", "reachable_p", "variable", "flag", "controls", "names", "within",
+                  "lead")
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
@@ -132,27 +135,32 @@ def _results(
              for k in outcomes}
     first = dates.to_numpy(dtype=float)
     long, n = _long_enough(grids, first, periods), int(np.isfinite(first).sum())
+    place, alone = place_of_units(table, p, dates), ""
+    if place is not None:
+        long &= np.bincount(place[np.isinf(first)], minlength=place.max() + 1)[place] > 1
+        alone = f", or fewer than two {p.unit} values without it in the same {p.within}"
     if 0 < long.sum() < n:
         caveats.append(f"{p.name}: no synthetic control for {n - long.sum()} of its {n} treated "
                        f"units, with fewer than {MIN_BEFORE} periods before the start or none "
-                       "after it")
+                       f"after it{alone}")
     if long.sum() > MAX_TREATED:
         out_of = rng.permutation(np.flatnonzero(long))[MAX_TREATED:]
         first, dates = np.delete(first, out_of), dates.drop(dates.index[out_of])
+        place = place_of_units(table, p, dates)
         grids = {k: np.delete(g, out_of, axis=0) for k, g in grids.items()}
         caveats.append(f"{p.name}: a synthetic control was made for {MAX_TREATED} of the "
                        f"{'other ' if long.sum() < n else ''}{long.sum()}, drawn at random")
-    controls = SyntheticControls(grids, first, periods, rng)
+    controls = SyntheticControls(grids, first, periods, rng, place=place)
     names, out = unit_names(df, p.unit)[dates.index], []
     for k, v in outcomes.items():
         e = controls.effects[k]
-        least = max(smallest_p(dates), 1.0 / (e.n_placebos + 1))
+        least = max(smallest_p(dates, place), 1.0 / (e.n_placebos + 1))
         out.append(Result(
             **base | dict(n_treated=e.n_treated), n_started=n, outcome=v.source,
             n_donors=e.n_donors, n_placebos=e.n_placebos, **show_change(v, e.effect, e.ci),
             misfit_before=show_change(v, e.misfit, e.ci)["effect"], p_value=e.p_value,
             corrected_p=e.p_corrected, reason=e.reason, reachable_p=least, variable=v,
-            flag=table[p.name], controls=controls, names=names))
+            flag=table[p.name], controls=controls, names=names, within=p.within))
     return out, caveats
 
 
@@ -183,6 +191,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
         spread = f" ({LEVEL:.0%} interval {interval})" if np.isfinite(e.ci[0]) else ""
         known = np.isfinite(d["unit_effects"])
         main = np.argsort(-d["weights"], kind="stable")[: int((d["weights"] > 0.01).sum())]
+        others = f"{r.unit} values" + ("" if r.within is None else f" of the same {r.within}")
         r.lead = {
             "row": r.row(), "outcome": v.source, "outcome_scale": v.transform, "time": s.time,
             "unit": r.unit, "effect": e.effect, "ci": e.ci, "checks": d["checks"],
@@ -191,7 +200,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
                         f"{what} {turns}",
             "sentence": f"{capitalized(what)} {turns} in {r.group} ({r.date}). Afterwards "
                         f"{_average(v, table.rows_are)} is {size} there than in the mix of other "
-                        f"{r.unit} values that moved alike before{spread}.",
+                        f"{others} that moved alike before{spread}.",
             "times": d["times"], "treated": d["treated"], "expected": d["synthetic"],
             "comparison": d["comparison"], "dates": d["dates"], "event_time": d["event_time"],
             "gap": d["gap"], "gap_n": d["gap_n"], "placebo_gaps": d["placebo_gaps"],
@@ -278,7 +287,7 @@ def run_sc(
         return FamilyResult("sc", "needs_input", (
             "no column records which units took something up and when; name a treated unit and "
             "the date (treated_unit, t0)"), diagnostics=diagnostics)
-    clean, caveats = separated(policies, df, s.t)
+    clean, caveats = separated(policies, df, s)
     table, results = setting_table(df, s, clean), []
     for p in clean:
         found, more = _results(table, df, s, p, fam_rng.spawn(1)[0])

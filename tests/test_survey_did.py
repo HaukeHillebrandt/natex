@@ -183,14 +183,45 @@ def test_two_states_are_two_states_however_they_are_written(columns):
         assert any("only two values" in c for c in r.diagnostics["caveats"])
 
 
-def test_two_states_that_both_get_the_law_leave_nobody_to_compare_with_in_the_end():
-    """New Jersey first and Pennsylvania three visits later: the gap has no stable level."""
+@pytest.mark.parametrize("visited", [1.0, 0.8])
+def test_two_states_that_both_get_the_law_are_compared_until_the_second_gets_it(visited):
+    """New Jersey first and Pennsylvania three visits later: from then on nobody is left to
+    compare with. A few shops that were not visited in the end counted as "without the law"."""
     d = _shops(np.random.default_rng(1), waves=8)
     late = (d["state"] == "PA") & (d["wave"] >= 1999)
-    r = run_family(d.assign(law=d["law"] | late, staff=d["staff"] + 4.0 * late), "did")
+    d = d.assign(law=d["law"] | late, staff=d["staff"] + 4.0 * late)
+    r = run_family(d.sample(frac=visited, random_state=1).sort_values(["shop", "wave"]), "did")
     k = r.key_numbers
-    assert r.status == "inconclusive" and "only two groups" in r.reason, r.reason
-    assert np.isnan(k["p_value"]) and k["ci_low"] < 4.0 < k["ci_high"]
+    assert r.status == "credible" and k["ci_low"] < 4.0 < k["ci_high"], r.reason
+    assert (k["group"], k["date"], k["n_treated"]) == ("state = NJ", "1996", 20)
+    assert "law: from 1999 on state = PA has it as well, and that time is left out" in (
+        r.diagnostics["caveats"])
+
+
+def test_a_visit_that_was_missed_is_no_later_start():
+    """"Law switches on in New Jersey (1995 to 1997)": it did in 1995, but not every shop was
+    visited then. Nor is Pennsylvania the state with the law if one of its shops has it."""
+    d = _shops(np.random.default_rng(1), waves=6)
+    d.loc[(d["shop"] == "shop59") & (d["wave"] >= 1995), "law"] = 1
+    some = d.sample(frac=0.7, random_state=1).sort_values(["shop", "wave"], ascending=[False, True])
+    for table in (some, some.drop(columns="state")):
+        r = run_family(table, "did")
+        assert r.key_numbers["date"] == "1995" and "1997" not in r.reason, r.reason
+        assert r.key_numbers["group"].startswith("state = NJ" if "state" in table else "shop = ")
+
+
+def test_a_later_start_hidden_by_another_policy_is_a_later_start():
+    """Half of the states get the law in 2003 and half of those in 2008. The second half had
+    subsidies in between, and those years are left out."""
+    state, year = (x.ravel() for x in np.indices((40, 14)))
+    late = (state % 4 == 1)
+    d = pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": 2000 + year,
+                      "law": ((state % 4 == 0) & (year >= 3) | late & (year >= 8)).astype(int),
+                      "subsidy": (late & (year >= 3) & (year < 8)).astype(int)})
+    rng = np.random.default_rng(0)
+    d["wage"] = rng.normal(20, 2, 40)[state] + 2.0 * d["law"] + rng.normal(size=len(d))
+    law = [p for p in run_family(d, "did").diagnostics["pairs"] if p["policy"] == "law"]
+    assert law[0]["date"] == "2003 to 2008", law
 
 
 def test_two_arms_are_not_two_places():
@@ -860,12 +891,16 @@ def test_a_policy_without_an_outcome_to_judge_it_by_is_still_named(family):
                         "nowhere by itself, so there is nothing to compare with")
 
 
-def _counties(seed: int, effect: float, shock: float = 1.0) -> pd.DataFrame:
+def _counties(seed: int, effect: float, shock: float = 1.0, shares=None) -> pd.DataFrame:
     """20 states with 10 counties each. Half of the counties in three states get a law in the
-    same year; every state has good and bad years of its own."""
+    same year, or each decides for itself and ``shares`` tells how many do in every state. The
+    states have good and bad years of their own."""
     rng = np.random.default_rng(seed)
     state, county, year = (x.ravel() for x in np.indices((20, 10, 12)))
-    law = (np.isin(state, rng.permutation(20)[:3]) & (county < 5) & (year >= 6)).astype(int)
+    law = np.isin(state, rng.permutation(20)[:3]) & (county < 5)
+    if shares is not None:
+        law = (rng.random((20, 10)) < np.asarray(shares)[:, None])[state, county]
+    law = (law & (year >= 6)).astype(int)
     wage = (rng.normal(20, 2, (20, 10))[state, county] + rng.normal(0, shock, (20, 12))[state, year]
             + effect * law + rng.normal(size=law.size))
     return pd.DataFrame({"county": [f"c{s:02d}{c}" for s, c in zip(state, county, strict=True)],
@@ -873,22 +908,57 @@ def _counties(seed: int, effect: float, shock: float = 1.0) -> pd.DataFrame:
                          "wage": wage})
 
 
+def test_a_state_that_is_missing_in_the_first_row_is_still_known():
+    """The state of some counties is not recorded in their first year."""
+    d = _counties(4, 1.0)
+    whole = run_family(d, "did").key_numbers
+    d.loc[(d["year"] == 2000) & d["county"].str.endswith(("1", "7")), "state"] = None
+    r = run_family(d, "did")
+    k = r.key_numbers
+    assert (k["n_treated"], k["n_control"]) == (15, 15)
+    assert r.diagnostics["caveats"][-1].endswith("in values of state where all or none have it")
+    assert k["effect"] == pytest.approx(whole["effect"], abs=0.1) and k["p_value"] <= 0.05
+
+
 def test_what_happens_to_a_whole_state_is_not_the_law_of_its_counties():
     """15 counties, but three states: good years are shared by a state. Counting counties, one
     in eight of these tables was "credible" without any effect."""
     for seed in (102, 105, 106, 109):
         r = run_family(_counties(seed, 0.0), "did", seed=seed)
-        assert r.status == "design" and r.key_numbers["n_treated"] == 3, r.reason
-    r = run_family(_counties(4, 1.5), "did")
-    assert r.status == "credible" and r.key_numbers["n_control"] == 20, r.reason
-    assert r.key_numbers["group"] == "part of state = S00, S08 or S13"
-    assert r.key_numbers["ci_low"] < 1.5 < r.key_numbers["ci_high"]
+        assert r.status == "design" and r.key_numbers["n_treated"] == 15, r.reason
+    r = run_family(_counties(4, 1.0), "did")
+    k = r.key_numbers
+    assert r.status == "credible" and (k["n_treated"], k["n_control"]) == (15, 15), r.reason
+    assert "than the units without it in the same state imply" in r.reason
+    assert k["ci_low"] < 1.0 < k["ci_high"]
+
+
+def test_counties_that_mostly_follow_their_state_are_compared_inside_it():
+    """Each county decides for itself, but nearly all do in some states and hardly any in others.
+    Two in five of these tables were "already drifting" without any reason, and with fewer and
+    larger states a third was "significant" at 5%."""
+    shares, results = np.linspace(0.05, 0.95, 20), []
+    for seed in range(12):
+        results.append(run_family(_counties(seed, 0.0, shares=shares), "did", seed=seed))
+    assert [r.status for r in results].count("design") >= 10
+    assert results[0].diagnostics["caveats"][1:] == [
+        "law: more common in some values of state than in others, so every county is compared with "
+        "others of the same state only. Whatever else happened there moved both sides",
+        "law: left out 10 of its 89 treated county values and 30 of the 111 others, in values of "
+        "state where all or none have it"]
+    found: dict = {}
+    r = run_family(_counties(0, 0.8, shares=shares), "did", artifacts=found)
+    k, own = r.key_numbers, found["leads"][0]["unit_effects"]
+    assert r.status == "credible" and k["ci_low"] < 0.8 < k["ci_high"], r.reason
+    assert len(own["unit"]) == k["n_treated"] + k["n_control"] == own["treated"].size
+    assert np.mean(own["effect"][own["treated"]]) == pytest.approx(0.8, abs=0.3)
+    assert np.mean(own["effect"][~own["treated"]]) == pytest.approx(0.0, abs=0.1)
 
 
 @pytest.mark.parametrize("effect, boom", [(1.5, 0.0), (0.0, 1.5)])
 def test_a_boom_in_the_south_is_not_the_law_of_its_states(effect, boom):
-    """Eight of the twelve states of one region pass a law. Four regions are too few to be the
-    units of any test, but if the whole region booms, so do its other four states."""
+    """Eight of the twelve states of one region pass a law. If the whole region booms, so do its
+    other four states."""
     rng, (state, year) = np.random.default_rng(3), (x.ravel() for x in np.indices((48, 16)))
     law, south = (state < 8) & (year >= 8), (state < 12) & (year >= 8)
     d = pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": 1990 + year,
@@ -896,12 +966,25 @@ def test_a_boom_in_the_south_is_not_the_law_of_its_states(effect, boom):
                       "law": law.astype(int), "wage": rng.normal(20, 2, 48)[state] + effect * law
                       + boom * south + rng.normal(size=state.size)})
     r = run_family(d, "did")
-    assert "8 treated state values share 1 value of region" in r.diagnostics["caveats"][1]
-    assert r.key_numbers["p_value"] < 0.001
-    if effect:
-        assert r.status == "credible" and r.diagnostics["checks"]["same group"]["passed"], r.reason
-    else:
-        assert r.status == "null" and "with the same region" in r.reason, r.reason
+    assert "every state is compared with others of the same region" in r.diagnostics["caveats"][1]
+    assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (8, 4)
+    assert r.status == ("credible" if effect else "design"), r.reason
+
+
+@pytest.mark.parametrize("effect, boom", [(5.0, 0.0), (0.0, 5.0)])
+def test_three_of_five_states_of_a_region_are_compared_with_the_other_two(effect, boom):
+    """So few that no exchange of dates can tell. Then the gap to the other states has to jump, but
+    again only to those of the same region."""
+    rng, (state, year) = np.random.default_rng(3), (x.ravel() for x in np.indices((50, 16)))
+    law, south = (state < 3) & (year >= 8), (state < 5) & (year >= 8)
+    d = pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": 1990 + year,
+                      "region": [f"r{i // 5}" for i in state], "law": law.astype(int),
+                      "wage": rng.normal(20, 2, 50)[state] + effect * law + boom * south
+                      + rng.normal(size=state.size)})
+    r = run_family(d, "did")
+    assert "every state is compared with others of the same region" in r.diagnostics["caveats"][1]
+    assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (3, 2), r.key_numbers
+    assert r.status == ("credible" if effect else "design"), r.reason
 
 
 def test_a_change_for_everybody_has_nobody_to_compare_with():

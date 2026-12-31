@@ -561,14 +561,19 @@ class SyntheticControls:
     stays one over the number of possible sets.
 
     ``outcomes`` maps names to units x periods arrays (NaN: not observed); ``first``
-    holds the period in which each unit's policy starts (inf: never).
+    holds the period in which each unit's policy starts (inf: never). With ``place`` (a
+    group per unit, such as the state of a county) mixes hold units of the same place only,
+    and dates are only handed to other units of it: what else happens to a place then moves
+    both sides.
     """
 
     def __init__(
         self, outcomes: dict[str, np.ndarray], first: np.ndarray, periods: np.ndarray,
-        rng: np.random.Generator, draws: int = 299,
+        rng: np.random.Generator, draws: int = 299, place: np.ndarray | None = None,
     ) -> None:
         self.first = np.asarray(first, dtype=float)
+        self.place = np.unique(np.zeros(self.first.size) if place is None else place,
+                               return_inverse=True)[1]
         self.series = {k: self._prepare(np.asarray(Y, dtype=float), np.asarray(periods, float))
                        for k, Y in outcomes.items()}
         everybody = [np.union1d(np.flatnonzero(s.donor), s.who) for s in self.series.values()]
@@ -591,8 +596,12 @@ class SyntheticControls:
         start = np.searchsorted(periods, self.first[treated])
         long = np.array([seen[i, :a].sum() >= MIN_BEFORE and seen[i, a:].any()
                          for i, a in zip(treated, start, strict=True)], dtype=bool)
+        free = np.bincount(self.place[donor & np.isinf(self.first)], minlength=self.first.size)
+        several = free[self.place[treated]] > 1  # a single other unit in the same place is no mix
+        long &= several | ~several.any()
         donor[treated[~long]] = False  # treated, but observed too briefly to be judged
         who = treated[long]
+        donor &= np.isin(self.place, self.place[who])
         span = seen[who].argmax(axis=1), periods.size - seen[who][:, ::-1].argmax(axis=1)
         return _Series(periods, Y, filled, donor, who, start[long], span)
 
@@ -610,24 +619,28 @@ class SyntheticControls:
         if 1 < k <= 5 and comb(units.size, k) <= draws:
             dates, out = self.first[treated], {}
             for chosen in combinations(units.tolist(), k):
-                for order in permutations(chosen):
-                    out.setdefault(frozenset(zip(order, dates, strict=True)), np.array(order))
+                for order in map(np.array, permutations(chosen)):
+                    if (self.place[order] == self.place[treated]).all():
+                        out.setdefault(frozenset(zip(order.tolist(), dates, strict=True)), order)
             out.pop(frozenset(zip(treated.tolist(), dates, strict=True)), None)
             if len(out) <= draws:
                 return list(out.values())
         return [rng.permutation(units) for _ in range(draws)] if k else []
 
-    @staticmethod
-    def _stand_ins(s: _Series, order: np.ndarray) -> np.ndarray | None:
+    def _stand_ins(self, s: _Series, order: np.ndarray) -> np.ndarray | None:
         """The units of one set that take the place of the treated ones in this outcome."""
-        usable = s.donor.copy()
+        usable, who = s.donor.copy(), s.who.copy()
         usable[s.who] = True
-        who = order[usable[order]][: s.who.size]
-        return who if who.size == s.who.size else None
+        order, own = order[usable[order]], self.place[s.who]
+        for g in np.unique(own):
+            here = order[self.place[order] == g][: (own == g).sum()]
+            if here.size < (own == g).sum():
+                return None
+            who[own == g] = here
+        return who
 
-    @staticmethod
     def _fit(
-        s: _Series, who: np.ndarray | None, start: np.ndarray,
+        self, s: _Series, who: np.ndarray | None, start: np.ndarray,
         span: tuple[np.ndarray, np.ndarray],
     ) -> np.ndarray | None:
         """Gaps of a set of units, each to its own mix of the units outside the set.
@@ -641,18 +654,17 @@ class SyntheticControls:
             return None
         pool = s.donor.copy()
         pool[who] = False
-        if pool.sum() < 2:
-            return None
         gaps = np.full((who.size, s.periods.size), np.nan)
         for j, i in enumerate(who):
             seen, a, enter, leave = np.isfinite(s.Y[i]), start[j], span[0][j], span[1][j]
+            others = pool & (self.place == self.place[i])
             before = np.flatnonzero(seen[:a])
             if (before >= enter).sum() >= MIN_BEFORE:
                 before = before[before >= enter]
-            if before.size < MIN_BEFORE or not seen[a:leave].any():
+            if others.sum() < 2 or before.size < MIN_BEFORE or not seen[a:leave].any():
                 return None
             part = slice(before[0], leave)
-            gaps[j, part] = _gap(s.Y[i], s.filled[pool], before)[0][part]
+            gaps[j, part] = _gap(s.Y[i], s.filled[others], before)[0][part]
         return gaps if np.isfinite(gaps).any(axis=1).all() else None
 
     def _measure_sets(
@@ -765,22 +777,23 @@ class SyntheticControls:
             "checks": self._checks(s, e, units[s.who, 0], n_after, without, drift, show),
         }
 
-    @staticmethod
-    def _donors(s: _Series, pool: np.ndarray, n: np.ndarray) -> tuple[np.ndarray, float, float]:
+    def _donors(
+        self, s: _Series, pool: np.ndarray, n: np.ndarray
+    ) -> tuple[np.ndarray, float, float]:
         """(average weight per unit, effect without each treated unit's main donor, what the
         drift before the start would have added after it).
 
         A mix hides a drift in the periods it is fitted to. For the drift, one block of early
         periods after the other is therefore left out of the fit and predicted.
         """
-        at, weights, without, added = np.flatnonzero(pool), np.zeros(pool.size), [], []
+        weights, without, added = np.zeros(pool.size), [], []
         for i, a in zip(s.who, s.start, strict=True):
+            at = np.flatnonzero(pool & (self.place == self.place[i]))
             seen, y, donors = np.flatnonzero(np.isfinite(s.Y[i])), s.Y[i], s.filled[at]
             before, after = seen[seen < a], seen[seen >= a]
             w = _gap(y, donors, before)[1]
             weights[at] += w / s.who.size
-            if at.size > 2:
-                without.append(_gap(y, np.delete(donors, np.argmax(w), 0), before)[0][after].mean())
+            without.append(_gap(y, np.delete(donors, np.argmax(w), 0), before)[0][after].mean())
             x, g = [], []
             for block in np.array_split(before, min(5, before.size)):
                 rest = np.setdiff1d(before, block)
@@ -788,8 +801,7 @@ class SyntheticControls:
                 g.append(_gap(y, donors, rest)[0][block])
             slope = np.concatenate(x) @ np.concatenate(g) / np.sum(np.concatenate(x) ** 2)
             added.append(slope * (after.mean() - before.mean()))
-        return (weights, float(np.average(without, weights=n)) if without else float("nan"),
-                float(np.average(added, weights=n)))
+        return weights, float(np.average(without, weights=n)), float(np.average(added, weights=n))
 
     def _checks(
         self, s: _Series, e: SyntheticEffect, each: np.ndarray, n: np.ndarray, without: float,
@@ -822,9 +834,8 @@ class SyntheticControls:
             out.append((name, bool(fine) if np.isfinite(p) else None,
                         f"pretending that it started {ahead:.0f} periods earlier gives "
                         f"{show(gap)} for the time before it really did ({judged})"))
-        if np.isfinite(without):
-            out.append(("no single donor", bool(share(without) >= 0.5),
-                        f"{show(without)} without the most important donor of each treated unit"))
+        out.append(("no single donor", bool(share(without) >= 0.5),
+                    f"{show(without)} without the most important donor of each treated unit"))
         if len(each) > 1:
             rest = (n @ each - n * each) / (n.sum() - n)
             least = float(rest[np.argmin(rest * np.sign(e.effect))])

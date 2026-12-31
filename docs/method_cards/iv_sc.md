@@ -432,6 +432,14 @@ everybody stand in for it (`treated` and `after`). A user can also declare `trea
    carries series of their states; a mix of counties from the same state copies those exactly,
    which says nothing about how far a unit strays by chance. Donors with the same series share
    their weight.
+
+   If the policy is much more common in some values of a coarser column than in others (counties
+   of some states, states of one region), the mix of a treated unit holds units of the same value
+   only, and dates are only handed to those (`SyntheticControls(place=)`). Otherwise a boom in
+   the whole region is taken for the effect: with eight of the twelve states of one region
+   treated and lasting shocks to regions, p was ≤ .10 in 9 of 24 tables without an effect, now
+   in 1. An effect of 1.2 standard deviations is still found in 17 of 24 (18 before). A treated
+   unit with fewer than two such others gets no mix, and a caveat says how many there are.
 5. **Corrections.** The statistic has no unit, so each outcome is compared with the largest value
    a placebo set reaches in *any* outcome; policies are then corrected with Benjamini-Hochberg.
    The threshold is .10, because with 20 units nothing smaller than 1/20 exists; the interval

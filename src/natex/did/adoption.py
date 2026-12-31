@@ -29,7 +29,6 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
-from math import comb
 
 import numpy as np
 import pandas as pd
@@ -37,7 +36,7 @@ from scipy import stats
 
 from natex.data.levels import one_of
 from natex.data.parse import dates_to_decimal_years, decimal_year_to_date, name_words
-from natex.sweep.did import _gaps, _one_in
+from natex.sweep.did import _gaps, _one_in, rows_by_place
 from natex.words import any_of
 
 ODD = 0.02  # tolerated share of odd rows in a cell, and of odd cells in a table
@@ -63,6 +62,8 @@ class Policy:
     slips: int = 0  # single cells that contradict the periods around them, left out as well
     ended: int = 0  # units in which it lasted only for a while, the time after it left out
     follows: str | None = None  # a column with only two values that decided, or could have
+    until: float | None = None  # from then on the other value has it as well; left out
+    within: str | None = None  # a group with more of it than others: units are compared inside
     together: tuple[str, ...] = ()  # other policies that start in the same units on the same dates
     trait: bool = False  # a lasting trait and a common date: nothing says it was for this group
     guessed: bool = False  # nothing in the table says that anything happened to anybody then
@@ -88,10 +89,11 @@ class Reading:
     combined: dict[str, np.ndarray] = field(default_factory=dict)  # units made of two columns
 
 
-def smallest_p(dates: pd.Series) -> float:
-    """The smallest p-value that re-assigning the policy among the units can reach."""
-    first = dates.to_numpy(dtype=float)
-    return 1.0 / first.size if np.isfinite(first).sum() == 1 else _one_in(first)
+def smallest_p(dates: pd.Series, place: np.ndarray | None = None) -> float:
+    """The smallest p-value that re-assigning the policy among the units, or among those of the
+    same ``place``, can reach."""
+    parts = dates.groupby(np.zeros(dates.size) if place is None else place)
+    return float(np.prod([_one_in(first.to_numpy(dtype=float)) for _, first in parts]))
 
 
 def late_entrants(ids: np.ndarray, t: np.ndarray, on: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -117,8 +119,11 @@ def late_entrants(ids: np.ndarray, t: np.ndarray, on: np.ndarray, y: np.ndarray)
     return (ids >= 0) & late[ids]
 
 
-def unit_changes(Y: np.ndarray, first: np.ndarray, periods: np.ndarray) -> np.ndarray:
-    """Each unit's change from before to after, net of how the untreated units moved.
+def unit_changes(
+    Y: np.ndarray, first: np.ndarray, periods: np.ndarray, place: np.ndarray | None = None
+) -> np.ndarray:
+    """Each unit's change from before to after, net of how the untreated units (of the same
+    ``place``) moved.
 
     ``Y`` has one row per unit and one column per period (NaN: not observed), and
     ``first`` the period in which each unit's policy starts (inf: never). For a unit
@@ -127,7 +132,8 @@ def unit_changes(Y: np.ndarray, first: np.ndarray, periods: np.ndarray) -> np.nd
     shows what happens to a unit by chance alone.
     """
     seen, treated = np.isfinite(Y), np.isfinite(first)
-    gap, _ = _gaps(np.where(seen, Y, 0.0), seen, first, periods)
+    gap, _ = _gaps(np.where(seen, Y, 0.0), seen, first, periods,
+                   None if place is None else rows_by_place(place))
     ok = np.isfinite(gap)
     typical = np.median(first[treated]) if treated.any() else np.nan
     start = np.searchsorted(periods, np.where(treated, first, typical))
@@ -265,20 +271,25 @@ def _starts(ids: np.ndarray, t: np.ndarray, on: np.ndarray) -> pd.Series:
     return pd.Series(first).loc[np.unique(ids[known])]
 
 
-def _only_dates(values: pd.Series, ids: np.ndarray, t: np.ndarray, on: np.ndarray) -> bool:
-    """Is a column just the start of the policy in other words, such as the year of adoption?
-
-    Then a whole group starts together by construction, which says nothing about who decided.
-    Such a column has one value per date, or numbers that are the date or a fixed time off it.
-    """
-    first = _starts(ids, t, on)
-    if first.size <= first.nunique():
-        return True
-    named = pd.Series(pd.to_numeric(values, errors="coerce").to_numpy(dtype=float))
-    away = (first - named.groupby(ids).first()).reindex(first.index)[np.isfinite(first)].to_numpy()
+def _says_when(value: pd.Series, first: pd.Series) -> bool:
+    """Are the values of some groups the dates at which their policy starts, or a fixed time off?"""
+    away = (first - value.reindex(first.index))[np.isfinite(first)].to_numpy()
     if away.size == 1:
         return bool(np.abs(away[0]) <= 2)
     return pd.Series(np.round(away)).value_counts().max() >= 0.75 * away.size
+
+
+def _restates(value: pd.Series, first: pd.Series) -> bool:
+    """Is a column just the policy in other words, such as the year of adoption or how much of
+    it there was?
+
+    Then a whole group starts together by construction, which says nothing about who decided.
+    Such a column has one value per date, numbers that are the date or a fixed time off it, or
+    the number 0 for exactly those who never get the policy.
+    """
+    never = np.isinf(first)
+    return bool(first.size <= first.nunique() or _says_when(value, first) or (
+        never.any() and np.array_equal(value.reindex(first.index) == 0, never)))
 
 
 def _all_at_once(x: pd.Series, ids: np.ndarray, t: np.ndarray, on: np.ndarray,
@@ -330,21 +341,37 @@ def _decisions(fine: np.ndarray, coarse: np.ndarray, t: np.ndarray, own: np.ndar
     """How often it was decided, if groups decided for some of their units; else 0. A state's
     law may cover its young only.
 
-    Treated units of the same group then always start together. That says something if dates
-    differ between groups, or if far fewer groups have treated units than chance would pick
-    (1% level).
+    Treated units of the same group then always start together, on dates that differ between
+    groups.
     """
     ok = (fine >= 0) & (coarse >= 0) & np.isfinite(t) & np.isfinite(own)
     d = pd.DataFrame({"u": fine[ok], "g": coarse[ok], "t": np.where(own[ok] == 1, t[ok], np.inf)})
     d = d.sort_values("t").groupby("u").first()
     treated = np.isfinite(d["t"])
     dates, n = d[treated].groupby("g")["t"].nunique(), d["t"][treated].nunique()
-    if (not len(dates) or len(dates) > treated.sum() / 2
-            or (dates == 1).mean() < 1 - STRAY):
+    if (dates == 1).sum() < (1 - STRAY) * len(dates):
         return 0
-    few = (len(dates) <= d["g"].nunique() / 2
-           and stats.chi2_contingency(pd.crosstab(d["g"], treated))[1] < 0.01)
-    return len(dates) if 3 <= n < len(dates) or few else 0
+    return len(dates) if 3 <= n < len(dates) <= treated.sum() / 2 else 0
+
+
+def _spread(place: np.ndarray, first: pd.Series) -> tuple[float, float]:
+    """Do some groups of units have a policy more often than others? Returns the logarithm of the
+    probability of such differences by chance, and how much the groups say about who has it (0
+    nothing, 1 everything).
+
+    ``place`` holds the group of every unit and ``first`` its date. Counted at the date by which
+    about half of the units had the policy.
+    """
+    early = min((first <= x for x in np.unique(first[np.isfinite(first)])),
+                key=lambda e: abs(e.mean() - 0.5)).to_numpy()
+    own = place[first.index]
+    table = np.array([np.bincount(own[(own >= 0) & side], minlength=place.max() + 1)
+                      for side in (early, ~early)])
+    table = table[:, table.any(axis=0)]
+    if early.sum() < 2 or table.shape[1] < 2 or not table.any(axis=1).all():
+        return 0.0, 0.0
+    chi2, _, df, _ = stats.chi2_contingency(table, correction=False)
+    return float(stats.chi2.logsf(chi2, df)), float(chi2 / table.sum())
 
 
 def _oddballs(changed: np.ndarray, clean: np.ndarray) -> bool:
@@ -777,6 +804,12 @@ def read_policies(
                           for c in (b, np.roll(b, b.size // 2)))
         return bool(anyhow >= 20 and within > anyhow / 2)
 
+    def number(c: str) -> np.ndarray:
+        return pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+
+    def restates(u: str, on: np.ndarray, rule: Callable = _restates) -> bool:
+        return rule(pd.Series(number(u)).groupby(ids[u]).first(), _starts(ids[u], t, on))
+
     def decided_by(
         x: np.ndarray, read: Callable[[np.ndarray], list], skip: Collection[str] = ()
     ) -> tuple[str | None, list, tuple[str, int] | None]:
@@ -795,7 +828,7 @@ def read_policies(
                 return None, [], None
             if unit is None:
                 if u in units or (pd.Series(t).groupby([ids[u], t]).size().median() >= 3
-                                  and not _only_dates(df[u], ids[u], t, now[0][1])):
+                                  and not restates(u, now[0][1])):
                     unit, found = u, now
                 continue
             pairs = np.unique(np.c_[ids[unit], ids[u]], axis=0)
@@ -803,7 +836,7 @@ def read_policies(
                 unit, found = (unit, found) if keep_units else (u, now)
             elif len(now) == len(found) and all(
                     _together(ids[unit], ids[u], t, a[1], b[1])
-                    and not _only_dates(df[u], ids[u], t, b[1])
+                    and not restates(u, b[1])
                     for a, b in zip(found, now, strict=True)):
                 if keep_units:
                     shared = u, int(np.unique(ids[u][now[0][1] == 1]).size)
@@ -820,17 +853,16 @@ def read_policies(
         """The same if groups decided, but only for some of their units: states for their young.
 
         The unit is then "state and young" if a column tells who is covered, else "part of
-        state": all units with the policy in one state, and the rest of it. With too few groups
-        for any test (treated states in one of four regions) the group is only named.
+        state": all units with the policy in one state, and the rest of it.
         """
         own, on = ids[unit], found[0][1]
         group, n = next(
             ((u, n) for u in coarsest_first if ids[u].max() < own.max()
-             and (n := _decisions(own, ids[u], t, on)) and not _only_dates(df[u], ids[u], t, on)),
+             and (n := _decisions(own, ids[u], t, on)) and not restates(u, on)),
             (None, 0))
         if group is None:
             return unit, found, None
-        if keep_units or comb(int(ids[group].max()) + 1 + n, n) < 20:
+        if keep_units:
             return unit, found, (group, n)
 
         def cells(i: np.ndarray) -> np.ndarray:
@@ -868,7 +900,6 @@ def read_policies(
     def add(name: str, column: str, unit: str, on: np.ndarray, left_out: int,
             shared: tuple[str, int] | None = None, trait: bool = False,
             guessed: bool = False) -> bool:
-        pairs = [u for u in units if u != unit and ids[u].max() == 1 and not _names_arms(df[u])]
         wrong, who = slips.get(column, np.zeros(t.size, dtype=bool)), ids[unit]
         on = np.where(wrong, np.nan, on)
         last = -_first(int(who.max()) + 1, who[on == 1], -t[on == 1])[who]
@@ -876,7 +907,6 @@ def read_policies(
         p = Policy(name, column, unit, on, left_out,
                    len(np.unique(np.c_[who, t][wrong], axis=0)),
                    np.unique(who[after & np.isfinite(last) & (t > last)]).size,
-                   next((u for u in pairs if _switch(ids[u], t, on) is not None), None),
                    trait=trait, guessed=guessed, shared=shared)
         first = p.dates(who, t)
         n1 = int(np.isfinite(first).sum())
@@ -888,9 +918,6 @@ def read_policies(
         if not guessed:
             out.roles[column] = f"policy: starts in {n1} of {first.size} values of {unit} ({span})"
         return True
-
-    def number(c: str) -> np.ndarray:
-        return pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
 
     yes_no = {c: p for c in dict.fromkeys((*wanted, *flags))
               if set(np.unique((p := number(c))[np.isfinite(p)])) == {0.0, 1.0}}
@@ -981,10 +1008,40 @@ def read_policies(
                              trait=c not in treated,
                              guessed=two_waves and c not in treated) and s in dates:
                 out.roles[s] = f"gives the date for {c}"
-    for i, p in enumerate(out.policies):  # "nj" says who has the law: two groups, not sixty shops
-        out.policies[i] = p if p.follows or p.guessed else replace(p, follows=next(
-            (c for c, x in fixed.items() if c not in {*treated, p.unit}
-             and _switch(np.nan_to_num(x, nan=-1).astype(int), t, p.on) is not None), None))
+    # whatever else happens to a state looks like a law that most of its counties have
+    groups = {u: ids[u] for u in order if ids[u].max() > 1 or not _names_arms(df[u])}
+    groups |= {c: np.nan_to_num(x, nan=-1).astype(int) for c, x in fixed.items()
+               if c not in treated}
+
+    @cache
+    def places(u: str) -> dict[str, np.ndarray]:
+        """The groups in which the units of a column lie for good: a number for every unit."""
+        known, at = ids[u] >= 0, {}
+        for c, group in groups.items():
+            own = np.full(ids[u].max() + 1, -1)
+            own[ids[u][known]] = group[known]
+            if c != u and np.mean(own[ids[u][known]] == group[known]) >= 1 - ODD:
+                at[c] = own
+        return at
+
+    for i, p in enumerate(out.policies):
+        if p.guessed:
+            continue
+        first = p.dates(ids[p.unit], t)
+        spread = {c: _spread(place, first) for c, place in places(p.unit).items()}
+        two = [c for c, (_, says) in spread.items() if groups[c].max() == 1 and says >= MOSTLY
+               and (c in fixed or not restates(c, p.on, _says_when))]
+        uneven = [c for c, (chance, says) in spread.items()
+                  if chance < np.log(0.01) and says < 1 - ODD]
+        if two:
+            place = places(p.unit)[two[0]][first.index]
+            last = float(max(np.median(first[place == v]) for v in (0, 1)))
+            p = replace(p, follows=two[0])
+            out.policies[i] = p if np.isinf(last) else replace(
+                p, until=last, on=np.where(t >= last, np.nan, p.on))
+        elif uneven:
+            most = min(uneven, key=lambda c: spread[c][0])
+            out.policies[i] = replace(p, within=most, on=np.where(groups[most] < 0, np.nan, p.on))
     if not panel:  # what new people answer says who they are, but it may also respond
         busy = {*named, *treated, *(c for c in out.roles if c not in {*fixed, *out.take_up})}
         for p in out.policies:

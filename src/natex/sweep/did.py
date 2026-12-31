@@ -595,15 +595,28 @@ def _no_adoption(reason: str) -> AdoptionEffect:
     return AdoptionEffect(nan, nan, (nan, nan), nan, nan, nan, 0, 0, 0, reason=reason)
 
 
-def _gaps(Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray):
+def rows_by_place(place: np.ndarray) -> list[np.ndarray]:
+    """The units of every place, as a list of row numbers per place."""
+    return [np.flatnonzero(place == g) for g in np.unique(place)]
+
+
+def _gaps(
+    Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray, places=None
+):
     """Outcome minus its untreated prediction, for every observed cell.
 
     ``first`` holds one adoption period per unit (inf = never) and may carry
     leading batch dimensions, which is how hundreds of re-assignments are fitted
     at once. Unit and period effects come from untreated cells only (alternating
-    projections); cells whose unit or period has none are NaN.
+    projections); cells whose unit or period has none are NaN. With ``places``
+    (:func:`rows_by_place`) every place has period effects of its own.
     """
     treated = periods >= first[..., None]
+    if places is not None:
+        gap = np.full(np.broadcast_shapes(seen.shape, treated.shape), np.nan)
+        for i in places:
+            gap[..., i, :] = _gaps(Y[i], seen[..., i, :], first[..., i], periods)[0]
+        return gap, treated
     use = seen & ~treated
     fill = np.where(use, Y, 0.0)
     nu, nt = use.sum(axis=-1), use.sum(axis=-2)
@@ -697,13 +710,11 @@ def adoption_effect(
         starts = pd.Series(first[~drop]).groupby(where[~drop]).nunique()
         drop |= ~np.isin(where, starts.index[starts > 1])
     Y, seen, first, names = Y[~drop], seen[~drop], first[~drop], Yt.index.to_numpy()[~drop]
-    where = np.unique(where[~drop], return_inverse=True)[1]
-    by_place, places, weight = np.argsort(where, kind="stable"), [slice(None)], np.ones(Y.shape)
-    if place is not None:
-        places = np.split(by_place, np.cumsum(np.bincount(where))[:-1])
-        for i in places:  # one county without the policy cannot stand for 29 with it
-            n, there = (x.sum(axis=0) for x in (seen[i] & (periods >= first[i, None]), seen[i]))
-            weight[i] = (n * (there - n) / np.maximum(there, 1)).sum() / max(n.sum(), 1)
+    where, weight = np.unique(where[~drop], return_inverse=True)[1], np.ones(Y.shape)
+    places = None if place is None else rows_by_place(where)
+    for i in places or []:  # one county without the policy cannot stand for 29 with it
+        n, there = (x.sum(axis=0) for x in (seen[i] & (periods >= first[i, None]), seen[i]))
+        weight[i] = (n * (there - n) / np.maximum(there, 1)).sum() / max(n.sum(), 1)
     treated = np.isfinite(first)
     n1, n0 = int(treated.sum()), int((~treated).sum())
     if n1 == 0:
@@ -716,10 +727,8 @@ def adoption_effect(
     def summarise(Y: np.ndarray, first: np.ndarray, seen: np.ndarray):
         """ATT, pre-adoption drift of the gap and how far chance alone moves both; vectorised
         over leading dimensions."""
-        who, on = np.isfinite(first), periods >= first[..., None]
-        gap = np.empty(np.broadcast_shapes(seen.shape, on.shape))
-        for i in places:
-            gap[..., i, :] = _gaps(Y[i], seen[..., i, :], first[..., i], periods)[0]
+        gap, on = _gaps(Y, seen, first, periods, places)
+        who = np.isfinite(first)
         start = np.searchsorted(periods, np.where(who, first, periods[0]))
         k = index - start[..., None]
         ok = np.isfinite(gap)
@@ -749,10 +758,10 @@ def adoption_effect(
         i = int(np.flatnonzero(treated)[0])
         given = np.array([np.roll(here, j - i) for j in here if j != i])
     else:
-        given = np.empty((permutations, here.size), dtype=int)
-        for row in given:
-            mixed = rng.permutation(here)
-            row[by_place] = mixed[np.argsort(where[mixed], kind="stable")]
+        given = np.array([rng.permutation(here) for _ in range(permutations)])
+        if places is not None:  # the same draws, sorted into their places
+            into = np.argsort(where[given], axis=1, kind="stable")
+            given[:, np.concatenate(places)] = np.take_along_axis(given, into, axis=1)
     entry, last = (np.where(treated, [periods[row][k] for row in seen], away)
                    for k, away in ((0, -np.inf), (-1, np.inf)))  # each was seen at least once
 
@@ -786,7 +795,7 @@ def adoption_effect(
     else:
         scale = float(np.mean(placebo**2))
         p = tail_p_value(placebo**2 / scale, att**2 / scale) if scale > 0 else float("nan")
-        p = max(p, float(np.prod([_one_in(first[i]) for i in places])))
+        p = max(p, float(np.prod([_one_in(first[i]) for i in places or [here]])))
     pre_p = float("nan")
     slopes = slopes[np.isfinite(slopes)]
     if np.isfinite(slope) and slopes.size >= 9:

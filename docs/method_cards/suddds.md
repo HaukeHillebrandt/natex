@@ -326,18 +326,26 @@ in `diagnostics["columns"]` what it took it for. It understands
 read at the coarsest level at which units start together. A law that all counties, age groups or
 interviewed people of a state get at once was decided by the state, even if the state is only
 given by a number (`fips = 7, 22`). That column must be known for nearly all rows, some of its
-values must hold several treated units, and it must not just repeat the start date. In a panel it
-must also be constant within the units that are followed; in interviews with new people every
-year any whole number may have decided, an age as well as a state. If the law covers only the
-young of each state, "state and young" is the unit. If no column says who is covered, those with
-the law are "part of state" and the others "rest of" it. The same holds if all treated units crowd
-in few states, far fewer than chance would pick (1% level), although all of them start in one year.
-Fifteen counties in three of twenty states counted as fifteen before: .33 of the tables without an
-effect had p ≤ .05 when a state's good years moved its counties as much as their own; now .02.
+values must hold several treated units, and it must not just repeat the policy: the start date, or
+how much of it there was (0 where it never came). In a panel it must also be constant within the
+units that are followed; in interviews with new people every year any whole number may have
+decided, an age as well as a state. If the law covers only the young of each state, from that
+state's own year on, "state and young" is the unit. If no column says who is covered, those with
+the law are "part of state" and the others "rest of" it. A declared unit is kept, and a caveat
+names the column that decided.
 
-Two exceptions keep the unit and name the column in a caveat: a declared unit, and groups that are
-too few for any test, such as eight treated states in one of four regions. There the effect must
-also stand against the other states of the same region (`same group` below).
+**Compared with whom?** Often every county decides for itself, but most of them have the policy in
+some states and few in others. Whatever else happens to these states then looks like its effect.
+So if some values of a lasting column have the policy more often than chance allows (chi-squared
+test at the 1% level; of several such columns the one with the smallest p-value), a unit is only
+compared with others of the same value, and start dates are only exchanged among them. The same
+holds for eight treated states in one of four regions: a boom in the whole South is not the law of
+some of its states. Values in which all or none of the units have the policy are left out and
+counted, and those with little to compare count less. Measured on 6 states of 30 counties without
+any effect, where a state's good and bad years move its counties by half of their own noise and a
+state's share of counties with the policy is anything from 0 to 1: p was ≤ .05 in .35 of the
+tables, now in none of 30. The price is precision, a standard error about a quarter larger when
+states have no years of their own.
 
 **Interviews with new people every year.** Nobody is followed, so a yes/no answer ("mother",
 "has work") can be three things, and all three are tried: a group for the date of a change for
@@ -395,14 +403,12 @@ state or village is searched instead), unless the column is declared as the trea
 ### 3. Checks and verdict
 
 Parallel before (drift of the gap), placebo assignments, no single unit behind it, quiet before,
-and whether the drift before, continued, would explain half of the effect. If the treated units
-crowd in few values of a coarser column, half of the effect must also be left beside units with the
-same value (`same group`): a boom in the whole South is not the law of some of its states. Three
-answers each: passed, failed, not computable.
+and whether the drift before, continued, would explain half of the effect. Three answers each:
+passed, failed, not computable.
 
 | Verdict | When |
 |---|---|
-| credible | a policy (or a group that left the path of the others) and an outcome that moved, corrected p ≤ .05, neither drifting before nor explained by a continued drift or by what happened to the whole region |
+| credible | a policy (or a group that left the path of the others) and an outcome that moved, corrected p ≤ .05, neither drifting before nor explained by a continued drift |
 | design | the comparison works, but no outcome clearly moved |
 | null | tested, and a check speaks against it, or a finished search without a find |
 | inconclusive | too few units for any p-value below .05, only two groups, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
@@ -416,8 +422,10 @@ before and after (a t-test with two degrees of freedom fewer than periods; Donal
 Counting the shops made .23 of the tables without an effect credible when a state moved from visit
 to visit by .3 of what a single shop does, and .43 at .6. Now p is ≤ .05 in none of 90 such tables
 with four visits and in .03 to .07 with eight (40 each). An effect of 1.5 times a shop's own noise
-is found in 14 of 30 and 36 of 40. A column that only says who was treated (`treated`, "drug",
-"placebo", or the declared treatment) names no places: then every patient counts.
+is found in 14 of 30 and 36 of 40. If the second state gets the law as well, only the time before
+that is compared, and a caveat says so. A few shops that differ from their state change nothing. A
+column that only says who was treated (`treated`, "drug", "placebo", or the declared treatment)
+names no places: then every patient counts.
 
 ### 4. Without any recorded policy
 
