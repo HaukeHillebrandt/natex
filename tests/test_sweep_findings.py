@@ -157,9 +157,11 @@ def test_a_trend_that_changes_at_one_point_is_a_bend():
     assert "at 95% of" in found[0].checks[0].detail
 
 
-def test_outcomes_that_share_a_hump_do_not_bend_at_its_top():
+@pytest.mark.parametrize("halves", [False, True])
+def test_outcomes_that_share_a_hump_do_not_bend_at_its_top(halves):
     """A trend that turns round needs more than one that only gets steeper. As long as it did not,
-    one of three outcomes with a common age profile passed for a bend in 5 of these 15 tables."""
+    one of three outcomes with a common age profile passed for a bend in 5 of these 15 tables.
+    A column that says who is in the upper half switches at the top, but it is no policy."""
     passed = 0
     for seed in range(15):
         rng = np.random.default_rng(seed)
@@ -167,6 +169,8 @@ def test_outcomes_that_share_a_hump_do_not_bend_at_its_top():
         hump = 2 * np.exp(-((age - 50) / 25) ** 2 / 2)
         df = pd.DataFrame({"age_index": age} | {
             name: hump + rng.normal(size=1000) for name in ("wage", "hours", "savings")})
+        if halves:
+            df["upper_half"] = (age >= 50).astype(int)
         found = sweep(df, designs=("rd",), rng=rng, workers=1).findings
         passed += any(f.test.kind == "kink" and f.grade != "weak" for f in found)
     assert passed <= 1

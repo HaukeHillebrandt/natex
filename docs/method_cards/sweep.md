@@ -213,7 +213,7 @@ saturation, in 1,000 rows or 120 months. Of 3,900 tables 4 pass, at most 1 in 25
 Bends pass when they are clear. If a straight line misses them with a t-value of 40, 95 to 100 in
 100 pass, with 20 it is 52 to 71, and with 10 there are 4 to 17. Turns, where a rise becomes a
 fall, need more: 67 to 85 in 100 pass at 40, and 11 to 21 at 20. Close to an end of the data there
-is little to compare with on one side: in the outer fifth of 1,000 rows 85 to 93 in 100 bends pass
+is little to compare with on one side: in the outer fifth of 1,000 rows 68 to 93 in 100 bends pass
 at 40, but only 3 to 17 at 20.
 
 Sizes and intervals of jumps come from local linear fits next to the cutoff with a triangular kernel
