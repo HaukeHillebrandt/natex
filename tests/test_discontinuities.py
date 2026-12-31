@@ -369,6 +369,62 @@ def test_whole_number_scores_are_ordinary_running_variables(n, tmp_path):
     assert found.status == "credible" and found.key_numbers["cutoff"] == 20
 
 
+@pytest.mark.parametrize("n, step", [(300, 1), (1000, 1), (1000, 2)])
+def test_a_score_that_was_rounded_after_the_rule_was_applied(n, step, tmp_path):
+    """69.6 points are no 70, but the file says 70 for both. One value with both kinds of
+    students looked like a steep slope, or like a rule in two variables that sorts them."""
+    df = scholarship(1.5, n=n, seed=1).drop(columns="student_id")
+    df["score"] = step * np.round(df["score"] / step)
+    at_70 = df.loc[df["score"] == 70, "scholarship"]
+    assert set(at_70) == {0, 1}
+    found = look(df, tmp_path)
+    best = found.diagnostics["designs"][0]
+    assert found.status == "credible" and best["rule"] and best["where"] == "score = 70"
+    assert (best["treated_below"], best["treated_above"]) == (0, 1)
+    assert found.key_numbers["n_rows"] == n - at_70.size
+    assert any(f"{at_70.size} rows at score = 70 are left out" in c
+               for c in found.diagnostics["caveats"])
+
+
+def test_two_variables_that_both_decide_the_treatment_leave_the_question_open(tmp_path):
+    """In a small table an outcome can separate the two groups as cleanly as the rule does.
+    Nothing in the numbers says which of them came first."""
+    rng = np.random.default_rng(4)
+    score = rng.uniform(40, 100, 40).round(1)
+    grant = (score >= 70).astype(int)
+    df = pd.DataFrame({"score": score, "grant": grant,
+                       "gpa": (3.4 * grant + rng.uniform(0, 3.3, 40)).round(2)})
+    found = look(df, tmp_path)
+    assert found.status == "inconclusive"
+    assert "decides grant just as completely" in found.reason
+    assert not found.diagnostics["effects_by_outcome"]
+    found = look(df, tmp_path, roles={"score": "forcing"})
+    assert found.status == "credible" and "gpa is" in found.reason
+    others = [d for d in found.diagnostics["designs"] if d["where"].startswith("gpa")]
+    assert [d["status"] for d in others] == ["null"]
+
+
+def test_the_order_of_the_rows_changes_nothing(tmp_path):
+    """Whole-number scores tie, and which of them were the 50 nearest rows depended on the file."""
+    df = scholarship(1.5, n=500, seed=2)
+    df["score"] = np.floor(df["score"])
+    df = df.drop(columns="student_id")
+    facts = []
+    for table in (df, df.sample(frac=1, random_state=1), df.sample(frac=1, random_state=2)):
+        found = look(table.reset_index(drop=True), tmp_path)
+        numbers = [found.key_numbers[k] for k in ("cutoff", "llr", "effect", "effect_low")]
+        facts.append([found.status, *np.round(numbers, 6)])
+    assert facts[0] == facts[1] == facts[2] and facts[0][:2] == ["credible", 70]
+
+
+def test_few_requested_draws_do_not_hide_a_design(tmp_path):
+    """With nine drawn tables no p-value can be below 0.10, and a perfect rule was "null"."""
+    df = scholarship(3)
+    df["scholarship"] = np.random.default_rng(1).binomial(1, np.where(df["score"] >= 70, .95, .05))
+    df["gpa"] += 1.5 * (df["scholarship"] - (df["score"] >= 70))
+    assert look(df, tmp_path, budget={"q": 9}).status == "credible"
+
+
 def test_the_search_gains_from_more_rows(tmp_path):
     """The treated share moves from 35% to 65%: too little for 300 rows, enough for 4000."""
     def share_found(n):
@@ -393,11 +449,12 @@ def test_rules_with_two_edges_or_two_variables(rule, where, tmp_path):
     rng = np.random.default_rng(2)
     a, b = rng.uniform(0, 100, (2, 500))
     t = rule(a, b).astype(int)
-    found = look(pd.DataFrame({"y": 2 * t + rng.normal(size=500), "t": t, "a": a, "b": b}),
-                 tmp_path)
+    found = look(pd.DataFrame({"y": 2 * t + rng.normal(size=500), "t": t, "a": a, "b": b,
+                               "unrelated": rng.normal(size=500)}), tmp_path)
     assert found.status == "credible"
-    names = " ".join(d["where"] for d in found.diagnostics["designs"] if d["status"] in USABLE)
-    assert re.search(where, names), names
+    usable = [d["where"] for d in found.diagnostics["designs"] if d["status"] in USABLE]
+    assert re.search(where, " ".join(usable)), usable
+    assert not any("unrelated" in place for place in usable)  # the same rule, not another one
 
 
 # -- what decides the verdict ---------------------------------------------------------------
@@ -487,6 +544,37 @@ def test_rows_that_chose_their_side_reject_the_design(tmp_path):
     found = look(df, tmp_path)
     assert found.status == "null" and "rows may have chosen their side" in found.reason
     assert found.key_numbers["density_ratio"] > 1.5
+    assert not found.diagnostics["effects_by_outcome"]  # no numbers that somebody could quote
+
+
+def test_points_guessed_in_fives_raise_no_doubt_about_the_rule(tmp_path):
+    """On a scale from 0 to 30 the pile at 15 made the stretch below it look empty, as if the
+    treatment had pushed the points apart."""
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        points = rng.uniform(0, 30, 2000)
+        points = np.where(rng.random(2000) < 0.4, 5 * np.round(points / 5), np.round(points))
+        found = look(pd.DataFrame({"points": points, "course": (points >= 15).astype(int),
+                                   "grade": rng.normal(0, 1, 2000).round(2)}), tmp_path)
+        assert found.status in USABLE and found.key_numbers["cutoff"] == 15
+
+
+@pytest.mark.parametrize("least", [0, 1000])  # an income of zero has no logarithm
+def test_skewed_incomes_guessed_in_round_thousands_accuse_nobody(least, tmp_path):
+    """Equal bins from the lowest to the highest income describe the rows near the cutoff badly,
+    and on a logarithmic scale they hold one round thousand here and two there."""
+    accused = 0
+    for seed in range(16):
+        rng = np.random.default_rng(seed)
+        income = np.exp(rng.normal(10.3, 1.3, 4000))
+        guess = np.maximum(1000 * np.round(income / 1000), least)
+        found = look(pd.DataFrame({
+            "income": np.where(rng.random(4000) < 0.6, guess, np.round(income)),
+            "benefit": (income < 30_000).astype(int),
+            "rent": rng.normal(500, 100, 4000).round()}), tmp_path)
+        assert found.key_numbers["cutoff"] == 30_000
+        accused += found.status not in USABLE
+    assert accused <= 3
 
 
 def test_declared_outcomes_are_measured_and_never_searched_along(tmp_path):
