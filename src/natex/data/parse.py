@@ -12,7 +12,7 @@ from __future__ import annotations
 import datetime
 import re
 import warnings
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from numbers import Number
 
 import numpy as np
@@ -494,10 +494,11 @@ def _counts(v: np.ndarray) -> bool:
     return bool(np.all(np.abs(steps - np.round(steps)) < 0.05) and u.size > 0.5 * steps.sum())
 
 
-def _evenly(v: np.ndarray) -> bool:
-    """Every value about as often as the others, as periods in which the same units are seen."""
+def _evenly(v: np.ndarray, than: Callable = np.median) -> bool:
+    """No value more than four times as often as the usual one (or, with ``np.min``, than the
+    rarest one), as in periods in which the same units are seen."""
     n = np.unique(v, return_counts=True)[1]
-    return bool(n.max() <= 4 * np.median(n))
+    return bool(n.max() <= 4 * than(n))
 
 
 def _in_order(v: np.ndarray) -> bool:
@@ -528,19 +529,22 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
         if u.size < 5:  # two waves of a survey, in 1992 and 1993
             return bool(u.size > 1 and v.size >= 10 * u.size and np.diff(u).max() <= 10)
         return _counts(v) and (v.size >= 2 * u.size or _in_order(v))
-    if set(u) <= {0.0, 1.0}:  # before and after; "T", "visit" and "first year" are answers
+    if set(u) <= {0.0, 1.0}:  # before and after; "T", "visit", "season", "first year": answers
         return words <= _TIME | _NUMBERED and not (
-            words <= {"t", "visit"} or {"year", "round"} <= words)
+            words <= {"t", "visit", "season"} or {"year", "round"} <= words)
     cycle = next((_CYCLE[w] for w in reversed(name_parts(name)[0]) if w in _CYCLE), 0)
     if said == "amount":
         return whole and bool(
             u[0] == 1 and cycle <= u[-1] <= 1.02 * cycle and u.size >= 0.9 * cycle if cycle
             else u[0] >= 1800 and u[-1] <= 2100)
-    if said in ("year", "stamp", "part") and u[0] >= 1000 and u[-1] <= 2300:
+    calendar = said in ("year", "stamp", "part") or bool(words & {"years", "yrs"})
+    if calendar and u[0] >= 1000 and u[-1] <= 2300:
         return whole or said != "part"
+    if said == "year" and whole and u[0] >= 50 and u[-1] <= 99:  # 92, 95 and 99
+        return True
     if said in ("since", "stamp") and whole:
         return True
-    if said == "several" and not _evenly(v):  # weeks worked, years in office: lengths of time
+    if said == "several" and not _evenly(v, np.min):  # weeks worked, years in office: lengths
         return False
     if said == "place" and cycle and u[0] > 1 and u[-1] > 1.02 * cycle:  # power (per) day: 20 to 45
         return False
