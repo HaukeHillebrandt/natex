@@ -671,10 +671,11 @@ class BreakScanner:
         width = float(self.center[-1] - self.center[0])
         scale = spread / (width if kind == "kink" else 1.0)
         c = self.start[self.position[0]]
+        slope = float(np.interp(c, self.center, np.gradient(curve, self.center))) * width
         return BreakSize(
             float(beta[-1]) * scale, (float(min(ends)) * scale, float(max(ends)) * scale),
             center + spread * float(np.interp(c, self.center, curve)),
-            spread * float(np.interp(c, self.center, np.gradient(curve, self.center))))
+            round(slope, 9) * spread / width)  # a flat curve has slope 0, not 1e-15
 
     def locate(self, ybar: np.ndarray, kind: str) -> tuple[float, float]:
         """Position and sign of the best break, without a p-value (for sample splitting)."""

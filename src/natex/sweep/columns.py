@@ -83,7 +83,7 @@ class Variable:
         """A value of this variable in the units a reader knows."""
         if not np.isfinite(x):
             return "n/a"
-        if self.transform == "date":
+        if self.transform == "date" and 1 <= x < 10_000:
             return decimal_year_to_date(x).strftime("%b %Y")
         if self.kind == "time":  # "2015", but "month 60": a bare count says little
             whole = abs(x - round(x)) < 1e-9

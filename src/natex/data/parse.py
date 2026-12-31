@@ -214,8 +214,11 @@ def date_in(x: np.ndarray, date: float) -> float:
     2012.5 to whoever writes it as a number, but 1 July is 2012.4973: taken literally, the
     reading of July would lie before July. All other dates stay as they are.
     """
-    day, seen = decimal_year_to_date(date), np.unique(x[np.isfinite(x)])
-    if day.day > 4 or seen.size < 2 or np.median(np.diff(seen)) < 0.05:
+    seen = np.unique(x[np.isfinite(x)])
+    if seen.size < 2 or np.median(np.diff(seen)) < 0.05 or not seen[0] < date < seen[-1] + 0.02:
+        return date
+    day = decimal_year_to_date(date)
+    if day.day > 4:
         return date
     first = float(dates_to_decimal_years(pd.Series([day.replace(day=1)]))[0])
     start = min(first, day.year + (day.month - 1) / 12) - 5e-4  # February may be 2005.083

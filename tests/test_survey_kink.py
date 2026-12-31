@@ -676,6 +676,16 @@ def test_a_bend_one_reading_away_is_still_at_the_named_date():
         assert res.status != "credible", res.reason
 
 
+def test_a_number_that_is_no_date_lies_outside_the_table():
+    """Nanoseconds since 1970 ended in "signed integer is greater than maximum"."""
+    day = pd.date_range("2020-01-06", periods=120, freq="7D")
+    df = table(day=day, y=np.random.default_rng(1).normal(size=120))
+    for cutoff in (float(day[60].value), 1.6e9, -5.0):
+        res, _ = ask(df, {"day": cutoff})
+        assert res.status == "inconclusive", res.reason
+        assert "could not be tested: there are no rows on one side of it" in res.reason
+
+
 @pytest.mark.parametrize("change", ["jump", "bend"])
 def test_words_numbers_and_figure_name_the_date_you_named(change):
     """A policy of August 2019 shows in the quarter that starts in October. The text used to
