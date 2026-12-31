@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep import derived
 from natex.sweep.columns import build_table
 
 
@@ -84,6 +85,21 @@ def test_logs_with_zeros_left_at_zero_and_signed_copies_are_copies():
     assert skipped["signed"] == "growth, with the opposite sign in some rows"
     assert skipped["part"] == "educ in some rows, 0 in the others"
     assert not {"re74", "growth", "educ", "other"} & set(skipped)
+
+
+def test_unrelated_columns_are_told_apart_at_a_glance(monkeypatch):
+    """Every formula was tried on every pair of columns, a minute for a table of 400 columns."""
+    rng = np.random.default_rng(0)
+    x, y = rng.normal(size=(2, 500))
+    # nine in ten amounts are below five, and vanish where thousands have two decimals
+    amount = np.where(rng.random(500) < 0.9, rng.integers(0, 5, 500), rng.integers(1000, 9000, 500))
+    pairs = [(x**2, x), (5 - x**2, x), (1 / (x + 9), x + 9), (np.log(amount + 1.0), amount),
+             ((amount / 1000).round(2), amount)]
+    assert [derived.function_of(a, b) for a, b in pairs] == [
+        "the square of", "the square of", "the reciprocal of", "the logarithm of one plus",
+        "a rescaled copy of"]
+    monkeypatch.setattr(derived, "_computed", lambda *a: pytest.fail("tried a formula"))
+    assert derived.function_of(y, x) is None and derived.function_of(y, amount) is None
 
 
 def test_the_shorter_name_is_the_original_wherever_it_stands():
