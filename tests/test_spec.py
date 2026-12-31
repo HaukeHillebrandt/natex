@@ -89,6 +89,50 @@ def test_standardize_bitwise_consistent_with_Z_std():
     assert np.array_equal(ds.standardize(ds.Z), ds.Z_std)  # bitwise
 
 
+def _marks(steps=(1.0,), n=600, values=30):
+    """Rows with a few different marks, whose gaps repeat ``steps``, and a wage without ties."""
+    rng = np.random.default_rng(0)
+    marks = np.cumsum(np.resize(steps, values))
+    df = pd.DataFrame({"mark": marks[rng.integers(0, values, n)], "wage": rng.normal(size=n),
+                       "T": rng.integers(0, 2, n)})
+    return Dataset(df, DatasetSpec(treatment="T", forcing=["mark", "wage"], covariates=[]))
+
+
+@pytest.mark.parametrize("steps", [(1.0,), (1.0, 0.5, 5.0)])
+def test_equal_values_move_apart_but_never_past_the_next_value(steps):
+    recorded = _marks(steps)
+    moved = recorded.spread_ties(np.random.default_rng(1))
+    old, new = recorded.Z[:, 0], moved.Z[:, 0]
+    assert np.unique(new).size == recorded.n
+    values = np.unique(old)
+    half = np.diff(values) / 2
+    at = np.searchsorted(values, old)
+    assert (new > values[at] - np.r_[half[0], half][at]).all()
+    assert (new < values[at] + np.r_[half, half[-1]][at]).all()
+    in_order = np.sort(new)  # the space between two values fills up
+    assert np.diff(in_order).max() < 0.6 * max(steps)
+    assert np.array_equal(moved.Z[:, 1], recorded.Z[:, 1])  # no wage occurs twice
+    assert moved.spread == ("mark",) and moved.recorded is recorded
+    assert np.array_equal(moved.X[:, 0], new) and np.array_equal(recorded.X[:, 0], old)
+    copy = moved.with_outcome("wage").with_treatment(np.ones(recorded.n))
+    assert np.array_equal(copy.recorded.Z, recorded.Z)
+
+
+def test_a_column_with_few_values_stays_as_it_is():
+    """A smooth rise in six steps looks like a jump."""
+    few = _marks(values=9)
+    assert few.spread_ties(np.random.default_rng(1)) is few
+    assert _marks(values=10).spread_ties(np.random.default_rng(1)).spread == ("mark",)
+
+
+def test_without_equal_values_nothing_moves_and_no_random_number_is_drawn():
+    rng = np.random.default_rng(1)
+    recorded = Dataset(toy_df(), DatasetSpec(treatment="T", forcing=["age"], covariates=[]))
+    assert recorded.spread_ties(rng) is recorded and recorded.recorded is recorded
+    assert recorded.spread == ()
+    assert rng.random() == np.random.default_rng(1).random()
+
+
 def test_standardize_zero_variance_column_passes_through():
     df = toy_df()
     df["const"] = 3.0

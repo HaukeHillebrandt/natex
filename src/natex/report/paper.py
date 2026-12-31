@@ -58,10 +58,16 @@ _CORRECTIONS_NOTE = (
     "formulas wherever the two-model math audit found errors — "
     "`docs/math_audit_final.md` is the authoritative document (it wins every "
     "conflict) and the README section \"Corrections vs the papers\" lists the "
-    "headline repairs. In particular, every p-value reported here is a "
-    "+1-rank Monte Carlo estimate calibrated against a fitted null (a "
-    "parametric bootstrap), never an exact randomization p-value (audit "
-    "item 1)."
+    "headline repairs. In particular, a search is calibrated by Monte Carlo "
+    "against a fitted null (a parametric bootstrap); its p-value is never an "
+    "exact randomization p-value (audit item 1)."
+)
+_BY_RANK = "+1-rank Monte Carlo estimates against fitted-null replicas."
+_BY_TAIL = (
+    "The p-value of a cutoff compares the best place with the best places of treatments drawn "
+    "from the fitted background: by its rank, or, where hardly any of them come close, by an "
+    "exponential tail fitted to them. For a rule without exceptions it is the chance that rows "
+    "in random order separate that cleanly."
 )
 
 
@@ -399,9 +405,10 @@ def _effect_rows(design: str | None, effects) -> list[dict]:
 
     rdd: the jump of the outcome, whose flags carry its p-value, then the same per treated row,
     whose flags carry the first-stage diagnostic (audit 3/10). The Wald ratio ignores every
-    trend and has no error, so it stays in results.json as a diagnostic. did: the CI is tau +/-
-    1.96 se, and the flags carry the placebo p and by how much the treatment changed, unless
-    everybody in the group switched it on (the SE footnote lives in the template)."""
+    trend, so it stays in results.json as a diagnostic, unless no trend could be estimated.
+    did: the CI is tau +/- 1.96 se, and the flags carry the placebo p and by how much the
+    treatment changed, unless everybody in the group switched it on (the SE footnote lives in
+    the template)."""
     rows: list[dict] = []
     if not isinstance(effects, dict):
         return rows
@@ -417,19 +424,23 @@ def _effect_rows(design: str | None, effects) -> list[dict]:
                 "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
                 "flags": f"p = {_fmt(jump.get('p'))} ({_fmt(jump.get('p_corrected'))} "
                          "corrected for all outcomes)"})
-        block = effects.get("2sls")
-        if isinstance(block, dict):
+        slopes, wald = effects.get("2sls"), effects.get("wald")
+        missing = isinstance(slopes, dict) and slopes.get("reason")
+        for block in (slopes, wald if missing else None):
+            if not isinstance(block, dict):
+                continue
             ci = block.get("ci") or [None, None]
-            if block.get("weak_instrument"):
-                flags = f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})"
-            else:
-                flags = _EM
+            flags = ["ignores the trends on both sides"] if block is wald else []
+            if block.get("reason"):
+                flags.append(str(block["reason"]))
+            elif block.get("weak_instrument"):
+                flags.append(f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})")
             rows.append({
-                "estimator": "2sls",
+                "estimator": "wald" if block is wald else "2sls",
                 "tau": _fmt(block.get("tau")),
                 "se": _fmt(block.get("se")),
                 "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
-                "flags": flags,
+                "flags": "; ".join(flags) or _EM,
             })
         return rows
     for name in ("dd", "synthetic", "gess"):
@@ -490,12 +501,23 @@ def _p_value(cfg: dict) -> str:
                       f", {_fmt(corrected)} after correction for everything that was searched")
 
 
+def _p_note(configs: list[dict]) -> str:
+    """Where the p-values of the discovery table come from. Only the search of the survey
+    corrects them for the other configurations; the paper's scan and did count ranks."""
+    with_p = [c for c in configs if c.get("p_value") is not None]
+    ranks = [c for c in with_p if c.get("p_corrected") is None]
+    if len(ranks) == len(with_p):
+        return f"All p-values are {_BY_RANK}"
+    return _BY_TAIL + (f" The other p-values are {_BY_RANK}" if ranks else "")
+
+
 def _validation_block(cfg: dict) -> dict:
     """Robustness narrative inputs for the best config, all pre-formatted."""
     cand = cfg.get("candidate") or {}
     summ = cfg.get("summary") or {}
     design = cand.get("design") or _EM
-    v = {"design": design, "p_value": _fmt(cfg.get("p_value"))}
+    v = {"design": design, "p_value": _fmt(cfg.get("p_value")),
+         "by_rank": cfg.get("p_corrected") is None, "p_text": _p_value(cfg)}
     if design == "rdd":
         v["placebo"] = _passfail(summ.get("placebo_passed"))
         holm = summ.get("placebo_holm")
@@ -620,6 +642,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         "designs": designs,
         "method_cards": _method_cards(designs, cards_dir),
         "discovery_rows": discovery_rows,
+        "p_note": _p_note(configs),
         "verdict": {"status": r["status"], "reason": r["reason"]} if r.get("status") else None,
         "best": best,
         "validation": validation,

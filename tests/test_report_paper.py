@@ -31,7 +31,7 @@ CONTEXT_KEYS = {
     "banner", "title", "version", "seed", "created", "data", "intake",
     "designs", "method_cards", "discovery_rows", "best", "validation",
     "effects_rows", "coverage", "figures", "references", "corrections_note", "outcome_note",
-    "verdict",
+    "verdict", "p_note",
 }
 
 
@@ -311,6 +311,41 @@ def test_render_md_plain_scan_bundle(tmp_path):
     assert _fmt(payload["validation"]["density_p"]) in text
     assert "Method card — LoRD3" in text
     assert re.search(r"\bnan\b|\bNone\b", text) is None
+
+
+@pytest.mark.parametrize("fmt", ["md", "latex"])
+def test_a_tiny_p_value_is_not_called_a_rank(fmt, tmp_path):
+    """The best of 200 ranks is 0.005, yet the draft called p = 3e-59 a "+1-rank Monte Carlo
+    estimate". The paper's own scan does count ranks."""
+    pytest.importorskip("jinja2")
+    texts = []
+    for name, make in (("search", make_other_winner_bundle), ("scan", make_scan_payload_bundle)):
+        (tmp_path / name).mkdir()
+        render_paper(make(tmp_path / name)[0], fmt)
+        (path,) = (tmp_path / name).rglob("paper.md" if fmt == "md" else "paper.tex")
+        texts.append(" ".join(path.read_text(encoding="utf-8").split()))
+    search, scan = (text[text.index("Discovery scan"):] for text in texts)
+    assert "3.16e-59, 6.64e-58 after correction for everything that was searched" in search
+    assert "an exponential tail" in search and "rows in random order" in search
+    assert "+1-rank" not in search and "+1-rank Monte Carlo p = 0.02" in scan
+
+
+def test_a_missing_slope_is_explained_and_the_plain_ratio_takes_its_place(tmp_path):
+    """The paper's scan on whole years: only 14 on one side, so there is no 2SLS estimate.
+    The draft called that "weak IV (first-stage t = —)" and showed no effect at all."""
+    bundle, payload = make_scan_payload_bundle(tmp_path)
+    effects = payload["effects"]
+    empty = {"tau": None, "se": None, "ci": [None, None], "first_stage_t": None,
+             "weak_instrument": True, "reason": "one side has a single value"}
+    (cfg,) = bundle.results["configs"]
+    cfg["summary"]["effects"] = {"2sls": empty, "wald": effects["wald"]}
+    slopes, wald = _paper_context(bundle, "md")["effects_rows"]
+    assert (slopes["estimator"], slopes["tau"], slopes["flags"]) == (
+        "2sls", "—", "one side has a single value")
+    assert (wald["estimator"], wald["tau"], wald["flags"]) == (
+        "wald", "2.1", "ignores the trends on both sides")
+    cfg["summary"]["effects"] = effects
+    assert [r["estimator"] for r in _paper_context(bundle, "md")["effects_rows"]] == ["2sls"]
 
 
 # ---------------------------------------------------------------------------
