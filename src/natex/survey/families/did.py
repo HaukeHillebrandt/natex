@@ -770,7 +770,7 @@ def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bo
 
 def _dose(df: pd.DataFrame, s: Setting, p: Policy, ids: np.ndarray) -> float:
     """How far the policy moved its own column: 1 for a law, less for partial take-up."""
-    if p.trait or p.column not in df:
+    if p.trait or p.column == p.unit or p.column not in df:
         return 1.0  # a group that was tried, not a policy
     x = pd.to_numeric(df[p.column], errors="coerce").to_numpy(dtype=float)
     if p.column not in s.reading.take_up and set(np.unique(x[np.isfinite(x)])) <= {0.0, 1.0}:

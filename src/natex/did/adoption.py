@@ -739,6 +739,7 @@ def read_policies(
     whose column does not say when. ``show`` tells a period in words.
     """
     out, show = Reading(), show or partial(show_time, dated=is_date(t))
+    take_up = "take-up: differs within units and periods, or comes and goes"
     order = [*units, *(c for c in levels if c not in units)]
     ids = {u: pd.factorize(df[u])[0] for u in order}
     dates: dict[str, tuple[float, np.ndarray]] = {}  # column -> its date, 1 while it lasts
@@ -898,7 +899,7 @@ def read_policies(
                 fixed[c] = p
             else:
                 out.take_up.append(c)
-                out.roles[c] = "take-up: differs within units and periods, or comes and goes"
+                out.roles[c] = take_up
         elif c in units and not panel:
             fixed[c] = p
     for c in dict.fromkeys((*[w for w in wanted if w not in {*out.roles, *dates, *fixed}],
@@ -969,7 +970,11 @@ def read_policies(
             out.roles[c] = ("a yes/no trait where nobody is followed: tried as a group with every "
                             "date, and as an outcome")
         if any(ids[u].max() > 1 for u in units):  # states whose take-up may have changed
-            out.take_up += [c for c in out.answers if c in wanted and c not in out.take_up]
+            asked = [c for c in named if c in fixed and c in units
+                     and all(differs(fixed[c], u) for u in units if u != c)]
+            out.roles |= dict.fromkeys(asked, take_up)
+            out.take_up += [c for c in (*out.answers, *asked)
+                            if c in wanted and c not in out.take_up]
     if not out.policies:
         out.groups = [c for c in fixed if c in wanted and c not in out.answers]
     if len(out.policies) == before:

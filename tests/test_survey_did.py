@@ -632,16 +632,20 @@ def test_two_laws_on_the_same_day_cannot_be_told_apart_and_that_is_said():
     assert any("ban starts in the same units" in c for c in r.diagnostics["caveats"])
 
 
-def test_take_up_without_a_recorded_policy_is_searched():
-    """Only take-up is recorded, by some people and not others: the scan names who and when."""
+@pytest.mark.parametrize("known", [{}, {"treatment": "insured"},
+                                   {"treatment": "insured", "outcomes": ("wage",), "unit": "state"}])
+def test_take_up_without_a_recorded_policy_is_searched(known):
+    """Only take-up is recorded, by some people and not others: the scan names who and when.
+    Named as the treatment, it was read as a fixed group, and no state was looked for."""
     rng = np.random.default_rng(3)
     d = panel(effect=0.0)
     d = d.loc[d.index.repeat(6)].reset_index(drop=True)
     d["insured"] = (rng.random(len(d)) < 0.2 + 0.6 * d["law"]).astype(int)
     d["wage"] = d["wage"] + 5 * d["insured"] + rng.normal(0, 1, len(d))
-    r = run_family(d[["state", "year", "insured", "wage"]], "did", q=19)
+    r = run_family(d[["state", "year", "insured", "wage"]], "did", q=19, **known)
     k = r.key_numbers
     assert r.status == "credible", r.reason
+    assert r.diagnostics["columns"]["insured"].startswith("take-up") or not known
     assert (k["policy"], k["date"], k["n_treated"]) == ("change in insured", "2004", 6)
     assert k["dose"] == pytest.approx(0.6, abs=0.05)
     assert k["effect_per_dose"] == pytest.approx(5.0, abs=0.8)
