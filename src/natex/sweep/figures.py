@@ -42,6 +42,7 @@ from natex.sweep.findings import (
     Finding,
     cut_place,
     cut_words,
+    logs_of,
     name_of,
     policy_words,
     step_name,
@@ -76,14 +77,18 @@ def _design(f: Finding) -> str:
 # ---------------------------------------------------------------------------------------
 
 
-def format_axis(axis, v: Variable | None, label: str) -> None:
-    """Readable ticks: dates, powers of ten, percent."""
+def format_axis(axis, v: Variable | None, label: str, base: float | None = None) -> None:
+    """Readable ticks: dates, powers of ten, percent. ``base`` says that the values drawn are
+    logarithms, and that the ticks should name what is behind them."""
     from matplotlib.ticker import FuncFormatter, MaxNLocator
 
     lo, hi = sorted(axis.get_view_interval())
+    base = 10.0 if v is not None and v.transform == "log10" else base
     if v is not None and v.kind == "binary":
         axis.set_major_formatter(FuncFormatter(lambda x, _: f"{100 * x:.0f}%"))
-    elif v is not None and v.transform == "log10":
+    elif base is not None:
+        tens = np.log10(base)  # how many powers of ten one unit of the axis is
+        lo, hi = tens * lo, tens * hi
         if hi - lo >= 2:
             step = max(1, int(np.ceil((hi - lo) / 7)))
             axis.set_major_locator(MaxNLocator(nbins=7, integer=True, steps=[1, 2, 5, 10]))
@@ -92,9 +97,13 @@ def format_axis(axis, v: Variable | None, label: str) -> None:
             raw = [m * 10.0**k for k in range(int(np.floor(lo)), int(np.ceil(hi)) + 1)
                    for m in ((1, 2, 5) if hi - lo > 0.8 else (1, 1.5, 2, 3, 4, 5, 7))]
             ticks = np.log10([r for r in raw if lo <= np.log10(r) <= hi])
+        if len(ticks) < 3 and hi - lo < 1:  # from 27 to 35
+            raw = MaxNLocator(nbins=6).tick_values(10.0**lo, 10.0**hi)
+            ticks = np.log10([r for r in raw if r > 0 and lo <= np.log10(r) <= hi])
         if len(ticks) >= 2:
-            axis.set_ticks(ticks)
-        axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(float(f"{10.0**x:.3g}"))))
+            axis.set_ticks(np.asarray(ticks) / tens)
+        axis.set_major_formatter(
+            FuncFormatter(lambda x, _: tick_text(float(f"{10.0**(tens * x):.3g}"))))
     elif v is not None and v.transform == "date":
         if hi - lo >= 3:
             axis.set_major_locator(MaxNLocator(nbins=8, integer=True))
@@ -111,6 +120,11 @@ def format_axis(axis, v: Variable | None, label: str) -> None:
     axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ..."))
 
 
+def value_axis(axis, v: Variable, rows: str = "rows") -> None:
+    """The axis on which an outcome is drawn, in the units in which the sentence tells it."""
+    format_axis(axis, v, _measured(v, rows), logs_of(v))
+
+
 def change_axis(axis, v: Variable | None) -> str:
     """Readable ticks for differences in ``v``, and their unit for the title: shares differ in
     points, and what is drawn on a logarithmic scale by a factor."""
@@ -119,10 +133,11 @@ def change_axis(axis, v: Variable | None) -> str:
     if v is not None and v.kind == "binary":
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(round(100 * x, 1))))
         return ", in points"
-    if v is None or v.transform != "log10":
+    if logs_of(v) is None:
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
         return ""
-    lo, hi = sorted(axis.get_view_interval())
+    tens = np.log10(logs_of(v))
+    lo, hi = (tens * q for q in sorted(axis.get_view_interval()))
     if hi - lo < 1:
         ticks = MaxNLocator(nbins=6).tick_values(10.0**lo, 10.0**hi)
     else:
@@ -130,8 +145,9 @@ def change_axis(axis, v: Variable | None) -> str:
         ticks = np.array([m * 10.0**k for k in range(int(np.floor(lo)), int(np.ceil(hi)) + 1)
                           for m in digits])
     ticks = np.log10(ticks[ticks > 0])
-    axis.set_ticks(ticks[(ticks >= lo) & (ticks <= hi)])
-    axis.set_major_formatter(FuncFormatter(lambda x, _: f"×{tick_text(float(f'{10.0**x:.3g}'))}"))
+    axis.set_ticks(ticks[(ticks >= lo) & (ticks <= hi)] / tens)
+    axis.set_major_formatter(
+        FuncFormatter(lambda x, _: f"×{tick_text(float(f'{10.0**(tens * x):.3g}'))}"))
     return ", as a factor"
 
 
@@ -139,7 +155,9 @@ def _measured(v: Variable | str, rows: str = "", season: str | None = None) -> s
     """The name on the value axis, and what was taken out of the values."""
     every = season if isinstance(v, str) else v.season
     out = {None: "", "year": ", without its season"}.get(every, f", without its {every} pattern")
-    return (v if isinstance(v, str) else name_of(v, rows)) + out
+    if not isinstance(v, str):
+        v = name_of(v, rows) if v.base is None else f"values behind {v.key}"
+    return v + out
 
 
 def limits(values: np.ndarray, *must: np.ndarray, share: bool = False) -> tuple[float, float]:
@@ -256,7 +274,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     ax.set_xlim(min(lo, c - 0.2 * h) - pad, max(hi, c + 0.2 * h) + pad)
     ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, v, _measured(v, rows))
+    value_axis(ax.yaxis, v, rows)
     if not jump:
         return fig, (ax, side)
 
@@ -271,8 +289,8 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     raincloud(side, slid, labels=words, marks=[lines[0][0], lines[1][0]],
               bounds=(0, 1) if binary else (-np.inf, np.inf))
     same_scale(ax, side)
-    format_axis(ax.yaxis, v, _measured(v, rows))
-    format_axis(side.yaxis, v, "")
+    value_axis(ax.yaxis, v, rows)
+    format_axis(side.yaxis, v, "", logs_of(v))
     side.set_title("Moved to the cutoff along the lines" if fitted else
                    "The rows next to the cutoff", loc="left", color=SOFT_INK)
     return fig, (ax, side)
@@ -388,7 +406,7 @@ def _draw_did(plt, table, f: Finding):
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, v, _measured(v, table.rows_are))
+    value_axis(ax.yaxis, v, table.rows_are)
     gap = s.treated - smooth
     if t.kind == "jump":
         flat = gap - drift * u  # the drift that was there anyway is taken out
@@ -458,7 +476,7 @@ def _draw_policy(plt, table, f: Finding):
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    value_axis(ax.yaxis, v, table.rows_are)
     _placebo_panel(side, f, "effect", v)
     return fig
 
@@ -493,7 +511,7 @@ def _draw_waves(plt, table, f: Finding):
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
-    format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    value_axis(ax.yaxis, v, table.rows_are)
     _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], who(g))
     return fig
 
@@ -546,7 +564,7 @@ def _draw_trial(plt, table, f: Finding):
             ax.set_ylim(*limits(many, level))
     ax.plot([0, 1], level, color=INK, linewidth=2, zorder=4)
     ax.grid(True, axis="y")
-    format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    value_axis(ax.yaxis, v, table.rows_are)
     if not c.paired:
         _placebo_panel(side, f, "difference", v)
         return fig
@@ -590,7 +608,8 @@ def _draw_counts(plt, table, f: Finding):
                   marks=[float(_rows_to_count(z)) for z in (f.effect.left, f.effect.right)],
                   bounds=(0, np.inf))
         same_scale(ax, side)
-        side.set_title(f"Per {step}, near the cutoff", loc="left", color=SOFT_INK)
+        side.set_title(f"Per bar, near the {'date' if r.kind == 'time' else 'cutoff'}", loc="left",
+                       color=SOFT_INK)
         format_axis(side.yaxis, None, "")
     else:
         _placebo_panel(side, f, "bend")

@@ -209,7 +209,7 @@ def test_what_a_null_rules_out_can_be_checked_in_the_table():
     f = sweep(df, designs=["trial"], assigned=["treat"], targets=["pay"], fdr=1.0).findings[0]
     lo, hi = np.quantile(df.pay, [0.25, 0.75])
     assert f"half of all values lie between {lo:.2g} and {hi:.3g}" in f.sentence
-    assert " higher and rule out more. For comparison: half" in f.sentence
+    assert " higher and rule out larger changes. For comparison: half" in f.sentence
     # ten people are too few to rule out anything
     few = sweep(_lottery(n=10, seed=3), designs=["trial"], assigned=["treat"], targets=["pay"],
                 fdr=1.0).findings[0]
@@ -445,3 +445,257 @@ def test_small_differences_of_shares():
     # an end of the interval on its own is no level
     nothing = _told(OPEN, Effect(0.02, 0.01, (0.0, 0.04), 0.40, 0.42))
     assert (nothing.low, nothing.high) == ("no change", "4.0 points higher")
+
+
+# ---------------------------------------------------------------------------------------
+# numbers for people
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, base, holds", [
+    ("log10_size", 10.0, "log10_size holds logarithms to the base 10"),
+    ("compute sold (log10 H100e)", 10.0, "holds logarithms to the base 10"),
+    ("log2_dose", 2.0, "log2_dose holds logarithms to the base 2"),
+    ("ln_wage", np.e, "ln_wage holds natural logarithms"),
+    ("log_reports", np.e, "log_reports is taken to hold natural logarithms")])
+def test_logarithms_are_told_as_what_they_stand_for(name, base, holds):
+    v = _column(name, np.random.default_rng(0).normal(2, 0.3, 80))
+    told = _told(v, Effect(0.2, 0.05, (0.1, 0.3), 2.0, 2.2))
+    assert _numbers(told.left)[0] == pytest.approx(base**2.0, rel=0.05)
+    assert _numbers(told.right)[0] == pytest.approx(base**2.2, rel=0.05)
+    assert told.size == f"{100 * (base**0.2 - 1):.0f}% higher"
+    assert told.interval.startswith("+") and "%" in told.interval
+    assert f"In the table {told.left} is 2 and {told.right} is 2.2: " in told.note and holds in told.note
+
+
+@pytest.mark.parametrize("name, values", [
+    ("log_files", np.arange(1.0, 81.0)),  # so many files
+    ("log_loss", np.linspace(0.2, 1.7, 80)),  # the score of a classifier
+    ("catalog", np.linspace(0.2, 1.7, 80)), ("login_hours", np.linspace(0.2, 1.7, 80)),
+    ("log10_x", np.linspace(0.5, 900.5, 80))])  # no table counts up to 1e900
+def test_which_columns_hold_no_logarithms(name, values):
+    told = _told(_column(name, values), Effect(0.2, 0.05, (0.1, 0.3), 2.0, 2.2))
+    assert (told.left, told.right, told.size, told.note) == ("2", "2.2", "0.2 higher", "")
+
+
+def test_a_question_about_a_column_of_logarithms():
+    df = _births(effect=10.0)
+    df["log_births"] = np.log(df.pop("births"))
+    f = sweep(df, designs=["its"], at=[("year", 1990, "a law")], targets=["log_births"],
+              search=False, fdr=1.0, replicas=99).findings[0]
+    said = re.search(r"The typical value behind log_births goes from (\S+) just before to (\S+) "
+                     r"just after \((\S+)% higher", f.sentence)
+    assert said, f.sentence
+    assert float(said[1]) == pytest.approx(108, abs=3) and float(said[2]) == pytest.approx(119, abs=3)
+    bend = _told_words("log_births", df, kind="kink")
+    assert re.search(r"slope of log_births (is|changes from) [+\u2212][\d.]+% per year", bend)
+
+
+def _told_words(target, df, kind):
+    table = build_table(df)
+    test = next(t for t in run_job(table, Job("its", "year", (target,), at=1990.0),
+                                   np.random.default_rng(0), replicas=99) if t.kind == kind)
+    return examine(table, test, np.random.default_rng(0)).sentence
+
+
+def test_the_result_says_on_which_scale_its_numbers_are(tmp_path):
+    """Counts are compared as square roots, prices as logarithms. Whoever reads the result file
+    must know that, and gets the levels as they are and the size in percent."""
+    import json
+
+    found = _ask("arrivals")
+    f = found.findings[0]
+    assert f.effect.scale == "2 * sqrt(rows per month + 3/8)"
+    left, right = f.effect.levels
+    assert left == pytest.approx((f.effect.left / 2) ** 2 - 3 / 8)
+    assert f.effect.percent == pytest.approx(100 * (right / left - 1))
+    assert f.effect.percent_ci[0] < f.effect.percent < f.effect.percent_ci[1]
+    saved = json.loads((found.save(tmp_path) / "findings.json").read_text())["findings"][0]
+    assert saved["effect"]["scale"] == f.effect.scale and saved["clear"] is False
+
+    rng = np.random.default_rng(0)
+    prices = _people().assign(price=lambda d: np.exp(rng.normal(8 + 0.4 * (d.score >= 60), 1.2)))
+    g = sweep(prices, designs=["rd"], at=[("score", 60, "a limit")], targets=["price"],
+              search=False, fdr=1.0, replicas=99).findings[0]
+    assert g.effect.scale == "log10 of price"
+    assert g.effect.levels[1] == pytest.approx(10**g.effect.right)
+    assert g.effect.percent == pytest.approx(100 * (10**g.effect.estimate - 1))
+    share, plain = _ask("rd, share").findings[0].effect, _ask("rd").findings[0].effect
+    assert share.scale == "share of the rows, from 0 to 1" and np.isnan(share.percent)
+    assert plain.scale == "as in the table" and plain.levels == (plain.left, plain.right)
+    assert plain.percent == pytest.approx(100 * plain.estimate / plain.left)
+
+
+@pytest.mark.parametrize("name, values, step", [
+    ("days from 2 August", (-120, 120), r"[\d.]+ days"), ("age_in_years", (18, 90), "2 years"),
+    ("margin", (-0.5, 0.5), r"0\.0\d+ of margin"), ("worth", (0, 1000), r"\d+ units of worth"),
+    ("percent_poor", (0, 60), r"[\d.]+ points of percent_poor")])
+def test_a_count_says_per_what(name, values, step):
+    """"12 rows per bin" is no number that anybody can check."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(*values, 700)
+    df = pd.DataFrame({name: x.round(0 if values[1] > 1 else 4), "size": rng.normal(size=700)})
+    table = build_table(df)
+    at = float(np.median(df[name]))
+    jump = next(t for t in run_job(table, Job("density", name, (ROWS,), at=at),
+                                   np.random.default_rng(0), replicas=99) if t.kind == "jump")
+    f = examine(table, jump, np.random.default_rng(0))
+    assert re.search(rf"There are [\d.]+ rows per {step} just below", f.sentence), f.sentence
+
+
+def test_a_bin_on_a_log_scale_is_a_step_in_percent():
+    from natex.sweep.findings import step_name
+
+    size = Variable("size", "size", "numeric", np.linspace(0, 6, 50), "log10")
+    assert step_name(0.1, size) == "step of 26% in size"
+    assert step_name(0.5, size) == "step to 3.2 times the size"
+    week = Variable("week", "week", "time", np.arange(60.0))
+    assert step_name(1.0, week) == "week" and step_name(4.0, week) == "4 weeks"
+
+
+def test_twice_as_many_is_not_two_times_more():
+    from natex.sweep.findings import _ratio
+
+    assert _ratio(2.3) == "2.3 times as high" and _ratio(2.3, many=True) == "2.3 times as many"
+    assert _ratio(1.18) == "18% higher" and _ratio(0.23, many=True) == "77% fewer"
+    assert _ratio(0.05) == "95% lower" and _ratio(0.0004) == "more than 99% lower"
+    assert _ratio(1.00001) == "equally high" and _ratio(140.0) == "140 times as high"
+    f = _ask("arrivals", effect=0.8).findings[0]
+    assert re.search(r"\([\d.]+ times as many; 95% interval [\d.]+x to [\d.]+x\)", f.sentence)
+    # and in the sentences with "than"
+    doubled = _shops().assign(shops=lambda d: np.exp(d.shops / 2) * np.where(d.law, 2.5, 1))
+    g = sweep(doubled, designs=["policy"], targets=["shops"], groups=["law"], fdr=1.0,
+              replicas=99).findings[0]
+    assert re.search(r"is [\d.]+ times as high there as the units without it imply", g.sentence), (
+        g.sentence)
+
+
+def test_numbers_that_differ_do_not_look_the_same():
+    from natex.words import apart
+
+    assert apart(11.6213, 11.6149) == ("11.621", "11.615")
+    assert apart(2.31e25, 2.3105e25) == ("2.3100e25", "2.3105e25")
+    assert apart(1_231_200, 1_232_400) == ("1.2312 million", "1.2324 million")
+    assert apart(25.8, 25.53) == ("25.8", "25.5") and apart(5.0, 5.0) == ("5", "5")
+    assert apart(-3.21, -3.2) == ("\u22123.21", "\u22123.2") and apart(289, 750) == ("289", "750")
+    for name in ("trial", "did"):
+        f = _ask(name).findings[0]
+        a, b = _numbers(_first(f.sentence).split("average of")[1].split("(")[0].replace(
+            "town = Ash", ""))[:2]
+        assert a != b, f.sentence
+
+
+@pytest.mark.parametrize("name, limits, levels, factors", [
+    ("log10_size", (1.9, 4.1), ["100", "1000", "10,000"], ["×0.1", "×1", "×10"]),
+    ("ln_size", (4.5, 9.4), ["100", "1000", "10,000"], ["×0.1", "×1", "×10"]),
+    ("log2_size", (6.5, 13.5), ["100", "1000", "10,000"], ["×0.1", "×1", "×10"]),
+    ("ln_size", (3.28, 3.57), ["27", "28.5", "30", "31.5", "33"], ["×0.9", "×1", "×1.1"]),
+    ("size", (1.9, 4.1), ["2", "2.5", "3", "3.5", "4"], ["−1", "0", "1"]),
+])
+def test_axes_show_what_logarithms_stand_for(name, limits, levels, factors):
+    """Like the sentence: 100 and 1000 instead of 2 and 3, and a change as a factor."""
+    plt = pytest.importorskip("matplotlib.pyplot", reason="needs natex-discovery[plot]")
+    from natex.sweep.figures import change_axis, value_axis
+
+    v, wide = _column(name, np.linspace(*limits, 60)), 2.2 * (limits[1] - limits[0]) / 4.4
+    fig, (ax, side) = plt.subplots(1, 2)
+
+    def shown(axis, low, high):
+        fig.canvas.draw()
+        return [t.get_text() for t in axis.get_ticklabels() if low <= t.get_position()[1] <= high]
+    try:
+        ax.set_ylim(*limits)
+        value_axis(ax.yaxis, v, "rows")
+        assert ax.get_ylabel() == ("size" if name == "size" else f"values behind {name}")
+        assert set(levels) <= set(shown(ax.yaxis, *limits))
+        side.set_ylim(-wide, wide)
+        assert change_axis(side.yaxis, v) == ("" if name == "size" else ", as a factor")
+        assert set(factors) <= set(shown(side.yaxis, -wide, wide))
+    finally:
+        plt.close(fig)
+
+
+def test_the_survey_compares_sizes_in_the_same_words():
+    """A group and a date without a column for the policy: the sentence of the survey."""
+    from types import SimpleNamespace
+
+    from natex.survey.families.did import UNRECORDED, _told_by_date
+
+    price = Variable("price", "price", "numeric", np.linspace(1, 9, 60), "log10")
+    wage = _column("log_wage", np.linspace(1, 9.5, 60))
+    who = {"group": "town = Ash", "date": "2003", "policy": UNRECORDED}
+    table, nobody = SimpleNamespace(rows_are="rows"), SimpleNamespace(trait=False, guessed=False)
+
+    def said(v, d):
+        return _told_by_date(table, v, Effect(d, 0.1, (d / 2, 2 * d), 1.0, 1.0 + d), nobody, who)[1]
+    assert "is 2.5 times as high in town = Ash as the change elsewhere implies (95% interval" in (
+        said(price, np.log10(2.5)))
+    assert "is 20% higher in town = Ash than the change elsewhere implies (95% interval" in (
+        said(price, np.log10(1.2)))
+    logs = said(wage, np.log(1.2))
+    assert "the typical value behind log_wage is 20% higher in town = Ash than" in logs
+    assert logs.endswith("). log_wage is taken to hold natural logarithms.")
+
+
+def test_an_end_of_an_interval_near_zero_is_not_printed_as_zero():
+    from natex.sweep.findings import _more_rows, _whole
+
+    assert (_whole(0.3, "+"), _whole(37.2, "+"), _whole(-13.0, "+")) == ("+0.3", "+37", "-13")
+    assert (_more_rows(0.3), _more_rows(-1234.4)) == ("0.3 more", "1,234 fewer")
+
+
+def test_two_slopes_that_differ_do_not_look_the_same():
+    from natex.sweep.findings import _told_bend
+
+    year = Variable("year", "year", "time", np.arange(1960.0, 2020.0))
+    size = Variable("size", "size", "numeric", np.linspace(1, 9, 60))
+    price = Variable("price", "price", "numeric", np.linspace(1, 9, 60), "log10")
+    for v, left, right, words in (
+            (size, 1.104, 1.146, ("+1.10", "+1.15")), (OPEN, 0.0312, 0.0314, ("+3.12", "+3.14")),
+            (price, np.log10(1.0341), np.log10(1.0344), ("+3.41%", "+3.44%"))):
+        told = _told_bend(v, year, Effect(right - left, 0.1, (-0.1, 0.1), left, right))
+        assert (told.left.split(" ")[0], told.right.split(" ")[0]) == words
+
+
+def test_a_test_says_what_it_counts():
+    """The number of rows that an answer rests on, whatever its ``n`` counts."""
+    rows = {name: len(QUESTIONS[name][0]()) for name in QUESTIONS}
+    counts = {"rd": "rows", "its": "rows", "waves": "rows", "trial": "rows",
+              "did": "rows of the smaller side of every period",
+              "policy": "rows (n), units without and with it (n_left, n_right)",
+              "arrivals": "periods"}
+    for name, what in counts.items():
+        t = _ask(name).findings[0].test
+        assert t.counts == what, name
+        assert 0.9 * rows[name] <= t.rows <= rows[name] and (what != "rows" or t.n == t.rows), name
+    table = build_table(_people())
+    tests = run_job(table, Job("density", "score", (ROWS,), at=60.0), np.random.default_rng(0),
+                    replicas=99)
+    assert {t.kind: t.counts for t in tests} == {"jump": "bins", "pile": "rows"}
+    assert [t.rows for t in tests] == [595, 600]  # a jump is looked for between the far ends
+    f = examine(table, tests[0], np.random.default_rng(0))
+    assert "5 of 600 rows are left out: they lie at the far ends." in f.sentence
+
+
+def test_rows_that_cannot_be_compared_are_mentioned():
+    """Ash has rows in years without any other town: they are left out, and the answer says so."""
+    df = _rents()
+    early = pd.DataFrame({"town": "Ash", "year": np.repeat(np.arange(1985, 1990), 3),
+                          "rent": np.random.default_rng(3).normal(10, 2, 15)})
+    f = sweep(pd.concat([df, early], ignore_index=True), designs=["did"], targets=["rent"],
+              groups=["town = Ash"], at=[("year", 2003, "a law")], search=False, fdr=1.0,
+              replicas=99).findings[0]
+    ash = int((df.town == "Ash").sum()) + 15
+    assert (f"15 of {ash} rows with town = Ash are left out: there are no other rows from the same "
+            "period." in f.sentence), f.sentence
+    assert "left out" not in _ask("did").findings[0].sentence
+    # a town that got the law at once has no years without it
+    shops = _shops(units=22)
+    shops.loc[shops.town == "town 00", "law"] = 1
+    g = sweep(shops, designs=["policy"], targets=["shops"], groups=["law"], fdr=1.0,
+              replicas=99).findings[0]
+    assert "1 of 22 units (town) is left out: no before and after can be compared there." in (
+        g.sentence)
+    late = _ask("arrivals").findings[0]
+    assert re.search(r"\d+ of 900 rows are left out: the last month may not be complete\.",
+                     late.sentence)

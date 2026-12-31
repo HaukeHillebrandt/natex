@@ -420,7 +420,7 @@ def test_slopes_and_shares_of_a_value_are_written_so_that_they_can_be_read():
         return _change(sales, Effect(np.log10(mid), 0.1, (np.log10(low), np.log10(high)), 0, 0))
     assert told(1.112, 1.18, 1.25) == ("18% higher", "+11% to +25%")
     assert told(0.9, 1.034, 1.2) == ("3.4% higher", "−10% to +20%, so maybe no change")
-    assert told(1.8, 2.3, 3.0) == ("2.3 times higher", "1.8x to 3x")
+    assert told(1.8, 2.3, 3.0) == ("2.3 times as high", "1.8x to 3x")
 
 
 def test_what_other_groups_do_as_well_is_not_special_to_one():

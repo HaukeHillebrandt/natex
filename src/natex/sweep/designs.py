@@ -97,6 +97,8 @@ class Test:
     q_value: float = float("nan")
     within: str | None = None  # units are only compared with others of the same value of it
     level: float = LEVEL  # up to this q-value (or p-value) the answer is yes
+    counts: str = "rows"  # what n, n_left and n_right are a number of
+    rows: int = 0  # of the table, with all values that the question needs
 
     @property
     def clear(self) -> bool:
@@ -682,10 +684,12 @@ def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
                    cutoff_ci=(float(before[inside[0]]), float(after[inside[-1]])))
 
 
-def _record(job: Job, target: str, t: BreakTest) -> Test:
+def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
+            rows: float | None = None) -> Test:
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
-                t.n_left, t.n_right, job.label, t.reason)
+                t.n_left, t.n_right, job.label, t.reason, counts=counts,
+                rows=t.n if rows is None else int(rows))
 
 
 def failed_tests(job: Job, reason: str) -> list[Test]:
@@ -721,12 +725,16 @@ def run_job(
                 independent_rows(x, y, places, g) for places in table.units.values())
             result = group_break(x, y, g, rng, replicas=replicas, at=job.at,
                                  independent=independent)
+            s = result.series
+            used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
+                s.n_treated + s.n_control)
             for t in result.tests.values():
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
-                    s = result.series  # date the group's own rows, common movement removed
+                    # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
                     t = refined(t, x, own, s.start, s.end)
-                out.append(_record(job, key, t))
+                out.append(_record(job, key, t, "rows of the smaller side of every period",
+                                   used.sum()))
         return out
     cache: dict[tuple, tuple | str] = {}
     alone = timed or r.key == table.series  # the rows of a series are not those of units
@@ -784,16 +792,18 @@ def count_tests(
     unit = None if unit is None else unit[known]
     for key in job.targets:
         c = counts(x, edges, unit=unit)
-        total = int(n.sum())
+        inside = total = int(n.sum())
         if key != ROWS:
             g = table[key.removeprefix(f"{ROWS}: ")].values[known]
             c, total = counts(x, edges, g == 1, unit), int((g == 1).sum())
+            inside = int(np.histogram(x[g == 1], edges)[0].sum())
         c = without_season(table[job.running], edges, c)[0]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
             k: untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
         if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:
             tests["jump"] = _refine_density(tests["jump"], x, float(edges[1] - edges[0]))
-        out += [_record(job, key, t) for t in tests.values()]
+        out += [_record(job, key, t, "periods" if timed else "bins", inside)
+                for t in tests.values()]
     return out
 
 
@@ -831,7 +841,8 @@ def _pile_test(table, job, rng, replicas) -> Test:
     return Test(job.design, r.key, ROWS, "pile", None, None,
                 float(np.log10(e.threshold)) if r.transform == "log10" else e.threshold,
                 (float(place[0]), float(place[1])), (float(gap[0]), float(gap[1])), float("nan"),
-                e.p_value, e.p_value, 0.0, 2, e.n, below.size, above.size, job.label, None)
+                e.p_value, e.p_value, 0.0, 2, e.n, below.size, above.size, job.label, None,
+                rows=e.n)
 
 
 def _waves_test(table, job, key) -> Test:
@@ -841,7 +852,7 @@ def _waves_test(table, job, key) -> Test:
     nan = float("nan")
     return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
-                int(e.counts[:, 1].sum()), job.label, e.reason)
+                int(e.counts[:, 1].sum()), job.label, e.reason, rows=int(e.counts.sum()))
 
 
 def _trial_test(table, job, key, rng, replicas) -> Test:
@@ -851,17 +862,19 @@ def _trial_test(table, job, key, rng, replicas) -> Test:
     nan = float("nan")
     return Test("trial", job.running, key, "jump", None, arms.whole, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, c.p_value, c.p_value, nan, 0, sum(c.counts), *c.counts, job.label, c.reason,
-                within=arms.block)
+                within=arms.block, rows=sum(c.counts))
 
 
 def _policy_test(table, job, key, rng, replicas) -> Test:
     ids = table.units[job.unit]
     use = ids >= 0
-    e = adoption_effect(ids[use], table[job.running].values[use], table[job.group].values[use],
-                        table[key].values[use], rng, permutations=min(replicas, 299), spells=True)
+    columns = [table[k].values[use] for k in (job.running, job.group, key)]
+    e = adoption_effect(ids[use], *columns, rng, permutations=min(replicas, 299), spells=True)
     nan = float("nan")
     when = e.trajectories["adoption"] if e.trajectories else np.array([nan])
     first, last = float(when[0]), float(when[-1])
     return Test("policy", job.running, key, "jump", job.group, job.unit, float(np.median(when)),
                 (first, last), (first, last), nan, e.p_value, e.p_value, nan, 0,
-                int(use.sum()), e.n_control, e.n_treated, job.label, e.reason)
+                int(use.sum()), e.n_control, e.n_treated, job.label, e.reason,
+                counts="rows (n), units without and with it (n_left, n_right)",
+                rows=int(np.all(np.isfinite(columns), axis=0).sum()))

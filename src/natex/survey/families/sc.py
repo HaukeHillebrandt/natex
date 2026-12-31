@@ -48,8 +48,10 @@ from natex.sweep.findings import (
     _change,
     _the,
     capitalized,
+    log_note,
     policy_words,
     same_place,
+    than,
 )
 
 MAX_TREATED = 30  # of more treated units a random sample; difference-in-differences uses all
@@ -209,8 +211,8 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
             "headline": f"A {'rise' if e.effect > 0 else 'fall'} in {_the(v, table.rows_are)} once "
                         f"{what} {turns}",
             "sentence": f"{capitalized(what)} {turns} in {r.group} ({r.date}). Afterwards "
-                        f"{_average(v, table.rows_are)} is {size} there than in the mix of other "
-                        f"{others} that moved alike before{spread}.",
+                        f"{_average(v, table.rows_are)} is {size} there {than(size)} in the mix of "
+                        f"other {others} that moved alike before{spread}.{log_note(v)}",
             "times": d["times"], "treated": d["treated"], "expected": d["synthetic"],
             "comparison": d["comparison"], "dates": d["dates"], "event_time": d["event_time"],
             "gap": d["gap"], "gap_n": d["gap_n"], "placebo_gaps": d["placebo_gaps"],

@@ -77,8 +77,10 @@ from natex.sweep.findings import (
     _the,
     capitalized,
     examine,
+    log_note,
     policy_words,
     same_place,
+    than,
 )
 from natex.sweep.runner import sweep
 
@@ -780,14 +782,16 @@ def _starts(table: ColumnTable, p: Policy, who: dict) -> str:
 
 
 def _told_by_date(
-    table: ColumnTable, v: Variable, e: Effect, p: Policy, who: dict
+    table: ColumnTable, v: Variable, e: Effect, p: Policy, who: dict, how: str = ""
 ) -> tuple[str, str]:
-    """Headline and sentence for a group and a date, with or without a policy."""
+    """Headline and sentence for a group and a date, with or without a policy. ``how`` the
+    interval was made is said beside it."""
     (size, interval), group, date = _change(v, e), who["group"], who["date"]
     return (f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, table.rows_are)} in {group} "
             f"from {date} on",
             f"{_starts(table, p, who)}From {date} on, {_average(v, table.rows_are)} is {size} in "
-            f"{group} than the change elsewhere implies (95% interval {interval}).")
+            f"{group} {than(size)} the change elsewhere implies (95% interval {interval}{how})."
+            f"{log_note(v)}")
 
 
 def _at_face_value(
@@ -806,12 +810,13 @@ def _at_face_value(
             return None
         few = ("two", "three", "four")[e.n_treated + e.n_control - 2]
     effect = Effect(e.estimate, e.se, e.ci, float("nan"), float("nan"))
-    headline, sentence = _told_by_date(table, v, effect, p, who)
+    headline, sentence = _told_by_date(table, v, effect, p, who,
+                                       f", counting every {counted} as independent")
     return Finding(
         test, effect,
         [Check("other groups", None, f"only {few} groups are compared: whatever else changed in "
                                      "one of them at the same time would look the same")],
-        "weak", headline, f"{sentence[:-2]}, counting every {counted} as independent).",
+        "weak", headline, sentence,
         "This is causal only if nothing else changed in one of the groups.",
         evidence={"placebo": e.placebo, "adoption": e,
                   "about": (who["group"], _event(table, p, who["policy"]))})

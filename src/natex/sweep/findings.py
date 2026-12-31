@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.data.parse import name_words, tells_age
+from natex.data.parse import name_parts, name_words, tells_age
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
@@ -83,6 +83,7 @@ CLEAR = 0.01  # share of false alarms among findings this clear that "strong" al
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
+NARROW = " and rule out larger changes."  # how the sentence goes on that says what they allow
 # columns whose values are names, which need no "country = " in front of them
 NAMED = {
     "agency", "bank", "brand", "categorization", "category", "city", "company", "continent",
@@ -91,6 +92,10 @@ NAMED = {
     "product", "profession", "province", "publisher", "region", "school", "sector", "species",
     "state", "team", "town", "university", "vendor", "village",
 }
+CLOCKS = {"minute", "hour", "day", "week", "month", "quarter", "period", "round", "wave", "season",
+          "term", "semester"}  # counted from 1 on
+UNITS = {"seconds", "minutes", "hours", "days", "weeks", "months", "quarters", "years", "km", "miles",
+         "meters", "metres", "cm", "mm", "kg", "tons", "dollars", "euros"}
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 # A curve bends everywhere a little. At 19 in 20 other points the trend may change by half of a
@@ -119,6 +124,10 @@ class Effect:
     right: float
     robust_ci: tuple[float, float] = (float("nan"), float("nan"))
     bandwidth: float = float("nan")
+    scale: str = "as in the table"  # what all numbers above are measured in
+    levels: tuple[float, float] = (float("nan"), float("nan"))  # of a jump: left and right as rows,
+    percent: float = float("nan")  # dollars, ...; and the change in percent of the left one
+    percent_ci: tuple[float, float] = (float("nan"), float("nan"))
 
 
 @dataclass
@@ -195,7 +204,7 @@ def _average(v: Variable, rows: str) -> str:
     if v.kind == "binary":
         return _the(v, rows)
     return f"the typical value of {v.key}" if v.transform == "log10" else (
-        f"the average of {v.key}")
+        f"the average of {v.key}" if v.base is None else f"the typical value behind {v.key}")
 
 
 def _over(a: float, b: float) -> float:
@@ -251,22 +260,55 @@ def _pile(x: np.ndarray, gap: tuple[float, float]) -> float | None:
 
 
 def step_name(width: float, r: Variable) -> str:
-    """What one counting step is called: month, year, bin."""
+    """What one counting step is called: month, 4 days, 0.1 of margin."""
     if r.kind != "time":
-        return "bin"
+        return _steps(r, width)
     if r.transform == "date" or "year" in r.key.lower():
-        names = {1.0: "year", 0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}
-        return next((k for w, k in names.items() if abs(w - width) < 1e-6), "period")
-    return "period"
+        names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}
+        short = next((k for w, k in names.items() if abs(w - width) < 1e-6), None)
+        return short or _many(width, "years")
+    return _many(width, next((f"{w}s" for w in name_words(r.key) if w in CLOCKS), "periods"))
+
+
+def _many(n: float, things: str) -> str:
+    """4 days, but one of them is a "day": "per 4 days", "per day"."""
+    return things.removesuffix("s") if n == 1 else f"{format_number(n)} {things}"
+
+
+def _steps(r: Variable, step: float) -> str:
+    """A step along a measured variable, in its unit if the name tells it."""
+    if r.transform == "log10":
+        wide = 10.0**step
+        return f"step of {_percent(wide)} in {r.key}" if wide < 2 else (
+            f"step to {format_number(round(wide, 1))} times the {r.key}")
+    before, after = name_parts(r.key)
+    unit = next((w for w in (*before, *after) if w in UNITS), None)
+    if unit is not None:
+        return _many(step, unit)
+    if r.top == 100:
+        return f"{_many(step, 'points')} of {r.key}"
+    return f"{_many(step, 'units') if step >= 1 else format_number(step)} of {r.key}"
 
 
 def _level(v: Variable | None, x: float) -> str:
-    if v is None:
-        return format_number(round(float(count_of(x)), 1))
     ends = _ends(v)
     if ends is not None:
         return ends.show(min(max(ends.times * x, 0.0), ends.all), ends.digits)
-    return format_number(10.0**x) if v.transform == "log10" else format_number(x)
+    return format_number(_plain(v, x))
+
+
+def logs_of(v: Variable | None) -> float | None:
+    """The base of the logarithms in which a column is compared: those of the table, or taken
+    here because the column is a price or a size. None for everything else."""
+    return None if v is None else 10.0 if v.transform == "log10" else v.base
+
+
+def _plain(v: Variable | None, x: float) -> float:
+    """A value as a reader knows it: rows, not their square root, dollars, not their logarithm."""
+    if v is None:
+        return float(count_of(x))
+    base = logs_of(v)
+    return x if base is None else base**x
 
 
 def _percent(r: float) -> str:
@@ -274,12 +316,19 @@ def _percent(r: float) -> str:
     return f"{x:.0f}%" if x >= 9.95 else f"{x:.1f}%"
 
 
-def _ratio(r: float) -> str:
+def _ratio(r: float, many: bool = False) -> str:
+    """How two levels, or two numbers of things, compare. Twice as many are not "two times more"."""
+    more, less, much = ("more", "fewer", "many") if many else ("higher", "lower", "high")
     if r >= 2:
-        return f"{r:.1f} times higher"
-    if r <= 0.1:
-        return f"{1 / max(r, 1e-300):.0f} times lower"
-    return f"{_percent(r)} {'higher' if r >= 1 else 'lower'}"
+        return f"{format_number(round(r, 1))} times as {much}"
+    if r < 0.01:
+        return f"more than 99% {less}"
+    return f"equally {much}" if abs(r - 1) < 5e-4 else f"{_percent(r)} {more if r > 1 else less}"
+
+
+def than(size: str) -> str:
+    """The word behind a size: 3 points higher "than", 2.3 times as high "as"."""
+    return "as" if " times as " in size or size.startswith("equally") else "than"
 
 
 def _signed(x: float, spec: str) -> str:
@@ -396,28 +445,29 @@ def _told_share(v: Variable, e: Effect, s: _Ends) -> Told:
     return replace(
         told, left=shown[0], right=shown[1], size=size, rough=bool(never),
         beside=f". That is everything from {nothing} to {everything}: the data cannot tell."
-        if whole else " and rule out more." if v.kind == "binary" else _beside(v, e),
+        if whole else NARROW if v.kind == "binary" else _beside(v, e),
         note=never and f"A share cannot be {never}, but the comparison does not know that: take its "
         "numbers as a rough guess.")
 
 
 def _amount(v: Variable | None, e: Effect, d: float) -> str:
     """A difference ``d`` from the level on the left, in words."""
-    if v is None:
-        return _ratio(max(float(count_of(e.left + d)), 0.05) / max(float(count_of(e.left)), 0.05))
-    if v.transform == "log10":
-        return _ratio(10.0**d)
+    if v is None or logs_of(v) is not None:
+        return _ratio(_times(v, e, d), many=v is None)
     return f"{format_number(abs(d))} {'higher' if d > 0 else 'lower'}" if d else "equally high"
 
 
-def _interval(v: Variable | None, e: Effect) -> str:
-    lo, hi = e.ci
+def _times(v: Variable | None, e: Effect, d: float) -> float:
+    """By what a difference ``d`` from the level on the left multiplies that level."""
     if v is None:
-        base = max(float(count_of(e.left)), 0.05)
-        return " to ".join(_factors(*(float(count_of(e.left + q)) / base for q in (lo, hi))))
-    if v.transform == "log10":
-        return " to ".join(_factors(10.0**lo, 10.0**hi))
-    return f"{format_number(lo)} to {format_number(hi)}"
+        return max(_plain(v, e.left + d), 0.05) / max(_plain(v, e.left), 0.05)
+    return logs_of(v) ** d
+
+
+def _interval(v: Variable | None, e: Effect) -> str:
+    if v is None or logs_of(v) is not None:
+        return " to ".join(_factors(*(_times(v, e, q) for q in e.ci)))
+    return " to ".join(map(format_number, e.ci))
 
 
 def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
@@ -432,26 +482,39 @@ def _told(v: Variable | None, e: Effect) -> Told:
     if ends is not None:
         told = _told_share(v, e, ends)
     else:
-        ratio = v is None or v.transform == "log10"
-        levels = (e.left, e.right) if not ratio else (
-            float(count_of(q)) if v is None else 10.0**q for q in (e.left, e.right))
-        told = Told(*apart(*levels), *(_amount(v, e, q) for q in (e.estimate, *e.ci)),
-                    _interval(v, e), _beside(v, e), of="change" if ratio else "difference")
-    ends = (q.replace("equally high", "no change") for q in (told.low, told.high))
-    told = replace(told, **dict(zip(("low", "high"), ends)))
+        left, right = apart(_plain(v, e.left), _plain(v, e.right))
+        told = Told(left, right, *(_amount(v, e, q) for q in (e.estimate, *e.ci)), _interval(v, e),
+                    _beside(v, e), of="difference" if v is not None and logs_of(v) is None else "change")
+        if v is not None and v.base is not None:
+            a, b = apart(e.left, e.right)
+            told = replace(told, note=f"In the table {left} is {a} and {right} is {b}: "
+                           f"{_holds_logs(v)}.")
+    low, high = ("no change" if q.startswith("equally") else q for q in (told.low, told.high))
+    told = replace(told, low=low, high=high)
     return told if np.isfinite(e.ci).all() else replace(told, interval="not known")
+
+
+def log_note(v: Variable | None) -> str:
+    """Said once where the values behind a column of logarithms are told; empty for others."""
+    return "" if v is None or v.base is None else f" {_holds_logs(v)}."
+
+
+def _holds_logs(v: Variable) -> str:
+    """Which logarithms a column holds. A bare "log" does not say it; most programs mean "ln"."""
+    if v.base != np.e:
+        return f"{v.key} holds logarithms to the base {v.base:.0f}"
+    sure = "ln" in name_words(v.key)
+    return f"{v.key} {'holds' if sure else 'is taken to hold'} natural logarithms"
 
 
 def _beside(v: Variable | None, e: Effect) -> str:
     """How wide is the interval? It stands next to what the table itself shows, so that everybody
     can judge whether an answer of no says much."""
-    (lo, hi), narrow = e.ci, " and rule out more."
+    lo, hi = e.ci
     if not (np.isfinite(lo) and np.isfinite(hi)):
         return "."
-    if v is None or v.transform == "log10":
-        a, b = (count_of(e.left + np.array([lo, hi])) / max(float(count_of(e.left)), 0.05)
-                if v is None else 10.0 ** np.array([lo, hi]))
-        return narrow if a > 1 / 2 and b < 2 else "."
+    if v is None or logs_of(v) is not None:
+        return NARROW if _times(v, e, lo) > 1 / 2 and _times(v, e, hi) < 2 else "."
     y = v.values[np.isfinite(v.values)]
     q1, q3 = np.quantile(y, [0.25, 0.75])
     if q3 > q1:
@@ -459,8 +522,13 @@ def _beside(v: Variable | None, e: Effect) -> str:
                                 f"{format_number(q3)}")
     else:  # most rows share one value
         usual, seen = abs(y.mean()), f"the average is {format_number(y.mean())}"
-    return (f"{narrow} For comparison: {seen}." if max(-lo, hi) <= usual else
+    return (f"{NARROW} For comparison: {seen}." if max(-lo, hi) <= usual else
             f". That is a lot: {seen}.")
+
+
+def _left_out(n: int, of: int, what: str, why: str) -> str:
+    """Rows or units on which an answer does not rest."""
+    return f" {n:,} of {of:,} {what} {'is' if n == 1 else 'are'} left out: {why}." if n > 0 else ""
 
 
 def _title(t: Test, yes: str, no: str) -> str:
@@ -525,19 +593,30 @@ def _pace(r: Variable, window: float = np.inf) -> tuple[float, str]:
     spread = float(np.subtract(*np.quantile(x, [0.75, 0.25]))) if x.size else 0.0
     spread = min(spread, window) if window > 0 else spread
     step = 10.0 ** np.floor(np.log10(spread)) if spread > 0 else 1.0
-    many = "unit" if step == 1 else f"{format_number(step)} units"
-    return step, f"per {many if step >= 1 else format_number(step)} of {r.key}"
+    return step, f"per {_steps(r, step)}"
 
 
 def _steepness(v: Variable | None, s: float) -> str:
     """How much ``v`` changes per step."""
-    if v is not None and v.transform == "log10":
-        return _factors(10.0**s)[0]
+    if logs_of(v) is not None:
+        return _factors(logs_of(v) ** s)[0]
     ends = _ends(v)
     if ends is not None and ends.unit:
         s = round(ends.times * s, 6)
         return f"{_signed(s, '.2g' if 0 < abs(s) < 1 else '.1f')} points"
     return f"{'+' if s >= 0 else ''}{format_number(s)}"
+
+
+def _slopes(v: Variable | None, a: float, b: float) -> tuple[str, str]:
+    """Two slopes, with as many digits as it takes to tell them apart."""
+    left, right = _steepness(v, a), _steepness(v, b)
+    if left != right:
+        return left, right
+    base, ends = logs_of(v), _ends(v)
+    times, unit = (1.0, "") if ends is None or not ends.unit else (ends.times, " points")
+    x, y = (times * a, times * b) if base is None else (100 * (base**a - 1), 100 * (base**b - 1))
+    return tuple(f"{'+' if q >= 0 else ''}{text}{unit if base is None else '%'}"
+                 for q, text in zip((x, y), apart(x, y), strict=True))
 
 
 def _slope(v: Variable | None, r: Variable, s: float, window: float = np.inf) -> str:
@@ -550,11 +629,12 @@ def _told_bend(v: Variable | None, r: Variable, e: Effect, window: float = np.in
     """A change of slope in words. The interval says how steep the second slope can be, given
     the first: a reader can compare two slopes, but not the difference of two growth rates."""
     step, per = _pace(r, window)
-    left, right, low, high = (_steepness(v, s * step) for s in (
-        e.left, e.right, e.left + e.ci[0], e.left + e.ci[1]))
+    left, right = _slopes(v, e.left * step, e.right * step)
+    low, high = (_steepness(v, (e.left + s) * step) for s in e.ci)
     then = "afterwards" if r.kind == "time" else "above it"
     return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}", low,
-                f"{high} {per} {then}", f"{low} to {high}", of="second slope")
+                f"{high} {per} {then}", f"{low} to {high}", of="second slope",
+                note=log_note(v).strip())
 
 
 # ---------------------------------------------------------------------------------------
@@ -788,12 +868,47 @@ def examine(
     neither is a column that switches there: "over 50" may be a mere name for the upper half.
     """
     found = _by_design(table, test, rng, rule)
+    found.effect = _on_a_scale(table, found)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
         found.checks = [replace(c, passed=None, detail=f"{c.detail}, if there is a change at all")
                         if c.name == SIZE and c.passed else c for c in found.checks]
     return found
+
+
+def _on_a_scale(table: ColumnTable, f: Finding) -> Effect:
+    """What the numbers of an effect are measured in, and the same change as a reader knows it."""
+    t, e, r = f.test, f.effect, table[f.test.running]
+    counted = f"{table.rows_are} per {step_name(float(np.diff(f.evidence['edges'][:2])[0]), r)}" \
+        if "edges" in f.evidence else table.rows_are
+    v = table[t.target] if t.target in table else None
+    ends, base = _ends(v), logs_of(v)
+    if t.kind == "pile":
+        scale = counted
+    elif v is None:
+        scale = f"2 * sqrt({counted} + 3/8)"
+    elif base is not None:
+        scale = f"log10 of {v.key}" if v.base is None else _holds_logs(v)
+    elif ends is None:
+        scale = "as in the table"
+    else:
+        scale = f"share of the {table.rows_are}, from 0 to 1" if v.kind == "binary" else (
+            f"as in the table, from 0 to {v.top:.0f}")
+    if t.kind == "kink":  # a slope has no level that could be turned back
+        return replace(e, scale=f"{scale}; slopes per {'year' if r.transform == 'date' else r.key}"
+                       if r.kind == "time" else f"{scale}; slopes per unit of {r.key}")
+    left, right = (e.left, e.right) if t.kind == "pile" else (
+        _plain(v, e.left), _plain(v, e.right))
+
+    def percent(d: float) -> float:
+        if t.kind != "pile" and (v is None or base is not None):
+            return 100 * (_times(v, e, d) - 1)
+        amount = t.kind == "pile" or ends is None and np.nanmin(v.values) >= 0
+        return 100 * d / left if amount and left > 0 else float("nan")
+
+    return replace(e, scale=scale, levels=(left, right), percent=percent(e.estimate),
+                   percent_ci=(percent(e.ci[0]), percent(e.ci[1])))
 
 
 def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool) -> Finding:
@@ -1083,6 +1198,11 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
             t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
             f"{rows} imply (95% interval {told.interval}).",
             f"{slope} is {told.right}, and all other {rows} imply {told.left}", "bend")
+    mine, rest = f"{rows} with {g.key}", f"other {rows}"
+    for one, n, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
+        here = int((everyone & (flag == one)).sum())
+        sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "
+                              "period")
     if together and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
@@ -1140,7 +1260,8 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     at = cut_words(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
     who = rows if group is None else f"{rows} with {group}"
-    unit = f"per {step_name(float(edges[1] - edges[0]), r)}"
+    step = step_name(float(edges[1] - edges[0]), r)
+    unit = f"per {step}"
     up = e.estimate > 0
     where = f"in {at}" if timed else f"at {r.key} = {at}"
     if t.kind == "jump":
@@ -1158,6 +1279,10 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                 "after")
         sentence = _answer(t, e, told, f"{seen} (95% interval {told.interval}).", seen, "bend")
     sentence += season_words(season)
+    known = x.size if keep is None else int(keep.sum())
+    sentence += _left_out(known - t.rows if t.rows else 0, known, who,
+                          f"the last {step} may not be complete" if timed else
+                          "they lie at the far ends")
     assumption = (
         f"{CAUSAL} nothing else changed at that moment; there is no comparison group."
         if timed else
@@ -1182,14 +1307,19 @@ def _rows_there(e: ExcessMass, rows: str, show=value_text) -> str:
 
 
 def _more_rows(n: float) -> str:
-    return f"{abs(n):,.0f} {'more' if n >= 0 else 'fewer'}"
+    return f"{_whole(abs(n))} {'more' if n >= 0 else 'fewer'}"
+
+
+def _whole(n: float, sign: str = "") -> str:
+    """A number of rows without decimals, unless nothing would be left of it."""
+    return f"{n:{sign},.{0 if n == 0 or abs(n) >= 0.5 else 1}f}"
 
 
 def pile_words(e: ExcessMass, rows: str = "rows", show=value_text) -> tuple[str, str]:
     """(what was counted, what it was compared with) in plain words."""
     first, last = (show(v) for v in e.place)
     counted = (f"{_rows_there(e, rows, show)} ({_more_rows(e.excess)}; 95% interval "
-               f"{e.ci[0]:+,.0f} to {e.ci[1]:+,.0f})")
+               f"{_whole(e.ci[0], '+')} to {_whole(e.ci[1], '+')})")
     if first != last and np.isfinite(e.round_step if e.p_value > 0.05 else e.pile):
         counted += f", most of the extra ones at exactly {show(e.pile)}"
     said = []
@@ -1238,7 +1368,7 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                       f"pile of {rows} at {r.key} = {cut_words(r, t)}")
     eff = Effect(e.excess, e.se, e.ci, e.usual, e.rows, bandwidth=(e.window[1] - e.window[0]) / 2)
     low, high = map(_more_rows, e.ci)
-    told = Told("", "", "", low, high, f"{e.ci[0]:+,.0f} to {e.ci[1]:+,.0f}")
+    told = Told("", "", "", low, high, " to ".join(_whole(q, "+") for q in e.ci))
     sentence = _answer(
         t, eff, told, f"{counted}. That is {e.share:.1%} of all {rows} more than expected.",
         _rows_there(e, rows), "pile")
@@ -1522,12 +1652,16 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     average, where = _average(v, rows), f"{capitalized(what)} {where}."
     headline = _title(t, f"A {way} in {_the(v, rows)} {when}", f"change in {_the(v, rows)} {when}")
     levels = f"{average} there is {told.right}, and the units without {others} imply {told.left}"
-    much = f"{average} is {told.size} there than the units without {others} imply" + (
-        "" if told.rough else f" (95% interval {told.interval})")
+    much = (f"{average} is {told.size} there {than(told.size)} the units without {others} imply"
+            + ("" if told.rough else f" (95% interval {told.interval})"))
     sentence = _answer(t, eff, told, f"{where} {then} {much if told.size else levels}.",
                        f"{capitalized(when)}, {levels}", "change")
     if not t.clear:  # the answer comes first
         sentence += f" {where}"
+    seen = np.unique(ids[(ids >= 0) & np.isfinite(r.values) & np.isfinite(policy.values)
+                         & np.isfinite(v.values)]).size
+    sentence += _left_out(seen - n, seen, f"units ({t.unit})", "no before and after can be compared "
+                          "there")
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    f"{CAUSAL} the adopting units would otherwise have moved in parallel with the "
                    "others.",
