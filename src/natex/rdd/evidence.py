@@ -279,8 +279,8 @@ def _objection(d: Design) -> tuple[str, str] | None:
               f"{names} may be a result of {d.treatment} instead of its cause")
     if d.sorting.passed is False:
         why = "rows may have chosen their side" + (f", or {result}" if d.doubt else "")
-        return "null", (f"but the number of rows jumps there, too ({d.sorting.ratio:.2g} just "
-                        f"above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
+        return "null", (f"but the number of rows jumps there, too ({format_number(d.sorting.ratio)} "
+                        f"just above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
     if d.doubt is not None:
         declare = f"Declare {'them' if several else names} as running variable{'s' * several}"
         if len(d.running) <= 4:

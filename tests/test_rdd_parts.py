@@ -166,6 +166,23 @@ def test_moved_rows_are_noticed_and_honest_rows_seldom_accused(whole):
     assert accused <= 4 and noticed >= 26
 
 
+@pytest.mark.parametrize("shape, cutoff, n, mirrored", [
+    ("even", 70.0, 300, False), ("even", 70.0, 1000, False), ("lopsided", 40.0, 3000, True)])
+def test_a_gap_below_the_cutoff_is_noticed(shape, cutoff, n, mirrored):
+    """Everybody a little below the cutoff got above it, just over it or as far above as he was
+    below. Nobody is left in the gap, so the interval of the ratio reached from 0.2 to 336,587
+    and excused the sorting. In the lopsided tables it came from a curve much stiffer than the
+    best one, which sees no jump at all."""
+    noticed = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, n) if shape == "even" else rng.lognormal(3, 0.8, n)
+        low = (x < cutoff) & (x > cutoff - 4)
+        x[low] = 2 * cutoff - x[low] if mirrored else cutoff + rng.uniform(0, 2, int(low.sum()))
+        noticed += row_jump(x, cutoff, rng, replicas=99).passed is False
+    assert noticed == 20
+
+
 def test_a_lopsided_distribution_is_no_sorting():
     """Incomes and waiting times are most common just below their middle and thin out slowly. No
     smooth curve of a few pieces follows that exactly, so honest rows were accused in 46 of 300

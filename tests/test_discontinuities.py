@@ -348,16 +348,21 @@ def test_the_design_with_the_clearest_effect_speaks_first(tmp_path):
 
 
 def test_a_rejected_rule_speaks_before_the_places_that_it_explains(tmp_path):
-    """The rows of this table chose their side of a rule in two scores. The report spoke of the
-    outcome instead, along which the treated share rises because the treatment works."""
-    rng = np.random.default_rng([0, 120, 2, 8])
-    scores = rng.uniform(40, 100, (120, 2)).round(1)
+    """Whoever was short of a rule in two scores by less than 8 points got over it. The report
+    spoke of the outcome instead, along which the treated share rises because the treatment
+    works."""
+    rng = np.random.default_rng(3)
+    scores = rng.uniform(40, 100, (600, 2)).round(1)
+    short = 150 - scores.sum(axis=1)
+    lifted = (short > 0) & (short < 8)
+    scores[lifted, 1] += (short[lifted] + rng.uniform(0, 3, lifted.sum())).round(1) + 0.1
     award = (scores.sum(axis=1) >= 150).astype(int)
     df = pd.DataFrame(scores, columns=["reading", "maths"]).assign(
-        award=award, later=(0.02 * scores.sum(axis=1) + 3 * award + rng.normal(size=120)).round(2),
-        age=rng.normal(17, 1, 120).round(2))
+        award=award, later=(0.02 * scores.sum(axis=1) + 3 * award + rng.normal(size=600)).round(2),
+        age=rng.normal(17, 1, 600).round(2))
     found = look(df, tmp_path)
     assert found.status == "null" and "rows may have chosen their side" in found.reason
+    assert re.search(r"\(\d+ just above for each one just below", found.reason)
     assert [d["running"] for d in found.diagnostics["designs"]] == [["reading", "maths"], ["later"]]
 
 

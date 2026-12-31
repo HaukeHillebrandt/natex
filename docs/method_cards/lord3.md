@@ -133,6 +133,11 @@ table.
 | Is it a place of its own? | the running variable itself changes at a better place of the same treatment, so it is a result of the treatment or of its rule; or the same boundary was found with fewer variables: `null` | |
 | Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
 
+The number of rows is compared with a smooth curve through the counts. The curve that fits
+best is often too stiff to follow incomes or waiting times around their peak, and would find a
+jump in a third of honest tables. The interval of the ratio therefore comes from a curve with
+two more degrees of freedom. Beside an empty gap it has no upper end.
+
 "Cannot tell" neither helps nor harms; it is listed under the caveats. All of these can
 speak against a design, none can prove it (audit item 6).
 
@@ -206,11 +211,12 @@ deviation noticed in 5 of 15 tables with 150 rows, 9 of 15 with 200 and 13 of 15
 | 95% interval covers the truth | 94 to 96% | 94 to 96% |
 | column fixed before the treatment, wrongly accused | 3% | 4% |
 | the same column shifted by 0.5 or 1 standard deviation, noticed | 26%, 76% | 78%, 99% |
-| honest rows accused of choosing their side | 1 to 9% | 1 to 12% |
-| half of the rows within a fifth of a standard deviation moved across, noticed | 59% | 100% |
+| honest rows accused of choosing their side | 1 to 4% | 1 to 6% |
+| all rows within a fifth of a standard deviation below moved across, noticed | 100% | 100% |
+| half of them moved across, noticed | 75 to 80% | 97 to 100% |
 
-In panels of 200 firms over five years, 4 to 11% of the honest tables are accused and 85 to
-100% of those with moved rows are noticed; with 500 firms and more it is 3 to 8% and all.
+In panels of 200 firms over five years, 2 to 4% of the honest tables are accused; with 500
+firms and more it is 1 to 5%. Firms that got over the cutoff are noticed in all of them.
 
 A table of 600 rows takes about a second, one of 100,000 rows with 48 configurations about a
 minute.
@@ -239,7 +245,7 @@ minute.
   of this.
 * **The row count check** cannot tell in most tables with fewer than 300 rows, and often not
   where values are guessed. If the numbers of rows climb to a sharp point right beside the
-  cutoff, it accuses 15% of the honest tables with 300 rows, 26% with 1000 and 39% with 3000.
+  cutoff, it accuses 16% of the honest tables with 300 rows, 30% with 1000 and 39% with 3000.
 * **An outcome that itself climbs very steeply** at the cutoff (four standard deviations within
   an eighth of one of the running variable) looks like a jump in 7 to 12% of small tables.
 * **Many outcomes.** The correction lets about one in twenty of the outcomes listed as moved be

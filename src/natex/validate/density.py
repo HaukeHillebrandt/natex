@@ -38,7 +38,9 @@ class RowJump:
 
     @property
     def se(self) -> float:
-        """Standard error of the logarithm of the ratio."""
+        """Standard error of the logarithm of the ratio, infinite when a side may be empty."""
+        if self.low == 0:
+            return float("inf")
         return float(np.log(self.high / self.low) / (2 * stats.norm.ppf(0.975)))
 
     @property
@@ -147,19 +149,26 @@ def _level(v: np.ndarray, bases: list[np.ndarray], first: int, p: float) -> RowJ
             fits.append((m * np.log(rss / m + 1e-12) + X.shape[1] * np.log(m), X, b, rss))
     if not fits:
         return NOTHING
-    best = int(np.argmin([f[0] for f in fits]))  # one step looser than the best smooth curve
-    _, X, b, rss = fits[min(best + 1, len(fits) - 1)]
+    best = min(fits, key=lambda f: f[0])  # it is chosen for a good fit and may be too stiff
+    looser = [f for f in fits if f[1].shape[1] >= best[1].shape[1] + 2]
+    _, X, b, rss = min(looser, key=lambda f: (f[1].shape[1], f[0]), default=best)
     cov = np.linalg.inv(X.T @ X) * max(1.0, rss / (m - X.shape[1]))
     at = np.r_[(X[first, :-1] + X[first - 1, :-1]) / 2, 0.0]
-    left, right = max(float(at @ b), EMPTY), max(float(at @ b + b[-1]), EMPTY)
-    slope = -2 / left * at + 2 / right * np.r_[at[:-1], 1.0]
-    middle, width = 2 * np.log(right / left), float(np.sqrt(slope @ cov @ slope))
-    return RowJump(p, *_interval(middle, width, m - X.shape[1]))
+    sides = np.stack([at, np.r_[at[:-1], 1.0]])
+    return RowJump(p, *_ratio(np.maximum(sides @ b, EMPTY), sides @ cov @ sides.T,
+                              m - X.shape[1]))
 
 
-def _interval(log_ratio: float, se: float, dof: int) -> tuple[float, float, float]:
-    reach = stats.t.ppf(0.975, dof) * se
-    return tuple(float(np.exp(log_ratio + s * reach)) for s in (0, -1, 1))
+def _ratio(level: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float, float]:
+    """(rows above for every row below, 95% interval) from the two levels on the square-root
+    scale. The interval holds every ratio that is not clearly wrong (Fieller). When the side
+    below may be empty it has no upper end, but still a lower one."""
+    q2, (below, above) = stats.t.ppf(0.975, dof) ** 2, level
+    a, b, c = below**2 - q2 * V[0, 0], below * above - q2 * V[0, 1], above**2 - q2 * V[1, 1]
+    root = np.sqrt(max(b**2 - a * c, 0.0))
+    low = max((b - root) / a, 0.0) if a > 0 or c > 0 else 0.0
+    high = (b + root) / a if a > 0 else np.inf
+    return tuple(float(r**2) for r in (above / below, low, high))
 
 
 def _moved(
@@ -197,12 +206,12 @@ def _moved(
     expected = np.maximum((fitted / 2) ** 2 - 3 / 8, 0.05)
     drawn = 2 * np.sqrt(rng.poisson(expected[:, None], (m, replicas)) + 3 / 8)
     p = tail_p_value(largest(drawn)[0], float(z))
-    rows = np.array([((v[i] / 2) ** 2 - 3 / 8).sum() + 0.5 for i in (
-        slice(first - h, first), slice(first, first + h))])
-    usual = np.array([expected[first - h:first].sum(), expected[first:first + h].sum()])
-    noise = max(1.0, float(((v - fitted) ** 2).sum()) / (m - q.shape[1]))
-    return RowJump(p, *_interval(float(np.diff(np.log(rows / usual))[0]),
-                                 float(np.sqrt(noise * (1 / rows).sum())), m - q.shape[1]))
+    windows = slice(first - h, first), slice(first, first + h)
+    rows, usual = (np.array([n[i].sum() for i in windows]) for n in ((v / 2) ** 2 - 3 / 8, expected))
+    away = (place < -h) | (place >= h)  # what moved is not the usual scatter
+    noise = max(1.0, float(((v - fitted)[away] ** 2).sum()) / max(1, away.sum() - q.shape[1]))
+    return RowJump(p, *_ratio(2 * np.sqrt((rows + 3 / 8) / usual), np.diag(noise / usual),
+                              m - q.shape[1]))
 
 
 def row_jump(
