@@ -40,6 +40,7 @@ from natex.report.figures import (  # noqa: E402
     rdd_figures,
 )
 from natex.sweep import figures as sweep_figures  # noqa: E402
+from natex.words import tick_text  # noqa: E402
 from report_helpers import (  # noqa: E402
     make_did_bundle,
     make_other_winner_bundle,
@@ -59,6 +60,12 @@ def _assert_saved(paths: FigurePaths) -> None:
 # ---------------------------------------------------------------------------
 # 1-2. discovery_scatter: 1-D and 2-D, NaN llr dropped (never zeroed)
 # ---------------------------------------------------------------------------
+
+
+def test_ticks_between_two_years_do_not_all_have_the_name_of_a_year():
+    """An axis from 2005.2 to 2006 said 2005, 2005, 2006, 2006, 2006."""
+    ticks = (2005.2, 2005.4, 2012.0, 1.25, 0.1 + 0.2, 45_000)
+    assert [tick_text(x) for x in ticks] == ["2005.2", "2005.4", "2012", "1.25", "0.3", "45,000"]
 
 
 def test_discovery_scatter_1d_idempotent(tmp_path):

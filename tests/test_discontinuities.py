@@ -649,6 +649,23 @@ def test_a_date_of_birth_is_a_running_variable(tmp_path):
         assert " = Jul 1990 (0% just below, 100% just above)" in found.reason
 
 
+@pytest.mark.parametrize("first, name", [("1990-08-31", "31 Aug 1990"), ("1990-09-01", "Sep 1990")])
+def test_a_rule_by_day_of_birth_names_the_day(first, name, tmp_path):
+    """A rule for everybody born from 31 August 1990 on was at "born = Aug 1990", which reads
+    as if it began four weeks earlier. The first of a month needs no day."""
+    rng = np.random.default_rng(0)
+    days = rng.permutation(np.arange(800) % 365)
+    born = pd.Timestamp("1990-03-01") + pd.to_timedelta(days, unit="D")
+    later = (born >= first).astype(int)
+    df = pd.DataFrame({"born": born.strftime("%Y-%m-%d"), "later": later,
+                       "income": 2 * later + rng.normal(size=800)})
+    artifacts = {}
+    found = look(df, tmp_path, artifacts=artifacts)
+    assert found.status == "credible"
+    assert f"later jumps at born = {name} (0% just below, 100% just above)" in found.reason
+    assert artifacts["designs"][0]["running_scale"] == "date"  # else the axis says 1990, 1990, 1991
+
+
 def test_a_year_of_birth_hides_no_rule_by_age(tmp_path):
     """With the year of birth in the table, a pension from 65 on only seemed to tell the time.
     It was not tested, and the answer was "no treatment switches"."""

@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from natex.data.parse import dates_to_decimal_years, decimal_year_to_date
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
 from natex.rdd.roles import numbers_rows, one_measure, steady
 from natex.rdd.search import ALPHA, Boundary
@@ -274,6 +275,19 @@ def _list(names: list[str], most: int = 4) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _first_day(lo: float, hi: float, first: float) -> tuple[str, float]:
+    """Where a rule by date of birth begins, in words and in years: on the first of a month
+    after ``lo`` and up to ``hi``, else on the day ``first``."""
+    day = decimal_year_to_date(first)
+    months = pd.date_range(decimal_year_to_date(lo) + pd.Timedelta(days=1),
+                           decimal_year_to_date(hi), freq="MS")
+    if months.empty:
+        return f"{day.day} {day:%b %Y}", first
+    month = min(months, key=lambda m: abs(m - day))
+    return f"{month:%b %Y}", (
+        first if month == day else float(dates_to_decimal_years(pd.Series([month]))[0]))
+
+
 def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
     """Where the boundary runs, in words, and for one variable also as a number.
 
@@ -282,11 +296,12 @@ def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
     """
     if len(b.running) == 1:
         v = b.running[0]
-        if v.transform == "date":  # a rule for all who are born from the first day on
-            return f"{v.key} = {v.show(b.gap[1])}", b.gap[1], b.interval
         near = 0.015 * float(np.subtract(*np.nanquantile(v.values, [0.99, 0.01])))
         lo = min(max(b.interval[0], b.cutoff - near), b.gap[0])
         hi = max(min(b.interval[1], b.cutoff + near), b.gap[1])
+        if v.transform == "date":
+            name, c = _first_day(lo, hi, b.gap[1])
+            return f"{v.key} = {name}", c, b.interval
         ends = np.array([lo, hi, *b.interval, b.cutoff])
         lo, hi, low, high, c = 10.0**ends if v.transform == "log10" else ends
         c = (float(f"{c:.12g}") if b.mixed is not None

@@ -79,7 +79,7 @@ def declared_roles(intake: IntakeReport, declared: DeclaredInputs | None) -> dic
 def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
     """Everything a figure of one design needs, with nothing left to compute.
 
-    ``running_values`` are in the units of the fit (``running_scale``: "linear", "log10",
+    ``running_values`` are in the units of the fit (``running_scale``: "linear", "log10", "date",
     or "distance" from a boundary in several variables); NaN marks rows that take no part.
     Every pair of lines is ((level at the cutoff, slope) below, (level, slope) above).
     """
@@ -94,7 +94,7 @@ def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
         "treatment_bandwidth": fit.bandwidth, "treated_below": b.below, "treated_above": b.above,
         "running": d.running, "running_values": b.position,
         "running_scale": "distance" if not one else
-        "log10" if b.running[0].transform == "log10" else "linear",
+        b.running[0].transform if b.running[0].transform in ("log10", "date") else "linear",
         "cutoff": b.cutoff, "cutoff_interval": b.interval, "where": d.where,
         # in two variables the place is a line, normal . (row - center) / scale = 0
         "line": {"values": [v.values for v in b.running], "normal": b.normal, "scale": b.scale,

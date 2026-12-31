@@ -52,7 +52,7 @@ def tick_text(x: float) -> str:
     """A number on an axis: 1.25 stays 1.25, where a sentence would say 1.2."""
     if abs(x) >= 10_000 or 0 < abs(x) < 1e-4:
         return format_number(float(f"{x:.4g}"))
-    return f"{x:.4g}".replace("-", MINUS)
+    return (f"{x:.4g}" if abs(x) < 1000 else f"{x:.6g}").replace("-", MINUS)
 
 
 def number_or_dash(x: object) -> str:
