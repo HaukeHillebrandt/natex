@@ -327,9 +327,10 @@ and when. A user can also declare `treated_unit` and `t0`.
    answer does not depend on offsets: it is the same at a level of 0 and of 100,000.
 3. **Effect**: the average gap after each unit's own start; units count by their periods after it.
 4. **p-value.** The same dates are handed to other sets of as many units, treated and untreated
-   alike, and everything is fitted again with all remaining units as donors. If the policy did
-   nothing, the real set is just one of these, so the size is right for any number of treated
-   units. The statistic is
+   alike, and everything is fitted again with all remaining units as donors. A unit that stands
+   in for a treated one is looked at over the same span of periods, so a programme of one year is
+   judged by single years. If the policy did nothing, the real set is just one of these, so the
+   size is right for any number of treated units. The statistic is
 
    ```
    |average gap after| / sqrt(mean squared gap before + squared typical noise)

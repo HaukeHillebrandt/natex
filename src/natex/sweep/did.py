@@ -20,7 +20,8 @@
                      whole adoption histories across units (Fisher's exact test
                      of "no effect on anyone"), which needs no asymptotics, keeps
                      each unit's autocorrelation intact and works with a single
-                     treated unit.
+                     treated unit. A history includes when its unit was seen: a
+                     programme of one year is judged by single years of others.
 
 ``two_periods``      Two groups, before and after: the textbook case. Did one group
                      change by more than the other?
@@ -535,7 +536,7 @@ def adoption_effect(
 
     index = np.arange(periods.size, dtype=float)
 
-    def summarise(Y: np.ndarray, first: np.ndarray):
+    def summarise(Y: np.ndarray, first: np.ndarray, seen: np.ndarray):
         """ATT and pre-adoption drift of the gap; vectorised over leading dimensions."""
         gap, on = _gaps(Y, seen, first, periods)
         who = np.isfinite(first)
@@ -553,7 +554,7 @@ def adoption_effect(
             slope = np.where(sxx > 0, (x * filled).sum(axis=(-2, -1)) / sxx, np.nan)
         return att, slope, gap, k, who
 
-    att, slope, gap, k, who = summarise(Y, first)
+    att, slope, gap, k, who = summarise(Y, first, seen)
     att, slope = float(att), float(slope)
     if not np.isfinite(att):
         return _no_adoption("no treated period has an untreated comparison")
@@ -564,15 +565,24 @@ def adoption_effect(
         effect[m] = gap[m].mean()
 
     # Re-assign whole adoption histories; with one treated unit this enumerates every unit.
+    here = np.arange(first.size)
     if n1 == 1:
         i = int(np.flatnonzero(treated)[0])
-        orders = np.array([np.roll(first, j - i) for j in range(first.size) if j != i])
+        given = np.array([np.roll(here, j - i) for j in here if j != i])
     else:
-        orders = np.array([rng.permutation(first) for _ in range(permutations)])
-    began = np.array([periods[row][0] for row in seen])  # every unit was observed at least once
-    orders = orders[np.all((began < orders) | ~np.isfinite(orders), axis=1)]
-    parts = np.array_split(orders, max(1, int(np.ceil(orders.size * periods.size / 2e6))))
-    fits = [(summarise(Y, f)[:2], summarise(Y - effect, f)[0]) for f in parts if f.size]
+        given = np.array([rng.permutation(here) for _ in range(permutations)])
+    entry, last = (np.where(treated, [periods[row][k] for row in seen], away)
+                   for k, away in ((0, -np.inf), (-1, np.inf)))  # each was seen at least once
+    fits = []
+    for g in np.array_split(given, max(1, int(np.ceil(given.size * periods.size / 2e6)))):
+        f, use = first[g], seen & (periods <= last[g][..., None])
+        before = periods < f[..., None]
+        short = use & (periods >= entry[g][..., None])
+        use = np.where(np.any(short & before, axis=-1)[..., None], short, use)
+        ok = np.all(np.any(use & before, axis=-1) | ~np.isfinite(f), axis=-1)
+        if ok.any():
+            f, use = f[ok], use[ok]
+            fits.append((summarise(Y, f, use)[:2], summarise(Y - effect, f, use)[0]))
     if not fits:
         return _no_adoption("too few units to re-assign the policy")
     placebo, slopes = (np.concatenate([f[0][i] for f in fits]) for i in (0, 1))

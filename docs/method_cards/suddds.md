@@ -356,9 +356,12 @@ state or village is searched instead), unless the column is declared as the trea
   without it (yet)? Imputation, so different dates are no problem and an early adopter never
   serves as an untreated comparison.
 * **p-value**: whole adoption histories are handed to other units, up to 299 times (every other
-  unit when one is treated). With so few units that chance alone cannot reach 5%, or with only two
-  groups behind the policy, the gap between them has to jump by more than it usually moves in
-  other periods (ten periods or more).
+  unit when one is treated). A history includes how long its unit was seen before and after the
+  start: a programme that ran for one year is judged by single years elsewhere, since one year
+  moves more than the mean of ten. (With all of their years, every third table without an effect
+  would be "significant" at 5%.) With so few units that chance alone cannot reach 5%, or with
+  only two groups behind the policy, the gap between them has to jump by more than it usually
+  moves in other periods (ten periods or more).
 * **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for
   everybody turns every trait into a candidate ("women since the reform", "the married since the
   reform"). Those are corrected on their own, or a policy that the table records would be lost

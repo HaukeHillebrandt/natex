@@ -547,7 +547,7 @@ def _pairs(
     outcomes = outcomes_for(table, s, p)
     floor = smallest_p(dates)
     few = floor * len(outcomes) > ALPHA or p.follows is not None  # in truth maybe two units
-    periods = np.unique(s.t[np.isfinite(p.on)])
+    periods = np.unique(s.t[np.isfinite(p.on) & np.isin(ids, dates.index[np.isfinite(first)])])
     if (few and when.size == 1 and base["n_control"] and periods.size >= LONG
             and min((periods < when[0]).sum(), (periods >= when[0]).sum()) >= 3):
         names = unit_names(df, p.unit)[dates.index]

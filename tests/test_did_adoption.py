@@ -639,6 +639,15 @@ def test_unit_changes_are_net_of_what_happened_to_everybody():
     np.testing.assert_allclose(unit_changes(Y, first, periods), [2, 0, 0, 0, 0], atol=1e-9)
 
 
+def test_the_other_units_are_shown_over_as_long_a_time_as_the_treated_ones():
+    """After a programme of one year the figure compared single years of the treated states
+    with the mean of six years elsewhere, so any effect stood out from "what happens anyway"."""
+    Y, first = np.random.default_rng(0).normal(size=(60, 12)), np.full(60, np.inf)
+    first[:5], Y[:5, 7:] = 6.0, np.nan
+    others = unit_changes(Y, first, np.arange(12.0))[5:]
+    assert np.std(others) == pytest.approx(np.sqrt(1 + 1 / 6), rel=0.2)  # and not sqrt(1/6 + 1/6)
+
+
 def test_times_are_shown_and_grouped_the_way_people_write_them():
     assert show_time(2005.0) == "2005"
     assert show_time(2005 + 2.5 / 12) == "Mar 2005"

@@ -117,14 +117,20 @@ def unit_changes(Y: np.ndarray, first: np.ndarray, periods: np.ndarray) -> np.nd
     ``Y`` has one row per unit and one column per period (NaN: not observed), and
     ``first`` the period in which each unit's policy starts (inf: never). For a unit
     with the policy the change is its own effect. For one without, it is the change
-    around the typical date, which shows what happens to a unit by chance alone.
+    around the typical date, over as long a time as a treated unit is usually seen, which
+    shows what happens to a unit by chance alone.
     """
-    seen = np.isfinite(Y)
+    seen, treated = np.isfinite(Y), np.isfinite(first)
     gap, _ = _gaps(np.where(seen, Y, 0.0), seen, first, periods)
-    treated = np.isfinite(first)
-    typical = np.median(first[treated]) if treated.any() else np.nan
-    after = periods >= np.where(treated, first, typical)[:, None]
     ok = np.isfinite(gap)
+    typical = np.median(first[treated]) if treated.any() else np.nan
+    start = np.searchsorted(periods, np.where(treated, first, typical))
+    since = np.arange(periods.size) - start[:, None]
+    if treated.any():
+        enter = seen[treated].argmax(axis=1) - start[treated]
+        leave = periods.size - 1 - seen[treated][:, ::-1].argmax(axis=1) - start[treated]
+        ok &= treated[:, None] | ((since >= np.median(enter)) & (since <= np.median(leave)))
+    after = since >= 0
     total = [np.where(ok & side, gap, 0.0).sum(axis=1) for side in (after, ~after)]
     count = [(ok & side).sum(axis=1) for side in (after, ~after)]
     with np.errstate(divide="ignore", invalid="ignore"):

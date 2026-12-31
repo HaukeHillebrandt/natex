@@ -68,6 +68,20 @@ def test_a_policy_without_effect_is_rarely_significant(starts):
     assert np.mean(np.array(p) <= 0.10) <= 0.16
 
 
+def test_a_programme_of_one_year_is_judged_by_single_years():
+    """Four states run it for a year each, one after the other. The sets of states that it is
+    handed to used to be judged by all the years that followed, which together vary less than a
+    single one: every fourth table without any effect had p <= .1."""
+    small = 0
+    for seed in range(100):
+        rng, starts = np.random.default_rng(seed), np.array([7, 9, 11, 13])
+        Y, first = rng.normal(size=(16, 18)), np.full(16, np.inf)
+        first[:4] = starts
+        Y[:4][np.arange(18) > starts[:, None]] = np.nan
+        small += _judge(Y, first, seed).effects["y"].p_value <= 0.1
+    assert small <= 17  # 10 expected, more than 17 in 1% of cases
+
+
 def test_one_correction_for_all_outcomes_keeps_the_smallest_p_value_in_reach():
     rng = np.random.default_rng(4)
     Y, first = _panel(rng, effect=8.0)
