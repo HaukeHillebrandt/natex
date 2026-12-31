@@ -196,6 +196,11 @@ def name_of(v: Variable, rows: str = "rows") -> str:
     return f"share of {rows} with {v.key}"
 
 
+def called(g: Variable) -> str:
+    """A group in a sentence: "region = north", but "income below 20,000"."""
+    return g.among if isinstance(g, Cut) else g.key
+
+
 def who(g: Variable) -> str:
     """A group in a headline: "China" says enough, but "certainty = likely" does not."""
     if isinstance(g, Cut):
@@ -319,17 +324,23 @@ def _many(n: float, things: str) -> str:
 
 def _steps(r: Variable, step: float) -> str:
     """A step along a measured variable, in its unit if the name tells it."""
+    name = _steps_of(r)
     if r.transform == "log10":
         wide = 10.0**step
-        return f"step of {_percent(wide)} in {r.key}" if wide < 2 else (
-            f"step to {format_number(round(wide, 1))} times the {r.key}")
-    before, after = name_parts(r.key)
+        return f"step of {_percent(wide)} in {name}" if wide < 2 else (
+            f"step to {format_number(round(wide, 1))} times the {name}")
+    before, after = name_parts(name)
     unit = next((w for w in (*before, *after) if w in UNITS), None)
     if unit is not None:
         return _many(step, unit)
     if r.top == 100:
-        return f"{_many(step, 'points')} of {r.key}"
-    return f"{_many(step, 'units') if step >= 1 else format_number(step)} of {r.key}"
+        return f"{_many(step, 'points')} of {name}"
+    return f"{_many(step, 'units') if step >= 1 else format_number(step)} of {name}"
+
+
+def _steps_of(r: Variable) -> str:
+    """What a step along a variable is a step of: a score minus its cutoff moves as the score."""
+    return r.of[0] if isinstance(r, Made) and r.where else r.key
 
 
 def _level(v: Variable | None, x: float) -> str:
@@ -633,7 +644,7 @@ def _pace(r: Variable, window: float = np.inf) -> tuple[float, str]:
         yearly = r.transform == "date" or "year" in r.key.lower()
         return 1.0, "per year" if yearly else f"per {r.key}"
     if r.transform == "log10":
-        return 1.0, f"per tenfold increase in {r.key}"
+        return 1.0, f"per tenfold increase in {_steps_of(r)}"
     x = r.values[np.isfinite(r.values)]
     spread = float(np.subtract(*np.quantile(x, [0.75, 0.25]))) if x.size else 0.0
     spread = min(spread, window) if window > 0 else spread
@@ -1103,10 +1114,12 @@ def _along(
     ]
     if not alone:
         checks.append(_sorting(table, t, r, rng))
+    each = []
     if isinstance(r, Made) and r.own:  # groups with cutoffs of their own
-        from natex.sweep.edges import in_most_groups
+        from natex.sweep.edges import by_group, in_most_groups
 
-        checks.append(in_most_groups(r, v, fit, t.kind))
+        each = by_group(r, v, fit, t.kind)
+        checks.append(in_most_groups(r, each, fit.estimate))
         others.setdefault(r.by, r.groups())
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
     raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
@@ -1169,7 +1182,7 @@ def _along(
                              "widths": width.estimates | {1.0: e.estimate},
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
-                             "season": v.season})
+                             "season": v.season, "groups": each})
 
 
 def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
@@ -1368,7 +1381,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                bandwidth=treated.bandwidth)
     the, not_here = _the(v, rows), f"{who(g)} {where}, compared with the others"
     if t.kind == "jump":
-        told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {g.key}"
+        told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {called(g)}"
         headline = _title(t, f"A {_jump(e, told)} in {the} for {who(g)} {where}, but not for the "
                           "others", f"jump in {the} for {not_here}")
         sentence = _answer(
@@ -1376,16 +1389,16 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
             f"{rows} imply{told.both}.",
             f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
     else:
-        told, slope = _told_bend(v, r, e), f"After {at} the slope of {the} for {g.key}"
+        told, slope = _told_bend(v, r, e), f"After {at} the slope of {the} for {called(g)}"
         headline = _title(t, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, but not "
                           "for the others", f"bend in the trend of {the} for {not_here}")
         sentence = _answer(
             t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
             f"{rows} imply (95% interval {told.interval}).",
             f"{slope} is {told.right}, and all other {rows} imply {told.left}", "bend")
-    sentence += _starts_later(r, t, {f"row with {g.key}": x[everyone & (flag == 1)],
+    sentence += _starts_later(r, t, {f"row with {called(g)}": x[everyone & (flag == 1)],
                                      "other row": x[everyone & (flag == 0)]})
-    mine, rest = f"{rows} with {g.key}", f"other {rows}"
+    mine, rest = f"{rows} with {called(g)}", f"other {rows}"
     for one, n, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
         here = int((everyone & (flag == one)).sum())
         sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "

@@ -65,6 +65,7 @@ class Made(Variable):
     who: np.ndarray | None = None  # the group of every row, as a position in ``own``; -1: none
     zero: float = 0.0  # where the rule switches, on the scale of the values
     where: str = ""  # "where score reaches needed", if a number says less
+    what: str = "cutoff"  # or "bend", for amounts
 
     def groups(self) -> np.ndarray:
         """The name of the group of every row, None for those without a cutoff."""
@@ -628,23 +629,28 @@ def _use_own(table, v, f: _Found, p: _Parts):
     if strict:
         word = "above a value of {} that" if up else "below a value of {} that"
     return edge and ((x.key, by), (edge,), f"{_yes(v)} exactly {word.format(x.key)} depends on "
-                     f"{by}: {own_words(own)}")
+                     f"{by}: {own_words(own, by)}")
 
 
 def _own_place(x: str, by: str, what: str = "cutoff") -> str:
     """Where all groups are compared: "at the score cutoff of each school"."""
     from natex.sweep.findings import NAMED
 
-    each = f" of each {by}" if name_words(by) & NAMED else f", which depends on {by}"
-    return f"at the {x} {what}{each}"
+    if what == "bend":
+        return f"at a value of {x} that depends on {by}"
+    if name_words(by) & NAMED:
+        return f"at the {x} cutoff of each {by}"
+    return f"at a cutoff of {x} that depends on {by}"
 
 
-def own_words(own: dict[str, float], most: int = 6) -> str:
-    """The cutoff of every group: 60 for A, 65 for B and 70 for C."""
+def own_words(own: dict[str, float], by: str, most: int = 6) -> str:
+    """The cutoff of every group of ``by``: 60 for A, 65 for B and 70 for C."""
     if len(own) > most:
         lo, hi = min(own.values()), max(own.values())
-        return f"between {value_text(lo)} and {value_text(hi)} for {len(own)} of them"
+        return f"from {value_text(lo)} to {value_text(hi)} in {len(own)} groups"
     items = [f"{value_text(c)} for {name}" for name, c in own.items()]
+    if not any(q.isalpha() for q in "".join(own)):  # for household size 1, 2 and 3
+        items[0] = items[0].replace(" for ", f" for {by} ", 1)
     return " and ".join([", ".join(items[:-1]), items[-1]])
 
 
@@ -819,10 +825,10 @@ def _use_bends(table, rel, v, r, x, column, who, names, bends) -> TwoColumns | N
     name = f"{r.key} {'÷' if logs else chr(0x2212)} bend by {column}"
     new = table._made(Made(name, r.source, "numeric", u, "log10" if logs else "identity",
                            of=(r.key, column), by=column, own=own, who=group,
-                           where=_own_place(r.key, column, "bend")))
+                           where=_own_place(r.key, column, "bend"), what="bend"))
     return TwoColumns(v.key, "own", (r.key, column), (Edge(new.key, 0.0),),
                       f"{v.key} changes its slope exactly at a value of {r.key} that depends on "
-                      f"{column}: {own_words(own)}", 0.0, bends=True)
+                      f"{column}: {own_words(own, column)}", 0.0, bends=True)
 
 
 # ---------------------------------------------------------------------------------------

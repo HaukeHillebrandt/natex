@@ -128,6 +128,11 @@ def cut(table: ColumnTable, key: str, sign: str, limit: float,
     return table._made(new)
 
 
+def other_side(table: ColumnTable, g: Cut) -> str:
+    """The rows that are not in a group: "income above 20,000"."""
+    return condition(table[g.of], OTHER[g.sign], g.limit)[1]
+
+
 def cut_name(v: Variable, sign: str, limit: float) -> str:
     """The name of a group, such as "income <= 20,000"."""
     return f"{v.key} {sign} {v.place(limit) if v.kind == 'time' else value_text(limit)}"

@@ -30,7 +30,10 @@ AGAINST = 2.5  # standard errors by which a group clearly goes the other way
 
 def cutoffs_of(r: Variable) -> str:
     """": at 60 for A, 65 for B and 70 for C", for a running variable with several cutoffs."""
-    return f": at {own_words(r.own)}" if isinstance(r, Made) and r.own else ""
+    if not isinstance(r, Made) or not r.own:
+        return ""
+    words = own_words(r.own, r.by)
+    return f": at values {words}" if words.startswith("from") else f": at {words}"
 
 
 def rule_words(two: Sequence[TwoColumns], columns: Sequence[str], t: Test) -> str:
@@ -46,30 +49,39 @@ def whom(g: Variable, rows: str) -> str:
 
 
 def by_group(r: Made, v: Variable, fit: LocalFit, kind: str) -> list[tuple[str, float, float, int]]:
-    """(group, change, standard error, rows) at the cutoff of every group, near it. All groups share
-    the slopes on both sides, since few of them have rows enough for lines of their own."""
+    """(group, change, standard error, rows) at the cutoff of every group, near it. For a jump all
+    groups share the slopes on both sides, since few of them have rows enough for lines of their
+    own; a bend is that of lines through the rows of the group."""
     u, h = r.values - fit.cutoff, fit.bandwidth
     near = np.isfinite(u) & np.isfinite(v.values) & (np.abs(u) < h) & (r.who >= 0)
     after = u >= 0
     (_, below), (_, above) = fit.lines
-    if kind == "kink":
-        below = above = float("nan")
-    rest = v.values - np.where(after, above, below) * u
     out = []
     for g, name in enumerate(r.own):
-        sides = [rest[near & (r.who == g) & side] for side in (~after, after)]
-        n = min(s.size for s in sides)
-        if n >= 5:
-            out.append((name, float(sides[1].mean() - sides[0].mean()), float(np.sqrt(sum(
-                s.var(ddof=1) / s.size for s in sides))), sum(s.size for s in sides)))
+        mine = near & (r.who == g)
+        n = int(min((mine & after).sum(), (mine & ~after).sum()))
+        if n < 5:
+            continue
+        if kind == "jump":
+            sides = [(v.values - slope * u)[mine & side]
+                     for side, slope in ((~after, below), (after, above))]
+            size = sides[1].mean() - sides[0].mean()
+            error = np.sqrt(sum(s.var(ddof=1) / s.size for s in sides))
+        else:
+            a = np.column_stack([np.ones(mine.sum()), u[mine], np.clip(u[mine], 0, None)])
+            size = np.linalg.lstsq(a, v.values[mine], rcond=None)[0]
+            left = v.values[mine] - a @ size
+            error = np.sqrt(np.linalg.pinv(a.T @ a)[2, 2] * (left @ left) / (left.size - 3))
+            size = size[2]
+        out.append((name, float(size), float(error), int(mine.sum())))
     return out
 
 
-def in_most_groups(r: Made, v: Variable, fit: LocalFit, kind: str) -> Check:
-    """Does the change show in most of the groups, or is it that of one of them?"""
-    seen = [(name, d, se) for name, d, se, _ in by_group(r, v, fit, kind)
-            if se > 0 and abs(fit.estimate) >= VISIBLE * se]
-    way = np.sign(fit.estimate)
+def in_most_groups(r: Made, each: Sequence[tuple], effect: float) -> Check:
+    """Does the change show in most of the groups, or is it that of one of them? ``each`` is what
+    :func:`by_group` says."""
+    seen = [(name, d, se) for name, d, se, _ in each if se > 0 and abs(effect) >= VISIBLE * se]
+    way = np.sign(effect)
     same = sum(way * d > 0 for _, d, _ in seen)
     against = [name for name, d, se in seen if way * d <= -AGAINST * se]
     k = len(seen)

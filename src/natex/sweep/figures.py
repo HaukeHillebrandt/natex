@@ -40,10 +40,20 @@ from natex.report.style import (
 )
 from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.corner_figures import (
+    axis_words,
+    beside_the_others,
+    cut_label,
+    group_panel,
+    room_for_groups,
+)
+from natex.sweep.corners import Made
+from natex.sweep.cuts import Cut
 from natex.sweep.findings import (
     Finding,
     as_told,
     by_a_curve,
+    called,
     cut_place,
     cut_words,
     logs_of,
@@ -249,24 +259,31 @@ def _on(line, u: np.ndarray) -> np.ndarray:
 
 
 def _draw_along(plt, table, f: Finding):
-    t, others = f.test, None
+    t, others, whole = f.test, None, table
+    limited = t.design == "within" and isinstance(table[t.group], Cut)
     if t.design == "within":
         outside = table[t.group].values == 0
         others = t.group, *(table[k].values[outside] for k in (t.running, t.target))
         table = table.within(t.group)
     r, v = table[t.running], f.evidence["values"]
-    fig, (_, side) = _draw_break(
+    fig, (ax, side) = _draw_break(
         plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
-        title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
-        jump=t.kind == "jump", place=cut_place(r, t), others=others)
+        title=f.headline, method=_design(f), cut=cut_label(r, cut_words(r, t)),
+        rows=table.rows_are, jump=t.kind == "jump", place=cut_place(r, t),
+        others=None if limited else others,
+        whose=f" with {whole[t.group].among}" if limited else "")
     if t.kind == "kink":
         _placebo_panel(side, f, "slope change", v)
+    if limited:
+        beside_the_others(fig, ax, side, whole, f, others[1:])
+    if isinstance(r, Made):
+        ax.set_xlabel(axis_words(r))
     return fig
 
 
 def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
                 method: str, cut: str, rows: str, jump: bool = True, place: float | None = None,
-                others: tuple[str, np.ndarray, np.ndarray] | None = None):
+                others: tuple[str, np.ndarray, np.ndarray] | None = None, whose: str = ""):
     """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff.
 
     ``cutoff`` is where the lines were fitted, the first row on the right side; ``place`` is
@@ -285,7 +302,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
         mean = np.clip(mean, 0, 1)  # without its season a share can leave 0 to 1
     what = f"every dot is one of the {rows}" if np.all(b.count == 1) else (
         f"dots are averages of {rows}")
-    whose = "" if others is None else f" in {others[0]}"
+    whose = whose if others is None else f" in {others[0]}"
     fig, (ax, side) = canvas(plt, title, textwrap.shorten(
         f"{method} · {x.size:,} {rows}{whose} · {what}", 130, placeholder=" ..."))
     place = c if place is None else place
@@ -460,7 +477,7 @@ def _draw_did(plt, table, f: Finding):
     t = f.test
     r, v, g = table[t.running], f.evidence["values"], table[t.group]
     s, c = f.evidence["series"], t.cutoff
-    note = (f"{_design(f)} · {int(s.n_treated.sum()):,} {table.rows_are} with {g.key}, "
+    note = (f"{_design(f)} · {int(s.n_treated.sum()):,} {table.rows_are} with {called(g)}, "
             f"{int(s.n_control.sum()):,} others")
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     base, drift = f.evidence["gap_line"]
@@ -569,7 +586,7 @@ def _draw_waves(plt, table, f: Finding):
     v, late, g = table[t.target], table[t.running], table[t.group]
     e, share = f.evidence["waves"], v.kind == "binary"
     n = e.counts
-    note = (f"{_design(f)} · {int(n[1].sum()):,} {table.rows_are} with {g.key}, "
+    note = (f"{_design(f)} · {int(n[1].sum()):,} {table.rows_are} with {called(g)}, "
             f"{int(n[0].sum()):,} others")
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     cells = [v.values[(g.values == i) & (late.values == j) & np.isfinite(v.values)]
@@ -811,17 +828,21 @@ def support_figure(
     if fake.size < 3 and len(widths) < 2:
         return None
     ratios = [1.5] * (fake.size > 0) + [1.0] * (len(widths) >= 2)
+    more, height = room_for_groups(f)  # schools that are compared at cutoffs of their own
     plt = mpl()
     with plt.rc_context(STYLE):
-        fig, axes = plt.subplots(1, len(ratios), figsize=(10.4, 2.5), width_ratios=ratios,
-                                 squeeze=False)
+        fig, axes = plt.subplots(1, len(ratios) + more, figsize=(10.4, height),
+                                 width_ratios=[*ratios, *[1.2] * more], squeeze=False)
         try:
-            fig.subplots_adjust(left=0.085, right=0.985, bottom=0.2, top=0.8, wspace=0.24)
+            fig.subplots_adjust(left=0.085, right=0.985, bottom=0.5 / height,
+                                top=1 - 0.5 / height, wspace=0.24 + 0.1 * more)
             axes = list(axes[0])
             if fake.size:
-                _elsewhere(fig, axes.pop(0), f, v)
-            if axes:
-                _other_widths(axes[0], f, v, widths)
+                _elsewhere(fig, axes[0], f, v)
+            if len(widths) >= 2:
+                _other_widths(axes[-1 - more], f, v, widths)
+            if more:
+                group_panel(axes, f, v, table[f.test.running].by)
             return store(fig, out_dir, stem)
         finally:
             plt.close(fig)
