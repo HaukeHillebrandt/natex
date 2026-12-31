@@ -280,6 +280,14 @@ on the usual cluster formula, which for rows is HC1. Rows with a gap are left ou
 `extras["n_dropped"]`. Every degenerate path returns **NaN, never 0.0**, with
 `extras["reason"]`.
 
+**Units and redundant controls.** Which columns say something of their own is judged in standard
+deviations of each column, and the controls enter as orthonormal columns that span the same space
+(`control_basis`). So it does not matter whether a control counts persons or millions, and controls
+that follow from others (a yes/no column for *every* region, a total next to its parts) are left out
+and counted in `extras["redundant_controls"]`. Before, a control in persons gave an effect of 0.000
+with a standard error of 0.000 and "weak: False", and redundant controls gave no effect at all.
+Instruments that say the same after the controls count once (`rank_deficient`, `k_effective`).
+
 ## Hansen J — scope statement (audit item 3 lineage)
 
 **Exclusion is untestable.** The Hansen J statistic (df = k − 1 with one endogenous

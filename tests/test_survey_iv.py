@@ -107,6 +107,25 @@ def test_a_lottery_with_unequal_odds_names_the_column_and_compares_within_it():
     assert r.diagnostics["other_columns"]["moved"].keys() == {"parents_years"}
 
 
+def test_a_total_next_to_its_parts_is_held_fixed_like_any_other_column():
+    """Before: "after a straight-line adjustment for income, from_work and from_capital won no
+    longer varies", because the third column follows from the two others."""
+    rng = np.random.default_rng(8)
+    a, b, u = rng.normal(size=(3, 1500))
+    won = (rng.random(1500) < 1 / (1 + np.exp(-a - b))).astype(int)
+    attended = (1.4 * won + u + rng.normal(size=1500) > 0.7).astype(int)
+    df = pd.DataFrame({
+        "won": won, "attended": attended, "from_work": (30000 + 8000 * a).round(2),
+        "from_capital": (9000 + 8000 * b).round(2),
+        "score": attended + 0.8 * u + 0.7 * (a + b) + rng.normal(size=1500)})
+    df["income"] = df.from_work + df.from_capital
+    r = _run(df, ["won"], treatment="attended", outcomes=["score"])
+    assert r.status == "inconclusive" and "no longer varies" not in r.reason, r.reason
+    low, high = map(float, re.search(
+        r"straight-line adjustment for .* it is .* \(95% interval (\S+) to (\S+)\);?", r.reason).groups())
+    assert low < 1 < high < 2
+
+
 def test_a_lottery_that_decides_who_reports_a_score_is_inconclusive():
     r = _run(_lottery(np.random.default_rng(4), silent_losers=0.2), ["won_lottery"], **DECLARED)
     assert r.status == "inconclusive" and "whether math is reported" in r.reason
