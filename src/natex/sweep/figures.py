@@ -18,8 +18,9 @@ import textwrap
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
-from natex.data.parse import decimal_year_to_date
+from natex.data.parse import dates_to_decimal_years, decimal_year_to_date
 from natex.report.raincloud import raincloud, thin
 from natex.report.style import (
     AXIS,
@@ -111,20 +112,31 @@ def format_axis(axis, v: Variable | None, label: str, base: float | None = None)
             axis.set_ticks(np.asarray(ticks) / tens)
         axis.set_major_formatter(
             FuncFormatter(lambda x, _: tick_text(float(f"{10.0**(tens * x):.3g}"))))
-    elif v is not None and v.transform == "date":
-        if hi - lo >= 3:
-            axis.set_major_locator(MaxNLocator(nbins=8, integer=True))
-            axis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.0f}"))
-        else:
-            axis.set_major_locator(MaxNLocator(nbins=6))
-            axis.set_major_formatter(
-                FuncFormatter(lambda x, _: decimal_year_to_date(x).strftime("%b %Y")))
+    elif v is not None and v.transform == "date" and hi - lo < 3:
+        axis.set_ticks(*_days(lo, hi))
     elif v is not None and v.kind == "time":
         axis.set_major_locator(MaxNLocator(nbins=8, integer=True))
         axis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.0f}"))
     else:
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
     axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ..."))
+
+
+def _days(lo: float, hi: float) -> tuple[np.ndarray, list[str]]:
+    """Ticks and their words for less than three years: the first of every month, or of every
+    third, sixth or twelfth, so that quarters and years begin at a tick. A few weeks get days."""
+    start, stop = (decimal_year_to_date(x) for x in (lo, hi))
+    first = pd.date_range(start.normalize().replace(day=1), stop, freq="MS")
+    first = first[first >= start]
+    if first.size >= 3:
+        step = next(s for s in (1, 3, 6, 12) if ((first.month - 1) % s == 0).sum() <= 8)
+        days = first[(first.month - 1) % step == 0]
+        words = [f"{d:%b %Y}" for d in days]
+    else:
+        step = next(s for s in (1, 2, 5, 7, 14, 28) if (stop - start).days / s <= 6)
+        days = pd.date_range(start.ceil("D"), max(stop, start.ceil("D")), freq=f"{step}D")
+        words = [f"{d.day} {d:%b %Y}" for d in days]
+    return dates_to_decimal_years(pd.Series(days)), words
 
 
 def value_axis(axis, v: Variable, rows: str = "rows") -> None:
@@ -407,7 +419,7 @@ def _draw_did(plt, table, f: Finding):
             label=f"{who(g)}, after")
     ax.plot(s.center[after], expected[after], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
             zorder=4, label=f"{who(g)}, if parallel to the others")
-    cut_line(ax, c, cut_words(r, t))
+    cut_line(ax, cut_place(r, t), cut_words(r, t))
     ax.set_ylim(*limits(np.r_[s.treated, s.control], expected, actual, share=share))
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",

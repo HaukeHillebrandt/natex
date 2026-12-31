@@ -214,8 +214,11 @@ def _over(a: float, b: float) -> float:
 
 
 def cut_words(r: Variable, t: Test) -> str:
-    """The cutoff in words: a round number, but only one that a reader could not tell
-    from the estimated position (inside the empty gap, or within 1.5% of the range)."""
+    """The cutoff in words: as somebody named it. Else a round number, but only one that a
+    reader could not tell from the estimated position (inside the empty gap, or within 1.5% of
+    the range)."""
+    if np.isfinite(t.named) and t.kind != "pile":
+        return r.place(t.named) if r.kind == "time" else value_text(natural(r, t.named))
     if r.kind == "time":
         return r.show(t.cutoff)
     if t.kind == "pile":  # one of the round values that were tried, or named
@@ -225,6 +228,25 @@ def cut_words(r: Variable, t: Test) -> str:
         if pile is not None:
             return format_number(10.0**pile if r.transform == "log10" else pile)
     return value_text(_roundest(r, t))
+
+
+def _where(r: Variable, t: Test) -> str:
+    """The cutoff in a headline: "at score = 60", "in 1990", "in Aug 2023", "on 2022-11-30"."""
+    at = cut_words(r, t)
+    if r.kind != "time" or tells_age(r.key):  # those born before and after are people
+        return f"at {r.key} = {at}"
+    return f"{'on' if re.fullmatch(r'[0-9]+-[0-9]+-[0-9]+', at) else 'in'} {at}"
+
+
+def _starts_later(r: Variable, t: Test) -> str:
+    """Said when the rows that are compared begin more than a month after a named day, or in a
+    later year than a named one."""
+    wait = 31.5 / 365 if r.transform == "date" else 1e-9
+    if r.kind != "time" or not t.cutoff - t.named > wait:
+        return ""
+    since, first = cut_words(r, t), r.show(t.cutoff)
+    return (f" The first row since {since} is from {first}." if t.design != "did" else
+            f" The first period since {since} with rows of both sides begins in {first}.")
 
 
 def _roundest(r: Variable, t: Test) -> float:
@@ -240,12 +262,15 @@ def _roundest(r: Variable, t: Test) -> float:
 
 
 def cut_place(r: Variable, t: Test) -> float:
-    """Where a figure draws the cutoff: at the number that names it, if no row lies between."""
+    """Where a figure draws the cutoff: at the number that names it, if no row lies between. A
+    named day is drawn where it is, also if nothing follows for a while."""
+    place = t.named
     if r.kind == "time":
-        return t.cutoff
-    named = _roundest(r, t)
-    named = np.log10(named) if r.transform == "log10" else named
-    return float(named) if t.gap[0] < named <= t.gap[1] else t.cutoff
+        return place if np.isfinite(place) else t.cutoff
+    if not np.isfinite(place):
+        place = _roundest(r, t)
+        place = float(np.log10(place)) if r.transform == "log10" else place
+    return place if t.gap[0] < place <= t.gap[1] else t.cutoff
 
 
 def _pile(x: np.ndarray, gap: tuple[float, float]) -> float | None:
@@ -991,8 +1016,7 @@ def _along(
     if t.kind == "jump" and not alone:
         checks += _by_definition(v, x, c, h)
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
-    at, rows, the = cut_words(r, t), table.rows_are, _the(v, table.rows_are)
-    where = f"in {at}" if timed else f"at {r.key} = {at}"
+    where, rows, the = _where(r, t), table.rows_are, _the(v, table.rows_are)
     first, second = ("before", "after") if timed else ("below", "above that point")
     if t.kind == "jump":
         told, average = _told(v, e), capitalized(_average(v, rows))
@@ -1009,6 +1033,7 @@ def _along(
             t, e, told, f"The slope of {the} changes from {told.left} to {told.right} (95% "
             f"interval {told.interval}).",
             f"The slope of {the} is {told.left} {first} and {told.right} {second}", "bend")
+    sentence += _starts_later(r, t)
     if not alone and t.clear:
         sentence += _for_whom(table, t, r, v, h, rng)
     sentence += season_words(v.season)
@@ -1148,11 +1173,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     both = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, t.kind, rho=t.rho)
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
     common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
-    at, rows = cut_words(r, t), table.rows_are
-    where = f"in {at}"
-    if tells_age(r.key):  # nothing happened in the year in which these people were born
-        at = f"{r.key} = {at}"
-        where = f"at {at}"
+    where, rows = _where(r, t), table.rows_are
+    at = where.partition(" ")[2]
     checks = [
         _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
                  "the gap to the others was drifting before, but steadily, and that drift is taken "
@@ -1199,6 +1221,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
             t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
             f"{rows} imply (95% interval {told.interval}).",
             f"{slope} is {told.right}, and all other {rows} imply {told.left}", "bend")
+    sentence += _starts_later(r, t)
     mine, rest = f"{rows} with {g.key}", f"other {rows}"
     for one, n, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
         here = int((everyone & (flag == one)).sum())
@@ -1258,13 +1281,12 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         *_abrupt(t, fit, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
-    at = cut_words(r, t)
+    where = _where(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
     who = rows if group is None else f"{rows} with {group}"
     step = step_name(float(edges[1] - edges[0]), r)
     unit = f"per {step}"
     up = e.estimate > 0
-    where = f"in {at}" if timed else f"at {r.key} = {at}"
     if t.kind == "jump":
         told = _told(None, e)
         headline = _title(t, f"The number of {who} {'jumps' if up else 'drops'} {where}",
@@ -1612,6 +1634,15 @@ def _least_p(e: AdoptionEffect) -> float:
     return max(ways, 1 / (e.placebo.size + 1)) if e.n_treated == 1 else ways
 
 
+def _until(r: Variable, times: np.ndarray, end: float) -> str:
+    """When a rule was last in force, if ``end`` is the first period without it: the quarter that
+    begins in April lasts until June. A year stands for all of its days."""
+    last = float(times[times < end][-1])
+    if r.transform != "date":
+        return r.show(last)
+    return r.show(min(end, last + float(np.median(np.diff(times)))) - 1 / 365)
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
@@ -1674,7 +1705,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     if passing:
         state = "suspended" if policy.transform == "ended" else "in force"
         times, same = e.trajectories["time"], np.unique(e.trajectories["adoption"]).size == 1
-        to = r.show(float(times[times < end[-1]][-1]))
+        to = _until(r, times, float(end[-1]))
         span = f"for a while, first in {first}" if not same or end[0] != end[-1] else (
             f"in {first}" if to == first else f"from {first} to {to}")
         when, then = f"while {what} is {state}", "During that time"

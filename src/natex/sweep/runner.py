@@ -384,7 +384,7 @@ def _against_the_rest(
             return []
         if again.p_value <= 0.05:  # the date and its evidence are those of the search
             named.append(replace(again, cutoff_ci=m.cutoff_ci, gap=m.gap, p_value=m.p_value,
-                                 q_value=m.q_value))
+                                 q_value=m.q_value, named=m.named))
     return named if t.target in {m.target for m in named} else []
 
 

@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.parse import decimal_year_to_date
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import ROWS, Job, Test, run_job
 from natex.sweep.findings import NONE, Effect, _told, examine
@@ -101,7 +102,7 @@ QUESTIONS = {
     "trial": (_lottery, dict(targets=["pay"], assigned=["treat"]),
               "No clear change in pay from treat", 2.0),
     "arrivals": (_entries, dict(at=[("registered", "2012-05-01", "a law")]),
-                 "No clear jump in the number of rows in May 2012", 0.8),
+                 "No clear jump in the number of rows on 2012-05-01", 0.8),
 }
 
 
@@ -1112,3 +1113,144 @@ def test_after_is_a_time_where_the_table_has_dates():
     f = sweep(df.drop(columns="kind"), **ask).findings[0]
     assert f.headline == "A jump in right for physics afterwards, compared with the others"
     assert "two periods" in f.assumption
+
+
+# ---------------------------------------------------------------------------------------
+# dates
+# ---------------------------------------------------------------------------------------
+
+LAW = "2017-06-19"  # day 900 of the launches
+
+
+def _launches(effect=0.0, seed=1, n=600, hole=0, only=None):
+    """Phones by the day of their launch. ``effect`` is for maker A after a law. Nothing is
+    launched for ``hole`` days after it, or nothing by ``only``."""
+    rng = np.random.default_rng(seed)
+    day, maker = np.sort(rng.integers(0, 1800, n)), rng.choice(list("ABCD"), n)
+    weight = rng.normal(150, 10, n) + effect * ((day >= 900) & (maker == "A"))
+    quiet = (day >= 900) & (day < 900 + hole) & ((maker == only) | (only is None))
+    return pd.DataFrame({"launched": pd.Timestamp("2015-01-01") + pd.to_timedelta(day, "D"),
+                         "maker": maker, "weight": weight})[~quiet].reset_index(drop=True)
+
+
+def _on_the_day(df, design, at=("launched", LAW, "a law"), **options):
+    r = sweep(df, designs=design and [design], at=[at], search=False, fdr=1.0, replicas=99,
+              **options)
+    return r, r.findings[0]
+
+
+@pytest.mark.parametrize("design, options, headline", [
+    ("its", dict(targets=["weight"]), f"No clear jump in weight on {LAW}"),
+    ("did", dict(targets=["weight"], groups=["maker = A"]),
+     f"No clear jump in weight for maker = A on {LAW}, compared with the others"),
+    ("arrivals", {}, f"No clear jump in the number of rows on {LAW}")])
+def test_a_named_day_is_printed_as_it_was_named(design, options, headline):
+    r, f = _on_the_day(_launches(), design, **options)
+    assert f.headline.replace("bend in the trend of", "jump in").replace("bend", "jump") == headline
+    assert "the first row" not in f.sentence.lower() and "begins" not in f.sentence
+    fig = _drawn(r.table, f)
+    assert LAW in _texts(fig)
+    line = next(ln for ln in fig.axes[0].lines if ln.get_transform() != fig.axes[0].transData)
+    assert decimal_year_to_date(line.get_xdata()[0]) == pd.Timestamp(LAW)
+
+
+def test_a_first_row_long_after_the_named_day_is_mentioned():
+    _, f = _on_the_day(_launches(hole=100), "its", targets=["weight"])
+    assert f"on {LAW}" in f.headline
+    assert f" The first row since {LAW} is from Sep 2017." in f.sentence
+    quarter = _launches(hole=250, only="A")
+    quarter["launched"] = quarter.launched.dt.to_period("Q").dt.start_time
+    _, f = _on_the_day(quarter, "did", targets=["weight"], groups=["maker = A"])
+    assert f"on {LAW}" in f.headline
+    assert (f" The first period since {LAW} with rows of both sides begins in Jan 2018."
+            in f.sentence), f.sentence
+    _, f = _on_the_day(_births().query("not 1990 <= year < 1993"), "its", ("year", 1990, "a law"),
+                       targets=["births"])
+    assert "in 1990" in f.headline and " The first row since 1990 is from 1993." in f.sentence
+    _, f = _on_the_day(_births(), "its", ("year", 1990, "a law"), targets=["births"])
+    assert "in 1990" in f.headline and "first row" not in f.sentence
+
+
+def test_months_and_quarters_are_told_as_months():
+    def series(freq, at):
+        month = pd.date_range("2012-01-01", periods=48, freq=freq)
+        df = pd.DataFrame({"month": month, "sold": np.random.default_rng(3).normal(50, 4, 48)})
+        return _on_the_day(df, "its", ("month", at, "a law"), targets=["sold"])[1]
+
+    assert series("MS", "2014-07-01").headline.endswith("in Jul 2014")
+    f = series("QS", "2018-11-30")  # the quarter that contains this day counts as before it
+    assert f.headline.endswith("on 2018-11-30")
+    assert " The first row since 2018-11-30 is from Jan 2019." in f.sentence
+
+
+def test_the_day_is_kept_when_one_group_turns_out_to_have_moved():
+    r = sweep(_launches(effect=40.0), at=[("launched", LAW, "a law")], search=False, replicas=99)
+    f = next(f for f in r.findings if f.test.target == "weight")
+    assert f.headline == f"A jump in weight for maker = A on {LAW}, but not for the others"
+    assert "That is the point named in advance: a law." in f.sentence
+
+
+def _quarters(first=4, last=5, freq="QS", start="2022-01-01", effect=8.0):
+    """Shops per town and period; some towns have a holiday from the taxes for a few of them."""
+    df = _shops(effect=effect, units=16, with_it=6, start=first, stop=last + 1)
+    when = pd.date_range(start, periods=12, freq=freq)
+    return df.assign(quarter=when[df.year - 2000], holiday=df.law).drop(columns=["year", "law"])
+
+
+@pytest.mark.parametrize("freq, first, last, span", [
+    ("QS", 4, 5, "from Jan 2023 to Jun 2023"), ("QS", 5, 5, "from Apr 2023 to Jun 2023"),
+    ("MS", 4, 5, "from May 2022 to Jun 2022"), ("MS", 4, 4, "in May 2022")])
+def test_a_rule_holds_until_its_last_period_is_over(freq, first, last, span):
+    f = sweep(_quarters(first, last, freq), designs=["policy"], targets=["shops"],
+              groups=["holiday"], fdr=1.0, replicas=99).findings[0]
+    assert f"is in force in 6 of 16 units (town) {span}." in f.sentence, f.sentence
+    years = sweep(_shops(effect=8.0, start=6, stop=8), designs=["policy"], targets=["shops"],
+                  groups=["law"], fdr=1.0, replicas=99).findings[0]
+    assert "from 2006 to 2007." in years.sentence
+
+
+@pytest.mark.parametrize("start, months", [(2022.0, 34), (2022.2, 30), (2021.9, 24), (2022.4, 14),
+                                           (2022.0, 11), (2022.7, 8), (2022.1, 6), (2022.6, 4)])
+def test_dates_on_an_axis_are_the_first_of_a_month_and_quarters_are_among_them(start, months):
+    plt = pytest.importorskip("matplotlib.pyplot", reason="needs natex-discovery[plot]")
+    from natex.sweep.figures import format_axis
+
+    when = Variable("quarter", "quarter", "time", np.array([start, start + months / 12]), "date")
+    fig, ax = plt.subplots(figsize=(6, 3))
+    ax.set_xlim(start, start + months / 12)
+    format_axis(ax.xaxis, when, "quarter")
+    fig.canvas.draw()
+    days = [decimal_year_to_date(x) for x in ax.get_xticks()]
+    plt.close(fig)
+    assert 3 <= len(days) <= 8 and {d.day for d in days} == {1}
+    steps = {(b.year - a.year) * 12 + b.month - a.month for a, b in zip(days, days[1:])}
+    assert len(steps) == 1 and steps <= {1, 3, 6, 12}
+    if steps != {1}:
+        assert {d.month for d in days} <= {1, 4, 7, 10}
+    assert [t.get_text() for t in ax.get_xticklabels()] == [f"{d:%b %Y}" for d in days]
+
+
+def test_a_few_weeks_on_an_axis_are_told_by_day():
+    plt = pytest.importorskip("matplotlib.pyplot", reason="needs natex-discovery[plot]")
+    from natex.sweep.figures import format_axis
+
+    when = Variable("day", "day", "time", np.array([2022.1, 2022.2]), "date")
+    fig, ax = plt.subplots(figsize=(6, 3))
+    ax.set_xlim(2022.1, 2022.2)
+    format_axis(ax.xaxis, when, "day")
+    fig.canvas.draw()
+    said = [t.get_text() for t in ax.get_xticklabels()]
+    plt.close(fig)
+    assert 3 <= len(said) <= 7 and len(set(said)) == len(said)
+    assert all(re.fullmatch(r"\d{1,2} \w{3} 2022", s) for s in said), said
+
+
+def test_a_named_number_is_printed_and_drawn_as_it_was_named():
+    """The rows are whole points, so 59.5 and 60 split them alike; 59.5 is what was asked for."""
+    r = sweep(_people(9.0).round({"score": 0}), designs=["rd"], targets=["income"], search=False,
+              at=[("score", 59.5, "a pass mark")], replicas=99)
+    f = r.findings[0]
+    assert f.headline == "A jump in income at score = 59.5"
+    fig = _drawn(r.table, f)
+    line = next(ln for ln in fig.axes[0].lines if ln.get_transform() != fig.axes[0].transData)
+    assert "59.5" in _texts(fig) and line.get_xdata()[0] == 59.5
