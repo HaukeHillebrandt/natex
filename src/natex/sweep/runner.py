@@ -122,7 +122,7 @@ class SweepResult:
     def describe(f: Finding) -> dict:
         return {
             "headline": f.headline, "grade": f.grade, "sentence": f.sentence,
-            "assumption": f.assumption, "also": f.also, "test": asdict(f.test),
+            "assumption": f.assumption, "also": f.also, "test": f.test.row(),
             "effect": asdict(f.effect), "checks": [asdict(c) for c in f.checks],
         }
 
@@ -621,7 +621,7 @@ def sweep(
                      "groups, a part of the group, or the total) and are only listed in tests.csv")
     findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
                                max_findings, notes, targets)
-    tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
+    tests = pd.DataFrame([{**t.row(), "stage": stage} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
                            ("search", searched),
                            ("linked", linked))

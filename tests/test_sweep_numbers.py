@@ -9,6 +9,7 @@ from natex.sweep.columns import build_table
 from natex.sweep.designs import Test as Question
 from natex.sweep.did import adoption_effect
 from natex.sweep.findings import examine
+from natex.sweep.runner import sweep
 
 
 def _firms(starts, years=12, level=3.0, noise=1.0, seed=0, effect=0.0):
@@ -102,3 +103,330 @@ def test_a_drift_before_was_and_is_told_in_full(starts):
     e = _effect(d)
     since = (year - start)[(adopts == 1) & (d["law"] == 1)]
     assert e.drift == pytest.approx(e.estimate) and e.drift > 0.4 * since.mean()
+
+
+# ---------------------------------------------------------------------------------------
+# what is left without one unit
+# ---------------------------------------------------------------------------------------
+
+
+def _moved(d, firm, by):
+    """The same panel, but ``firm`` moves by so much in 2006, when the law starts."""
+    return d.assign(y=d["y"] + by * ((d["firm"] == firm) & (d["year"] >= 2006)))
+
+
+@pytest.mark.parametrize("starts,firm,by,says", [
+    ([6] * 5 + [None] * 3, "f06", -9.0, "f06, one of the units they are compared with"),
+    ([6] * 16 + [None] * 8, "f14", 48.0, "f14, one of the adopting units"),  # not the first twelve
+    ([6] * 2 + [None] * 9, "f01", 9.0, "f01, one of the adopting units"),  # two adopt, not one
+    ([6] + [None] * 10, "f03", -90.0, "f03, one of the units they are compared with"),
+])
+def test_the_unit_that_makes_the_effect_is_found_and_named(starts, firm, by, says):
+    _, checks = _finding(_moved(_firms(starts, noise=0.1), firm, by))
+    check = checks["no single group"]
+    assert check.passed is False and check.detail == f"mostly gone without {says}"
+
+
+def test_an_outcome_that_only_one_unit_ever_has_is_its_own():
+    """Without that unit the outcome is zero everywhere. There was no estimate then, so the one
+    run that tells everything was left out of the count."""
+    d = _firms([6] * 3 + [None] * 9, level=0.0)
+    d["y"] = np.where(d["firm"] == "f00", d["y"] + 6.0 * d["law"], 0.0)
+    _, checks = _finding(d)
+    check = checks["no single group"]
+    assert check.passed is False and "without f00" in check.detail
+
+
+def test_an_effect_that_all_share_remains_without_any_one_unit():
+    _, checks = _finding(_firms([6] * 5 + [None] * 9, effect=6.0))
+    check = checks["no single group"]
+    assert check.passed and check.detail == (
+        "remains without any one of 5 adopting units and 9 others")
+    _, checks = _finding(_firms([6] + [None] * 12, effect=9.0))
+    assert checks["no single group"].passed is None
+    assert checks["no single group"].detail == "only one unit adopts"
+
+
+def test_leaving_out_a_unit_is_the_same_as_a_panel_without_it():
+    d = _firms([4, 4, 7, 7, None, None, None], effect=2.0)
+    e = _effect(d)
+    assert set(e.without) == set(d["firm"])
+    for firm, estimate in e.without.items():
+        assert estimate == pytest.approx(_effect(d[d["firm"] != firm]).estimate, abs=1e-8)
+
+
+def test_in_a_large_panel_only_the_units_that_can_matter_are_left_out():
+    """A thousand firms, one of which makes the effect. Leaving out all in turn would take as long
+    as a thousand estimates."""
+    starts = [6] * 200 + [None] * 800
+    for firm in (77, 640):  # one with the law and one without
+        d = _firms(starts, noise=0.1)
+        d["y"] += (2000.0 if firm < 200 else -8000.0) * (
+            (d["firm"] == f"f{firm:02d}") & (d["year"] >= 2006))
+        e = _effect(d, permutations=19)
+        assert len(e.without) < 200 and next(iter(e.without)) == f"f{firm:02d}"
+        assert e.estimate > 5 and abs(e.without[f"f{firm:02d}"]) < 0.1
+
+
+# ---------------------------------------------------------------------------------------
+# handing the policy to other units
+# ---------------------------------------------------------------------------------------
+
+
+def test_few_assignments_are_all_gone_through_once():
+    """Three of ten firms can be chosen in 120 ways. 299 draws among them repeated most of them, and
+    the p-value depended on which."""
+    d = _firms([6] * 3 + [None] * 7, effect=1.2)
+    runs = [_effect(d, seed=seed) for seed in range(3)]
+    for e in runs:
+        assert e.placebo.size == 119 and np.unique(e.placebo.round(9)).size == 119
+        assert e.p_value == (1 + (np.abs(e.placebo) >= abs(e.estimate)).sum()) / 120
+        assert e.smallest_p == pytest.approx(1 / 120)
+    assert len({(e.p_value, e.pretrend_p, round(e.se, 12)) for e in runs}) == 1
+    e = _effect(_firms([6] * 5 + [None] * 5, effect=30.0))
+    assert e.placebo.size == 251 and e.p_value == e.smallest_p == pytest.approx(1 / 252)
+
+
+def test_different_dates_are_handed_out_together():
+    e = _effect(_firms([4, 6, 6, None, None, None], effect=1.0))
+    assert e.placebo.size == 6 * 10 - 1  # one firm for 2004, two of the other five for 2006
+
+
+def test_a_small_p_value_does_not_depend_on_the_draws():
+    """299 draws leave a p-value of 0.05 anywhere between 0.025 and 0.075."""
+    d = _firms([6] * 6 + [None] * 14, effect=1.0, seed=4)
+    p = np.array([_effect(d, seed=seed).p_value for seed in range(12)])
+    assert 0.03 < p.mean() < 0.12 and p.std() < 0.006
+    quick = _effect(_firms([6] * 6 + [None] * 14, seed=1))
+    assert quick.p_value > 0.3 and quick.placebo.size == 299  # clear enough
+
+
+def _young(seed, effect=0.0, firms=26, adopt=12, years=14):
+    """Firms are founded one after the other, and adopt some years later or never."""
+    rng = np.random.default_rng(seed)
+    born = np.r_[np.zeros(4), rng.integers(0, years - 4, firms - 4)].astype(int)
+    start = np.where(rng.permutation(firms) < adopt, born + rng.integers(2, 6, firms), 99)
+    d = pd.DataFrame({"i": np.repeat(np.arange(firms), years), "t": np.tile(np.arange(years), firms)})
+    on = d["t"] >= start[d["i"]]
+    d["y"] = rng.normal(0, 2, firms)[d["i"]] + 0.2 * d["t"] + effect * on + rng.normal(size=len(d))
+    d["firm"], d["year"], d["law"] = "f" + d["i"].astype(str), 2000 + d["t"], on.astype(int)
+    return d[d["t"] >= born[d["i"]]]
+
+
+def test_a_policy_is_only_handed_to_firms_that_existed_then():
+    """A firm cannot have adopted in 2004 if it was founded in 2007. Such draws were thrown away,
+    all but 18 of 299 in a table like this."""
+    sizes, p = [], []
+    for seed in range(40):
+        e = _effect(_young(seed), seed=seed, permutations=99)
+        sizes.append(e.placebo.size)
+        p.append(e.p_value)
+    assert min(sizes) >= 99
+    assert np.mean(np.array(p) <= 0.1) <= 0.2 and np.mean(np.array(p) <= 0.5) >= 0.3
+
+
+def test_every_possible_assignment_is_equally_likely():
+    """Eight firms, two of them founded late, so that one date has six firms to choose from and the
+    other eight. The draws have to agree with going through all ways."""
+    from natex.sweep.did import _every_way, _exchanged
+    could = np.array([[1, 1, 1, 1, 1, 1, 0, 0], [1, 1, 1, 1, 1, 1, 0, 0], [1, 1, 0, 1, 1, 0, 1, 1]],
+                     dtype=bool)
+    own, kind = np.array([0, 1, 6]), np.array([0, 0, 1])
+    ways = _every_way(could, own, kind, 1000)
+    seen = {tuple(w) for w in ways}
+    assert len(seen) == len(ways) == sum(
+        6 - sum(could[1, u] and could[2, u] and u in pair for u in range(8))
+        for pair in [(a, b) for a in range(6) for b in range(a)]) - 1
+    assert _every_way(could, own, kind, len(ways) - 1) is None
+    drawn = _exchanged(could, own, 40_000, np.random.default_rng(0))
+    drawn[drawn == 1] = 0  # firms 0 and 1 have the same history
+    lines, n = np.unique(drawn, axis=0, return_counts=True)
+    assert len(lines) == len(ways) + 1  # and the real one
+    expected = len(drawn) / len(lines)
+    assert ((n - expected) ** 2 / expected).sum() < 1.35 * len(lines)
+
+
+def test_test_and_check_use_the_same_draws():
+    """The table said p = 0.07 and the check below it p = 0.03: two sets of draws."""
+    d = _firms([6] * 5 + [None] * 10, effect=1.6, seed=3)
+    res = sweep(d, designs=["policy"], rng=np.random.default_rng(0), fdr=1.0)
+    f = next(f for f in res.findings if f.test.target == "y")
+    e, detail = f.evidence["adoption"], {c.name: c for c in f.checks}["placebo assignments"].detail
+    assert f.test.p_value == e.p_value and f"p = {e.p_value:.2g}" in detail
+    row = res.tests[res.tests["target"] == "y"].iloc[0]
+    assert row["p_value"] == e.p_value and "adoption" not in res.tests
+    assert "adoption" not in res.describe(f)["test"]
+
+
+def test_too_few_units_to_hand_the_policy_out_again_is_a_reason():
+    """It used to be a KeyError when the finding was examined."""
+    d = _firms([6] + [None] * 4, effect=9.0)
+    e = _effect(d)
+    assert np.isnan(e.p_value) and "too few units" in e.reason
+    with pytest.raises(ValueError, match="too few units to re-assign the policy"):
+        _finding(d)
+
+
+# ---------------------------------------------------------------------------------------
+# how many others were larger
+# ---------------------------------------------------------------------------------------
+
+
+def _said(d, **options):
+    _, checks = _finding(d, **options)
+    return checks["placebo assignments"]
+
+
+def test_the_check_says_how_many_assignments_were_as_large():
+    d = _firms([6] * 3 + [None] * 7, effect=0.7)
+    e = _effect(d)
+    k = int((np.abs(e.placebo) >= abs(e.estimate)).sum())
+    assert 0 < k < 11
+    said = _said(d)
+    assert said.passed and said.detail.startswith(
+        f"larger than at {119 - k} of 119 other assignments (p = {e.p_value:.2g})")
+    said = _said(_firms([6] * 3 + [None] * 7, effect=30.0))
+    assert said.passed and said.detail.startswith("larger than at all of 119 other assignments")
+    d = _firms([6] * 3 + [None] * 7, effect=0.3)
+    e = _effect(d)
+    k = int((np.abs(e.placebo) >= abs(e.estimate)).sum())
+    said = _said(d)
+    assert not said.passed and said.detail == (
+        f"{k} of 119 other assignments show a change at least as large (p = {e.p_value:.2g})")
+
+
+def test_the_check_says_how_small_p_can_get():
+    said = _said(_firms([6] + [None] * 10, effect=30.0))
+    assert said.passed and said.detail == (
+        "larger than at all of 10 other assignments (p = 0.091; with 11 units p cannot be lower "
+        "than 0.091)")
+
+
+def test_a_rank_among_other_dates_is_not_told_as_the_number_of_dates():
+    """"Also appear at 14 other dates (p = 0.13)": 14 were tried, and at one it was as large."""
+    from natex.sweep.findings import _placebo
+    assert _placebo(2 / 15, 14, "dates").detail == (
+        "1 of 14 other dates show a change at least as large (p = 0.13)")
+    assert _placebo(1 / 15, 14, "dates").detail == "larger than at all of 14 other dates (p = 0.067)"
+    assert _placebo(2 / 21, 20, "dates").detail == "larger than at 19 of 20 other dates (p = 0.095)"
+    assert _placebo(float("nan"), 3, "dates").passed is None
+    few = _placebo(1 / 6, 5, "cutoffs")  # five others cannot show more than that
+    assert few.passed and few.detail == "larger than at all of 5 other cutoffs (p = 0.17)"
+
+
+def _lot(n, effect, seed=0):
+    rng = np.random.default_rng(seed)
+    drawn = rng.permutation(np.arange(n) % 2)
+    return pd.DataFrame({"treated": drawn, "score": rng.normal(size=n) + effect * drawn,
+                         "age": rng.normal(40, 9, n)})
+
+
+@pytest.mark.parametrize("n,effect,says", [
+    (80, 0.0, "no larger than chance explains (p = "),
+    (24_000, 0.2, "larger than chance explains (p = "),
+])
+def test_where_nothing_was_drawn_the_check_says_what_p_comes_from(n, effect, says):
+    """"Changes of this size also appear at 0 other assignments (p = 0.42)": it was a t-test."""
+    d = _lot(n, effect)
+    table = build_table(d)
+    from natex.sweep.trial import assign
+    assign(d, table, ["treated"])
+    running = next(iter(table.arms))
+    t = Question("trial", running, "score", "jump", None, None, 1.0, (0.0, 1.0), (0.0, 1.0),
+                 float("nan"), 0.01, 0.01, float("nan"), 0, n, 0, 0, None, None, q_value=0.001)
+    checks = {c.name: c for c in examine(table, t, np.random.default_rng(0)).checks}
+    check = checks["placebo assignments"]
+    assert check.detail.startswith(says) and "from a t-test" in check.detail
+    assert check.passed is (effect > 0)
+
+
+def test_a_lot_drawn_again_is_counted_as_it_was_judged():
+    """The p-value compares differences relative to their error, and so does the count."""
+    from natex.sweep.trial import compare
+    d = _lot(60, 0.6, seed=2)
+    c = compare(d["score"], d["treated"], np.random.default_rng(0))
+    assert c.placebo.size and 10 < c.as_clear
+    assert c.p_value == pytest.approx((1 + c.as_clear) / (1 + c.placebo.size))
+    pair, on = np.repeat(np.arange(8), 2), np.tile([0.0, 1.0], 8)
+    y = np.random.default_rng(1).normal(size=16) + 1.5 * on
+    c = compare(y, on, np.random.default_rng(0), block=pair)
+    assert c.placebo.size == 2**8 - 1 and c.p_value == (1 + c.as_clear) / 2**8
+
+
+# ---------------------------------------------------------------------------------------
+# one group that makes the whole effect, in comparisons of groups
+# ---------------------------------------------------------------------------------------
+
+
+def _asked(d, design, group, cutoff, running="year", target="y", df=0, seed=0):
+    """The checks of one question about ``d``, whatever its p-value."""
+    table = build_table(d)
+    t = Question(design, running, target, "jump", group, None, cutoff, (cutoff, cutoff),
+                 (cutoff - 1, cutoff), 0.0, 0.001, 0.001, 0.0, df, len(d), 0, 0, None, None,
+                 q_value=0.001)
+    return {c.name: c for c in examine(table, t, np.random.default_rng(seed)).checks}
+
+
+def _regions(n=30, years=20, noise=0.2, seed=0):
+    rng = np.random.default_rng(seed)
+    region, year = (x.ravel() for x in np.indices((n, years)))
+    return pd.DataFrame({"region": [f"r{i:02d}" for i in region], "year": 2000 + year,
+                         "y": rng.normal(0, 1, n)[region] + noise * rng.normal(size=region.size)})
+
+
+def test_any_other_group_can_make_the_gap_of_a_group():
+    """All regions have as many rows. Only eight of them were left out, those last in the
+    alphabet; the fall of any other one was told as the rise of the group."""
+    d = _regions()
+    d.loc[(d["region"] == "r07") & (d["year"] >= 2010), "y"] -= 60.0
+    checks = _asked(d, "did", "region = r00", 2010.0)
+    assert checks["no single group"].passed is False
+    assert checks["no single group"].detail == "mostly gone without region = r07"
+    d = _regions()
+    d.loc[(d["region"] == "r00") & (d["year"] >= 2010), "y"] += 2.0
+    checks = _asked(d, "did", "region = r00", 2010.0)
+    assert checks["no single group"].passed
+    assert checks["no single group"].detail == "remains without any one of 29 groups"
+
+
+def test_a_group_that_alone_fills_the_comparison_is_named():
+    """Without region b hardly a year is left in which anybody could be compared with a. That
+    was no reason to say anything."""
+    d = _regions(5, noise=0.5).replace({"region": {f"r0{i}": x for i, x in enumerate("abcde")}})
+    d.loc[(d["region"] == "a") & (d["year"] >= 2010), "y"] += 2.0
+    d = d[d["region"].isin(["a", "b"]) | d["year"].isin([2004, 2005, 2014, 2015])]
+    check = _asked(d, "did", "region = a", 2010.0)["no single group"]
+    assert check.passed is False
+    assert check.detail == "nothing is left to compare with without region = b"
+    # with no other region at all there is nothing to leave out
+    check = _asked(d[d["region"].isin(["a", "b"])], "did", "region = a", 2010.0)["no single group"]
+    assert check.passed is None and check.detail == "only one group to compare with"
+
+
+def test_other_groups_are_left_out_of_a_comparison_of_two_periods_too():
+    rng = np.random.default_rng(0)
+    d = pd.DataFrame({"region": rng.choice(list("abcdefgh"), 1600),
+                      "after": rng.integers(0, 2, 1600), "y": rng.normal(size=1600)})
+    d.loc[(d["region"] == "e") & (d["after"] == 1), "y"] -= 14.0
+    check = _asked(d, "waves", "region = a", 1.0, running="after")["no single group"]
+    assert check.passed is False and check.detail == "mostly gone without region = e"
+
+
+def test_a_lot_whose_outcome_varies_in_one_school_only():
+    """Without that school the outcome is the same for all: no effect is left, and that says
+    more than any other school."""
+    rng = np.random.default_rng(0)
+    n = 400
+    d = pd.DataFrame({"treated": rng.permutation(np.arange(n) % 2),
+                      "school": np.resize(list("abcd"), n), "score": 5.0})
+    here = d["school"] == "c"
+    d.loc[here, "score"] += rng.normal(size=here.sum()) + 3.0 * d.loc[here, "treated"]
+    table = build_table(d)
+    from natex.sweep.trial import assign
+    assign(d, table, ["treated"])
+    t = Question("trial", next(iter(table.arms)), "score", "jump", None, None, 1.0, (0.0, 1.0),
+                 (0.0, 1.0), float("nan"), 0.01, 0.01, float("nan"), 0, n, 0, 0, None, None,
+                 q_value=0.001)
+    checks = {c.name: c for c in examine(table, t, np.random.default_rng(0)).checks}
+    assert checks["no single group"].passed is False
+    assert checks["no single group"].detail == "mostly gone without school = c"

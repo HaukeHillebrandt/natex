@@ -510,14 +510,18 @@ def width_check(
 @dataclass(frozen=True)
 class LeaveOut:
     smallest: float  # effect closest to zero (or of the wrong sign) after dropping one group
-    worst: tuple[str, str] | None
+    worst: tuple[str, str] | None  # NaN in ``smallest``: without it nothing is left to compare
     stable: bool
     n_checked: int
 
 
+ITSELF = "(the group itself)"  # among the groups that it is compared with
+QUICK = 1.5e6  # rows × groups left out: about half a second
+
+
 def leave_one_group_out(
     x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float,
-    categories: dict[str, np.ndarray], *, max_groups: int = 8,
+    categories: dict[str, np.ndarray],
 ) -> LeaveOut:
     """Drop each large category in turn: does one group carry the whole effect?"""
 
@@ -526,30 +530,42 @@ def leave_one_group_out(
         return float("nan") if fit is None else float(fit[0])
 
     near = np.isfinite(x) & np.isfinite(y) & (np.abs(x - c) < h)
-    return drop_groups(effect, near, categories, max_groups=max_groups)
+    return drop_groups(effect, near, categories)
 
 
-def drop_groups(
-    effect, near: np.ndarray, categories: dict[str, np.ndarray], *, max_groups: int = 8
-) -> LeaveOut:
-    """Re-estimate ``effect(row mask)`` without each category that is common among ``near``."""
+def drop_groups(effect, near: np.ndarray, categories: dict[str, np.ndarray]) -> LeaveOut:
+    """Re-estimate ``effect(row mask)`` without each category with five rows or more in ``near``,
+    the largest ones first. In a very large table only eight per column are tried.
+
+    Without some categories there is no estimate at all. Most of them are one side of the
+    comparison under another name, which says nothing. But one of several groups that a group is
+    compared with (their column has the label ``ITSELF``) then makes the whole comparison.
+    """
+    nan = float("nan")
     ref = effect(np.ones(near.size, dtype=bool))
     if not np.isfinite(ref) or ref == 0:
-        return LeaveOut(float("nan"), None, False, 0)
-    worst, small, checked = None, ref, 0
+        return LeaveOut(nan, None, False, 0)
+    worst, small, checked, alone = None, ref, 0, None
     for name, cat in categories.items():
         text = np.array([str(v) for v in cat])
         levels, counts = np.unique(text[near], return_counts=True)
-        big = [(k, lv) for k, lv in zip(counts, levels) if k >= max(5, 0.03 * near.sum())]
         if levels.size < 2:
             continue
-        for _, lv in sorted(big, reverse=True)[:max_groups]:
+        big = sorted(((k, lv) for k, lv in zip(counts, levels) if k >= 5), reverse=True)
+        for _, lv in big[:int(np.clip(QUICK / near.size, 8, 200))]:
+            if lv == ITSELF:
+                continue
             without = effect(text != lv)
             if not np.isfinite(without):
+                alone = (name, str(lv)) if ITSELF in levels else alone
+                if ITSELF in levels and levels.size > 2:
+                    return LeaveOut(nan, alone, False, checked + 1)
                 continue
             checked += 1
             if without / ref < small / ref:
                 small, worst = without, (name, str(lv))
+    if not checked:
+        return LeaveOut(nan, alone, False, 0)
     return LeaveOut(small, worst, bool(small / ref > 0.4), checked)
 
 

@@ -38,6 +38,7 @@ MOST_SETTINGS = 12
 MOST_DRAWN = 20_000  # rows; with more the t-test says the same
 CHEAP = 8_000  # below this many units there are up to ten times as many draws
 MOST = 1400.0  # -2 log p of the smallest number a computer writes
+CONSTANT = ("it does not vary", "it does not vary within any unit")  # no effect at all
 _LOT = {"treat", "treated", "treatment", "arm", "arms", "assigned", "assignment", "randomized",
         "randomised", "random", "lottery", "placebo", "experimental"}
 
@@ -58,6 +59,7 @@ class Contrast:
     differences: np.ndarray = field(default_factory=lambda: np.zeros(0))  # paired only
     weights: np.ndarray = field(default_factory=lambda: np.zeros(0))
     placebo: np.ndarray = field(default_factory=lambda: np.zeros(0))  # settings drawn again
+    as_clear: int = 0  # how many of these give as clear a difference, for its error
     strata: int = 1  # rows are only compared with others of the same one
     reason: str | None = None
 
@@ -122,20 +124,22 @@ def _themselves(y, on, b, rng, draws: int) -> Contrast | None:
     rows = n[:, both].sum(axis=1).astype(int)
     e, se = (float(v) for v in fit(d))
     if not se > 1e-12 * max(1.0, float(np.abs(mean).max())):
-        return _nothing("it does not vary within any unit" if e == 0 else
+        return _nothing(CONSTANT[1] if e == 0 else
                         "it changes by the same amount in every unit, as if by definition",
                         tuple(rows.tolist()), True)
-    p, fake = float(2 * stats.t.sf(abs(e / se), k - 1)), np.zeros(0)
+    p, fake, as_clear = float(2 * stats.t.sf(abs(e / se), k - 1)), np.zeros(0), 0
     if draws and p <= 0.2:
         exact = k <= EXACT
-        sign = 1.0 - 2.0 * ((np.arange(2**k)[:, None] >> np.arange(k)) & 1) if exact else (
+        # all signs but the real ones, which are the first of all
+        sign = 1.0 - 2.0 * ((np.arange(1, 2**k)[:, None] >> np.arange(k)) & 1) if exact else (
             rng.choice((-1.0, 1.0), size=(_more(draws, k), k)))
         fake, errors = fit(sign * d)
         seen, real = _surprise(fake, errors, k - 1), float(_surprise(e, se, k - 1))
-        p = float((seen >= real - 1e-9).mean()) if exact else tail_p_value(seen, real)
+        as_clear = int((seen >= real - 1e-9).sum())
+        p = (1 + as_clear) / 2**k if exact else tail_p_value(seen, real)
     q = float(stats.t.ppf(0.975, k - 1))
     return Contrast(e, se, (e - q * se, e + q * se), p, (float(mean[0] @ w), float(mean[1] @ w)),
-                    tuple(rows.tolist()), k, True, (mean[0], mean[1]), d, w, fake)
+                    tuple(rows.tolist()), k, True, (mean[0], mean[1]), d, w, fake, as_clear)
 
 
 def _arrangements(n: np.ndarray) -> float:
@@ -175,10 +179,10 @@ def _each_other(y, on, s, rng, draws: int, least: int) -> Contrast:
 
     e, se, df = (float(v) for v in fit(on))
     if not se > 1e-12 * max(1.0, abs(mid)):
-        return _nothing("it does not vary" if e == 0 else
+        return _nothing(CONSTANT[0] if e == 0 else
                         "it does not vary within either setting, as if it were another name for it",
                         counts)
-    p, fake = float(2 * stats.t.sf(abs(e / se), df)), np.zeros(0)
+    p, fake, as_clear = float(2 * stats.t.sf(abs(e / se), df)), np.zeros(0), 0
     if draws and p <= 0.2 and y.size <= MOST_DRAWN:
         draws, some, seen = _more(draws, y.size), [], []
         for lines in np.array_split(np.arange(draws), int(np.ceil(draws * y.size / 2e6))):
@@ -188,7 +192,8 @@ def _each_other(y, on, s, rng, draws: int, least: int) -> Contrast:
                 some.append(est)
                 seen.append(_surprise(est, err, freedom))
         fake, null = np.concatenate(some), np.concatenate(seen)
-        p = tail_p_value(null, float(_surprise(e, se, df)))
+        real = float(_surprise(e, se, df))
+        p, as_clear = tail_p_value(null, real), int((null >= real).sum())
         ways = _arrangements(n)
         if ways < np.log(1e6):  # so few that the most extreme ones are not rare
             p = max(p, (2 if np.array_equal(n[0], n[1]) else 1) / np.exp(ways))
@@ -196,7 +201,7 @@ def _each_other(y, on, s, rng, draws: int, least: int) -> Contrast:
     right = float(y[on == 1].mean()) + mid
     return Contrast(e, se, (e - q * se, e + q * se), min(float(p), 1.0), (right - e, right),
                     counts, int(y.size), False, (y[on == 0] + mid, y[on == 1] + mid),
-                    placebo=fake, strata=start.size)
+                    placebo=fake, as_clear=as_clear, strata=start.size)
 
 
 def compare(

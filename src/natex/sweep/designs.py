@@ -26,7 +26,7 @@ wherever one of them jumps in time, which says nothing about either.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 
@@ -43,7 +43,13 @@ from natex.sweep.breaks import (
 )
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw, schedule
-from natex.sweep.did import adoption_effect, group_break, independent_rows, two_periods
+from natex.sweep.did import (
+    AdoptionEffect,
+    adoption_effect,
+    group_break,
+    independent_rows,
+    two_periods,
+)
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.trial import compare
 
@@ -95,6 +101,15 @@ class Test:
     reason: str | None
     q_value: float = float("nan")
     within: str | None = None  # units are only compared with others of the same value of it
+    adoption: AdoptionEffect | None = field(default=None, repr=False, compare=False)
+    # what a policy did, with the assignments behind the p-value: the checks use the same ones
+
+    def row(self) -> dict:
+        """The line that a table of tests has for it."""
+        return {k: getattr(self, k) for k in COLUMNS}
+
+
+COLUMNS = tuple(f.name for f in fields(Test) if f.name != "adoption")
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -852,4 +867,4 @@ def _policy_test(table, job, key, rng, replicas) -> Test:
     first, last = float(when[0]), float(when[-1])
     return Test("policy", job.running, key, "jump", job.group, job.unit, float(np.median(when)),
                 (first, last), (first, last), nan, e.p_value, e.p_value, nan, 0,
-                int(use.sum()), e.n_control, e.n_treated, job.label, e.reason)
+                int(use.sum()), e.n_control, e.n_treated, job.label, e.reason, adoption=e)

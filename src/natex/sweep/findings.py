@@ -58,6 +58,8 @@ from natex.sweep.did import (
     two_periods,
 )
 from natex.sweep.local import (
+    ITSELF,
+    LeaveOut,
     LocalFit,
     Placebo,
     drop_groups,
@@ -72,7 +74,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
-from natex.sweep.trial import Arms, Contrast, compare, without_one
+from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, capitalized, format_number, value_text
 
 GRADES = ("strong", "moderate", "weak")
@@ -450,12 +452,16 @@ def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check
     return []
 
 
-def _placebo(p: float, k: int, what: str, best: float) -> Check:
-    rank = f"{k} other {what}"
+def _placebo(p: float, k: int, what: str, larger: int | None = None, why: str = "") -> Check:
+    """Is the change larger than at the ``k`` other places? ``larger`` counts those where it is not:
+    where p is the rank among them, it says so itself. ``why`` adds to p what it cannot tell."""
+    if larger is None and np.isfinite(p):
+        larger = round(p * (k + 1)) - 1
+    share = f"{k - larger}" if larger else "all"
     return _verdict(
-        f"placebo {what}", p, p <= max(0.10, best * 1.001),
-        f"larger than at {'all' if p <= best * 1.001 else 'most'} of {rank} (p = {p:.2g})",
-        f"changes of this size also appear at {rank} (p = {p:.2g})",
+        f"placebo {what}", p, p <= max(0.10, 1.001 / (k + 1)),
+        f"larger than at {share} of {k} other {what} (p = {p:.2g}{why})",
+        f"{larger} of {k} other {what} show a change at least as large (p = {p:.2g}{why})",
         f"too few other {what} to compare with",
     )
 
@@ -489,7 +495,7 @@ def _abrupt(t: Test, fit: LocalFit, fake: Placebo, timed: bool, rule: bool = Fal
     if t.kind == "kink":
         return [_bends_most(fake, what, most_elsewhere(fit, rule))]
     k = fake.effects.size
-    return [_sharp(t, timed), _placebo(fake.p_value, k, what, 1 / (k + 1))]
+    return [_sharp(t, timed), _placebo(fake.p_value, k, what)]
 
 
 def _held_out(share: float, k: int, effect: float) -> Check:
@@ -502,14 +508,28 @@ def _held_out(share: float, k: int, effect: float) -> Check:
     )
 
 
-def _one_group(result) -> Check:
+def _one_group(result: LeaveOut) -> Check:
     who = "" if result.worst is None else f"{result.worst[0]} = {result.worst[1]}"
+    if result.n_checked and np.isnan(result.smallest):
+        return Check("no single group", False, f"nothing is left to compare with without {who}")
     return _verdict(
         "no single group", result.smallest if result.n_checked else None, result.stable,
         f"remains without any one of {result.n_checked} groups",
         f"mostly gone without {who}",
-        "no categories to leave out",
+        "only one group to compare with" if who else "no categories to leave out",
     )
+
+
+def _against(table: ColumnTable, g: Variable) -> np.ndarray | None:
+    """The groups that a group is compared with, as labels of the rows. The group itself counts as
+    one, however many it joins."""
+    if g.source not in table.categories and (
+            table.panel is None or g.source != table.panel.unit):
+        return None
+    labels = table.labels(g.source).copy()
+    labels[np.isnan(g.values)] = None
+    labels[g.values == 1] = ITSELF
+    return labels
 
 
 def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str | None]:
@@ -755,12 +775,9 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     ratio = np.array([_over(e, gap.estimate) for m, e in estimates.items() if m != 1.0])
     ratio = ratio[np.isfinite(ratio)]
     held = held_out_group(x, y, flag, t.kind, rng)
-    own = None
-    if g.source in table.categories or (table.panel is not None and g.source == table.panel.unit):
-        own = table.labels(g.source).copy()  # the group itself counts as one, however many joined
-        own[np.isnan(flag)] = None
-        own[flag == 1] = "(the group itself)"
-        space = in_space_placebo(x, y, own, "(the group itself)", c, t.kind, drift=drift)
+    own = _against(table, g)
+    if own is not None:
+        space = in_space_placebo(x, y, own, ITSELF, c, t.kind, drift=drift)
         rivals, p_space = np.array(list(space.effects.values())), space.p_value
     else:
         rivals, p_space = np.zeros(0), float("nan")
@@ -774,7 +791,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source, g.source)}
     if own is not None:
         others[g.source] = own
-    drop = drop_groups(effect, everyone, {k: a for k, a in others.items()})
+    drop = drop_groups(effect, everyone, others)
     # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
     # the others no longer show what would have happened
     drifting = drift and gap.pretrend_p <= 0.05
@@ -797,7 +814,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
         # "but not for the others": the others have to stay calmer than this group
-        replace(_placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)), decisive=True),
+        replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
         _verdict("others stay calm", both.p_value, not together,
                  f"all other {rows} change less at that moment, or not at all",
                  f"all other {rows} change at the same moment"
@@ -1020,9 +1037,12 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     p = float((1 + (np.abs(others) >= abs(e.estimate)).sum()) / (others.size + 1)) \
         if others.size >= 3 else float("nan")
     known = np.isfinite(y) & np.isfinite(a) & np.isfinite(on)
+    categories, own = {k: c for k, c in table.categories.items()
+                       if k not in (v.source, g.source)}, _against(table, g)
+    if own is not None:
+        categories[g.source] = own
     drop = drop_groups(lambda keep: two_periods(
-        np.where(keep, y, np.nan), a, on, table.pairs, towns).estimate, known,
-        {k: c for k, c in table.categories.items() if k not in (v.source, g.source)})
+        np.where(keep, y, np.nan), a, on, table.pairs, towns).estimate, known, categories)
     alike = [x for x in table.of_kind("numeric") if x.source not in (v.source, g.source)
              and x.key not in table.products and np.isfinite(x.values[known]).mean() > 0.9]
     same = _held_fixed(y, a, on, known, alike) if alike and table.pairs is None else Check(
@@ -1031,8 +1051,7 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     checks = [
         Check("parallel before", None, "only two periods: nobody can see whether the groups moved "
               "in parallel before"),
-        replace(_placebo(p, others.size, "groups", 1 / (others.size + 1)),
-                decisive=e.others.size >= 3),
+        replace(_placebo(p, others.size, "groups"), decisive=e.others.size >= 3),
         _one_group(drop),
         same,
         _size(e.ci),
@@ -1076,7 +1095,12 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         on[known], rows if ids is None else ids[known], rng, 5)]
     held = summarise_halves([(0.0, np.sign(a.estimate), b.estimate, b.p_value) for a, b in split
                              if np.isfinite(a.estimate) and np.isfinite(b.estimate)])
-    drop = drop_groups(lambda keep: effect(np.where(keep, y, np.nan)).estimate, known, {
+
+    def left(keep: np.ndarray) -> float:
+        some = effect(np.where(keep, y, np.nan))
+        return 0.0 if some.reason in CONSTANT else some.estimate
+
+    drop = drop_groups(left, known, {
         k: labels for k, labels in table.categories.items()
         if k not in (v.source, arms.column, arms.block, arms.whole)})
     alone = without_one(c)
@@ -1087,7 +1111,12 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
             f" and without any one of {drop.n_checked} groups" if drop.n_checked else ""),
         f"mostly gone without one {who_is}", "nothing to leave out")
     checks = [
-        _placebo(c.p_value, c.placebo.size, "assignments", c.p_value if c.p_value < 0.1 else 0),
+        _placebo(c.p_value, c.placebo.size, "assignments", c.as_clear) if c.placebo.size else
+        _verdict("placebo assignments", c.p_value, c.p_value <= 0.10,
+                 f"larger than chance explains (p = {c.p_value:.2g} from a t-test: with so many "
+                 "rows nothing is drawn again)",
+                 f"no larger than chance explains (p = {c.p_value:.2g} from a t-test: that far from "
+                 "clear nothing is drawn again)", "too few rows for a t-test"),
         _held_out(held.confirmed, held.n_halves, held.effect),
         single,
         _alike(table, arms, v, rng),
@@ -1166,24 +1195,42 @@ def same_place(column: str, n: int) -> str:
     return f"in the same {column}" if n > 2 else f"with the same value of {column}"
 
 
+def _no_single_unit(e: AdoptionEffect, ids: np.ndarray, names: np.ndarray) -> Check:
+    """Does the effect of a policy remain without each unit, with the policy or without it?
+
+    One unit without the policy that falls at the right moment makes an effect as well."""
+    left = {u: _over(estimate, e.estimate) for u, estimate in e.without.items()}
+    worst = min(left, key=lambda u: np.nan_to_num(left[u], nan=-np.inf))
+    name = next((q for q in names[ids == worst] if q is not None), None)
+    whose = "adopting units" if worst in e.trajectories["treated_units"] else (
+        "units they are compared with")
+    who = f"one of the {whose}" if name is None else f"{name}, one of the {whose}"
+    if np.isnan(left[worst]):
+        return Check("no single group", False, f"nothing is left to compare with without {who}")
+    if left[worst] <= 0.4:
+        return Check("no single group", False, f"mostly gone without {who}")
+    if e.n_treated == 1:
+        return Check("no single group", None, "only one unit adopts")
+    others = f" and {e.n_control} others" if e.n_control else ""
+    return Check("no single group", True,
+                 f"remains without any one of {e.n_treated} adopting units{others}")
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
     ids, place = table.units[t.unit], None if t.within is None else table.units[t.within]
-
-    def effect(rows: np.ndarray, **options) -> AdoptionEffect:
-        return adoption_effect(*(x[rows] for x in (ids, r.values, policy.values, v.values)), rng,
-                               place=None if place is None else place[rows], spells=True, **options)
-
-    e = effect(ids >= 0)
-    treated, end = e.trajectories["treated_units"], e.trajectories["end"]
+    e, known = t.adoption, ids >= 0
+    if e is None:
+        e = adoption_effect(*(x[known] for x in (ids, r.values, policy.values, v.values)), rng,
+                            place=None if place is None else place[known], spells=True)
+    if e.reason is not None:
+        raise ValueError(e.reason)
+    end, n = e.trajectories["end"], e.n_treated + e.n_control
     passing = end.size >= 0.8 * e.n_treated
-    without = {}
-    if treated.size > 1:
-        for u in treated[:12]:
-            again = effect((ids >= 0) & (ids != u), permutations=19)
-            without[u] = _over(again.estimate, e.estimate)
-    kept = [q for q in without.values() if np.isfinite(q)]
+    larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())
+    lowest = f"; with {n} units p cannot be lower than {e.smallest_p:.2g}" \
+        if e.smallest_p > CLEAR else ""
     path_k, path_gap = e.path["event_time"], e.path["gap"]
     before = path_gap[path_k < 0]
     adopters = "adopting units" if e.n_control else "early adopters"
@@ -1192,11 +1239,8 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                  f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
                  f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
-        _placebo(e.p_value, e.placebo.size, "assignments", e.p_value if e.p_value < 0.1 else 0),
-        _verdict("no single group", min(kept) if kept else None, bool(kept) and min(kept) > 0.4,
-                 f"remains without any one of {len(kept)} adopting units",
-                 "mostly gone without one of the adopting units",
-                 "only one unit adopts"),
+        _placebo(e.p_value, e.placebo.size, "assignments", larger, lowest),
+        _no_single_unit(e, ids, table.labels(t.unit)),
         _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
                  before.size > 0 and np.abs(before).max() < abs(e.estimate),
                  "no earlier period shows a gap as large as the effect",
@@ -1217,7 +1261,6 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     actual = float(np.nanmean(e.trajectories["treated"][after]))
     eff = Effect(e.estimate, e.se, e.ci, actual - e.estimate, actual)
     size, interval = _change(v, eff)
-    n = e.n_treated + e.n_control
     first = r.show(float(e.trajectories["adoption"][0]))
     rows = table.rows_are
     what, turns = policy_words(policy)

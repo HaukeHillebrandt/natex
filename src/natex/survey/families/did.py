@@ -19,9 +19,8 @@ outcome that moved.
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Collection
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -66,7 +65,7 @@ from natex.survey.families.common import (
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep import findings
 from natex.sweep.columns import ColumnTable, Variable, any_of, build_table
-from natex.sweep.designs import Job, Test, benjamini_hochberg, run_job
+from natex.sweep.designs import COLUMNS, Job, Test, benjamini_hochberg, run_job
 from natex.sweep.did import AdoptionEffect, _gaps, adoption_effect, whole_gaps
 from natex.sweep.findings import (
     Check,
@@ -674,9 +673,9 @@ def _pairs(
     for v in outcomes:
         child = rng.spawn(1)[0]
         view = table.blank(p.name, late_entrants(ids, s.t, p.on, v.values))
-        e = adoption_effect(ids[known], s.t[known], view[p.name].values[known], v.values[known],
-                            copy.deepcopy(child), permutations=draws,
-                            place=None if place is None else place[known])
+        e = shuffled = adoption_effect(
+            ids[known], s.t[known], view[p.name].values[known], v.values[known], child,
+            permutations=draws, place=None if place is None else place[known])
         nan = fit = float("nan")
         estimate, ci, reach = e.estimate, e.ci, floor
         if e.reason is not None:  # no p-value, but the size of the change can still be told
@@ -694,7 +693,8 @@ def _pairs(
         span_t = (float(when[0]), float(when[-1]))
         test = Test("policy", s.time, v.key, "jump", own.key, p.unit, float(np.median(when)),
                     span_t, span_t, nan, e.p_value, e.p_value, nan, 0, int(np.isfinite(p.on).sum()),
-                    e.n_control, e.n_treated, None, e.reason, within=p.within)
+                    e.n_control, e.n_treated, None, e.reason, within=p.within,
+                    adoption=shuffled)
         told = None
         if e.reason is not None and (np.isfinite(e.estimate) or first.size < 5):
             told = _at_face_value(table, s, p, test, base, e)
@@ -1074,7 +1074,7 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
             continue
         n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
         f = done.get((t.group, t.target, t.kind))
-        test = f.test if f is not None else Test(**{k.name: getattr(t, k.name) for k in fields(Test)})
+        test = f.test if f is not None else Test(**{k: getattr(t, k) for k in COLUMNS})
         size = _size(s, v, test, f.effect) if f is not None else {}
         pairs.append(Pair(
             policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,

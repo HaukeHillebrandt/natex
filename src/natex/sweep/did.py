@@ -24,6 +24,8 @@
                      programme of one year is judged by single years of others.
                      Changes are measured by how restless their units are: a small
                      state moves more from year to year than a large one.
+                     Only units that were there at the right time can be given a
+                     history. Few ways to hand them out are all gone through.
 
 ``two_periods``      Two groups, before and after: the textbook case. Did one group
                      change by more than the other?
@@ -31,7 +33,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from dataclasses import dataclass, field, replace
+from itertools import combinations
+from math import comb
 
 import numpy as np
 import pandas as pd
@@ -52,6 +57,10 @@ DID_BINS = 60
 MOST_GROUPS = 60  # enough for the states of the US; a table can have thousands of counties
 INSIDE_DF = 30  # rows beyond the averages that a group needs to show how noisy they are
 GAP_DF = 2  # the gap between groups may drift gently; anything wigglier is AR(1) noise
+MATTERS = 0.15  # below this p-value the policy is handed out up to ``MORE`` times as often
+MORE = 10
+CELLS = 2e6  # units × periods × assignments: less than a second
+ALONE = 2e6  # units × periods × units left out in turn
 
 
 @dataclass(frozen=True)
@@ -614,6 +623,9 @@ class AdoptionEffect:
     trajectories: dict[str, np.ndarray] = field(default_factory=dict)
     placebo: np.ndarray = field(default_factory=lambda: np.zeros(0))
     reason: str | None = None
+    without: dict[Hashable, float] = field(default_factory=dict)  # the estimate without one unit
+    # (NaN: nothing is left to compare), those first that seem to matter most
+    smallest_p: float = float("nan")  # the lowest there can be, if all ways were gone through
 
 
 def _no_adoption(reason: str) -> AdoptionEffect:
@@ -725,6 +737,78 @@ def _stray(filled, before, after, who) -> np.ndarray:
         return np.sqrt(mine / n1 + np.where(n0 > 0, usual / n0, 0.0))
 
 
+def _could_have(own, seen, where, begin, end, last) -> np.ndarray:
+    """Which units were there at the right time for the history of each unit in ``own``?
+
+    [history, unit]: a unit of the same place, seen before the policy and while it was in force.
+    ``begin``, ``end`` (of the policy) and ``last`` (of the unit) are positions on the time axis.
+    """
+    so_far = np.c_[np.zeros(len(seen), dtype=int), np.cumsum(seen, axis=1)]
+    before, after = so_far[:, begin[own]], so_far[:, np.minimum(end, last + 1)[own]]
+    return (where == where[own, None]) & (before > 0).T & (after > before).T
+
+
+def _every_way(
+    could: np.ndarray, own: np.ndarray, kind: np.ndarray, most: int
+) -> np.ndarray | None:
+    """All ways to hand the histories of the units ``own`` to others, but not the real one. None if
+    there are more than ``most``.
+
+    ``kind`` numbers the different histories. One line per way: whose history every unit gets,
+    -1 for none.
+    """
+    ways = np.full((1, could.shape[1]), -1)
+    lead, size = np.unique(kind, return_index=True, return_counts=True)[1:]
+    for c in np.argsort(could[lead].sum(axis=1), kind="stable"):
+        free = could[lead[c]] & (ways < 0)
+        if sum(comb(int(n), int(size[c])) for n in free.sum(axis=1)) > most + 1:
+            return None
+        lines = []
+        for way, some in zip(ways, free, strict=True):
+            to = np.array(list(combinations(np.flatnonzero(some), size[c])), dtype=int)
+            if to.size:
+                lines.append(np.repeat(way[None], len(to), axis=0))
+                np.put_along_axis(lines[-1], to, own[lead[c]], axis=1)
+        ways = np.concatenate(lines)
+    real = np.full(could.shape[1], -1)
+    real[own] = own[lead[kind]]
+    return ways[np.any(ways != real, axis=1)]
+
+
+def _exchanged(
+    could: np.ndarray, own: np.ndarray, draws: int, rng: np.random.Generator, rounds: int = 5
+) -> np.ndarray:
+    """``draws`` random ways to hand out the histories (see ``_every_way``), all equally likely.
+
+    One history after the other moves to any unit that could have it. If that one has a history
+    already, the two change places, or stay where they are if one of them could not. After five
+    rounds the chances of two ways differ by a percent or less.
+    """
+    options = [np.flatnonzero(who) for who in could]
+    unit = np.repeat(own[None], draws, axis=0)  # that has the history [draw, history]
+    has = np.full((draws, could.shape[1]), -1)  # the history of a unit [draw, unit]
+    has[:, own] = np.arange(own.size)
+    line = np.arange(draws)
+    for m in np.tile(np.arange(own.size), rounds):
+        here, there = unit[:, m], options[m][rng.integers(options[m].size, size=draws)]
+        other = has[line, there]
+        ok = (other < 0) | could[other, here]
+        d, here, there, other = line[ok], here[ok], there[ok], other[ok]
+        has[d, here], has[d, there], unit[d, m] = other, m, there
+        swap = other >= 0
+        unit[d[swap], other[swap]] = here[swap]
+    return np.where(has >= 0, own[has], -1)
+
+
+def _one_way(could: np.ndarray, kind: np.ndarray, place: np.ndarray) -> float:
+    """1 / number of ways to hand out the histories, or a little more than that."""
+    choices = could.sum(axis=1)
+    order = np.lexsort((choices, place))  # those with the fewest choices first, place by place
+    taken = np.arange(order.size) - np.searchsorted(place[order], place[order])
+    number = np.log(np.maximum(choices[order] - taken, 1)).sum()
+    return float(np.exp(gammaln(np.bincount(kind) + 1).sum() - number))
+
+
 def adoption_effect(
     unit, time, policy, outcome, rng: np.random.Generator, *, permutations: int = 299, place=None,
     spells: bool = False,
@@ -738,6 +822,9 @@ def adoption_effect(
     With ``spells`` a policy may end again. The effect is the average while it is in force; what
     is left after its end is reported apart (``remains``), and no period after the start serves
     as a comparison.
+
+    The policy is handed to other units ``permutations`` times, and up to ten times as often
+    where a p-value is small enough to matter: 299 draws cannot tell 4% from 6%.
     """
     d = pd.DataFrame({"u": np.asarray(unit), "t": np.asarray(time, dtype=float),
                       "p": np.asarray(policy, dtype=float), "y": np.asarray(outcome, dtype=float),
@@ -835,56 +922,92 @@ def adoption_effect(
             m = part & (k == e) & np.isfinite(gap)
             effect[m] = np.average(gap[m], weights=weight[m])
 
-    # Re-assign whole adoption histories; with one treated unit this enumerates every unit.
-    here = np.arange(first.size)
-    if n1 == 1:
-        i = int(np.flatnonzero(treated)[0])
-        given = np.array([np.roll(here, j - i) for j in here if j != i])
-    else:
-        given = np.array([rng.permutation(here) for _ in range(permutations)])
-        if places is not None:  # the same draws, sorted into their places
-            into = np.argsort(where[given], axis=1, kind="stable")
-            given[:, np.concatenate(places)] = np.take_along_axis(given, into, axis=1)
-    entry, last = (np.where(treated, [periods[row][k] for row in seen], away)
-                   for k, away in ((0, -np.inf), (-1, np.inf)))  # each was seen at least once
+    # Hand the whole adoption histories to other units that were there at the right time
+    own = np.flatnonzero(treated)
+    enter, last = seen.argmax(axis=1), periods.size - 1 - seen[:, ::-1].argmax(axis=1)
+    begin, over_at = (np.searchsorted(periods, x) for x in (first, end))
+    could = _could_have(own, seen, where, begin, over_at, last)
+    kind = np.unique(np.column_stack((where, begin, over_at, enter, last))[own], axis=0,
+                     return_inverse=True)[1].ravel()
+    most = int(np.clip(CELLS / Y.size, permutations, MORE * permutations))
+    ways = _every_way(could, own, kind, most)
+    if ways is not None:
+        ways = rng.permutation(ways)
 
     def as_restless(others: np.ndarray) -> np.ndarray:
         """What turns the changes of other units into those of units as restless as ours."""
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.where((others > 0) & (stray > 0), stray / others, 1.0)
 
-    fits = []
-    for g in np.array_split(given, max(1, int(np.ceil(given.size * periods.size / 2e6)))):
-        f, z, use = first[g], end[g], seen & (periods <= last[g][..., None])
-        before = periods < f[..., None]
-        short = use & (periods >= entry[g][..., None])
-        use = np.where(np.any(short & before, axis=-1)[..., None], short, use)
-        ok = np.all(np.any(use & before, axis=-1) | ~np.isfinite(f), axis=-1)
-        if ok.any():
-            f, z, use = f[ok], z[ok], use[ok]
-            a, usual, _ = change(Y, f, z, use)
-            c, clean, left = change(Y - effect, f, z, use)  # an effect is no drift of other units
-            fits.append((a * as_restless(usual), drift(left, f, z, use)[0] * as_restless(clean),
-                         c * as_restless(clean)))
-    if not fits:
-        return _no_adoption("too few units to re-assign the policy")
-    placebo, slopes, noise = (np.concatenate(x) for x in zip(*fits, strict=True))
-    ok = np.isfinite(placebo) & np.isfinite(noise)
-    placebo, noise, slopes = placebo[ok], noise[ok], slopes[ok]
+    begins, ends, enters, leaves = (  # the last entry stands for a unit without a history
+        np.append(x, none) for x, none in (
+            (first, np.inf), (end, np.inf), (enter, 0), (last, periods.size)))
+
+    def parts(given: np.ndarray):
+        """Start, end and rows in use of every unit for the lines of ``given``, some at a time."""
+        for g in np.array_split(given, max(1, int(np.ceil(given.size * periods.size / 2e6)))):
+            f, use = begins[g], seen & (index <= leaves[g][..., None])
+            short = use & (index >= enters[g][..., None])
+            yield f, ends[g], np.where(
+                np.any(short & (periods < f[..., None]), axis=-1)[..., None], short, use)
+
+    def changes(given: np.ndarray) -> np.ndarray:
+        """What the policy seems to do for each way to hand it out."""
+        a = np.concatenate([a * as_restless(usual) for a, usual, _ in (
+            change(Y, *part) for part in parts(given))])
+        return a[np.isfinite(a)]
+
+    def chance(given: np.ndarray) -> list[np.ndarray]:
+        """The same without its effect, and slopes before it: an effect is no drift of others."""
+        fits = []
+        for part in parts(given):
+            c, clean, left = change(Y - effect, *part)
+            fits.append(np.stack([c, drift(left, *part)[0]]) * as_restless(clean))
+        return [x[np.isfinite(x)] for x in np.concatenate(fits, axis=1)]
+
+    def rank(others: np.ndarray, own: float) -> float:
+        """The share of ``others`` as far from zero as ``own``, which is one of them."""
+        return (1 + int((np.abs(others) >= abs(own) * (1 - 1e-9)).sum())) / (others.size + 1)
+
+    def p_value(placebo: np.ndarray) -> float:
+        scale = float(np.mean(placebo**2))
+        if ways is not None or not scale > 0:
+            return rank(placebo, att)
+        return max(tail_p_value(placebo**2 / scale, att**2 / scale),
+                   min(_one_way(could, kind, where[own]), 1 / most))
+
+    given = ways[:permutations] if ways is not None else _exchanged(could, own, permutations, rng)
+    placebo = changes(given) if len(given) else np.zeros(0)
     if placebo.size < 9:
         return _no_adoption("too few units to re-assign the policy")
-    se = float(np.sqrt(np.mean(noise**2)))
-    if n1 == 1:
-        p = (1 + int((np.abs(placebo) >= abs(att)).sum())) / (placebo.size + 1)
-    else:
-        scale = float(np.mean(placebo**2))
-        p = tail_p_value(placebo**2 / scale, att**2 / scale) if scale > 0 else float("nan")
-        _, history = np.unique(np.column_stack((first, end)), axis=0, return_inverse=True)
-        p = max(p, float(np.prod([_one_in(history.ravel()[i]) for i in places or [here]])))
-    pre_p = float("nan")
-    slopes = slopes[np.isfinite(slopes)]
-    if np.isfinite(slope) and slopes.size >= 9:
-        pre_p = (1 + int((np.abs(slopes) >= abs(slope)).sum())) / (slopes.size + 1)
+    noise, slopes = chance(given)
+    se, p = float(np.sqrt(np.mean(noise**2))), p_value(placebo)
+    pre_p = rank(slopes, slope) if np.isfinite(slope) and slopes.size >= 9 else float("nan")
+    left = most - permutations if ways is None else len(ways) - permutations
+    close, drifts = (left > 0 and x < MATTERS for x in (p, pre_p))
+    if close or drifts:
+        given = ways[permutations:] if ways is not None else _exchanged(could, own, left, rng)
+    if close:
+        placebo = np.r_[placebo, changes(given)]
+        p = p_value(placebo)
+    if drifts:
+        pre_p = rank(np.r_[slopes, chance(given)[1]], slope)
+    smallest = 1 / (placebo.size + 1) if ways is not None and (left <= 0 or close) else (
+        float("nan"))
+
+    # What is left without one unit, with the policy or without? About how much each of them adds
+    # to the estimate tells which have to be tried in a large panel.
+    live = np.where(on & ~over & np.isfinite(gap), weight, 0.0)
+    asked, others_there = (np.zeros((where.max() + 1, periods.size)) for _ in range(2))
+    np.add.at(asked, where, live)
+    np.add.at(others_there, where, free)
+    known = np.where(np.isfinite(gap), gap, 0.0)
+    adds = np.sign(att) * (live * (known - att) - free * known * (
+        asked / np.maximum(others_there, 1))[where]).sum(axis=1)
+    pick = np.argsort(-adds, kind="stable")
+    pick = pick[~treated[pick] | (n1 > 1)][:int(max(ALONE / Y.size, 10))]
+    rest = change(Y, first, end, seen & (np.arange(len(Y)) != pick[:, None])[..., None])[0]
+    without = dict(zip(names[pick].tolist(), rest.tolist(), strict=True))
 
     gap = whole_gaps(Y, seen, first, periods, places)
     ks = np.unique(k[treated][np.isfinite(gap[treated])])
@@ -911,5 +1034,5 @@ def adoption_effect(
                       "control": others, "adoption": np.sort(first[treated]),
                       "end": np.sort(end[np.isfinite(end)]),
                       "treated_units": names[treated]},
-        placebo=placebo,
+        placebo=placebo, without=without, smallest_p=smallest,
     )
