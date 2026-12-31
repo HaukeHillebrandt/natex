@@ -107,6 +107,19 @@ def test_the_change_is_shown_for_every_school(pupils, drawn):
     assert _apart(ax.get_yticklabels(), fig)
 
 
+def test_the_numbers_under_three_panels_do_not_touch(drawn):
+    """Three panels share the width of two, and factors such as \u00d71.04 are long."""
+    df = _later_income()
+    df["later income"] = np.exp(df["later income"] / 10)
+    out = _sweep(df, targets=["later income"])
+    fig = drawn(out.table, out.findings[0], "support")
+    for ax in fig.axes:
+        lo, hi = ax.get_xlim()
+        shown = [t for q, t in zip(ax.get_xticks(), ax.get_xticklabels()) if lo <= q <= hi]
+        assert all(t.get_text().startswith("\u00d7") for t in shown)
+        assert len(shown) >= 2 and _apart(shown, fig)
+
+
 def test_of_many_groups_with_long_names_the_largest_are_shown(pupils, drawn):
     f = pupils.findings[0]
     many = [(f"Primary school number {i} of the north", 4.0 + i / 10, 1.0, 40 + i)

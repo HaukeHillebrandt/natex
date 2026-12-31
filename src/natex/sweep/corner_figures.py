@@ -127,9 +127,21 @@ def group_panel(axes, f, v: Variable | None, by: str) -> None:
     ax.set_ylim(-0.6, len(shown) - 0.4)
     ax.grid(True, axis="x")
     change_axis(ax.xaxis, v)
+    for panel in axes:
+        _room_for_numbers(panel)
     ax.set_title(f"In the {len(shown)} largest groups" if len(shown) < len(each) else
                  f"For each {by}" if len(by) <= 20 else "In each group",
                  loc="left", color=SOFT_INK, pad=16)
+
+
+def _room_for_numbers(ax) -> None:
+    """Every second number under a panel that is too narrow for all of them."""
+    lo, hi = sorted(ax.get_xlim())
+    ticks = np.array([q for q in ax.get_xticks() if lo <= q <= hi])
+    letters = sum(len(ax.xaxis.get_major_formatter()(q, i)) + 1.5 for i, q in enumerate(ticks))
+    if letters * 0.0085 > ax.get_position().width:  # the width of a letter, in that of the figure
+        ax.set_xticks(ticks[::2])
+        ax.set_xlim(lo, hi)
 
 
 __all__ = ["axis_words", "beside_the_others", "cut_label", "group_panel", "room_for_groups"]
