@@ -254,6 +254,26 @@ def test_regions_were_searched_although_single_states_are_too_short():
     assert reasons["region"] is None and "fewer than 16 rows" in reasons["state"]
 
 
+def test_the_good_years_of_a_region_are_no_break():
+    """Eight states of a region share its good and bad years. Counted one by one they made a break
+    out of them in 16 of 40 tables. A column that says who was treated is no such region."""
+    found = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        state, year = (x.ravel() for x in np.indices((48, 8)))
+        wage = (rng.normal(0, 3, 48)[state] + rng.normal(0, 0.5, (6, 8))[state % 6, year]
+                + rng.normal(size=384))
+        r = run_family(pd.DataFrame({"state": [f"s{i:02d}" for i in state], "wage": wage,
+                                     "region": [f"R{i % 6}" for i in state], "year": 2000 + year}),
+                       "did")
+        found += r.status == "credible"
+    assert found <= 1
+    d = panel().query("2000 <= year <= 2007")
+    judged = [run_family(d[["state", "year", "wage"]].assign(**{c: d["treated"]}), "did")
+              .diagnostics["pairs"][0]["judged_by"] for c in ("treated", "coastal")]
+    assert judged == ["other state units", "how much the gap moves in other periods"]
+
+
 def test_a_group_that_drifts_all_along_did_not_break_away():
     """No year is recorded, so the report claims a break in the year that looks most like one. A
     region that gains .3 standard deviations every year has such a year as well, and the three

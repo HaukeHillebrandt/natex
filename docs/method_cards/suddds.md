@@ -447,11 +447,19 @@ moved at the same moment as well, it is not credible: a state may just feel more
 hit everybody. The search has **low power**: a jump of four standard deviations in one of 24 states
 over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
 
-With eight periods and 48 states a jump of two standard deviations in eight or ten of them was
-called credible in 65 of 80 tables, always with the right year, and one of a single standard
-deviation in 39, 35 of them with the right year. When every date counted on its own, 16 of 80 and 18
-of 56 finds had a wrong year. A drift of .3 standard deviations a year passed as a break in 15 of 80
-tables instead of 42.
+In short tables a region counts as one group, however many states it has, because they share its
+good and bad years. The gap to the others has to jump by more than it moves from period to period
+anyway (a t-test, as for two groups above). Only for a column that says who was treated do the
+single states count.
+
+Measured with eight periods and 48 states, eight of them in the region that breaks away or ten with
+the same trait (40 tables each): two standard deviations of what a single state does were called
+credible in 65 of 80 tables, always with the right year, and one standard deviation in 15, once with
+a wrong year. When every date and every state counted on its own, 16 of 80 finds had a wrong year.
+Without a break none of 80 tables was credible, and 1 of 80 if a region has good and bad years of
+its own (half as large as those of a state) instead of 31. A drift of .3 standard deviations a year
+passed as a break in 6 of 80 tables instead of 42. The price is that a change which takes three
+years to unfold is called credible in 35 of 80 tables only, mostly dated in its middle.
 
 ### 5. How well does it work?
 

@@ -39,6 +39,7 @@ from natex.did.adoption import (
     is_date,
     late_entrants,
     made_for_regressions,
+    names_arms,
     periods_of,
     plain,
     read_policies,
@@ -1021,21 +1022,25 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
 # ---------------------------------------------------------------------------------------
 
 
-def _guesses(df: pd.DataFrame, s: Setting) -> list[Policy]:
-    """Every group from every date on: the search for tables with few periods."""
+def _guesses(df: pd.DataFrame, s: Setting, treatment: str | None) -> list[Policy]:
+    """Every group from every date on: the search for tables with few periods.
+
+    A region has good and bad years that all of its states share, so the gap between it and the
+    others has to tell (``follows``), unless the column says who was treated.
+    """
     periods = np.unique(s.t[np.isfinite(s.t)])
     unit = max(s.units, key=lambda u: df[u].nunique(), default=None)
     if unit is None or df[unit].nunique() < 6 or periods.size >= LONG:
         return []  # one of five units: chance alone reaches p = 0.1
-    groups = {group_name(c, [1]): df[c] == 1 for c in s.reading.groups}
+    groups = [(c, 1) for c in s.reading.groups]
     for c in fixed_attributes(df, unit, [c for c in s.units if c != unit]) if not groups else []:
         sizes = df.groupby(c)[unit].nunique().sort_values(kind="stable")
         if sizes.size <= MAX_GROUPS:  # with two groups, either one shows the same gap
-            tried = sizes.index[: 1 if sizes.size == 2 else None]
-            groups |= {group_name(c, [v]): df[c] == v for v in tried}
-    return [Policy(f"{g} ({show_time(d)})", g, unit,
-                   np.where(df[unit].notna(), (inside & (s.t >= d)).astype(float), np.nan))
-            for g, inside in groups.items() for d in periods[1:]]
+            groups += [(c, v) for v in sizes.index[: 1 if sizes.size == 2 else None]]
+    return [Policy(f"{group_name(c, [v])} ({show_time(d)})", group_name(c, [v]), unit,
+                   np.where(df[unit].notna(), ((df[c] == v) & (s.t >= d)).astype(float), np.nan),
+                   follows=None if c == treatment or names_arms(df[c]) else c, guessed=True)
+            for c, v in groups for d in periods[1:]]
 
 
 def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[ColumnTable, list]:
@@ -1282,7 +1287,7 @@ def run_did(
     if guesses:
         policies = []
     elif not policies:
-        guesses = _guesses(df, s)
+        guesses = _guesses(df, s, declared.treatment)
     if policies or guesses:
         clean, caveats = separated(policies, df, s) if policies else (guesses, [])
         diagnostics["caveats"] += caveats
@@ -1294,7 +1299,7 @@ def run_did(
         diagnostics["searched"]["not_compared"] = not_compared(
             s, policies, {(p.policy, p.outcome) for p in pairs})
         if guesses:
-            tried = {p.name: group_name(p.column, [1]) if p.guessed else p.column
+            tried = {p.name: group_name(p.column, [1]) if p.column in df else p.column
                      for p in guesses}
             for p in pairs:
                 p.group, p.policy = tried[p.policy], UNRECORDED
