@@ -331,7 +331,9 @@ Full-sample AR is bounded whenever the homoskedastic F > F_crit ≈ 2 (n = 500, 
 the benchmark DGP the AR-vs-Wald gap shows on the **honest estimation half** (F halves there):
 at explicit lam = 60 on μ² = 8, `honest_ar_kind` is unbounded/disjoint in 17/20 seeds while
 every Wald CI (full and half) stays finite. `iv_2sls` reports `ar_ci` (interval kind) and
-`ar_kind` always; `local_2sls` carries the same fields at discovered RD cutoffs.
+`ar_kind` always; `local_2sls` carries the same fields at discovered RD cutoffs. Its errors allow
+more noise on one side of the cutoff than on the other, and its kinds are `interval` and
+`unbounded`.
 
 ## Honest discovery/estimation split (audit item 1 lineage)
 
