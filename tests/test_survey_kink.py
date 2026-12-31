@@ -699,3 +699,13 @@ def test_words_numbers_and_figure_name_the_date_you_named(change):
     assert res.status != "null" and "Aug 2019" in res.reason and "Oct" not in res.reason
     drawn = art["cutoffs"][0]
     assert res.key_numbers["cutoff"] == drawn["cutoff"] == drawn["finding"].test.cutoff == named
+    assert drawn["at"] == "Aug 2019"
+
+
+def test_a_figure_is_told_the_named_value_as_somebody_wrote_it():
+    """On a log scale 50,000 is 4.7, and "No clear change at income = 4.7" stood in the report."""
+    rng = np.random.default_rng(3)
+    df = table(income=rng.lognormal(np.log(40_000), 0.8, 600).round(), y=rng.normal(size=600))
+    drawn = ask(df, {"income": 50_000.0})[1]["cutoffs"][0]
+    assert drawn["cutoff"] == pytest.approx(np.log10(50_000)) and drawn["at"] == "50,000"
+    assert drawn["headline"] == "No clear change in y at income = 50,000"

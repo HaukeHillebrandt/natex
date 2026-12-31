@@ -663,8 +663,9 @@ class _Answer:
         bend = SimpleNamespace(tau=size.estimate, se=size.se) if t.kind == "kink" else None
         return {"key": p.key, "headline": self.headline, "column": p.column, "outcome": t.target,
                 "kind": t.kind, "running": p.running.values, "outcome_values": p.values(t.target),
-                "cutoff": p.c, "bandwidth": size.bandwidth, "lines": lines, "estimate": bend,
-                "verdict": self.verdict, "corrected_p": self.q, "table": p.table, "finding": f}
+                "cutoff": p.c, "at": exact(p.running, p.value), "bandwidth": size.bandwidth,
+                "lines": lines, "estimate": bend, "verdict": self.verdict, "corrected_p": self.q,
+                "table": p.table, "finding": f}
 
 
 def _measure(point: _Point, t: Test, rng: np.random.Generator) -> LocalFit:
