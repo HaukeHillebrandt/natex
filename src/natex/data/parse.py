@@ -492,12 +492,12 @@ def _time_words(name: str) -> str | None:
     """How a column name speaks of time, read as whole words; None when it does not.
 
     "stamp" (start date), "year" (birth year), "count" (week, survey wave, time), "several"
-    (weeks), "since" (days since launch), "until" (time to treatment), "part" (year built: a
-    year among other words), "place" (birth month) or "amount" (sales month). The last word
-    before a preposition says what is measured: a birth month is a month, but month sales are
-    sales; and the time to failure, benefit days, years of education, hours worked last week
-    or the time since one's own last visit are lengths of time or amounts, which are
-    measurements.
+    (weeks, elapsed time), "since" (days since launch), "until" (time to treatment), "part"
+    (year built: a year among other words), "place" (birth month) or "amount" (sales month).
+    The last word before a preposition says what is measured: a birth month is a month, but
+    month sales are sales; and the time to failure, benefit days, years of education, hours
+    worked last week or the time since one's own last visit are lengths of time or amounts,
+    which are measurements.
     """
     words, rest = name_parts(name)
     said = name_words(name)
@@ -519,7 +519,8 @@ def _time_words(name: str) -> str | None:
     if head[-1] in _STRETCH:
         if _others(head) or rest or numbered and head[-1].endswith("s"):
             return None
-        return "count" if head[-1] in {"time", "t", "period"} else "several"
+        lasts = head[-1] not in {"time", "t", "period"} or "elapsed" in said
+        return "several" if lasts else "count"
     if head[-1] in _MOMENT:
         if head[-1] in _STAMP:
             return "stamp"
