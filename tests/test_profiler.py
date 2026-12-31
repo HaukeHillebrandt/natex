@@ -2,6 +2,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from natex import study
 from natex.intake.profiler import IntakeProfile, profile, running_variables
@@ -121,7 +122,21 @@ def test_a_number_that_only_rises_with_the_date_is_time_again():
         ["trend", "prices"], "rises or falls with date, so a jump along it is a jump in time")
     born = np.random.default_rng(1).integers(1930, 2000, 600)
     people = pd.DataFrame({"birth_year": born, "age": 2020 - born, "pension": (born < 1955) * 1})
-    assert running_variables(profile(people)) == ["age"]
+    assert running_variables(profile(people)) == ["birth_year", "age"]
+
+
+@pytest.mark.parametrize("name", ["birth_year", "yob", "Year of birth", "yr_built", "founded"])
+def test_a_rule_can_start_at_a_date_of_birth(name):
+    """A year of birth is an age in other words, not the time at which people are observed.
+    Cohorts in states over years of birth are a panel all the same, and there it is the time."""
+    state, year = np.divmod(np.arange(400), 40)
+    df = pd.DataFrame({"state": state, name: 1950 + year, "law": (year > 9 + state) * 1,
+                       "wage": np.random.default_rng(0).normal(size=400)})
+    people = pd.concat([df] * 5, ignore_index=True)
+    p = profile(people)
+    assert p.cells_to_average == [("state", name)] and running_variables(p) == [name, "wage"]
+    assert running_variables(profile(people.rename(columns={name: "year"}))) == ["wage"]
+    assert profile(df).cells_to_average == [] and running_variables(profile(df)) == ["wage"]
 
 
 def test_a_number_with_few_values_can_carry_a_cutoff():

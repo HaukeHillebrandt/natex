@@ -312,7 +312,12 @@ class GroupedFit:
             s = np.einsum("tj,ijkl,tl->tik", a, cov, a)
             if d.shape[1] == 1:
                 return d[:, 0] ** 2 / s[:, 0, 0]
-            return np.einsum("ti,ti->t", d, np.einsum("tij,tj->ti", np.linalg.pinv(s), d))
+            # one t statistic per instrument, and how these go together; where everybody follows
+            # the instruments, nothing but rounding is left of the covariance
+            spread = np.maximum(np.sqrt(np.einsum("tii->ti", s)), 1e-150)
+            together = s / (spread[:, :, None] * spread[:, None, :])
+            inverse = np.linalg.pinv(together, rcond=1e-10, hermitian=True)
+            return np.einsum("ti,tij,tj->t", d / spread, inverse, d / spread)
 
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.fmin(*map(one, self.covs)) if careful else one(self.covs[0])

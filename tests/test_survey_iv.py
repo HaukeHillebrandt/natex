@@ -195,6 +195,127 @@ def test_instruments_that_contradict_each_other_are_no_finding():
     assert fine.status == "design" and "2 instruments agree" in fine.reason
 
 
+def test_two_good_instruments_and_many_outcomes_do_not_contradict_each_other():
+    """Every outcome asks anew whether the two agree. Before: in 0.40 of tables without any effect
+    they "contradicted each other" about one of twelve outcomes, and the verdict was null."""
+    rng = np.random.default_rng(31)
+    names = [f"score_{i}" for i in range(12)]
+    said = []
+    for _ in range(10):
+        talent, a, b = rng.normal(size=800), *rng.integers(0, 2, (2, 800))
+        df = pd.DataFrame(0.7 * talent[:, None] + rng.normal(size=(800, 12)), columns=names).assign(
+            lottery=a, letter=b,
+            attended=(1.1 * (a + b) + talent + rng.normal(size=800) > 1.1).astype(int))
+        said.append(_run(df, ["lottery", "letter"], treatment="attended", outcomes=names).status)
+    assert said.count("null") <= 1, said
+    df["score_0"] += 0.8 * df.letter  # the letter does act on one of them directly
+    r = _run(df, ["lottery", "letter"], treatment="attended", outcomes=names)
+    assert r.status == "null" and "about the effect of attended on score_0" in r.reason, r.reason
+
+
+def test_an_experiment_that_everybody_follows_is_the_strongest_first_stage():
+    """Without a single exception the F is infinite. Before: "won does not clearly move attended
+    (too few rows, or nothing varies)"."""
+    rng = np.random.default_rng(4)
+    won = np.tile([0, 1], 200)
+    df = pd.DataFrame({"age": rng.integers(18, 70, 400), "won": won, "attended": won,
+                       "score": rng.normal(size=400) + 0.7 * won})
+    r = _run(df, ["won"], treatment="attended", outcomes=["score"])
+    assert r.status == "credible" and r.reason.startswith(
+        "attended is 100 percentage points more common where won is 1 (every row follows it; "
+        "each of the 400 rows counts as a draw of its own)."), r.reason
+    assert r.key_numbers["ar_ci_low"] < 0.7 < r.key_numbers["ar_ci_high"]
+    # The dose follows the arm. Before: "arm counts only 3 independent draws (arm is the same for
+    # all rows with the same dose)", as if the treatment had been there before the draw.
+    arm = rng.choice(["none", "half", "full"], 400)
+    dose = pd.Series(arm).map({"none": 0.0, "half": 5.0, "full": 10.0}).to_numpy()
+    df = pd.DataFrame({"age": rng.integers(18, 70, 400), "arm": arm, "dose": dose,
+                       "score": rng.normal(size=400) + 0.1 * dose})
+    r = _run(df, ["arm"], treatment="dose", outcomes=["score"])
+    assert r.status == "credible" and r.key_numbers["n_groups"] == 400, r.reason
+
+
+def _trial(rng, n=2000):
+    """Three arms, as a word and as yes/no columns, and what they do to attendance and score."""
+    arm, talent = rng.choice(["control", "letter", "call"], n), rng.normal(size=n)
+    pushed = np.select([arm == "letter", arm == "call"], [1.0, 1.8])
+    attended = (pushed + talent + rng.normal(size=n) > 1.0).astype(int)
+    df = pd.DataFrame({"age": rng.integers(18, 70, n), "attended": attended,
+                       "score": attended + 0.7 * talent + rng.normal(size=n)})
+    columns = {f"arm_{a}": (arm == a).astype(int) for a in ("control", "letter", "call")}
+    return df.assign(**columns, arm=arm)
+
+
+def test_the_arms_of_a_trial_may_be_spread_over_columns():
+    """Before: "arm_letter and arm_call also move arm_control", "arm also moves arm_letter", and
+    inconclusive in all of these ways to write down one and the same trial."""
+    df = _trial(np.random.default_rng(5))
+    alone = _run(df[["age", "attended", "arm", "score"]], ["arm"], treatment="attended",
+                 outcomes=["score"])
+    assert alone.status == "credible"
+    for columns, instruments, again in (
+            ([*df], ["arm"], "arm_control, arm_letter and arm_call go with arm"),
+            ([*df][::-1], ["arm"], "arm_call, arm_letter and arm_control go with arm"),
+            ([*df][:-1], ["arm_letter", "arm_call"], "arm_control goes with")):
+        r = _run(df[columns], instruments, treatment="attended", outcomes=["score"])
+        assert r.status == "credible" and again in r.reason and "in every row" in r.reason, r.reason
+        assert r.key_numbers["tau"] == pytest.approx(alone.key_numbers["tau"])
+    df["won"], df["group"] = (df.arm != "control").astype(int), np.where(df.arm == "control", "b", "a")
+    r = _run(df[["age", "won", "group", "attended", "score"]], ["won"], treatment="attended",
+             outcomes=["score"])
+    assert ". group goes with won in every row" in r.reason, r.reason
+    df["arm_id"] = df.arm.map({"control": 1, "letter": 2, "call": 3})
+    r = _run(df[["age", "arm", "arm_id", "attended", "score"]], ["arm"], treatment="attended",
+             outcomes=["score"])
+    assert r.status == "credible" and "in every row" not in r.reason, r.reason
+    df = df.drop(columns=["won", "group", "arm_id"])
+    # One arm against the mixture of the two others: the way out has to be said.
+    r = _run(df.drop(columns=["arm", "arm_control"]), ["arm_call"], treatment="attended",
+             outcomes=["score"])
+    assert "are arms of one trial, declare them all as instruments" in r.reason, r.reason
+    df["school"] = df.arm.map({"control": "Hill", "letter": "Lake", "call": "Park"})
+    r = _run(df[["age", "arm", "school", "attended", "score"]], ["arm"], treatment="attended",
+             outcomes=["score"])
+    assert "arm counts only 3 independent draws" in r.reason
+    assert r.reason.endswith("If school is only another name for arm, leave it out of the table.")
+    r = _run(df.drop(columns="school"), ["arm_call"], treatment="attended", outcomes=["score"])
+    assert "arm_call counts only 3 independent draws" in r.reason
+    assert "If arm was drawn for every row on its own, as in a trial, declare arm as the " \
+           "instrument instead." in r.reason, r.reason
+
+
+def test_two_laws_that_always_came_together_are_named():
+    """Before: "None of the other columns moves with law", with a second law in the same states."""
+    rng = np.random.default_rng(6)
+    state = np.repeat(np.arange(40), 60)
+    law, nerve = rng.permutation(np.repeat([0, 1], 20))[state], rng.normal(size=state.size)
+    df = pd.DataFrame({"state": [f"s{k}" for k in state], "age": rng.integers(18, 70, state.size),
+                       "law": law, "second_law": law,
+                       "joined": (1.2 * law + nerve + rng.normal(size=state.size) > 0.7).astype(int),
+                       "score": law + 0.5 * nerve + rng.normal(size=state.size)})
+    r = _run(df, ["law"], treatment="joined", outcomes=["score"])
+    assert "second_law goes with law in every row; if it is more than another name for law, " \
+           "their effects cannot be told apart." in r.reason, r.reason
+
+
+def test_an_outcome_that_is_one_figure_per_state_counts_as_such():
+    """No column names the 40 states, but the outcome is their crime rate. Before: 4,000
+    independent draws as soon as crime was declared as the outcome, and credible in 0.85 of tables
+    without an effect."""
+    said = []
+    for seed in range(12):
+        rng = np.random.default_rng(700 + seed)
+        state, law = np.repeat(np.arange(40), 100), rng.permutation(np.repeat([0, 1], 20))
+        df = pd.DataFrame({
+            "age": rng.integers(18, 70, 4000), "law": law[state],
+            "joined": (rng.random(4000) < 0.2 + 0.4 * law[state]).astype(int),
+            "crime": rng.normal(50, 9, 40).round(1)[state]})
+        r = _run(df, ["law"], treatment="joined", outcomes=["crime"])
+        assert 35 <= r.key_numbers["n_groups"] <= 40, r.reason
+        said.append(r.status)
+    assert said.count("credible") <= 1, said
+
+
 def test_an_implausible_effect_and_an_open_direction_are_no_finding():
     # z follows the same hidden cause as d and y; d does nothing. Old: credible always.
     rng = np.random.default_rng(11)
