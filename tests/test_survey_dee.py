@@ -15,6 +15,7 @@ from scipy import stats
 
 from natex.data.parse import dates_to_decimal_years, typed_frame
 from natex.data.spec import Dataset, DatasetSpec
+from natex.dee.cutoffs import one_row_each
 from natex.intake.analyst import study
 from natex.survey import survey
 from natex.survey.families import RUNNERS
@@ -319,7 +320,7 @@ def test_what_counts_as_one_observation(kind):
     columns, t, n = _repeated(kind, rng)
     order = rng.permutation(2000)
     frame = pd.DataFrame(columns).iloc[order].reset_index(drop=True)
-    rows = dee_family._one_row_each(
+    rows = one_row_each(
         frame, None, t[order].astype(float), frame["score"].to_numpy(dtype=float), rng)
     assert rows.size == n
 
@@ -456,6 +457,61 @@ def test_three_cutoffs_in_one_column_are_three_places():
     assert art["labels"] == ["score = -1.5", "score = 0", "score = 1.5"]
     assert "3 places along the 3 cutoffs of score" in r.reason
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"]
+
+
+def _two_rules(rng, n=6000):
+    """The grant is likelier from a score of 1 on (a large jump) and from an age of 0 on (a smaller
+    one). It gives 1 + 0.6 x score: at the first cutoff 1.6, on average about 1."""
+    score, age, drive = rng.normal(size=(3, n))
+    grant = (-1.0 + 2.2 * (score >= 1) + 1.3 * (age >= 0) + drive > 0).astype(int)
+    return pd.DataFrame({"score": score, "age": age, "grant": grant,
+                         "income": (1 + 0.6 * score) * grant + 0.8 * drive + 0.3 * score
+                         + 0.7 * rng.normal(size=n)})
+
+
+def _at(design, df, column, cutoff):
+    """The same design for a cutoff in another column."""
+    x = df[column].to_numpy(dtype=float)
+    return SimpleNamespace(**{**vars(design), "running": [column], "where": f"{column} = {cutoff:g}",
+                              "boundary": SimpleNamespace(position=x, cutoff=cutoff, running=(
+                                  Variable(column, column, "numeric", x),))})
+
+
+def test_cutoffs_in_two_columns_are_used_together():
+    """Every place along score = 1 shows about 1.6. Only the other cutoff crosses all scores. With
+    the best cutoff alone the interval held the average effect in 7 of 19 tables, with both in 15."""
+    df = _two_rules(np.random.default_rng(200))
+    given = _given(df, cutoffs=(1.0,))
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "age", 0.0))
+    r, art = _run(df, given, treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design", r.reason
+    assert r.diagnostics["cutoffs"] == ["score = 1", "age = 0"]
+    assert f"The jumps at {k['n_places']} places along the cutoffs score = 1 and age = 0" in r.reason
+    assert {label.split(", ")[0] for label in art["labels"]} == {"score = 1", "age = 0"}
+    assert any("score = 1, age near" in label for label in art["labels"])
+    assert k["ci_low"] < 0.95 < k["ci_high"] < 1.6
+
+
+def test_a_cutoff_in_a_column_that_the_grant_moves_is_not_used():
+    """Hours of training jump at the cutoff, so they may be a result of the grant."""
+    df = _two_rules(np.random.default_rng(201)).rename(columns={"age": "training"})
+    given = _given(df, cutoffs=(1.0,), also=["training"], running=["score", "training"])
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "training", 0.0))
+    r, _ = _run(df, given, treatment="grant", outcomes=["income"])
+    assert r.diagnostics["cutoffs"] == ["score = 1"]
+    assert r.diagnostics["not_used"] == {
+        "training = 0": "training itself changes at score = 1, so it may be an effect of grant"}
+
+
+def test_a_cutoff_that_few_rows_report_is_not_used():
+    df = _two_rules(np.random.default_rng(202))
+    df.loc[np.arange(len(df)) % 3 == 0, "age"] = np.nan
+    given = _given(df, cutoffs=(1.0,))
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "age", 0.0))
+    r, _ = _run(df, given, treatment="grant", outcomes=["income"])
+    assert r.diagnostics["cutoffs"] == ["score = 1"]
+    assert r.diagnostics["not_used"] == {"age = 0": "33% of the rows do not report age"}
 
 
 def test_a_treatment_with_many_values_is_left_alone():

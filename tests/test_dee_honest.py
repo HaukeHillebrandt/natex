@@ -7,9 +7,11 @@ import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee import (
+    Cutoff,
     dee_debias,
     experiment_effects,
     honest_experiments,
+    nearest_cutoff,
     places_along,
     strong_experiments,
     voronoi_knn_repair,
@@ -181,3 +183,38 @@ def test_too_few_rows_on_one_side_are_no_place():
     ds = _fuzzy(np.random.default_rng(3), n=400)
     top = np.sort(ds.Z[:, 0])[-20]
     assert places_along(ds, float(top), np.arange(ds.n)) == []
+
+
+def _two_rules(rng, n=6000):
+    """The grant is likelier from a score of 1 on, and also from an age of 0 on."""
+    z, y = rng.normal(size=(n, 2)), rng.normal(size=n)
+    t = (rng.random(n) < 0.1 + 0.4 * (z[:, 0] >= 1) + 0.4 * (z[:, 1] >= 0)).astype(float)
+    return Dataset(pd.DataFrame({"score": z[:, 0], "age": 10 * z[:, 1], "t": t, "y": y}), DatasetSpec(
+        treatment="t", outcome="y", forcing=["score", "age"], covariates=["score", "age"]))
+
+
+def test_cutoffs_in_two_columns_share_out_the_rows():
+    """Every row measures at the cutoff that it is nearest to, in standard deviations."""
+    ds = _two_rules(np.random.default_rng(4))
+    score, age = ds.Z.T
+    cutoffs = [Cutoff(score, 1.0, np.array([1.0, 0.0]), age), Cutoff(age, 0.0, np.array([0.0, 1.0]), score)]
+    owner = nearest_cutoff(ds, cutoffs)
+    np.testing.assert_array_equal(
+        owner, np.where(np.abs(score - 1) / score.std() <= np.abs(age) / age.std(), 0, 1))
+    places = [places_along(ds, c, np.flatnonzero(owner == i)) for i, c in enumerate(cutoffs)]
+    assert min(map(len, places)) >= 4
+    rows = np.concatenate([p.members for part in places for p in part])
+    assert rows.size == np.unique(rows).size  # nobody counts twice
+    for along_age in places[1]:  # the second rule: its places lie side by side along the score
+        assert np.array_equal(along_age.normal, [0.0, 1.0])
+        assert np.array_equal(along_age.group1, age[along_age.members] >= 0)
+        assert along_age.projected_center[1] == pytest.approx(ds.standardize([[0, 0]])[0, 1], abs=0.05)
+        assert along_age.projected_center[0] == pytest.approx(ds.Z_std[along_age.members, 0].mean())
+    assert np.ptp([p.projected_center[0] for p in places[1]]) > 1
+
+
+def test_rows_that_take_no_part_belong_to_no_cutoff():
+    ds = _two_rules(np.random.default_rng(5), n=2000)
+    score = np.where(ds.Z[:, 0] > 1.5, np.nan, ds.Z[:, 0])
+    owner = nearest_cutoff(ds, [Cutoff(score, 1.0, np.array([1.0, 0.0]))])
+    np.testing.assert_array_equal(owner, np.where(np.isnan(score), -1, 0))

@@ -21,7 +21,8 @@ All geometry lives in Z_std space (the scan's space). Repair never reads y.
 :func:`honest_experiments` runs scan and repair so that no row measures a place
 it helped to find; the effects of experiments that did find themselves keep a
 good part of the confounding they are meant to remove. :func:`places_along` needs
-no scan: it divides the rows around a cutoff that is already known.
+no scan: it divides the rows around a cutoff that is already known. Of several
+cutoffs, in one column or in different ones, every row serves the nearest.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ class QuasiExperiment:
     centroid: np.ndarray  # Z_std[members].mean(axis=0)
     projected_center: np.ndarray  # centroid projected onto the frozen hyperplane
     half: int = 0  # which half of the rows found it (``honest_experiments``)
+    cutoff: int = 0  # which of several known cutoffs it lies along
 
 
 @dataclass
@@ -268,18 +270,41 @@ def _spread(z: np.ndarray) -> np.ndarray:
     return np.where(sd > 0, sd, 1.0)  # as in Dataset.Z_std
 
 
+@dataclass(frozen=True)
+class Cutoff:
+    """A cutoff that is already known, as far as the places along it need it."""
+
+    position: np.ndarray  # every row's place on the axis that crosses it; NaN: takes no part
+    at: float  # rows at or above it are on the upper side
+    normal: np.ndarray  # unit vector across it, in standard deviations of the forcing columns
+    along: np.ndarray | None = None  # values that tell its places apart
+
+
+def nearest_cutoff(dataset: Dataset, cutoffs: Sequence[Cutoff]) -> np.ndarray:
+    """The cutoff to which every row is nearest, in standard deviations of the forcing columns,
+    or -1 for a row that takes part in none. A row near two of them can measure at one only."""
+    away = np.full((len(cutoffs), dataset.n), np.inf)
+    for i, c in enumerate(cutoffs):
+        ok = np.isfinite(c.position)
+        if ok.any():
+            unit = c.position[ok].std() / max((dataset.Z_std[ok] @ c.normal).std(), 1e-300)
+            away[i, ok] = np.abs(c.position[ok] - c.at) / (unit or 1.0)
+    return np.where(np.isfinite(away).any(axis=0), away.argmin(axis=0), -1)
+
+
 def places_along(
     dataset: Dataset,
-    cutoff: float,
+    cutoff: float | Cutoff,
     rows: np.ndarray,
     n_places: int = 8,
     k_prime: int = 400,
     t_side: int = 30,
 ) -> list[QuasiExperiment]:
-    """Places side by side along a known cutoff of the first forcing column.
+    """Places side by side along a known cutoff; a number is one of the first forcing column,
+    divided by the second.
 
-    The rows nearest to the cutoff, ``k_prime`` per place, are cut into groups by the second
-    forcing column; every group holds rows from just below and just above. There are at most
+    The rows nearest to the cutoff, ``k_prime`` per place, are cut into groups by the values
+    ``along`` it; every group holds rows from just below and just above. There are at most
     ``n_places`` groups, more than three only with half of ``k_prime`` rows each (the errors of
     many small ones look smaller than they are), and never more than the jump of the treatment
     can carry (t^2 of 20 each): in smaller ones it would be seen only where luck makes it
@@ -288,42 +313,46 @@ def places_along(
     The cutoff is a single number that all rows decided together, so unlike the
     neighbourhoods of a scan these places were not picked for a lucky jump. Never reads y.
     """
-    x = dataset.Z[rows, 0]
-    far = np.abs(x - cutoff)
+    if not isinstance(cutoff, Cutoff):
+        z = dataset.Z
+        cutoff = Cutoff(z[:, 0], cutoff, np.eye(z.shape[1])[0], z[:, 1] if z.shape[1] > 1 else None)
+    x = cutoff.position[rows]
+    far = np.abs(x - cutoff.at)
     reach = [np.sort(far)[min(n_places * k_prime, far.size) - 1]] if far.size else [0.0]
-    for side in (x < cutoff, x >= cutoff):  # a slope needs a few different values
+    for side in (x < cutoff.at, x >= cutoff.at):  # a slope needs a few different values
         reach += list(np.unique(far[side])[:5][-1:])
     rows = np.sort(rows[far <= max(reach)])
     whole = _place(dataset, rows, cutoff, t_side)
     if whole is None:
         return []
-    along = dataset.Z[rows, 1:2]
     jump = local_2sls(dataset.with_outcome(dataset.spec.treatment), whole).first_stage_t
     fewest = min(whole.group1.sum(), (~whole.group1).sum())
     m = min(n_places, max(3, 2 * rows.size / k_prime), fewest / (4 / 3 * t_side),
             np.nan_to_num(jump**2, posinf=np.inf) / 20)
-    if along.shape[1] == 0 or m < 2:
+    if cutoff.along is None or m < 2:
         return [whole]
-    edges = np.unique(np.quantile(along[:, 0], np.arange(1, int(m)) / int(m)))
-    group = np.searchsorted(edges, along[:, 0], side="right")
+    along = cutoff.along[rows]
+    edges = np.unique(np.quantile(along, np.arange(1, int(m)) / int(m)))
+    group = np.searchsorted(edges, along, side="right")
     places = [_place(dataset, rows[group == g], cutoff, t_side) for g in range(edges.size + 1)]
     return [p for p in places if p is not None]
 
 
 def _place(
-    dataset: Dataset, rows: np.ndarray, cutoff: float, t_side: int
+    dataset: Dataset, rows: np.ndarray, cutoff: Cutoff, t_side: int
 ) -> QuasiExperiment | None:
     """These rows as one experiment around the cutoff; None with too few rows on a side."""
-    x = dataset.Z[rows, 0]
-    above = x >= cutoff
+    x = cutoff.position[rows]
+    above = x >= cutoff.at
     if min(above.sum(), (~above).sum()) < t_side:
         return None
     first = int(rows[above][np.argmin(x[above])])
-    centroid = dataset.Z_std[rows].mean(axis=0)
+    z = dataset.Z_std
+    centroid = z[rows].mean(axis=0)
     return QuasiExperiment(
-        center_index=first, members=rows, group1=above, normal=np.eye(centroid.size)[0],
+        center_index=first, members=rows, group1=above, normal=cutoff.normal,
         llr=float("nan"), centroid=centroid,
-        projected_center=np.r_[dataset.Z_std[first, 0], centroid[1:]],
+        projected_center=centroid - ((centroid - z[first]) @ cutoff.normal) * cutoff.normal,
     )
 
 

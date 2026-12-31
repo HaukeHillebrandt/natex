@@ -21,12 +21,14 @@ from natex.dee.observational import (
     experiment_crossfit_cate,
 )
 from natex.dee.vknn import (
+    Cutoff,
     QuasiExperiment,
     VKNNResult,
     balance_filter,
     experiment_effects,
     experiment_radius,
     honest_experiments,
+    nearest_cutoff,
     places_along,
     select_m_prime,
     strong_experiments,
@@ -34,6 +36,7 @@ from natex.dee.vknn import (
 )
 
 __all__ = [
+    "Cutoff",
     "DEEResult",
     "GPPosterior",
     "HeteroskedasticGP",
@@ -58,6 +61,7 @@ __all__ = [
     "loo_weights",
     "mixture_posterior",
     "mll_weights",
+    "nearest_cutoff",
     "places_along",
     "rbf_kernel",
     "sample_gp_prior",
