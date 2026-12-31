@@ -28,7 +28,7 @@ from natex.rdd.search import ALPHA, Boundary
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
 from natex.sweep.findings import round_number_in
-from natex.validate.density import RowJump, countable, lattice_step, row_jump
+from natex.validate.density import RowJump, countable, heaps, lattice_step, row_jump
 from natex.validate.placebo import _holm, covariate_jump
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
@@ -117,10 +117,16 @@ def _counted(b: Boundary) -> tuple[np.ndarray, float, tuple[float, float]]:
     """(positions, cutoff, gap) for counting rows.
 
     A value where both kinds of rows meet stays in, because nobody has to know their side.
+    Amounts that are often given in round numbers are counted on the scale on which these
+    numbers are round, not on a logarithmic one.
     """
     x, c, gap = b.position, b.cutoff, b.gap
     if b.mixed is not None:
         x, gap = np.where(b.mixed, c, x), (gap[0], c)
+    if len(b.running) == 1 and b.running[0].transform == "log10":
+        amounts = 10.0**x
+        if heaps(amounts[np.isfinite(amounts)]) is not None:
+            return amounts, 10.0**c, (10.0 ** gap[0], 10.0 ** gap[1])
     return x, c, gap
 
 

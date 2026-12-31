@@ -465,6 +465,36 @@ def test_rows_that_chose_their_side_reject_the_design(tmp_path):
     assert not found.diagnostics["effects_by_outcome"]  # no numbers that somebody could quote
 
 
+def test_points_guessed_in_fives_raise_no_doubt_about_the_rule(tmp_path):
+    """On a scale from 0 to 30 the pile at 15 made the stretch below it look empty, as if the
+    treatment had pushed the points apart."""
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        points = rng.uniform(0, 30, 2000)
+        points = np.where(rng.random(2000) < 0.4, 5 * np.round(points / 5), np.round(points))
+        found = look(pd.DataFrame({"points": points, "course": (points >= 15).astype(int),
+                                   "grade": rng.normal(0, 1, 2000).round(2)}), tmp_path)
+        assert found.status in USABLE and found.key_numbers["cutoff"] == 15
+
+
+@pytest.mark.parametrize("least", [0, 1000])  # an income of zero has no logarithm
+def test_skewed_incomes_guessed_in_round_thousands_accuse_nobody(least, tmp_path):
+    """Equal bins from the lowest to the highest income describe the rows near the cutoff badly,
+    and on a logarithmic scale they hold one round thousand here and two there."""
+    accused = 0
+    for seed in range(16):
+        rng = np.random.default_rng(seed)
+        income = np.exp(rng.normal(10.3, 1.3, 4000))
+        guess = np.maximum(1000 * np.round(income / 1000), least)
+        found = look(pd.DataFrame({
+            "income": np.where(rng.random(4000) < 0.6, guess, np.round(income)),
+            "benefit": (income < 30_000).astype(int),
+            "rent": rng.normal(500, 100, 4000).round()}), tmp_path)
+        assert found.key_numbers["cutoff"] == 30_000
+        accused += found.status not in USABLE
+    assert accused <= 3
+
+
 def test_declared_outcomes_are_measured_and_never_searched_along(tmp_path):
     found = look(scholarship(2), tmp_path, outcomes=("gpa",))
     searched = {z for c in found.diagnostics["searched"]["role_space"]["forcing"] for z in [c]}
