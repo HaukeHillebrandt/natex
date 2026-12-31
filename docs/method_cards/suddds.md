@@ -16,7 +16,8 @@ background, statistics, mdss, suddds, controls, effects, metrics), `natex.valida
 | Only take-up: some people or places use something more from some date on, but neither the group nor the date is known | **SuDDDS**, this card's main subject: it names the group and the date. |
 | No policy at all | A search for a group whose *outcome* left the path of all others at some date (`natex.sweep.did.group_break`). |
 
-`natex survey` chooses by itself; `natex discover --design did` always runs the SuDDDS scan.
+`natex survey` chooses by itself; `natex discover --design did` always runs the SuDDDS scan. If
+it tries several treatments or panels, `p_corrected` counts them all (Benjamini-Hochberg).
 
 ## What the scan does
 
