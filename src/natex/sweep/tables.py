@@ -4,9 +4,11 @@ A plan is a JSON list with one entry per table. Only ``file`` is required (a pat
 relative to the plan); every other key says something about the table that the
 data cannot: ``name``, ``about`` (one sentence for the report), ``rows`` (what a
 row is, in the plural), ``units`` (what the columns are when each of them is one state,
-firm, ...), ``ignore``, ``at`` (cutoffs known in advance), ``assigned`` (columns that somebody
-set, by lot or on purpose: ``"effort"`` or ``"effort within model"``), and the
-restrictions ``running``, ``targets``, ``groups`` and ``designs``.
+firm, ...), ``ignore``, ``at`` (cutoffs known in advance: ``["date", "2020-03-16", "lockdown"]``,
+or ``["date", ["2020-03-16", "2020-05-31"], "lockdown"]`` for something that ended again),
+``assigned`` (columns that somebody set, by lot or on purpose: ``"effort"`` or
+``"effort within model"``), and the restrictions ``running``, ``targets``, ``groups`` and
+``designs``.
 """
 
 from __future__ import annotations
