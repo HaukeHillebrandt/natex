@@ -79,6 +79,7 @@ BESIDE = 8  # periods before a place, and after it, that show how large shocks a
 NEAR = 5  # positions on both sides of a spell that its size is measured with at least
 LEAST = 4  # dates, or rows per date, that a spell needs in each half of the data
 PRIOR = 4.0  # rows that the scatter of all periods counts for in that of a single one
+LEAST_NOISE = 0.5  # of what chance does to the values at least. Below that a calendar made them
 SMOOTH = ("smooth", "jump", "kink", "hump")  # what a series can be without a spell
 # parameters beyond those of the curve. Where a change begins is free for all of them alike
 EXTRA = {"smooth": 0, "jump": 1, "kink": 1, "odd": 1, "hump": 2, "spell": 2, "single": 2,
@@ -216,6 +217,7 @@ class SpellScanner:
                  every: bool = False) -> None:
         self.scanner = s = scanner
         self.reason, self.ends = s.reason, ends
+        self._least = 0.0  # squares that every description leaves, where the noise is known
         if self.reason is not None:
             return
         m, at = s.m, s.position
@@ -312,7 +314,7 @@ class SpellScanner:
                 if kind == "odd" and alone is not None:
                     won["second"][mine] = np.partition(gains, m - 2, axis=2)[:, :, m - 2]
         n = s._size
-        floor = 1e-13 * ((y**2).sum(axis=0) + more) + 1e-300
+        floor = np.maximum(1e-13 * ((y**2).sum(axis=0) + more) + 1e-300, self._least)
         fixed = (s._k * np.log(n) - np.log(1 - s._rho**2))[self.models]
 
         def bic(kind: str, gain: np.ndarray, r: np.ndarray) -> np.ndarray:
@@ -424,6 +426,8 @@ class SpellScanner:
             return untestable(SPELL, "constant outcome", int(s.n))
         y, more, center, spread = scaled
         alone = None if noise is None else noise.alone
+        self._least = 0.0 if noise is None else LEAST_NOISE * float(
+            (noise.variance * (s.root_w / spread) ** 2).sum())
         if gap is not None:
             s._inside = z = self._known(y, gap, alone, center, spread)
             more = 0.0 if z is None else z.weight * z.variance
@@ -463,7 +467,7 @@ class SpellScanner:
         y = np.asarray(ybar, dtype=float)
         if self.reason is not None or not np.ptp(y) > 0:
             return None
-        self.scanner._inside = None
+        self.scanner._inside, self._least = None, 0.0
         y = ((y - y.mean()) / np.ptp(y) * self.scanner.root_w)[:, None]
         look = self._look(y, 0.0, alone)
         kind = min((k for k in ("spell", "single") if k in look.bic),

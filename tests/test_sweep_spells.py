@@ -143,6 +143,26 @@ def test_counts_are_seldom_a_spell(world):
     assert wrong <= 7
 
 
+def test_rows_that_come_by_the_calendar_are_no_events():
+    """One row a month, for which the leap day makes February a bit longer. Next to that nothing
+    varies at all, so any trifle would be an event if chance were not known to do more."""
+    rows = np.ones(96)
+    rows[[37, 38]] = 0.97
+    t = _scanner(96).scan(2 * np.sqrt(rows + 3 / 8), np.random.default_rng(0), noise=counted(96))
+    assert t.p_value == 1 and t.gain < 0
+    t = _scanner(96).scan(2 * np.sqrt(20 * rows + 3 / 8), np.random.default_rng(0),
+                          noise=counted(96))
+    assert t.p_value == 1 and t.gain < 0
+
+
+def test_one_row_per_month_with_the_month_in_a_column_of_its_own():
+    rng, month = np.random.default_rng(0), pd.date_range("2001-02-01", periods=78, freq="MS")
+    df = pd.DataFrame({"month": month.month, "year": month.year, "id": np.arange(302, 380),
+                       "approval": 60 + np.cumsum(rng.normal(size=78))})
+    found = run_job(build_table(df), Job("arrivals", "year + month", (ROWS,)), rng)
+    assert {q.kind: q.p_value > 0.5 for q in found} == {"jump": True, "kink": True, "spell": True}
+
+
 def test_ends_that_were_fixed_before():
     rng = np.random.default_rng(5)
     y = rng.normal(size=60) + 2.2 * _during(60, 25, 5)
