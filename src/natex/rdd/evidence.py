@@ -25,7 +25,7 @@ from scipy import stats
 
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
 from natex.rdd.roles import steady
-from natex.rdd.search import ALPHA, Boundary
+from natex.rdd.search import ALPHA, MIN_SIDE, MOST_ROWS, Boundary, plane
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
 from natex.sweep.findings import round_number_in
@@ -134,26 +134,31 @@ def _counted(b: Boundary) -> tuple[np.ndarray, float]:
     return x, c
 
 
-def _across(b: Boundary) -> tuple[np.ndarray, float]:
-    """(positions, cutoff) along the direction in which the two sides of a joint boundary
-    differ most.
+def _sorted_anyway(z: np.ndarray, side: np.ndarray, rng: np.random.Generator) -> bool:
+    """Would a straight boundary also sort two bell-shaped groups that have the averages and
+    spreads of the two sides, in more than 5% of draws?
 
-    The boundary itself was drawn where the rows left room for it, so that the nearest rows
-    are equally near. This hides the gap between two groups that differ in many columns.
+    It would, if the sides are two groups that differ in many columns, like the blood values of
+    sick and healthy people. It hardly ever would, if they are one crowd cut in two by a rule,
+    because bell-shaped groups in their place overlap.
     """
-    ok = np.isfinite(b.position)
-    side = b.position[ok] >= b.cutoff
-    z = np.stack([v.values[ok] for v in b.running], axis=1) / b.scale
-    X = np.c_[np.ones(side.size), z - z.mean(axis=0)]
-    x = X @ np.linalg.lstsq(X, side.astype(float), rcond=None)[0]
-    order = np.argsort(x)
-    last = np.cumsum(np.where(side[order], 1, -1))[:-1].argmin()  # below: fewest misplaced rows
-    position = np.full(b.position.size, np.nan)
-    position[ok] = x
-    return position, float(x[order[last : last + 2]].mean())
+    z = z[:, np.ptp(z, axis=0) > 0]
+    part = min(1.0, MOST_ROWS / side.size)  # fewer rows are only easier to sort
+    groups = [(g.mean(axis=0), np.cov(g.T), max(MIN_SIDE, round(part * len(g))))
+              for g in (z[~side], z[side])]
+    above = np.repeat([0.0, 1.0], [size for *_, size in groups])
+    count = 0
+    for _ in range(99):
+        drawn = np.vstack([rng.multivariate_normal(*g, method="eigh") for g in groups])
+        count += plane((drawn - drawn.mean(axis=0)) / drawn.std(axis=0), above) is not None
+        if (1 + count) / 100 > ALPHA:
+            return True
+    return False
 
 
-def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str | None:
+def _maybe_a_result(
+    b: Boundary, jump: RowJump, unit: np.ndarray | None, rng: np.random.Generator,
+) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
     Two signs. Treated and untreated rows are pushed apart, so that few rows are left near
@@ -162,12 +167,21 @@ def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str 
     one of the two groups starting or ending there, which changes the number of rows by
     (1 - a) / (1 - b) or a / b. Only a number of rows that clearly does neither, or a rule
     without exceptions, shows that the variable came first.
+
+    A rule in several columns needs another question. Its boundary was drawn where the rows
+    left room for it, which says nothing about how common rows are there.
     """
-    x, c = _counted(b) if len(b.running) == 1 else _across(b)
+    x, c = _counted(b)
     still = steady(x, unit)
+    rows = np.arange(x.size)
     if still is not None:  # ten rows of a firm that hardly moves are one row
-        x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
-    x = stretches(x[np.isfinite(x)], c)
+        x, rows = still, np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]
+    rows = rows[np.isfinite(x[rows])]
+    if b.rule and len(b.running) > 1:
+        z = np.stack([v.values[rows] for v in b.running], axis=1) / b.scale
+        return ("two groups that merely differ as much in these columns could be sorted without "
+                "exception, too") if _sorted_anyway(z, x[rows] >= c, rng) else None
+    x = stretches(x[rows], c)
     if x.size < TELLING:
         return f"{x.size} rows are too few to tell which came first"
     if _apart(x, c):
@@ -204,7 +218,7 @@ def examine(
     design = Design(
         treatment, b, where, cutoff, interval, set(np.unique(t[np.isfinite(t)])) <= {0.0, 1.0},
         int(np.isfinite(x).sum()), int(len(frame) - complete.sum()), sorting,
-        None if first else _maybe_a_result(b, sorting, unit), {}, rule)
+        None if first else _maybe_a_result(b, sorting, unit, rng), {}, rule)
     if rule is not None or _no_jump(design):
         return design
     for name in fixed:
@@ -240,22 +254,23 @@ def _no_jump(d: Design) -> str | None:
 
 def _objection(d: Design) -> tuple[str, str] | None:
     """What makes the design unusable: (status, words), or None."""
-    names, many = _list(d.running, most=9), len(d.running) > 1
+    several = len(d.running) > 1
+    names = _list(d.running) if len(d.running) <= 4 else f"these {len(d.running)} columns"
     if d.rule is not None:
         return "null", f"but {d.rule} alone decides {d.treatment}, without any exception"
     no_jump = _no_jump(d)
     if no_jump is not None:
         return "inconclusive", no_jump
-    result = f"{names} may be a result of {d.treatment} instead of its cause"
+    result = (f"{names} may be results of {d.treatment} instead of its causes" if several else
+              f"{names} may be a result of {d.treatment} instead of its cause")
     if d.sorting.passed is False:
         why = "rows may have chosen their side" + (f", or {result}" if d.doubt else "")
         return "null", (f"but the number of rows jumps there, too ({d.sorting.ratio:.2g} just "
                         f"above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
     if d.doubt is not None:
-        return "inconclusive", (
-            f"but {result}: {d.doubt}. " + (
-                "Declare them as running variables if they were" if many else
-                f"Declare {names} as running variable if it was") + " measured before the treatment")
+        declare = ("Declare them as running variables if they were" if several else
+                   f"Declare {names} as running variable if it was")
+        return "inconclusive", f"but {result}: {d.doubt}. {declare} measured before the treatment"
     moved = [k for k, v in d.balance.items() if v["p_corrected"] <= ALPHA]
     if moved:
         verb = "jump" if len(moved) > 1 else "jumps"

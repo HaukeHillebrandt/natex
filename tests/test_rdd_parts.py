@@ -9,7 +9,7 @@ import pytest
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import _apart, _maybe_a_result, place
 from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
-from natex.rdd.search import _describe, corrected, search_across, search_along
+from natex.rdd.search import _describe, corrected, plane, search_across, search_along
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
 from natex.validate.density import NOTHING, heaps, row_jump
@@ -224,31 +224,27 @@ def test_an_outcome_that_separates_the_arms_of_a_trial_is_recognised(outcome, ef
     assert len(seen) >= 15 and np.mean(seen) >= 0.95 and sum(honest) <= 4
 
 
-def test_groups_apart_in_several_columns_are_recognised():
-    """A boundary in several columns is drawn where the rows leave room for it, so that the
-    rows next to it all lie equally near. This hid the gap between two groups in 7 of these
-    33 tables; honest rules in three columns were doubted in 5% of tables."""
+def test_groups_that_differ_in_several_columns_are_recognised():
+    """With enough columns some straight boundary sorts any two groups that differ, and it is
+    drawn where the rows leave room for it. That passed for a rule in 8 of these 42 tables."""
     def doubted(z, t, rng):
         found = search_across([numeric(f"z{j}", v) for j, v in enumerate(z.T)], t, None, rng)
-        return [_maybe_a_result(b, NOTHING, None) is not None for b in found.tests if b.decides]
+        return [_maybe_a_result(b, NOTHING, None, rng) is not None
+                for b in found.tests if b.decides]
 
     groups, honest = [], []
-    for shift, columns, seeds in (
-        (2.0, 12, (4, 5, 12, 15, 18, 21, 24, 25, 28, 30, 34, 35, 45, 49, 50, 53, 54, 55)),
-        (2.5, 6, (1, 6, 7, 8, 11, 12, 14, 17, 24, 28, 33, 35, 47, 50, 55)),
-    ):  # the tables among the first 60 whose groups a plane can tell apart
-        for seed in seeds:
-            rng = np.random.default_rng(seed)
-            t = rng.permutation(np.arange(300) % 2).astype(float)
-            z = (shift * t[:, None] * rng.uniform(0.5, 1.5, columns)
-                 + 0.6 * rng.normal(size=(300, 1)) + 0.8 * rng.normal(size=(300, columns)))
-            z[:, ::3] = np.exp(z[:, ::3] / 2)
-            groups += doubted(z, t, rng)
-    for rng, _ in draws(200, 60):
+    for treated, narrow, wide in ((0.5, 1, 1), (0.15, 1, 1), (0.5, 0.6, 1.6)):
+        for rng, _ in draws(300, 30):
+            t = (rng.permutation(300) < 300 * treated).astype(float)
+            noise = 0.6 * rng.normal(size=(300, 1)) + 0.8 * rng.normal(size=(300, 12))
+            z = (2 * t[:, None] * rng.uniform(0.5, 1.5, 12)
+                 + np.where(t[:, None] == 1, wide, narrow) * noise)
+            groups += doubted(z, t, rng) if plane((z - z.mean(0)) / z.std(0), t) else []
+    for rng, _ in draws(200, 30):
         z = rng.uniform(0, 10, (200, 3))
         honest += doubted(z, (z.sum(axis=1) >= 16).astype(float), rng)
-    assert len(groups) == 33 and sum(groups) >= 32
-    assert len(honest) == 60 and sum(honest) <= 2
+    assert len(groups) > 40 and np.mean(groups) >= 0.95
+    assert len(honest) == 30 and sum(honest) <= 1
 
 
 # -- the search -------------------------------------------------------------------------------

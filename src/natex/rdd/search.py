@@ -582,9 +582,9 @@ def search_across(
     def boundary(near, centre, normal, llr, p, decides=False) -> Boundary | None:
         return _boundary(vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides)
 
-    plane = _plane(zs, ts) if yes_no and group is None else None
-    if plane is not None:
-        normal, offset, llr, p = plane
+    straight = plane(zs, ts) if yes_no and group is None else None
+    if straight is not None:
+        normal, offset, llr, p = straight
         found = boundary(ok, offset * normal, normal, llr, (p, p), decides=True)
         if found is None:
             return Search([], n, "a rule decides the treatment, but on one side of it the "
@@ -661,7 +661,7 @@ def search_across(
     return Search(out, n, unit=unit)
 
 
-def _plane(z: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, float, float, float] | None:
+def plane(z: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, float, float, float] | None:
     """A straight boundary that sorts a yes/no treatment without any exception, or None:
     (unit vector across it, offset, log-likelihood gain, p).
 
