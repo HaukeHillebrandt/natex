@@ -10,8 +10,8 @@ Pipeline (each stage consumes the PREVIOUS stage's object -- the VKNN index
 sets are computed once and passed by object, never recomputed downstream,
 fixing the paper repo's silent step-4 row-mismatch truncation, repo risk 4):
 
-    honest_experiments, or voronoi_knn_repair of given discoveries ->
-    [balance_filter] -> experiment_effects (frozen-side 2SLS, HC1) -> drop
+    honest_experiments, places_along a known cutoff, or voronoi_knn_repair of
+    given discoveries -> [balance_filter] -> experiment_effects (frozen-side 2SLS, HC1) -> drop
     non-finite tau/se into diagnostics -> experiment_crossfit_cate (audit 9) ->
     bias_obs = obs - tau -> stage-1 noise (chi-square measurement model,
     dee/noise.py) -> HeteroskedasticGP bias + direct surfaces -> model weights
@@ -21,9 +21,10 @@ Conventions that bind here (docs/math_audit_final.md + phase-4 plan):
 
 - **Sign convention (pinned, Codex #30):** ``bias_u = cate_obs_u - tau_hat_u``;
   ``cate_debiased(x) = cate_raw(x) - bias_gp_mean(x)``.
-- All GP/estimator geometry lives in Z_std space; ``query`` arrives in RAW
-  forcing units and is standardized once via ``Dataset.standardize`` (bitwise
-  consistent with ``Z_std``).
+- The GPs live in Z_std space, and so does the estimator when there is a
+  ``query``, which arrives in RAW forcing units and is standardized once via
+  ``Dataset.standardize`` (bitwise consistent with ``Z_std``). Without one the
+  estimator learns from every covariate (``Dataset.X``).
 - Model A = "debias" (obs - bias-GP; its posterior is the bias posterior
   shifted by ``cate_raw`` -- the observational estimator's own uncertainty is
   not modeled, matching the paper; documented). Model B = "direct"
