@@ -115,6 +115,19 @@ def test_intervals_hold_when_the_running_variable_has_a_dozen_values(draw, jump)
     assert covered >= 0.90
 
 
+def test_averages_that_a_curve_meets_exactly_are_not_certain():
+    """Ages 59 to 68 and a rule from 65 on. Three of its four ages carry weight, and a curve
+    meets three averages exactly, so that side had no error: 13 of 200 effects lay outside their
+    own interval, such as 0.00 with 0.6 to 0.94."""
+    clear = 0
+    for seed in range(100):
+        rng = np.random.default_rng(seed)
+        f = local_fit(rng.integers(59, 69, 600).astype(float), rng.normal(size=600), 65.0, "jump")
+        assert f.robust_ci[0] <= f.estimate <= f.robust_ci[1]
+        clear += f.robust_p <= 0.05
+    assert clear <= 5
+
+
 def test_noise_along_whole_numbers_does_not_jump():
     """Each value of a rounded score fills many rows. Counting every value as one observation
     leaves so few of them that their error comes out too small: noise jumped in one of five."""

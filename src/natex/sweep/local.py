@@ -78,8 +78,9 @@ def _repeats(rest: np.ndarray, u: np.ndarray, p: int):
 
     They may be people of one age, or ten rows of one firm. The rows tell: those of a firm
     are more alike than the lines explain (``rest`` = what is left). Returns (rows of the
-    averages, rows per value, averages) when only the averages count, else None, and by how
-    much more than independent rows the averages scatter.
+    averages, rows per value, averages, their errors if the rows did count one by one) when
+    only the averages count, else None, and by how much more than independent rows the averages
+    scatter.
     """
     values, first, labels, size = np.unique(
         u, return_index=True, return_inverse=True, return_counts=True)
@@ -90,14 +91,25 @@ def _repeats(rest: np.ndarray, u: np.ndarray, p: int):
     within = ((rest - mean[labels]) ** 2).sum(axis=0) / (n - g)
     between = (size[:, None] * mean**2).sum(axis=0) / (g - p)
     if (between > within * (1 + 2 * np.sqrt(2 / (g - p))) + 1e-12 * (rest**2).mean(axis=0)).any():
-        return (first, size, mean), 1.0
+        return (first, size, mean, np.sqrt(within / size[:, None])), 1.0
     with np.errstate(divide="ignore", invalid="ignore"):
         return None, np.where(within > 0, np.maximum(1.0, between / within), 1.0)
 
 
+def _at_least(rest: np.ndarray, least: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """What is left of the averages on one side, no smaller than their own errors explain.
+
+    A curve meets three averages exactly, but they are not more certain than the rows behind
+    them. ``least`` fills what is missing on the side as a whole; nothing, as a rule.
+    """
+    seen, due = w @ rest**2, w @ least**2
+    missing = np.clip(1.0 - np.divide(seen, due, out=np.ones_like(seen), where=due > 0), 0, 1)
+    return np.where(rest < 0, -1.0, 1.0) * np.sqrt(rest**2 + missing * least**2)
+
+
 def leave_one_out(
     X: np.ndarray, Y: np.ndarray, w: np.ndarray, u: np.ndarray | None = None,
-    unit: np.ndarray | None = None, shares: bool = False,
+    unit: np.ndarray | None = None, shares: bool = False, least: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int] | None:
     """Weighted least squares for the columns of ``Y``, and what each observation does to it.
 
@@ -110,7 +122,8 @@ def leave_one_out(
     and gives it the spread of a share, which is not zero on a side where everybody says no.
 
     With 14 rows on one side of a cutoff and 600 on the other, the error of a jump is that of
-    the 14. So the side with fewer observations gives the degrees of freedom.
+    the 14. So the side with fewer observations gives the degrees of freedom. ``least`` holds
+    the errors that averages have at least (see ``_at_least``).
     """
     n, p = X.shape
     Xw = X * w[:, None]
@@ -130,8 +143,9 @@ def leave_one_out(
     if u is not None:
         averages, larger = _repeats(rest, u, p)
         if averages is not None:
-            first, size, mean = averages
-            return leave_one_out(X[first], X[first] @ beta + mean, w[first] * size, u[first])
+            first, size, mean, least = averages
+            return leave_one_out(
+                X[first], X[first] @ beta + mean, w[first] * size, u[first], least=least)
     pull = Xw @ inverse
     own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 0.05, None)[:, None]
     if shares:
@@ -141,8 +155,12 @@ def leave_one_out(
             edge = min(0.5, 2.0 / (size + 4.0))
             share[side] = np.clip(share[side], edge, 1.0 - edge)
         rest = np.sqrt(share * (1.0 - share) * own)
+    rest = rest * np.sqrt(larger) / own
+    if least is not None:
+        for side in sides:
+            rest[side] = _at_least(rest[side], least[side], w[side])
     dof = min(int(side.sum()) for side in sides) - p // len(sides)
-    return beta, pull[:, :, None] * (rest * np.sqrt(larger) / own)[:, None, :], max(dof, 1)
+    return beta, pull[:, :, None] * rest[:, None, :], max(dof, 1)
 
 
 def _without_units(X, Xw, rest, gram, inverse, unit) -> np.ndarray | None:
