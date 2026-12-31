@@ -263,13 +263,14 @@ def _repeated(kind, rng):
     x, t = rng.normal(size=2000), rng.integers(0, 2, 2000)
     whole, person = np.round(50 + 15 * x), np.repeat(np.arange(400), 5)
     fixed = rng.normal(size=400)[person]
+    born = pd.Series(pd.Timestamp("1980-01-01") + pd.to_timedelta(np.round(500 * x), unit="D"))
     return {
         "whole numbers": (dict(score=whole), t, 2000),
         "their names": (dict(score=whole, label=[f"s{v:.0f}" for v in whole]), t, 2000),
         "bands of them": (dict(score=x, band=pd.qcut(x, 12).astype(str)), t, 2000),
-        "days of birth": (dict(score=dates_to_decimal_years(
-            pd.Timestamp("1980-01-01") + pd.to_timedelta(pd.Series(np.round(200 * x)), unit="D"))),
-            t, 2000),
+        **{f"{unit} of birth": (dict(score=dates_to_decimal_years(
+            born.dt.to_period(unit[0].upper()).dt.start_time)), t, 2000)
+            for unit in ("days", "weeks", "months")},
         "a third at zero": (dict(score=np.where(x < -0.5, 0, x)), t, 2000),
         "people": (dict(score=fixed, person=[f"p{i}" for i in person]), t, 400),
         "people without a name": (dict(score=fixed), t, 400),
@@ -279,8 +280,9 @@ def _repeated(kind, rng):
 
 
 @pytest.mark.parametrize("kind", ["whole numbers", "their names", "bands of them",
-                                  "days of birth", "a third at zero", "people",
-                                  "people without a name", "people with whole numbers"])
+                                  "days of birth", "weeks of birth", "months of birth",
+                                  "a third at zero", "people", "people without a name",
+                                  "people with whole numbers"])
 def test_what_counts_as_one_observation(kind):
     rng = np.random.default_rng(24)
     columns, t, n = _repeated(kind, rng)

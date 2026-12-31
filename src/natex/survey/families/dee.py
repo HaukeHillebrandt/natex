@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.levels import in_other_words
-from natex.data.parse import are_dates
+from natex.data.parse import are_dates, decimal_year_to_date
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.observational import comparable_rows
@@ -74,6 +74,17 @@ def _second(frame: pd.DataFrame, names: list[str], t: np.ndarray, x: np.ndarray)
     return max(told, key=told.get) if told else None
 
 
+def _finest(values: np.ndarray) -> float | None:
+    """The step in which positions were written down (points, or days, weeks or months in
+    years), or None when they were measured finely."""
+    if values.size < 2 or not are_dates(values):
+        return lattice_step(values)
+    dates = pd.DatetimeIndex([decimal_year_to_date(v) for v in values])
+    if dates.day.nunique() == 1:  # always the first of a month
+        return np.gcd.reduce(np.diff(12 * dates.year + dates.month)) / 12
+    return np.gcd.reduce(np.diff((dates - dates[0]).days)) / 365.25
+
+
 def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.ndarray,
                   rng: np.random.Generator) -> np.ndarray:
     """Five visits of one patient are one patient: keep one row of each, drawn at random.
@@ -85,7 +96,7 @@ def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.nd
     """
     groups = groupings(ColumnTable(len(frame), [], {}, []), frame, t, unit)
     values, spot, count = np.unique(x, return_inverse=True, return_counts=True)
-    step = 1 / 365.25 if are_dates(x) else lattice_step(x)
+    step = _finest(values)
     rough = step is not None and values.size >= np.subtract(
         *np.quantile(values, [0.75, 0.25])) / step  # points and birthdays repeat among strangers
     if unit in frame.columns:
