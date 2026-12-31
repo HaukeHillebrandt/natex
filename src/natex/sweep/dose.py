@@ -47,9 +47,122 @@ from natex.sweep.did import (
     whole_gaps,
 )
 
+RARELY = 0.15  # an amount that somebody sets changes in this share of the periods at most
+UNDONE = 0.25  # share of the steps that the next period may take back: accidents come and go
+CODES = 6  # values that may be numbers for kinds of something: 0 none, 1 primary, 2 secondary
+FEWEST_PERIODS, MOST_PERIODS, FEWEST_UNITS, FEWEST_ROWS = 3, 200, 5, 40
 BATCH = 2e6  # numbers held in memory at once
 COMPUTED = 0.9999  # correlation from which on an outcome is the amount itself in other units
 ALONE_NO = "nobody is left who kept the old amount while others changed it"
+
+
+# ---------------------------------------------------------------------------------------
+# which columns are amounts
+# ---------------------------------------------------------------------------------------
+
+
+class Grid:
+    """The rows of a table as cells of units and periods, sorted once for many columns."""
+
+    def __init__(self, ids: np.ndarray, when: np.ndarray):
+        use = np.flatnonzero((ids >= 0) & np.isfinite(when))
+        self.periods, period = np.unique(when[use], return_inverse=True)
+        order = np.lexsort((period, ids[use]))
+        self.rows, self.unit, self.period = use[order], ids[use][order], period[order]
+
+    def cells(self, x: np.ndarray, rows: slice = slice(None)) -> tuple[np.ndarray, ...]:
+        """(unit, period, lowest value, highest value, number of rows) of every cell."""
+        value = x[self.rows[rows]]
+        known = np.isfinite(value)
+        unit, period, value = self.unit[rows][known], self.period[rows][known], value[known]
+        if not value.size:
+            return (np.zeros(0, dtype=int),) * 5
+        new = np.r_[True, (unit[1:] != unit[:-1]) | (period[1:] != period[:-1])]
+        at = np.flatnonzero(new)
+        return (unit[at], period[at], np.minimum.reduceat(value, at),
+                np.maximum.reduceat(value, at), np.diff(np.r_[at, value.size]))
+
+
+def is_code(x: np.ndarray) -> bool:
+    """May the values be numbers for kinds of something: 0, 1, 2 or 1, 2, 3? A drinking age of 18,
+    19 or 21 is no such number."""
+    levels = np.unique(x[np.isfinite(x)])
+    return levels.size <= CODES and np.array_equal(
+        levels, np.arange(levels.size) + float(levels[:1].sum() == 1))
+
+
+def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel: bool = True
+             ) -> tuple[bool | None, str | None]:
+    """Do the units of ``grid`` change the amount ``x`` in steps, some of them while others do not?
+
+    (True, None), (False, why not), or (None, why) if it is not the unit that sets the amount: its
+    rows of one period differ. An amount that somebody sets stays the same for most of the time.
+    ``named``: somebody says that it is one, however often it changes. Without ``panel`` the rows
+    are people or events, and most of them have to share their unit and period with others.
+    """
+    if not FEWEST_PERIODS <= grid.periods.size <= MOST_PERIODS:
+        return False, f"there are {grid.periods.size} periods ({FEWEST_PERIODS} to {MOST_PERIODS} "\
+                      "can be compared)"
+    for part in (slice(4000), slice(None)):  # the first rows mostly settle it
+        who, when, low, high, n = grid.cells(x, part)
+        if not who.size:
+            continue
+        slack = 1e-9 * max(np.abs(low).max(), np.abs(high).max())
+        if np.mean(high - low <= slack) < 0.98 or not panel and n[n > 1].sum() < 0.5 * n.sum():
+            return None, f"it differs between the rows of one {unit} and period"
+    if n.sum() < FEWEST_ROWS:
+        return False, f"only {n.sum()} rows have a value (need {FEWEST_ROWS})"
+    units = np.unique(who).size
+    if units < FEWEST_UNITS:
+        return False, f"only {units} units ({unit}) set it (need {FEWEST_UNITS})"
+    again, step = who[1:] == who[:-1], np.diff(low)
+    moved = again & (np.abs(step) > slack)
+    if not moved.any():
+        return False, f"it never changes within a unit ({unit})"
+    if not named:
+        if np.unique(low).size < 3:
+            return False, "it has two values only: that is a yes or no"
+        if is_code(low):
+            return False, "its values look like numbers for kinds of something"
+        often = moved.sum() / again.sum()
+        if often > RARELY:
+            return False, (f"it changes in {often:.0%} of the periods, and an amount that somebody "
+                           f"sets in at most {RARELY:.0%}")
+        undone = moved[1:] & moved[:-1] & (step[1:] * step[:-1] < 0)
+        if undone.sum() > UNDONE * moved.sum():
+            return False, "most of its changes are taken back in the next period"
+    first = np.full(who.max() + 1, grid.periods.size)
+    np.minimum.at(first, who[1:][moved], when[1:][moved])
+    kept = when[when < first[who]]  # periods in which somebody had not changed it yet
+    if not kept.size or kept.max() < first.min():
+        return False, (f"all units ({unit}) change it in the same period, so nobody is left who "
+                       "kept the old amount")
+    return True, None
+
+
+def unit_of(table, time: np.ndarray, x: np.ndarray, *, named: bool = False,
+            grids: dict | None = None) -> tuple[str | None, str | None]:
+    """(the column of units that set the amount ``x``, None), or (None, why nothing can be asked).
+
+    Where all counties of a state share one wage, the state sets it: of all columns whose units
+    have one value per period, the one with the fewest units counts.
+    """
+    grids, why = {} if grids is None else grids, None
+    size = {k: np.unique(ids[ids >= 0]).size for k, ids in table.units.items()
+            if k in table.grouping()}
+    for name in sorted(size, key=size.get):
+        if name not in grids:
+            grids[name] = Grid(table.units[name], time)
+        fits, reason = stepping(x, grids[name], name, named=named, panel=table.panel is not None)
+        if fits is not None:
+            return (name, None) if fits else (None, reason)
+        why = reason
+    return None, why or "no column says which unit a row belongs to"
+
+
+# ---------------------------------------------------------------------------------------
+# what an amount does
+# ---------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

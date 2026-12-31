@@ -59,6 +59,7 @@ from natex.data.cells import find_cells, total_rows
 from natex.data.records import NOTE, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
+from natex.sweep.dose import unit_of
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
 
@@ -159,6 +160,7 @@ class ColumnTable:
     names: dict[str, np.ndarray] = field(default_factory=dict)  # "firm × city" -> both, per row
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
     combined: list[Variable] = field(default_factory=list)  # groups found to move together
+    amounts: list[Variable] = field(default_factory=list)  # what units change in steps: a wage, a tax
     about: dict[str, str] = field(default_factory=dict)  # notes and links -> what they are
     records: list[Variable] = field(default_factory=list)  # their variables: no outcomes
     copies: dict[str, tuple[str, np.ndarray, np.ndarray]] = field(default_factory=dict)
@@ -286,7 +288,7 @@ class ColumnTable:
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
-        for v in (*self.variables, *self.unit_flags, *self.combined, *self.records):
+        for v in (*self.variables, *self.unit_flags, *self.combined, *self.records, *self.amounts):
             if v.key == key or key in v.aliases:
                 return v
         raise KeyError(key)
@@ -378,7 +380,7 @@ class ColumnTable:
                         if len({x for x in a[rows] if x is not None}) > 1},
             units={k: ids[rows] for k, ids in self.units.items()},
             names={k: who[rows] for k, who in self.names.items()},
-            records=cut(self.records), combined=[], copies={}, arms={},
+            records=cut(self.records), amounts=cut(self.amounts), combined=[], copies={}, arms={},
             products={k: pq for k, pq in self.products.items() if keys.issuperset({k, *pq})},
             pairs=None if self.pairs is None else self.pairs[rows], _cycles={}, _along={})
 
@@ -673,6 +675,34 @@ def _read_laws(table: ColumnTable, keep) -> None:
         table.notes.append(note + "read as a rule that changes, not as an outcome")
 
 
+def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
+    """Numbers that units change in steps: a minimum wage, a tax rate, a price, a drinking age.
+
+    They are treatments, next to the yes/no column "minage rises" that some of them became. Where
+    places set them, or many rows share one, they are laws and no outcomes. A firm sets its price
+    itself, so that stays an outcome too. ``numbers``: the columns before laws were read.
+    """
+    times = [v for v in table.of_kind("time") if table.panel is None or v.source == table.panel.time]
+    grids: dict[str, dict] = {t.key: {} for t in times}
+    for v in numbers:
+        left = [o for o in table.variables if o.source == v.source]
+        if v.kind != "numeric" or not left or any(o.law and o.level is not None for o in left):
+            continue  # set aside, or kinds of a rule
+        read = [unit_of(table, t.values, raw(v), named=v.key in keep, grids=grids[t.key])
+                for t in times]
+        unit = next((u for u, _ in read if u is not None), None)
+        alone = next((why for _, why in read if why is not None and "nobody is left" in why), None)
+        if unit is None and alone is None:
+            continue
+        set_by_places = table.panel is None or name_words(unit or table.panel.unit) & PLACES
+        if v.key not in keep and (v not in left or set_by_places):
+            v.law, v.outcome = True, False
+        if unit is not None:
+            table.amounts.append(v)
+        elif v.key not in keep:
+            table.notes.append(f"{v.key} changes in steps, but {alone}")
+
+
 def _find_pairs(df: pd.DataFrame, table: ColumnTable) -> np.ndarray | None:
     """The same people asked twice: a column in which nearly every value occurs in two rows."""
     for col in df.columns:
@@ -907,6 +937,7 @@ def build_table(
         if table.cells:
             df = _read_cells(df, table)
     _set_records_aside(table, about)
+    numbers = table.of_kind("numeric")
     if table.panel is not None:
         if not table.cells:  # a cross table has a group for every firm and every city
             _add_units(df, table)
@@ -921,6 +952,8 @@ def build_table(
         if not table.cells and table.series is None and table.of_kind("time"):
             _join_categories(table)
     _set_copies_aside(table, keep)
+    if table.series is None:
+        _read_amounts(table, numbers, keep)
     return table
 
 

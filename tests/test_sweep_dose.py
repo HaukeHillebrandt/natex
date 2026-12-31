@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep.columns import build_table
+from natex.sweep.designs import plan
 from natex.sweep.dose import dose_effect
 
 
@@ -168,3 +170,102 @@ def test_an_amount_that_goes_back_leaves_nothing_behind():
         e = _ask(d.assign(jobs=jobs))
         assert e.estimate == pytest.approx(-2.0, abs=0.4)
         assert e.remains == pytest.approx(stays / 2, abs=0.4)  # per dollar of what was taken back
+
+
+# ---------------------------------------------------------------------------------------
+# which columns are amounts
+# ---------------------------------------------------------------------------------------
+
+
+def _fine(d, seed=0):
+    """The same wages with more than twelve different values, as every state has its own."""
+    extra = np.random.default_rng(seed).integers(0, 40, d["state"].nunique()) * 0.05
+    return d.assign(minwage=(d["minwage"] + d["state"].map(dict(zip(
+        d["state"].unique(), extra, strict=True)))).round(2))
+
+
+def _asked(table, **kw):
+    return {(j.group, j.unit): j.targets for j in plan(table, **kw) if j.design == "dose"}
+
+
+def test_a_minimum_wage_with_many_values_is_a_treatment_and_no_outcome():
+    d = _fine(_wages())
+    assert d["minwage"].nunique() > 12
+    table = build_table(d)
+    assert [a.key for a in table.amounts] == ["minwage"]
+    assert table["minwage"].law and not table["minwage"].outcome
+    assert _asked(table) == {("minwage", "state"): ("jobs",)}
+    assert not [j for j in plan(table) if "minwage" in j.targets]
+
+
+def test_a_drinking_age_is_an_amount_next_to_the_law_that_it_becomes():
+    d = _wages()
+    d["minage"] = 18 + d["minwage"].rank(method="dense").astype(int) % 4
+    d["minage"] = np.where(d["state"] < "S14", 18 + (d["year"] >= 1996) * (
+        1 + d["state"].str[1:].astype(int) % 3), 21)
+    table = build_table(d.drop(columns="minwage"))
+    assert [v.key for v in table.variables if v.source == "minage"] == ["minage rises"]
+    assert [a.key for a in table.amounts] == ["minage"] and table["minage"].kind == "numeric"
+    asked = {j.design: j.group for j in plan(table) if j.design in ("dose", "policy")}
+    assert asked == {"dose": "minage", "policy": "minage rises"}
+
+
+@pytest.mark.parametrize("column", [
+    lambda d, rng: 1000 + rng.normal(0, 50, len(d)).cumsum(),  # an income: other every year
+    lambda d, rng: np.where(rng.random(len(d)) < 0.06, rng.integers(1, 30, len(d)), 0),  # rare events
+    lambda d, rng: (d["year"] >= 1993 + d["state"].str[1:].astype(int) % 9) * (
+        1 + d["state"].str[1:].astype(int) % 2),  # no law, a primary or a secondary one
+    lambda d, rng: 0.5 * (d["year"] >= 1997),  # two values: yes or no
+])
+def test_what_is_no_amount(column):
+    d = _wages().drop(columns="minwage")
+    d["x"] = column(d, np.random.default_rng(0))
+    assert not build_table(d).amounts
+
+
+def test_a_firm_sets_its_price_and_it_can_respond_to_something():
+    d = _fine(_wages()).rename(columns={"state": "firm", "minwage": "price"})
+    table = build_table(d)
+    assert [a.key for a in table.amounts] == ["price"] and table["price"].outcome
+    assert ("price", "firm") in _asked(table)
+
+
+def test_numbers_written_as_text():
+    d = _fine(_wages())
+    table = build_table(d.assign(minwage=[f"${x:.2f}" for x in d["minwage"]]))
+    assert _asked(table) == {("minwage", "state"): ("jobs",)}
+
+
+def test_who_sets_the_amount_is_the_unit():
+    """Twenty people of each state are asked every year, or four counties: the state decides."""
+    d = _fine(_wages(units=16, movers=8))
+    people = d.loc[d.index.repeat(12)].reset_index(drop=True)
+    people["works"] = np.random.default_rng(0).random(len(people)) < 0.6
+    table = build_table(people)
+    assert table.panel is None and "minwage" in {a.key for a in table.amounts}
+    assert "works" in _asked(table)["minwage", "state"] and not table["minwage"].outcome
+    counties = d.loc[d.index.repeat(4)].reset_index(drop=True)
+    counties["county"] = counties["state"] + "-" + (counties.index % 4).astype(str)
+    counties["jobs"] += np.random.default_rng(0).normal(size=len(counties))
+    table = build_table(counties)
+    assert table.panel.unit == "county" and list(_asked(table)) == [("minwage", "state")]
+
+
+def test_steps_that_all_units_take_together_are_told_and_not_asked():
+    d = _wages(movers=0)
+    d["minwage"] = 4.25 + d["state"].str[1:].astype(int) % 5 * 0.5 * (d["year"] >= 1997) + (
+        d["year"] >= 1997) * 0.4
+    table = build_table(d)
+    assert not _asked(table)
+    assert any(n.startswith("minwage changes in steps, but") for n in table.notes)
+
+
+def test_whoever_names_an_amount_decides():
+    """A tax rate that changes in every third year is no rule by itself, unless somebody says so."""
+    rng = np.random.default_rng(0)
+    d = _wages(movers=0).drop(columns="minwage")
+    late = d["state"].str[1:].astype(int) % 2 * (d["year"] >= 1993)
+    d["rate"] = np.round(20 + late * (rng.random(len(d)) < 0.5).cumsum() * 0.1, 1)
+    assert not build_table(d).amounts
+    table = build_table(d, keep=["rate"])
+    assert _asked(table, groups=["rate"]) == {("rate", "state"): ("jobs",)}

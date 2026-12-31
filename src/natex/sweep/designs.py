@@ -57,6 +57,7 @@ from natex.sweep.did import (
     two_periods,
     with_rows,
 )
+from natex.sweep.dose import unit_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
@@ -622,9 +623,11 @@ def plan(
     goal = [v for v in table.of_kind("numeric", "binary")] if targets is None else [
         table[k] for k in targets
     ]
-    flags = [v for v in table.of_kind("binary") if v.transform in ("level", "flag")]
+    flags, amounts = [v for v in table.of_kind("binary") if v.transform in ("level", "flag")], \
+        table.amounts
     if groups is not None:
-        flags = [table[k] for k in groups]
+        flags, amounts = ([v for v in map(table.__getitem__, groups) if v.kind == kind]
+                          for kind in ("binary", "numeric"))
     where = {v.key: [(None, None)] for v in (*axes, *short)}
     if at is not None:
         where = {v.key: [(c, lab) for k, c, lab in at if table[k] is v] for v in axes}
@@ -714,6 +717,10 @@ def plan(
                                     every=groups is not None or targets is not None))
         if not timed or one_series:
             continue
+        for a in amounts if at is None and asked("dose") else ():
+            unit = unit_of(table, r.values, raw(a), named=groups is not None)[0]
+            add("dose", r, [v.key for v in ys if unit is not None and eligible(v, a)
+                            and v.source != unit], unit=unit, group=a.key)
         for g in flags:
             if (r.key, g.key) in rel.rules or rel.linked(r.key, g.key):
                 continue  # "after 2010" is a time, not a group
