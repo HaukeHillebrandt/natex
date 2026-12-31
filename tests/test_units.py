@@ -299,6 +299,32 @@ def test_the_date_at_which_each_unit_starts_is_a_policy(name, never, clock, star
     assert best.grade == "strong" and best.test.group == reached
 
 
+@pytest.mark.parametrize("years", [1, 3, 8])
+@pytest.mark.parametrize("word, date", [
+    ("never", "{}"), ("Never treated", "{}-07-01"), ("none", "1 Jan {}"), (None, "{}-01-01")])
+def test_a_state_without_the_law_says_never(years, word, date):
+    """Beside five different years or fewer the word made them a category, and beside any number
+    of them if most states never got the law. The policy was not found."""
+    state, year = np.divmod(np.arange(600), 20)
+    start = 2004 + state % years
+    law = (state % 3 == 0) & (2000 + year >= start)
+    effect = 3 * law + np.random.default_rng(0).normal(size=600)
+    df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": 2000 + year,
+                       "since": np.where(state % 3 == 0, [date.format(y) for y in start], word),
+                       "deaths": effect.round(2)})
+    if "07" in date:
+        law &= 2000 + year > start  # 1 July is after the first look of the year
+    if word is None:
+        df["since"] = pd.to_datetime(df["since"])
+    frame, read_as = typed_frame(df)
+    assert read_as["since"] == ("number" if date == "{}" else "date")
+    assert word is None or read_as[f"'{word}' in since"] == "missing"
+    assert (frame["since = reached"] == law).all() and list(typed_frame(frame)[0]) == list(frame)
+    assert profile(df).treatment_candidates == ["since = reached"]
+    found = {v.key: v for v in build_table(df).variables}
+    assert (found["since = reached"].values == law).all() and f"since = {word}" not in found
+
+
 def test_other_years_of_a_unit_start_nothing():
     df, on = _laws("first.treat", 0)
     first, year = df.pop("first.treat"), df["year"]

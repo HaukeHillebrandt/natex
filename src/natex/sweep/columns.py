@@ -29,6 +29,7 @@ from natex.data.parse import (
     ID_WORDS,
     blanks_missing,
     code_text,
+    dates_among_words,
     dates_to_decimal_years,
     decimal_comma,
     decimal_year_to_date,
@@ -438,6 +439,7 @@ def build_table(
     support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
     table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
     seen: dict[bytes, Variable] = {}
+    dates: dict[str, np.ndarray | None] = {}  # 2005, 2008 and "never"
     comma = decimal_comma(df)
 
     def add(v: Variable) -> None:
@@ -476,6 +478,7 @@ def build_table(
         values = s[present]
         distinct = values.astype(str).nunique()
         if distinct == 1:
+            dates[name] = dates_among_words(s)
             if not made:
                 table.skipped[name] = "constant"
             continue
@@ -538,6 +541,7 @@ def build_table(
         # ---- text: categories, lists of categories, or free text / names ----
         values, _ = one_spelling(values)
         df[col] = values.reindex(df.index)
+        dates[name] = dates_among_words(s)
         text = values.astype(str)
         split = split_cells(text)
         if split is not None:
@@ -587,12 +591,15 @@ def build_table(
             for v in table.variables:
                 if v.source == part and v.kind == "time":
                     v.kind = "numeric"  # the month of the year comes round again
-    starts = started(dated.assign(**clocks))
+    dated = dated.assign(**clocks, **{c: x for c, x in dates.items() if x is not None})
+    starts = started(dated)
     for name, on in starts.items():
         add(Variable(name, name, "binary", on, "flag"))
     df = df.assign(**starts)
     for date, name in start_dates(dated.assign(**starts)).items():
+        df[date] = dated[date]
         table.variables = [v for v in table.variables if v.source != date]
+        table.categories.pop(date, None)
         table.skipped[date] = f"the date at which something starts, read as {name}"
     _one_clock(table)
     table.panel = _find_panel(df, table)

@@ -624,6 +624,16 @@ def test_growth_from_zero_is_a_gap():
     assert read_as == {"'inf' in growth": "missing", "'-inf' in growth": "missing"}
 
 
+def test_words_beside_few_numbers_are_answers():
+    """Somebody who never drinks does so on 0 days, and three ages are groups like "older"."""
+    n = np.arange(120) % 4
+    for cells in (["never", "1", "2", "3"], ["2019", "2020", "older", "newer"],
+                  ["baseline", "2005", "2007", "2009"]):
+        df = pd.DataFrame({"x": np.array(cells)[n]})
+        out, read_as = typed_frame(df)
+        assert read_as == {} and list(out["x"]) == list(df["x"])
+
+
 def test_signs_and_words_that_are_answers_stay():
     n = np.arange(120)
     df = pd.DataFrame({"test": np.where(n % 2, "+", "-"), "stars": np.array(["*", "**", "***"])[n % 3],

@@ -851,8 +851,9 @@ def _below_zero(codes: np.ndarray, often: np.ndarray, v: np.ndarray, count: np.n
 def blanks_missing(s: pd.Series) -> pd.Series:
     """Cells that hold no value as missing: empty ones, "..", "-", "*", "n.a." or "missing".
 
-    In a column of numbers or dates this goes for up to five words, such as "unknown" and
-    "refused". Signs that are the answers stay: + and -, or * and **.
+    Up to five words, such as "unknown" and "refused", are missing beside more than five dates,
+    and beside numbers if they stand in at most half of the cells. Signs that are the answers
+    stay: + and -, or * and **.
     """
     if pd.api.types.is_datetime64_any_dtype(s) or pd.api.types.is_bool_dtype(s):
         return s
@@ -868,14 +869,33 @@ def blanks_missing(s: pd.Series) -> pd.Series:
     s = s.where(~none) if none.any() else s
     word = there & ~none & ~text.str.contains(r"\d").fillna(False).to_numpy(dtype=bool)
     told = there & ~none & ~word
-    if 0 < word.sum() <= told.sum() and text[word].nunique() <= 5 and text[told].nunique() > 5:
+    if word.any() and text[word].nunique() <= 5 and text[told].nunique() > 5:
         period = text.str.lower().isin(_NAMED_PERIODS).to_numpy(dtype=bool)
         if _numbered_periods(s.where(~word | period)) is not None:  # baseline, week 1, week 2
             return s.where(~word | period)
         rest = s.where(~word)
-        if parse_numbers(rest) is not None or parse_dates(rest) is not None:
+        if dates_among_words(s) is not None or (
+                word.sum() <= told.sum() and parse_numbers(rest) is not None):
             return rest
     return s
+
+
+def dates_among_words(s: pd.Series) -> np.ndarray | None:
+    """"2005", "2008" and "never" as numbers, dates as decimal years, and words as NaN.
+
+    None if there are more than five words, or numbers that are no years. Several dates without a
+    word among them are nothing for this function either: :func:`parse_dates` reads those.
+    """
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return dates_to_decimal_years(s)
+    text = s.astype("string").str.strip()
+    told = text.str.contains(r"\d").fillna(False).to_numpy(dtype=bool)
+    words = text[~told].nunique()
+    if not told.any() or words > 5 or words == 0 and text.nunique() > 1:
+        return None
+    if text[told].str.fullmatch(r"(?:1[5-9]|2[0-2])\d\d(?:\.0)?").all():
+        return text.where(told).to_numpy(dtype=float, na_value=np.nan)
+    return parse_dates(s.where(told))
 
 
 def same_word(text: object) -> str:
@@ -1014,6 +1034,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     read_as: dict[str, str] = {}
     categories: dict[str, pd.Series] = {}
     two_numbers: dict[str, np.ndarray] = {}
+    dates: dict[str, np.ndarray] = {}  # 2005, 2008 and "never"
     comma = decimal_comma(df)
     for name in df.columns:
         s = blanks_missing(df[name])
@@ -1044,6 +1065,8 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             categories[str(name)] = out[name]
             if spelled and out[name].nunique() < s.nunique():
                 read_as[str(name)] = spelled
+            if (x := dates_among_words(s)) is not None:
+                dates[str(name)] = x
             continue
         else:
             continue
@@ -1056,6 +1079,13 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             out[name] = np.where(np.isfinite(x), (x == values[1]).astype(float), np.nan)
             read_as[str(name)] = f"{values[1]:g} counts as 1, {values[0]:g} as 0"
             two_numbers[str(name)] = x  # 0 and 2004: never, and since 2004
+    for name, clock in joined_clocks(out).items():
+        out[name], read_as[name] = clock, "date"
+    starts = started(out.assign(**two_numbers, **dates))
+    for name in start_dates(pd.DataFrame(dates).assign(**starts)):
+        plain = pd.to_numeric(categories.pop(name), errors="coerce").max() == np.nanmax(dates[name])
+        out[name], read_as[name] = dates[name], "number" if plain else "date"
+    out = out.assign(**starts)
     gaps: dict[str, list[str]] = {}
     for name in df.columns:
         lost = pd.isna(categories.get(str(name), out[name])).to_numpy() & df[name].notna().to_numpy()
@@ -1066,9 +1096,6 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
         for cell in [c for c in cells if c][:3]:
             gaps.setdefault(cell, []).append(str(name))
     read_as |= {f"{cell!r} in {any_of(where)}": "missing" for cell, where in gaps.items()}
-    for name, clock in joined_clocks(out).items():
-        out[name], read_as[name] = clock, "date"
-    out = out.assign(**started(out.assign(**two_numbers)))
     names = [str(c) for c in out.columns]
     return out.assign(**level_flags(categories, names, measured(out))), read_as
 
