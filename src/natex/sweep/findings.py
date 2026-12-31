@@ -531,8 +531,9 @@ def examine(
 ) -> Finding:
     """Measure, check, grade and describe one test result.
 
-    ``rule`` says that a policy is known to change at the cutoff, so that nobody had to look at
-    the outcome to find that place. Another outcome that changes there is no such reason.
+    ``rule`` says that a policy is known to bend at the cutoff, so that nobody had to look at
+    the outcome to find that place. Another outcome that bends there is no such reason, and
+    neither is a column that switches there: "over 50" may be a mere name for the upper half.
     """
     r = table[test.running]
     if test.design == "policy":

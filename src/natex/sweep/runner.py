@@ -647,7 +647,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             some = [t for t in some if t.target in asked][:3] + [
                 t for t in some if t.target not in asked and table[t.target].kind == "binary"][:2]
         picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
-    tasks = [("examine", t, g, bool(e.rule)) for (e, t), g in zip(picks, rng.spawn(len(picks)))]
+    tasks = [("examine", t, g, bool(_schedules(rel, e)))
+             for (e, t), g in zip(picks, rng.spawn(len(picks)))]
     done = []
     for (e, t), result in zip(picks, _map(table, tasks, workers)):
         if isinstance(result, str):
@@ -705,11 +706,16 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
     return sorted(findings, key=lambda f: (GRADES.index(f.grade), f.test.p_value))[:most]
 
 
+def _schedules(rel: Relations, e: Event) -> list[str]:
+    """The columns that bend here by a rule. The others of ``e.rule`` switch."""
+    return [k for k in e.rule if (e.lead.running, k) in rel.schedules]
+
+
 def _why_there(table: ColumnTable, rel: Relations, e: Event) -> str | None:
     """What says that something should happen at this point, in words; None if nothing does."""
     t = e.lead
     if e.rule:
-        bends = all((t.running, k) in rel.schedules for k in e.rule)
+        bends = len(_schedules(rel, e)) == len(e.rule)
         one = len(e.rule) == 1
         return " and ".join(e.rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
