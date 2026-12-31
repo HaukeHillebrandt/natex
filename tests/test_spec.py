@@ -17,7 +17,7 @@ def toy_df():
             "score": [10.0, 20.0, 30.0, 40.0],
             "group": ["a", "b", "a", "b"],
             "T": [0, 0, 1, 1],
-            "y": [0.1, 0.2, 0.3, 0.4],
+            "y": [0.1, 0.4, 0.2, 0.3],
         }
     )
 
@@ -279,8 +279,9 @@ def test_what_only_treated_people_report_hides_no_cutoff(reported_by_others, in_
     (lambda grant, rng: grant * rng.integers(100, 900, grant.size), "the amount of grant")],
     ids=["words", "one of three values", "rejected", "gaps", "amount"])
 def test_the_treatment_told_twice_hides_no_cutoff(copy, why):
-    """The second column explained the treatment completely (LLR 17 became 0.2), and it jumps
-    at every real cutoff, which counted as a failed placebo check."""
+    """The second column explained the treatment completely (LLR 17 became 0.2), it jumps at
+    every real cutoff, which counted as a failed placebo check, and the search for a treated
+    group stopped with an error."""
     rng = np.random.default_rng(100)
     score = rng.uniform(0, 100, 300)
     grant = (rng.random(300) < np.where(score >= 60, 0.9, 0.1)).astype(int)
@@ -289,8 +290,10 @@ def test_the_treatment_told_twice_hides_no_cutoff(copy, why):
     assert why in ds.excluded["again"]
     best = lord3_scan(ds, k=50, rng=np.random.default_rng(0)).discoveries[0]
     assert best.llr > 10
-    checks = placebo_tests(ds, best)
-    assert checks.passed is None and why in checks.skipped["again"]
+    assert placebo_tests(ds, best).passed is None
+    spec = DatasetSpec(treatment="grant", forcing=[], covariates=["again"], time="year")
+    groups = Dataset(df.assign(year=np.arange(300) % 10), spec)
+    assert groups.spec.covariates == [] and groups.n == 300
 
 
 def test_the_tables_without_an_effect_have_the_same_background():
@@ -344,6 +347,17 @@ def test_the_search_never_reads_the_outcome_through_the_column_it_was_made_from(
                                  forcing=["score"], covariates=others))
     assert not any(c.startswith("region") for c in ds.spec.covariates)
     assert ds.excluded["region"] == ds.excluded["region = b"] == "the outcome is one of its values"
+
+
+def test_the_search_never_reads_the_outcome_in_other_units():
+    df = pd.DataFrame({"score": np.arange(200.0), "grant": np.arange(200) // 100,
+                       "wage": np.random.default_rng(0).normal(20, 3, 200)})
+    df = df.assign(wage_in_euro=0.92 * df["wage"], late=1 - df["grant"])
+    ds = Dataset(df, DatasetSpec(treatment="grant", outcome="wage", forcing=["score"],
+                                 covariates=["wage_in_euro", "late"]))
+    assert ds.spec.covariates == ["score"]
+    assert ds.excluded == {"wage_in_euro": "it is wage in other units",
+                           "late": "it is grant in other words"}
 
 
 def test_groups_are_searched_in_complete_columns_that_tell_no_time():

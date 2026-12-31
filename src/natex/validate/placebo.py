@@ -15,7 +15,6 @@ import numpy as np
 from scipy import stats
 from scipy.special import gammaln
 
-from natex.data.levels import in_other_words
 from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import determined
@@ -168,15 +167,12 @@ def placebo_tests(dataset: Dataset, d: Discovery, alpha: float = 0.05) -> Placeb
     ``passed`` is None: neither a pass nor a failure (issue #34)."""
     s, cutoff = across(dataset, d)
     window = None if dataset.Z.shape[1] == 1 else 1.001 * float(np.nanmax(np.abs(s - cutoff)))
-    treatment = dataset.spec.treatment
     p_values: dict[str, float] = {}
     skipped: dict[str, str] = {}
     for c in dataset.spec.covariates:
         if c in dataset.spec.forcing:
             continue
-        again = in_other_words(dataset.df[c], dataset.df[treatment], treatment)
-        p, reason = (np.nan, again) if again else covariate_jump(
-            s, dataset.df[c], cutoff, window=window)
+        p, reason = covariate_jump(s, dataset.df[c], cutoff, window=window)
         if np.isfinite(p):
             p_values[c] = p
         else:
