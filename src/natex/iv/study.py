@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from functools import cache
 
 import numpy as np
 import pandas as pd
@@ -95,7 +96,7 @@ class FirstStage:
     def weakness(self) -> str | None:
         """Why these instruments cannot show an effect of the treatment, or None."""
         f, p = self.relation.f, self.relation.p
-        if not np.isfinite(f):
+        if np.isnan(f):  # infinite is fine: everybody follows the instrument
             return "too few rows, or nothing varies"
         if f < _WEAK_F_THRESHOLD:
             return f"first stage F = {f:.2g}; at least {_WEAK_F_THRESHOLD:.0f} is needed"
@@ -137,6 +138,7 @@ class Pair:
     alpha: float  # the intervals leave out the truth in this share of tables
     problem: str | None = None  # why these rows cannot answer
     q: float = _NAN  # Anderson-Rubin p, corrected for all pairs
+    j_q: float = _NAN  # the same for the p-value that the instruments agree
     outcome_step: float = _NAN  # what one step of the instruments does to the outcome
     explains_away: float = _NAN  # direct effect per step that would leave nothing
     outcome_sd: float = _NAN
@@ -154,8 +156,7 @@ class Pair:
     @property
     def contradictory(self) -> bool:
         """Do the instruments disagree about the effect?"""
-        j = self.estimate.j_p
-        return self.estimate.ar_kind == "empty" or (j is not None and j <= ALPHA)
+        return self.estimate.ar_kind == "empty" or self.j_q <= ALPHA
 
 
 @dataclass
@@ -398,8 +399,9 @@ def study_instruments(
     n = len(df)
     dropped: dict[str, str] = {}
     levels: dict[str, Assignment] = {}
+    after = {*known_outcomes, *(treatments if len(treatments) == 1 else ())}
     for name in instruments:
-        level = find_assignment(df, name, unit=unit, times=times, after=known_outcomes)
+        level = find_assignment(df, name, unit=unit, times=times, after=after)
         why = _unusable(df[name], level)
         if why:
             dropped[name] = why
@@ -450,8 +452,10 @@ def study_instruments(
     alpha = ALPHA * max(int((q <= ALPHA).sum()), 1) / max(int(np.isfinite(q).sum()), 1)
     if alpha < ALPHA:
         pairs = [_pair(*question, alpha) for question in asked]
-    for pair, value in zip(pairs, q, strict=True):
-        pair.q = float(value)
+    j = benjamini_hochberg([_NAN if p.problem or p.estimate.j_p is None else p.estimate.j_p
+                            for p in pairs])
+    for i, pair in enumerate(pairs):
+        pair.q, pair.j_q = float(q[i]), float(j[i])
     silent = {*instruments, unit, within, *(c for name in pool for c in levels[name].labels)}
     texts = {str(c): pd.factorize(df[c])[0][rows] for c in df.columns
              if c not in silent and not pd.api.types.is_numeric_dtype(df[c])}
@@ -505,30 +509,38 @@ def _check_other_columns(
     consequence, whether it was declared as an outcome or not.
     """
     found: dict[tuple, dict[str, Check]] = {}
-    restated: dict[tuple[str, str], bool] = {}
+    seen: dict[str, Check] = {}
+
+    @cache
+    def never_both(name: str, treatment: str) -> bool:
+        return not seen[name].gaps and _never_both(seen[name].values, values[treatment])
+
+    @cache
+    def restates(name: str, role: str) -> bool:
+        return not seen[name].gaps and _restates(seen[name], values[role])
+
     columns = {*texts, *(v.source for v in table.variables)}
     known = same_category(known, columns)
+
+    def is_other(name: str, c: Check, pair: Pair, own: set, source: str | None) -> bool:
+        """Is this about something else than the treatment, the outcome and declared outcomes?"""
+        if never_both(name, pair.treatment):
+            return True
+        if not c.gaps and (c.column in own or name == pair.treatment or
+                           c.words and c.column == source) or c.column in known - own:
+            return False
+        return not (c.relation.p <= ALPHA and (
+            restates(name, pair.treatment) or restates(name, pair.outcome)))
+
     for pair in pairs:
         names = pair.stage.names
         key = (*names, pair.treatment if any(n.endswith(OTHER_ROWS) for n in names) else "")
         if key not in found:
             found[key] = _checks(table, texts, pair.stage.z, pair.group, strata, rows, silent)
-        t, source = values[pair.treatment], made_from(pair.treatment, columns)
+            seen |= found[key]
+        source = made_from(pair.treatment, columns)
         own = {pair.treatment, *same_category({pair.outcome}, columns)}
-        checks, apart = {}, set()
-        for name, c in found[key].items():
-            mine = c.column in own or name == pair.treatment or c.words and c.column == source
-            if not c.gaps and _never_both(c.values, t):
-                apart.add(name)
-            elif mine and not c.gaps or c.column in known - own:
-                continue
-            elif c.relation.p <= ALPHA and not c.gaps:
-                for role in (pair.treatment, pair.outcome):
-                    if (name, role) not in restated:
-                        restated[name, role] = _restates(c, values[role])
-                if restated[name, pair.treatment] or restated[name, pair.outcome]:
-                    continue
-            checks[name] = c
+        checks = {name: c for name, c in found[key].items() if is_other(name, c, pair, own, source)}
         q = dict(zip(checks, benjamini_hochberg([c.relation.p for c in checks.values()]),
                      strict=True))
         for name in sorted(q, key=lambda name: (q[name], name)):
@@ -536,16 +548,19 @@ def _check_other_columns(
                 continue
             c, moved = checks[name], pair.related_columns
             what = f"whether {c.column} is reported" if c.gaps else c.column
-            if name in apart:
-                m = complete(strata, c.values, t, pair.stage.x)[1]
+            if never_both(name, pair.treatment):
+                m = complete(strata, c.values, values[pair.treatment], pair.stage.x)[1]
                 along = (m[:, :2] - m[:, :2].mean(axis=0)).T @ m[:, 2]
                 what, moved = name, pair.rivals if along[0] * along[1] > 0 else pair.instead
-            if name != pair.outcome or moved is pair.rivals:
+            if moved is pair.instead and name == pair.outcome:
+                continue
+            moved.setdefault(what, float(q[name]))
+            if moved is not pair.instead:
                 pair.related[name] = float(q[name])
-                moved.setdefault(what, float(q[name]))
-        pair.checked = {name: c.relation for name, c in checks.items() if name != pair.outcome}
+        apart = {pair.outcome, *pair.instead}
+        pair.checked = {name: c.relation for name, c in checks.items() if name not in apart}
         others = [c for name, c in checks.items()
-                  if c.column not in {*own, source} and name not in pair.instead]
+                  if name not in apart and c.column not in {*own, source}]
         pair.checked_columns = list(dict.fromkeys(
             c.column for c in others if np.isfinite(c.relation.p)))
         pair.untested_columns = list(dict.fromkeys(

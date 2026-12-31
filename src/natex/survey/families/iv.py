@@ -92,11 +92,14 @@ def _first_stage(pair: Pair, study: InstrumentStudy) -> str:
     size, stage = pair.stage.size, pair.stage
     way = ("more" if size > 0 else "less") + " common" if pair.t_flag else (
         "higher" if size > 0 else "lower")
-    draws = f"{stage.relation.n:,} rows" if study.level.by_row else (
-        f"{stage.relation.n_groups:,} independent draws, because {study.level.how}")
+    draws = (f"each of the {stage.relation.n:,} rows counts as a draw of its own"
+             if study.level.by_row else
+             f"{stage.relation.n_groups:,} independent draws, because {study.level.how}")
     within = f" in the same {study.within}" if study.within else ""
+    strength = ("every row follows it" if stage.relation.r**2 > 1 - 1e-9 else
+                f"first stage F = {format_number(stage.relation.f)}")
     return (f"{pair.treatment} is {size_text(abs(size), pair.t_flag)} {way} {_step(pair)}{within} "
-            f"(first stage F = {format_number(stage.relation.f)}, {draws}).")
+            f"({strength}; {draws}).")
 
 
 def _limits(pair: Pair, explain: bool) -> str:
@@ -117,7 +120,7 @@ def _limits(pair: Pair, explain: bool) -> str:
                  f"{left[0] if one else 'one of these'}. ")
     if est.j_p is not None:
         who = f"values of {z}" if moves == "moves" else f"{len(pair.stage.names)} instruments"
-        text += f"The {who} agree about the effect ({_p(est.j_p)}). "
+        text += f"The {who} agree about the effect ({_p(pair.j_q)}). "
     text += f"No table can show that {pair.treatment} is the only way from {z} to {y}"
     if explain:
         text += (f": a direct effect of {size_text(pair.explains_away, pair.y_flag)} {_step(pair)} "
@@ -194,7 +197,7 @@ def _judge(
         return "null", (
             f"But {f'the values of {z}' if moves == 'moves' else 'the instruments'} contradict "
             f"each other about the effect of {t} on {y} "
-            f"({_list(alone)}; {_p(est.j_p)}), so at least one of them reaches {y} without {t}. "
+            f"({_list(alone)}; {_p(pair.j_q)}), so at least one of them reaches {y} without {t}. "
             + _REFUTED)
     if pair.rivals:
         rivals, one = [*pair.rivals], len(pair.rivals) == 1
@@ -382,7 +385,7 @@ def run_iv(
                        "untested": pair.untested_columns},
         pairs=[{"treatment": q.treatment, "outcome": q.outcome, "verdict": verdict,
                 "tau": q.estimate.tau, "ar_ci": q.estimate.ar_ci, "p": q.estimate.ar_p,
-                "q": q.q, "first_stage_F": q.stage.relation.f, "j_p": q.estimate.j_p,
+                "q": q.q, "first_stage_F": q.stage.relation.f, "j_p": q.estimate.j_p, "j_q": q.j_q,
                 "also_moved": [*q.rivals, *q.related_columns, *q.instead]}
                for q, verdict, _ in judged])
     if len(pair.stage.names) > 1:
@@ -391,7 +394,7 @@ def run_iv(
     numbers.update(
         n_selected=len(pair.stage.names), first_stage_F=pair.stage.relation.f,
         partial_r2=est.partial_r2, tau=est.tau, se=est.se, ci_low=est.ci[0], ci_high=est.ci[1],
-        j_p=est.j_p, ar_kind=est.ar_kind, ar_p=est.ar_p, ar_q=pair.q,
+        j_p=est.j_p, j_q=pair.j_q, ar_kind=est.ar_kind, ar_p=est.ar_p, ar_q=pair.q,
         effective_groups=est.extras.get("effective_groups"),
         direct_effect_to_explain=pair.explains_away,
         direct_effect_to_explain_sd=pair.explains_away / pair.outcome_sd)

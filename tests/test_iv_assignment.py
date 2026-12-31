@@ -63,6 +63,29 @@ def test_a_policy_of_one_region_out_of_four_is_not_a_lottery():
     assert find_assignment(df, "policy", after=["region"]).by_row
 
 
+def test_what_came_after_the_draw_names_its_groups_only_as_a_figure_of_the_group():
+    # Nothing names the state, but 40 crime rates in 1,200 rows are the rates of 40 states.
+    # Before: 1,200 draws once the crime rate was declared as the outcome.
+    rng = np.random.default_rng(15)
+    df = _people(rng)
+    state = rng.integers(0, 40, len(df))
+    df["policy"], df["crime"] = (state < 15).astype(int), rng.normal(50, 4, 40)[state]
+    for after in ([], ["crime"]):
+        assert find_assignment(df, "policy", after=after).n_groups == 40
+    # Rounded, some states share a rate with one that has the other policy. Before: 1,200 draws.
+    df["crime"] = df.crime.round(1)
+    assert df.groupby("crime").policy.nunique().max() == 2
+    found = find_assignment(df, "policy", after=["crime"])
+    assert 35 <= found.n_groups <= 40 and "nearly all rows with the same crime" in found.how
+    # Hours are counted for one person at a time, however well the policy separates them.
+    df["hours"] = np.where(df.policy, rng.integers(4, 40, len(df)), rng.integers(0, 6, len(df)))
+    assert find_assignment(df.drop(columns="crime"), "policy", after=["hours"]).by_row
+    # One dose for each arm says nothing about groups. Before: three draws.
+    df["arm"] = rng.choice(["none", "half", "full"], len(df))
+    df["dose"] = df.arm.map({"none": 0.0, "half": 5.0, "full": 10.0})
+    assert find_assignment(df.drop(columns=["policy", "crime"]), "arm", after=["dose"]).by_row
+
+
 @pytest.mark.parametrize("named", [True, False])
 def test_seven_states_with_seven_values_are_seven_draws(named):
     # 1,000 rows, but the instrument was drawn seven times.

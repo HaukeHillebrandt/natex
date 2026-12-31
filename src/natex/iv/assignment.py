@@ -86,6 +86,25 @@ def _one_draw_each(group: np.ndarray, z: np.ndarray, baseline: int) -> bool | No
     return not (largest and np.all(pairs[alone] % values == baseline))
 
 
+def _tell_apart(figure: pd.Series, group: np.ndarray, z: np.ndarray) -> np.ndarray | None:
+    """The counties behind a ``figure`` that each of them has one of, or None if it is no such one.
+
+    ``group`` numbers its values. Among 40 unemployment rates two are easily the
+    same. Where most rates go with one value of the instrument ``z``, a rate
+    that goes with two belongs to two counties. Rates leave gaps (2.9, 3.4, 3.5),
+    while hours or points, counted person by person, fill their range.
+    """
+    if not MANY_VALUES <= group.max() + 1 <= z.size / 5:
+        return None
+    distinct = np.sort(figure.unique().astype(float))
+    if np.ptp(distinct) < 2 * distinct.size * np.diff(distinct).min():
+        return None
+    cells, cell = np.unique(group * (z.max() + 1) + z, return_inverse=True)
+    rate, value = np.divmod(cells, z.max() + 1)
+    shared = np.bincount(rate)[rate] > 1
+    return cell if shared[value != np.bincount(z).argmax()].mean() <= 0.5 else None
+
+
 def _is_measured(s: pd.Series) -> bool:
     """Figures like 812.374 are measured, once for everybody who shares them; a dose of 0.5 is
     given to one person at a time."""
@@ -108,7 +127,9 @@ def find_assignment(
     independent, so the state is the group); and repeated exact values of a
     many-valued instrument (25 rainfall figures in a table of 5,000 people).
     The reading with the fewest groups wins, which can only cost precision.
-    Columns measured ``after`` the draw cannot name its groups.
+    A column measured ``after`` the draw names its groups only if it takes many
+    values: a crime rate that hundreds of rows share is the rate of their
+    county, while three doses are what belongs to three arms.
     """
     n, column = len(df), df[instrument]
     z = _codes(column)
@@ -133,19 +154,24 @@ def find_assignment(
     for name in df.columns if repeats else ():
         codes = _codes(df[name])
         both = known & (codes >= 0)
-        if name == instrument or name in after:
+        if name == instrument or name in after and codes.max() + 1 < MANY_VALUES:
             continue
         # two rows per value at least: a measured figure repeats now and then by chance
         if not 1 < codes.max() + 1 <= n / 2 or both.sum() < 0.9 * known.sum():
             continue
-        fits = _one_draw_each(codes[both], z[both], baseline)
+        fits, same = _one_draw_each(codes[both], z[both], baseline), "all"
+        if fits is None and pd.api.types.is_numeric_dtype(df[name]):
+            counties = _tell_apart(df[name][both], codes[both], z[both])
+            if counties is not None:
+                codes = np.full(n, -1)
+                codes[both], fits, same = counties, True, "nearly all"
         # Numbers restate a trial arm (1, 2, 3). Next to 40 rainfall figures, 40 incomes do not.
         restates = values < MANY_VALUES and codes.max() + 1 == values
         if fits is not None and name not in times and (
                 restates or not pd.api.types.is_numeric_dtype(df[name])):
             labels.add(str(name))
         if fits:
-            add(codes, name, f"{instrument} is the same for all rows with the same {name}")
+            add(codes, name, f"{instrument} is the same for {same} rows with the same {name}")
         elif fits is None and (codes.max() > 1 or not pd.api.types.is_numeric_dtype(df[name])):
             varying[name] = codes  # 0 and 1 are an answer, not the names of two places
     for time in sorted(t for t in times if t in varying):

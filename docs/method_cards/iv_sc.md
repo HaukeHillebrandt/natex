@@ -56,6 +56,11 @@ with the fewest groups among
 * a column within which it only varies over time — a policy by state and year is grouped by state;
 * repeated exact values: 25 rainfall figures in a table of 5,000 people are 25 draws, also when no
   column names the county;
+* a figure that each group has one of. A law by state is grouped by the states' crime rates if
+  nothing names the states. Two states may share a rate: where most rates go with one value of the
+  law, one that goes with two is taken for two states. (Rates leave gaps; hours and points, which
+  are counted person by person, fill their range and need a perfect match.) Before, a table whose
+  outcome was such a rate counted its 4,000 rows and was credible without an effect 85% of the time;
 * the panel unit, always.
 
 An instrument with one value per date (a world price, a national law) is drawn by date, for however
@@ -66,7 +71,8 @@ both used to be called credible in 92 to 100% of tables in which treatment and o
 trend.
 
 A column that only says the instrument over again ("offered" and "control" for 1 and 0; the
-counselor that winners got, with "none" for everybody else) does not count as a group. Where a
+counselor that winners got, with "none" for everybody else) does not count as a group, nor does a
+declared treatment or outcome with fewer than ten values (the dose that belongs to an arm). Where a
 label and a group cannot be told apart — seven states with seven values, or seven arms — the
 groups count. That costs precision or an answer, never honesty; declaring the column as an outcome
 (it came after the draw) or leaving it out of the table settles it.
@@ -115,13 +121,15 @@ at least 20 draws. For each pair whose treatment the instruments clearly move (F
 |---------|------|
 | `credible` | the Anderson–Rubin test finds an effect at 5% after Benjamini–Hochberg over all pairs, and no check speaks against it |
 | `design` | the checks pass, but no outcome clearly moved; the interval says which effects remain possible |
-| `null` | a check refutes the instrument: several instruments contradict each other (Hansen J ≤ .05 or an empty Anderson–Rubin set), or a yes/no treatment would have to move the outcome by more than its whole range |
+| `null` | a check refutes the instrument: several instruments contradict each other (Hansen J ≤ .05 after Benjamini–Hochberg over all pairs, or an empty Anderson–Rubin set), or a yes/no treatment would have to move the outcome by more than its whole range |
 | `inconclusive` | the instruments move no treatment clearly; too few draws; no outcome in the table; the instruments also move another column; or every compatible effect is larger than all the variation of the outcome |
 
 *Many outcomes.* The verdict quotes the most striking of `m` pairs. Its interval therefore has the
 level 1 − 0.05 · max(R, 1) / m, where R pairs pass the corrected test (Benjamini and Yekutieli
 2005). It leaves out "no effect" exactly where the corrected p-value is at most .05. With the plain
 95% interval, the closest of twelve outcomes without an effect seemed to move in 43% of tables.
+Whether several instruments agree is asked for every pair as well: uncorrected, two good ones
+"contradicted each other" about one of twelve outcomes in 40% of tables (now 2%).
 
 *Unusually large effects* are a question, not a refutation. A second way from the instrument to the
 outcome produces them, but so does a treatment that goes to the worst cases, or a price that strong
