@@ -269,9 +269,8 @@ def test_states_that_are_only_a_number_are_still_the_ones_that_decide(followed):
 
 def test_a_change_that_reached_all_states_alike_costs_no_rows():
     """A tax reform for everybody in 2000 makes "women since 2000" and "the married since 2000"
-    changes of their own wherever yes/no traits count as groups. They are as common in states
-    with the law as in the others, so they cannot explain it; leaving out their rows would cost
-    most interviews and the find."""
+    changes of their own. They are as common in states with the law as in the others, so they
+    cannot explain it; leaving out their rows would cost most interviews and the find."""
     d = numbered(followed=False, effect=1.2)
     rng = np.random.default_rng(5)
     alone = next(p for p in run_family(d, "did").diagnostics["pairs"] if p["outcome"] == "wage")
@@ -280,6 +279,7 @@ def test_a_change_that_reached_all_states_alike_costs_no_rows():
         d[c] = rng.integers(0, 2, len(d))
     r = run_family(d, "did")
     k = next(p for p in r.diagnostics["pairs"] if (p["policy"], p["outcome"]) == ("law", "wage"))
+    assert {"woman (2000)", "married (2000)"} <= set(r.diagnostics["searched"]["policies"])
     assert k["effect"] == pytest.approx(alone["effect"]) and r.status == "credible", r.reason
     assert not any(c.startswith("law: overlaps") for c in r.diagnostics["caveats"])
 
@@ -325,18 +325,32 @@ def test_mothers_since_the_tax_credit(state):
     assert run_family(d, "did").key_numbers["policy"] == "mother_credit"
 
 
-def test_columns_for_one_period_each_are_terms_of_a_regression():
+@pytest.mark.parametrize("name", ["educ", "school"])  # the second also reads like a code
+def test_columns_for_one_period_each_are_terms_of_a_regression(name):
     """In a published table "schooling in 1984" had lost its first digit (12 became 2). No
     multiple of anything any more, it was read as a policy that lowered "schooling in 1976"."""
     rng = np.random.default_rng(2)
     d = pd.DataFrame({"year": rng.choice(np.arange(72, 86, 2), 1400)})
-    d["educ"] = np.clip(rng.normal(12.5, 2.5, 1400).round(), 1, 20)
-    d["kids"] = rng.poisson(np.clip(4 - 0.12 * d["educ"], 0.1, None))
-    terms = {f"y{y}educ": (d["year"] == y) * d["educ"] % 10 for y in range(74, 86, 2)}
+    d[name] = np.clip(rng.normal(12.5, 2.5, 1400).round(), 1, 20)
+    d["kids"] = rng.poisson(np.clip(4 - 0.12 * d[name], 0.1, None))
+    terms = {f"y{y}{name}": (d["year"] == y) * d[name] % 10 for y in range(74, 86, 2)}
     r = run_family(d.assign(**terms), "did")
     assert r.status == "inconclusive" and not r.diagnostics["searched"]["policies"], r.reason
     assert not {*terms} & {*r.diagnostics["searched"]["outcomes"]}
-    assert "one of a set" in r.diagnostics["columns"]["y84educ"]
+    assert "one of a set" in r.diagnostics["columns"][f"y84{name}"]
+
+
+def test_a_counter_with_fractions_is_no_calendar():
+    """Letters per year run from 0.25 to 10; they used to be turned into the dates of year 0."""
+    rng = np.random.default_rng(6)
+    d = pd.DataFrame({"mailsyear": rng.integers(1, 41, 3000) / 4, "gift": rng.exponential(9, 3000)})
+    d["member"] = rng.integers(0, 2, 3000)
+    assert run_family(d, "did").status == "skipped"  # its name and values tell no time
+    r = run_family(d, "did", time="mailsyear")
+    assert r.status in ("null", "inconclusive"), r.reason
+    d["letter"] = ((d["member"] == 1) & (d["mailsyear"] >= 5.25)).astype(int)
+    r = run_family(d, "did", time="mailsyear")
+    assert r.key_numbers["date"] == "mailsyear 5.25"
 
 
 @pytest.mark.parametrize("reform", [True, False])
@@ -380,8 +394,8 @@ def test_an_outcome_is_no_group_to_compare():
 
 
 def test_a_recorded_law_is_not_lost_among_traits_and_a_common_date():
-    """Twelve yes/no answers and one tax reform could make twelve more candidates ("women since
-    2000"). The correction for those must not grow at the expense of the law."""
+    """With twelve yes/no answers and one tax reform there are twelve more candidates ("women
+    since 2000"). The correction for those must not grow at the expense of the law."""
     d = numbered(followed=False, effect=1.2)
     rng = np.random.default_rng(5)
     d = d.assign(**{f"answer{i}": rng.integers(0, 2, len(d)) for i in range(12)})

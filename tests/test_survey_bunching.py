@@ -137,6 +137,14 @@ def test_too_few_rows_on_one_side_say_nothing():
 # ------------------------------------------------------------------ the figure
 
 
+def test_nothing_lies_below_zero_in_amounts():
+    """The number of rows was tested at 1 instead, and "does not jump there" was the answer."""
+    debt = np.exp(np.random.default_rng(4).normal(0, 2.2, 1200))
+    res, _ = ask(pd.DataFrame({"debt": debt}), {"debt": 0.0})
+    assert res.status == "inconclusive", res.reason
+    assert np.isnan(res.key_numbers["jump_p"]) and np.isnan(res.key_numbers["p_value"])
+
+
 def test_the_figure_gets_bins_that_start_at_the_threshold():
     """Bins drawn over the whole range put rows of both sides of the threshold in one bar."""
     rng = np.random.default_rng(7)

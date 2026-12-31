@@ -146,6 +146,34 @@ def _stretches(category: np.ndarray, x: np.ndarray) -> np.ndarray | None:
     return np.add.reduceat(first | np.r_[True, x[1:] != x[:-1]], start)
 
 
+def in_other_words(column: pd.Series, other: pd.Series, name: str) -> str | None:
+    """How a column merely repeats ``other``, which is called ``name``, or None.
+
+    It splits the rows into the same groups (another coding, a label) or into parts of them
+    (gold, silver and none beside a grant for gold), it keeps them in the same order (another
+    unit), or it is the amount of a yes/no treatment: one value in all rows without the
+    treatment and never in a row with it.
+    """
+    known = (column.notna() & other.notna()).to_numpy()
+    a, b = column[known], other[known]
+    (i, values), (j, levels) = (pd.factorize(v, sort=True) for v in (a, b))
+    if min(len(values), len(levels)) < 2:
+        return None
+    groups = np.unique(i * len(levels) + j).size
+    text = not all(pd.api.types.is_numeric_dtype(v) for v in (a, b))
+    if groups == len(values) <= i.size / 2 and (text or len(values) == len(levels)):
+        return f"it is {name} in {'other words' if len(values) == len(levels) else 'more detail'}"
+    if text:
+        return None
+    if np.corrcoef(i, j)[0, 1] ** 2 > 0.99999:
+        return f"it is {name} in other units"
+    for level, words in ((0, "without"), (1, "with")) if set(levels) == {0, 1} else ():
+        own = np.unique(i[j == level])
+        if own.size == 1 and not np.any(i[j != level] == own[0]):
+            return f"it is the amount of {name}: {values[own[0]]:g} in every row {words} it"
+    return None
+
+
 def cut_from(s: pd.Series, numbers: dict[str, np.ndarray]) -> str | None:
     """The number that a category spells in words: an age group is cut from the age.
 

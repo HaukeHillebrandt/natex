@@ -3,8 +3,8 @@
 
 Every case is a small made-up table of which the truth is known: a rule that gives a grant,
 a policy that some states adopt, or nothing at all. The script runs ``natex survey`` on fresh
-draws of it and counts how often the answer is the one named in the case. Half of the cases
-hold an effect that should be found, half hold none and should stay quiet.
+draws of it and counts how often the answer is the one named in the case. Twenty-six of the
+42 cases hold an effect that should be found, sixteen hold none and should stay quiet.
 
     uv run python benchmarks/run_review_cases.py --workers 4 --out benchmarks/out/now.json
     uv run python benchmarks/run_review_cases.py --show benchmarks/out/before.json \

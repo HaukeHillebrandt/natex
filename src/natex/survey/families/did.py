@@ -225,13 +225,14 @@ def read_setting(
     if best is None:
         return None
     taken = {best.time, *best.units} - set(flags) | set(declared.outcomes) | {best.time}
+    levels = {c.name: c.made_from for c in intake.profile.columns if c.made_from}
+    taken |= {c for c, source in levels.items() if source in taken}  # "village = v07": a unit
     measured = [c for c in df.columns if c in numeric_columns(intake) and c not in {*taken, *flags}]
     terms = terms_of_one_period(df, best.t, measured)
     terms.pop(declared.treatment, None)
+    terms |= {c: terms[source] for c, source in levels.items() if source in terms}
     taken |= {*terms}
-    of = {c.name: c.made_from for c in intake.profile.columns}  # "village = v07" names a unit
-    wanted = [c for c in treatment_columns(intake, df, declared)
-              if c not in taken and of.get(c) not in {*best.units, *terms}]
+    wanted = [c for c in treatment_columns(intake, df, declared) if c not in taken]
     numbers = [] if declared.treatment is not None else [c for c in measured if c not in terms]
     r = read_policies(
         df, best.t, best.units, wanted, flags=[c for c in flags if c not in taken],
