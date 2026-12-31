@@ -650,10 +650,8 @@ def discover(
     forcing: str = typer.Option(None, help="comma-separated; default: all numeric"),
     covariates: str = typer.Option(
         None, "--covariates", "--dims",
-        help="comma-separated columns admitted to the scan space (rdd "
-             "covariate/forcing pool; did panel dims); default: ALL "
-             "non-reserved columns — an extra string or NaN-bearing column "
-             "silently enters the scan (or listwise-deletes rows) otherwise",
+        help="comma-separated columns to use besides treatment and outcome: where to look for "
+             "cutoffs (rdd, lord3), which groups to compare (did); default: every one that fits",
     ),
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
