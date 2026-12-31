@@ -104,6 +104,13 @@ def any_of(names: list[str], most: int = 4) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
+def one_of(things: str) -> str:
+    """The singular of a plain plural: "row", "country", "rows of both sides" stays as it is."""
+    if things.endswith("ies"):
+        return things[:-3] + "y"
+    return things.removesuffix("s") if not things.endswith("ss") else things
+
+
 def capitalized(s: str) -> str:
     """The sentence with a capital letter; the rest stays as it is."""
     return s[:1].upper() + s[1:]

@@ -69,6 +69,7 @@ class Job:
     unit: str | None = None  # panel unit of a policy job
     at: float | None = None  # cutoff fixed in advance, on the variable's own scale
     label: str | None = None  # what fixed it
+    named: bool = False  # by a person, not by a rule in the table or the number zero
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,7 @@ class Test:
     level: float = LEVEL  # up to this q-value (or p-value) the answer is yes
     counts: str = "rows"  # what n, n_left and n_right are a number of
     rows: int = 0  # of the table, with all values that the question needs
+    named: float = float("nan")  # the place that a person named, on the scale of ``running``
 
     @property
     def clear(self) -> bool:
@@ -622,6 +624,12 @@ def _align(edges: np.ndarray, at: float | None) -> np.ndarray:
     return edges + (at - near)
 
 
+def count_edges(x: np.ndarray, timed: bool, at: float | None = None) -> np.ndarray:
+    """The steps in which rows are counted; a cutoff known in advance lies between two of them."""
+    edges = _align(count_grid(x, timed), at)
+    return edges[:-1] if timed and edges.size > 12 else edges  # the newest period is filling up
+
+
 def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
            unit: np.ndarray | None = None) -> np.ndarray:
     """Rows per bin on a variance-stabilised scale (roughly normal with variance one).
@@ -689,7 +697,11 @@ def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason, counts=counts,
-                rows=t.n if rows is None else int(rows))
+                rows=t.n if rows is None else int(rows), named=_named(job))
+
+
+def _named(job: Job) -> float:
+    return job.at if job.named and job.at is not None else float("nan")
 
 
 def failed_tests(job: Job, reason: str) -> list[Test]:
@@ -776,9 +788,7 @@ def count_tests(
         why = "fewer than 50 rows or 15 distinct values"
         return [_record(job, key, untestable(k, why, x.size)) for key in job.targets
                 for k in kinds]
-    edges = _align(count_grid(x, timed), job.at)
-    if timed and edges.size > 12:
-        edges = edges[:-1]  # the newest period is still filling up
+    edges = count_edges(x, timed, job.at)
     n = np.histogram(x, edges)[0]
     # a density is a bell, not a trend: it needs a flexible background even over few values
     # rows that hang together lie together: neighbouring bins are not independent then
@@ -842,7 +852,7 @@ def _pile_test(table, job, rng, replicas) -> Test:
                 float(np.log10(e.threshold)) if r.transform == "log10" else e.threshold,
                 (float(place[0]), float(place[1])), (float(gap[0]), float(gap[1])), float("nan"),
                 e.p_value, e.p_value, 0.0, 2, e.n, below.size, above.size, job.label, None,
-                rows=e.n)
+                rows=e.n, named=_named(job))
 
 
 def _waves_test(table, job, key) -> Test:

@@ -49,6 +49,7 @@ from natex.sweep.designs import (
     without_season,
 )
 from natex.sweep.did import (
+    _one_in,
     AdoptionEffect,
     GroupSeries,
     adoption_effect,
@@ -1577,9 +1578,23 @@ def policy_words(v: Variable) -> tuple[str, str]:
     return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
 
 
+def settings(v: Variable, other: str = "") -> tuple[str, str]:
+    """The two settings of a yes/no column: "effort = low" and "effort = high", "treat = no" and
+    "treat = yes". ``other`` names the first one, if somebody has chosen it among several."""
+    if v.transform == "level":
+        return f"{v.source} = {other}" if other else f"another {v.source}", v.key
+    return f"{v.key} = no", f"{v.key} = yes"
+
+
 def same_place(column: str, n: int) -> str:
     """"in the same state", but for a trait with two values "with the same value of urban"."""
     return f"in the same {column}" if n > 2 else f"with the same value of {column}"
+
+
+def _least_p(e: AdoptionEffect) -> float:
+    """The smallest p-value that a policy can get: one in the number of ways to hand it out."""
+    ways = float(_one_in(np.r_[e.trajectories["adoption"], np.full(e.n_control, np.inf)]))
+    return max(ways, 1 / (e.placebo.size + 1)) if e.n_treated == 1 else ways
 
 
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
@@ -1658,6 +1673,10 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                        f"{capitalized(when)}, {levels}", "change")
     if not t.clear:  # the answer comes first
         sentence += f" {where}"
+    least = _least_p(e)
+    if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
+        sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "
+                     "change is.")
     seen = np.unique(ids[(ids >= 0) & np.isfinite(r.values) & np.isfinite(policy.values)
                          & np.isfinite(v.values)]).size
     sentence += _left_out(seen - n, seen, f"units ({t.unit})", "no before and after can be compared "

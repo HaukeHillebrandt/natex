@@ -69,6 +69,7 @@ from natex.sweep.findings import (
     switches,
 )
 from natex.sweep.local import pick_bandwidth
+from natex.sweep.refusals import NO_ANSWER, explained, no_answers, unusable
 from natex.sweep.trial import assign, perhaps_assigned
 
 CHUNK = 12  # targets per unit of work
@@ -106,6 +107,11 @@ class SweepResult:
     def found(self) -> list[Finding]:
         """The findings that say yes. The others are answers of no, which a run lists on request."""
         return [f for f in self.findings if f.test.clear]
+
+    @property
+    def unanswered(self) -> list[str]:
+        """The notes on questions named in advance that these data cannot answer."""
+        return [n for n in self.notes if n.startswith(NO_ANSWER)]
 
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``."""
@@ -476,7 +482,9 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
     return kept, gone
 
 
-def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float, str | None]]:
+def _cutoffs(
+    df: pd.DataFrame | ColumnTable, table: ColumnTable, at
+) -> list[tuple[str, float, str | None]]:
     """Known cutoffs, translated to the scale each variable is scanned on."""
     out = []
     for key, value, label in at:
@@ -488,7 +496,9 @@ def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float,
             out.append((original, float(np.interp(c, own[ok][order], other[ok][order])), label))
             continue
         if key not in table or table[key].kind == "binary":
-            raise ValueError(f"no column to look for a cutoff in: {key!r}")
+            why = "it has only two values" if key in table else unusable(
+                table, None if df is table else df, key)
+            raise ValueError(f"no column to look for a cutoff in: {key!r}: {why}")
         v = table[key]
         dated = v.transform == "date"
         c = read_value(value, date=dated)
@@ -561,7 +571,8 @@ def sweep(
     lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
     known = _cutoffs(df, table, at)
-    running, targets, groups = (_keys(table, names) for names in (running, targets, groups))
+    running, targets, groups = (_keys(table, names, None if df is table else df)
+                                for names in (running, targets, groups))
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, **limits) if search else []
     notes = [*([turned] if turned else []), *lots, *table.notes]
@@ -584,14 +595,19 @@ def sweep(
     ruled = _with_q(_run(table, plan(table, at=steps, **{**limits, "designs": along}),
                          rng, replicas, workers),
                     lambda t: "rows" if t.design == "density" else "rule", level)
-    named = _with_q(_run(table, plan(table, at=known, **limits), rng, replicas, workers),
-                    lambda t: "known", level) if known else []
+    asked = [replace(j, named=True) for j in plan(table, at=known, **limits)] if known else []
+    named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
+    named = [explained(table, t) for t in named]
     natural = [p for p in natural_points(table, rel) if running is None or p[0] in running] \
         if search else []
     signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
                        lambda t: t.design if t.design in ("policy", "trial") else "search", level)
+    if fdr >= 1:  # every answer is wanted, also why there is none
+        searched = [explained(table, t) for t in searched]
+    notes += no_answers(table, [*named, *(searched if fdr >= 1 else [])], targets, groups,
+                        designs)
 
     def held(tests: list[Test]) -> list[Test]:
         off = _elsewhere(tests, searched)
@@ -666,7 +682,9 @@ def sweep(
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
 
 
-def _keys(table: ColumnTable, names: Sequence[str] | None) -> list[str] | None:
+def _keys(
+    table: ColumnTable, names: Sequence[str] | None, df: pd.DataFrame | None = None
+) -> list[str] | None:
     """Variables for the names of columns; a category stands for all of its levels."""
     if names is None:
         return None
@@ -677,7 +695,8 @@ def _keys(table: ColumnTable, names: Sequence[str] | None) -> list[str] | None:
         except KeyError:
             levels = [v.key for v in table.variables if v.source == name]
             if not levels:
-                raise ValueError(f"no usable column named {name!r}") from None
+                raise ValueError(f"no usable column named {name!r}: "
+                                 f"{unusable(table, df, name)}") from None
             out += levels
     return list(dict.fromkeys(out))
 

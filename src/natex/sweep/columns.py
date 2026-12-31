@@ -117,6 +117,16 @@ class Variable:
         return format_number(x)
 
 
+    def place(self, x: float) -> str:
+        """A place that somebody named. A date is told to the day, unless the table holds months
+        or longer periods and it is the start of one."""
+        if self.transform != "date" or not 1 <= x < 10_000:
+            return self.show(x)
+        seen = np.unique(self.values[np.isfinite(self.values)])
+        months = seen.size > 1 and np.median(np.diff(seen)) >= 0.05 and np.abs(seen - x).min() < 1e-9
+        return self.show(x) if months else f"{decimal_year_to_date(x):%Y-%m-%d}"
+
+
 @dataclass(frozen=True)
 class Panel:
     """Repeated observations of the same units over time."""
@@ -630,6 +640,11 @@ def _find_series(table: ColumnTable) -> str | None:
     return None
 
 
+def rows_of_a_level(n: int) -> int:
+    """How many of ``n`` rows must have a value, and how many another one, to be compared."""
+    return max(12, int(np.ceil(0.01 * n)))
+
+
 def build_table(
     df: pd.DataFrame,
     *,
@@ -654,7 +669,7 @@ def build_table(
         raise ValueError(f"ignored columns not in the table: {unknown}")
     words = {str(c) for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])}
     n = len(df)
-    support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
+    support = rows_of_a_level(n) if min_level_rows is None else int(min_level_rows)
     table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
     seen: dict[bytes, Variable] = {}
     dates: dict[str, np.ndarray | None] = {}  # 2005, 2008 and "never"

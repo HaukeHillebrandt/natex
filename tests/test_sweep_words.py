@@ -699,3 +699,205 @@ def test_rows_that_cannot_be_compared_are_mentioned():
     late = _ask("arrivals").findings[0]
     assert re.search(r"\d+ of 900 rows are left out: the last month may not be complete\.",
                      late.sentence)
+
+
+# ---------------------------------------------------------------------------------------
+# refusals
+# ---------------------------------------------------------------------------------------
+
+
+def _refused(df, design, **options):
+    """(the reason of the first question that got no answer, the notes of the run)."""
+    options = {"search": "at" not in options, "fdr": 1.0, "replicas": 99, **options}
+    r = sweep(df, designs=[design], **options)
+    assert not r.findings and r.tests["p_value"].isna().any()
+    return r.tests["reason"].iloc[0], r.notes
+
+
+def test_a_column_that_never_varies_is_not_said_to_be_missing():
+    """It is in the table. What it lacks is a second value."""
+    df = _people().assign(ungraded=0, blank=np.nan)
+    df["person_id"] = [f"{i:05d}" for i in np.random.default_rng(0).permutation(len(df))]
+    for name, why in (("ungraded", "it is 0 in all 600 rows"), ("blank", "it is empty"),
+                      ("person_id", "it is different in every row, like a name")):
+        with pytest.raises(ValueError, match=f"no usable column named '{name}': {why}"):
+            sweep(df, designs=["rd"], targets=[name])
+    df.loc[:4, "ungraded"] = np.nan
+    with pytest.raises(ValueError, match="it is 0 in all 595 rows that have a value"):
+        sweep(df, designs=["rd"], targets=["ungraded"])
+    with pytest.raises(ValueError, match="no usable column named 'Incom': the table has none; "
+                                         "did you mean 'income'"):
+        sweep(df, targets=["Incom"])
+    with pytest.raises(ValueError, match="no column to look for a cutoff in: 'ungraded': it is 0"):
+        sweep(df, at=[("ungraded", 1, None)])
+
+
+def test_a_group_without_enough_rows_is_told_from_one_that_does_not_exist():
+    df = _rents()
+    few = pd.concat([df[df.town != "Ash"], df[df.town == "Ash"].iloc[:5]], ignore_index=True)
+    ask = dict(designs=["did"], targets=["rent"], at=[("year", 2003, None)], search=False)
+    with pytest.raises(ValueError, match="no usable column named 'town = Ash': only 5 rows have "
+                                         r"this value \(need 12\)"):
+        sweep(few, groups=["town = Ash"], **ask)
+    with pytest.raises(ValueError, match="'town = Ahs': no row has this value; did you mean "
+                                         "'town = Ash'"):
+        sweep(df, groups=["town = Ahs"], **ask)
+    nearly = df.assign(town=np.where(np.arange(len(df)) < 7, "Birch", "Ash"))
+    with pytest.raises(ValueError, match="'town = Ash': only 7 rows have another value"):
+        sweep(nearly, groups=["town = Ash"], **ask)
+
+
+def test_every_condition_that_fails_is_named_with_what_the_table_has():
+    """Two more rows would not help where the date also lies too close to the end."""
+    df = _births().iloc[:18]  # 1960 to 1977
+    why, notes = _refused(df, "its", targets=["births"], at=[("year", 1974, "a law")])
+    assert why == ("only 18 complete rows (need 20); only 4 rows from 1974 on (need 10)")
+    assert notes[-1] == f"no answer for births at year = 1974 (a law): {why}"
+    why, _ = _refused(df, "its", targets=["births"], at=[("year", 1968, "a law")])
+    assert why == ("only 18 complete rows (need 20); only 8 rows before 1968 (need 10)")
+    longer = _births()
+    why, _ = _refused(longer, "its", targets=["births"], at=[("year", 2007, None)])
+    assert why == "only 4 rows from 2007 on (need 10)"
+    why, _ = _refused(longer, "its", targets=["births"], at=[("year", 2030, None)])
+    assert why == "no rows from 2030 on (need 10)"
+    few = _people(n=36)
+    why, _ = _refused(few, "rd", targets=["income"], at=[("score", 97, None)])
+    assert re.fullmatch(r"only 36 complete rows \(need 40\); (only \d|no) rows? from score = 97 on "
+                        r"\(need 10\)", why)
+
+
+def test_a_group_that_is_too_small_is_told_apart_from_too_few_periods():
+    df = _rents()
+    ash = df[df.town == "Ash"].iloc[:15]
+    small = pd.concat([ash, df[df.town != "Ash"]])
+    ask = dict(targets=["rent"], groups=["town = Ash"])
+    why, _ = _refused(small, "did", at=[("year", 2003, "a law")], **ask)
+    assert why.startswith("only 15 rows with town = Ash (need 16)") and "shared" not in why
+    late = df[(df.town == "Ash") & (df.year >= 2002)].sort_values("year")
+    late = pd.concat([late[late.year == 2002].iloc[:1], late[late.year > 2002].iloc[:14]])
+    why, _ = _refused(pd.concat([late, df[df.town != "Ash"]]), "did", at=[("year", 2003, "a law")],
+                      **ask)
+    assert "; only 1 row with town = Ash before 2003 (need 6)" in why, why
+    short = df[df.year >= 2006]
+    why, _ = _refused(short, "did", at=[("year", 2010, "a law")], **ask)
+    assert why == "only 9 periods with rows of both sides (need 10)"
+    why, _ = _refused(df, "did", at=[("year", 2013, "a law")], **ask)
+    assert why == "only 2 periods from 2013 on (need 4)"
+
+
+def test_too_few_rows_to_count_are_told_apart_from_too_few_dates():
+    df = _entries(n=36)
+    why, _ = _refused(df, "arrivals", at=[("registered", "2012-05-01", "a law")])
+    assert why == "only 36 rows (need 50)"
+    same = pd.DataFrame({"registered": np.repeat(pd.date_range("2010-01-05", periods=12, freq="MS"),
+                                                 9), "size": np.arange(108.0) % 7})
+    why, _ = _refused(same, "arrivals", at=[("registered", "2010-08-01", "a law")])
+    assert why == "only 12 different values of registered (need 15)"
+
+
+def test_steps_in_which_rows_are_counted_are_not_called_rows():
+    """68 rows lie at 20 steps of a scale: the steps are too few on one side, not the rows."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"score": np.r_[rng.uniform(0, 90, 60), rng.uniform(90, 100, 8)].round(1),
+                       "x": rng.normal(size=68)})
+    why, _ = _refused(df, "density", at=[("score", 93, "a line")])
+    assert re.fullmatch(r"rows are counted per [\d.]+ units of score, and only [1-4] of these steps "
+                        r"lies? from score = 93 on \(need 5\)", why)
+
+
+def test_too_few_units_for_a_policy():
+    one = dict(targets=["shops"], groups=["law"])
+    why, notes = _refused(_shops(units=8, with_it=1), "policy", **one)
+    assert why == "only 7 other units (town) could have had law instead (need 9)"
+    assert notes[-1] == f"no answer for shops once law switches on: {why}"
+    why, _ = _refused(_shops(units=4, with_it=2), "policy", **one)
+    assert why == "only 4 units (town) (need 5)"
+
+
+def test_too_few_rows_in_one_of_four_cells_or_with_one_setting():
+    df = _houses()
+    near = (df.near == "yes") & (df.year == 1981)
+    few = df[~near | (near.cumsum() <= 5)]
+    why, _ = _refused(few, "waves", targets=["price"], groups=["near"])
+    assert why == "only 5 rows with near in 1981 (need 8)"
+    lot = _lottery()
+    lot = lot[(lot.treat == 0) | (lot.treat.cumsum() <= 3)]
+    why, _ = _refused(lot, "trial", targets=["pay"], assigned=["treat"])
+    assert why == "only 3 rows with treat = yes (need 5)"
+
+
+def test_with_one_unit_p_has_a_floor():
+    """One town of eleven has the law: even the largest change of all comes up once in eleven."""
+    r = sweep(_shops(effect=30.0, units=11, with_it=1), designs=["policy"], targets=["shops"],
+              groups=["law"], fdr=1.0, replicas=99)
+    f = r.findings[0]
+    assert f.test.p_value == pytest.approx(1 / 11) and not f.test.clear
+    assert "in 1 of 11 units (town), first in 2006. With so few units p cannot fall below 1/11, " \
+           "however large the change is." in f.sentence
+    # with more units nothing needs to be said
+    assert "cannot fall below" not in _ask("policy").findings[0].sentence
+
+
+def test_a_run_says_which_named_questions_it_could_not_answer():
+    """Without any restriction: one line if nothing at all can be said about the date."""
+    df = _births().iloc[:18].assign(deaths=lambda d: d.births.to_numpy()[::-1] + d.year % 3)
+    r = sweep(df, at=[("year", 1974, "a law")], search=False, replicas=99)
+    told = [n for n in r.notes if n.startswith("no answer")]
+    assert told == ["no answer at year = 1974 (a law): only 18 complete rows (need 20); only 4 "
+                    "rows from 1974 on (need 10) (its); only 18 rows (need 50) (arrivals)"]
+    assert r.unanswered == told
+    more = sweep(_births().assign(deaths=lambda d: d.births.to_numpy()[::-1]), search=False,
+                 at=[("year", 1990, "a law")], replicas=99)
+    assert not more.unanswered  # the number of rows cannot be tested, but nobody asked for it
+
+
+def test_the_command_line_says_what_it_could_not_answer(tmp_path):
+    from typer.testing import CliRunner
+
+    from natex.cli import app
+
+    _births().iloc[:18].to_csv(tmp_path / "births.csv", index=False)
+    done = CliRunner().invoke(app, [
+        "sweep", str(tmp_path / "births.csv"), "--at", "year=1974=a law", "--outcome", "births",
+        "--out", str(tmp_path / "out")])
+    said = " ".join(done.output.split())
+    assert done.exit_code == 0, said
+    assert ("no answer for births at year = 1974 (a law): only 18 complete rows (need 20); only 4 "
+            "rows from 1974 on (need 10)") in said
+
+
+def test_something_is_missing_exactly_where_a_question_is_refused():
+    """The conditions are looked at twice, by the test and in words: both have to agree."""
+    from natex.sweep.refusals import _counted, _curve, _group
+
+    rng, seen = np.random.default_rng(0), {True: 0, False: 0}
+
+    def agree(df, design, running, target, look, at, group=None):
+        table = build_table(df)
+        if group is not None and group not in table:
+            return
+        job = Job(design, running, (target,), group, at=at, label="a law", named=True)
+        for t in run_job(table, job, rng, replicas=9):
+            if t.kind != "pile":  # these say themselves what is missing
+                lacks = look(table, replace(t, named=at))
+                assert bool(lacks) == (t.reason is not None), (design, len(df), at, t.reason, lacks)
+                seen[bool(lacks)] += 1
+    for n in (15, 20, 24, 45):
+        series = pd.DataFrame({"year": np.arange(2000, 2000 + n), "births": rng.normal(size=n)})
+        for after in (3, 9, 11, 15, 33):
+            agree(series, "its", "year", "births", _curve, 2000.0 + after)
+    for n in (30, 60, 300):
+        cloud = pd.DataFrame({"score": rng.uniform(0, 100, n), "y": rng.normal(size=n)})
+        for at in (5.0, 20.0, 60.0, 99.0):
+            agree(cloud, "rd", "score", "y", _curve, at)
+            agree(cloud, "density", "score", ROWS, _counted, at)
+        day = pd.Timestamp("2010-01-01") + pd.to_timedelta(rng.integers(0, 1460, n), "D")
+        for at in (2010.1, 2010.5, 2012.0, 2013.8):
+            agree(cloud.assign(day=day), "arrivals", "day", ROWS, _counted, at)
+    for n in (60, 150, 600):
+        for years in (9, 11, 25, 80):
+            towns = pd.DataFrame({"town": rng.choice(list("ABCDEF"), n), "rent": rng.normal(size=n),
+                                  "year": 1950 + rng.integers(0, years, n)})
+            for after in (2, 4, 6, 12):
+                agree(towns, "did", "year", "rent", _group, 1950.0 + after, "town = A")
+    assert min(seen.values()) >= 30
