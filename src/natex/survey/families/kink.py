@@ -39,13 +39,13 @@ from natex.survey.families.common import (
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep.breaks import bin_series, scan_breaks
 from natex.sweep.columns import ColumnTable, Panel, Variable, build_table, format_number
-from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, relations, run_job
+from natex.sweep.designs import Job, Test, benjamini_hochberg, relations, run_job
 from natex.sweep.findings import Effect, Finding, examine
 from natex.sweep.local import LocalFit, local_fit, with_control
 from natex.sweep.runner import sweep
+from natex.validate.density import RowJump, row_jump
 
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
-SORTED = 0.01  # a jump in the number of rows this clear means that rows chose their side
 ABRUPT = 0.10  # a steep but smooth curve must fit worse than a bend, at this level, along time
 SURE = 3.0  # two slopes differ for sure when they are this many standard errors apart
 FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
@@ -154,7 +154,7 @@ class _Point:
     table: ColumnTable  # its running variable is blank beyond the neighbouring named cutoffs
     close: list[float]  # named cutoffs too near to be told apart from this one
     problem: str | None = None  # why nothing can be said
-    sorting: float = NAN  # p-value of a jump in the number of rows (measured variables only)
+    sorting: RowJump | None = None  # did rows choose their side? (measured variables only)
     rules: set[str] = field(default_factory=set)  # columns that follow the running variable
     fixed: list[str] = field(default_factory=list)  # columns that are neither outcome nor policy
     policy: _Policy | None = None  # the first stage
@@ -246,7 +246,7 @@ def _point(
             p.problem = (f"its rows come from only {n} values of {table.panel.unit}, too few to "
                          "tell a change from differences between them")
     if not p.serial:
-        p.sorting = run_job(p.table, Job("density", p.running.key, (ROWS,), at=c), rng)[0].p_value
+        p.sorting = row_jump(p.running.values, c, rng, unit)
     return p
 
 
@@ -501,9 +501,11 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
         return "null", f"but {better}"
     if f is not None and _echo(point, t, rng):  # two free lines have taken a jump out already
         return "null", f"but it is gone once the clearer change in {t.target} there is taken out"
-    if point.sorting <= SORTED:
-        return "null", (f"but the number of rows jumps there too (p = {point.sorting:.2g}): rows "
-                        "may have chosen their side")
+    rows = point.sorting
+    if rows is not None and rows.passed is False:
+        return "null", (f"but the number of rows jumps there too ({rows.ratio:.2g} just above for "
+                        f"each one just below, p = {rows.p_value:.2g}): rows may have chosen "
+                        "their side")
     date = _happened_in(a, rng)
     if date is not None:
         return "null", (f"but {t.target} changes in {date}, and nothing is left at the named point "
@@ -535,8 +537,11 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
                        f"unless {other} is a result of the policy as well")
     if policy is not None and (policy.kind, t.kind) == ("kink", "jump"):
         against.append(f"{policy.column} only bends there, which cannot make {t.target} jump")
-    return "credible", ("against it: " + "; ".join(against) if against
-                        else "no check speaks against it")
+    said = "against it: " + "; ".join(against) if against else "no check speaks against it"
+    if rows is not None and rows.passed is None:
+        said += "; whether rows chose their side cannot be judged: " + (
+            rows.note or "too few rows to notice if their number doubled there")
+    return "credible", said
 
 
 # ---------------------------------------------------------------------------------------
@@ -689,7 +694,8 @@ def _verdict(points: list[_Point], answers: list[_Answer]) -> tuple[str, str]:
         f"{f' and {len(names) - 5} more' if len(names) > 5 else ''}: tested for a jump and for a "
         f"bend, smallest corrected p = {min(a.q for a in done):.2g})")
     usable = next((p for p in points if p.problem is None and p.policy is not None
-                   and p.policy.kind is not None and not p.sorting <= SORTED), None)
+                   and p.policy.kind is not None
+                   and (p.sorting is None or p.sorting.passed is not False)), None)
     if usable is not None:
         first = f"{usable.where} {usable.policy.words}"
         return "design", (f"{first}. {head.sentence}" if head is not None and head.changed
@@ -779,7 +785,8 @@ def run_kink(
         "reason": p.problem or (a.sentence if a is not None and a.changed else
                                 "no outcome clearly changes"),
         "policy": None if p.policy is None else p.policy.words,
-        "not_outcomes": untested | p.left_out, "rows_jump_p": p.sorting,
+        "not_outcomes": untested | p.left_out,
+        "rows_jump_p": NAN if p.sorting is None else p.sorting.p_value,
     } for p, a in zip(points, best.values())}
     diagnostics["tests"] = [a.row() for a in answers]
     artifacts["cutoffs"] = [a.drawing() for a in answers
