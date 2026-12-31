@@ -47,8 +47,9 @@ with the reason. `designs.plan` then writes down every question:
 
 **Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
 measurement. A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the
-yes/no column that it stands for. A limit that moves, such as a drinking age of 18, then 21,
-becomes "minage rises". A yes/no column is a law where the units are places (states, counties,
+yes/no column that it stands for. If only the year of its start is recorded, `first.treat = 2004`
+in all rows of a county, it becomes `first.treat = reached`. A limit that moves, such as a
+drinking age of 18, then 21, becomes "minage rises". A yes/no column is a law where the units are places (states, counties,
 countries) and at most one step in seven changes it; people and firms also choose such things
 for themselves. All of these are treatments for the `policy` design and never outcomes, and
 they are no groups for `did`: a group is made of units that belong to it all the time.

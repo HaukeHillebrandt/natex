@@ -787,9 +787,18 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
     return made
 
 
-def clock_parts(names: Collection[str]) -> set[str]:
-    """The columns that make up joined clocks: a month of the year is no unit and no group."""
-    return {part for name in names for part in str(name).split(" + ") if " + " in str(name)}
+def start_dates(df: pd.DataFrame) -> dict[str, str]:
+    """Numbers that say when something starts in each unit -> the yes/no column made from
+    them, "first.treat = reached" (see :func:`natex.data.units.started`)."""
+    return {str(c): made for c in df.columns if (made := f"{c} = reached") in df.columns
+            and pd.api.types.is_numeric_dtype(df[c])}
+
+
+def clock_parts(df: pd.DataFrame) -> set[str]:
+    """Columns that only help to tell the time: a year and its month next to "year + month",
+    and the date at which something starts. None is a unit, a group or an outcome."""
+    joined = [str(c).split(" + ") for c in df.columns if " + " in str(c)]
+    return {*start_dates(df), *(part for parts in joined for part in parts)}
 
 
 def measured(df: pd.DataFrame) -> dict[str, np.ndarray]:
@@ -809,14 +818,19 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     which texts stand for no value ("'..' in gdp" is "missing"). Names, categories and free
     text stay as they are.
 
-    Columns are added at the end: one clock for a year and a month column ("year + month"),
-    and yes/no columns for the frequent values of categories ("tier = gold", see
-    :mod:`natex.data.levels`). Reading a frame twice changes nothing.
+    Columns are added at the end: one clock for a year and a month column ("year + month"), a
+    yes/no column for the date at which something starts in each unit ("first.treat = reached",
+    see :func:`natex.data.units.started`), and yes/no columns for the frequent values of
+    categories ("tier = gold", see :mod:`natex.data.levels`). Reading a frame twice changes
+    nothing.
     """
+    from natex.data.units import started  # that module imports this one
+
     df = plain_columns(df)
     out = df.copy()
     read_as: dict[str, str] = {}
     categories: dict[str, pd.Series] = {}
+    two_numbers: dict[str, np.ndarray] = {}
     comma = decimal_comma(df)
     for name in df.columns:
         s = blanks_missing(df[name])
@@ -847,6 +861,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
                 and not is_calendar_counter(name, x):
             out[name] = np.where(np.isfinite(x), (x == values[1]).astype(float), np.nan)
             read_as[str(name)] = f"{values[1]:g} counts as 1, {values[0]:g} as 0"
+            two_numbers[str(name)] = x  # 0 and 2004: never, and since 2004
     gaps: dict[str, list[str]] = {}
     for name in df.columns:
         lost = pd.isna(categories.get(str(name), out[name])).to_numpy() & df[name].notna().to_numpy()
@@ -856,6 +871,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     read_as |= {f"{cell!r} in {any_of(where)}": "missing" for cell, where in gaps.items()}
     for name, clock in joined_clocks(out).items():
         out[name], read_as[name] = clock, "date"
+    out = out.assign(**started(out.assign(**two_numbers)))
     names = [str(c) for c in out.columns]
     return out.assign(**level_flags(categories, names, measured(out))), read_as
 

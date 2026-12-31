@@ -41,9 +41,10 @@ from natex.data.parse import (
     parse_dates,
     parse_numbers,
     plain_columns,
+    start_dates,
     yes_no,
 )
-from natex.data.units import PER_CELL, find_panels
+from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
@@ -571,8 +572,10 @@ def build_table(
             add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level,
                          outcome=not coded))
 
-    clocks = {v.source: v.values for v in table.of_kind("time")}
-    for name, clock in joined_clocks(df.drop(columns=list(ignore)).assign(**clocks)).items():
+    dated = df.drop(columns=list(ignore)).assign(
+        **{v.source: v.values for v in table.of_kind("time")})
+    clocks = joined_clocks(dated)
+    for name, clock in clocks.items():
         add(Variable(name, name, "time", clock, "date"))
         for part in name.split(" + ")[1:]:
             if table.categories.pop(part, None) is not None:  # January is no group of rows
@@ -581,6 +584,13 @@ def build_table(
             for v in table.variables:
                 if v.source == part and v.kind == "time":
                     v.kind = "numeric"  # the month of the year comes round again
+    starts = started(dated.assign(**clocks))
+    for name, on in starts.items():
+        add(Variable(name, name, "binary", on, "flag"))
+    df = df.assign(**starts)
+    for date, name in start_dates(dated.assign(**starts)).items():
+        table.variables = [v for v in table.variables if v.source != date]
+        table.skipped[date] = f"the date at which something starts, read as {name}"
     _one_clock(table)
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():

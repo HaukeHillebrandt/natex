@@ -20,6 +20,7 @@ from natex.data.parse import (
     is_unit_number,
     measured,
     one_is_later,
+    start_dates,
     tells_age,
     typed_frame,
 )
@@ -181,7 +182,8 @@ def profile(df: pd.DataFrame) -> IntakeProfile:
 def describe(df: pd.DataFrame) -> IntakeProfile:
     """:func:`profile` of a frame that ``typed_frame`` has read: adds no columns to it."""
     names = [str(c) for c in df.columns]
-    part_of_year = {part for name in names for part in name.split(" + ")[1:]}
+    starts = start_dates(df)  # they say who belongs together, and measure nothing
+    no_clock = {*starts, *(part for name in names for part in name.split(" + ")[1:])}
     cols: list[ColumnProfile] = []
     numbers: dict[str, np.ndarray] = {}
     for name in names:
@@ -192,7 +194,7 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
         x = numbers.get(name, np.zeros(0))
         uniq, missing = int(s.nunique(dropna=True)), float(s.isna().mean())
         source = made_from(name, names)
-        periods = source is not None and later(df[source].dropna().unique()) is not None
+        periods = source not in (None, *numbers) and later(df[source].dropna().unique()) is not None
         cols.append(
             ColumnProfile(
                 name=name,
@@ -201,9 +203,9 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
                 missing_frac=missing,
                 is_numeric=bool(numeric),
                 is_binary=bool(numeric and uniq <= 2 and set(s.dropna().unique()) <= {0, 1}),
-                is_time_like=bool(numeric and name not in part_of_year
+                is_time_like=bool(numeric and name not in no_clock
                                   and (periods or is_calendar_counter(name, x))),
-                is_code=bool(numeric and is_code(name, x)),
+                is_code=bool(numeric and (name in starts or is_code(name, x))),
                 made_from=source,
                 counts_rows=bool(numeric and counts_rows(x)),
             )
@@ -218,8 +220,10 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
     units = {p.unit for p in panels}
     for c in (by[unit] for unit in units):
         c.is_code |= c.is_numeric and is_unit_number(c.name, numbers[c.name])
-    two = [c for c in cols if c.is_binary and c.n_unique == 2 and not c.is_time_like]
-    levels = [c.name for c in two if c.made_from and by[c.made_from].n_unique > 2]
+    two = [c for c in cols
+           if c.is_binary and c.n_unique == 2 and not c.is_time_like and c.name not in starts]
+    levels = [c.name for c in two if c.name not in starts.values()
+              and c.made_from and by[c.made_from].n_unique > 2]
     again = _told_before(cols, two, numbers)
     seen = {p.time for p in panels if p.per_cell <= PER_CELL}  # not the year of birth of a person
     for c in cols:
@@ -240,7 +244,9 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
             by[name].made_from in units or by[by[name].made_from].cut_from)],
         not_scanned=_not_scanned(df, cols, units, again) | {
             name: f"rises or falls with {t}, so a jump along it is a jump in time"
-            for name, t in trends.items()},
+            for name, t in trends.items()} | {
+            name: "the date at which something starts, used as the yes/no column "
+            + again.get(reached, reached) for name, reached in starts.items()},
     )
 
 

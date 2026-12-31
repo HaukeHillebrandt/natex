@@ -161,7 +161,7 @@ def _names(
     for c in df.columns:
         if c != time and (not pd.api.types.is_numeric_dtype(df[c]) or c in codes or is_id(c)):
             known.append(c)
-    months = clock_parts(df.columns)  # and quarters: parts of the date, not places
+    months = clock_parts(df)  # and quarters: parts of the date, not places
     return [c for c in dict.fromkeys(known) if c in df.columns and c not in {time, *months}]
 
 
@@ -268,7 +268,7 @@ def read_setting(
     compared = {*best.units, *(p.column for p in r.policies)}
     fixed = {*(c for c in r.roles if c not in r.take_up), *compared} - {
         c for c in r.answers if compared - {c}}
-    fixed |= {best.time, *clock_parts(df.columns)}
+    fixed |= {best.time, *clock_parts(df)}
     best.outcomes = [c for c in outcome_columns(intake, df, declared, exclude=fixed)
                      if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 1]
     if not declared.outcomes:
