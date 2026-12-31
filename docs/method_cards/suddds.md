@@ -400,7 +400,9 @@ crowd in few values of a coarser column, half of the effect must also be left be
 same value (`same group`): a boom in the whole South is not the law of some of its states. If every
 unit adopts sooner or later, nobody is left to drift away from, and a drift that all share does no
 harm. Then the question is whether early adopters drift away from late ones. Three answers each:
-passed, failed, not computable.
+passed, failed, not computable. Whether a drift is more than chance is judged by re-assigning the
+policy in data from which its estimated effect was removed. Without a drift the check speaks up in
+3 to 7 of 100 tables, however large the effect.
 
 | Verdict | When |
 |---|---|
