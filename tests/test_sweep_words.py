@@ -1264,3 +1264,141 @@ def test_a_named_number_is_printed_and_drawn_as_it_was_named():
     fig = _drawn(r.table, f)
     line = next(ln for ln in fig.axes[0].lines if ln.get_transform() != fig.axes[0].transData)
     assert "59.5" in _texts(fig) and line.get_xdata()[0] == 59.5
+
+
+# ---------------------------------------------------------------------------------------
+# the panels beside the main picture
+# ---------------------------------------------------------------------------------------
+
+
+def _panels(fig):
+    """What the panels of a figure are called."""
+    return [" ".join(ax.get_title(loc="left").split()) for ax in fig.axes]
+
+
+def _level_line(ax):
+    """Where the line of "this one" runs."""
+    return next(line.get_ydata()[0] for line in ax.lines if line.get_xdata()[-1] == 1 and
+                np.ptp(line.get_ydata()) == 0 and line.get_linewidth() == 2)
+
+
+def _late_rise(per_year=140.0, seed=1, log=False):
+    """Newcomers per month: the same number for ten years, then more every month."""
+    rng = np.random.default_rng(seed)
+    month = pd.date_range("2006-01-01", periods=132, freq="MS")
+    more = np.clip(np.arange(132) - 113, 0, None) * per_year / 12
+    many = 125 + more + rng.normal(0, 12, 132)
+    return pd.DataFrame({"month": month, "newcomers": np.log10(many) if log else many})
+
+
+def test_a_panel_with_nothing_to_show_is_left_out():
+    """A policy has no window of rows whose width could be another one."""
+    r = _ask("policy", effect=5.0)
+    assert _panels(_drawn(r.table, r.findings[0], "support")) == [
+        "Same estimate for 299 random assignments of the policy"]
+    r = _ask("its", effect=20.0)
+    f = r.findings[0]
+    assert _panels(_drawn(r.table, f, "support")) == [
+        "Same estimate at 27 other dates", "Same estimate with other window widths"]
+    alone = replace(f, evidence=f.evidence | {"placebo": np.zeros(0)})
+    assert _panels(_drawn(r.table, alone, "support")) == ["Same estimate with other window widths"]
+    neither = replace(f, evidence=f.evidence | {"placebo": np.zeros(0), "widths": {}})
+    assert _drawn(r.table, neither, "support") is None
+
+
+@pytest.mark.parametrize("name, title", [
+    ("did", "Same estimate for 4 other groups, same date"),
+    ("trial", "Same estimate in 4,990 other draws of the lot"),
+    ("rd", "Same estimate at 40 other cutoffs"),
+    ("arrivals", "Same estimate at 23 other dates, as a factor")])
+def test_what_an_effect_is_compared_with_is_named_in_one_phrase(name, title):
+    r = _ask(name, effect=QUESTIONS[name][3])
+    assert _panels(_drawn(r.table, r.findings[0], "support"))[0] == title
+
+
+def test_a_lottery_without_an_effect_shows_what_it_leaves_open():
+    """The lot is not drawn again when nothing is to be explained. The panel then said that
+    there is nothing to compare with."""
+    r = _ask("trial")
+    f = r.findings[0]
+    fig = _drawn(r.table, f)
+    assert f.evidence["placebo"].size == 0 and _drawn(r.table, f, "support") is None
+    assert _panels(fig)[1] == "Difference and its 95% interval"
+    assert "nothing to compare with" not in _texts(fig)
+    side, (low, high) = fig.axes[1], f.effect.ci
+    assert side.get_ylim()[0] < low < 0 < high < side.get_ylim()[1]
+    assert any(np.array_equal(line.get_ydata(), [low, high]) for line in side.lines)
+
+
+def test_a_bend_that_was_measured_in_two_ways_has_both_sizes_in_the_panel():
+    """The size in the text comes from a curve through the whole series. At other dates two
+    straight lines have to do, so the one at the named date is measured again like them."""
+    df = _late_rise()
+    r = sweep(df, designs=["its"], targets=["newcomers"], search=False, fdr=1.0, replicas=99,
+              at=[("month", "2015-06-01", "a tool")])
+    f = r.findings[0]
+    own, told = f.evidence["placebo_own"], f.effect.estimate
+    assert f.test.kind == "kink" and f.test.clear and abs(own / told - 1) > 0.05
+    fig = _drawn(r.table, f)
+    assert _level_line(fig.axes[1]) == pytest.approx(own)
+    assert fig.axes[1].get_ylabel() == "change of slope per year"
+    said = (f"All are measured with two straight lines close by. This one is then +{own:.0f} and "
+            f"not +{told:.0f} per year.")
+    assert said in _texts(fig), _texts(fig)
+    more = _drawn(r.table, f, "support")
+    assert said in _texts(more)
+    assert _panels(more) == [
+        f"Same estimate at {f.evidence['placebo'].size} other dates: change of slope per year",
+        "Two straight lines in other windows"]
+    assert [t.get_text() for t in more.axes[1].get_yticklabels()] == [
+        "50%", "75%", "in the text", "150%", "200%"]
+
+
+def test_a_jump_that_was_measured_in_a_narrower_window_says_so():
+    r = _ask("its")
+    f = r.findings[0]
+    own, told = f.evidence["placebo_own"], f.effect.estimate
+    assert (f"All are measured closer to the point. This one is then {own:.1f} higher and not "
+            f"{told:.1f} higher.") in " ".join(_texts(_drawn(r.table, f, "support")))
+    same = replace(f, evidence=f.evidence | {"placebo_own": told})
+    assert not any("All are" in t for t in _texts(_drawn(r.table, same, "support")))
+
+
+def test_numbers_of_rows_are_compared_in_the_units_of_the_sentence():
+    """They are compared on the scale of their square roots, where 8.07 is no number of rows."""
+    r = _ask("arrivals", effect=0.8)
+    f = r.findings[0]
+    size, low, high = map(float, re.search(
+        r"\(([\d.]+) times as many; 95% interval ([\d.]+)x to ([\d.]+)x\)", f.sentence).groups())
+    fig = _drawn(r.table, f, "support")
+    again = re.search(r"This one is then ([\d.]+) times as many and not ([\d.]+) times as many",
+                      " ".join(_texts(fig)))
+    assert again and float(again[2]) == size and 0.5 * size < float(again[1]) < 2 * size
+    side = fig.axes[1]
+    ends = next(line.get_xdata() for line in side.lines if line.get_linestyle() == "-"
+                and np.ptp(line.get_xdata()) > 0)
+    assert 10 ** np.asarray(ends) == pytest.approx([low, high], rel=0.02)
+    here = next(line.get_xdata()[0] for line in side.lines if line.get_marker() == "o"
+                and line.get_ydata()[0] == 2)
+    assert 10**here == pytest.approx(size, rel=0.02)
+    assert any(t.get_text() == "×10" for t in side.get_xticklabels())
+
+
+def test_slopes_are_compared_in_the_steps_of_the_sentence():
+    """Per 10 points of a score, per year for a count, and as a factor for logarithms."""
+    score = _people().assign(income=lambda d: 20 + 0.1 * d.score + 0.5 * np.clip(
+        d.score - 60, 0, None) + np.random.default_rng(3).normal(0, 2, len(d)))
+    logs = _late_rise(per_year=900.0, log=True).rename(columns={"newcomers": "log10_newcomers"})
+    for df, job, unit in (
+            (score, Job("rd", "score", ("income",), at=60.0),
+             "change of slope per 10 units of score"),
+            (logs, Job("its", "month", ("log10_newcomers",), at=2015.415),
+             "change of slope per year, as a factor")):
+        table = build_table(df)
+        bend = next(t for t in run_job(table, job, np.random.default_rng(0), replicas=99)
+                    if t.kind == "kink")
+        f = examine(table, bend, np.random.default_rng(0))
+        side = _drawn(table, f).axes[1]
+        assert side.get_ylabel() == unit
+        times = 10 if "score" in unit else 1
+        assert _level_line(side) == pytest.approx(times * f.evidence["placebo_own"])

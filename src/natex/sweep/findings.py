@@ -939,6 +939,45 @@ def _on_a_scale(table: ColumnTable, f: Finding) -> Effect:
                    percent_ci=(percent(e.ci[0]), percent(e.ci[1])))
 
 
+def by_a_curve(t: Test) -> bool:
+    """Is the size in the sentence that of a curve with a bend (see ``measure``)? All others are
+    those of two straight lines, or of averages."""
+    return t.kind == "kink" and t.design in ("rd", "its")
+
+
+def as_told(f: Finding, elsewhere: bool = False):
+    """(function, per) for pictures that compare one estimate with others. The function puts an
+    estimate into the units of the sentence, ``per`` says for which step a slope is told. A
+    number of rows becomes the logarithm of a ratio, as in a column on a logarithmic scale.
+    ``elsewhere``: for the estimates at other points, which may have been measured in other steps.
+    """
+    if f.test.kind == "kink":
+        step, per = f.evidence.get("pace", (1.0, ""))
+        step, per = f.evidence.get("pace_elsewhere", (step, per)) if elsewhere else (step, per)
+        return (lambda d: step * np.asarray(d, dtype=float)), per
+    if "counts" in f.evidence:
+        return (lambda d: np.log10([_times(None, f.effect, q) for q in np.ravel(d)])), ""
+    return (lambda d: np.asarray(d, dtype=float)), ""
+
+
+def measured_again(f: Finding, v: Variable | None) -> str:
+    """Why an effect lies elsewhere among those at other points than the sentence says: there is
+    less room around these, and a bend is measured there with two straight lines."""
+    own, told = f.evidence.get("placebo_own", float("nan")), f.effect.estimate
+    if not np.isfinite(own):
+        return ""
+    if f.test.kind == "kink":
+        (here, step), (there, per) = as_told(f, elsewhere=True), as_told(f)
+        own, told = _steepness(v, float(here(own))), f"{_steepness(v, float(there(told)))} {per}"
+        own += f" {step}" if step != per or f"{own} {per}" == told else ""
+    else:
+        v = None if "counts" in f.evidence else v  # numbers of rows are no column of the table
+        own, told = _amount(v, f.effect, own), _amount(v, f.effect, told)
+    how = "with two straight lines close by" if by_a_curve(f.test) else "closer to the point"
+    return "" if own == told else (
+        f"All are measured {how}. This one is then {own} and not {told}.")
+
+
 def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool) -> Finding:
     r = table[test.running]
     if test.design == "policy":
@@ -976,12 +1015,14 @@ def _along(
     fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho)
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
-    fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
+    fake, pace = placebo_cutoffs(sx, sy, c, t.kind, h, **series), _pace(r, h)
     if t.kind == "kink" and r.transform == "log10":  # 60% of a wage is a curve on a log scale
         units, cut = 10.0**sx, 10.0**c
         wide = local_fit(units, sy, cut, "kink", **series).bandwidth
-        fake = min(fake, placebo_cutoffs(units, sy, cut, "kink", wide, **series),
+        fake = min(fake, plain := placebo_cutoffs(units, sy, cut, "kink", wide, **series),
                    key=lambda p: p.share if np.isfinite(p.share) else np.inf)
+        if fake is plain:
+            pace = _pace(replace(r, values=10.0**r.values, transform="identity"), wide)
     held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
@@ -1049,6 +1090,7 @@ def _along(
     return Finding(t, e, checks, grade_of(checks, comparison=alike), headline,
                    " ".join(sentence.split()), assumption, comparison=alike,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
+                             "pace": _pace(r, h), "pace_elsewhere": pace,
                              "widths": width.estimates | {1.0: e.estimate},
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
@@ -1243,7 +1285,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "parallel": gap.parallel, "gap_line": gap.line, "values": v,
-                             "season": v.season})
+                             "season": v.season, "pace": _pace(r)})
 
 
 def _subset(s: GroupSeries, m: np.ndarray) -> GroupSeries:
@@ -1251,9 +1293,14 @@ def _subset(s: GroupSeries, m: np.ndarray) -> GroupSeries:
         "center", "start", "end", "treated", "control", "n_treated", "n_control")})
 
 
+def _in_one_step(level: float) -> float:
+    """How many rows one step on the scale of ``counts`` is, near ``level``."""
+    return max(level, 0.0) / 2
+
+
 def _in_rows(e: Effect, level: float) -> Effect:
     """Slopes of a count in rows per unit of time, near ``level`` on the scale of ``counts``."""
-    each = max(level, 0.0) / 2  # how many rows one step on that scale is
+    each = _in_one_step(level)
     return replace(e, estimate=each * e.estimate, se=each * e.se, left=each * e.left,
                    right=each * e.right, ci=(each * e.ci[0], each * e.ci[1]))
 
@@ -1314,11 +1361,13 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         f"{capitalized(rows)} pile up on one side of a point when someone responds to it, or when "
         "values are rounded."
     )
+    step, per = _pace(r)
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
-                   assumption, comparison=False, evidence={"placebo": fake.effects, "placebo_own": fake.own,
-                                         "widths": width.estimates, "edges": edges, "counts": z,
-                                         "season": season,
-                                         "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+                   assumption, comparison=False,
+                   evidence={"placebo": fake.effects, "placebo_own": fake.own,
+                             "widths": width.estimates, "edges": edges, "counts": z,
+                             "season": season, "pace": (step * _in_one_step(fit.lines[0][0]), per),
+                             "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 
 COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special
@@ -1579,7 +1628,8 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
     return Finding(t, eff, checks, grade_of(checks, comparison=True),
                    _title(t, f"A {way} {here}", f"change {here}"), sentence, assumption,
                    evidence={"placebo": c.placebo, "trial": c, "arms": arms,
-                             "beside": ("drawn again at random", "The same difference by luck")})
+                             "beside": ("drawn again at random", "The same difference by luck")
+                             if c.placebo.size else ("", "Difference and its 95% interval")})
 
 
 def _alike(table: ColumnTable, arms: Arms, v: Variable, rng: np.random.Generator) -> Check:
