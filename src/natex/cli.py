@@ -687,7 +687,8 @@ def discover(
     q: int = typer.Option(99, help="randomization replicas"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
     degree: int = typer.Option(
-        1, help="background polynomial degree of the treatment model (did, lord3)"
+        None, help="background polynomial degree of the treatment model (did, lord3); default 1, "
+                   "and 0 for a yes/no treatment in did, which moves by a step only"
     ),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
                                 help="coarse-to-fine scan of large tables (--design lord3)"),
@@ -803,6 +804,7 @@ def discover(
             fallback_inference=fallback,
         )
         return
+    degree = 1 if degree is None else degree
     ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
@@ -1592,7 +1594,7 @@ def _discover_did(
     covariates: str | None,
     q: int,
     seed: int,
-    degree: int,
+    degree: int | None,
     time: str | None,
     unit: str | None,
     bins: int,
@@ -1628,6 +1630,8 @@ def _discover_did(
     )
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
+    if degree is None:  # as in natex.discover: a trend would take part of a yes/no step away
+        degree = 0 if ds.treatment_is_binary else 1
     panel = build_panel(ds, bins=bins)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's
     # Gaussian profile GLR on binary treatments — resolve the default

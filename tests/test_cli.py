@@ -652,6 +652,27 @@ def test_discover_did_is_not_stopped_by_a_column_that_tells_the_period(group, co
     assert did["effects"]["dd"]["tau"] == pytest.approx(3.0, abs=1.0)
 
 
+@pytest.mark.parametrize("column, given, degree", [
+    ("law", [], 0), ("dose", [], 1), ("law", ["--degree", "1"], 1), ("dose", ["--degree", "0"], 0)])
+def test_discover_did_fits_no_trend_to_a_yes_no_treatment(column, given, degree, tmp_path):
+    """A yes/no policy moves only by the step that is searched. The command fitted a trend as
+    well, unlike natex.discover and the survey, which takes part of the step away."""
+    rng, csv, out = np.random.default_rng(0), tmp_path / "laws.csv", tmp_path / "out"
+    state, year = np.repeat(np.arange(12), 16), np.tile(np.arange(2001, 2017), 12)
+    share = 0.05 + 0.9 * ((state < 3) & (year >= 2009))
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year,
+                  "law": (rng.random(192) < share) * 1,
+                  "dose": 9 * share + rng.normal(size=192)}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", column, "--covariates", "state",
+        "--time", "year", "--unit", "state", "--q", "4", "--out", str(out), *given])
+    assert result.exit_code == 0, result.output
+    results = json.loads((out / "results.json").read_text())
+    top = results["did"]["discoveries"][0]
+    assert results["params"]["degree"] == degree
+    assert (top["subset_values"], top["t0"]) == ({"state": ["s00", "s01", "s02"]}, 2009)
+
+
 @pytest.mark.parametrize("ends", [False, True])
 def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
     """8 of 24 states start, or end, a law that adds 3. The command and the paper reported -3 for
