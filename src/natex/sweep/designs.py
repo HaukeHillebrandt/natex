@@ -202,6 +202,8 @@ def relations(table: ColumnTable) -> Relations:
     """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
     rel = Relations(apart=_alternatives(table))
     axes = table.of_kind("time", "numeric")
+    ranks = {v.key: _ranks(v.values) for v in table.variables
+             if v.kind != "binary" and np.isfinite(v.values).all()}
     for a in axes:
         for b in table.variables:
             if a is b or a.source == b.source:
@@ -219,7 +221,7 @@ def relations(table: ColumnTable) -> Relations:
                 rel.same.add((a.key, b.key))
                 continue
             if b.kind != "binary":
-                xr, yr = _ranks(x), _ranks(y)
+                xr, yr = (ranks[v.key] if n == table.n else _ranks(v.values[ok]) for v in (a, b))
                 if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999:
                     rel.same.add((a.key, b.key))
                     continue

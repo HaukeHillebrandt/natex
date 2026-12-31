@@ -123,10 +123,16 @@ def straight_lines(
     x, y = x[ok], y[ok]
     if x.size < FEW:
         return None
+    # most columns already fail on 300 rows: they turn round more often than lines and steps can
+    spread, few = float(np.ptp(y)), np.linspace(0, x.size - 1, min(x.size, 300)).astype(int)
+    move = np.diff(y[few[np.argsort(x[few])]])
+    move = move[np.abs(move) > 0.04 * spread]  # by more than rounding explains
+    if np.count_nonzero(np.sign(move[1:]) != np.sign(move[:-1])) > 2 * most:
+        return None
     order = np.argsort(x, kind="stable")
     ux, first = np.unique(x[order], return_index=True)
     low, high = (f.reduceat(y[order], first) for f in (np.minimum, np.maximum))
-    round_x, round_y, spread = _step(x), _step(y), float(np.ptp(y))
+    round_x, round_y = _step(x), _step(y)
     uy, m = (low + high) / 2, ux.size
     if m < 3 * short or np.abs(high - low).max() > 0.01 * spread:
         return None
@@ -168,10 +174,9 @@ def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False) -> list[float
 
     None when y is no such function of x, or a single line (then it is only a copy).
     """
-    if np.unique(y[np.isfinite(x) & np.isfinite(y)]).size < 5:
-        return None
     found = straight_lines(x, y, exact=exact)
-    if found is None or len(found[1]) < 2:
+    if found is None or len(found[1]) < 2 or \
+            np.unique(y[np.isfinite(x) & np.isfinite(y)]).size < 5:
         return None
     ux, lines, _ = found
     out = []
