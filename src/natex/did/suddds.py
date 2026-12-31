@@ -402,7 +402,6 @@ def _exact_search(
             order = seen[np.argsort(C[seen] / B[seen], kind="stable")]
             total = [x[order].sum() for x in (C, B, move, *rows)]
             c, b, mv, n0, n1 = (np.cumsum(x[order])[:-1] for x in (C, B, move, *rows))
-            cost = _log_choose(panel.dim_sizes[0], np.arange(1, order.size))
         else:
             total = [x[seen].sum() for x in (C, B, move, *rows)]
             c, b, mv, n0, n1 = (groups.member[:, seen] @ x[seen] for x in (C, B, move, *rows))
@@ -415,6 +414,8 @@ def _exact_search(
             flip = rest > moved
             fits = (llr > 0.0) & np.where(
                 flip, np.minimum(total[3] - n0, total[4] - n1) >= min_side, fits)
+            size = np.arange(1, order.size)  # units not seen on both sides belong to neither end
+            cost = _log_choose(panel.dim_sizes[0], np.where(flip, order.size - size, size))
         else:
             fits &= moved >= rest
         if not fits.any():
