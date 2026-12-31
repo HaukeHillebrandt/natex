@@ -420,10 +420,9 @@ def apart(
     ``movers`` measures every category by itself next to ``c``, which few rows allow. Here the
     gap between one category and the rest may drift at a steady pace, and all periods count. The
     clearest category comes first; others join if they clearly break the same way against those
-    that are left. The p-value is that of the first one times the number of categories. None when the
-    two sides do not differ, when the smaller change is not less than half of the larger one,
-    when the gap changed course before ``c`` already, or when a category that stays has a break of
-    its own that is as large.
+    that are left. The p-value is that of the first one times the number of categories. None when
+    the smaller change is not less than half of the larger one, when the gap changed course
+    before ``c`` already, or when a category that stays has a break of its own that is as large.
     """
     names = [None if v is None else str(v) for v in labels]
     cat = np.array(names, dtype=object)
@@ -441,14 +440,16 @@ def apart(
     lead = min(first, key=lambda lv: first[lv].p_value)
     p, inside = first[lead].p_value * len(first), [lead]
     while len(inside) < len(first) - 1:
-        rest = [lv for lv in first if lv not in inside]
-        tried = {lv: gap([lv], np.isin(cat, rest))[1] for lv in rest}
+        left = [lv for lv in first if lv not in inside]
+        tried = {lv: gap([lv], np.isin(cat, left))[1] for lv in left}
         joins = {lv: e.p_value for lv, e in tried.items() if e is not None
-                 and e.p_value <= 0.05 / len(rest) and e.estimate * first[lead].estimate > 0}
+                 and e.p_value <= 0.05 / len(left) and e.estimate * first[lead].estimate > 0}
         if not joins:
             break
         inside.append(min(joins, key=joins.get))
     s, e = gap(inside, known)
+    if s is None:  # too few rows are left to compare with
+        return None
     others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho)
     still = [lv for lv in levels if lv not in inside]
     own, rest = e.estimate + others.estimate, others.estimate

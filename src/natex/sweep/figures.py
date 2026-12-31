@@ -37,7 +37,7 @@ from natex.report.style import (
 )
 from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.findings import Finding, cut_words, name_of, policy_words, step_name
+from natex.sweep.findings import Finding, cut_words, name_of, policy_words, step_name, who
 from natex.words import tick_text
 
 DPI = 200
@@ -99,6 +99,30 @@ def format_axis(axis, v: Variable | None, label: str) -> None:
     else:
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
     axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ..."))
+
+
+def change_axis(axis, v: Variable | None) -> str:
+    """Readable ticks for differences in ``v``, and their unit for the title: shares differ in
+    points, and what is drawn on a logarithmic scale by a factor."""
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+    if v is not None and v.kind == "binary":
+        axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(round(100 * x, 1))))
+        return ", in points"
+    if v is None or v.transform != "log10":
+        axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
+        return ""
+    lo, hi = sorted(axis.get_view_interval())
+    if hi - lo < 1:
+        ticks = MaxNLocator(nbins=6).tick_values(10.0**lo, 10.0**hi)
+    else:
+        digits = (1, 2, 5) if hi - lo < 2 else (1, 3) if hi - lo < 4 else (1,)
+        ticks = np.array([m * 10.0**k for k in range(int(np.floor(lo)), int(np.ceil(hi)) + 1)
+                          for m in digits])
+    ticks = np.log10(ticks[ticks > 0])
+    axis.set_ticks(ticks[(ticks >= lo) & (ticks <= hi)])
+    axis.set_major_formatter(FuncFormatter(lambda x, _: f"×{tick_text(float(f'{10.0**x:.3g}'))}"))
+    return ", as a factor"
 
 
 def _measured(v: Variable | str, rows: str = "", season: str | None = None) -> str:
@@ -279,15 +303,18 @@ def _comparable(f: Finding) -> float:
     return float(own) if np.isfinite(own) else f.effect.estimate
 
 
-def _placebo_panel(ax, f: Finding, what: str) -> None:
+def _placebo_panel(ax, f: Finding, what: str, v: Variable | None = None) -> None:
     """The effect among the same effects measured where nothing should happen."""
     names = {"did": "all other groups", "policy": "re-assigned at random"}
     among_others(ax, f.evidence.get("placebo", []), _comparable(f),
-                 names.get(f.test.design, "at other points"), f"The same {what} elsewhere")
+                 names.get(f.test.design, "at other points"), f"The same {what} elsewhere", v)
 
 
-def among_others(ax, others, real: float, label: str, title: str) -> None:
-    """Raincloud of what the same estimate gives elsewhere, and a line at the real one."""
+def among_others(
+    ax, others, real: float, label: str, title: str, v: Variable | None = None,
+) -> None:
+    """Raincloud of what the same estimate gives elsewhere, and a line at the real one; ``v``
+    is the column in which they are differences."""
     fake = np.asarray(others, dtype=float)
     fake = fake[np.isfinite(fake)]
     if fake.size:
@@ -302,7 +329,7 @@ def among_others(ax, others, real: float, label: str, title: str) -> None:
     ax.annotate("this one", (0.98, real), xycoords=("axes fraction", "data"),
                 xytext=(0, 4), textcoords="offset points", ha="right", va="bottom", color=INK,
                 fontsize=9.5, fontweight="bold")
-    ax.set_title(title, loc="left", color=SOFT_INK)
+    ax.set_title(f"{title}{change_axis(ax.yaxis, v)}", loc="left", color=SOFT_INK)
     ax.set_ylabel("")
 
 
@@ -327,11 +354,11 @@ def _draw_did(plt, table, f: Finding):
     dots(ax, s.center[after], s.treated[after], SIDES[1], 26)
     ax.plot(s.center, smooth, color=MUTED, linewidth=2, label="all others", zorder=4)
     ax.plot(s.center[~after], actual[~after], color=SIDES[0], linewidth=2.4, zorder=4,
-            label=f"{g.key}, before")
+            label=f"{who(g)}, before")
     ax.plot(s.center[after], actual[after], color=SIDES[1], linewidth=2.4, zorder=4,
-            label=f"{g.key}, after")
+            label=f"{who(g)}, after")
     ax.plot(s.center[after], expected[after], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
-            zorder=4, label=f"{g.key}, if parallel to the others")
+            zorder=4, label=f"{who(g)}, if parallel to the others")
     cut_line(ax, c, cut_words(r, t))
     ax.set_ylim(*limits(np.r_[s.treated, s.control], expected, actual, share=share))
     ax.grid(axis="y")
@@ -345,7 +372,9 @@ def _draw_did(plt, table, f: Finding):
         raincloud(side, [flat[~after], flat[after]], labels=("before", "after"),
                   marks=[base, base + f.effect.estimate])
         side.axhline(0, color=AXIS, linewidth=1)
-        side.set_title("Gap to the others, per period", loc="left", color=SOFT_INK)
+        unit = change_axis(side.yaxis, v)
+        side.set_title(f"Gap to the others{unit}", loc="left", color=SOFT_INK)
+        side.set_xlabel("one dot per period")
     else:
         _placebo_panel(side, f, "bend")
     return fig
@@ -390,7 +419,7 @@ def _draw_policy(plt, table, f: Finding):
               labelcolor=INK)
     format_axis(ax.xaxis, r, r.key)
     format_axis(ax.yaxis, v, name_of(v, table.rows_are))
-    _placebo_panel(side, f, "effect")
+    _placebo_panel(side, f, "effect", v)
     return fig
 
 
@@ -417,22 +446,20 @@ def _draw_waves(plt, table, f: Finding):
     else:
         raincloud(ax, cells, labels=labels, colors=colors)
     ax.plot([0, 1], level[:2], color=MUTED, linewidth=2, zorder=4, label="all others")
-    ax.plot([2, 3], level[2:], color=SIDES[1], linewidth=2.4, zorder=4, label=g.key)
+    ax.plot([2, 3], level[2:], color=SIDES[1], linewidth=2.4, zorder=4, label=who(g))
     ax.plot([2, 3], [level[2], level[2] + level[1] - level[0]], color=SIDES[0], linewidth=1.8,
             dashes=(3, 2), zorder=4, marker="D", markevery=[1], markerfacecolor="white",
-            markersize=7, label=f"{g.key}, if changed like the others")
+            markersize=7, label=f"{who(g)}, if changed like the others")
     ax.grid(axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.yaxis, v, name_of(v, table.rows_are))
-    _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], g.key)
+    _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], who(g))
     return fig
 
 
 def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
     """How much both groups changed; the effect is the distance between the two."""
-    from matplotlib.ticker import FuncFormatter
-
     change = e.means[:, 1] - e.means[:, 0]
     error = 1.96 * np.hypot(errors[::2], errors[1::2])
     for i, color in enumerate((MUTED, SIDES[1])):
@@ -442,14 +469,7 @@ def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
     ax.set_xticks([0, 1], ["all others", textwrap.shorten(group, 24, placeholder=" ...")])
     ax.set_xlim(-0.5, 1.5)
     ax.grid(axis="y")
-    if v.kind == "binary":
-        show = FuncFormatter(lambda x, _: tick_text(round(100 * x)))
-    elif v.transform == "log10":
-        show = FuncFormatter(lambda x, _: f"{10.0**x:.2g}x")
-    else:
-        show = FuncFormatter(lambda x, _: tick_text(x))
-    ax.yaxis.set_major_formatter(show)
-    unit = ", points" if v.kind == "binary" else ""
+    unit = change_axis(ax.yaxis, v)
     ax.set_title(f"Change from before to after{unit}", loc="left", color=SOFT_INK)
 
 
@@ -560,8 +580,10 @@ def support_figure(
             ax.annotate("this effect", (real, 1.0), xycoords=("data", "axes fraction"),
                         xytext=(0, 3), textcoords="offset points", ha="center", va="bottom",
                         fontsize=9, color=INK, fontweight="bold")
-            ax.set_title(f"Same estimate at {fake.size} {where}", loc="left", color=SOFT_INK,
-                         pad=16)
+            v = table[f.test.target] if f.test.kind == "jump" and f.test.target in table else None
+            unit = change_axis(ax.xaxis, v)
+            ax.set_title(f"Same estimate at {fake.size} {where}{unit}", loc="left",
+                         color=SOFT_INK, pad=16)
             m = np.array(list(widths))
             w = np.array(list(widths.values()))
             for i, (a, b) in enumerate(zip(m, w)):
@@ -574,6 +596,7 @@ def support_figure(
             side.set_yticks(range(m.size), [f"{100 * a:.0f}%" for a in m])
             side.set_ylim(-0.6, m.size - 0.4)
             side.grid(axis="x")
+            change_axis(side.xaxis, v)
             side.set_title("Same estimate with other window widths", loc="left", color=SOFT_INK,
                            pad=16)
             return store(fig, out_dir, stem)

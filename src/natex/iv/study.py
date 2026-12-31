@@ -253,8 +253,8 @@ def _unusable(s: pd.Series, level: Assignment, unit: str | None) -> str | None:
         why = (f"counts only {level.n_groups} independent draws ({level.how}), and at least "
                f"{MIN_GROUPS} are needed to tell it apart from whatever else sets the rows apart")
         if level.column not in (None, unit) and s.groupby(level.codes).nunique().max() == 1:
-            why += (f". If {level.column} is only another name for {s.name}, leave it out of the table"
-                    if level.n_groups == counts.size else
+            why += (f". If {level.column} is only another name for {s.name}, leave it out of the "
+                    "table" if level.n_groups == counts.size else
                     f". If {level.column} was drawn for every row on its own, as in a trial, "
                     f"declare {level.column} as the instrument instead")
         return why
@@ -313,8 +313,9 @@ def _settled(columns: dict[str, np.ndarray], z: np.ndarray) -> list[str]:
     arms, first, arm = np.unique(z[known], axis=0, return_index=True, return_inverse=True)
     if not 1 < len(arms) < MANY_VALUES:
         return []
+    same = first[arm.ravel()]  # the first row of the same arm
     among = {name: codes[known] for name, codes in columns.items()}
-    return [name for name, x in among.items() if np.ptp(x) and np.array_equal(x, x[first][arm.ravel()])]
+    return [name for name, x in among.items() if np.ptp(x) and np.array_equal(x, x[same])]
 
 
 def never_both(a: np.ndarray, b: np.ndarray) -> bool:
@@ -452,9 +453,9 @@ def study_instruments(
     arms = one_of(flags)
     search = len({frozenset({c, *arms.get(c, ())}) for c in pool}) > AS_DECLARED
     if search and level.n_groups < 2 * MIN_GROUPS:
-        why = (f"share only {level.n_groups} independent draws ({level.how}), too few to choose among "
-               f"{len(pool)} instruments with one half and to test with the other. Declare at most "
-               f"{AS_DECLARED} of them")
+        why = (f"share only {level.n_groups} independent draws ({level.how}), too few to choose "
+               f"among {len(pool)} instruments with one half and to test with the other. Declare "
+               f"at most {AS_DECLARED} of them")
         return InstrumentStudy(dropped | dict.fromkeys(pool, why), None, np.arange(n), 0, [], [])
     first = rows = np.arange(n)
     if search:

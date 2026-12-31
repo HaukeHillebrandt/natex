@@ -221,7 +221,8 @@ def test_a_single_instrument_is_not_split_so_the_seed_does_not_matter():
     assert all(r.n_discovery == r.n_estimation == r.estimate.n_used == 400 for r in runs)
     assert runs[0].search.selected == ["z1"] and "caveat" not in runs[0].extras
     assert runs[0].search.first_stage_F == pytest.approx(runs[0].estimate.first_stage_F)
-    assert discover_instruments(data.df, "T", ["z1"], outcome="y").estimate.tau == runs[0].estimate.tau
+    again = discover_instruments(data.df, "T", ["z1"], outcome="y")
+    assert again.estimate.tau == runs[0].estimate.tau
 
 
 def _county_frame(rng, pull):
@@ -264,7 +265,8 @@ def test_a_judge_works_as_an_instrument():
     res = discover_instruments(df, "held", ["judge"], outcome="score")
     assert res.search.selected == ["judge (other rows)"]
     assert res.estimate.n_groups == 40 and res.estimate.first_stage_F > 10
-    assert abs(res.estimate.tau + 0.5) < 0.35 and res.estimate.ar_ci[0] < -0.5 < res.estimate.ar_ci[1]
+    low, high = res.estimate.ar_ci
+    assert abs(res.estimate.tau + 0.5) < 0.35 and low < -0.5 < high
 
 
 def test_the_dose_that_belongs_to_an_arm_names_no_draws():

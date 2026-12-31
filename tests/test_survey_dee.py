@@ -80,6 +80,8 @@ def test_the_plain_comparison_is_corrected_toward_the_truth(corrected):
     assert r.status == "design"  # computed; a check is never a credible finding of its own
     assert k["plain"] > 2.3  # the truth is 1.0
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
+    # each of the two models on its own: the plain comparison minus its error, and the jumps
+    assert [k["debiased"], k["direct"]] == pytest.approx([1.0, 1.0], abs=0.4)
     assert k["n_places"] >= 3
     assert "not separate evidence" in r.reason
     assert f"The jumps at {k['n_places']} places along score = 0.2 correct" in r.reason
@@ -333,6 +335,19 @@ def test_the_discontinuity_family_hands_over_what_is_needed():
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
 
 
+def test_places_where_nobody_follows_the_rule_do_not_count():
+    """The rule holds for those who live far away; the others choose for themselves. Eight places
+    lie along the cutoff, and only the four far ones can tell the effect of the grant."""
+    rng = np.random.default_rng(0)
+    near, far = (_table(rng, n=1500, jump=jump) for jump in (0, 3.2))
+    df = pd.concat([near.assign(distance=-near.distance.abs()),
+                    far.assign(distance=far.distance.abs())], ignore_index=True)
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    assert r.status == "design" and r.key_numbers["n_places"] == 4, r.reason
+    assert not any("−" in label for label in art["labels"]), art["labels"]
+    assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
+
+
 @pytest.mark.parametrize("smooth", [False, True])
 def test_without_a_jump_it_says_that_it_cannot_tell(smooth):
     """Coin flips, and a treatment that rises smoothly with the score. Before: "credible" in 10
@@ -393,6 +408,23 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
     assert k["n_places"] >= 6 and k["n_rows"] == 2000
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
+
+
+def test_a_second_column_with_gaps_still_tells_the_places_apart():
+    """Three in ten do not report their distance. Before: "no second running variable is left"."""
+    rng = np.random.default_rng(70)
+    df = _table(rng, columns=3)
+    df.loc[rng.random(2000) < 0.3, "distance"] = np.nan
+    df.loc[rng.random(2000) < 0.7, "age"] = np.nan  # too few rows would be left
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design" and art["labels"][0].startswith("distance near"), r.reason
+    assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"] and k["n_rows"] == df.distance.count()
+    assert "The 30% of the rows that do not report distance were left out." in r.reason
+    df["age"] = rng.normal(size=2000)  # better a column that every row reports
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    assert r.key_numbers["n_rows"] == 2000 and art["labels"][0].startswith("age near")
+    assert "left out" not in r.reason
 
 
 def test_one_cutoff_in_one_column_is_one_place():

@@ -217,9 +217,22 @@ the data that were not used to find it.
 
 ## How often it errs
 
-CALIBRATION_TABLE
+Sixty made-up tables of each kind, searched blind (`benchmarks/run_sweep_calibration.py`). The
+first five kinds have no break, so everything reported there is a false alarm. The others have
+one, planted at a place the search is not told.
 
-SCANNER_TABLE
+| Tables | Contain | Tables | Questions each | With a reported finding | With a strong one | Planted break found | and leads the report |
+|---|---|---|---|---|---|---|---|
+| survey | 1,200 people, curved relations | 60 | 88 | 0% | 0% | – | – |
+| records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 88 | 3% | 0% | – | – |
+| panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 146 | 8% | 0% | – | – |
+| series | 5 monthly series over 8 years, one a random walk | 60 | 10 | 2% | 0% | – | – |
+| growing field | 900 dated rows, exponential growth, values that go missing | 60 | 113 | 0% | 0% | – | – |
+| score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 172 | 93% | 0% | 82% | 82% |
+| new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 100 | 97% | 0% | 97% | 97% |
+| new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
+| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 77% | 93% | 92% |
+| threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
 
 What follows from these numbers:
 

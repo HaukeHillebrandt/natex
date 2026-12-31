@@ -2,7 +2,7 @@
 
 Selection reads only ``(T, pool, controls)`` — the function signature cannot
 even receive an outcome (spec section 5 discovery-honesty analog). Audit
-item 10: first-stage relevance is never assumed — the HC1 Wald F of the
+item 10: first-stage relevance is never assumed — the robust Wald F of the
 POST-Lasso selected block (and its partial R^2 after controls) is always
 computed, with ``weak = F < 10 or NaN``.
 
@@ -50,7 +50,13 @@ from scipy import stats
 from sklearn.linear_model import Lasso, LassoCV
 from sklearn.model_selection import KFold
 
-from natex.estimate.iv2sls import _WEAK_F_THRESHOLD, _first_stage_diagnostics, _residualize
+from natex.estimate.iv2sls import (
+    _WEAK_F_THRESHOLD,
+    _first_stage_diagnostics,
+    _residualize,
+    control_basis,
+    explained,
+)
 
 _SKLEARN_MAX_ITER = 10_000
 _INIT_CORR_COLUMNS = 5  # BCCH-style eps^0: residual of d on the 5 most correlated columns
@@ -63,7 +69,7 @@ class InstrumentSearchResult:
     pi_post: np.ndarray  # (p,) post-Lasso OLS coefs (0.0 off-support)
     lam: float  # penalty actually used
     loadings: np.ndarray  # (p,) final penalty loadings psi_j
-    first_stage_F: float  # HC1 Wald F of selected block (NaN when selected == [])
+    first_stage_F: float  # robust Wald F of selected block (NaN when selected == [])
     partial_r2: float  # NaN when selected == []
     weak: bool  # F < 10.0 or NaN
     n_iter: int  # plug-in iterations performed
@@ -98,11 +104,18 @@ def _loadings(z_partial: np.ndarray, eps: np.ndarray, group: np.ndarray | None) 
     return np.sqrt((score**2).sum(axis=0) / eps.size)
 
 
+def _coefficients(z: np.ndarray, d: np.ndarray) -> np.ndarray:
+    """Least squares with every column in units of its own size: next to a column in dollars,
+    one in shares would otherwise be dropped as rounding."""
+    size = np.sqrt((z**2).sum(axis=0))
+    size = np.where(size > 0, size, 1.0)
+    return np.linalg.lstsq(z / size, d, rcond=None)[0] / size
+
+
 def _post_lasso_residual(d: np.ndarray, z_partial: np.ndarray, support: np.ndarray) -> np.ndarray:
     if support.size == 0:
         return d
-    coef, *_ = np.linalg.lstsq(z_partial[:, support], d, rcond=None)
-    return d - z_partial[:, support] @ coef
+    return d - z_partial[:, support] @ _coefficients(z_partial[:, support], d)
 
 
 def select_instruments(
@@ -170,7 +183,7 @@ def select_instruments(
         return _empty_result(p, nan, np.zeros(p), 0, extras)
 
     t_used = t_all[finite]
-    cfull = np.c_[np.ones(n), c_all[finite]]
+    cfull = control_basis(c_all[finite])
     group = None
     if cluster is not None:
         group = np.unique(np.asarray(cluster)[finite], return_inverse=True)[1]
@@ -194,7 +207,7 @@ def select_instruments(
     p_kept = kept.size
 
     d_ss = float(d @ d)
-    if d_ss <= 0:
+    if explained(t_used, d):
         extras["reason"] = "treatment has zero variance after partialling controls"
         return _empty_result(p, nan if isinstance(lam, str) else lam, np.zeros(p), 0, extras)
 
@@ -265,10 +278,9 @@ def select_instruments(
     if support.size == 0:
         return _empty_result(p, lam_val, loadings, n_iter, extras)
 
-    coef, *_ = np.linalg.lstsq(z_partial[:, support], d, rcond=None)
     pi_post = np.zeros(p)
     orig_idx = kept[support]
-    pi_post[orig_idx] = coef
+    pi_post[orig_idx] = _coefficients(z_partial[:, support], d)
     f_stat, partial_r2 = _first_stage_diagnostics(
         t_used, cfull, z_all[finite][:, orig_idx], group
     )
@@ -299,19 +311,18 @@ def take_instruments(
     that, not a Lasso that silently drops it.
     """
     t_all = np.asarray(T, dtype=float).ravel()
-    c_all = np.empty((t_all.size, 0)) if controls is None else np.asarray(controls, dtype=float)
+    c_all = np.empty((t_all.size, 0)) if controls is None else np.c_[np.asarray(controls, float)]
     finite = np.isfinite(np.c_[t_all, columns, c_all]).all(axis=1)
     extras = {"n_dropped": int((~finite).sum()), "dropped_zero_variance": [],
               "lam_source": "none, the instrument was named"}
     p = len(names)
-    cfull = np.c_[np.ones(int(finite.sum())), c_all[finite]]
-    if p == 0 or finite.sum() < cfull.shape[1] + p + 2:
+    if p == 0 or finite.sum() < c_all.shape[1] + p + 3:
         extras["reason"] = "too few complete rows, or no usable instrument column"
         return _empty_result(p, float("nan"), np.zeros(p), 0, extras)
-    t, z = t_all[finite], columns[finite]
+    t, z, cfull = t_all[finite], columns[finite], control_basis(c_all[finite])
     group = None if cluster is None else np.unique(np.asarray(cluster)[finite],
                                                    return_inverse=True)[1]
-    pi = np.linalg.lstsq(np.c_[cfull, z], t, rcond=None)[0][-p:]
+    pi = _coefficients(_residualize(z, cfull), _residualize(t, cfull))
     f_stat, partial_r2 = _first_stage_diagnostics(t, cfull, z, group)
     return InstrumentSearchResult(
         selected=list(names), pi_lasso=pi, pi_post=pi, lam=float("nan"), loadings=np.zeros(p),

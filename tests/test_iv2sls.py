@@ -197,3 +197,93 @@ def test_first_stage_f_pure_noise_instrument():
     est = iv_2sls(y, T, z[:, None])
     assert est.first_stage_F < 5.0
     assert est.weak_instrument is True
+
+
+def _two_dummies(rng, noise, n=2000):
+    """Two group dummies as good instruments; ``noise`` is the spread of the outcome per group."""
+    g = rng.choice(3, size=n, p=[0.6, 0.2, 0.2])
+    u = rng.normal(size=n)
+    T = np.array([0.0, 0.6, 1.0])[g] + u + 0.5 * rng.normal(size=n)
+    y = T + np.asarray(noise)[g] * (0.6 * u + rng.normal(size=n))
+    return y, T, np.eye(3)[g][:, 1:]
+
+
+@pytest.mark.parametrize("noise", [(1, 1, 5), (1, 5, 1), (5, 1, 1)])
+def test_good_instruments_agree_also_when_the_noise_is_unequal(noise):
+    # J is the smallest value that any effect can reach. It used to be read off at the 2SLS
+    # effect, which is not where that is: good instruments "contradicted each other" at the 5%
+    # level in 0.38, 0.26 and 0.13 of 400 tables.
+    rng = np.random.default_rng(20)
+    tables = [iv_2sls(*_two_dummies(rng, noise)) for _ in range(150)]
+    assert np.mean([e.j_p <= 0.05 for e in tables]) <= 0.09
+
+
+def _with_control(seed=21, n=1000):
+    """Two good instruments and a control that moves everything; the effect is 2."""
+    rng = np.random.default_rng(seed)
+    w, u = rng.normal(size=(2, n))
+    Z = 0.5 * w[:, None] + rng.normal(size=(n, 2))
+    T = 0.5 * Z.sum(axis=1) + w + u + rng.normal(size=n)
+    y = 2.0 * T + 3.0 * w + u + rng.normal(size=n)
+    return y, T, Z, w
+
+
+def _numbers(est, scale=1.0):
+    assert est.ar_kind == "interval", est.extras
+    return [*(scale * np.array([est.tau, est.se, *est.ci, *est.ar_ci])),
+            est.first_stage_F, est.partial_r2, est.j_stat, est.j_p, est.ar_p]
+
+
+@pytest.mark.parametrize("rows", ["alone", "in groups"])
+@pytest.mark.parametrize("unit", [1e-10, 1e8, 1e13])
+def test_the_unit_of_a_column_does_not_change_the_answer(unit, rows):
+    # A control in persons instead of millions gave an effect of 0.000 with a standard error of
+    # 0.000 and a strong first stage; a treatment in other units gave 3.04 instead of 1.9; and of
+    # two instruments the one in the smaller unit was dropped as rounding.
+    y, T, Z, w = _with_control()
+    cluster = None if rows == "alone" else np.arange(y.size) // 4
+    base = iv_2sls(y, T, Z, w, cluster=cluster)
+    assert base.tau == pytest.approx(2.0, abs=0.2)
+    for est, scale in ((iv_2sls(y, T, Z, w * unit, cluster=cluster), 1.0),
+                       (iv_2sls(y, T, Z, (w + 300) * unit, cluster=cluster), 1.0),
+                       (iv_2sls(y, T * unit, Z, w, cluster=cluster), unit),
+                       (iv_2sls(y * unit, T, Z, w, cluster=cluster), 1 / unit),
+                       (iv_2sls(y, T, Z * [unit, 1.0], w, cluster=cluster), 1.0)):
+        assert _numbers(est, scale) == pytest.approx(_numbers(base), rel=1e-6)
+
+
+@pytest.mark.parametrize("rows", ["alone", "in groups"])
+def test_controls_that_follow_from_others_change_nothing(rows):
+    # A yes/no column for every region, a total next to its parts, or a column in two units: the
+    # effect was NaN, for groups of rows with the words "too few groups".
+    y, T, Z, w = _with_control()
+    cluster = None if rows == "alone" else np.arange(y.size) // 4
+    rng = np.random.default_rng(3)
+    region = np.eye(4)[rng.integers(0, 4, y.size)]
+    y, part = y + region @ [0.0, 1.0, 2.0, 3.0], rng.normal(size=y.size)
+    for lean, full in ((np.c_[w, region[:, :3]], np.c_[w, region]), (w, np.c_[w, 1e6 * w]),
+                       (np.c_[w, part], np.c_[w - part, part, w])):
+        base, est = (iv_2sls(y, T, Z, c, cluster=cluster) for c in (lean, full))
+        assert _numbers(est) == pytest.approx(_numbers(base), rel=1e-6)
+        assert est.extras["redundant_controls"] == 1 and "redundant_controls" not in base.extras
+
+
+@pytest.mark.parametrize("cluster", [None, np.arange(1000) // 4])
+def test_a_column_without_variation_of_its_own_gives_no_number(cluster):
+    # The treatment among its own controls gave an effect of 1e17, and an outcome of zeros
+    # stopped with "zip() argument 2 is shorter than argument 1" or passed the J test with p = 1.
+    y, T, Z, w = _with_control()
+    for est, name in ((iv_2sls(y, T, Z, np.c_[w, 1e6 * T], cluster=cluster), "treatment"),
+                      (iv_2sls(np.zeros(1000), T, Z, w, cluster=cluster), "outcome"),
+                      (iv_2sls(5.0 + 2.0 * w, T, Z, w, cluster=cluster), "outcome")):
+        assert np.isnan([est.tau, est.se, *est.ci, est.ar_p]).all() and est.j_p is None
+        assert est.weak_instrument is True and est.ar_kind is None
+        assert est.extras["reason"] == f"the {name} is constant or follows from the controls"
+
+
+def test_an_instrument_without_any_pull_gives_no_number():
+    # Exactly as many treated among those with the offer as among those without.
+    T, z = np.tile([0.0, 0.0, 1.0, 1.0], 50), np.tile([0.0, 1.0], 100)
+    est = iv_2sls(np.random.default_rng(0).normal(size=200), T, z)
+    assert np.isnan(est.tau) and est.weak_instrument is True
+    assert est.extras["reason"] == "the instruments do not move the treatment at all"

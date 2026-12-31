@@ -103,7 +103,8 @@ differ, none passed the first stage; with judges who differ, the 95% interval co
 0.94 to 0.98 of tables.
 
 **Inference by group** (`iv2sls.grouped_fit`). First stage and reduced form are one joint
-regression whose covariance is the jackknife over groups; tests use the F distribution with
+regression whose covariance is the jackknife over groups (over rows, where every row is a draw of
+its own, so that some rows may scatter more than others); tests use the F distribution with
 *effective* groups − 1 degrees of freedom, where a group counts by its share of the instrument's
 variation (fifty states of which two have the policy count as about two). The usual cluster formula
 called noise "significant at 5%" in up to 24% of simulated tables with 10 to 50 groups; this one
@@ -259,8 +260,8 @@ designed behavior in a weak first stage, not a failure.
 
 ## First-stage strength — the F < 10 heuristic (audit item 10)
 
-Selection (or a significant scan LLR) never implies relevance: the HC1 Wald F of the selected
-block in `T ~ [1, controls, instruments]` (χ²/k form) and the instruments' partial R² after
+Selection (or a significant scan LLR) never implies relevance: the robust Wald F of the selected
+block in `T ~ [1, controls, instruments]` and the instruments' partial R² after
 controls are **always computed**, and `weak = F < 10 or F = NaN`. The 10 is documented as the
 **Staiger–Stock rule-of-thumb convention, not a Stock–Yogo critical value** (those are
 homoskedastic, k-dependent, and calibrated to 2SLS bias/size targets) and not the
@@ -272,11 +273,20 @@ groups the F is corrected for its estimated covariance, and the survey also asks
 ## 2SLS (audit item 4)
 
 2SLS is the **only** estimator family — the papers' printed group-instrument form
-(Eq 5.14, `W = T − μ`) is inconsistent and is never implemented. `iv_2sls` is HC1-sandwich
-2SLS with intercept + controls in both stages, `n/(n − p)` small-sample scaling, rank checks
-(an unidentified projected design returns NaN, flagged `rank_deficient`), and row-wise
-finite filtering counted in `extras["n_dropped"]`. Every degenerate path returns **NaN,
-never 0.0**.
+(Eq 5.14, `W = T − μ`) is inconsistent and is never implemented. `iv_2sls` is 2SLS with intercept +
+controls in both stages. Its standard error, F, J and Anderson–Rubin set all come from the one
+covariance of `grouped_fit`: the jackknife over groups, or over rows without groups, and from 2,000
+on the usual cluster formula, which for rows is HC1. Rows with a gap are left out and counted in
+`extras["n_dropped"]`. Every degenerate path returns **NaN, never 0.0**, with
+`extras["reason"]`.
+
+**Units and redundant controls.** Which columns say something of their own is judged in standard
+deviations of each column, and the controls enter as orthonormal columns that span the same space
+(`control_basis`). So it does not matter whether a control counts persons or millions, and controls
+that follow from others (a yes/no column for *every* region, a total next to its parts) are left out
+and counted in `extras["redundant_controls"]`. Before, a control in persons gave an effect of 0.000
+with a standard error of 0.000 and "weak: False", and redundant controls gave no effect at all.
+Instruments that say the same after the controls count once (`rank_deficient`, `k_effective`).
 
 ## Hansen J — scope statement (audit item 3 lineage)
 
@@ -285,11 +295,22 @@ regressor) tests **only the overidentifying restrictions, given at least one val
 instrument**: it can detect mutually inconsistent instruments, and it can never certify
 exclusion itself — a full set of instruments sharing the same violation passes J. natex never
 claims more. When the model is just-identified (k = 1), `j_stat`/`j_p` are `None` — never a
-fabricated 1.0 — and `j_df = 0`. For grouped rows J is the smallest Wald statistic that any effect
-can reach, compared with F(k − 1, effective groups − k + 1).
+fabricated 1.0 — and `j_df = 0`. J is the smallest Wald statistic that any effect can reach,
+compared with F(k − 1, effective groups − k + 1). Read off at the 2SLS effect instead, which is not
+where the statistic is smallest, it called two valid instruments contradictory in 38% of 400 tables
+in which one group scatters five times as much as the others (now 4%).
 
 ## Anderson–Rubin / Fieller confidence sets (audit §3 adopted)
 
+An effect tau belongs to the set unless the joint Wald test of `grouped_fit` finds that the
+instruments move `y − tau T`. The set is read off a grid over the whole line and refined at its ends
+(coverage 0.94 to 0.98 with 12 to 3,000 groups). `ar_p` is the test of no effect. Rows may scatter
+differently: with an offer to a fifth of the rows, whose outcomes scatter three times as much, the
+set holds the true effect in 92 to 95% of tables (400 each with 200, 1,000 and 3,000 rows). The
+textbook form below takes the noise for equal and held it in 74 to 78%, and at a cutoff with a fifth
+of the rows above it (`local_2sls`) in 70 to 75%. Both used it before for rows without groups.
+
+**With equal noise there is a closed form** (`ar_confidence_set`), against which the tests compare.
 With intercept + controls partialled out of `(y, T, Z)` and `P` the projection onto the
 partialled instruments, the level-α set is
 
@@ -316,7 +337,7 @@ a **quadratic in tau** `a·tau² + b·tau + c ≤ 0` with `a = T~'A T~`, `b = �
 exactly when the classical first-stage F clears the AR critical value (regression-tested in
 `tests/test_ar_ci.py::test_boundedness_iff_first_stage_f_exceeds_crit` across a strength
 sweep straddling the threshold). Note the identity is in the *homoskedastic* F; the reported
-diagnostic F is HC1, so the two can disagree near the boundary.
+diagnostic F is robust, so the two can disagree near the boundary.
 
 **Why it exists (the honesty gap):** the Wald CI `tau ± z·se` is finite even when the first
 stage carries no information — it never admits weakness. Calibration (n = 250, μ² ≈ 4,
@@ -324,9 +345,6 @@ endogeneity 0.95, 200 reps; `tests/test_ar_ci.py`): Wald covers 170–185/200 vs
 (nominal 190/200); Wald undercoverage needs *high* endogeneity — at 0.6 it covers 189/200. AR
 set kinds at μ² ≈ 4 split ≈ 50% interval / 30% disjoint / 20% unbounded (implementation-time
 calibration); at zero first-stage strength every calibrated seed lands unbounded/disjoint.
-For grouped rows the test of an effect tau is the joint Wald test that the instruments do not move
-`y − tau T`; the set is read off a grid over the whole line and refined at its ends (coverage 0.94
-to 0.98 with 12 to 3,000 groups). `ar_p` is the test of no effect.
 Full-sample AR is bounded whenever the homoskedastic F > F_crit ≈ 2 (n = 500, k ≥ 5), so on
 the benchmark DGP the AR-vs-Wald gap shows on the **honest estimation half** (F halves there):
 at explicit lam = 60 on μ² = 8, `honest_ar_kind` is unbounded/disjoint in 17/20 seeds while
@@ -499,7 +517,7 @@ Documented, never silently dropped:
 2. **Sup-score weak-identification-robust *selection*** (BCCH §4) not implemented; the
    weak-IV-robust piece natex ships is AR/Fieller **inference** on the estimation half, plus
    the plug-in penalty's honest refusal to select at weak concentration.
-3. **Montiel Olea–Pflueger effective F** not implemented — the HC1 Wald F with the F < 10
+3. **Montiel Olea–Pflueger effective F** not implemented — the robust Wald F with the F < 10
    convention is documented as a heuristic instead.
 4. **No covariate V-weights in SC** (same deviation as phase 3): outcome-only pre fit. On
    Prop 99 the fit still concentrates on ADH's published donors (below), but the placebo

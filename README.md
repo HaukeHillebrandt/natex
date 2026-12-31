@@ -451,7 +451,7 @@ Does it work on tables whose answer is known? Three scripts say how often:
 
 | Script | Question | Result |
 |---|---|---|
-| `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | PUBLISHED_SHORT |
+| `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | 8 of 13 found, two of them graded strong; [table](benchmarks/README.md) |
 | `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
 | `run_sweep_calibration.py` | Ten kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
 
@@ -491,7 +491,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 1269
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 2851
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 
@@ -527,7 +527,7 @@ the timing; details are in the linked status files.
 ```bash
 uv sync --extra dev
 uv run ruff check src tests
-uv run pytest -q            # excludes backtests by default
+uv run pytest -q -n auto --dist loadfile    # on all cores; excludes backtests by default
 ```
 
 ## License
