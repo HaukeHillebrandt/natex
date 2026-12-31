@@ -153,13 +153,18 @@ def _fit(x, y, c, kind, h, degree, unit, weight, rho):
     if u.size == 0:
         return None
     X, j = _design(u, kind, degree)
+    first = v[0]  # taken off, so that rounding errors of a constant do not look like scatter
+    v = v - first
     if weight is None:
         fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m))
     else:  # an ordered series: flat kernel, AR(1) errors
         r = np.sqrt(weight[m] / weight[m].mean())
         A, v = _ar(X * r[:, None], rho), _ar(v * r, rho)
         fit = _wls(A, v, np.ones(v.size))
-    return None if fit is None else (u, j, *fit)
+    if fit is None:
+        return None
+    fit[0][0] += first
+    return (u, j, *fit)
 
 
 def _ar(v: np.ndarray, rho: float) -> np.ndarray:

@@ -9,7 +9,7 @@ import pytest
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import _apart, _maybe_a_result, place
 from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
-from natex.rdd.search import corrected, search_across, search_along
+from natex.rdd.search import _describe, corrected, search_across, search_along
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
 from natex.validate.density import NOTHING, heaps, row_jump
@@ -360,6 +360,15 @@ def test_a_rule_stays_exact_when_units_cross_the_cutoff_over_the_years():
     one = search_along(numeric("people", people), (people >= np.sort(people)[-10]).astype(float),
                        town, rng).tests
     assert not any(b.rule for b in one)
+
+
+def test_a_place_where_nothing_changes_is_no_rule():
+    """Nobody near the place is treated, and the treatment starts far above it. The jump of
+    0 with an error of 0 passed for a rule without exceptions."""
+    x = np.random.default_rng(0).uniform(-1, 1, 400)
+    for t in (x > 0.5, x > -0.5):
+        below, above, strength = _describe(x, t.astype(float), 0.0, None)
+        assert below == above and strength == 0
 
 
 def test_a_boundary_needs_different_values_on_both_sides():

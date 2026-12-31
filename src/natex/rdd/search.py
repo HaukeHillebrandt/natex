@@ -156,7 +156,7 @@ def _describe(x, t, c, unit) -> tuple[float, float, float]:
                 for side in (np.flatnonzero(lo), np.flatnonzero(hi))]
         return float(t[near[0]].mean()), float(t[near[1]].mean()), float("nan")
     bottom, top = float(np.min(t[ok])), float(np.max(t[ok]))
-    strength = abs(fit.estimate) / fit.se if fit.se > 0 else float("inf")
+    strength = abs(fit.estimate) / fit.se if fit.se > 0 else float("inf") if fit.estimate else 0.0
     return float(np.clip(fit.left, bottom, top)), float(np.clip(fit.right, bottom, top)), strength
 
 
@@ -716,8 +716,9 @@ def _boundary(
         return None
     _, way, position, c, gap, interval = best
     below, above, strength = _describe(position, t, c, unit)
-    return Boundary(position, c, interval, gap, float(llr), *p, strength == np.inf, below, above,
-                    strength, tuple(vs), way, sd, middle + sd * (centre + c * way), decides)
+    rule = perfect_split(position, t, c, unit) is not None
+    return Boundary(position, c, interval, gap, float(llr), *p, rule, below, above, strength,
+                    tuple(vs), way, sd, middle + sd * (centre + c * way), decides)
 
 
 def corrected(searches: dict[tuple[str, frozenset[str]], Search], adjust) -> None:

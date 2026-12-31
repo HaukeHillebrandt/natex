@@ -89,7 +89,7 @@ def jumps(
     if u.size == 0:
         return None
     X, j = _design(u, "jump", degree)
-    fit = leave_one_out(X, Y, 1.0 - np.abs(u), u, None if unit is None else unit[m])
+    fit = leave_one_out(X, Y - Y[0], 1.0 - np.abs(u), u, None if unit is None else unit[m])
     return None if fit is None else (fit[0][j], *spread(fit[1][:, j], X.shape[1]))
 
 
