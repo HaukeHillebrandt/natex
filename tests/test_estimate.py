@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -130,6 +132,17 @@ def test_issue_32_wald_se_matches_monte_carlo_sd_with_correlated_numerator():
         ses.append(est.se)
     ratio = float(np.mean(ses) / np.std(taus, ddof=1))
     assert ratio == pytest.approx(1.0, abs=0.12)
+
+
+def test_one_row_on_a_side_gives_a_ratio_without_an_error_and_no_warnings():
+    """numpy printed seven warnings about degrees of freedom."""
+    g = np.arange(40) == 39
+    ds, d = _wald_fixture(np.arange(40.0), np.where(np.arange(40) % 39 == 0, 1.0, 0.0), g)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        est = wald_estimate(ds, d)
+    assert est.tau == pytest.approx((39.0 - 19.0) / (1.0 - 1.0 / 39.0))
+    assert np.isnan([est.se, *est.ci, est.first_stage_t]).all() and est.weak_instrument
 
 
 def _whole_years(ages, rows=10):
