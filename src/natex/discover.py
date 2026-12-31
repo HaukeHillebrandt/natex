@@ -29,8 +29,8 @@ import pandas as pd
 from natex.data.levels import in_other_words, made_from, other_values
 from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.did.controls import gess_control
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel, fixed_attributes
+from natex.did.effects import did_effect, placebo_dimension_tests, tau_randomization_test
+from natex.did.panel import build_panel, fixed_attributes, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
 from natex.estimate.held import as_numbers
 from natex.intake.plans import DesignCandidate, SearchPlan
@@ -532,27 +532,38 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
         return Dataset(data.df_input, DatasetSpec(
             treatment=c.treatment, outcome=None, forcing=list(c.forcing),
             covariates=list(c.forcing)))
-    spec = data.spec
-    foreign_outcomes = known_outcomes - {c.time, c.unit, c.outcome}
-    if (c.treatment, c.outcome, c.time, c.unit) == (
-        spec.treatment, spec.outcome, spec.time, spec.unit,
-    ):
-        kept = [col for col in spec.covariates if col not in foreign_outcomes]
-        if c.unit is not None:
-            kept = fixed_attributes(data.df_input, c.unit, kept)
+    spec, (kept, _) = data.spec, _did_columns(data, c, known_outcomes)
+    if _is_bound(c, spec):
         if kept == list(spec.covariates):
             return data
         forcing = [col for col in spec.forcing if col in kept]
         return Dataset(data.df_input,
                        spec.model_copy(update={"covariates": kept, "forcing": forcing}))
-    reserved = {c.treatment, c.outcome} | foreign_outcomes
-    covariates = group_columns(data.df_input, [
-        col for col in data.df_input.columns if col not in reserved], c.time, c.unit)
-    if c.unit is not None:
-        covariates = fixed_attributes(data.df_input, c.unit, covariates)
     return Dataset(data.df_input, DatasetSpec(
-        treatment=c.treatment, outcome=c.outcome, forcing=[], covariates=covariates,
+        treatment=c.treatment, outcome=c.outcome, forcing=[], covariates=kept,
         time=c.time, unit=c.unit))
+
+
+def _is_bound(c: DesignCandidate, spec: DatasetSpec) -> bool:
+    return (c.treatment, c.outcome, c.time, c.unit) == (
+        spec.treatment, spec.outcome, spec.time, spec.unit)
+
+
+def _did_columns(
+    data: Dataset, c: DesignCandidate, known_outcomes: set[str]
+) -> tuple[list[str], dict[str, str]]:
+    """The columns that can describe the group of a did configuration, and why others cannot."""
+    df, reserved = data.df_input, {c.treatment, c.outcome} | known_outcomes - {c.time, c.unit}
+    if _is_bound(c, data.spec):
+        columns = kept = [col for col in data.spec.covariates
+                          if col not in known_outcomes - {c.time, c.unit, c.outcome}]
+    else:
+        columns = [col for col in df.columns if col not in reserved]
+        kept = group_columns(df, columns, c.time, c.unit)
+    if c.unit is not None:
+        kept = fixed_attributes(df, c.unit, kept)
+    return kept, why_left_out(df, [col for col in columns if col not in {*kept, c.time, c.unit}],
+                              c.time, c.unit)
 
 
 def best_dataset(data: Dataset, report: DiscoverReport) -> Dataset:
@@ -817,8 +828,10 @@ def _rdd_summary(c: DesignCandidate, tests: list[Boundary], designs: dict[int, D
 
 
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
-             hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
-    """SuDDDS scan + panel randomization/composition/anticipation + effects."""
+             hooks: _GuidanceHooks, outcome_candidates=(), left_out: dict | None = None) -> tuple:
+    """SuDDDS scan + panel randomization/composition/anticipation + effects.
+
+    ``left_out`` says why columns that ``ds`` no longer has cannot describe a group."""
     q, bins = int(budget["q"]), int(budget["bins"])
     # a yes/no policy is a step: a fitted trend would absorb part of it
     degree = 0 if ds.treatment_is_binary else int(budget["degree"])
@@ -833,6 +846,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     method = budget["method"]
     model = resolve_default_model(budget["model"], method)
     panel = build_panel(ds, bins=bins)
+    panel.left_out |= left_out or {}
     res = suddds_scan(ds, windows=windows, restarts=int(budget["restarts"]),
                       model=model, method=method,
                       bins=bins, degree=degree, rng=rng, panel=panel)
@@ -844,6 +858,11 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     top = res.discoveries[0]
     comp = composition_test(panel, top)
     antic, side = anticipation_test(panel, top), side_test(panel, top)
+    checks = [("composition", comp), ("anticipation", antic), ("side", side)]
+    # what describes a unit never changes; without units the mix of the rows in a group can
+    mix = None if panel.unit_name else placebo_dimension_tests(panel, top, rng=rng)
+    checks += [("placebo", mix)] if mix else []
+    placebo = {"placebo_passed": mix.passed} if mix else {}
     summary = {
         "design": "did",
         "subset_values": top.subset_values,
@@ -852,16 +871,19 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         "llr": top.llr,
         "p_value": rand.p_value,
         "null_kind": rand.null_kind,
+        **({"not_tested": rand.note} if rand.note else {}),
         "composition_passed": comp.passed,
         "anticipation_passed": antic.passed,
+        **placebo,
         "searched_windows": list(res.windows),
         "restarts": res.restarts,
     }
     # Advisory hooks after validation, before effects (spec 6c) — see _run_rdd.
     hooks.interpret(summary)
     hooks.audit({"p_value": rand.p_value, "null_kind": rand.null_kind,
+                 **({"not_tested": rand.note} if rand.note else {}),
                  "composition_passed": comp.passed,
-                 "anticipation_passed": antic.passed}, summary)
+                 "anticipation_passed": antic.passed, **placebo}, summary)
     # Issue #36: per-discovery localization table — see _run_rdd (appended
     # after the hooks so their payloads stay byte-stable).
     summary["top_discoveries"] = [
@@ -872,8 +894,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     summary["search_complete"], summary["search_notes"] = res.complete, res.notes
     summary["side_passed"] = side.passed
     # what a check says beyond passed / failed / None (not computable)
-    summary["check_notes"] = {name: check.note for name, check in (
-        ("composition", comp), ("anticipation", antic), ("side", side)) if check.note}
+    summary["check_notes"] = {name: check.note for name, check in checks if check.note}
     effects: dict = {}
     if ds.y is not None:
         # gess control precomputed ONCE: review_control_group slots between
@@ -1098,7 +1119,8 @@ def discover(
         if c.design == "did":
             try:
                 rec.llr, rec.p_value, rec.n_discoveries, rec.summary = _run_did(
-                    datasets[id(rec)], eff_budget, rng, hooks, outcome_candidates or ())
+                    datasets[id(rec)], eff_budget, rng, hooks, outcome_candidates or (),
+                    _did_columns(data, c, all_outcomes - {None})[1])
                 rec.status = "scanned"
             except _CONFIG_EXCEPTIONS as exc:
                 rec.status, rec.error = "failed", str(exc)
@@ -1126,9 +1148,11 @@ def discover(
         for b in tests:
             home.setdefault(id(rdd.designs.get(id(b))), i)
     panels = [r for r in records if r.status == "scanned" and r.candidate.design == "did"]
-    for rec, p in zip(panels, benjamini_hochberg(np.array([r.p_value for r in panels])),
-                      strict=True):
-        rec.p_corrected = float(p)
+    p = np.array([r.p_value for r in panels], dtype=float)
+    # a treatment that was searched counts, even where nothing can be said about its group
+    q = benjamini_hochberg(np.where(np.isnan(p), 1.0, p))
+    for rec, value in zip(panels, np.where(np.isnan(p), np.nan, q), strict=True):
+        rec.p_corrected = float(value)
 
     def rank(i: int) -> tuple[float, float, float]:
         r = records[i]

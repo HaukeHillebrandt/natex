@@ -7,17 +7,22 @@ replacing the information-free McCrary on calendar time), plus power/null
 calibration and determinism.
 """
 
+import itertools
+
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic_did import make_did_synthetic
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.suddds import DiDDiscovery, SuDDDSResult, suddds_scan
 from natex.validate.panel import (
+    _clear_steps,
     _monte_carlo_p,
     _own_histories,
+    _single_rows,
     anticipation_test,
     composition_test,
     panel_randomization_test,
@@ -225,6 +230,95 @@ def test_iid_noise_is_the_wrong_yardstick_for_slow_units():
         for null in ("shifted", "iid"))
     assert (shifted.null_kind, iid.null_kind) == ("shifted", "iid")
     assert iid.p_value == 0.05 < 0.1 <= shifted.p_value
+
+
+def units_that_step(steps: list[tuple], seed: int = 0, n_units: int = 14, T: int = 18) -> Dataset:
+    """An amount per unit and period that moves by ``size`` in ``units`` from ``date`` on, or
+    until a second date."""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(n_units, T)) + rng.normal(0, 3, (n_units, 1))
+    for units, date, size, *until in steps:
+        x[list(units), date:(until or [T])[0]] += size
+    df = pd.DataFrame({"unit": np.repeat([f"u{i:02d}" for i in range(n_units)], T),
+                       "time": np.tile(np.arange(T, dtype=float), n_units), "theta": x.ravel()})
+    return Dataset(df, DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=[],
+                                   time="time", unit="unit"))
+
+
+@pytest.mark.parametrize("steps, why", [
+    ([([0], 4, 8.0)], "only one unit changed"),
+    ([([0], 7, 8.0, 12)], "only one unit changed"),  # and changed back
+    ([(range(4), 5, 4.0), (range(4, 8), 12, 4.0)], "few units changed, or not all at the same date"),
+    ([([0, 1, 2], 9, 8.0)], ""),
+    ([], "")])
+def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):
+    """The draws keep every change of the data and only move it to another date. One unit that
+    jumped by eight standard deviations got p = .4 in this test, which looked like a no."""
+    ds = units_that_step(steps)
+    res = suddds_scan(ds, rng=np.random.default_rng(0))
+    rep = panel_randomization_test(ds, res, Q=39, rng=np.random.default_rng(1))
+    assert rep.note.startswith(why) and bool(rep.note) == bool(why) == np.isnan(rep.p_value)
+    if why:  # one of the groups is named
+        assert res.discoveries[0].subset_values["unit"] in [
+            [f"u{i:02d}" for i in units] for units, *_ in steps]
+    else:  # three units together stand out, and noise remains a plain no
+        assert (rep.p_value <= 0.05) == bool(steps)
+
+
+@pytest.mark.parametrize("dates", ["pairs", "each its own"])
+def test_the_clear_steps_of_units_are_told_from_slow_moves(dates):
+    """Some units step up or down, two rise or fall in a straight line, two wander, others do
+    nothing. The common ups and downs hold a part of every step, also when everybody steps."""
+    N, T = 14, 16
+    rng = np.random.default_rng(0)
+    u, t = np.repeat(np.arange(N), T), np.tile(np.arange(T, dtype=float), N)
+    changed = u < (6 if dates == "pairs" else 10)
+    begins = 4 + 2 * (u // 2) if dates == "pairs" else 3 + u
+    steps = 5.0 * (np.where(u % 2, 1, -1) if dates == "pairs" else 1) * changed * (t >= begins)
+    lines = 3.0 * u + 0.8 * (t - 7.5) * np.where(u == 10, 1, np.where(u == 11, -1, 0))
+    wander = rng.normal(size=(N, T)).cumsum(axis=1).ravel() * (u >= 12)
+    df = pd.DataFrame({"unit": u, "time": t,
+                       "theta": lines + steps + wander + rng.normal(0, 0.3, N * T)})
+    panel = build_panel(Dataset(df, DatasetSpec(
+        treatment="theta", outcome=None, forcing=[], covariates=[], time="time", unit="unit")))
+    np.testing.assert_allclose(_clear_steps(panel), steps, atol=0.6)
+
+
+def people(yes_no=False, jump=0.0, seed=0, n=600):
+    """Rows are people seen once; columns ``a``, ``b`` and ``c`` have six values each."""
+    rng = np.random.default_rng(seed)
+    codes, t = rng.integers(0, 6, (n, 3)), rng.integers(0, 10, n)
+    level = rng.normal(size=6)[codes[:, 0]] + jump * ((codes[:, 0] < 2) & (t >= 5))
+    x = (rng.random(n) < stats.norm.cdf(level)) * 1.0 if yes_no else (
+        level + np.exp(codes[:, 1] / 3) * rng.standard_t(3, n))
+    df = pd.DataFrame(codes.astype(str), columns=list("abc")).assign(t=t, theta=x)
+    return Dataset(df, DatasetSpec(treatment="theta", outcome=None, forcing=[],
+                                   covariates=list("abc"), time="t"))
+
+
+@pytest.mark.parametrize("yes_no", [False, True])
+def test_a_draw_for_single_people_keeps_levels_and_who_strays_far(yes_no):
+    panel = build_panel(people(yes_no, n=1500))
+    draw = _single_rows(panel, np.random.default_rng(1))
+    draws = np.array([draw() for _ in range(200)])
+    usual = np.mean if yes_no else np.median  # a few extreme people move the mean of their group
+    for column, value in itertools.product(range(3), range(6)):
+        rows = panel.codes[:, column] == value
+        x = panel.theta[rows]
+        assert usual(draws[:, rows]) == pytest.approx(usual(x), abs=0.3)
+        far = np.abs(draws[:, rows] - usual(x)).mean()  # from 1.2 to 5.4 in ``b``
+        assert far == pytest.approx(np.abs(x - usual(x)).mean(), rel=0.4)
+    assert not yes_no or set(np.unique(draws)) == {0.0, 1.0}
+
+
+def test_people_seen_once_are_judged_by_draws_of_single_rows():
+    """Two of six values rise together. Moving the histories of the combinations moved nothing,
+    since nearly all of them were seen in one period, and every p-value was near one."""
+    for jump, significant in ((0.0, False), (12.0, True)):
+        ds = people(jump=jump)
+        res = suddds_scan(ds, rng=np.random.default_rng(0))
+        rep = panel_randomization_test(ds, res, Q=19, rng=np.random.default_rng(0))
+        assert rep.null_kind == "rows" and (rep.p_value <= 0.05) == significant
 
 
 def test_a_replica_keeps_levels_trends_and_common_changes_in_place():

@@ -742,8 +742,8 @@ class PlaceboDimensionReport:
 
     p_values: dict[str, float]
     p_holm: dict[str, float]
-    passed: bool
-    note: str | None = None
+    passed: bool | None  # None: could not be checked
+    note: str | None = None  # what speaks against the group, or why nothing could be checked
     extras: dict = field(default_factory=dict)
 
 
@@ -787,10 +787,12 @@ def placebo_dimension_tests(
     anti-conservative (5/16 seeds below 0.06); with the reduced profiles it
     is uniform on the same seeds.
 
-    ``passed`` is True iff every usable Holm-adjusted p exceeds ``alpha`` AND
-    at least one dimension was usable — all-degenerate is a fail, never a
-    silent pass — except vacuously True (with a note) when every dimension
-    defines ``s_tau``.
+    ``passed`` is True iff every usable Holm-adjusted p exceeds ``alpha``. It is None when
+    there are too few other groups for any p-value that small, unless no share moves at all,
+    and vacuously True (with a note) when every dimension defines ``s_tau``.
+
+    ``natex.discover`` and the command run this test when the table names no units. Where it
+    does, what describes a unit never changes, and so its share in a group does not either.
     """
     free_dims = [
         (j, name)
@@ -802,7 +804,7 @@ def placebo_dimension_tests(
             p_values={},
             p_holm={},
             passed=True,
-            note="every dimension defines s_tau; vacuously passed",
+            note="all columns describe the group, so there is no other whose mix could change",
         )
 
     mask = np.asarray(discovery.mask, dtype=bool)
@@ -832,9 +834,16 @@ def placebo_dimension_tests(
         reports[name] = rep
 
     p_holm = _holm(p_values)
-    usable = [p for p in p_holm.values() if not np.isnan(p)]
-    passed = bool(usable) and all(p > alpha for p in usable)
-    note = None if usable else "no dimension produced a usable placebo p-value"
+    usable = [reports[name] for name, p in p_values.items() if not np.isnan(p)]
+    least = min((len(usable) / (1 + rep.q) for rep in usable), default=1.0)  # p-value possible
+    jump = [f"{name} = {modal_values[name]}" for name, p in p_holm.items() if p <= alpha]
+    passed, note = not jump, None
+    if jump:
+        note = (f"at the date the group's share of rows with {' and with '.join(jump)} jumps, "
+                "unlike in other groups")
+    elif not usable or (least > alpha and any(rep.observed for rep in usable)):
+        passed = None
+        note = "there are too few other groups to compare the mix of the rows with"
     return PlaceboDimensionReport(
         p_values=p_values,
         p_holm=p_holm,

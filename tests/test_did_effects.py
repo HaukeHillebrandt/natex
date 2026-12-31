@@ -536,16 +536,25 @@ def test_placebo_dimensions_vacuous_when_all_dims_define_s_tau():
 
 
 def test_placebo_dimensions_clean_composition_passes():
-    # Null calibration (seeds 0-15): p_holm in [0.1, 1.0] (0.1 is the +1-rank
-    # floor with the 9-placebo pool), none anti-conservative; seed 8 pinned.
+    # Null calibration with 10 values of g (seeds 0-15): p_holm in [0.1, 1.0] (0.1
+    # is the +1-rank floor with the 9-placebo pool), none anti-conservative.
     # With FULL-profile placebos (pre-repair) the null was anti-conservative:
     # 5/16 seeds below 0.06 — the reduced-profile matching fixed it.
-    panel, disc = two_dim_panel(jump_h=False)
+    panel, disc = two_dim_panel(jump_h=False, n_g=25)  # enough other groups for a rejection
     rep = placebo_dimension_tests(panel, disc, control="dd")
     assert set(rep.p_values) == {"h"}
     assert rep.p_holm["h"] >= rep.p_values["h"]
     assert rep.p_holm["h"] > 0.05
     assert rep.passed is True
+
+
+def test_placebo_dimensions_without_enough_other_groups_are_no_pass():
+    """With nine other groups no p-value is below 1/10, however much the mix jumps."""
+    for jump_h in (False, True):
+        panel, disc = two_dim_panel(jump_h=jump_h, n_g=10)
+        rep = placebo_dimension_tests(panel, disc, control="dd")
+        assert rep.p_holm["h"] >= 0.1 and rep.passed is None
+        assert rep.note == "there are too few other groups to compare the mix of the rows with"
 
 
 def test_placebo_dimensions_time_invariant_composition_passes():

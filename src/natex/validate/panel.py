@@ -26,6 +26,10 @@ Null replica kinds (audit item 18 — preserve unit/time dependence):
   drifting units keep these properties. The previous default, one AR(1) process
   fitted to all units, reported random walks at p <= .05 in 25-40% of tables
   and units with their own trends in 68%; this one stays at or below 8%.
+* ``"rows"`` (default for single people or events, ``CategoricalPanel.thin``) —
+  nobody is seen twice, so there is no history to move. Every row keeps what is
+  usual for its values and its period and takes the deviation of another row
+  (:func:`_single_rows`). Rows count as independent of each other.
 * ``"iid"`` — ``fitted + sqrt(sigma2) * N(0, 1)`` draws, offered for comparison
   only; DEPENDENCE-BREAKING and anti-conservative on serially dependent panels.
 * ``"bernoulli"`` — direct i.i.d. Bernoulli(p_hat) draws (audit item 2), for the
@@ -50,13 +54,13 @@ from scipy import stats
 from scipy.special import gammaln
 
 from natex.data.spec import Dataset
-from natex.did.background import fit_did_background
+from natex.did.background import fit_did_background, levels_by_value
 from natex.did.controls import theta_is_binary, unit_by_period
 from natex.did.panel import CategoricalPanel, build_panel
 from natex.did.suddds import DiDDiscovery, Sides, SuDDDSResult, suddds_scan
 from natex.sweep.did import _gaps as untreated_gaps
 
-_NULL_KINDS = ("auto", "shifted", "iid", "bernoulli")
+_NULL_KINDS = ("auto", "shifted", "rows", "iid", "bernoulli")
 
 
 # ---------------------------------------------------------------------------
@@ -66,14 +70,19 @@ _NULL_KINDS = ("auto", "shifted", "iid", "bernoulli")
 
 @dataclass
 class PanelRandomizationReport:
-    p_value: float
+    p_value: float  # NaN: the group is named, but this test cannot judge it
     observed_max_llr: float
     null_max_llrs: np.ndarray
     q: int  # replicas drawn: fewer than asked for once the answer was clear
-    null_kind: str  # "shifted" | "iid" | "bernoulli" | "order" (exact, q = 0)
+    null_kind: str  # "shifted" | "rows" | "iid" | "bernoulli" | "order" (exact, q = 0)
+    note: str = ""  # why the group is named, not tested
 
 
 _SETTLED = 10  # replicas at least as extreme as the data that end the draws
+_ONE_CHANGED = ("only one unit changed, and the draws of the test keep its change and only move it "
+                "to another date, so that one unit alone can hardly stand out")
+_FEW_CHANGED = ("few units changed, or not all at the same date, and the draws of the test keep "
+                "all of these changes and only move them, so that one group can hardly stand out")
 
 
 def _monte_carlo_p(
@@ -95,8 +104,34 @@ def _monte_carlo_p(
     return (1.0 + reached) / (Q + 1.0), np.array(null)
 
 
+def _unit_periods(panel: CategoricalPanel) -> tuple[np.ndarray, pd.DataFrame]:
+    """(for every row its place in the table, every unit's mean ``x`` in every period ``t``)."""
+    rows = pd.DataFrame({"u": panel.unit, "t": panel.t, "x": panel.theta})
+    grouped = rows.groupby(["u", "t"], sort=True)["x"]
+    return grouped.ngroup().to_numpy(), grouped.mean().reset_index()
+
+
+def _ups_and_downs(cells: pd.DataFrame, lines: bool = True) -> np.ndarray:
+    """What is left of ``x`` without the level of every unit, what everybody has in common in a
+    period and, with ``lines``, the straight trend of every unit with four periods or more."""
+    u, period = cells["u"].to_numpy(), pd.factorize(cells["t"])[0]
+    n, rest = np.bincount(u), cells["x"].to_numpy(dtype=float)
+    line = cells["t"].to_numpy(dtype=float)
+    line = np.where(lines & (n[u] >= 4), line - (np.bincount(u, line) / n)[u], 0.0)
+    steep, large = np.bincount(u, line**2), np.max(np.abs(rest))
+    steep[steep == 0.0] = 1.0
+    for _ in range(200):  # unit lines and period means in turn, until neither is left
+        last = rest
+        rest = rest - (np.bincount(u, rest) / n)[u]
+        rest = rest - line * (np.bincount(u, rest * line) / steep)[u]
+        rest = rest - (np.bincount(period, rest) / np.bincount(period))[period]
+        if np.max(np.abs(rest - last)) <= 1e-9 * large:
+            break
+    return rest
+
+
 def _own_histories(
-    panel: CategoricalPanel, rng: np.random.Generator
+    panel: CategoricalPanel, rng: np.random.Generator, like_others: int | None = None
 ) -> Callable[[], np.ndarray]:
     """Draws in which every unit has its own ups and downs, but at other dates.
 
@@ -105,39 +140,110 @@ def _own_histories(
     The rest of a unit's history moves by a random number of periods (what falls off
     the end comes back at the start), upside down half of the time. A volatile unit
     stays volatile and a slow swing stays slow. All that is lost is that several
-    units change at the same date, and that is what the scan looks for.
+    units change at the same date, and that is what the scan looks for. The unit
+    ``like_others`` moves as one of the others does, another one in every draw.
     """
-    rows = pd.DataFrame({"u": panel.unit, "t": panel.t, "x": panel.theta})
-    grouped = rows.groupby(["u", "t"], sort=True)["x"]
-    cell, cells = grouped.ngroup().to_numpy(), grouped.mean().reset_index()
-    u, x = cells["u"].to_numpy(), cells["x"].to_numpy(dtype=float)
+    cell, cells = _unit_periods(panel)
+    moves, rest = _ups_and_downs(cells, lines=False), _ups_and_downs(cells)
+    fixed, trend, u = panel.theta - moves[cell], moves - rest, cells["u"].to_numpy()
     n = np.bincount(u)
     start = np.cumsum(n) - n
     place = np.arange(u.size) - start[u]
-    period = pd.factorize(cells["t"])[0]
-    line = cells["t"].to_numpy(dtype=float)
-    line = np.where(n[u] >= 4, line - (np.bincount(u, line) / n)[u], 0.0)  # else no trend
-    steep = np.bincount(u, line**2)
-    steep[steep == 0.0] = 1.0
-    rest = x.copy()
-    for _ in range(200):  # unit lines and period means in turn, until neither is left
-        last = rest
-        rest = rest - (np.bincount(u, rest) / n)[u]
-        rest = rest - line * (np.bincount(u, rest * line) / steep)[u]
-        rest = rest - (np.bincount(period, rest) / np.bincount(period))[period]
-        if np.max(np.abs(rest - last)) <= 1e-9 * np.max(np.abs(x)):
-            break
-    fixed = panel.theta - rest[cell]
     # the fitted lines and period means took a little of the noise with them
     fitted = np.where(n >= 4, (n - 1.0) / np.maximum(n - 2.0, 1.0), 1.0) * n.size / (n.size - 1.0)
     rest = rest * np.sqrt(fitted)[u]
 
     def draw() -> np.ndarray:
-        shift = np.floor(rng.random(n.size) * n).astype(int)
-        sign = rng.choice([-1.0, 1.0], n.size)
-        return fixed + (rest[start[u] + (place + shift[u]) % n[u]] * sign[u])[cell]
+        shift, sign = rng.random(n.size), rng.choice([-1.0, 1.0], n.size)
+        whose = np.arange(n.size)
+        if like_others is not None:
+            whose[like_others] = rng.choice(np.delete(whose, like_others))
+        long, first = n[whose][u], start[whose][u]
+        later = (place + np.floor(shift[u] * long).astype(int)) % long
+        return fixed + (trend[first + place % long] + rest[first + later] * sign[u])[cell]
 
     return draw
+
+
+def _clear_steps(panel: CategoricalPanel) -> np.ndarray:
+    """For every row the step that its unit has clearly taken by then: zero before, and for units
+    that did not clearly change once, against what everybody has in common.
+
+    A slow unit wanders off, too, and its largest step is no change. So the step has to leave
+    less than half of what a straight line leaves of the unit's history, and still less in short
+    histories, where a step fits anything.
+    """
+    cell, cells = _unit_periods(panel)
+    u, t = cells["u"].to_numpy(), cells["t"].to_numpy(dtype=float)
+    n, here = np.bincount(u), np.arange(u.size)
+    end = np.cumsum(n)
+    line = t - (np.bincount(u, t) / n)[u]
+    left = end[u] - here  # periods from here on
+    width = left * (1.0 - left / n[u])
+    begins = width > 0.0  # not at the first period
+    step = np.zeros(u.size)
+    for _ in range(10):  # the steps of others are in what everybody has in common, too
+        x = _ups_and_downs(cells.assign(x=cells["x"] - step), lines=False) + step
+        x -= (np.bincount(u, x) / n)[u]
+        total = np.append(0.0, np.cumsum(x))
+        after = total[end[u]] - total[:-1]
+        gain = np.divide(after**2, width, out=np.zeros(u.size), where=begins)
+        best = np.lexsort((gain, u))[end - 1]
+        size = np.divide(after, width, out=np.zeros(u.size), where=begins)[best]
+        all_of_it = np.bincount(u, x**2)
+        steep = np.maximum(np.bincount(u, line**2), 1e-300)
+        by_line = all_of_it - np.bincount(u, x * line) ** 2 / steep
+        clear = all_of_it - gain[best] < np.minimum(0.5, (n - 2.0) / (n + 14.0)) * by_line
+        step = np.where(clear, size, 0.0)[u] * (here >= best[u])
+    return step[cell]
+
+
+def _single_rows(panel: CategoricalPanel, rng: np.random.Generator) -> Callable[[], np.ndarray]:
+    """Draws for a table of single people or events, who have no history that could be moved.
+
+    Every row keeps what is usual for its period and its values, with the trends of the values,
+    and takes the deviation of a random other row, at the scale at which rows with its values
+    stray. A yes/no policy is drawn at its usual rate. Rows are independent of each other here: a
+    value that has good and bad years looks like a group that changed.
+    """
+    theta, (*values, period) = panel.theta, [*panel.codes.T,
+                                             np.unique(panel.t, return_inverse=True)[1]]
+    yes_no = theta_is_binary(theta)
+
+    def usual_for(y: np.ndarray) -> np.ndarray:
+        rest = levels_by_value(y, [*values, period])
+        for c in values:
+            rest = rest - _more_than_chance(rest, c, panel.t - _means(panel.t, c)[c])
+        return y - rest
+
+    usual = usual_for(theta)
+    if yes_no:
+        return lambda: rng.binomial(1, np.clip(usual, 0.0, 1.0)).astype(float)
+    for _ in range(10):  # an extreme row draws what is usual towards itself, so it is brought near
+        middle = np.median(theta - usual)
+        reach = 2.0 * np.median(np.abs(theta - usual - middle))  # 1.35 standard deviations
+        usual = usual_for(usual + np.clip(theta - usual, middle - reach, middle + reach))
+    rest = theta - usual
+    # on the log scale, where a single extreme row says little about the others with its values
+    far = np.log(np.abs(rest) + 1e-3 * rest.std() + 1e-300)
+    far, scale = far - far.mean(), np.ones(panel.n)
+    for c in values:
+        part = _more_than_chance(far, c, np.ones(panel.n))
+        far, scale = far - part, scale * np.exp(part)
+    return lambda: usual + scale * rng.permutation(rest / scale)
+
+
+def _means(x: np.ndarray, c: np.ndarray) -> np.ndarray:
+    return np.bincount(c, x) / np.maximum(np.bincount(c), 1)
+
+
+def _more_than_chance(y: np.ndarray, c: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """The part of ``y`` that goes along ``z`` with a slope for every value in ``c``. The slopes
+    are drawn to zero as far as rows that have nothing to do with ``c`` would differ as well."""
+    steep = np.maximum(np.bincount(c, z**2), 1e-12)
+    slope, chance = np.bincount(c, z * y) / steep, y.var() / steep
+    real = max(np.average(slope**2 - chance, weights=steep), 0.0)
+    return z * (real / np.maximum(real + chance, 1e-300) * slope)[c]
 
 
 def switches_once_p(panel: CategoricalPanel) -> float | None:
@@ -170,6 +276,7 @@ def panel_randomization_test(
     rng: np.random.Generator | None = None,
     scan_kwargs: dict | None = None,
     null: str = "auto",
+    alpha: float = 0.05,
 ) -> PanelRandomizationReport:
     """Monte Carlo calibration of the SuDDDS max-LLR statistic.
 
@@ -187,9 +294,17 @@ def panel_randomization_test(
     called a single adopter p = 1 and independent roll-outs significant.
 
     Otherwise ``null="auto"`` selects ``"bernoulli"`` for a Bernoulli-model result
-    and ``"shifted"`` for a normal-model one (module docstring). Replicas that
-    return no discovery score 0.0 — the supremum over an empty candidate set,
-    a documented convention shared with the phase-2 test, not a failure code.
+    and for a normal-model one ``"rows"`` in a thin table, else ``"shifted"``
+    (module docstring). Replicas that return no discovery score 0.0 — the
+    supremum over an empty candidate set, a documented convention shared with
+    the phase-2 test, not a failure code.
+
+    The ``"shifted"`` draws hold every change of the data at another date. Several units
+    that change together stand out from them; one unit alone, or a group beside others
+    that changed at other dates, hardly can, however large the change. A p-value above
+    ``alpha`` is no answer then: it becomes NaN with a ``note`` ("named, not tested") if
+    the draws hardly ever reach the observation once the units that clearly changed have
+    lost their step, and the unit that was found, if it is only one, moves as others do.
     """
     if rng is None:
         raise ValueError("rng is required: pass one numpy Generator through every stochastic call")
@@ -208,10 +323,11 @@ def panel_randomization_test(
     if null == "auto" and (exact := switches_once_p(panel)) is not None:
         return PanelRandomizationReport(exact, observed, np.empty(0), 0, "order")
     kind = scan_result.model
-    null_kind = ("bernoulli" if kind == "bernoulli" else "shifted") if null == "auto" else null
+    null_kind = null if null != "auto" else (
+        "bernoulli" if kind == "bernoulli" else "rows" if panel.thin else "shifted")
     if null_kind == "bernoulli" and kind != "bernoulli":
         raise ValueError("null='bernoulli' requires a Bernoulli-model scan result (audit item 2)")
-    if null_kind in ("shifted", "iid") and kind != "normal":
+    if null_kind in ("shifted", "rows", "iid") and kind != "normal":
         raise ValueError(
             f"null={null_kind!r} requires a normal-model scan result; rerun the scan with "
             "model='normal' (thesis-parity path) for the dependence-preserving cross-check"
@@ -235,18 +351,15 @@ def panel_randomization_test(
             "null='shifted' requires >= 2 units, whose changes can coincide or not; "
             "use null='iid' (documented as dependence-breaking) instead"
         )
-    shifted = _own_histories(panel, rng) if null_kind == "shifted" else None
 
-    def draw() -> np.ndarray:
-        if null_kind == "bernoulli":
-            return rng.binomial(1, background.fitted).astype(float)
-        if null_kind == "iid":
-            assert background.sigma2 is not None
-            return background.fitted + np.sqrt(background.sigma2) * rng.standard_normal(panel.n)
-        assert shifted is not None
-        return shifted()
+    def smooth() -> np.ndarray:
+        assert background.sigma2 is not None
+        return background.fitted + np.sqrt(background.sigma2) * rng.standard_normal(panel.n)
 
-    def replica() -> float:
+    def switches() -> np.ndarray:
+        return rng.binomial(1, background.fitted).astype(float)
+
+    def largest(draw: Callable[[], np.ndarray]) -> float:
         theta_star = draw()
         if null_kind == "bernoulli" and np.unique(theta_star).size < 2:
             # Issue #14: a one-class Bernoulli(p_hat) draw (likely when p_hat
@@ -262,13 +375,26 @@ def panel_randomization_test(
         res_star = suddds_scan(dataset, rng=rng, panel=panel_star, **kwargs)
         return float(res_star.discoveries[0].llr) if res_star.discoveries else 0.0
 
-    p, null_max = _monte_carlo_p(observed, replica, Q)
+    draw = (_own_histories(panel, rng) if null_kind == "shifted" else
+            _single_rows(panel, rng) if null_kind == "rows" else
+            smooth if null_kind == "iid" else switches)
+    p, null_max = _monte_carlo_p(observed, lambda: largest(draw), Q)
+    note = ""
+    if null_kind == "shifted" and p > alpha:
+        inside = scan_result.discoveries[0].mask
+        few = min(np.unique(panel.unit[inside]), np.unique(panel.unit[~inside]), key=len)
+        alone, steps = int(few[0]) if len(few) == 1 else None, _clear_steps(panel)
+        still = _own_histories(replace(panel, theta=panel.theta - steps), rng, alone)
+        if (alone is not None or steps.any()) and (
+                _monte_carlo_p(observed, lambda: largest(still), Q)[0] <= alpha):
+            p, note = float("nan"), _FEW_CHANGED if alone is None else _ONE_CHANGED
     return PanelRandomizationReport(
         p_value=p,
         observed_max_llr=observed,
         null_max_llrs=null_max,
         q=null_max.size,
         null_kind=null_kind,
+        note=note,
     )
 
 

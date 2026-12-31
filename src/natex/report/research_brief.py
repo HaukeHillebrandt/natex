@@ -205,10 +205,12 @@ def _validation_lines(reported: list[dict]) -> list[str]:
                 f"{v['placebo_holm']}); density test p = {v['density_p']}"
             )
         else:
+            p = "named, not tested" if v["not_tested"] else (
+                f"{'exact' if v['exact'] else 'Monte Carlo'} p = {v['p_value']}")
             lines.append(
-                f"- {label}: {'exact' if v['exact'] else 'Monte Carlo'} p = {v['p_value']} "
-                f"(null: {v['null_kind']}); composition check {v['composition']}; "
+                f"- {label}: {p} (null: {v['null_kind']}); composition check {v['composition']}; "
                 f"anticipation check {v['anticipation']}"
+                + (f"; placebo check {v['placebo']}" if v["placebo"] else "")
             )
     return lines
 

@@ -151,6 +151,9 @@ a falsification check, not a confirmation.
 No unit switches its treatment more than once, and all switch in the same direction. If the
 treated periods of each unit came in random order, this would happen with probability
 p = {{ validation.p_value }} (exact, no simulation).
+{% elif validation.not_tested %}
+The group is named, not tested: {{ validation.not_tested }}. That is no evidence against a
+change of treatment, and none for it.
 {% else %}
 The scan max-LLR was calibrated by randomization against replicas without a policy, of kind
 "{{ validation.null_kind }}" (+1-rank Monte Carlo p = {{ validation.p_value }}; a simulation,
@@ -158,6 +161,10 @@ never an exact test — audit item 1).
 {% endif %}
 Composition check (pre/post unit-mix independence inside the window): {{ validation.composition }}.
 Anticipation placebo jumps before T0 (Holm across shifts): {{ validation.anticipation }}.
+{% if validation.placebo %}
+Mix of the rows in the group by the columns that do not describe it (Holm across columns):
+{{ validation.placebo }}.
+{% endif %}
 These checks replace McCrary-in-time, which is information-free when record times are
 design-determined (audit item 18).
 {% endif %}

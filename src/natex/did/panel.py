@@ -16,7 +16,11 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import made_from
 from natex.data.spec import Dataset
+from natex.words import all_of
+
+FOLLOWED = 0.8  # share of combinations seen in two periods or more: about three rows for each
 
 
 def quantile_bins(x: np.ndarray, bins: int) -> tuple[np.ndarray, np.ndarray]:
@@ -68,6 +72,7 @@ class CategoricalPanel:
     # reported t0/window then lives in the shifted coordinates.
     t_origin: float = 0.0
     unit_name: str | None = None  # the unit column, when the table has one
+    left_out: dict[str, str] = field(default_factory=dict)  # covariates that are no dim, and why
     _profile_id: np.ndarray | None = field(default=None, init=False, repr=False)
 
     @property
@@ -88,6 +93,18 @@ class CategoricalPanel:
         if self._profile_id is None:
             self._profile_id = _profile_id(self.codes)
         return self._profile_id
+
+    @property
+    def followed(self) -> float:
+        """Share of the combinations of values that were seen in more than one period."""
+        seen = np.unique(np.column_stack([self.profile_id, self.t]), axis=0)[:, 0].astype(int)
+        return float(np.mean(np.bincount(seen) > 1))
+
+    @property
+    def thin(self) -> bool:
+        """The rows are people or events without a unit, and most combinations of what describes
+        them were seen only once: they cannot be compared with themselves."""
+        return self.unit_name is None and self.m > 1 and self.followed < FOLLOWED
 
     def select(self, dims: list[int]) -> CategoricalPanel:
         """The same records described by some of the dimensions."""
@@ -136,6 +153,32 @@ def only_dates(df: pd.DataFrame, time: str, columns: list[str]) -> list[str]:
     return [c for c in columns if one[c]]
 
 
+def why_left_out(
+    df: pd.DataFrame, columns: list[str], time: str, unit: str | None
+) -> dict[str, str]:
+    """Why these columns do not describe a treated group: column -> reason.
+
+    Yes/no columns made from another one ("region = north") are not listed beside it.
+    """
+    columns = [c for c in columns if made_from(c, df.columns) is None]
+    if not columns:
+        return {}
+    if unit is not None:
+        moves = df.groupby(unit, sort=False)[columns].nunique().gt(1).any()
+        first = {c: "the values change within a unit" for c in columns if moves[c]}
+    else:
+        first = dict.fromkeys(only_dates(df, time, columns), "the values tell only the period")
+    return {c: first.get(c, "some values are missing" if df[c].isna().any() else
+                         "the values name single rows or tell the time") for c in columns}
+
+
+def left_out_notes(left_out: dict[str, str]) -> list[str]:
+    """A sentence for every reason of :func:`why_left_out`."""
+    return [f"not used to describe the group, because {why}: "
+            f"{all_of([c for c, reason in left_out.items() if reason == why])}"
+            for why in dict.fromkeys(left_out.values())]
+
+
 def build_panel(
     dataset: Dataset, dims: list[str] | None = None, bins: int = 4
 ) -> CategoricalPanel:
@@ -146,6 +189,7 @@ def build_panel(
     the group must be known before the policy, so a column that moves over time
     (sales, profit) is not used, and any set of units can be named. Without a
     unit column every covariate is a dimension that differs within a date.
+    ``left_out`` holds the others with the reason, for the notes of the search.
     Non-numeric dims and numeric dims with <= ``bins`` distinct values are coded
     by their sorted unique values (so a binary 0/1 column keeps its two values);
     other numeric dims get ``quantile_bins(bins)`` with bin-midpoint decoded
@@ -155,13 +199,17 @@ def build_panel(
     spec = dataset.spec
     if spec.time is None:
         raise ValueError("build_panel requires dataset.spec.time to be set")
+    left_out = {}
     if dims is None:
-        dims = [c for c in spec.covariates if c not in (spec.time, spec.unit)]
+        columns = [c for c in spec.covariates if c not in (spec.time, spec.unit)]
         if spec.unit is not None:
-            dims = [*fixed_attributes(dataset.df, spec.unit, dims), spec.unit]
+            dims = fixed_attributes(dataset.df, spec.unit, columns)
         else:
-            period = only_dates(dataset.df, spec.time, dims)
-            dims = [c for c in dims if c not in period]
+            period = only_dates(dataset.df, spec.time, columns)
+            dims = [c for c in columns if c not in period]
+        left_out = why_left_out(dataset.df, [c for c in columns if c not in dims], spec.time,
+                                spec.unit)
+        dims += [spec.unit] * (spec.unit is not None)
     missing = [c for c in dims if c not in dataset.df.columns]
     if missing:
         raise ValueError(f"panel dims not in dataframe: {missing}")
@@ -227,4 +275,5 @@ def build_panel(
         unit_values=unit_values,
         t_origin=t_origin,
         unit_name=spec.unit,
+        left_out=left_out,
     )

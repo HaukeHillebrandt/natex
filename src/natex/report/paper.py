@@ -352,10 +352,9 @@ def _passfail(x) -> str:
 
 def did_check(summ: dict, name: str) -> str:
     """Passed, failed, or that the check could not be computed, and why."""
-    if summ.get(f"{name}_passed") is None:
-        note = (summ.get("check_notes") or {}).get(name)
-        return "could not be computed" + (f" ({note})" if note else "")
-    return _passfail(summ[f"{name}_passed"])
+    passed, note = summ.get(f"{name}_passed"), (summ.get("check_notes") or {}).get(name)
+    said = "could not be computed" if passed is None else _passfail(passed)
+    return said + (f" ({note})" if note and not passed else "")
 
 
 def _side_unknown(summ: dict) -> bool:
@@ -559,9 +558,16 @@ def _best_block(cfg: dict) -> dict:
     return best
 
 
+def _not_tested(cfg: dict) -> str | None:
+    """Why the simulation test of a did search cannot judge the group that was found."""
+    return (cfg.get("summary") or {}).get("not_tested")
+
+
 def _p_value(cfg: dict) -> str:
     """The p-value of a configuration, and what is left of it among all that was searched."""
     p, corrected = cfg.get("p_value"), cfg.get("p_corrected")
+    if why := _not_tested(cfg):
+        return f"{_EM} (named, not tested: {why})"
     return _fmt(p) + ("" if corrected is None else
                       f", {_fmt(corrected)} after correction for everything that was searched")
 
@@ -609,9 +615,10 @@ def _validation_block(cfg: dict) -> dict:
         v["density_p"] = _fmt(summ.get("density_p"))
     else:
         v["null_kind"] = str(summ.get("null_kind") or _EM)
-        v["exact"] = _exact_p(summ)
+        v["exact"], v["not_tested"] = _exact_p(summ), _not_tested(cfg)
         v["composition"] = did_check(summ, "composition")
         v["anticipation"] = did_check(summ, "anticipation")
+        v["placebo"] = did_check(summ, "placebo") if "placebo_passed" in summ else None
     return v
 
 
@@ -651,7 +658,8 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
             "status": cfg.get("status") or _EM,
             "llr": _fmt(cfg.get("llr")),
             "p_value": _fmt(cfg.get("p_value"))
-            + (" (exact)" if _exact_p(cfg.get("summary") or {}) else ""),
+            + (" (exact)" if _exact_p(cfg.get("summary") or {}) else "")
+            + (" (named, not tested)" if _not_tested(cfg) else ""),
             "verdict": (cfg.get("summary") or {}).get("status") or _EM,
             "n_discoveries": int(cfg.get("n_discoveries") or 0),
         }

@@ -65,7 +65,7 @@ from natex.did.mdss import (
     _nonempty_value_subsets,
     mdss_optimize,
 )
-from natex.did.panel import CategoricalPanel, build_panel
+from natex.did.panel import FOLLOWED, CategoricalPanel, build_panel, left_out_notes
 from natex.did.statistics import (
     WindowStats,
     bernoulli_window_llr_masks,
@@ -75,6 +75,7 @@ from natex.did.statistics import (
     window_stats,
     working_residuals,
 )
+from natex.words import all_of
 
 MakeEvaluator = Callable[[float], tuple]
 """T0 -> (Evaluator, WindowStats, ...): a model-bound evaluator at cutoff T0.
@@ -368,14 +369,20 @@ def _runs(sizes: list[int]) -> float:
     return every if rest and every <= _MAX_SETS else _sets(rest) * (2 * most - 1)
 
 
-def _narrower(level: CategoricalPanel, most: float) -> list[CategoricalPanel]:
-    """The level with only some of its dimensions, as many at a time as can all be searched."""
+def _narrower(
+    level: CategoricalPanel, most: float, thin: bool = False
+) -> list[CategoricalPanel]:
+    """The level with only some of its dimensions, as many at a time as can all be searched.
+
+    In a ``thin`` table their combinations have to be seen more than once as well.
+    """
     for few in range(level.m - 1, 0, -1):
         if few > 1 and comb(level.m, few) * _LEVEL_RUNS > most:
             continue
         parts = [level.select(list(dims)) for dims in combinations(range(level.m), few)]
         runs = sum(max(_runs(list(part.dim_sizes)), _LEVEL_RUNS) for part in parts)
-        if few == 1 or runs <= most:  # one at a time, always: the best is where the others start
+        if few == 1 or runs <= most and not (  # one at a time, always: there the others start
+                thin and min(part.followed for part in parts) < FOLLOWED):
             return parts
     return []
 
@@ -593,12 +600,18 @@ def _first_start(level: CategoricalPanel, method: str, found: list[tuple]) -> Su
 
 
 def _not_complete(level: CategoricalPanel, few: int, restarts: int) -> str:
-    """What the search of a level with too many groups may have missed."""
-    tried = {0: "Groups were", 1: "All groups that one of them describes were tried, others were"}
-    return (f"search not complete: {', '.join(level.dim_names)} can describe too many groups to "
-            "try them all. " + tried.get(few, f"All groups that at most {few} of them describe "
-                                         "were tried, others were")
-            + f" looked for from {restarts} starting points only, so a better one may exist")
+    """What the search may have missed: a level with too many groups, or with too few rows."""
+    names, one = all_of(level.dim_names), few == 1
+    if not restarts:
+        rows = level.n / (int(level.profile_id.max()) + 1)
+        return (f"search not complete: the table names no units, and there are only {rows:.1f} "
+                f"rows for each combination of {names}. Only groups that "
+                f"{'one' if one else f'at most {few}'} of these columns describe{'s' * one} were "
+                "searched, and the p-value takes every row for a person of its own")
+    tried = (f"All groups that {'one' if one else f'at most {few}'} of them describe{'s' * one} "
+             "were tried, others were" if few else "Groups were")
+    return (f"search not complete: {names} can describe too many groups to try them all. {tried} "
+            f"looked for from {restarts} starting points only, so a better one may exist")
 
 
 def suddds_scan(
@@ -684,13 +697,17 @@ def suddds_scan(
 
     sigma2 = background.sigma2 if background.sigma2 is not None else np.ones(panel.n)
     levels: list[tuple[CategoricalPanel, _Groups | None]] = []
-    notes, most = [], _MAX_RUNS / max((np.unique(panel.t).size - 1) * len(windows), 1)
+    notes = left_out_notes(panel.left_out)
+    most = _MAX_RUNS / max((np.unique(panel.t).size - 1) * len(windows), 1)
+    thin = method == "single_delta" and panel.thin  # nobody to compare with at the full level
     for level in _levels(panel):
-        groups = _Groups.lay_out(level, most) if method == "single_delta" else None
-        few = _narrower(level, most) if groups is None and method == "single_delta" else []
-        levels += [*((part, _Groups.lay_out(part, most)) for part in few), (level, groups)]
+        groups = _Groups.lay_out(level, most) if method == "single_delta" and not thin else None
+        few = _narrower(level, most, thin) if groups is None and method == "single_delta" else []
+        levels += [(part, _Groups.lay_out(part, most)) for part in few]
+        if not thin:
+            levels.append((level, groups))
         if groups is None and level.m:
-            notes.append(_not_complete(level, few[0].m if few else 0, restarts))
+            notes.append(_not_complete(level, few[0].m if few else 0, 0 if thin else restarts))
 
     # (net llr, mask, state, level, t0, W, extras, factory) of every optimum (audit item 11)
     records: list[tuple] = []
@@ -753,6 +770,6 @@ def suddds_scan(
         min_side=min_side,
         n_rho=n_rho,
         exhaustive_max_values=exhaustive_max_values,
-        complete=all(groups is not None for level, groups in levels if level.m),
+        complete=not thin and all(groups is not None for level, groups in levels if level.m),
         notes=notes,
     )

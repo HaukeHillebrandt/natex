@@ -2,6 +2,7 @@
 
 import importlib
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -903,6 +904,20 @@ def test_did_names_the_adopters_and_their_effect_under_the_default_budget():
     # years without the unrelated survey count too
     assert rec.n_rows_used == len(df)
     assert rec.summary["search_complete"] is True
+    assert rec.summary["search_notes"] == [
+        "not used to describe the group, because the values change within a unit: survey"]
+
+
+def test_did_says_which_columns_could_not_describe_the_group():
+    # a configuration that is not the bound one goes through every column of the table
+    df = _states().assign(coast=lambda d: d["state"].isin(["s01", "s02"]) * 1)
+    ds = Dataset(df, DatasetSpec(treatment="wage", outcome=None, forcing=[], covariates=[]))
+    plan = SearchPlan(candidates=[DesignCandidate(design="did", treatment="law", outcome="wage",
+                                                  time="year", unit="state")])
+    rec = next(r for r in discover(ds, design="did", rng=np.random.default_rng(0), search_plan=plan,
+                                   budget={"q": 4}).configs if r.candidate.treatment == "law")
+    assert rec.summary["search_notes"] == [
+        "not used to describe the group, because the values change within a unit: survey"]
 
 
 def test_did_says_when_it_could_not_try_every_group():
@@ -934,3 +949,42 @@ def test_every_searched_policy_counts_in_the_correction():
     assert len(p) == 4 and rep.best().candidate.treatment == "law"
     np.testing.assert_allclose(corrected, benjamini_hochberg(p))
     assert corrected.min() > p.min()
+
+
+def test_a_policy_that_cannot_be_tested_still_counts_in_the_correction(monkeypatch):
+    test, seen = discover_mod.panel_randomization_test, []
+
+    def second_is_not_tested(*args, **kwargs):
+        seen.append(replace(test(*args, **kwargs), p_value=0.01 * (len(seen) + 1)))
+        return seen[-1] if len(seen) != 2 else replace(seen[-1], p_value=np.nan, note="why")
+
+    monkeypatch.setattr(discover_mod, "panel_randomization_test", second_is_not_tested)
+    df = _states().assign(**{name: np.random.default_rng(i).normal(size=len(_states()))
+                             for i, name in enumerate(("coupon", "loan"))})
+    ds = Dataset(df, DatasetSpec(treatment="law", outcome="wage", forcing=[], covariates=[],
+                                 time="year", unit="state"))
+    plan = SearchPlan(candidates=[
+        DesignCandidate(design="did", treatment=t, outcome="wage", forcing=[], unit="state",
+                        time="year", priority=i) for i, t in enumerate(("coupon", "loan"))])
+    records = discover(ds, design="did", search_plan=plan, rng=np.random.default_rng(1),
+                       budget={"q": 1, "windows": (4.0,)}).configs
+    assert [r.p_value for r in records] == pytest.approx([0.01, np.nan, 0.03], nan_ok=True)
+    assert [r.p_corrected for r in records] == pytest.approx([0.03, np.nan, 0.045], nan_ok=True)
+    assert "not_tested" in records[1].summary
+
+
+def test_a_table_without_units_is_asked_whether_the_mix_of_the_group_jumps():
+    """The share of women rises in the group at the date, so its people are not the same."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"year": rng.integers(2000, 2010, 3000), "sex": rng.choice(["m", "f"], 3000),
+                       "region": rng.choice(["north", "east", "south", "west"], 3000),
+                       "age": rng.choice(list("123"), 3000)})
+    after = (df["region"] == "north") & (df["year"] >= 2005)
+    df.loc[after & (rng.random(3000) < 0.5), "sex"] = "f"
+    df["help"], df["wage"] = 3.0 * after + rng.normal(size=3000), rng.normal(size=3000)
+    ds = Dataset(df, DatasetSpec(treatment="help", outcome="wage", forcing=[], time="year",
+                                 covariates=["region", "age", "sex"]))
+    found = discover(ds, design="did", rng=np.random.default_rng(0),
+                     budget={"q": 19}).best().summary
+    assert found["subset_values"] == {"region": ["north"]} and found["placebo_passed"] is False
+    assert "rows with sex = f jumps" in found["check_notes"]["placebo"]

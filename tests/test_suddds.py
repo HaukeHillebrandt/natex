@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
+from natex.data.synthetic_did import make_did_synthetic
 from natex.did import suddds
 from natex.did.panel import build_panel
 from natex.did.statistics import double_beta_llr_masks, window_stats
@@ -572,3 +573,47 @@ def test_a_search_that_cannot_try_every_group_says_so(sizes, tried):
     assert found.notes[0].startswith(f"search not complete: {names} can describe too many groups")
     assert f"All groups {tried} were tried" in found.notes[0]
     assert "8 starting points" in found.notes[0]
+
+
+def test_the_result_says_which_columns_could_not_describe_the_group():
+    """Searches of cars rise in the north. Their legal basis changes from year to year, so it
+    cannot say who was treated, and it was left out without a word."""
+    ds = unit_panel(lambda u, y, rng: rng.normal(0, 1, u.size) + 6.0 * ((u < 9) & (y >= 2008)),
+                    region=np.repeat(["north", "south"], [9, 17]))
+    basis = np.random.default_rng(1).choice(["consent", "warrant"], ds.n)
+    many = {f"count_{i:02d}": np.random.default_rng(i).normal(size=ds.n) for i in range(14)}
+    df = ds.df.assign(search_basis=basis, **many)
+    for more, names in (([], "search_basis"),
+                        (list(many), "search_basis, " + ", ".join(list(many)[:11]) + " and 3 more")):
+        found = scan(Dataset(df, ds.spec.model_copy(
+            update={"covariates": ["region", "search_basis", *more]})))
+        assert found.discoveries[0].subset_values == {"region": ["north"]} and found.complete
+        assert found.notes == ["not used to describe the group, because the values change within "
+                               f"a unit: {names}"]
+
+
+@pytest.mark.parametrize(("n", "said"), [(1500, True), (15000, False)])
+def test_few_rows_for_each_combination_are_too_few_to_tell_who_changed(n, said):
+    """People without a name or number, seen once: each combination of what describes them is
+    compared with itself, before and after."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({c: rng.integers(0, 8, n).astype(str) for c in "abcd"}).assign(
+        year=rng.integers(2000, 2010, n), theta=rng.normal(size=n))
+    df = df if said else df.assign(d="0")
+    found = scan(Dataset(df, DatasetSpec(treatment="theta", outcome=None, forcing=[],
+                                         covariates=list("abcd"), time="year")))
+    few = [note for note in found.notes if "rows for each combination" in note]
+    assert len(few) == said and all("a, b, c, d" in note for note in few)
+
+
+def test_a_group_is_found_among_people_who_were_seen_once():
+    """The design of the thesis (6.4.1) with 2,000 people: two values in each of two of four
+    columns, 4,096 combinations. Each combination was compared with itself, which says nothing
+    about people seen once, and the group was never found."""
+    ds, truth = make_did_synthetic(n=2000, zeta=10.0, rng=np.random.default_rng(50))
+    names = ds.df[ds.spec.covariates].astype(int).astype(str)  # as numbers they would be binned
+    found = scan(Dataset(ds.df.assign(**names), ds.spec))
+    best = found.discoveries[0]
+    assert np.array_equal(best.mask, truth.record_mask) and best.t0 == truth.t0
+    assert not found.complete and "the p-value takes every row for a person of its own" in (
+        found.notes[0])

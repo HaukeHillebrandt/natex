@@ -23,8 +23,8 @@ from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.vknn import honest_experiments, strong_experiments
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
+from natex.did.effects import did_effect, placebo_dimension_tests, tau_randomization_test
+from natex.did.panel import build_panel, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
 from natex.discover import DiscoverReport
 from natex.discover import discover as run_discover
@@ -658,10 +658,9 @@ def _finish_discover(
         typer.echo("no configuration scanned successfully")
     else:
         corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.2g}"
-        typer.echo(
-            f"best: {_candidate_line(best.candidate)}  "
-            f"llr={best.llr:.2f}  p={best.p_value:.2g}{corrected}"
-        )
+        why = best.summary.get("not_tested")
+        p = f"named, not tested: {why}" if why else f"p={best.p_value:.2g}{corrected}"
+        typer.echo(f"best: {_candidate_line(best.candidate)}  llr={best.llr:.2f}  {p}")
     if rep.status is not None:
         typer.echo(f"{rep.status}: {rep.reason}")
     typer.echo(f"report: {path}")
@@ -1637,6 +1636,10 @@ def _discover_did(
     if degree is None:  # as in natex.discover: a trend would take part of a yes/no step away
         degree = 0 if ds.treatment_is_binary else 1
     panel = build_panel(ds, bins=bins)
+    if not covariates:  # the file has columns that never became covariates
+        used = {*ds.spec.covariates, treatment, outcome, time, unit}
+        panel.left_out |= why_left_out(
+            ds.df_input, [c for c in ds.df_input if c not in used], time, unit)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's
     # Gaussian profile GLR on binary treatments — resolve the default
     # combination exactly as natex.discover does (shared helper, 405a7ae);
@@ -1657,10 +1660,12 @@ def _discover_did(
     top = res.discoveries[0]
     comp = composition_test(panel, top)
     antic, side = anticipation_test(panel, top), side_test(panel, top)
-    checks = {"composition_passed": comp.passed, "anticipation_passed": antic.passed,
-              "side_passed": side.passed,
-              "check_notes": {name: check.note for name, check in (
-                  ("composition", comp), ("anticipation", antic), ("side", side)) if check.note}}
+    # what describes a unit never changes; without units the mix of the rows in a group can
+    mix = None if panel.unit_name else placebo_dimension_tests(panel, top, rng=rng)
+    run = {"composition": comp, "anticipation": antic, "side": side} | (
+        {"placebo": mix} if mix else {})
+    checks = {f"{name}_passed": check.passed for name, check in run.items()} | {
+        "check_notes": {name: check.note for name, check in run.items() if check.note}}
     effects = {}
     if ds.y is not None:
         for control in ("dd", "synthetic", "gess"):
@@ -1694,6 +1699,7 @@ def _discover_did(
             "did": {
                 "scan": {"model": res.model, "method": res.method,
                          "p_value": rand.p_value,
+                         "not_tested": rand.note or None,
                          "observed_max_llr": rand.observed_max_llr,
                          "null_kind": rand.null_kind},
                 "discoveries": [
@@ -1705,6 +1711,7 @@ def _discover_did(
                     "composition_p": comp.p_value,
                     "anticipation_shifts": list(antic.shifts),
                     "anticipation_p_holm": antic.p_holm.tolist(),
+                    **({"placebo_p_holm": mix.p_holm} if mix else {}),
                     **checks,
                 },
                 "effects": effects,
@@ -1714,6 +1721,7 @@ def _discover_did(
                     "method": res.method, "model": res.model,
                     "dims": list(panel.dim_names),
                     "bin_counts": dict(zip(panel.dim_names, panel.dim_sizes)),
+                    "left_out": panel.left_out,
                     "complete": res.complete, "notes": res.notes,
                 },
             },
@@ -1721,10 +1729,11 @@ def _discover_did(
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(payload, indent=1))
-    typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
+    p = f"named, not tested: {rand.note}" if rand.note else f"scan p={rand.p_value:.3f}"
+    typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  {p}")
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
     typer.echo("; ".join(f"{name} check {did_check(checks, name)}"
-                         for name in ("composition", "anticipation")))
+                         for name in run if name != "side"))
     if side.passed is False:
         typer.echo(f"not clear who changed: {side.note}")
     if effects:
