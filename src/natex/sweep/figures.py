@@ -30,6 +30,7 @@ from natex.report.style import (
     STYLE,
     VERMILLION,
     FigurePaths,
+    above_the_plot,
     cut_line,
     dots,
     mpl,
@@ -430,10 +431,14 @@ def _draw_policy(plt, table, f: Finding):
         names = "all others", f"{group}, if parallel to the others", group
         note = (f"{DESIGN_NAMES['did', 'jump']} · {group} is {e.n_treated} of "
                 f"{e.n_treated + e.n_control} units")
+    when, end = path["time"], path.get("end", np.zeros(0))
+    first, half = path["adoption"][0], 0.5 * float(np.min(np.diff(when)))
+    after, passing = when >= first, end.size >= 0.8 * e.n_treated
+    if passing:
+        names = ("units without it", "units with it, if they had not had it", "units with it")
+        note = f"{_design(f)} · {e.n_treated} units with it for a while and {e.n_control} others"
+        after &= when < end[-1]
     fig, (ax, side) = canvas(plt, f.headline, f"{note}, {e.n_periods} periods")
-    when = path["time"]
-    first = path["adoption"][0]
-    after = when >= first
     ax.plot(when, path["control"], color=MUTED, linewidth=2, label=names[0])
     ax.plot(when, path["counterfactual"], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
             label=names[1])
@@ -441,8 +446,14 @@ def _draw_policy(plt, table, f: Finding):
     dots(ax, when, path["treated"], SIDES[1], 26)
     ax.fill_between(when, path["counterfactual"], path["treated"], where=after, color=SIDES[1],
                     alpha=0.12, linewidth=0)
-    cut_line(ax, first - 0.5 * float(np.min(np.diff(when))),
-             f"{event}, {r.show(first)}" if event else r.show(first))
+    if passing:
+        ax.axvspan(first - half, end[-1] - half, color=SIDES[1], alpha=0.07, linewidth=0)
+        for at in (first, end[-1]):
+            cut_line(ax, at - half, "")
+        state = "suspended" if p.transform == "ended" else "in force"
+        above_the_plot(ax, (first + end[-1]) / 2 - half, f"{p.level or p.key} {state}")
+    else:
+        cut_line(ax, first - half, f"{event}, {r.show(first)}" if event else r.show(first))
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)

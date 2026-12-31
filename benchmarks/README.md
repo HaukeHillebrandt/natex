@@ -116,8 +116,9 @@ About five seconds per table and CPU. The results are in the
 [method card](../docs/method_cards/sweep.md); `tests/test_sweep_calibration.py` runs three
 tables in the default suite.
 
-`run_trial_calibration.py` does the same for experiments (`--assigned`): six kinds of tables
-without an effect that are hard for a plain t-test, a minute for 2,000 of each.
+`run_test_calibration.py` does the same for single tests: experiments (`--assigned`) in six kinds
+of tables that are hard for a plain t-test, and rules that are in force for a while in three kinds
+of panels. A minute for 2,000 tables of each.
 
 # Published effects, searched blind
 

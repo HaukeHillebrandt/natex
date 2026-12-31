@@ -316,13 +316,17 @@ def natural_points(table: ColumnTable, rel: Relations) -> list[tuple[str, float,
     return out
 
 
-def _policy(table: ColumnTable, t: Variable, column: Variable) -> tuple[str, str] | None:
+def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = False
+            ) -> tuple[str, str] | None:
     """(unit, variable) when units adopt or drop the policy in ``column`` over time ``t``.
 
     A policy is a property of a unit and a period, and it switches once: with
     one row per unit and period every yes/no column has the first property, so
     the second one tells a policy from an attribute that comes and goes. A
     policy that ends is examined through the variable "end of ...".
+
+    A temporary policy switches twice. What tells it from an attribute is the calendar: it starts
+    in one period and ends in one period wherever it applies, or somebody has named it.
     """
     ok = np.isfinite(t.values) & np.isfinite(column.values)
     when, period = np.unique(t.values[ok], return_inverse=True)
@@ -340,14 +344,30 @@ def _policy(table: ColumnTable, t: Variable, column: Variable) -> tuple[str, str
             continue
         unit, on = seen // when.size, (mean >= 0.5).astype(int)  # sorted by unit, then time
         same = unit[1:] == unit[:-1]
-        ups = np.bincount(unit[1:][same & (np.diff(on) > 0)], minlength=unit.max() + 1)
-        downs = np.bincount(unit[1:][same & (np.diff(on) < 0)], minlength=unit.max() + 1)
+        up, down = same & (np.diff(on) > 0), same & (np.diff(on) < 0)
+        ups, downs = (np.bincount(unit[1:][x], minlength=unit.max() + 1) for x in (up, down))
         moved = ups + downs > 0
-        if moved.any():
-            if np.mean((ups == 1)[moved] & (downs == 0)[moved]) >= 0.8:
-                return name, column.key
-            if np.mean((downs == 1)[moved] & (ups == 0)[moved]) >= 0.8:
-                return name, table.ended(column.key).key
+        if not moved.any():
+            continue
+        if np.mean((ups == 1)[moved] & (downs == 0)[moved]) >= 0.8:
+            return name, column.key
+        if np.mean((downs == 1)[moved] & (ups == 0)[moved]) >= 0.8:
+            return name, table.ended(column.key).key
+        begins = np.zeros(moved.size, dtype=int)
+        begins[unit[::-1]] = on[::-1]  # the first period of each unit is written last
+        change, off = (np.zeros(moved.size, dtype=int) for _ in range(2))
+        for which, turn, back in ((0, up, down), (1, down, up)):  # comes and goes, or is suspended
+            once = (begins == which) & (ups == 1) & (downs <= 1) if which == 0 else (
+                (begins == which) & (downs == 1) & (ups <= 1))
+            if np.mean(once[moved]) < 0.8:
+                continue
+            change[unit[1:][turn]], off[unit[1:][back]] = (
+                (seen % when.size)[1:][x] for x in (turn, back))
+            twice = once & (ups + downs == 2)
+            spells = change[twice] * when.size + off[twice]
+            _, alike = np.unique(spells, return_counts=True)
+            if named or alike.max() >= 0.8 * twice.sum():
+                return name, column.key if which == 0 else table.ended(column.key).key
     return None
 
 
@@ -478,8 +498,9 @@ def plan(
                     jobs.append(Job("waves", late.key, keys, group=g.key))
     for r in (*axes, *short):
         timed = r.kind == "time"
+        named = set() if groups is None else {v.key for v in flags}
         policies = {v.key: p for v in table.of_kind("binary")
-                    if (p := _policy(table, r, v)) is not None} if timed else {}
+                    if (p := _policy(table, r, v, v.key in named)) is not None} if timed else {}
         # a column that follows a rule along r, or that units adopt, is a treatment: its own
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
@@ -791,7 +812,7 @@ def _policy_test(table, job, key, rng, replicas) -> Test:
     ids = table.units[job.unit]
     use = ids >= 0
     e = adoption_effect(ids[use], table[job.running].values[use], table[job.group].values[use],
-                        table[key].values[use], rng, permutations=min(replicas, 299))
+                        table[key].values[use], rng, permutations=min(replicas, 299), spells=True)
     nan = float("nan")
     when = e.trajectories["adoption"] if e.trajectories else np.array([nan])
     first, last = float(when[0]), float(when[-1])

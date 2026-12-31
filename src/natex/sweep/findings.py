@@ -1171,10 +1171,11 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
 
     def effect(rows: np.ndarray, **options) -> AdoptionEffect:
         return adoption_effect(*(x[rows] for x in (ids, r.values, policy.values, v.values)), rng,
-                               place=None if place is None else place[rows], **options)
+                               place=None if place is None else place[rows], spells=True, **options)
 
     e = effect(ids >= 0)
-    treated = e.trajectories["treated_units"]
+    treated, end = e.trajectories["treated_units"], e.trajectories["end"]
+    passing = end.size >= 0.8 * e.n_treated
     without = {}
     if treated.size > 1:
         for u in treated[:12]:
@@ -1201,7 +1202,16 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                  "no earlier periods"),
         _size(e.ci),
     ]
+    if np.isfinite(e.remains):
+        left = _over(e.remains, e.estimate)
+        checks.append(Check(
+            "gone afterwards", left < 0.5,
+            f"after the end {max(100 * left, 0):.0f}% of the change is left" if left < 0.5 else
+            f"after the end {100 * left:.0f}% of the change is still there: something that stays "
+            "explains it as well"))
     after = e.trajectories["time"] >= e.trajectories["adoption"][0]
+    if passing:
+        after &= e.trajectories["time"] < end[-1]
     actual = float(np.nanmean(e.trajectories["treated"][after]))
     eff = Effect(e.estimate, e.se, e.ci, actual - e.estimate, actual)
     size, interval = _change(v, eff)
@@ -1215,6 +1225,16 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     sentence = (f"{capitalized(what)} {turns} in {e.n_treated} of {n} units ({t.unit}), first in "
                 f"{first}. Afterwards {_average(v, rows)} is {size} there than the units without "
                 f"{others} imply (95% interval {interval}).")
+    if passing:
+        state = "suspended" if policy.transform == "ended" else "in force"
+        times, same = e.trajectories["time"], np.unique(e.trajectories["adoption"]).size == 1
+        to = r.show(float(times[times < end[-1]][-1]))
+        span = f"for a while, first in {first}" if not same or end[0] != end[-1] else (
+            f"in {first}" if to == first else f"from {first} to {to}")
+        headline = f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} while {what} is {state}"
+        sentence = (f"{capitalized(what)} is {state} in {e.n_treated} of {n} units ({t.unit}) "
+                    f"{span}. During that time {_average(v, rows)} is {size} there than the units "
+                    f"without {others} imply (95% interval {interval}).")
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    "This is causal if the adopting units would otherwise have moved in parallel "
                    "with the others.",

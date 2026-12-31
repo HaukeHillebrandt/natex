@@ -15,7 +15,7 @@ open out/sweep/report.html
 | Does a column jump or bend at some value of another one? | regression discontinuity, regression kink |
 | Does it jump or bend at some date? | interrupted time series |
 | Does one group leave the path of the others at some date? | difference-in-differences |
-| Does an outcome move when units adopt or end a policy, each at its own date? | difference-in-differences with staggered adoption |
+| Does an outcome move when units adopt or end a policy, each at its own date, or for a while? | difference-in-differences with staggered adoption |
 | Do rows pile up at a value, or start to arrive at a date? | bunching and arrival breaks |
 
 Every p-value accounts for having tried every position, and the share of false alarms among
@@ -492,7 +492,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 3467
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 3476
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 

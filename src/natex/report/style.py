@@ -68,6 +68,10 @@ def cut_line(ax, at: float, text: str, horizontal: bool = False) -> None:
         ax.axhline(at, color=SOFT_INK, linewidth=1.5, dashes=(4, 2.7), zorder=1)
         return
     ax.axvline(at, color=SOFT_INK, linewidth=1.5, dashes=(4, 2.7), zorder=1)
+    above_the_plot(ax, at, text)
+
+
+def above_the_plot(ax, at: float, text: str) -> None:
     ax.annotate(text, (at, 1.0), xycoords=("data", "axes fraction"), xytext=(0, 5),
                 textcoords="offset points", ha="center", va="bottom", color=INK, fontsize=9.5,
                 fontweight="bold")

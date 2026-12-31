@@ -41,7 +41,7 @@ reason. `designs.plan` then writes down every question:
 | `rd` | Does y jump or bend at some value of a measured variable x? | rows on the other side of the value |
 | `its` | Does y jump or bend at some date? | the time before |
 | `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
-| `policy` | Does y move when units switch a yes/no column on, or off, each at its own date? Three periods are enough. | units that never switch or switch later |
+| `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while? Three periods are enough. | units that never switch or switch later |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
@@ -57,7 +57,7 @@ Of more than two settings each is compared with the control, with the lowest one
 numbers or run from low to high, or else with the most frequent one. The p-value comes from the
 lot itself (Fisher 1935): the settings change places at random, as they could have been drawn,
 and the comparison is made again each time; with up to twelve pairs every combination of signs
-is tried. `benchmarks/run_trial_calibration.py` makes six kinds of tables without an effect that
+is tried. `benchmarks/run_test_calibration.py` makes six kinds of tables without an effect that
 are hard for a plain t-test (few pairs, whole villages, rare events, very skewed amounts, sites
 with unequal shares), 2,000 of each: 1.9% to 4.8% of the p-values are at most .05, and at most
 1.0% are at most .01. If a column reads like a treatment ("arm", "placebo", "treated") and nobody
@@ -71,6 +71,12 @@ drinking age of 18, then 21, becomes "minage rises". A yes/no column is a law wh
 countries) and at most one step in seven changes it; people and firms also choose such things
 for themselves. All of these are treatments for the `policy` design and never outcomes, and
 they are no groups for `did`: a group is made of units that belong to it all the time.
+A tax holiday or a lockdown starts and ends, in the same periods wherever it applies. The effect
+is then the average while it is in force, later periods serve as no comparison, and what is left
+after the end is a check of its own ("gone afterwards"). A column that comes and goes at any
+time (employed, at war) is no rule unless somebody names it with `groups`. On 6,000 made-up
+panels without an effect 3.3% of the p-values are at most .05 and 0.4% at most .01
+(`benchmarks/run_test_calibration.py`).
 An outcome that never moves by itself where no policy is in force cannot show an effect either:
 executions per head are zero wherever nobody is executed, so they "rise once executions rise".
 
@@ -212,6 +218,7 @@ policies are corrected as families of their own.
 | clear size | the 95% interval of the size includes no change | all |
 | parallel before | the gap to the others already changed course before; for `policy`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy` |
 | quiet before | an earlier period shows a gap as large as the effect | `policy` |
+| gone afterwards | half of the change or more is still there after the rule has ended | `policy`, rules that end |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.
