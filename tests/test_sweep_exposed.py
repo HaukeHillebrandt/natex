@@ -356,7 +356,7 @@ def test_counties_are_followed_one_by_one(rng):
     assert (first.test.design, first.test.target, first.test.group, first.test.unit) == (
         "exposure", "jobs", "low wage share", "county")
     assert first.test.cutoff == 2002
-    assert any("rain may matter more: what a county had at first says little" in n for n in r.notes)
+    assert any("rain may matter more: what every county had at first says little" in n for n in r.notes)
 
 
 def test_the_same_change_of_other_outcomes_is_looked_up(rng):

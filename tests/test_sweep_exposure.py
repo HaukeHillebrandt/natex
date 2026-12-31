@@ -271,7 +271,7 @@ def test_units_are_asked_about_what_they_keep(rng):
     table = build_table(by_county(rng))
     kept, left = amounts(table, relations(table), table["year"])
     assert kept[0] == Amount("low wage share", "county")
-    assert left == {"what a county had at first says little about what it has later": ["rain"]}
+    assert left == {"what every county had at first says little about what it has later": ["rain"]}
     todo = asked(by_county(rng))
     assert todo["low wage share", "county"] == {"hourly pay", "jobs", "rain"}
     assert "low wage share" not in todo.get(("hourly pay", "county"), set())  # it never changes
