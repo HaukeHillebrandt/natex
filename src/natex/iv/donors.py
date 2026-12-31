@@ -758,7 +758,7 @@ class SyntheticControls:
         placebo = [by_time_since(g)[0] for g in fitted if g is not None]
         gap, n = by_time_since(gaps)
         seen = np.isfinite(gaps)
-        count = seen.sum(axis=0)
+        count = np.where(seen.any(axis=0), seen.sum(axis=0), np.nan)
         treated = np.where(seen, s.Y[s.who], 0.0).sum(axis=0) / count
         units = s.alone.copy()
         units[s.who], n_after = _measure(gaps, s.start)

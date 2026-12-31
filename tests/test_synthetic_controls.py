@@ -215,6 +215,17 @@ def test_a_place_with_two_donors_can_be_checked_as_well():
     assert np.flatnonzero(d["weights"][place == 0]).size == 2
 
 
+@pytest.mark.filterwarnings("error")
+def test_the_line_of_the_treated_has_a_gap_where_none_of_them_was_seen():
+    """In period 4 only a unit was seen that adopted too early to be judged."""
+    Y, first = _panel(np.random.default_rng(0), (10, 3), effect=5.0)
+    Y[0, 4] = np.nan
+    d = _judge(Y, first).look("y")
+    for line in ("treated", "synthetic"):
+        assert np.flatnonzero(np.isnan(d[line])).tolist() == [4]
+    assert np.isfinite(d["comparison"]).all()
+
+
 def test_a_check_names_the_change_that_it_doubts():
     """"But 7.5 points without the most important donor" did not say that the change itself is
     15 points, so nobody could see what was wrong with it."""
