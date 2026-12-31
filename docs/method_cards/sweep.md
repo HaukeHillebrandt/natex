@@ -54,6 +54,8 @@ drinking age of 18, then 21, becomes "minage rises". A yes/no column is a law wh
 countries) and at most one step in seven changes it; people and firms also choose such things
 for themselves. All of these are treatments for the `policy` design and never outcomes, and
 they are no groups for `did`: a group is made of units that belong to it all the time.
+An outcome that never moves by itself where no policy is in force cannot show an effect either:
+executions per head are zero wherever nobody is executed, so they "rise once executions rise".
 
 **Piles.** Limits are round numbers, so up to 40 round values of every measured variable are
 tried (2,500, 5,000, 7,500 and so on; 1, 2 and 5 times every power of ten when a quantity spans
@@ -176,7 +178,7 @@ policies are corrected as families of their own.
 
 | Check | Fails when | Applies to |
 |---|---|---|
-| known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap | `rd`, piles |
+| known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit | `rd`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
 | window | the size or sign depends on how much data around the break is used | all but `policy` and piles |

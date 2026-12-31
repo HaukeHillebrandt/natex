@@ -382,11 +382,12 @@ def test_the_line_of_the_others_is_the_one_that_was_compared():
     d = _uneven([0.2, 0.4, 0.6, 0.8], shock=2.0)
     state, year = d["state"].to_numpy(), d["year"].to_numpy(float)
     y = d.groupby(["state", "year"])["y"].transform("mean").to_numpy()  # what a state shares
+    y = y + 1e-5 * np.random.default_rng(1).normal(size=y.size)  # and hardly anything else
     paths = [adoption_effect(d["county"].to_numpy(), year, d["programme"].to_numpy(float), y,
                              np.random.default_rng(0), permutations=19, place=place).trajectories
              for place in (None, state)]
     apart = [np.ptp(p["control"] - p["counterfactual"]) for p in paths]
-    assert np.ptp(y) > 1 and apart[1] < 1e-6, apart
+    assert apart[0] > 0.1 and apart[1] < 1e-3, apart
 
 
 def test_dates_are_exchanged_inside_a_state_only():
@@ -559,3 +560,31 @@ def test_a_drift_inside_the_states_is_measured_there(all_adopt):
                             np.random.default_rng(0), place=state)
     assert quiet.estimate == pytest.approx(2, abs=0.2) and quiet.pretrend_p > 0.05
     assert abs(quiet.drift) < 0.3
+
+
+def test_an_outcome_that_never_moves_without_the_policy_shows_no_effect():
+    """Executions per head rose "once executions rose above zero": strong evidence, but the rate is
+    nothing else than their number divided by the people. Where there are none it is always zero, so
+    nothing shows how it would have moved. A large effect on an outcome that moves stays one."""
+    rng = np.random.default_rng(0)
+    unit, year = (x.ravel() for x in np.indices((40, 12)))
+    start = np.where(unit < 12, 5 + unit % 4, np.inf)
+    on = year >= start
+    people = np.exp(rng.normal(3, 0.5, 40))[unit] * 1.01**year
+    r = adoption_effect(unit, year, on, on / people, np.random.default_rng(0))
+    assert np.isnan(r.estimate) and np.isnan(r.p_value)
+    assert "never changes by itself" in r.reason
+    grows = adoption_effect(unit, year, on, on / people + unit + 3 * year, np.random.default_rng(0))
+    assert np.isnan(grows.p_value)  # everywhere by the same amount
+    huge = adoption_effect(unit, year, on, 50 * on + rng.normal(size=unit.size),
+                           np.random.default_rng(0))
+    assert huge.estimate == pytest.approx(50, abs=1) and huge.p_value < 1e-4
+
+
+def test_few_cells_without_the_policy_are_no_proof_that_nothing_moves():
+    """With two periods before for two of five units, a level for each fits everything exactly."""
+    rng = np.random.default_rng(3)
+    unit, year = (x.ravel() for x in np.indices((6, 2)))
+    r = adoption_effect(unit, year, (unit < 4) & (year > 0), rng.normal(size=12) + (unit < 4) * year,
+                        np.random.default_rng(0))
+    assert "never changes by itself" not in (r.reason or "")

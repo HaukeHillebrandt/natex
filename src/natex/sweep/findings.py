@@ -17,7 +17,9 @@ artefacts. Whether it is causal rests on the assumption printed with it.
 A break along a measured variable that nothing explains is never strong. Real tables are
 full of them: first basemen drop fewer balls than others, and a two-year degree takes two
 years. A rule in the table, a change of sign, or somebody who names the rule makes the
-difference, so the finding asks for one.
+difference, so the finding asks for one. Rows that pile up at one value, or around it, are weak
+without a rule: many people work 40 hours and have no savings. Only a pile on one side of a value
+looks like people who stay below a limit.
 """
 
 from __future__ import annotations
@@ -946,8 +948,9 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         checks.append(_verdict("as round", e.round_p, e.round_p <= 0.05, f"more than at {others}",
                                f"no more than at {others}",
                                "too few other values that are as round"))
-    where = "at" if np.isclose([e.pile, *e.place], at, rtol=1e-6).tolist() in (
-        [True, True, False], [True, True, True], [False, True, True]) else {
+    mostly_there = np.isclose([e.pile, *e.place], at, rtol=1e-6).tolist() in (
+        [True, True, False], [True, True, True], [False, True, True])
+    where = "at" if mostly_there else {
         "below": "just below", "above": "just above", "both sides": "around"}[e.side]
     headline = f"{capitalized(rows)} pile up {where} {r.key} = {cut_words(r, t)}"
     assumption = (
@@ -958,7 +961,8 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         checks, grade_of(checks, comparison=True), headline, f"{counted}. That is {e.share:.1%} "
         f"of all {rows} more than expected.", assumption,
         evidence={"pile": dict(column=r.key, threshold=at, edges=e.edges, observed=e.observed,
-                               expected=e.expected, window=e.window)})
+                               expected=e.expected, window=e.window),
+                  "one side": not mostly_there and e.side != "both sides"})
 
 
 def _later(late: Variable) -> str:

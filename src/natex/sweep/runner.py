@@ -656,12 +656,17 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if isinstance(result, str):
             notes.append(f"could not check {t.target} along {t.running}: {result}")
         else:
-            why, lucky = _why_there(table, rel, e), after_search(t)
-            if t.kind == "pile" and why is None and not lucky.passed:
-                lucky = replace(lucky, passed=False)  # round values are chosen for many reasons
+            why, lucky = _why_there(table, rel, e, t.kind == "pile"), after_search(t)
+            rule = known_rule(why)
+            if t.kind == "pile" and why is None:  # round values are chosen for many reasons
+                lucky = lucky if lucky.passed else replace(lucky, passed=False)
+                rule = rule if result.evidence["one side"] else replace(
+                    rule, passed=False, detail="values are rounded, and zero is also written for "
+                    "none and for no change: without a law, a limit or a rule there this is no "
+                    "response to anything")
             result.add(lucky)
-            if t.design == "rd" or t.kind == "pile":
-                result.add(known_rule(why), first=True)
+            if t.design in ("rd", "density"):
+                result.add(rule, first=True)
             firm = min((m for m in e.members if m.target != t.target and m.p_sharp <= SETTLED),
                        key=lambda m: m.p_sharp, default=None)
             if t.design == "rd" and firm is not None:
@@ -697,7 +702,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if e.rule:
             why = _why_there(table, rel, e).removesuffix(" exactly there")
             lead.sentence += f" That is exactly where {why}."
-        elif lead.test.label in NATURAL:
+        elif lead.test.label in NATURAL and lead.test.kind != "pile":
             axis = lead.test.running
             lead.sentence += (f" That is where {axis} changes its sign."
                               if lead.test.label == "zero" else f" That is one half of {axis}.")
@@ -713,8 +718,10 @@ def _schedules(rel: Relations, e: Event) -> list[str]:
     return [k for k in e.rule if (e.lead.running, k) in rel.schedules]
 
 
-def _why_there(table: ColumnTable, rel: Relations, e: Event) -> str | None:
-    """What says that something should happen at this point, in words; None if nothing does."""
+def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False) -> str | None:
+    """What says that something should happen at this point, in words; None if nothing does.
+
+    An outcome may change where a margin changes its sign, but that explains no ``pile``."""
     t = e.lead
     if e.rule:
         bends = len(_schedules(rel, e)) == len(e.rule)
@@ -722,9 +729,9 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event) -> str | None:
         return " and ".join(e.rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
             (" switches" if one else " switch")) + " exactly there"
-    if t.label == "zero":
+    if t.label == "zero" and not pile:
         return f"it is where {t.running} changes its sign"
-    if t.label == "one half":
+    if t.label == "one half" and not pile:
         return f"it is one half of {t.running}"
     return f"named in advance: {e.given}" if e.given else None
 

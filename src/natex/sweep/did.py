@@ -773,6 +773,10 @@ def adoption_effect(
     if not np.isfinite(att):
         return _no_adoption("no treated period has an untreated comparison")
     on = periods[None, :] >= first[:, None]
+    free = seen & ~on  # a level per unit and per period fits few cells whatever they are
+    if free.sum() > sum(Y.shape) and np.abs(gap[free]).max() <= 1e-8 * np.abs(Y[seen]).max():
+        return _no_adoption("where the policy is not in force the outcome never changes by itself, "
+                            "or by the same amount everywhere: nothing to compare with")
     effect = np.zeros_like(Y)  # estimated effect by time since adoption, for the CI
     for e in np.unique(k[on & np.isfinite(gap)]):
         m = on & (k == e) & np.isfinite(gap)

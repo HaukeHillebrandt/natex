@@ -346,6 +346,39 @@ def test_rows_that_pile_up_at_the_limit_of_a_grant_are_evidence():
     assert f.grade == "strong" and "That is exactly where grant switches." in f.sentence
 
 
+def test_zero_and_round_values_explain_no_pile():
+    """Three in ten people have no savings and many work 40 hours. Values are written that way, and
+    nobody responds to anything. Yet "Rows pile up at savings = 0" was strong evidence, because
+    zero is where a column changes its sign. That is a reason for an outcome that jumps there,
+    such as the vote after a won election, but not for a pile."""
+    rng = np.random.default_rng(0)
+    n = 3000
+    df = pd.DataFrame({
+        "savings": np.where(rng.random(n) < 0.3, 0, rng.normal(5, 40, n)).round(1),
+        "hours": np.where(rng.random(n) < 0.3, 40, rng.normal(38, 9, n)).round(1),
+        "age": rng.normal(45, 9, n).round(1)})
+
+    def piles(**named):
+        out = sweep(df, rng=np.random.default_rng(0), replicas=199, **named)
+        return {f.test.running: f for f in out.findings if f.test.kind == "pile"}
+
+    blind = piles()
+    assert {k: f.grade for k, f in blind.items()} == {"savings": "weak", "hours": "weak"}
+    assert all(_checks(f)["known rule"].passed is False for f in blind.values())
+    assert "changes its sign" not in blind["savings"].sentence
+    told = piles(at=[("savings", 0, "debts are taxed"), ("hours", 40, "overtime is paid from here")])
+    assert {k: f.grade for k, f in told.items()} == {"savings": "strong", "hours": "strong"}
+
+
+def test_a_jump_in_the_number_of_rows_asks_for_a_rule_as_well():
+    rng = np.random.default_rng(1)
+    x = rng.uniform(0, 100, 4000)
+    df = pd.DataFrame({"x": x[(x > 43.7) | (rng.random(4000) < 0.4)].round(2)})
+    f = sweep(df, rng=np.random.default_rng(0), replicas=199).findings[0]
+    assert f.headline.startswith("The number of rows jumps at x = 43.")
+    assert _checks(f)["known rule"].passed is None and f.grade == "moderate"
+
+
 def test_a_switch_without_an_effect_is_reported_as_the_switch_it_is():
     out = sweep(_aid(gain=0.0), rng=np.random.default_rng(1), replicas=199)
     assert [f.test.target for f in out.findings if f.grade != "weak"] == ["aid"]
