@@ -382,8 +382,8 @@ def run_iv(
         left_out = (f" The {lost:.0%} of the rows that do not report {' or '.join(gaps)} were "
                     "left out.")
     if study.undated:
-        left_out += (f" Rows were not compared within the same {study.undated}: who has one depends "
-                     f"on {_list([c for c in pool if c not in study.dropped])}.")
+        left_out += (f" Rows were not compared within the same {study.undated}: who has one "
+                     f"depends on {_list([c for c in pool if c not in study.dropped])}.")
     numbers = {"n_discovery": study.n_discovery, "n_estimation": study.rows.size,
                "n_groups": level.n_groups, "n_pairs": len(study.pairs)}
     diagnostics["level"] = {"column": level.column, "n_groups": level.n_groups, "how": level.how,
