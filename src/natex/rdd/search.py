@@ -21,7 +21,9 @@ returned, so that the caller can correct over all configurations.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 
 import numpy as np
 from scipy import sparse
@@ -206,46 +208,68 @@ def _logistic(X: np.ndarray, t: np.ndarray) -> tuple[float, np.ndarray]:
     return now, X @ b
 
 
-def _draws(
-    share: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator, b: int, alike: float,
-) -> np.ndarray:
-    """``b`` yes/no treatments with the given chances. So many rows of a unit share their luck
-    that two of them correlate by ``alike``: all of them when it is 1."""
-    member = np.arange(share.size) if unit is None else np.unique(unit, return_inverse=True)[1]
-    luck = rng.random((member.max() + 1, b))[member]
-    if unit is not None and alike < 1:
-        luck = np.where(rng.random(luck.shape) < np.sqrt(alike), luck, rng.random(luck.shape))
-    return (luck < share[:, None]).astype(float)
+Levels = list[tuple[np.ndarray, float]]  # (group of every member, how alike they are), nested
 
 
-def _alike(unit: np.ndarray | None, t: np.ndarray, smooth: np.ndarray) -> float:
+def _luck(levels: Levels, members: int, rng: np.random.Generator, b: int) -> np.ndarray:
+    """Uniform draws (members, b). So many members of a group share the luck of the group that
+    two of them correlate by its likeness; groups may share luck with each other in turn."""
+    own = rng.random((members, b))
+    if not levels:
+        return own
+    (group, alike), *wider = levels
+    shared = _luck(wider, group.max() + 1, rng, b)[group]
+    return shared if alike == 1 else np.where(rng.random(own.shape) < np.sqrt(alike), shared, own)
+
+
+def _draws(share: np.ndarray, levels: Levels, rng: np.random.Generator, b: int) -> np.ndarray:
+    """``b`` yes/no treatments with the given chances."""
+    return (_luck(levels, share.size, rng, b) < share[:, None]).astype(float)
+
+
+def _alike(ids: np.ndarray, t: np.ndarray, smooth: np.ndarray) -> float:
     """How alike the rows of a unit are beyond the smooth background, from 0 to 1. It is 1
     when the treatment was given to whole units."""
-    if unit is None:
-        return 0.0
-    ids = np.unique(unit, return_inverse=True)[1]
     whole = np.ptp(t - (np.bincount(ids, t) / np.bincount(ids))[ids]) < 1e-9
     return 1.0 if whole else between(ids, t - smooth)
 
 
+def _level(unit: np.ndarray | None, t: np.ndarray, smooth: np.ndarray) -> Levels:
+    """The one level of units that are known, or none for independent rows."""
+    if unit is None:
+        return []
+    ids = np.unique(unit, return_inverse=True)[1]
+    return [(ids, _alike(ids, t, smooth))]
+
+
 def _kin(
-    t: np.ndarray, smooth: np.ndarray, groups: list[np.ndarray],
-) -> tuple[int | None, float]:
+    t: np.ndarray, groups: list[np.ndarray], background: Callable[[int], np.ndarray],
+) -> tuple[int | None, Levels]:
     """Do rows belong together, like the patients of a clinic that treats more often than
-    others? The position in ``groups`` of the labels whose rows are most alike, and how alike.
+    others? The position in ``groups`` of the widest labels that say so, and all levels.
 
     A neighbourhood along a variable that is the same for all rows of a unit holds a few
     units, however many rows they have, and their habits would look like a boundary there.
+    ``background`` gives the smooth surface that so many independent observations allow for:
+    one that counts every patient would follow the habits of the clinics. The finest labels
+    come first; wider ones, like the year in which clinics were founded, only count if the
+    units themselves have something in common there.
     """
-    best, most, own = None, WORTH, 0.0
-    for i, labels in enumerate(groups):
-        size = np.unique(labels, return_counts=True)[1]
+    widest: int | None = None
+    levels: Levels = []
+    unit = first = np.arange(t.size)  # every row's unit so far, and one row of each unit
+    for i in sorted(range(len(groups)), key=lambda i: -np.unique(groups[i]).size):
+        _, start, ids, size = np.unique(groups[i][first], return_index=True,
+                                        return_inverse=True, return_counts=True)
         if size.size < MIN_UNITS or np.median(size) < 2:
             continue
-        alike = _alike(labels, t, smooth)
-        if loss(labels, alike) > most:
-            best, most, own = i, loss(labels, alike), alike
-    return best, own
+        q, rows = background(size.size), np.bincount(unit)
+        alike = _alike(ids, np.bincount(unit, t) / rows,
+                       np.bincount(unit, q @ (q.T @ t)) / rows)
+        if loss(ids, alike) > WORTH:
+            widest, unit, first = i, ids[unit], first[start]
+            levels.append((ids, alike))
+    return widest, levels
 
 
 def _scan(
@@ -259,7 +283,7 @@ def _scan(
         return test
     share = _s_curve(x[:, None], t) if set(np.unique(t)) <= {0.0, 1.0} else None
     if share is not None:
-        drawn = _draws(share, unit, rng, replicas, _alike(unit, t, share))
+        drawn = _draws(share, _level(unit, t, share), rng, replicas)
         null = np.stack([bins.mean(y) for y in drawn.T], axis=1)
         smooth = tail_p_value(scanner.gains(null, "jump"), test.gain)
         test = replace(test, p_sharp=max(test.p_sharp, smooth))
@@ -320,7 +344,8 @@ def search_along(
         else:
             continue
         todo += [rows & (xs < at), rows & (xs >= at)]
-    cuts = np.sort([f[0] for f in found if f[4] <= ALPHA])
+    # only a neighbour that is clear among all places tried here may narrow the view of another
+    cuts = np.sort([f[0] for f in found if f[5] * len(found) <= ALPHA])
     out = []
     for c, interval, gap, llr, p, p_sharp, rule in found:
         lo, hi = cuts[cuts < c], cuts[cuts > c]
@@ -353,7 +378,8 @@ def _surface(z: np.ndarray, df: list[int], mixed: int, steps: np.ndarray) -> np.
     cols += [u[:, i] ** a * u[:, j] ** b for i in range(d) for j in range(i + 1, d)
              for a in range(1, mixed) for b in range(1, mixed - a + 1)]
     X = np.stack([*cols, *steps.T], axis=1)
-    q, r = np.linalg.qr(X / np.sqrt((X**2).sum(axis=0)))
+    length = np.sqrt((X**2).sum(axis=0))
+    q, r = np.linalg.qr(X[:, length > 0] / length[length > 0])
     size = np.abs(np.diag(r))
     return q[:, size > 1e-8 * size.max()]
 
@@ -483,7 +509,7 @@ def _gains(sizes: list[_Size], y: np.ndarray, floor: float) -> list[np.ndarray]:
 def search_across(
     vs: list[Variable], t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
     replicas: int = 199, k: int = 50, known: dict[str, list[float]] | None = None,
-    groups: list[np.ndarray] = (),
+    groups: Sequence[np.ndarray] = (),
 ) -> Search:
     """Boundaries of treatment ``t`` in the space of several running variables.
 
@@ -531,15 +557,17 @@ def search_across(
             return Search([found], n, unit=unit)
     steps = np.array([(v.values[rows] >= c).astype(float) for v in vs
                       for c in (known or {}).get(v.key, [])]).reshape(-1, m).T
-    q = _background(zs, ts, steps, m if group is None else np.unique(group).size)
-    fitted = q @ (q.T @ ts)
-    alike = _alike(group, ts, fitted)
+    background = partial(_background, zs, ts, steps)
+    levels: Levels = []
     if alone and unit is None:
         labels = [np.unique(column, return_inverse=True)[1] for column in z.T]
         labels += [np.where(g >= 0, g, g.max() + 1 + np.arange(g.size)) for g in groups]
-        i, alike = _kin(ts, fitted, [g[rows] for g in labels])
-        if i is not None:
-            unit, group = labels[i], labels[i][rows]
+        widest, levels = _kin(ts, [g[rows] for g in labels], background)
+        if widest is not None:
+            unit, group = labels[widest], labels[widest][rows]
+    q = background(m if group is None else np.unique(group).size)
+    fitted = q @ (q.T @ ts)
+    levels = levels or _level(group, ts, fitted)
     nothing = float(((ts - fitted) ** 2).sum()) <= 1e-9 * max(float((ts**2).sum()), 1e-300)
     sizes = [] if nothing else [_neighbourhoods(zs, steps, size, rng, group)
                                 for size in least * 2 ** np.arange(12) if size <= m / 2]
@@ -554,9 +582,10 @@ def search_across(
     def null(share: np.ndarray, b: int) -> np.ndarray:
         """Largest gain in ``b`` treatments drawn from the background, whole units at a time."""
         if yes_no:
-            y = _draws(share, group, rng, b, alike)
+            y = _draws(share, levels, rng, b)
         else:
-            signs = _draws(np.full(m, 0.5), group, rng, b, 1.0) * 2 - 1
+            whole = [] if group is None else [(np.unique(group, return_inverse=True)[1], 1.0)]
+            signs = _draws(np.full(m, 0.5), whole, rng, b) * 2 - 1
             y = share[:, None] + (ts - share)[:, None] * signs
         return np.max([g.max(axis=0) for g in _gains(sizes, y - q @ (q.T @ y), floor)
                        if g.size], axis=0)

@@ -68,32 +68,6 @@ def copies(variables: list[Variable]) -> dict[str, str]:
     return out
 
 
-def in_other_words(column: pd.Series, other: pd.Series, name: str) -> str | None:
-    """How a column merely repeats ``other``, which is called ``name``, or None.
-
-    It splits the rows into the same groups (another coding, a label), it keeps them in the
-    same order (another unit), or it is the amount of a yes/no treatment: one value in all
-    rows without the treatment and never in a row with it.
-    """
-    known = (column.notna() & other.notna()).to_numpy()
-    a, b = column[known], other[known]
-    (i, values), (j, levels) = (pd.factorize(v, sort=True) for v in (a, b))
-    if min(len(values), len(levels)) < 2:
-        return None
-    groups = np.unique(i * len(levels) + j).size
-    if groups == len(values) == len(levels) and groups <= i.size / 2:
-        return f"it is {name} in other words"
-    if not all(pd.api.types.is_numeric_dtype(v) for v in (a, b)):
-        return None
-    if np.corrcoef(i, j)[0, 1] ** 2 > 0.99999:
-        return f"it is {name} in other units"
-    for level, words in ((0, "without"), (1, "with")) if set(levels) == {0, 1} else ():
-        own = np.unique(i[j == level])
-        if own.size == 1 and not np.any(i[j != level] == own[0]):
-            return f"it is the amount of {name}: {values[own[0]]:g} in every row {words} it"
-    return None
-
-
 def determined(
     x: np.ndarray, y: np.ndarray, c: float, unit: np.ndarray | None = None, names: bool = False,
 ) -> bool:
@@ -139,12 +113,12 @@ def between(ids: np.ndarray, t: np.ndarray) -> float:
     count = np.bincount(ids)
     mean = np.bincount(ids, t) / count
     groups, n = count.size, t.size
-    if n <= groups:
+    if groups < 2 or n <= groups:
         return 0.0
     within = float(((t - mean[ids]) ** 2).sum()) / (n - groups)
-    between = float((count * (mean - t.mean()) ** 2).sum()) / (groups - 1)
+    across = float((count * (mean - t.mean()) ** 2).sum()) / (groups - 1)
     size = (n - (count**2).sum() / n) / (groups - 1)
-    spread = max(between - within, 0.0) / size
+    spread = max(across - within, 0.0) / size
     return spread / (spread + within) if spread + within > 0 else 0.0
 
 
@@ -256,8 +230,11 @@ def _irregular(ids: np.ndarray, t: np.ndarray) -> bool:
 
 
 def _groups_values(ids: np.ndarray, x: np.ndarray) -> bool:
-    """Do the groups occupy separate stretches of ``x``?"""
+    """Do the groups merely cut ``x`` into separate stretches? Every value of ``x`` then
+    belongs to one group; clinics that were founded in the same year are no such groups."""
     ok = np.isfinite(x) & (ids >= 0)
-    order = np.lexsort((ids[ok], x[ok]))
-    changes = int((np.diff(ids[ok][order]) != 0).sum())
-    return changes < 1.1 * np.unique(ids[ok]).size
+    ids, x = ids[ok], x[ok]
+    order = np.lexsort((ids, x))
+    change, step = np.diff(ids[order]) != 0, np.diff(x[order]) != 0
+    return (change.sum() < 1.1 * np.unique(ids).size
+            and (change | step).sum() < 1.1 * np.unique(x).size)

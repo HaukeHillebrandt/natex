@@ -7,7 +7,10 @@ import pytest
 from natex.data.parse import is_code
 from natex.intake.analyst import study
 from natex.intake.profiler import profile
+from natex.llm.backends import MockBackend
+from natex.survey.runner import survey
 from natex.sweep.columns import build_table
+from natex.sweep.runner import sweep
 
 _WHOLE = np.repeat(np.arange(1001.0, 1301.0, 3), 4)
 
@@ -69,8 +72,7 @@ def test_the_row_numbers_that_other_programs_write_are_codes():
 def test_a_yes_no_column_is_an_answer_even_under_the_name_of_a_thing():
     """state = 1 for one state and 0 for the other is a treatment as it stands."""
     df = pd.DataFrame({"state": [0, 1] * 60, "group": [1, 2] * 60, "y": np.arange(120.0) % 7})
-    p = profile(df)
-    assert "state" in p.treatment_candidates and "group = 2" in p.treatment_candidates
+    assert profile(df).treatment_candidates == ["state", "group = 2"]
 
 
 def _panel(unit, name="unit", units=24, years=20, keep=1.0):
@@ -187,6 +189,17 @@ def test_the_units_are_those_a_rule_was_made_for():
     assert profile(df.drop(columns="raised")).panel_candidates == [("town", "year")]
 
 
+def test_a_number_that_goes_with_a_law_is_no_unit_next_to_the_states():
+    """Everybody in a state and year has the same number of fines, so they were compared as
+    if "3 fines" were a place, and nobody asked what the law did to the fines."""
+    df = _people()
+    year = df.groupby(["state", "year"]).ngroup()
+    df["fines"] = df["raised"] * np.random.default_rng(1).integers(1, 6, year.max() + 1)[year]
+    df["first_year"] = df["raised"] * (df["year"] == 2015)
+    p = profile(df)
+    assert p.panel_candidates == [("state", "year")] and "fines" in p.forcing_candidates
+
+
 def test_events_on_scattered_dates_are_no_panel():
     """Organisations that publish now and then are not observed over time."""
     for seed in range(6):
@@ -216,3 +229,59 @@ def test_a_year_and_a_month_column_are_one_clock():
     p = profile(df)
     assert [c.name for c in p.columns if c.is_time_like] == ["year", "year + month + day"]
     assert p.panel_candidates == [("store", "year + month + day")]
+
+
+def _farms(period: list, name: str, seed: int = 0) -> pd.DataFrame:
+    """60 farms seen once per period; 25 of them get fertilizer after the first one (+5)."""
+    rng = np.random.default_rng(seed)
+    farm, t = np.repeat(np.arange(60), len(period)), np.tile(np.arange(len(period)), 60)
+    treated = farm < 25
+    return pd.DataFrame({
+        "farm": [f"f{i}" for i in farm], name: np.array(period)[t],
+        "arm": np.where(treated, "fertilizer", "control"),
+        "yield": 50 + rng.normal(0, 2, 60)[farm] + t + 5 * treated * (t > 0) + rng.normal(size=t.size)})
+
+
+@pytest.mark.parametrize("name, first, second", [
+    ("period", "before", "after"), ("time", "Pre", "Post"), ("phase", "Before 2010", "After 2010"),
+    ("survey", "baseline", "follow-up")])
+def test_before_and_after_in_words_are_two_periods_in_that_order(name, first, second, tmp_path):
+    """The period was cut at the word that comes first in the alphabet, so time ran backwards:
+    the survey told a gain of 5 as a loss, and the sweep found nothing."""
+    df, late = _farms([first, second], name), f"{name} = {second}"
+    p = profile(df)
+    assert [c.name for c in p.columns if c.is_time_like] == [late]
+    assert p.panel_candidates == [("farm", late)] and p.treatment_candidates == ["arm = fertilizer"]
+    for time in (None, name):
+        did = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=time,
+                     budget={"q": 5, "max_configs": 1}).families["did"]
+        assert 4 < did.key_numbers["effect"] < 6 and f"From {late} on" in did.reason
+    found = sweep(df, rng=np.random.default_rng(0), replicas=99).findings
+    assert "A jump in yield for arm = fertilizer afterwards, compared with the others" in [
+        f.headline for f in found]
+
+
+def test_an_analyst_can_name_a_period_in_words():
+    """The candidate was dropped as "text without values to compare"."""
+    df = _farms(["before", "after"], "period")
+    pair = {"design": "did", "treatment": "arm", "outcome": "yield", "unit": "farm"}
+    report = study(df, guidance=MockBackend([
+        {"shape": "panel"}, {}, {"candidates": [{**pair, "time": "period"}, {**pair, "time": "arm"}]}]),
+        rng=np.random.default_rng(0))
+    first, *others = report.search_plan.ranked()
+    assert (first.treatment, first.time) == ("arm = fertilizer", "period = after")
+    assert not [c for c in others if c.design == "did"]
+    assert report.prepare().spec.time == "period = after"
+    assert any("not clear which value of arm comes first" in e for e in report.guidance_errors)
+
+
+@pytest.mark.parametrize("name, values, why", [
+    ("phase", ["alpha", "beta"], "not clear which value of phase comes first"),
+    ("baseline", [1, 0], "not clear which value of baseline comes first"),
+    ("visited", [2010, 2010], "visited has one value"), ("day", [None, None], "day has no value")])
+def test_a_declared_time_has_to_count_up(name, values, why, tmp_path):
+    """With 1 for the rows before, the effect would have the wrong sign."""
+    df = _farms(values, name)
+    assert not any(c.is_time_like for c in profile(df).columns)
+    with pytest.raises(ValueError, match=why):
+        survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=name)

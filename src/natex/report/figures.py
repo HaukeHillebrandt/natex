@@ -29,7 +29,7 @@ from natex.report.style import (
 )
 from natex.report.style import mpl as _mpl
 from natex.report.style import save as _save
-from natex.words import number_or_dash, tick_text
+from natex.words import any_of, number_or_dash, tick_text
 
 if TYPE_CHECKING:
     from natex.data.spec import Dataset
@@ -282,7 +282,6 @@ def effect_forest(
     lo,
     hi,
     *,
-    pooled=None,
     out_dir: str | Path,
     stem: str = "effect_forest",
     xlabel: str = "effect with 95% interval",
@@ -290,8 +289,8 @@ def effect_forest(
 ) -> FigurePaths:
     """Estimates with their intervals and a line at zero.
 
-    Without a finite interval the dot stands alone; no interval is made up.
-    ``pooled = (label, tau, lo, hi)`` comes last, as a diamond.
+    Without a finite interval the dot stands alone; no interval is made up. There is no
+    pooled row: estimates from the same rows are not independent.
     """
     plt = _mpl()
     labels = [str(x) for x in labels]
@@ -302,9 +301,6 @@ def effect_forest(
             f"{len(labels)}/{tau.size}/{lo.size}/{hi.size}"
         )
     rows = list(zip(labels, tau, lo, hi, strict=True))
-    if pooled is not None:
-        plabel, *values = pooled
-        rows.append((str(plabel), *map(float, values)))
     k = len(rows)
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(6.8, 1.2 + 0.45 * max(k, 1)))
@@ -312,14 +308,11 @@ def effect_forest(
             ax.axvline(0.0, color=SOFT_INK, linewidth=1.0)
             for i, (_label, t, lo_i, hi_i) in enumerate(rows):
                 y = k - 1 - i  # first row on top
-                last = pooled is not None and i == k - 1
-                color = VERMILLION if last else SIDES[0]
                 if np.isfinite(lo_i) and np.isfinite(hi_i):
-                    ax.plot([lo_i, hi_i], [y, y], color=color, linewidth=2, zorder=2,
+                    ax.plot([lo_i, hi_i], [y, y], color=SIDES[0], linewidth=2, zorder=2,
                             solid_capstyle="round")
                 if np.isfinite(t):
-                    ax.scatter([t], [y], marker="D" if last else "o", s=60, color=color,
-                               edgecolors="white", linewidths=1.2, zorder=3)
+                    dots(ax, [t], [y], SIDES[0], 60)
             ax.set_yticks([k - 1 - i for i in range(k)], labels=[r[0] for r in rows])
             ax.tick_params(axis="y", length=0, labelcolor=INK)
             ax.set_ylim(-0.6, k - 0.4)
@@ -487,63 +480,56 @@ def rdd_figures(
     *,
     top_m: int = 5,
 ) -> dict[str, FigurePaths]:
-    """Standard rdd figures; registers each in the manifest and saves once.
+    """All places that were tried, and what happens at the best one; registered in the bundle.
 
-    Needs the live dataset/scan (raw coordinates and memberships are not in
-    results.json); the density p-value and the effect rows come from the
-    bundle's best config so figures always match the reported numbers. The
-    pooled forest row is :func:`natex.report.bundle.ivw_pooled`, labeled
-    indicative — the 2SLS and Wald inputs share the same neighborhood.
+    ``outcome_jump`` and ``treatment_jump`` show the rows on both sides of the boundary, the
+    fitted lines and a raincloud of either side. Needs the live dataset and scan: raw
+    coordinates and memberships are not in results.json.
     """
-    from natex.report.bundle import ivw_pooled
-    from natex.validate.placebo import signed_distance
+    from natex.sweep.figures import break_figure, column
+    from natex.sweep.local import local_fit
+    from natex.validate.placebo import across, signed_distance
 
     if not result.discoveries:
         raise ValueError("rdd_figures needs at least one discovery")
-    out = bundle.figures_dir
-    idx = np.array([d.center_index for d in result.discoveries], dtype=int)
-    llr = np.array([d.llr for d in result.discoveries], dtype=float)
+    out, best, spec = bundle.figures_dir, result.discoveries[0], dataset.spec
     top = result.top(top_m)
-    summary = _best_summary(bundle)
     figs: dict[str, FigurePaths] = {}
     figs["discovery_scatter"] = discovery_scatter(
-        dataset.Z[idx],
-        llr,
+        dataset.Z[[d.center_index for d in result.discoveries]],
+        np.array([d.llr for d in result.discoveries], dtype=float),
         top_centers=dataset.Z[[d.center_index for d in top]],
         top_normals=np.array([d.normal for d in top], dtype=float),
-        names=list(dataset.spec.forcing),
+        names=list(spec.forcing),
         out_dir=out,
     )
     figs["density_hist"] = density_hist(
-        signed_distance(dataset, result.discoveries[0]),
+        signed_distance(dataset, best),
         out_dir=out,
-        p_value=summary.get("density_p"),
+        p_value=_best_summary(bundle).get("density_p"),
     )
-    effects = summary.get("effects") or {}
-    labels: list[str] = []
-    tau: list[float] = []
-    se: list[float] = []
-    lo: list[float] = []
-    hi: list[float] = []
-    for name in ("2sls", "wald"):
-        block = effects.get(name)
-        if not isinstance(block, dict):
+    if len(spec.forcing) == 1:
+        name, x = spec.forcing[0], dataset.Z[:, 0]
+        upper = best.group1 if best.normal[0] > 0 else ~best.group1
+        cutoff = float(x[best.members[upper]].min())
+        where = f"{name} = {number_or_dash(cutoff)}"
+    else:
+        name, where = f"distance to the boundary in {any_of(list(spec.forcing))}", "the boundary"
+        x, cutoff = across(dataset, best)
+    for role, target in (("outcome_jump", spec.outcome), ("treatment_jump", spec.treatment)):
+        if target is None:
             continue
-        ci = block.get("ci") or [None, None]
-        labels.append(name)
-        tau.append(_num(block.get("tau")))
-        se.append(_num(block.get("se")))
-        lo.append(_num(ci[0]))
-        hi.append(_num(ci[1]))
-    if labels:
-        pooled = ivw_pooled(tau, se)
-        figs["effect_forest"] = effect_forest(
-            labels, tau, lo, hi,
-            pooled=("IVW pooled (indicative)", pooled.tau, pooled.ci[0], pooled.ci[1]),
-            out_dir=out,
-        )
-    for name, paths in figs.items():
-        bundle.add_figure(name, paths.png, paths.pdf)
+        y = dataset.df[target].to_numpy(dtype=float, na_value=np.nan)
+        fit = local_fit(x, y, cutoff, "jump")
+        if fit.lines is None:
+            continue
+        figs[role] = break_figure(
+            column(name, x, "distance" if len(spec.forcing) > 1 else "linear"),
+            column(target, y), out, role, cutoff=cutoff, width=fit.bandwidth, lines=fit.lines,
+            title=f"How {target} changes at {where}", method="Regression discontinuity",
+            cut=where.split(" = ")[-1].replace("the ", ""))
+    for key, paths in figs.items():
+        bundle.add_figure(key, paths.png, paths.pdf)
     bundle.save()
     return figs
 
@@ -558,8 +544,7 @@ def did_figures(
     """Standard did figures (pretrend + forest); same manifest contract.
 
     Forest rows come from the bundle's best config (ci = tau ± 1.96 se; NaN
-    se -> point without whiskers). NO pooled row: dd/synthetic/gess share the
-    treated cells, so pooling them would fabricate precision.
+    se -> point without whiskers).
     """
     from natex.did.effects import period_gaps
 

@@ -14,6 +14,7 @@ is NaN, and discretize leaves NaN cells NaN.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal
 
 import numpy as np
@@ -21,6 +22,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
 from natex.data.levels import made_from
+from natex.data.parse import read_like
 from natex.did.panel import quantile_bins
 
 ROLES = ("treatment", "outcome", "forcing", "covariate", "time", "unit", "ignore")
@@ -34,7 +36,7 @@ class PrepFilter(BaseModel):
 
     col: str
     op: Literal["==", "!=", ">", ">=", "<", "<=", "in", "notna"]
-    value: object | None = None  # list required for "in"; ignored for "notna"
+    value: object | None = None  # a list for "in", nothing for "notna"
 
 
 class Subsample(BaseModel):
@@ -61,6 +63,16 @@ class PrepPlan(BaseModel):
     drop_cols: list[str] = Field(default_factory=list)
     subsample: Subsample | None = None
     filters: list[PrepFilter] = Field(default_factory=list)
+
+    def read_values(self, df: pd.DataFrame, read_as: Mapping[str, str]) -> None:
+        """Turn the values in the filters, which are those of the file, into those of ``df``,
+        the table as natex read it: dates are decimal years there, and "Yes" is 1."""
+        for f in self.filters:
+            if f.col in df and f.value is not None:
+                s, how = df[f.col], read_as.get(f.col, "")
+                several = f.op == "in" and isinstance(f.value, (list, tuple))
+                f.value = [read_like(v, s, how) for v in f.value] if several else \
+                    read_like(f.value, s, how)
 
     def validate_against(self, df: pd.DataFrame) -> None:
         """Raise ValueError naming every offending entry; no-op if the plan is valid."""
@@ -108,8 +120,16 @@ class PrepPlan(BaseModel):
                     f"filter {f.col} in: value must be a list/tuple, "
                     f"got {type(f.value).__name__}"
                 )
-            if f.op != "notna" and f.value is None:
+            if f.op == "notna" or f.col not in known:
+                continue
+            if f.value is None:
                 issues.append(f"filter {f.col} {f.op}: value must not be None")
+                continue
+            number = pd.api.types.is_numeric_dtype(df[f.col])
+            if any(isinstance(v, str) == number
+                   for v in (f.value if isinstance(f.value, (list, tuple)) else [f.value])):
+                holds = "numbers (dates are decimal years, yes is 1)" if number else "text"
+                issues.append(f"filter {f.col} {f.op} {f.value}: the column holds {holds}")
 
         if self.subsample is not None and self.subsample.n < 1:
             issues.append(f"subsample.n must be >= 1, got {self.subsample.n}")

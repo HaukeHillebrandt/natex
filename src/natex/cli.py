@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import typer
 
+from natex.data.levels import in_numbers
 from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import Dataset, DatasetSpec
@@ -539,6 +540,15 @@ def _discover_plan(
     _finish_discover(rep, out, ds, report, seed)
 
 
+def _dataset(csv: Path, **roles) -> Dataset:
+    """The table with its roles; a column that is missing or cannot be used ends the command."""
+    try:
+        return Dataset.from_csv(csv, **roles)
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
+
+
 def _discover_rdd(
     csv: Path, *, treatment: str, outcome: str | None, forcing: list[str],
     covariates: list[str], k: int, q: int, seed: int, out: Path,
@@ -550,16 +560,22 @@ def _discover_rdd(
     named columns.
     """
     frame, _ = typed_frame(pd.read_csv(csv))
-    named = [c for c in (treatment, outcome, *forcing) if c]
-    missing = [c for c in (*named, *covariates) if c not in frame.columns]
+    missing = [c for c in (treatment, outcome, *forcing, *covariates)
+               if c and c not in frame.columns]
     if missing:
         typer.echo(f"columns not in {csv}: {', '.join(missing)}")
         raise typer.Exit(code=2)
-    if covariates:
-        frame = frame[[c for c in frame.columns if c in {*named, *covariates}]]
+    try:
+        treatment, outcome = (c and in_numbers(c, frame) for c in (treatment, outcome))
+        if covariates:
+            frame = frame[[c for c in frame.columns
+                           if c in {treatment, outcome, *forcing, *covariates}]]
+        ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
+                                        covariates=[]))
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
     rng = np.random.default_rng(seed)
-    ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
-                                    covariates=[]))
     intake, found = None, {}
     if not forcing:
         intake = run_study(frame, rng=rng)
@@ -589,16 +605,18 @@ def _finish_discover(
     )
     best = rep.best()
     if best is None:
-        typer.echo(f"no configuration scanned successfully; report: {path}")
-        raise typer.Exit(code=1)
-    corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.3f}"
-    typer.echo(
-        f"best: {_candidate_line(best.candidate)}  "
-        f"llr={best.llr:.2f}  p={best.p_value:.3f}{corrected}"
-    )
+        typer.echo("no configuration scanned successfully")
+    else:
+        corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.2g}"
+        typer.echo(
+            f"best: {_candidate_line(best.candidate)}  "
+            f"llr={best.llr:.2f}  p={best.p_value:.2g}{corrected}"
+        )
     if rep.status is not None:
         typer.echo(f"{rep.status}: {rep.reason}")
     typer.echo(f"report: {path}")
+    if best is None:
+        raise typer.Exit(code=1)
     typer.echo(f"results: {bundle_path}")
 
 
@@ -736,13 +754,14 @@ def discover(
             fallback_inference=fallback,
         )
         return
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
         # Issue #35: --covariates/--dims restricts the scan space; the spec
         # still auto-unions any explicit forcing back in (issue #39).
         covariates=covariates.split(",") if covariates else "auto",
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
     coarse_block, geometry, search = None, None, None
     if coarse:
@@ -1144,10 +1163,11 @@ def debias(
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
         raise typer.Exit(code=2)
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
     null = None
     if q_null > 0:
@@ -1251,21 +1271,22 @@ def instruments(
     ),
     honest: bool = typer.Option(
         True, "--honest/--no-honest",
-        help="select on a discovery half, estimate on the other (post-selection guarantee)",
+        help="select on one half of the rows, estimate on the other",
     ),
     lam: str = typer.Option("plugin", help="plugin|cv|<positive float>"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
-    """Belloni-style instrument selection (+ honest 2SLS/J/AR estimation block).
+    """Choose instruments from many candidates with the Lasso, then estimate with them.
 
-    Runs :func:`natex.iv.pipeline.discover_instruments`: plug-in Lasso
-    first-stage selection over the candidate pool (reads only treatment, pool
-    and controls), then — when ``--outcome`` is given — 2SLS with HC1 SEs,
-    the Anderson-Rubin/Fieller confidence set and the Hansen J diagnostic on
-    the estimation half. Writes ``out/instruments.json`` (NaN serialized as
-    null, never 0). ``--no-honest`` selects and estimates on the full sample
-    and records the post-selection caveat string in the payload.
+    One half of the rows picks the instruments that move the treatment, without reading the
+    outcome. With ``--outcome``, the other half then gives the 2SLS effect, the
+    Anderson-Rubin interval (valid for weak instruments) and, with several instruments, the
+    test whether they agree (Hansen J). Rows that share one draw of an instrument stay in the
+    same half, and errors count such groups instead of rows. A single instrument needs no
+    choice, so all rows are used. ``--no-honest`` picks and estimates on all rows and says so
+    in the file. Writes ``out/instruments.json``. The survey (``--instrument``) does the same
+    for every treatment and outcome, with a verdict.
     """
     df = pd.read_csv(csv)
     controls_list = [c.strip() for c in controls.split(",")] if controls else None
@@ -1511,7 +1532,7 @@ def _discover_did(
     if time is None:
         typer.echo("--design did requires --time COLUMN (the panel time variable)")
         raise typer.Exit(code=2)
-    ds = Dataset.from_csv(
+    ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else [],
         # Issue #35: --covariates/--dims restricts the panel dims (build_panel
@@ -1520,6 +1541,7 @@ def _discover_did(
         covariates=covariates.split(",") if covariates else "auto",
         time=time, unit=unit,
     )
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
     window_grid = tuple(float(w) for w in windows.split(",")) if windows else None
     rng = np.random.default_rng(seed)
     panel = build_panel(ds, bins=bins)

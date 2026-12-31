@@ -14,13 +14,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import in_other_words
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.observational import comparable_rows
 from natex.dee.vknn import VKNNResult, places_along, strong_experiments
 from natex.intake.analyst import IntakeReport
 from natex.rdd.evidence import Design
-from natex.rdd.roles import groupings, in_other_words, steady, units
+from natex.rdd.roles import groupings, steady, units
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
     ALPHA,

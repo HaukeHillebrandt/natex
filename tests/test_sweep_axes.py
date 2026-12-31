@@ -41,6 +41,7 @@ def test_averages_by_age_are_a_series_along_age():
         0, 0.7, 48), "drugs": 4 + 0.6 * (age - 21) + rng.normal(0, 0.35, 48)})
     table = build_table(df)
     assert table.series == "agecell"
+    assert table.serial("agecell")  # it was one row after another for whole numbers only
     assert {j.running for j in plan(table)} == {"agecell"}
     lead = sweep(df, replicas=199).findings[0]
     assert abs(lead.test.cutoff - 21) < 0.1 and lead.grade != "weak"

@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import in_other_words, made_from
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
@@ -36,14 +37,7 @@ from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
 from natex.rdd.evidence import Design, conclude, examine, place
-from natex.rdd.roles import (
-    copies,
-    groupings,
-    in_other_words,
-    not_measured,
-    units,
-    variable,
-)
+from natex.rdd.roles import copies, groupings, not_measured, units, variable
 from natex.rdd.search import ALPHA, Boundary, Search, corrected, search_across, search_along
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
@@ -280,9 +274,11 @@ def enumerate_role_configs(
 
     rdd: every treatment (the declared ones, else the bound one and every 0/1 column) x
     every running variable alone, x pairs of the first ``MOST_PAIRED`` of them, x all of
-    them together. did: every treatment x every profiled ``(unit, time)`` panel with one row
-    per unit and time (groups of rows only when there is no such panel). The outcome is the
-    bound spec's unless the candidate uses that column in another role.
+    them together. A variable that is missing in most rows is only searched alone: together
+    with others it would cost them these rows. did: every treatment x every profiled
+    ``(unit, time)`` panel with one row per unit and time (groups of rows only when there is
+    no such panel). The outcome is the bound spec's unless the candidate uses that column in
+    another role.
 
     ``roles`` maps columns to their declared role (a prep plan's ``column_roles``);
     ``known_outcomes`` are further declared outcomes (default: the bound spec's). A
@@ -322,7 +318,8 @@ def enumerate_role_configs(
                       "(natex sweep) covers this")
         elif t in outcomes or roles.get(t, "treatment") != "treatment":
             leave_out(t, "treatment", f"declared as {roles.get(t, 'outcome')}")
-        elif twins := [w for k in treatments if (w := in_other_words(df[t], df[k], k))]:
+        elif twins := [w for k in (*treatments, *(c for c in outcomes if c in df.columns))
+                       if (w := in_other_words(df[t], df[k], k))]:
             leave_out(t, "treatment", twins[0])
         else:
             treatments.append(t)
@@ -360,10 +357,11 @@ def enumerate_role_configs(
     out: list[DesignCandidate] = []
     for t in treatments if design in ("auto", "rdd") else []:
         singles = [z for z in forcing if z != t]
+        full = [z for z in singles if df[z].notna().mean() > 0.5]
         sets = [[z] for z in singles]
-        sets += [list(pair) for pair in combinations(singles[:MOST_PAIRED], 2)]
-        if len(singles) > 2:
-            sets.append(singles)
+        sets += [list(pair) for pair in combinations(full[:MOST_PAIRED], 2)]
+        if len(full) > 2:
+            sets.append(full)
         out += [DesignCandidate(
             design="rdd", treatment=t, outcome=outcome_for({t, *zs}), forcing=zs,
             rationale=f"exhaustive role enumeration: {t!r} along {', '.join(map(repr, zs))}",
@@ -560,15 +558,19 @@ class _Discontinuities:
                  rule: str | None) -> Design:
         running = [v.key for v in b.running]
         fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
-        outcomes, others, repeats = [], [], {}
+        outcomes, others, repeats, said = [], [], {}, {}
         for name in self.frame.columns:
             if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
                 continue
             if name in self.declared:
                 outcomes.append(name)  # measured whatever it looks like
                 continue
-            words = [w for o in (treatment, *running)
-                     if (w := in_other_words(self.frame[name], self.frame[o], o))]
+            words = said[name] = [
+                w for o in (treatment, *running)
+                if (w := in_other_words(self.frame[name], self.frame[o], o))]
+            source = made_from(name, self.frame.columns)
+            if not words:  # "support = loan" is 0 wherever support = grant
+                words = [f"a value of {source}, and {w}" for w in said.get(source, [])]
             if not pd.api.types.is_numeric_dtype(self.frame[name]):
                 others += [name] if not words else []
                 continue
@@ -853,8 +855,10 @@ def discover(
             return c, error
         if treatments and c.treatment not in treatments:
             return c, f"the declared treatment is {' and '.join(treatments)}"
-        if (c.treatment, "treatment") in barred:
-            return c, f"{c.treatment}: {barred[c.treatment, 'treatment']}"
+        reason = barred.get((c.treatment, "treatment")) or (
+            "a declared outcome" if c.treatment in declared else None)
+        if reason is not None:
+            return c, f"{c.treatment}: {reason}"
         why = {}
         for z in c.forcing:
             reason = barred.get((z, "forcing")) or (

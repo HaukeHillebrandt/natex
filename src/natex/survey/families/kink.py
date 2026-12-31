@@ -7,7 +7,7 @@ change counts as credible only when
 
 * it sits at the named point, not at a clearer break somewhere else,
 * rows do not pile up on one side of the point, where they could have chosen their side,
-* no column that is not an outcome changes there too and explains it,
+* no column that is not an outcome changes there too and explains it, and no date does,
 * a bend along time is abrupt: a smooth curve must not describe it just as well.
 
 A column that follows the running variable exactly (a benefit schedule, an age limit) is the
@@ -17,9 +17,10 @@ bend in an outcome over the bend in the policy is the effect of one unit of the 
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -35,7 +36,7 @@ from natex.survey.families.common import (
     numeric_columns,
     outcome_columns,
 )
-from natex.survey.registry import FAMILIES, DeclaredInputs
+from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep.breaks import bin_series, scan_breaks
 from natex.sweep.columns import ColumnTable, Panel, Variable, build_table, format_number
 from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, relations, run_job
@@ -46,6 +47,7 @@ from natex.sweep.runner import sweep
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
 SORTED = 0.01  # a jump in the number of rows this clear means that rows chose their side
 ABRUPT = 0.10  # a steep but smooth curve must fit worse than a bend, at this level, along time
+SURE = 3.0  # two slopes differ for sure when they are this many standard errors apart
 FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
 STRICT = 0.01  # under a corrected p of 0.05 in up to 10% of tables: then it takes this
 ENOUGH_UNITS = 20  # with fewer repeatedly observed units their differences look like changes
@@ -91,14 +93,13 @@ def _read_in_order(x: np.ndarray) -> bool:
 
 
 def typed_table(
-    df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs, columns: Iterable[str]
+    df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs, columns: Collection[str]
 ) -> ColumnTable:
     """The table of the sweep, told what the survey knows: which columns are time, and the unit.
 
-    Neighbouring readings of a series resemble each other whatever the column is called, so
-    evenly spaced readings count as time too: that only makes the tests more careful.
+    What somebody named is used even if it is computed from another column.
     """
-    table = build_table(df)
+    table = build_table(df, keep=[*columns, *declared.outcomes, declared.treatment or ""])
     for col in columns:
         x = df[col].to_numpy(dtype=float, na_value=np.nan)
         v = next((v for v in table.variables if v.key == col), None)
@@ -106,7 +107,7 @@ def typed_table(
             continue
         seen = x[np.isfinite(x)]
         years = seen.size and seen.min() >= 1500 and seen.max() <= 2300
-        timed = (intake.read_as.get(col) == "date" or declared.time == col or _read_in_order(x)
+        timed = (intake.read_as.get(col) == "date" or declared.time == col
                  or years and is_calendar_counter(col, np.floor(x)))
         if v is None or timed:
             dated = timed and years and np.any(seen % 1)
@@ -119,6 +120,27 @@ def typed_table(
         time = declared.time or (table.panel.time if table.panel is not None else "")
         table.panel = Panel(unit, time, int(table.units[unit].max()) + 1, 0)
     return table
+
+
+def on_scale(r: Variable, value: float) -> float:
+    """A named value on the scale of its column: on a log scale nothing lies below zero."""
+    if r.transform != "log10":
+        return value
+    return float(np.log10(value)) if value > 0 else -np.inf
+
+
+def exact(r: Variable, value: float) -> str:
+    """A value as somebody would write it: "Jan 2020", "2005", "49.99", "50,000", "1e26"."""
+    if r.transform == "date":
+        return r.show(value)
+    if r.kind == "time" or abs(value) < 1e4:
+        return f"{value:g}"
+    return format_number(value) if abs(value) >= 1e9 else f"{value:,.2f}".removesuffix(".00")
+
+
+def in_words(r: Variable, value: float) -> str:
+    """A named point: "Jan 2020" or "wage = 50,000"."""
+    return exact(r, value) if r.transform == "date" else f"{r.key} = {exact(r, value)}"
 
 
 @dataclass
@@ -149,21 +171,35 @@ class _Point:
         return self.running.kind == "time"
 
     @property
-    def unit(self) -> np.ndarray | None:
-        return self.table.repeated(self.column)
+    def serial(self) -> bool:
+        """Is this one reading after another, over time or over ages? Neighbours are alike then."""
+        return self.table.serial(self.column)
+
+    def together(self, key: str) -> np.ndarray | None:
+        """Which rows hang together when a column is compared along a measured variable."""
+        return None if self.serial else self.table.dependent(self.column, key)
 
     def values(self, key: str) -> np.ndarray:
-        """A column as it is compared along the running variable."""
-        return self.table[key].values
+        """A column as it is compared along the running variable: over time, without its season."""
+        return self.table.along(self.column, key).values
 
     @property
     def words(self) -> str:
-        r = self.running
-        return r.show(self.c) if r.transform == "date" else f"{self.column} = {self.value:g}"
+        return in_words(self.running, self.value)
 
     @property
     def where(self) -> str:
         return ("In " if self.running.transform == "date" else "At ") + self.words
+
+    def only(self, *keys: str | None) -> ColumnTable:
+        """The table with these columns alone, and with the axis that puts a series in order."""
+        keep = {*keys, self.table.series}
+        return replace(self.table, variables=[v for v in self.table.variables if v.key in keep])
+
+    def others(self, target: str, keys: Iterable[str]) -> list[str]:
+        """``keys`` without other forms of ``target``, such as its logarithm: they move with it."""
+        return [k for k in keys if k != target
+                and not relations(self.only(target, k)).linked(target, k)]
 
     def fair(self, t: Test) -> ColumnTable:
         """The table for checking one change: without the policy and without the other outcomes.
@@ -171,8 +207,7 @@ class _Point:
         They change because of the policy. A change that is gone among rows with the same benefit
         speaks for the benefit, not against it.
         """
-        keep = {t.running, t.target, t.group, *self.fixed}
-        return replace(self.table, variables=[v for v in self.table.variables if v.key in keep])
+        return self.only(t.running, t.target, t.group, *self.others(t.target, self.fixed))
 
     def job(self, *targets: str) -> Job:
         return Job("its" if self.timed else "rd", self.running.key, targets, at=self.c)
@@ -193,7 +228,9 @@ def _point(
             lo = max(lo, o)
         else:
             hi = min(hi, o)
-    c = float(np.log10(value)) if r.transform == "log10" and value > 0 else value
+    if r.kind != "time" and _read_in_order(raw):
+        table = replace(table, series=column)  # whatever the column is called
+    c = on_scale(r, value)
     p = _Point(key, column, value, c, table.blank(column, ~((raw >= lo) & (raw < hi))), close)
     if r.kind == "binary":
         p.problem = f"{column} has only 2 different values"
@@ -202,12 +239,13 @@ def _point(
     if not (p.running.values[here] < c).any() or not (p.running.values[here] >= c).any():
         p.problem = "there are no rows on one side of it"
         return p
-    if p.unit is not None:
-        n = np.unique(p.unit[here & (p.unit >= 0)]).size
+    unit = None if p.serial else p.table.repeated(column)
+    if unit is not None:
+        n = np.unique(unit[here & (unit >= 0)]).size
         if n < ENOUGH_UNITS:
             p.problem = (f"its rows come from only {n} values of {table.panel.unit}, too few to "
                          "tell a change from differences between them")
-    if not p.timed:
+    if not p.serial:
         p.sorting = run_job(p.table, Job("density", p.running.key, (ROWS,), at=c), rng)[0].p_value
     return p
 
@@ -314,13 +352,12 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
     """Test every outcome at the point; a copy or a rule of the running variable is none."""
     r, ask, rising = point.running, [], []
     for k in targets:
-        v = point.table[k]
-        rel = relations(replace(point.table, variables=[r, v]))
+        rel = relations(point.only(r.key, k))
         if k in point.rules or (r.key, k) in rel.rules:
             point.left_out[k] = f"follows {point.column} exactly: a rule or a copy, not an outcome"
         elif not rel.linked(r.key, k):
             ask.append(k)
-        elif point.timed:  # a running total or a record: the sweep leaves it out, but it counts
+        elif point.serial:  # a running total or a record: the sweep leaves it out, but it counts
             rising.append(k)
         else:
             point.left_out[k] = f"rises and falls with {point.column} exactly"
@@ -338,30 +375,40 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
         more = run_job(point.table, point.job(*rising), rng)
         point.tests += more
         point.found |= {(t.target, t.kind): t for t in more if t.p_value <= ALPHA}
+    # words and figures must name this point, not the next reading or a round number beside it
+    here = dict(cutoff=point.c, cutoff_ci=(point.c, point.c), gap=(point.c, point.c))
+    point.tests = [replace(t, **here) for t in point.tests]
+    point.found = {k: replace(t, **here) for k, t in point.found.items()}
     if point.tests and not any(np.isfinite(t.p_value) for t in point.tests):
         point.problem = point.tests[0].reason
 
 
-def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> float | None:
-    """Where the outcome breaks more clearly than at the named point, if that explains the change.
+def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> str | None:
+    """Says where the outcome breaks more clearly than at the named point, if that explains the
+    change.
 
     A level that shifts a year before a date also bends the trend at the date. So the position
     is left free once; when the best one is elsewhere, the named point is tested again, with
     only the rows on its own side of the better break.
     """
     x, y = point.running.values, point.values(t.target)
-    known = dict(serial=point.timed, unit=point.unit)
+    known = dict(serial=point.serial, unit=point.together(t.target))
     free = scan_breaks(x, y, rng, replicas=19, **known)
     best = max(free.values(), key=lambda b: b.gain if np.isfinite(b.gain) else -np.inf)
     if not np.isfinite(best.gain):
         return None
-    slack = NEAR * float(np.nanmax(x) - np.nanmin(x))
+    values = np.unique(x[np.isfinite(x)])
+    slack = NEAR * float(values[-1] - values[0])
+    if best.kind == t.kind == "kink":  # two bends one reading apart look the same
+        slack = max(slack, float(np.median(np.diff(values))))
     here, first = np.nanmin(x[x >= t.cutoff]), np.nanmin(x[x > best.cutoff_ci[0]])
     if first - slack <= here <= best.cutoff_ci[1] + slack:
         return None
     side = (x >= best.cutoff) == (t.cutoff >= best.cutoff)
     again = scan_breaks(np.where(side, x, np.nan), y, rng, at=point.c, **known)[t.kind]
-    return None if again.p_value <= ALPHA else best.cutoff
+    return None if again.p_value <= ALPHA else (
+        f"the clearer break in {t.target} is at {point.running.show(best.cutoff)}, not at the "
+        "named point")
 
 
 def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
@@ -377,14 +424,14 @@ def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
     (level, slope), (new_level, new_slope) = _measure(point, replace(t, kind="jump")).lines
     change = new_level - level if other == "jump" else (new_slope - slope) * (x - t.cutoff)
     rest = y - np.where(x >= t.cutoff, change, 0.0)
-    return not scan_breaks(x, rest, rng, serial=point.timed, unit=point.unit,
+    return not scan_breaks(x, rest, rng, serial=point.serial, unit=point.together(t.target),
                            at=point.c)[t.kind].p_value <= ALPHA
 
 
 def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng) -> str | None:
     """The column that changes at the point too and takes most of the change in the outcome with
     it when rows are compared at equal values of that column."""
-    if point.timed:  # any other trend would do that
+    if point.serial:  # any other trend would do that
         return None
     x, y = point.running.values, point.values(t.target)
     here = np.isfinite(x) & np.isfinite(y)
@@ -394,7 +441,7 @@ def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng
         both = here & np.isfinite(z)
         if both.sum() < 0.7 * here.sum():
             continue
-        own = local_fit(x, z, t.cutoff, t.kind, bandwidth=width, unit=point.unit)
+        own = local_fit(x, z, t.cutoff, t.kind, bandwidth=width, unit=point.together(k))
         alone = with_control(x, y, t.cutoff, t.kind, width,
                              np.where(both, rng.random(both.size), np.nan))
         kept = with_control(x, y, t.cutoff, t.kind, width, z)
@@ -403,35 +450,86 @@ def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng
     return worst
 
 
-def _judge(point: _Point, t: Test, f: Finding, rng: np.random.Generator) -> tuple[str, str]:
+def _happened_in(a: _Answer, rng: np.random.Generator) -> str | None:
+    """The date at which the outcome changes, if the change at the point is gone without that.
+
+    Whatever grows over the years passes every value at some date. A reform then moves the
+    outcome along income as well, although nothing happens at that income.
+    """
+    point, t = a.point, a.test
+    x, y, unit = point.running.values, point.values(t.target), point.together(t.target)
+    for when in () if point.serial else point.table.of_kind("time"):
+        z = when.values
+        found = scan_breaks(z, y, rng, serial=True, replicas=99)
+        b = min(found.values(), key=lambda b: b.p_value if np.isfinite(b.p_value) else 2.0)
+        size = local_fit(z, y, b.cutoff, b.kind).estimate if b.p_value <= ALPHA else NAN
+        if not np.isfinite(size):
+            continue
+        rest = y - size * (np.maximum(z - b.cutoff, 0) if b.kind == "kink" else z >= b.cutoff)
+        left = local_fit(x, rest, t.cutoff, t.kind, bandwidth=a.size.bandwidth, unit=unit).estimate
+        still = scan_breaks(x, rest, rng, unit=unit, at=point.c)[t.kind].p_value <= ALPHA
+        if not (still and left / a.size.estimate > 0.4):
+            return when.show(b.cutoff)
+    return None
+
+
+def _trend_differs(point: _Point, t: Test) -> bool:
+    """Is the trend not the same on both sides, although the test of a bend does not pass?
+
+    Then "nothing changes" would be wrong. A bend at the point describes the rows better than
+    every smooth curve (``gain``) and far better than one straight line. But a curve without a
+    bend looks like that too (``p_value`` says how often): with few rows nobody can tell the two
+    apart. When it does so more often than not, the curve is explanation enough.
+    """
+    if t.kind != "kink" or not t.gain > 0 or t.p_value > 0.5:
+        return False
+    x, y = point.running.values, point.values(t.target)
+    two = regression_kink(y, x, policy_kink=1.0, cutoff=point.c,
+                          clusters=point.together(t.target),
+                          bandwidth=1.01 * float(np.nanmax(np.abs(x - point.c))))
+    fresh = (1 - t.rho) / (1 + t.rho) if np.isfinite(t.rho) else 1.0  # what a reading adds
+    return bool(abs(two.tau) * np.sqrt(fresh) >= SURE * two.se)
+
+
+def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
     """(verdict, reason) for a change that is there: does it belong to the named point?"""
-    failed = {c.name: c.detail for c in f.checks if c.passed is False}
-    policy = point.policy
+    point, t, f, width, policy = a.point, a.test, a.finding, a.size.bandwidth, a.point.policy
     if policy is not None and policy.kind is None:
         return "null", f"but the policy column {policy.words} there, so this is not its effect"
-    place = None if t.design == "did" else _elsewhere(point, t, rng)
-    if place is not None:
-        return "null", (f"but the clearer break in {t.target} is at {point.running.show(place)}, "
-                        "not at the named point")
-    if _echo(point, t, rng):
+    better = None if t.design == "did" else _elsewhere(point, t, rng)
+    if better is not None:
+        return "null", f"but {better}"
+    if f is not None and _echo(point, t, rng):  # two free lines have taken a jump out already
         return "null", f"but it is gone once the clearer change in {t.target} there is taken out"
     if point.sorting <= SORTED:
         return "null", (f"but the number of rows jumps there too (p = {point.sorting:.2g}): rows "
                         "may have chosen their side")
-    why = _explained_by(point, t, f.effect.bandwidth, point.fixed, rng)
+    date = _happened_in(a, rng)
+    if date is not None:
+        return "null", (f"but {t.target} changes in {date}, and nothing is left at the named point "
+                        f"once that is taken out: {point.column} moves with time, so what happened "
+                        "then is the likelier reason")
+    why = _explained_by(point, t, width, point.others(t.target, point.fixed), rng)
     if why is not None:
         return "null", (f"but {why} changes there too, and among rows with the same {why} the "
                         "change is mostly gone: the rows on the two sides differ in it (if it is "
                         "the policy, declare it as the treatment; if it is another result of the "
                         "policy, as an outcome)")
-    if t.design == "its" and t.kind == "kink" and t.p_sharp > ABRUPT:
+    if f is None:  # the trend differs, but its bend is not proven
+        return "inconclusive", (
+            f"but a smooth curve without a bend looks like that in {t.p_value:.0%} of cases (p "
+            f"corrected for all questions {a.q:.2g}), so nothing ties the change to that "
+            f"{'date' if point.timed else 'value'}")
+    failed = {c.name: c.detail for c in f.checks if c.passed is False}
+    spot = "date" if point.timed else "value"
+    if point.serial and t.design != "did" and t.kind == "kink" and t.p_sharp > ABRUPT:
         return "inconclusive", ("but a steep but smooth curve describes the data almost as well "
-                                f"(p = {t.p_sharp:.2g}), so nothing ties the bend to that date")
+                                f"(p = {t.p_sharp:.2g}), so nothing ties the bend to that {spot}")
     if f.grade == "weak":
         return "null", f"but {'; '.join(failed.values())}"
     against = list(failed.values())
-    twins = [k for k, kind in point.found if kind == t.kind and k != t.target]
-    other = _explained_by(point, t, f.effect.bandwidth, twins, rng)
+    twins = point.others(t.target, [k for k, kind in point.found if kind == t.kind])
+    other = _explained_by(point, t, width, twins, rng)
     if other is not None:
         against.append(f"mostly gone among rows with the same {other}, which is an objection "
                        f"unless {other} is a result of the policy as well")
@@ -464,10 +562,24 @@ class _Answer:
         return bool(np.isfinite(self.test.p_value))
 
     @property
+    def headline(self) -> str:
+        """What is seen, in one line: the title of a figure."""
+        t, p = self.test, self.point
+        if self.finding is not None:
+            return self.finding.headline
+        if self.changed and t.kind == "kink":
+            sides = "before and after" if p.timed else "below and above"
+            return f"The trend in {t.target} is not the same {sides} {p.words}"
+        here = p.where[0].lower() + p.where[1:]
+        return f"{t.target} changes {here}" if self.changed else (
+            f"No clear change in {t.target} {here}")
+
+    @property
     def sentence(self) -> str:
         if self.finding is None:
-            return f"{self.test.target} changes at {self.point.words}, but {self.why}."
-        return (f"{self.finding.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
+            sizes = f" ({self.size.left:+.2g} and {self.size.right:+.2g} {self.row()['effect_in']})"
+            return f"{self.headline}{sizes if self.test.kind == 'kink' else ''}, {self.why}."
+        return (f"{self.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
                 f"corrected for all questions {self.q:.2g}; {self.why}.")
 
     def row(self) -> dict:
@@ -491,11 +603,11 @@ class _Answer:
     def per_unit_of_policy(self) -> dict:
         """The bend in the outcome over the bend in the policy, when both bend at the point."""
         p, t = self.point, self.test
-        if p.policy is None or (p.policy.kind, t.kind, t.design) != ("kink", "kink", "rd"):
+        if p.serial or p.policy is None or (p.policy.kind, t.kind) != ("kink", "kink"):
             return {}
         e = regression_kink(p.values(t.target), p.running.values, cutoff=p.c,
-                            treatment=_raw(p.table[p.policy.column]), clusters=p.unit,
-                            bandwidth=self.size.bandwidth)
+                            treatment=_raw(p.table[p.policy.column]),
+                            clusters=p.together(t.target), bandwidth=self.size.bandwidth)
         lo, hi = e.fieller_ci or (NAN, NAN)
         return {"policy": p.policy.column, "policy_bend": e.first_stage,
                 "policy_bend_F": e.first_stage_F, "effect_per_unit_of_policy": e.tau,
@@ -503,22 +615,21 @@ class _Answer:
 
     def drawing(self) -> dict:
         """What a figure needs: the series, the named point, the fitted lines, the finding."""
-        p, t, f = self.point, self.test, self.finding
-        x, y, h = p.running.values, p.values(t.target), self.size.bandwidth
-        lines = getattr(self.size, "lines", None) or tuple(
+        p, t, f, size = self.point, self.test, self.finding, self.size
+        lines = getattr(size, "lines", None) or tuple(
             f.evidence.get("lines", {}).values() if f is not None else ())
-        bend = regression_kink(y, x, policy_kink=1.0, cutoff=p.c, bandwidth=h, clusters=p.unit)
-        return {"key": p.key, "column": p.column, "outcome": t.target, "kind": t.kind,
-                "running": x, "outcome_values": y, "cutoff": p.c, "bandwidth": h, "lines": lines,
-                "estimate": bend if t.kind == "kink" else None, "verdict": self.verdict,
-                "corrected_p": self.q, "table": p.table, "finding": f}
+        bend = SimpleNamespace(tau=size.estimate, se=size.se) if t.kind == "kink" else None
+        return {"key": p.key, "headline": self.headline, "column": p.column, "outcome": t.target,
+                "kind": t.kind, "running": p.running.values, "outcome_values": p.values(t.target),
+                "cutoff": p.c, "bandwidth": size.bandwidth, "lines": lines, "estimate": bend,
+                "verdict": self.verdict, "corrected_p": self.q, "table": p.table, "finding": f}
 
 
 def _measure(point: _Point, t: Test) -> LocalFit:
     """Size of a change, or of none, with its interval: as the sweep measures its findings."""
     x, y = point.running.values, point.values(t.target)
-    if not point.timed:
-        return local_fit(x, y, t.cutoff, t.kind, unit=point.unit)
+    if not point.serial:
+        return local_fit(x, y, t.cutoff, t.kind, unit=point.together(t.target))
     ok = np.isfinite(x) & np.isfinite(y)
     b = bin_series(x[ok], split=t.cutoff)
     return local_fit(b.center, b.mean(y[ok]), t.cutoff, t.kind, weight=b.count,
@@ -530,30 +641,33 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
         return _Answer(point, t, q, Effect(NAN, NAN, (NAN, NAN), NAN, NAN), "inconclusive",
                        f"could not be tested: {t.reason}")
     if (t.target, t.kind) not in point.found or q > ALPHA:
-        return _Answer(point, t, q, _measure(point, t))
+        a = _Answer(point, t, q, _measure(point, t))
+        if q > ALPHA and _trend_differs(point, t):
+            a.verdict, a.why = _judge(a, rng)
+            a.changed = True
+        return a
     x = point.running.values[np.isfinite(point.values(t.target))]
     rows, values = np.isfinite(x).sum(), np.unique(x[np.isfinite(x)]).size
-    if not point.timed and (rows < FEW_ROWS or values < FEW_VALUES) and q > STRICT:
+    if not point.serial and (rows < FEW_ROWS or values < FEW_VALUES) and q > STRICT:
         few = f"{rows} rows" if rows < FEW_ROWS else f"{values} different values of {point.column}"
         return _Answer(point, t, q, _measure(point, t), "inconclusive", (
-            f"with only {few} chance does that too often (corrected p = {q:.2g}, and here it "
+            f"but with only {few} chance does that too often (corrected p = {q:.2g}, and here it "
             f"takes {STRICT:g})"), changed=True)
     clearer = sum(o.p_value < t.p_value for o in point.found.values())
     t = point.found[t.target, t.kind]
     a = _Answer(point, t, q, _measure(point, t), "inconclusive",
-                f"only the {MOST} clearest changes at a point are examined", changed=True)
+                f"but only the {MOST} clearest changes at a point are examined", changed=True)
     if clearer < MOST:
-        here = (point.c, point.c)  # the words must name this point, not a round one next to it
         try:
-            f = examine(point.fair(t), replace(t, cutoff_ci=here, gap=here), rng)
+            f = examine(point.fair(t), t, rng)
             if np.isfinite(f.effect.estimate):
                 a.finding, a.size = f, f.effect
-                a.verdict, a.why = _judge(point, t, f, rng)
+                a.verdict, a.why = _judge(a, rng)
             else:
-                a.why = ("its size cannot be measured: there are too few different values of "
+                a.why = ("but its size cannot be measured: there are too few different values of "
                          f"{point.column} on one side")
         except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
-            a.why = f"it could not be checked: {e}"
+            a.why = f"but it could not be checked: {e}"
     return a
 
 
@@ -620,10 +734,14 @@ def run_kink(
     policy = keys({declared.treatment} - {None, *axes})
     outcomes = outcome_columns(intake, df, declared, exclude=axes)
     targets = [k for k in keys(outcomes) if k not in {*policy, *axes}]
-    design = {*axes, declared.unit, declared.time, table.panel and table.panel.unit}
+    design = {*axes, declared.unit, table.panel and table.panel.unit}
+    clocks = {declared.time, *(c.name for c in intake.profile.columns if tells_time(c))}
+    untested = {} if declared.outcomes else {
+        c: "read as time; declare it as an outcome if it is one"
+        for c in df.columns if c in clocks and c not in axes}
     fixed = [v.key for v in table.variables if v.transform != "reported"
              and v.source not in design and v.key not in (*policy, *targets)
-             and (declared.outcomes
+             and (declared.outcomes or v.source in clocks
                   or intake.prep_plan.column_roles.get(v.source) == "covariate")]
 
     points = [_point(table, key, col, value, [c for o, c in named.values() if o == col
@@ -660,8 +778,8 @@ def run_kink(
         "status": "inconclusive" if a is None else a.verdict,
         "reason": p.problem or (a.sentence if a is not None and a.changed else
                                 "no outcome clearly changes"),
-        "policy": None if p.policy is None else p.policy.words, "not_outcomes": p.left_out,
-        "rows_jump_p": p.sorting,
+        "policy": None if p.policy is None else p.policy.words,
+        "not_outcomes": untested | p.left_out, "rows_jump_p": p.sorting,
     } for p, a in zip(points, best.values())}
     diagnostics["tests"] = [a.row() for a in answers]
     artifacts["cutoffs"] = [a.drawing() for a in answers

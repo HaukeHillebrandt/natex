@@ -30,8 +30,6 @@ from natex.data.parse import name_words
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import (
-    AFTER,
-    BEFORE,
     NATURAL,
     ROWS,
     Job,
@@ -489,7 +487,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
-    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit)
+    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
     checks = [
@@ -797,12 +795,11 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
 
 def _later(late: Variable) -> str:
     """The second of two periods in words: "in 1981", "in wave 2", "afterwards"."""
-    words, (_, _, level) = name_words(late.source), late.key.partition(" = ")
-    if late.transform == "ended" or words & {"after", "post"}:
-        return "afterwards"
-    if not level:
-        return f"with {late.key}"
-    return f"in {level}" if words & {"year", "yr"} else f"in {late.source} {level}"
+    level = late.key.partition(" = ")[2]
+    if level[:1].isdigit():
+        year = name_words(late.source) & {"year", "yr"}
+        return f"in {level}" if year else f"in {late.source} {level}"
+    return "afterwards" if late.after or late.transform == "ended" else f"with {late.key}"
 
 
 def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
@@ -873,7 +870,7 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         f"95% interval {interval}).",
         f"This is causal if {g.key} and the others would otherwise have changed alike, which "
         "two periods cannot show." + (
-            "" if name_words(late.source) & (AFTER | BEFORE) or table.of_kind("time") else
+            "" if late.after or late.transform == "ended" or table.of_kind("time") else
             f" {late.key} is taken for the later period."),
         comparison=False,
         evidence={"placebo": others, "waves": e})

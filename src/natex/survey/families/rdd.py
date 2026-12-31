@@ -3,6 +3,7 @@ there. The search and the verdict are those of :func:`natex.discover.discover`."
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -26,16 +27,16 @@ from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.local import local_fit
 
 
-def rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
-    """The prepared table, bound to the roles of the first ranked rdd candidate, else to
-    the first treatment, the first outcome guess and every running variable."""
+def rdd_dataset(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> Dataset:
+    """The prepared table, bound to the roles of the first ranked rdd candidate, else to the
+    declared or first treatment, the first outcome guess and every running variable."""
     frame, _ = intake.prep_plan.apply(df)
     index = first_candidate_index(intake, "rdd")
     if index is not None:
         c = intake.search_plan.ranked()[index]
         treatment, outcome, forcing = c.treatment, c.outcome, list(c.forcing)
     else:
-        treatments = treatment_columns(intake, frame)
+        treatments = treatment_columns(intake, frame, declared)
         if not treatments:
             raise ValueError("no treatment candidate available for a constructed rdd spec")
         treatment = treatments[0]
@@ -45,6 +46,18 @@ def rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
                    if c in frame.columns and c not in (treatment, outcome)]
     return Dataset(frame, DatasetSpec(
         treatment=treatment, outcome=outcome, forcing=forcing, covariates=forcing))
+
+
+def _with_gappy_columns(intake: IntakeReport, declared: DeclaredInputs | None) -> IntakeReport:
+    """The plan without the columns that it leaves out because most values are missing, or
+    although somebody declared them. Elsewhere a gap costs the whole row; here every step
+    uses the rows it needs."""
+    keep = {c.name for c in intake.profile.columns if c.n_unique > 1 and c.missing_frac > 0.5}
+    if declared is not None:
+        keep |= {declared.treatment, declared.unit, *declared.outcomes, *declared.cutoffs}
+    plan = intake.prep_plan
+    drop = [c for c in plan.drop_cols if c not in keep]
+    return replace(intake, prep_plan=plan.model_copy(update={"drop_cols": drop}))
 
 
 def declared_roles(intake: IntakeReport, declared: DeclaredInputs | None) -> dict[str, str]:
@@ -84,6 +97,9 @@ def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
         "running_scale": "distance" if not one else
         "log10" if b.running[0].transform == "log10" else "linear",
         "cutoff": b.cutoff, "cutoff_interval": b.interval, "where": d.where,
+        # in two variables the place is a line, normal . (row - center) / scale = 0
+        "line": {"values": [v.values for v in b.running], "normal": b.normal, "scale": b.scale,
+                 "center": b.center} if len(b.running) == 2 else None,
         "outcomes": [{
             "name": o.outcome, "values": values(o.outcome), "lines": o.lines,
             "bandwidth": o.bandwidth, "effect": o.estimate, "low": o.low, "high": o.high,
@@ -125,7 +141,8 @@ def run_rdd(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
-    data = rdd_dataset(df, intake)
+    intake = _with_gappy_columns(intake, declared)
+    data = rdd_dataset(df, intake, declared)
     frame, roles = data.df_input, declared_roles(intake, declared)
     known = declared_outcomes(intake) if declared is None or not declared.outcomes else set(
         declared.outcomes)

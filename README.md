@@ -40,26 +40,22 @@ column that located a break is never the evidence for what else changed there), 
 stochastic step consumes one explicit `numpy.random.Generator`, and a failed computation
 returns `NaN`, never `0.0`.
 
-## What changed in v0.3.0
+## What changed in v0.4.0
 
-A review of the July 2026 paper collection found three structural problems in the
-automated pipeline. All three are fixed in 0.3.0
-([release notes](docs/release_notes/v0.3.0.md)).
+A review asked whether natex goes through any table and finds the causal evidence in it.
+Version 0.3 did not ([the review](docs/status/pipeline-review.md),
+[release notes](docs/release_notes/v0.4.0.md)).
 
-- **The search is exhaustive.** The analyst plan (heuristics or an LLM) used to decide
-  which configurations were scanned. Now it only orders them: `discover` and `survey`
-  scan every binary treatment column against every single non-time forcing column, record
-  what they excluded and why, and estimate every candidate outcome at each discovered
-  boundary.
-- **`inconclusive` is a verdict.** A refused placebo test, a configuration that could not
-  be scanned, a mechanical rediscovery of a constructed time step, or a degenerate fit
-  used to be reported as `null`. They are now `inconclusive`, and `null` means the design
-  was tested.
-- **Calendar-time kinks are gated on the placebo-calibrated p.** The same estimator runs at
-  up to 49 shifted placebo dates and the declared date is ranked among them. Nominal
-  robust p-values, which reject at 14 to 88% of placebo dates on real series, are reported
-  for reference only. Fewer than 19 placebo positions cannot reach 5% and give
-  `inconclusive`.
+- **It searches everything.** Version 0.3 looked for a jump of a clean 0/1 column. The new
+  `natex sweep` also finds jumps and bends in any outcome, breaks in time series, groups that
+  leave the others, piles of rows, and columns that stop being reported.
+- **It charges for every question.** Judging the best of many tests as if it were the only
+  one made 58% of small tables of coin flips "credible".
+- **It shows the finding first**: a figure with a raincloud of the data behind it, then one
+  short paragraph.
+- **Every method was repaired.** Among other things, a larger effect no longer makes a design
+  less credible, a textbook difference in differences is no longer always `null`, and column
+  names and their order no longer decide verdicts.
 
 ## Papers
 
@@ -158,7 +154,7 @@ method families (rdd, did, kink, iv, sc, bunching, dee), including reasoned skip
 
 ```bash
 uv run natex survey mydata.csv --seed 0
-uv run natex survey mydata.csv --seed 0 --context "state-year panel of cigarette sales" \
+uv run natex survey mydata.csv --seed 0 --context "Cigarette sales in 39 states, 1970-2000." \
   --cutoff score=215 --instrument rainfall --threshold income=85000 --out out/survey
 open out/survey/report.html    # report.md is always written alongside
 ```
@@ -175,27 +171,21 @@ where to look (kink cutoffs, instruments, bunching thresholds) say `needs_input`
 
 ### CLI
 
-Point `natex discover` at a CSV with a treatment column and, optionally, an outcome:
+If you know the treatment and only want its cutoffs, use `natex discover`:
 
 ```bash
-uv run natex discover data.csv \
-  --treatment T --outcome y \
-  --forcing score,age \
-  --k 50 --q 99 --seed 0 --out out/
+uv run natex discover data.csv --treatment T --outcome y --seed 0 --out out/
 ```
 
-- `--forcing`: candidate running variables, comma-separated; default all numeric
-  non-treatment, non-outcome columns.
-- `--covariates` (alias `--dims`): columns admitted to the scan space; default all
-  non-reserved columns, so exclude stray labels or NaN-heavy metrics here.
-- `--k`: neighbourhood size; `--q`: null replicas for the randomization test; `--seed`.
-- `--degree`: polynomial degree of the background treatment model (default 1).
-- `--coarse` with `--n-coarse` (default 2000): coarse-to-fine scan for large data. Coverage
-  is reported in `results.json` (`frac_centers_scanned`), never silently cut.
+It looks along every number, and along pairs and larger sets of them, for places where the
+treatment switches, and gives the same verdict as the survey. `--forcing score,age` limits
+where it looks. `--design did` searches a panel for the group and the date at which a policy
+starts (SuDDDS), and `--design lord3` runs the scan of the original paper, with one window
+size `--k` and one test; `--coarse` makes it fast on large tables.
 
-The command writes `out/results.json`: the top-20 discoveries (centres, LLR, hyperplane
-normal, per-variable forcing influence), the scan p-value, placebo and density p-values,
-2SLS and Wald effects with first-stage diagnostics, and the seed.
+`out/discover_report.md` lists every place found with its verdict, `discover_report.json`
+the same with all numbers (treated share on both sides, checks, the effect on every outcome,
+and per person treated), and `results.json` is what `natex paper` and `natex brief` read.
 
 If you do not know the treatment column, run the analyst pass first
 ([method card](docs/method_cards/llm_analyst.md)):
@@ -217,7 +207,8 @@ and the excluded columns with reasons. Plan mode also writes the results bundle 
 `--backend null` is deterministic and offline. `--backend agent` writes each question as
 a JSON file under `out/guidance/requests/` and waits for the answer file, so a coding agent
 can serve as the analyst at no API cost. `--backend anthropic|gemini` use the APIs. Guidance
-orders the search and annotates results; the statistics are identical with and without it.
+chooses and orders what is tested and comments on results; it never computes or changes a
+statistic.
 
 `natex datasets [--root PATH]` (default `NATEX_DATA`) lists the registered benchmark
 datasets with found/missing status and fetch instructions.
@@ -234,22 +225,22 @@ ds, _ = make_synthetic(n=500, zeta=6.0, kind="binary", rng=np.random.default_rng
 ds.df.to_csv("/tmp/natex-demo/synth.csv", index=False)
 EOF
 uv run natex discover /tmp/natex-demo/synth.csv --treatment T --outcome y \
-  --k 40 --q 49 --seed 0 --out /tmp/natex-demo/out
+  --seed 0 --out /tmp/natex-demo/out
 ```
 
-Output of a real run on v0.3.0 (results path shortened):
+Output of a real run on v0.4.0 (paths shortened):
 
 ```console
-model=bernoulli  max LLR=21.16  scan p=0.020
-top center (raw z): [0.757951   0.51275872]
-placebo passed: — (no non-forcing covariate was testable; battery vacuous)   density p: 0.702
-2SLS tau=2.047 CI=(1.024,3.070) weak_iv=False
+scanned 3/3 configs (0 skipped by budget)
+best: rdd treatment=T forcing=x1  llr=23.63  p=1.4e-10  corrected p=9.9e-10
+credible: T jumps at x1 = 0.5 (1% just below, 70% just above); y is 1.6 higher just above (95% interval 0.77 to 3.1)
+report: …/natex-demo/out/discover_report.json
 results: …/natex-demo/out/results.json
 ```
 
-The planted effect is 2. The scan finds the discontinuity, the density test passes, and
-the 2SLS interval covers the truth. The covariate placebo battery is vacuous here because
-the synthetic file has no covariate besides the two forcing variables.
+The planted effect of the treatment is 2. The search finds the place where the treatment
+starts. Only some rows there take it up, so the outcome rises by less than 2; per treated
+row, `discover_report.json` says 2.2 (95% interval 1.3 to 3.2).
 
 ### Python API
 
@@ -456,7 +447,15 @@ others are login-gated openICPSR archives. What each backtest asserts is tabulat
 
 ## Benchmarks
 
-Synthetic benchmarks reproduce the KDD-2018 evaluation protocol (power against
+Does it work on tables whose answer is known? Three scripts say how often:
+
+| Script | Question | Result |
+|---|---|---|
+| `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | PUBLISHED_SHORT |
+| `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
+| `run_sweep_calibration.py` | Ten kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
+
+Older ones reproduce the KDD-2018 evaluation protocol for the LoRD3 scan (power against
 discontinuity strength across polynomial orders, estimator convergence, Bernoulli against
 Normal on binary treatment, label noise):
 

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import split_cells
+from natex.data.levels import later, split_cells
 from natex.data.parse import (
     ID_WORDS,
     blanks_missing,
@@ -37,6 +37,7 @@ from natex.data.parse import (
     is_unit_number,
     joined_clocks,
     name_words,
+    one_is_later,
     parse_dates,
     parse_numbers,
     plain_columns,
@@ -70,6 +71,7 @@ class Variable:
     season: str | None = None  # "year" when what repeats every year has been taken out
     outcome: bool = True  # False for rules, codes and the units of a panel: nothing moves them
     law: bool = False  # a rule recorded per unit and period: a policy, and no group of units
+    after: bool | None = None  # of two periods, 1 is the later (True) or the earlier one (False)
 
     @property
     def n(self) -> int:
@@ -82,7 +84,8 @@ class Variable:
         if self.transform == "date":
             return decimal_year_to_date(x).strftime("%b %Y")
         if self.kind == "time":  # "2015", but "month 60": a bare count says little
-            number = f"{x:.0f}" if abs(x - round(x)) < 1e-9 else f"{x:.1f}"
+            whole = abs(x - round(x)) < 1e-9
+            number = f"{x:.0f}" if whole else f"{x:.4g}" if abs(x) < 1000 else f"{x:.1f}"
             return number if 1000 <= x <= 2300 else f"{self.key} {number}"
         if self.transform == "log10":
             return format_number(10.0**x)
@@ -206,12 +209,9 @@ class ColumnTable:
 
     def serial(self, key: str) -> bool:
         """Do rows hang together with their neighbours along this axis? They do along time, and
-        along the whole numbers of a series, which may count periods under another name."""
+        along the axis of a series, which may be time under another name."""
         v = self[key]
-        if v.kind == "time" or v.key != self.series:
-            return v.kind == "time"
-        x = raw(v)[np.isfinite(v.values)]
-        return bool(np.all(x == np.round(x)))
+        return v.kind == "time" or v.key == self.series
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
@@ -268,7 +268,7 @@ class ColumnTable:
         old = self[key]
         new = replace(old, values=np.where(rows, np.nan, old.values))
         return replace(self, variables=[new if v is old else v for v in self.variables],
-                       _along={})
+                       _along={}, _cycles={})  # both are read off the axis
 
 
 def _skew(v: np.ndarray) -> float:
@@ -480,7 +480,7 @@ def build_table(
             continue
         answer = yes_no(s)
         if answer is not None:
-            add(Variable(name, name, "binary", answer, "flag"))
+            add(Variable(name, name, "binary", answer, "flag", after=one_is_later(name)))
             continue
 
         when = parse_dates(s)
@@ -515,7 +515,8 @@ def build_table(
                 flag = np.where(np.isfinite(number), (number == levels[1]).astype(float), np.nan)
                 plain = set(levels.tolist()) == {0.0, 1.0}
                 key = name if plain else f"{name} = {format_number(levels[1])}"
-                add(Variable(key, name, "binary", flag, "flag"))
+                later_one = one_is_later(name) if plain else is_calendar_counter(name, v) or None
+                add(Variable(key, name, "binary", flag, "flag", after=later_one))
                 continue
             if is_calendar_counter(name, number):
                 dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
@@ -552,6 +553,11 @@ def build_table(
             )
             usable = usable[:max_levels]
         where = np.flatnonzero(present)
+        if split is None and (after := later(counts)) is not None:  # two periods, no groups
+            ind = np.full(n, np.nan)
+            ind[where] = (text == after).astype(float)
+            add(Variable(f"{name} = {after}", name, "binary", ind, "flag", after=True))
+            continue
         if split is None:
             cat = np.full(n, None, dtype=object)
             cat[where] = text.to_numpy()

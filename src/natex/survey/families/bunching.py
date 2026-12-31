@@ -24,7 +24,7 @@ from natex.estimate.bunching import ExcessMass, excess_mass
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import ALPHA, AUDIT18_CAVEAT, FamilyResult
-from natex.survey.families.kink import named_points, typed_table
+from natex.survey.families.kink import exact, in_words, named_points, on_scale, typed_table
 from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, format_number
 from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, run_job
@@ -33,23 +33,16 @@ from natex.sweep.findings import Finding, examine
 COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special
 
 
-def _value(r: Variable, v: float) -> str:
-    """An exact value as the reader knows it: "Jan 2020", "2005", "49.99", "50,000"."""
-    if r.transform == "date":
-        return r.show(v)
-    return f"{v:,.0f}" if abs(v) >= 1e4 and r.kind != "time" else f"{v:g}"
-
-
 def _pile_words(e: ExcessMass, r: Variable) -> tuple[str, str]:
     """(what was counted, what it was compared with) in plain words."""
-    first, last = (_value(r, v) if r.kind == "time" else format_number(v) for v in e.place)
+    first, last = (exact(r, v) if r.kind == "time" else format_number(v) for v in e.place)
     counted = (
         f"{e.rows:,.0f} rows {f'are at {first}' if first == last else f'lie from {first} to {last}'}"
         f", where a smooth curve through the rest predicts {e.usual:,.0f} ({abs(e.excess):,.0f} "
         f"{'more' if e.excess >= 0 else 'fewer'}; 95% interval {e.ci[0]:+,.0f} to "
         f"{e.ci[1]:+,.0f})")
     if first != last and np.isfinite(e.round_step if e.p_value > ALPHA else e.pile):
-        counted += f", most of the extra ones at exactly {_value(r, e.pile)}"
+        counted += f", most of the extra ones at exactly {exact(r, e.pile)}"
     said = []
     if np.isfinite(e.round_step):
         said.append(f"{'more' if e.round_p <= ALPHA else 'no more'} than at the {len(e.others)} "
@@ -116,8 +109,8 @@ def run_bunching(
         x = df[col].to_numpy(dtype=float, na_value=np.nan)
         table = typed if within is None else typed.blank(col, ~(np.abs(x - value) <= within))
         r = table[col]
-        at = float(np.log10(value)) if r.transform == "log10" and value > 0 else value
-        job = Job("arrivals" if r.kind == "time" else "density", r.key, (ROWS,), at=at)
+        job = Job("arrivals" if r.kind == "time" else "density", r.key, (ROWS,),
+                  at=on_scale(r, value))
         asked.append((x, table, excess_mass(x, value, fam_rng, within=within),
                       next(t for t in run_job(table, job, fam_rng) if t.kind == "jump")))
     corrected = benjamini_hochberg(
@@ -127,8 +120,8 @@ def run_bunching(
     for (key, (col, value)), (x, table, e, t), (q_pile, q_jump) in zip(
             named.items(), asked, corrected):
         r = table[col]
-        name = r.show(value) if r.transform == "date" else f"{col} = {_value(r, value)}"
-        status, reason, jump = _answer(table, r, name, e, t, float(q_pile), float(q_jump), fam_rng)
+        status, reason, jump = _answer(table, r, in_words(r, value), e, t, float(q_pile),
+                                       float(q_jump), fam_rng)
         row = dict(
             column=col, threshold=value, status=status, reason=reason, rows=e.rows,
             usual=e.usual, excess=e.excess, se=e.se, ci_low=e.ci[0], ci_high=e.ci[1],
@@ -139,9 +132,9 @@ def run_bunching(
             corrected_jump_p=float(q_jump), jump_note=t.reason, n=e.n,
             n_left=int((x < value).sum()), n_right=int((x >= value).sum()))
         drawing = dict(
-            key=key, column=col, values=x, threshold=value, p_value=e.p_value, status=status,
-            edges=e.edges, observed=e.observed, expected=e.expected, window=e.window, table=table,
-            finding=jump)
+            key=key, headline=jump.headline if jump else reason.split(":")[0], column=col,
+            values=x, threshold=value, p_value=e.p_value, status=status, edges=e.edges,
+            observed=e.observed, expected=e.expected, window=e.window, table=table, finding=jump)
         answers.append((key, row, drawing))
     order = ("credible", "design", "null", "inconclusive")
     answers.sort(key=lambda a: (order.index(a[1]["status"]), np.nan_to_num(a[1]["p_value"], nan=2),
@@ -149,7 +142,7 @@ def run_bunching(
     diagnostics["per_threshold"] = {key: row for key, row, _ in answers}
     artifacts["thresholds"] = [drawing for *_, drawing in answers]
     head = answers[0][1]
-    also = [row["reason"].split(":")[0] for _, row, _ in answers[1:] if row["status"] == "credible"]
+    also = [d["headline"] for *_, d in answers[1:] if d["status"] == "credible"]
     return FamilyResult(
         "bunching", head["status"], head["reason"] + (f" Also: {'; '.join(also)}." if also else ""),
         key_numbers={k: head[k] for k in (

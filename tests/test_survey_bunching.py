@@ -110,6 +110,7 @@ def test_a_lasting_jump_in_the_number_of_rows_is_not_bunching():
     assert "not what bunching looks like" in res.reason
     assert res.key_numbers["jump_p"] <= 0.001
     assert art[0]["finding"].grade in ("strong", "moderate")
+    assert art[0]["headline"] == "The number of rows drops at v = 50"  # and not a pile
 
 
 def test_a_wage_is_no_date_because_month_is_in_its_name():
@@ -134,6 +135,14 @@ def test_too_few_rows_on_one_side_say_nothing():
 
 
 # ------------------------------------------------------------------ the figure
+
+
+def test_nothing_lies_below_zero_in_amounts():
+    """The number of rows was tested at 1 instead, and "does not jump there" was the answer."""
+    debt = np.exp(np.random.default_rng(4).normal(0, 2.2, 1200))
+    res, _ = ask(pd.DataFrame({"debt": debt}), {"debt": 0.0})
+    assert res.status == "inconclusive", res.reason
+    assert np.isnan(res.key_numbers["jump_p"]) and np.isnan(res.key_numbers["p_value"])
 
 
 def test_the_figure_gets_bins_that_start_at_the_threshold():

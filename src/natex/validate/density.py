@@ -214,7 +214,8 @@ def density_test(
     dataset: Dataset, d: Discovery, rng: np.random.Generator | None = None,
 ) -> RowJump:
     """:func:`row_jump` at the frozen boundary of a LoRD3 discovery. It can speak against a
-    design, never for it (audit item 6)."""
+    design, never for it (audit item 6). "Above" is the side that the discovery's normal
+    points to."""
     if rng is None:
         raise ValueError("pass an explicit numpy Generator")
     return row_jump(*across(dataset, d), rng)

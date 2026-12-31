@@ -18,7 +18,7 @@ from numbers import Number
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import FEW, level_flags
+from natex.data.levels import AFTER, BEFORE, FEW, join_follow_up, level_flags
 from natex.words import any_of
 
 TRUE_WORDS = {"yes", "true", "y", "t"}
@@ -36,6 +36,10 @@ _STRETCH = {
     "waves", "rounds",
 }
 _TIME = _MOMENT | _STRETCH
+_NUMBERED_TIME = {"w", "m", "d", "y", "q", "v", "p", "wk", "mo", "yr"}  # W12, M06, V3
+# "after school", "post office" and the product "treated x after" are no periods.
+_NO_PERIOD = {"school", "hours", "tax", "office", "graduate", "secondary", "natal", "partum",
+              "menopausal", "treated", "treat"}
 _SINCE = {"since", "after", "before", "until"}
 _OVER = {  # hours worked last week, grade in the first year
     "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third", "final",
@@ -292,15 +296,17 @@ def _first_day(cell: str) -> str:
 
 
 def _seasons(text: pd.Series) -> bool:
-    """Whether 2010/11, 2010-11 and 2010-2011 are seasons that end in the next year.
+    """Whether 2010/11, 2010-11 and 2010-2011 are seasons that end in the next year, or
+    2001-2003 is a period of up to ten years.
 
     2010-11 may also be November 2010, but then other months of the same year come up too.
     """
     ends = text.str.extract(_SPAN)
     if ends.isna().any(axis=None):
         return False
-    first, last = ends[0].astype(int), ends[1].astype(int)
-    return bool(first.nunique() >= 2 and np.all((first + 1) % 10 ** ends[1].str.len() == last))
+    first, digits = ends[0].astype(int), ends[1].str.len()
+    years = (ends[1].astype(int) - first) % 10**digits
+    return bool(first.nunique() >= 2 and years.between(1, digits.map({2: 1, 4: 10})).all())
 
 
 def parse_dates(s: pd.Series) -> np.ndarray | None:
@@ -394,13 +400,34 @@ def decimal_comma(df: pd.DataFrame) -> bool:
     return "decimals" in said and "groups" not in said
 
 
+def _numbered_periods(s: pd.Series) -> np.ndarray | None:
+    """"Wave 2", "Week 12" or "T1" as the number, and "baseline" as 0, if the name of the
+    column speaks of time and all cells are written alike; else None."""
+    if _time_words(s.name) is None:
+        return None
+    text = s.astype("string").str.strip().str.lower()
+    text = text.str.replace(r"^(\d+)[\s-]*([a-z]+)$", r"\2 \1", regex=True)  # 6 months
+    first = (text == "baseline").fillna(False)
+    parts = text.where(~first).str.extract(r"^([a-z]+)[\s_.-]*(\d{1,4})$")
+    words = parts[0].dropna().unique()
+    if len(words) != 1 or not {*words} <= _TIME | _NUMBERED_TIME or (
+            parts[0].isna() & text.notna() & ~first).any():
+        return None
+    return parts[1].where(~first, "0").to_numpy(dtype=float, na_value=np.nan)
+
+
 def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
-    """"$1,200", "12%", "12,5" and "36 months" as numbers, if nearly every cell is one; else None.
+    """"$1,200", "12%", "12,5", "36 months" and "wave 2" as numbers, if nearly every cell is
+    one; else None.
 
     ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
     without it 2,000 is two thousand.
     """
-    if s.isna().all() or s.dropna().astype("string").str.contains(r"\d").mean() < 0.9:
+    if s.isna().all():
+        return None
+    if (periods := _numbered_periods(s)) is not None:
+        return periods
+    if s.dropna().astype("string").str.contains(r"\d").mean() < 0.9:
         return None
     text, factor = _bare(s)
     read = _comma(text[s.notna().to_numpy()])
@@ -502,7 +529,8 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
             return bool(u.size > 1 and v.size >= 10 * u.size and np.diff(u).max() <= 10)
         return _counts(v) and (v.size >= 2 * u.size or _in_order(v))
     if set(u) <= {0.0, 1.0}:  # before and after; "T", "visit" and "first year" are answers
-        return words <= _TIME | _NUMBERED and not words <= {"t", "visit"}
+        return words <= _TIME | _NUMBERED and not (
+            words <= {"t", "visit"} or {"year", "round"} <= words)
     cycle = next((_CYCLE[w] for w in reversed(name_parts(name)[0]) if w in _CYCLE), 0)
     if said == "amount":
         return whole and bool(
@@ -516,7 +544,26 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
         return False
     if said == "place" and cycle and u[0] > 1 and u[-1] > 1.02 * cycle:  # power (per) day: 20 to 45
         return False
+    if said in ("count", "several") and whole and 5 * u.size <= v.size and u.size <= 20 and _evenly(v):
+        return True  # visits in weeks 0, 4, 24 and 52
     return said != "part" and (_counts(v) or _in_order(v))
+
+
+def one_is_later(name: str) -> bool | None:
+    """What 1 means in a yes/no column that tells two periods apart: the later one for "post",
+    "after 2010", "pre_post" and "wave 2", the earlier one for "pre", "baseline" and "wave 1".
+    None for all other columns, such as "part time", "after school" and "treated x after"."""
+    said = name_words(join_follow_up(str(name)))
+    number = {w for w in said if w.isdigit()}
+    words = said - number
+    if words & _NO_PERIOD:
+        return None
+    if words & (AFTER - {"posttest"}):
+        return True
+    if words & (BEFORE - {"prior", "pretest"}):
+        return False if words <= BEFORE | _TIME | {"treatment", "policy", "reform"} else None
+    clock = bool(words) and is_calendar_counter(" ".join(words), np.array([0.0, 1.0]))
+    return number != {"1"} if clock else None
 
 
 def is_code(name: str, x: np.ndarray) -> bool:
@@ -756,4 +803,22 @@ def read_value(raw: object, date: bool = False) -> float:
     value = next((float(x[0]) for x in read if x is not None), value)
     if not np.isfinite(value):
         raise ValueError(f"neither a number nor a date: {raw!r}")
+    return value
+
+
+def read_like(raw: object, s: pd.Series, how: str = "") -> object:
+    """A value that somebody names for the column ``s``, as it stands in the table that was read.
+
+    ``how`` is what :func:`typed_frame` says about the column. "2010-01-01" is 2010.0 in a
+    column of dates, "Yes" is 1, and where "2 counts as 1, 1 as 0", 2 is 1.
+    """
+    if not pd.api.types.is_numeric_dtype(s):
+        return raw
+    word = str(raw).strip().lower()
+    if how == "yes/no" and word in TRUE_WORDS | FALSE_WORDS:
+        return float(word in TRUE_WORDS)
+    value = read_value(raw, date=how == "date")
+    if two := re.fullmatch(r"(\S+) counts as 1, (\S+) as 0", how):
+        one, zero = map(float, two.groups())
+        value = (value - zero) / (one - zero)
     return value

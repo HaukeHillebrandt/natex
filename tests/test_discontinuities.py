@@ -19,6 +19,7 @@ from natex.intake.prep import Subsample
 from natex.rdd.evidence import RANK
 from natex.survey.families.rdd import run_rdd
 from natex.survey.registry import DeclaredInputs
+from natex.survey.runner import survey
 
 USABLE = {"credible", "design"}
 
@@ -131,6 +132,19 @@ def test_a_trial_is_not_certified_by_its_own_outcome(outcome, tmp_path):
         assert found.status not in USABLE, found.reason
 
 
+def test_a_result_and_its_start_value_are_no_rule(tmp_path):
+    """Whoever was treated has more revenue than the start value promises: along the two
+    columns together the arms of a trial lie apart. Before: a "design" in half of the tables,
+    because no exception among 100 neighbours counted as a rule."""
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        treated, start = rng.integers(0, 2, 400), rng.lognormal(3, 0.8, 400)
+        revenue = start * np.exp(1.2 * treated + rng.normal(0, 0.3, 400))
+        df = pd.DataFrame({"start": start.round(2), "treated": treated,
+                           "revenue": revenue.round(2)})
+        assert look(df, tmp_path / str(seed), seed=seed).status not in USABLE
+
+
 def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
     rng = np.random.default_rng(0)
     arm = np.repeat([1, 0], 150)
@@ -227,22 +241,42 @@ def test_the_design_with_the_clearest_effect_speaks_first(tmp_path):
 
 
 def test_the_treatment_in_other_words_is_no_effect(tmp_path):
-    """The amount of a grant (0 for everybody without it), its label and the reversed column
-    jump with it. None of them is a result, and none is a second treatment."""
+    """The amount of a grant (0 for everybody without it), its label, a longer list with the
+    grant among its values and the reversed column jump with it. None of them is a result or
+    another change at the same place, and none is a second treatment."""
     rng = np.random.default_rng(2)
     need = rng.normal(50, 10, 300).round(1)
     grant = (need >= 55).astype(int)
     found = look(pd.DataFrame({
         "test_gain": rng.normal(size=300), "grant": grant, "need_index": need,
         "grant_amount": (grant * np.exp(rng.normal(6, 0.5, 300))).round(),
-        "arm": np.where(grant == 1, "programme", "control"), "refused": 1 - grant}), tmp_path)
+        "arm": np.where(grant == 1, "programme", "control"), "refused": 1 - grant,
+        "support": np.where(grant == 1, "grant", rng.choice(["loan", "none"], 300))}), tmp_path)
     assert found.status == "design" and list(designs(found)) == [("grant", "need_index = 55")]
     design = found.diagnostics["designs"][0]
     assert design["also_changes"] == []
     why = {o["outcome"]: o["reason"] for o in design["outcomes"]}
     assert why == {"test_gain": None, "refused": "it is grant in other words",
                    "arm = programme": "it is grant in other words",
+                   "support = grant": "it is grant in other words",
+                   "support = loan": "a value of support, and it is grant in more detail",
+                   "support = none": "a value of support, and it is grant in more detail",
                    "grant_amount": "it is the amount of grant: 0 in every row without it"}
+
+
+def test_the_outcome_in_other_words_is_no_treatment(tmp_path):
+    """Passed was declared as the outcome, and the search took "failed" for a treatment."""
+    rng = np.random.default_rng(2)
+    score = rng.uniform(0, 100, 600)
+    tutor = (score < 50).astype(int)
+    passed = (rng.random(600) < np.where(tutor == 1, 0.8, 0.3)).astype(int)
+    df = pd.DataFrame({"failed": 1 - passed, "score": score, "tutor": tutor, "passed": passed,
+                       "result": np.where(passed == 1, "pass", "fail")})
+    found = look(df, tmp_path, outcomes=("passed",))
+    assert {d["treatment"] for d in found.diagnostics["designs"]} == {"tutor"}
+    assert found.status == "credible" and "passed is" in found.reason
+    left_out = {e["column"]: e["reason"] for e in found.diagnostics["searched"]["excluded"]}
+    assert left_out["failed"] == "it is passed in other words"
 
 
 def test_a_search_that_was_not_needed_reports_no_numbers(tmp_path):
@@ -268,6 +302,16 @@ def test_text_and_gaps_in_other_columns_cost_no_rows(tmp_path):
         found = look(df, tmp_path)
         assert found.status == "credible"
         assert found.key_numbers["cutoff"] == 70 and found.key_numbers["n_rows"] == 300
+
+
+@pytest.mark.parametrize("declared", [{}, {"outcomes": ["gpa"]}])
+def test_an_outcome_known_for_a_third_of_the_rows_is_measured(declared, tmp_path):
+    """The plan leaves out columns with many gaps. Here they cost nothing but their own rows."""
+    df = scholarship(3, n=900)[["score", "scholarship", "gpa"]]
+    df.loc[np.random.default_rng(1).random(900) < 0.65, "gpa"] = np.nan
+    found = look(df, tmp_path, **declared)
+    assert found.status == "credible" and "gpa is" in found.reason, found.reason
+    assert found.key_numbers["n_rows"] == 900
 
 
 def test_rows_that_the_plan_leaves_out_are_counted(tmp_path):
@@ -404,6 +448,24 @@ def test_declared_outcomes_are_measured_and_never_searched_along(tmp_path):
     assert {r["outcome"] for r in found.diagnostics["effects"]} == {"gpa"}
 
 
+def test_a_dose_that_is_declared_as_the_treatment_is_searched(tmp_path):
+    """Without a yes/no column nobody can guess the treatment, but somebody named it."""
+    rng = np.random.default_rng(0)
+    age = rng.uniform(20, 80, 800).round(1)
+    dose = (rng.gamma(4, 1, 800) + 4 * (age >= 60)).round(2)
+    df = pd.DataFrame({"age": age, "dose": dose, "weight": rng.normal(75, 12, 800).round(1),
+                       "pressure": (90 + 0.5 * age - 2 * dose + rng.normal(0, 5, 800)).round(1)})
+
+    def ask(**declared):
+        return survey(df, rng=np.random.default_rng(1), out_dir=tmp_path / str(len(declared)),
+                      **declared).families["rdd"]
+
+    assert ask().status == "skipped"
+    found = ask(treatment="dose", outcomes=["pressure"])
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("dose jumps at age = 60"), found.reason
+
+
 def test_the_interval_of_the_effect_narrows_with_the_table(tmp_path):
     width = {}
     for n in (400, 6400):
@@ -429,3 +491,51 @@ def test_artifacts_describe_the_best_design(tmp_path):
     spec = art["dee"]["ds"].spec
     assert (spec.treatment, set(spec.forcing)) == ("scholarship", {"score", "age"})
     assert spec.outcome == found.diagnostics["headline_outcome"] == "gpa"
+
+
+def hidden_cause(seed, n=2500):
+    """Money from score 0.2 on, and to the ambitious, who also earn more whatever they get."""
+    rng = np.random.default_rng(seed)
+    score, drive = rng.normal(size=(2, n))
+    grant = 3.2 * ((score >= 0.2) - 0.5) + 0.9 * drive + 0.6 * rng.normal(size=n) > 0
+    pay = 0.5 * score + grant + drive + 0.5 * rng.normal(size=n)
+    return pd.DataFrame({"score": score.round(3), "distance": rng.normal(size=n).round(3),
+                         "grant": grant.astype(int), "pay": pay.round(3)})
+
+
+def test_what_the_treatment_moves_does_not_decide_about_it(tmp_path):
+    """Before: "grant jumps at pay + 1.1 x score = 0.66" was a second design. Pay tells who is
+    ambitious and who got the grant, so the share with a grant is steep along it."""
+    for seed in range(3):
+        best, *others = designs(
+            look(hidden_cause(seed), tmp_path / str(seed), seed=seed)).values()
+        assert (best["running"], best["status"]) == (["score"], "credible")
+        assert not [d for d in others if d["status"] in ("credible", "design")]
+        for d in others:
+            if d["status"] == "null" and "pay" in d["running"]:
+                assert "but pay itself changes at score = 0.2" in d["reason"]
+
+
+def test_a_second_rule_for_the_same_treatment_survives(tmp_path):
+    rng = np.random.default_rng(4)
+    n = 3000
+    age, income = rng.uniform(20, 90, n), rng.uniform(0, 100, n)
+    entitled = (age >= 65) | (income < 30)
+    help_ = rng.random(n) < np.where(entitled, 0.9, 0.1)
+    df = pd.DataFrame({"age": age.round(1), "income": income.round(1), "help": help_.astype(int),
+                       "health": (50 - 0.1 * age + 8 * help_ + rng.normal(0, 5, n)).round(1)})
+    usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] == "credible"]
+    assert {tuple(d["running"]) for d in usable} >= {("age",), ("income",)}
+
+
+def test_a_boundary_is_reported_with_the_variables_it_needs(tmp_path):
+    """The line through reading and maths is found again when a third variable takes part."""
+    rng = np.random.default_rng(5)
+    n = 3000
+    reading, maths, height = rng.uniform(0, 100, n), rng.uniform(0, 100, n), rng.normal(0, 1, n)
+    place = rng.random(n) < np.where(reading + maths >= 110, 0.9, 0.1)
+    df = pd.DataFrame({"reading": reading.round(1), "maths": maths.round(1),
+                       "height": height.round(2), "place": place.astype(int),
+                       "wage": (10 + 0.02 * reading + 4 * place + rng.normal(0, 3, n)).round(2)})
+    usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] in ("credible", "design")]
+    assert [set(d["running"]) for d in usable] == [{"reading", "maths"}]

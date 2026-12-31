@@ -228,6 +228,7 @@ class _Window:
 
 _window = lru_cache(maxsize=128)(_Window)  # the same few layouts serve every column
 
+
 def _pile(x, edges, expected, step, lo: float, hi: float, excess: float) -> dict:
     """Do the extra rows share one round value, and do other values as round hold as many?"""
     values, count = np.unique(x[(x >= lo) & (x < hi)], return_counts=True)

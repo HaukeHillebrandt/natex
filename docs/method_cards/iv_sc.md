@@ -337,13 +337,18 @@ and when. A user can also declare `treated_unit` and `t0`.
 
    where the typical noise is the median gap of single untreated units. All other sets are tried
    when there are few, else 99 to 299 random ones (at most 10,000 fits per policy).
+
+   An outcome in which most units repeat each other gets no p-value. A table of counties often
+   carries series of their states; a mix of counties from the same state copies those exactly,
+   which says nothing about how far a unit strays by chance. Donors with the same series share
+   their weight.
 5. **Corrections.** The statistic has no unit, so each outcome is compared with the largest value
    a placebo set reaches in *any* outcome; policies are then corrected with Benjamini-Hochberg.
    The threshold is .10, because with 20 units nothing smaller than 1/20 exists; the interval
    covers 90% for the same reason.
 6. **Checks**, each passed, failed, or not computable:
    * *followed before*: the mix misses the treated units before the start by no more than twice
-     what is usual, or by less than a quarter of the effect;
+     what is usual among the units of the table, or by less than a quarter of the effect;
    * *drift continued*: the drift of the gap before the start, measured on early periods left out
      of the fit, explains at most 40% of the effect if it goes on;
    * *nothing at an earlier date*: pretending an earlier start finds nothing;

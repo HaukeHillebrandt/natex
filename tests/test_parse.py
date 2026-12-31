@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from natex.data.parse import (
+    one_is_later,
     dates_to_decimal_years,
     decimal_year_to_date,
     is_calendar_counter,
@@ -157,6 +158,7 @@ _GOALS = np.random.default_rng(3).poisson(np.random.default_rng(4).gamma(1.5, 5,
     ("survey round", np.tile([1, 2, 3], 50)), ("month", np.tile(np.arange(1, 13), 9)),
     ("time", 0.5 * np.arange(100)), ("time", np.cumsum(_RNG.exponential(size=99))),
     ("event_time", np.tile(np.arange(-5, 6), 9)), ("time_period", np.tile(np.arange(1, 9), 9)),
+    ("week", np.tile([0, 4, 24, 52], 25)), ("months", np.tile([0, 1, 3, 6, 12, 24], 20)),
     ("days_since_o1", _RNG.integers(0, 2000, 99)), ("Days since launch", np.arange(99)),
     ("start_date", _RNG.integers(43_000, 45_000, 99)),  # a spreadsheet's day count
     ("yearel", 1946 + 2 * _RNG.integers(0, 27, 300)), ("Jahr", np.arange(1950, 2021)),
@@ -316,6 +318,15 @@ def test_weeks_of_a_year_and_months_with_a_common_beginning():
     assert typed_frame(pd.DataFrame({"m": november}))[0]["m"][0] == read_value("2010-11-01")
 
 
+@pytest.mark.parametrize("cells, years", [
+    (["2001-2003", "2004-2006", "2007-2009"], [2001, 2004, 2007]),
+    (["1981–1984", "1989–1993", "1994–1998"], [1981, 1989, 1994]),
+    (["2010-3344", "2010-3345", "2011-3346"], None), (["1000-1999", "2000-2999", "3000-3999"], None)])
+def test_periods_of_several_years_begin_with_their_first_year(cells, years):
+    read = typed_frame(pd.DataFrame({"period": cells * 20}))[0]["period"]
+    assert read[:3].tolist() == (cells if years is None else years)
+
+
 @pytest.mark.parametrize("spell", ["{y}Q{q}", "{y}-Q{q}", "Q{q} {y}", "Q{q}-{y}", "Q{q}/{y}"])
 def test_quarters_are_read_in_both_orders(spell):
     s = pd.Series([spell.format(y=m.year, q=m.quarter) for m in _MONTHS])
@@ -426,6 +437,46 @@ def test_columns_of_every_kind_are_read():
     assert {"x", "x.1", "stay", "paid"} <= set(profile(df).forcing_candidates)
     for rows in (0, 1, 2):
         assert profile(df.iloc[:rows]).n_rows == rows
+
+
+@pytest.mark.parametrize("later, names", [
+    (True, ["post", "After", "after_2010", "post2008", "Post-treatment", "post_reform", "follow_up",
+            "FollowUp", "endline", "pre_post", "prepost", "wave", "period", "wave_2", "year2"]),
+    (False, ["pre", "before", "baseline", "pre_period", "PreTreatment", "before_2010", "wave_1"]),
+    (None, ["part_time", "full_time", "first_time_buyer", "year_round", "after_school", "T", "visit",
+            "post_office", "after_tax", "post_menopausal", "treated_post", "treat_after", "prior",
+            "baseline_smoker", "follow_rules", "first_year", "sometimes", "member"])])
+def test_a_yes_no_column_that_tells_two_periods_apart(later, names):
+    """Women in part-time jobs earn less: "a drop in wage for female with part_time" was a
+    comparison over time. And with pre_post = 1 afterwards a gain was told as a drop."""
+    assert [name for name in names if one_is_later(name) is not later] == []
+
+
+@pytest.mark.parametrize("name, cells, numbers", [
+    ("wave", ["Wave 1", "Wave 2", "Wave 3"], [1, 2, 3]), ("time", ["T0", "T1"], [0, 1]),
+    ("visit", ["Baseline", "Week 4", "Week 12"], [0, 4, 12]), ("month", ["M01", "M02", "M12"], [1, 2, 12]),
+    ("time", ["baseline", "6 months", "12 months"], [0, 6, 12]),
+    ("period", ["period 1", None, "period 2"], [1, np.nan, 2])])
+def test_numbered_periods_are_a_clock(name, cells, numbers):
+    """Surveys and trials write "Wave 2" and "Week 12": the column was a category, so nobody
+    was seen to be followed over time."""
+    n = len(cells)
+    df = pd.DataFrame({"person": np.repeat(np.arange(40), n), name: cells * 40,
+                       "y": np.random.default_rng(0).normal(size=40 * n)})
+    out, read_as = typed_frame(df)
+    np.testing.assert_array_equal(out[name][:n], numbers)
+    assert read_as == {name: "number"} and typed_frame(out)[1] == {}
+    p = profile(df)
+    assert p.panel_candidates == [("person", name)] and not p.level_candidates
+    assert build_table(df).panel is not None or len({*filter(None, cells)}) == 2
+
+
+@pytest.mark.parametrize("name, cells", [
+    ("arm", ["T1", "T2", "T3"]), ("visit", ["Room 1", "Room 2", "Room 3"]),
+    ("wave", ["Wave 1", "Wave 2", "refreshment"]), ("time", ["T1", "W1", "W2"])])
+def test_other_numbered_names_stay_names(name, cells):
+    df = pd.DataFrame({name: cells * 40, "y": np.arange(120.0)})
+    assert typed_frame(df)[0][name].tolist() == cells * 40
 
 
 def test_a_comma_means_the_same_in_every_column_of_a_table():

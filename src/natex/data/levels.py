@@ -10,6 +10,7 @@ An age group is no such category: it only spells the age (:func:`cut_from`).
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Collection
 
@@ -21,7 +22,36 @@ SEPARATORS = (";", "|", "\n", ",")
 MOST_VALUES = 5  # tried per category with three values or more
 MOST_GROUPS = 20  # tried per table, categories with few values first
 FEW = 5  # rows that each of two values needs
-_REST = {"control", "controls", "comparison", "placebo", "untreated", "never", "none", "other"}
+BEFORE = {"before", "pre", "prior", "baseline", "pretest", "pretreatment"}
+AFTER = {"after", "post", "prepost", "later", "followup", "endline", "posttest", "posttreatment"}
+# Of two values the one with such a word is the 0: "arm = treated", not "arm = control".
+_REST = {
+    "no", "not", "non", "without", "never", "none", "control", "controls", "comparison", "placebo",
+    "untreated", "other", "refused", "denied", "rejected", "failed", "lost",
+}
+
+
+def join_follow_up(text: str) -> str:
+    return re.sub(r"follow[\s_-]*up", "followup", text, flags=re.IGNORECASE)
+
+
+def _words(value: str) -> set[str]:
+    return set(re.findall("[a-z]+", join_follow_up(str(value).lower())))
+
+
+def _says_no(value: str, other: str) -> bool:
+    """Is ``value`` the one without: "control", "no aid", or "uninsured" beside "insured"?"""
+    return bool(_words(value) & _REST) or re.fullmatch(
+        rf"(?:un|in|il|ir|non)[\s-]?{re.escape(other)}", value, re.IGNORECASE) is not None
+
+
+def later(values: Collection[str]) -> str | None:
+    """Of two periods in words ("before 2010" and "after 2010") the second; else None."""
+    if len(values) == 2:
+        for first, second in (tuple(values), tuple(values)[::-1]):
+            if _words(first) & BEFORE and _words(second) & AFTER:
+                return second
+    return None
 
 
 def split_cells(text: pd.Series) -> tuple[str, list[list[str]]] | None:
@@ -56,10 +86,13 @@ class Category:
         self.usable = [t for t in order if self.support <= self.count[t] <= n - self.support]
 
     def tried(self) -> list[str]:
-        """Of two values the rarer one, or the one that is not the control; else the first few."""
+        """Of two values the rarer one, unless it says "control" or "before", and group 2 of 1
+        and 2; else the first few."""
         if not self.two:
             return self.usable[:MOST_VALUES]
-        return sorted(self.usable, key=lambda t: t.lower() not in _REST)[-1:]
+        return sorted(self.usable, key=lambda t: (
+            not any(_says_no(t, u) for u in self.usable), not _words(t) & BEFORE,
+            t.isdigit() and int(t)))[-1:]
 
     def flag(self, value: str) -> np.ndarray:
         out = np.full(self.present.size, np.nan)
@@ -75,6 +108,23 @@ def made_from(name: str, columns: Collection[str]) -> str | None:
     if month and month in columns:
         heads.append(year)
     return next((head for head in heads if head in columns), None)
+
+
+def in_numbers(name: str, df: pd.DataFrame) -> str:
+    """The column to use when somebody names ``name`` in a table that was read: the yes/no
+    column of a category with two values ("arm = treated" for arm), else the column itself."""
+    if name not in df.columns:
+        return name
+    n = df[name].nunique()
+    if n < 2:
+        raise ValueError(f"{name} has {'one' if n else 'no'} value, so there is nothing to compare")
+    flags = [c for c in df.columns if c.startswith(f"{name} = ") and made_from(c, df.columns) == name]
+    if len(flags) > 1:
+        raise ValueError(f"{name} has {n} values: name one, for example {flags[0]!r}")
+    if not flags and not pd.api.types.is_numeric_dtype(df[name]):
+        raise ValueError(f"{name} is text, and none of its values is frequent enough to compare the "
+                         "rows with it to the others")
+    return flags[0] if flags else name
 
 
 def same_category(names: Collection[str], columns: Collection[str]) -> set[str]:
@@ -94,6 +144,34 @@ def _stretches(category: np.ndarray, x: np.ndarray) -> np.ndarray | None:
     if np.any(high[by][:-1] > low[by][1:]):
         return None
     return np.add.reduceat(first | np.r_[True, x[1:] != x[:-1]], start)
+
+
+def in_other_words(column: pd.Series, other: pd.Series, name: str) -> str | None:
+    """How a column merely repeats ``other``, which is called ``name``, or None.
+
+    It splits the rows into the same groups (another coding, a label) or into parts of them
+    (gold, silver and none beside a grant for gold), it keeps them in the same order (another
+    unit), or it is the amount of a yes/no treatment: one value in all rows without the
+    treatment and never in a row with it.
+    """
+    known = (column.notna() & other.notna()).to_numpy()
+    a, b = column[known], other[known]
+    (i, values), (j, levels) = (pd.factorize(v, sort=True) for v in (a, b))
+    if min(len(values), len(levels)) < 2:
+        return None
+    groups = np.unique(i * len(levels) + j).size
+    text = not all(pd.api.types.is_numeric_dtype(v) for v in (a, b))
+    if groups == len(values) <= i.size / 2 and (text or len(values) == len(levels)):
+        return f"it is {name} in {'other words' if len(values) == len(levels) else 'more detail'}"
+    if text:
+        return None
+    if np.corrcoef(i, j)[0, 1] ** 2 > 0.99999:
+        return f"it is {name} in other units"
+    for level, words in ((0, "without"), (1, "with")) if set(levels) == {0, 1} else ():
+        own = np.unique(i[j == level])
+        if own.size == 1 and not np.any(i[j != level] == own[0]):
+            return f"it is the amount of {name}: {values[own[0]]:g} in every row {words} it"
+    return None
 
 
 def cut_from(s: pd.Series, numbers: dict[str, np.ndarray]) -> str | None:
