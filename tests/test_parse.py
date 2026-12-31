@@ -249,6 +249,8 @@ def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     ("weekday", np.arange(200) % 7), ("today", np.arange(200) % 9), ("update", np.arange(200) % 9),
     ("mandate", np.arange(200) % 9), ("timetoevent", np.arange(200) % 60),
     ("noweeks", np.arange(200) % 30), ("weekend", np.arange(200) % 9),
+    # how long something took: each time comes up as often as it likes
+    ("elapsed_time", _RNG.poisson(25, 400)), ("time_elapsed", _RNG.integers(0, 61, 400)),
     # how long somebody waits for a treatment is never below 0, and an age is no event time
     ("time_to_treatment", np.arange(200) % 60), ("days_to_21", np.arange(-100, 100)),
     ("days_since_21st_birthday", np.arange(-100, 100)),
