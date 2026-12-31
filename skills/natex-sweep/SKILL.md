@@ -21,6 +21,9 @@ Open every table and answer these questions.
 - **Which dates or cutoffs are known in advance?** Laws, launches, eligibility limits. They go
   into `at` and need much less evidence than a searched one. Name only what you would have
   named without seeing the outcomes.
+- **Was anything assigned?** A lottery, a trial arm, a setting at which the same model was run.
+  It goes into `assigned` (`["arm"]`, `["effort within model"]`) and is then measured as an
+  experiment. What people chose for themselves was not assigned.
 - **Is there one outcome that matters?** Name it in `targets`. Hundreds of questions fall away,
   and a smaller effect becomes visible. Leave it out for a first look.
 - **Is every column a state, a firm or a person?** Say so with `units`.

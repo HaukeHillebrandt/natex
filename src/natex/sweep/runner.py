@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -67,6 +68,7 @@ from natex.sweep.findings import (
     switches,
 )
 from natex.sweep.local import pick_bandwidth
+from natex.sweep.trial import assign, perhaps_assigned
 
 CHUNK = 12  # targets per unit of work
 CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
@@ -480,6 +482,7 @@ def sweep(
     groups: Sequence[str] | None = None,
     designs: Sequence[str] | None = None,
     at: Sequence[tuple[str, object, str | None]] = (),
+    assigned: Sequence[str] = (),
     search: bool = True,
     fdr: float = 0.05,
     max_findings: int = 40,
@@ -503,6 +506,9 @@ def sweep(
         place is still looked up, because it may be the reason.
     at : cutoffs known in advance as (column, value, label), e.g.
         ``("published", "2022-11-30", "ChatGPT is released")``.
+    assigned : columns that somebody set, by lot or on purpose, which no table shows: a drug and
+        a placebo, or ``"effort within model"`` for models run at two settings. Their effect on
+        every other column is measured (:mod:`natex.sweep.trial`).
     search : False tests only the cutoffs of ``at``, and nothing else.
     fdr : expected share of false alarms among the reported breaks.
     workers : processes; the result does not depend on it.
@@ -524,13 +530,18 @@ def sweep(
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(
         df, ignore=list(ignore), rows=rows,
-        keep=[*(running or ()), *(targets or ()), *(groups or ())])
+        keep=[*(running or ()), *(targets or ()), *(groups or ()), *assigned])
+    lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
     known = _cutoffs(df, table, at)
     running, targets, groups = (_keys(table, names) for names in (running, targets, groups))
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, **limits) if search else []
-    notes = [*([turned] if turned else []), *table.notes]
+    notes = [*([turned] if turned else []), *lots, *table.notes]
+    if not assigned:
+        notes += [f"if {c} was assigned, by lot or by an experimenter, say so with --assigned "
+                  f"{shlex.quote(c)}: its effect on every other column is then measured directly"
+                  for c in perhaps_assigned(table)[:3]]
     if table.series is not None and len(table.of_kind("numeric")) >= 8 and not table.categories:
         notes.append("every row is one period; if the columns are units of the same kind (states, "
                      "firms), say so with --units, and they are compared with each other")
@@ -552,7 +563,7 @@ def sweep(
     signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
                     lambda t: "natural") if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: "policy" if t.design == "policy" else "search")
+                       lambda t: t.design if t.design in ("policy", "trial") else "search")
     def held(tests: list[Test]) -> list[Test]:
         off = _elsewhere(tests, searched)
         hits = [t for i, t in enumerate(tests) if t.q_value <= fdr and i not in off]

@@ -30,6 +30,8 @@ _REST = {
     "untreated", "other", "refused", "denied", "rejected", "failed", "lost",
 }
 
+_RANKS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+
 
 def join_follow_up(text: str) -> str:
     return re.sub(r"follow[\s_-]*up", "followup", text, flags=re.IGNORECASE)
@@ -43,6 +45,16 @@ def _says_no(value: str, other: str) -> bool:
     """Is ``value`` the one without: "control", "no aid", or "uninsured" beside "insured"?"""
     return bool(_words(value) & _REST) or re.fullmatch(
         rf"(?:un|in|il|ir|non)[\s-]?{re.escape(other)}", value, re.IGNORECASE) is not None
+
+
+def plain_one(values: Collection[str]) -> str | None:
+    """The setting that others are compared with: "control", "placebo", "no aid", or the lowest
+    of low, medium and high. None if the names do not tell."""
+    plain = [v for v in values if any(_says_no(v, u) for u in values if u != v)]
+    if len(plain) == 1:
+        return plain[0]
+    ranked = all(v.lower() in _RANKS for v in values)
+    return min(values, key=lambda v: _RANKS.index(v.lower())) if ranked and values else None
 
 
 def later(values: Collection[str]) -> str | None:

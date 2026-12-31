@@ -4,7 +4,8 @@ A plan is a JSON list with one entry per table. Only ``file`` is required (a pat
 relative to the plan); every other key says something about the table that the
 data cannot: ``name``, ``about`` (one sentence for the report), ``rows`` (what a
 row is, in the plural), ``units`` (what the columns are when each of them is one state,
-firm, ...), ``ignore``, ``at`` (cutoffs known in advance), and the
+firm, ...), ``ignore``, ``at`` (cutoffs known in advance), ``assigned`` (columns that somebody
+set, by lot or on purpose: ``"effort"`` or ``"effort within model"``), and the
 restrictions ``running``, ``targets``, ``groups`` and ``designs``.
 """
 
@@ -16,7 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 SUFFIXES = (".csv", ".tsv", ".csv.gz", ".tsv.gz", ".csv.zip", ".parquet", ".xlsx", ".dta")
-PLAN_KEYS = ("about", "rows", "units", "ignore", "at", "running", "targets", "groups", "designs")
+PLAN_KEYS = ("about", "rows", "units", "ignore", "at", "assigned", "running", "targets", "groups",
+             "designs")
 
 
 @dataclass

@@ -84,6 +84,10 @@ table, run with `uv run natex sweep plan.json`. Only `file` is required.
 - `at`: cutoffs and dates known in advance, `[column, value]` or `[column, value, label]`.
   They are tested as named, which is more sensitive than a search. Name only what was known
   before anyone looked at the data.
+- `assigned`: columns that somebody set, by lot or on purpose: `["arm"]`, or
+  `["effort within model"]` for models that were run at several settings (`--assigned` on the
+  command line). No table shows this. Their effect on every other column is then measured as in
+  an experiment, so name only what really was assigned: people who chose a course are no trial.
 - `units`: for tables with one column per state, firm or person: what the columns are
   (`"units": "state"`). Tables with one column per year are recognised without it.
 - `targets`: the outcomes, when they are known (`--outcome` on the command line). Fewer

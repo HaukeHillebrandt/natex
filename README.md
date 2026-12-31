@@ -128,7 +128,8 @@ uv run natex sweep pay.csv --rows employees \
 
 Nothing after the file name is required. `--rows` and `--about` are used in the sentences,
 `--at` names a cutoff or date you know in advance (tested as such, without the price of a
-search), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
+search), `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
+effect on every other column is measured; no table shows that by itself), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
 columns computed from others, and `--units state` reads a table with one column per state. CSV,
 TSV, Parquet and Excel files are read; dates, "$1,200", Yes/No and lists in a cell are
 understood. For several tables with different settings, write a plan
@@ -491,7 +492,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 3442
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 3466
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 

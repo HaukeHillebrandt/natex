@@ -116,6 +116,9 @@ About five seconds per table and CPU. The results are in the
 [method card](../docs/method_cards/sweep.md); `tests/test_sweep_calibration.py` runs three
 tables in the default suite.
 
+`run_trial_calibration.py` does the same for experiments (`--assigned`): six kinds of tables
+without an effect that are hard for a plain t-test, ten seconds for 2,000 of each.
+
 # Published effects, searched blind
 
 `run_published.py` asks the hardest question: does `natex sweep` find effects from the

@@ -55,6 +55,7 @@ DESIGN_NAMES = {
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
     ("waves", "jump"): "Difference-in-differences with two periods",
+    ("trial", "jump"): "Experiment",
     ("density", "jump"): "Jump in the density", ("density", "pile"): "Bunching",
     ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
@@ -181,7 +182,7 @@ def lead_figure(
     """The one picture that shows the effect."""
     plt = mpl()
     draw = {"did": _draw_did, "policy": _draw_policy, "waves": _draw_waves,
-            "density": _draw_counts,
+            "trial": _draw_trial, "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     draw = _draw_pile if f.test.kind == "pile" else draw
     with plt.rc_context(STYLE):
@@ -252,7 +253,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     pad = 0.02 * np.ptp(x)
     lo, hi = (x.min(), x.max()) if r.kind == "time" else np.quantile(x, [0.002, 0.998])
     ax.set_xlim(min(lo, c - 0.2 * h) - pad, max(hi, c + 0.2 * h) + pad)
-    ax.grid(axis="y")
+    ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
     format_axis(ax.yaxis, v, _measured(v, rows))
     if not jump:
@@ -323,7 +324,8 @@ def _comparable(f: Finding) -> float:
 def _placebo_panel(ax, f: Finding, what: str, v: Variable | None = None) -> None:
     """The effect among the same effects measured where nothing should happen, or among what
     else shows its size: ``evidence["beside"]`` then holds (label, title)."""
-    names = {"did": "all other groups", "policy": "re-assigned at random"}
+    names = {"did": "all other groups", "policy": "re-assigned at random",
+             "trial": "drawn again at random"}
     label, title = f.evidence.get("beside", (names.get(f.test.design, "at other points"),
                                              f"The same {what} elsewhere"))
     among_others(ax, f.evidence.get("placebo", []), _comparable(f), label, title, v)
@@ -381,7 +383,7 @@ def _draw_did(plt, table, f: Finding):
             zorder=4, label=f"{who(g)}, if parallel to the others")
     cut_line(ax, c, cut_words(r, t))
     ax.set_ylim(*limits(np.r_[s.treated, s.control], expected, actual, share=share))
-    ax.grid(axis="y")
+    ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.xaxis, r, r.key)
@@ -441,7 +443,7 @@ def _draw_policy(plt, table, f: Finding):
                     alpha=0.12, linewidth=0)
     cut_line(ax, first - 0.5 * float(np.min(np.diff(when))),
              f"{event}, {r.show(first)}" if event else r.show(first))
-    ax.grid(axis="y")
+    ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.xaxis, r, r.key)
@@ -477,7 +479,7 @@ def _draw_waves(plt, table, f: Finding):
     ax.plot([2, 3], [level[2], level[2] + level[1] - level[0]], color=SIDES[0], linewidth=1.8,
             dashes=(3, 2), zorder=4, marker="D", markevery=[1], markerfacecolor="white",
             markersize=7, label=f"{who(g)}, if changed like the others")
-    ax.grid(axis="y")
+    ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.yaxis, v, name_of(v, table.rows_are))
@@ -495,9 +497,56 @@ def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
     ax.axhline(change[0], color=MUTED, linewidth=1.2, dashes=(3, 2), zorder=1)
     ax.set_xticks([0, 1], ["all others", textwrap.shorten(group, 24, placeholder=" ...")])
     ax.set_xlim(-0.5, 1.5)
-    ax.grid(axis="y")
+    ax.grid(True, axis="y")
     unit = change_axis(ax.yaxis, v)
     ax.set_title(f"Change from before to after{unit}", loc="left", color=SOFT_INK)
+
+
+def _draw_trial(plt, table, f: Finding):
+    """Every value under both settings; units seen under both are linked and their own
+    differences shown."""
+    v, c, arms = table[f.test.target], f.evidence["trial"], f.evidence["arms"]
+    other = f"{arms.column} = {arms.other}" if arms.other else f"without {arms.on.key}"
+    n = c.counts
+    who_is = f"each {arms.block} under both settings ({c.units:,} of them)" if c.paired else (
+        f"compared by {arms.whole} ({c.units:,} of them)" if arms.whole else
+        f"{n[1]:,} {table.rows_are} with {arms.on.key}, {n[0]:,} {'' if arms.other else 'without'}"
+        + (f"with {other}" if arms.other else ""))
+    fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(
+        f"{_design(f)} · {who_is}", 120, placeholder=" ..."))
+    names = [textwrap.fill(other, 28), textwrap.fill(arms.on.key, 28)]
+    level = np.array(c.means)
+    if v.kind == "binary" and not (c.paired and np.unique(c.differences).size > 5):
+        error = 1.96 * np.sqrt(np.clip(level * (1 - level), 0, None) / np.array(n))
+        for i, color in enumerate(SIDES):
+            ax.plot([i, i], [level[i] - error[i], level[i] + error[i]], color=color, linewidth=2.4)
+            dots(ax, np.array([i]), level[[i]], color, 60)
+        ax.set_xticks([0, 1], names)
+        ax.set_xlim(-0.5, 1.5)
+    else:
+        if c.paired:
+            up = np.sign(c.differences) == np.sign(c.estimate)
+            for m, style in ((up, "-"), (~up, ":")):
+                ax.plot([0, 1], np.stack(c.values)[:, m], color=MUTED, linewidth=0.9, zorder=1,
+                        alpha=float(np.clip(6 / np.sqrt(c.units), 0.12, 0.6)), linestyle=style)
+        raincloud(ax, c.values, labels=names, marks=level)
+        many = np.concatenate(c.values)
+        if many.size >= 100:
+            ax.set_ylim(*limits(many, level))
+    ax.plot([0, 1], level, color=INK, linewidth=2, zorder=4)
+    ax.grid(True, axis="y")
+    format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    if not c.paired:
+        _placebo_panel(side, f, "difference", v)
+        return fig
+    raincloud(side, [c.differences], labels=[""], colors=[SIDES[1]], marks=[c.estimate])
+    side.plot([0, 0], c.ci, color=INK, linewidth=2, zorder=6)
+    side.axhline(0, color=AXIS, linewidth=1)
+    if c.units >= 100:
+        side.set_ylim(*limits(c.differences, np.zeros(1)))
+    unit = change_axis(side.yaxis, v)
+    side.set_title(f"Difference within the same {arms.block}{unit}", loc="left", color=SOFT_INK)
+    return fig
 
 
 def _draw_counts(plt, table, f: Finding):
@@ -520,7 +569,7 @@ def _draw_counts(plt, table, f: Finding):
     ax.plot(left_x, _rows_to_count(_on(left, left_x - c)), color=SIDES[0], linewidth=2.4)
     ax.plot(right_x, _rows_to_count(_on(right, right_x - c)), color=SIDES[1], linewidth=2.4)
     cut_line(ax, c, cut_words(r, t))
-    ax.grid(axis="y")
+    ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
     counted = t.target.replace("rows", table.rows_are, 1)
     format_axis(ax.yaxis, None, _measured(counted, season=f.evidence["season"]))
@@ -560,7 +609,7 @@ def pile_axes(plt, title: str, item: dict, at: str, rows: str = "rows"):
     ax.plot(center, usual, color=INK, linewidth=1.8, dashes=(3, 2), zorder=4,
             label="expected from the other bins")
     cut_line(ax, item["threshold"], at)
-    ax.grid(axis="y")
+    ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.xaxis, None, item["column"])
@@ -590,7 +639,7 @@ def support_figure(
         return None
     plt = mpl()
     where = {"did": "other groups, same date", "policy": "policy re-assigned at random",
-             "waves": "other groups, same periods",
+             "waves": "other groups, same periods", "trial": "other draws of the lot",
              "its": "other dates", "arrivals": "other dates"}.get(f.test.design, "other cutoffs")
     with plt.rc_context(STYLE):
         fig, (ax, side) = plt.subplots(1, 2, figsize=(10.4, 2.5), width_ratios=(1.5, 1))
@@ -622,7 +671,7 @@ def support_figure(
             side.axvline(0, color=AXIS, linewidth=1)
             side.set_yticks(range(m.size), [f"{100 * a:.0f}%" for a in m])
             side.set_ylim(-0.6, m.size - 0.4)
-            side.grid(axis="x")
+            side.grid(True, axis="x")
             change_axis(side.xaxis, v)
             side.set_title("Same estimate with other window widths", loc="left", color=SOFT_INK,
                            pad=16)

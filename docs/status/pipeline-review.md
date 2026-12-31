@@ -143,7 +143,8 @@ of 21 (4.6 per 100,000; published 4.5). See [benchmarks](../../benchmarks/README
   jump along a measured variable that nothing in the table explains is therefore never graded
   "strong", and neither is anything that rests on one series over time.
 - **See a randomised trial.** Nothing in a table says that a coin was flipped. Two groups
-  that differ are not evidence, and natex does not report them as such.
+  that differ are not evidence, and natex does not report them as such. Once somebody says so
+  (`--assigned`), it measures the effect on every other column.
 - **Name an instrument.** That a lottery moves income only through insurance is knowledge,
   not data. Instruments have to be named.
 - **Work without rows near the place.** A few hundred rows rarely tell a jump from a steep

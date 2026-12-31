@@ -61,15 +61,18 @@ from natex.sweep.local import (
     LocalFit,
     Placebo,
     drop_groups,
+    halves,
     held_out_check,
     leave_one_group_out,
     local_fit,
     measure,
     placebo_cutoffs,
+    summarise_halves,
     width_check,
     with_categories,
     with_control,
 )
+from natex.sweep.trial import Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, capitalized, format_number, value_text
 
 GRADES = ("strong", "moderate", "weak")
@@ -557,6 +560,8 @@ def examine(
         return _did(table, test, r, rng)
     if test.design == "waves":
         return _waves(table, test)
+    if test.design == "trial":
+        return _trial(table, test, rng)
     if test.kind == "pile":
         return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
@@ -1046,6 +1051,106 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
             f" {late.key} is taken for the later period."),
         comparison=False,
         evidence={"placebo": others, "waves": e})
+
+
+def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
+    """One setting of an assigned column against another."""
+    v, arms = table[t.target], table.arms[t.running]
+    y, on, ids = v.values, arms.on.values, arms.blocks if arms.block else arms.wholes
+
+    def effect(values: np.ndarray, draws: int = 0) -> Contrast:
+        return compare(values, on, rng, block=arms.blocks, cluster=arms.wholes, draws=draws)
+
+    c = effect(y, 499)
+    known = np.isfinite(y) & np.isfinite(on) & (True if ids is None else ids >= 0)
+    rows = np.flatnonzero(known)
+
+    def part(mask: np.ndarray) -> Contrast:
+        some = np.full(table.n, np.nan)
+        some[rows[mask]] = y[rows[mask]]
+        return effect(some)
+
+    split = [(part(find), part(test)) for find, test in halves(
+        on[known], rows if ids is None else ids[known], rng, 5)]
+    held = summarise_halves([(0.0, np.sign(a.estimate), b.estimate, b.p_value) for a, b in split
+                             if np.isfinite(a.estimate) and np.isfinite(b.estimate)])
+    drop = drop_groups(lambda keep: effect(np.where(keep, y, np.nan)).estimate, known, {
+        k: labels for k, labels in table.categories.items()
+        if k not in (v.source, arms.column, arms.block, arms.whole)})
+    alone = without_one(c)
+    who_is = arms.block or arms.whole or "row"
+    single = _one_group(drop) if drop.stable is False and drop.n_checked else _verdict(
+        "no single group", alone, alone > 0.4,
+        f"remains without any one {who_is}" + (
+            f" and without any one of {drop.n_checked} groups" if drop.n_checked else ""),
+        f"mostly gone without one {who_is}", "nothing to leave out")
+    checks = [
+        _placebo(c.p_value, c.placebo.size, "assignments", c.p_value if c.p_value < 0.1 else 0),
+        _held_out(held.confirmed, held.n_halves, held.effect),
+        single,
+        _alike(table, arms, v, rng),
+        _missing(v, effect(np.isfinite(y).astype(float))),
+        _size(c.ci),
+    ]
+    eff = Effect(c.estimate, c.se, c.ci, *c.means)
+    size, interval = _change(v, eff)
+    rows_are, way = table.rows_are, "rise" if c.estimate > 0 else "fall"
+    versus = f" instead of {arms.other}" if arms.other else ""
+    without = f"with {arms.column} = {arms.other}" if arms.other else "without"
+    told = (f"with {arms.on.key}, {_average(v, rows_are)} is {_level(v, eff.right)} instead of "
+            f"{_level(v, eff.left)} {without} ({size}; 95% interval {interval})")
+    if c.paired:
+        d = c.differences * np.sign(c.estimate)
+        more = "higher" if c.estimate > 0 else "lower"
+        sentence = (f"Each {arms.block} is compared with itself: {told}. It is {more} for "
+                    f"{(d > 0).sum()} of {c.units}.")
+        assumption = (f"This is causal if the two differ in nothing but {arms.column}, which a "
+                      "reader said was set on purpose. No table can show that.")
+    else:
+        among = f"{c.counts[1]:,} {rows_are} against {c.counts[0]:,}"
+        if arms.whole:
+            among = (f"all {rows_are} of a {arms.whole} had the same setting, so {c.units} of "
+                     "these are compared")
+        elif arms.block:
+            among += f", always within the same {arms.block}"
+        sentence = f"{capitalized(told)}: {among}."
+        assumption = (f"This is causal if {arms.column} was drawn by lot, or as good as that: a "
+                      "reader said so, and no table can show it.")
+    return Finding(t, eff, checks, grade_of(checks, comparison=True),
+                   f"A {way} in {_the(v, rows_are)} from {arms.on.key}{versus}", sentence,
+                   assumption,
+                   evidence={"placebo": c.placebo, "trial": c, "arms": arms,
+                             "beside": ("drawn again at random", "The same difference by luck")})
+
+
+def _alike(table: ColumnTable, arms: Arms, v: Variable, rng: np.random.Generator) -> Check:
+    """After a fair draw both groups are alike in what the treatment does not touch."""
+    name = "other columns"
+    if arms.block:
+        return Check(name, None, f"the same {arms.block} on both sides: nothing about it differs")
+    best: dict[str, float] = {}
+    for o in table.of_kind("numeric", "binary"):
+        if o.outcome and o.source not in (v.source, arms.column, arms.whole):
+            p = compare(o.values, arms.on.values, rng, cluster=arms.wholes, draws=0).p_value
+            if np.isfinite(p):
+                best[o.source] = min(p, best.get(o.source, 1.0))
+    k, differ = len(best), sum(p <= 0.01 for p in best.values())
+    return _verdict(
+        name, float(differ) if k >= 3 else None, differ <= max(1, 0.25 * k),
+        f"{k - differ} of {k} other columns are alike in both groups",
+        f"{differ} of {k} other columns differ as well: the treatment changes a lot, or the two "
+        "groups were different before it", "too few other columns to compare the two groups")
+
+
+def _missing(v: Variable, c: Contrast) -> Check:
+    """Do more values go missing under one setting? Then the rest is no longer a fair draw."""
+    name = "missing values"
+    if v.transform == "reported":
+        return Check(name, None, "this is about missing values itself")
+    lost = np.isfinite(c.p_value) and c.p_value <= 0.01 and abs(c.estimate) > 0.02
+    return Check(name, not lost, f"{100 * abs(c.estimate):.0f} percentage points more values are "
+                 f"missing under one of the settings (p = {c.p_value:.2g})" if lost else
+                 "no more values are missing under one setting than under the other")
 
 
 def policy_words(v: Variable) -> tuple[str, str]:

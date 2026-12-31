@@ -3,7 +3,7 @@
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `season`, `did`, `local`,
 `findings`, `runner`), figures in `natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
-[--outcome COL] [--at COL=VALUE=LABEL]`.
+[--outcome COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
 **Error rates:** `benchmarks/run_sweep_calibration.py`, results [below](#how-often-it-errs).
 
@@ -45,6 +45,23 @@ reason. `designs.plan` then writes down every question:
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
+| `trial` | Does y differ between two settings of a column that somebody assigned? Only for columns named with `--assigned`. | the same unit under the other setting, or the rows that drew it |
+
+**Experiments.** A randomised column looks like any other column, so a reader has to say that
+something was assigned: `--assigned treat`, or `--assigned "effort within model"` for models that
+were run at several settings. Then no search is needed, and the plain comparison is the best
+evidence there is. The rows show who has to be compared with whom. Units that were seen equally
+often under both settings are compared with themselves, which removes everything that is fixed
+about them. Where all rows of a village had the same setting, villages are compared, not rows.
+Of more than two settings each is compared with the control, with the lowest one if they are
+numbers or run from low to high, or else with the most frequent one. The p-value comes from the
+lot itself (Fisher 1935): the settings change places at random, as they could have been drawn,
+and the comparison is made again each time; with up to twelve pairs every combination of signs
+is tried. `benchmarks/run_trial_calibration.py` makes six kinds of tables without an effect that
+are hard for a plain t-test (few pairs, whole villages, rare events, very skewed amounts, sites
+with unequal shares), 2,000 of each: 1.7% to 5.6% of the p-values are at most .05, and at most
+0.7% are at most .01. If a column reads like a treatment ("arm", "placebo", "treated") and nobody
+said so, a note in the report asks.
 
 **Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
 measurement. A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the
@@ -107,7 +124,7 @@ has to be paid for the search. They are tested as a family of their own:
 Three things the search cannot see. A cutoff that holds only for a subgroup is found only if
 it is still visible among all rows. An instrument is an argument about how something was
 assigned, which no table contains: name it for `natex survey --instrument`. And a randomised
-column looks like any other column.
+column looks like any other column: name it with `--assigned`.
 
 ## One question, one p-value
 
@@ -185,10 +202,11 @@ policies are corrected as families of their own.
 | placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting | `did` |
-| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did` |
+| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd` |
-| other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there | `rd` |
-| no single group | without one of the groups or units most of the change is gone | `rd`, `its`, `did`, `policy`, `waves` |
+| other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `trial` |
+| missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
+| no single group | without one of the groups or units most of the change is gone | `rd`, `its`, `did`, `policy`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open | `rd`, `its`, `waves` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd` |
 | clear size | the 95% interval of the size includes no change | all |

@@ -393,8 +393,12 @@ def sweep(
     at: list[str] = typer.Option(
         None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL (repeatable)"
     ),
+    assigned: list[str] = typer.Option(
+        None, "--assigned", help="column that somebody set, by lot or on purpose: COL, or 'COL "
+        "within UNIT' for units seen under several settings (repeatable)"
+    ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, its, did, policy, waves, density, arrivals "
+        None, "--design", help="only these: rd, its, did, policy, waves, density, arrivals, trial "
         "(repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
@@ -425,7 +429,8 @@ def sweep(
     results, failed = [], {}
     for f in files:
         options = {"about": about, "rows": rows, "units": units, "ignore": list(ignore or []),
-                   "at": known, "targets": list(outcome) if outcome else None,
+                   "at": known, "assigned": list(assigned or []),
+                   "targets": list(outcome) if outcome else None,
                    "designs": list(design) if design else None, **f.options}
         try:
             df = read_table(f.path)
@@ -438,7 +443,8 @@ def sweep(
                             max_findings=max_findings, workers=workers, name=f.name, **options)
         except ValueError as exc:  # a column that does not exist, no dates
             option = "--units" if "dates" in str(exc) else (
-                "--outcome" if "no usable column" in str(exc) else "--at")
+                "--outcome" if "no usable column" in str(exc) else
+                "--assigned" if options["assigned"] and "cutoff" not in str(exc) else "--at")
             typer.echo(f"{f.name}: {option}: {exc}")
             raise typer.Exit(code=2) from None
         results.append(res)

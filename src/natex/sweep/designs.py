@@ -1,4 +1,4 @@
-"""Every quasi-experimental design a table allows, enumerated and tested.
+"""Every design that a table allows, enumerated and tested.
 
 ``rd``        any variable against any measured variable: discontinuity or kink
 ``its``       any variable against time: interrupted time series
@@ -9,6 +9,8 @@
 ``density``   the number of rows along a measured variable: a jump, or a pile at a round
               value (bunching, avoidance)
 ``arrivals``  the number of new rows per period, in total and per group
+``trial``     an experiment: one setting against another, for a column that a reader says
+              was assigned (``ColumnTable.arms``)
 
 Nobody has to say which column is the treatment. A threshold is searched for in
 one column at a time, so what happens to the OTHER columns at that threshold is
@@ -43,9 +45,11 @@ from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw, schedule
 from natex.sweep.did import adoption_effect, group_break, independent_rows, two_periods
 from natex.sweep.season import cycles_of, seasonal
+from natex.sweep.trial import compare
 
 KINDS = ("jump", "kink")
-KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "density": ("jump", "pile")}
+KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",),
+            "density": ("jump", "pile")}
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
@@ -458,6 +462,12 @@ def plan(
     one_series = table.series is not None
     declared = table.products if targets is None else {}  # treatments, not outcomes
     if at is None and running is None:
+        for arms in table.arms.values():
+            taken = {arms.column, arms.block, arms.whole}
+            keys = tuple(v.key for v in goal if v.source not in taken and v.key not in declared
+                         and (targets is not None or v.outcome and not _tells_time(v)))
+            if keys and (wanted is None or "trial" in wanted):
+                jobs.append(Job("trial", arms.on.key, keys, unit=arms.whole))
         for late, g in _waves(table, rel):
             if groups is None or g in flags:
                 keys = tuple(v.key for v in goal if v.key not in declared
@@ -633,6 +643,8 @@ def run_job(
         return [_policy_test(table, job, key, rng, replicas) for key in job.targets]
     if job.design == "waves":
         return [_waves_test(table, job, key) for key in job.targets]
+    if job.design == "trial":
+        return [_trial_test(table, job, key, rng, replicas) for key in job.targets]
     out: list[Test] = []
     if job.design == "did":
         g = table[job.group].values
@@ -763,6 +775,16 @@ def _waves_test(table, job, key) -> Test:
     return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
                 int(e.counts[:, 1].sum()), job.label, e.reason)
+
+
+def _trial_test(table, job, key, rng, replicas) -> Test:
+    arms = table.arms[job.running]
+    c = compare(table[key].values, arms.on.values, rng, block=arms.blocks, cluster=arms.wholes,
+                draws=replicas)
+    nan = float("nan")
+    return Test("trial", job.running, key, "jump", None, arms.whole, 1.0, (0.0, 1.0), (0.0, 1.0),
+                nan, c.p_value, c.p_value, nan, 0, sum(c.counts), *c.counts, job.label, c.reason,
+                within=arms.block)
 
 
 def _policy_test(table, job, key, rng, replicas) -> Test:

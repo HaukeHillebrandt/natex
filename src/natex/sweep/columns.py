@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -53,6 +54,9 @@ from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
+
+if TYPE_CHECKING:
+    from natex.sweep.trial import Arms
 
 LEVELS_OF_A_LIMIT = 12  # most distinct values of a legal limit: ages of 18, 19, 21
 KINDS_OF_A_LAW = 6  # most codes for kinds of a law: 0 none, 1 primary, 2 secondary
@@ -126,6 +130,7 @@ class ColumnTable:
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
     pairs: np.ndarray | None = None  # unit of every row when units are seen twice, -1 unknown
+    arms: dict[str, Arms] = field(default_factory=dict)  # settings that a reader says were assigned
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
