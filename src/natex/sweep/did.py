@@ -164,6 +164,55 @@ def _gap_noise(
     return total[keep], share**2 / sum(v**2 / df for v, df in parts)  # Satterthwaite
 
 
+def independent_rows(t: np.ndarray, y: np.ndarray, places: np.ndarray, g: np.ndarray) -> bool:
+    """Do the rows inside a period show how uncertain the averages of group ``g`` are?
+
+    Not if the group is a place (a state) or made of places (the south) and a good year of a
+    state lifts all its people: then the averages of places and periods scatter more than the
+    rows inside them explain. Nor if the same people or states come back every year: then they
+    scatter less, since who differs from whom is no noise. Compared after taking out what a
+    period does to the group and to the others, so the effect in question does not count, and
+    the level and pace of every place. ``places`` (an id per row, -1 unknown) say nothing if
+    they lie on both sides or do not come back; then the answer is yes.
+    """
+    ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g) & (places >= 0)
+    if not ok.any():
+        return True
+    t, y, side = t[ok], y[ok], g[ok] == 1
+    who = np.unique(places[ok], return_inverse=True)[1].ravel()
+    b = np.unique(t, return_inverse=True)[1].ravel()
+    if b.max() >= DID_BINS:
+        b = np.searchsorted(np.quantile(t, np.arange(1, DID_BINS) / DID_BINS), t, side="right")
+    n_places, m, size = int(who.max()) + 1, int(b.max()) + 1, np.bincount(who)
+    if n_places < 3 or n_places * m > 1e6:
+        return True
+    ones = np.bincount(who, side)
+    cell = who * m + b
+    n = np.bincount(cell, minlength=n_places * m).astype(float)
+    periods = (n.reshape(n_places, m) > 0).sum(axis=1)
+    if np.mean((ones == 0) | (ones == size)) < 0.95 or size[periods >= 5].sum() < 0.5 * size.sum():
+        return True
+    mean = np.divide(np.bincount(cell, y, n.size), n, out=np.zeros(n.size), where=n > 0)
+    inside, df_inside = float(np.sum((y - mean[cell]) ** 2)), t.size - int((n > 0).sum())
+    if df_inside < INSIDE_DF or not inside > 0:
+        return False
+    n, r = n.reshape(n_places, m), mean.reshape(n_places, m)
+    south = ones > size / 2
+    pace = np.arange(m) - (n @ np.arange(m) / n.sum(axis=1))[:, None]
+    spread = np.maximum((n * pace**2).sum(axis=1), 1e-12)
+    for _ in range(25):
+        for part in (south, ~south):
+            r[part] -= (n[part] * r[part]).sum(axis=0) / np.maximum(n[part].sum(axis=0), 1e-12)
+        r -= ((n * r).sum(axis=1) / n.sum(axis=1))[:, None]
+        r -= ((n * pace * r).sum(axis=1) / spread)[:, None] * pace
+    df = sum(int((n[part] > 0).sum() - (n[part].sum(axis=0) > 0).sum()) - 2 * int(part.sum()) + 2
+             for part in (south, ~south) if part.any())
+    if df < 10:
+        return True
+    ratio = float((n * r**2).sum()) / df / (inside / df_inside)
+    return abs(ratio - 1) <= 2 * np.sqrt(2 / df + 2 / df_inside)
+
+
 def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None) -> BreakScanner:
     small = np.minimum(s.n_treated, s.n_control)
     return BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,

@@ -130,7 +130,11 @@ of the best of a hundred positions is the p-value of a best-of-a-hundred. Very s
 extrapolated with an exponential tail that is never thinner than that of a likelihood ratio.
 
 Three designs work on something derived from the data first. For `did` it is the gap between the
-group and all other rows, period by period. For `policy` the effect is an average over the
+group and all other rows, period by period. How much it moves by chance is read from the rows
+inside each period only if they are independent: a good year of a state lifts all its people, and
+then only the ups and downs of the gap itself tell. The places decide which it is: if their
+averages scatter more than their rows explain (or less, as when the same people come back), the
+rows are not used. For `policy` the effect is an average over the
 units that switch, each compared with units that had not switched, and the p-value counts how
 often a random assignment of the same dates to units gives an effect as large. For `waves` it is
 the difference of two differences with a Welch test, within units when the same ones are seen

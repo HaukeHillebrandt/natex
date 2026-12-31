@@ -14,8 +14,10 @@ from natex.sweep.did import (
     group_break,
     group_series,
     in_space_placebo,
+    independent_rows,
     movers,
 )
+from natex.sweep.runner import sweep
 
 
 def _groups(n=2400, effect=1.0, seed=0, trend=0.0):
@@ -95,6 +97,53 @@ def test_independent_rows_do_not_hide_that_a_group_has_shocks_of_its_own(shocks)
     p = [group_break(t, y, b, rng, independent=True).tests["jump"].p_value
          for t, y, b, rng in (_sales(seed, shocks=shocks) for seed in range(16))]
     assert np.mean(np.array(p) <= 0.05) <= 0.2 and min(p) > 0.001
+
+
+def _interviews(seed, shocks=0.0, jump=0.0, group=(3,), people=8, person=0.0, places=24,
+                years=17):
+    """New people every year in 24 states. ``shocks``: good and bad years of a state that last a
+    while; ``person``: the same people come back every year and differ by so much."""
+    rng = np.random.default_rng(seed)
+    state, year = np.repeat(np.arange(places), years * people), np.tile(
+        np.repeat(np.arange(years), people), places)
+    own = rng.normal(size=(places, years))
+    for j in range(1, years):
+        own[:, j] = 0.6 * own[:, j - 1] + 0.8 * own[:, j]
+    who = np.tile(np.arange(people), places * years)
+    y = (rng.normal(0, 1, places)[state] + np.cumsum(rng.normal(0, 0.2, years))[year]
+         + shocks * own[state, year] + person * rng.normal(size=(places, people))[state, who]
+         + jump * (np.isin(state, group) & (year >= 9)) + rng.normal(size=state.size))
+    return year.astype(float), y, state, rng
+
+
+@pytest.mark.parametrize("group", [[3], range(12)])  # one state, or the south
+def test_rows_show_the_noise_only_if_states_have_no_years_of_their_own(group):
+    def independent(**kw):
+        found = []
+        for seed in range(12):
+            t, y, state, _ = _interviews(seed, group=group, **kw)
+            found.append(independent_rows(t, y, state, np.isin(state, group).astype(float)))
+        return sum(found)
+
+    assert independent() >= 10 and independent(jump=2.0) >= 10  # the effect itself is no shock
+    assert independent(shocks=0.35) == 0
+    assert independent(person=2.0) == 0  # the same people come back every year
+    assert independent(people=1) == 0  # one row per state and year: the states come back
+
+
+def test_a_column_that_says_nothing_about_places_is_not_asked():
+    t, y, state, rng = _interviews(0, shocks=0.35)
+    woman = rng.integers(0, 2, t.size).astype(float)
+    assert independent_rows(t, y, state, woman)  # a good year of a state lifts both sides
+    assert independent_rows(t, y, np.arange(t.size), (state == 3) * 1.0)  # a number per row
+
+
+@pytest.mark.parametrize("seed", [17, 18, 24])
+def test_a_good_year_of_one_state_is_not_found(seed):
+    t, y, state, _ = _interviews(seed, shocks=0.35, years=36)
+    d = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": 1980 + t, "wage": y})
+    found = sweep(d, rng=np.random.default_rng(seed), designs=("did",)).findings
+    assert not [f.headline for f in found if f.grade != "weak"]
 
 
 def test_a_group_of_one_row_per_period_says_nothing_about_the_noise_inside():
