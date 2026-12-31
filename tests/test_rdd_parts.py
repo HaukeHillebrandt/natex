@@ -301,6 +301,25 @@ def test_a_fuzzy_cutoff_is_found_where_it_is():
     assert found == 10
 
 
+@pytest.mark.parametrize("counts", ["this year", "usually"])
+def test_firms_that_cross_a_cutoff_in_some_years_show_it(counts):
+    """From some size on 85% of firms are audited, below it 10%. Staff changes a little from year
+    to year. The averages of the firms blur a rule for the staff of the year (found in 8 of 60
+    tables), and the years blur a rule for the usual staff (10 of 60)."""
+    found = 0
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        firm = np.repeat(np.arange(60), 10)
+        usual = rng.normal(0, 1, 60)[firm]
+        staff = usual + rng.normal(0, 0.13, 600)
+        large = (staff if counts == "this year" else usual) >= 0.3
+        audited = (rng.random(600) < np.where(large, 0.85, 0.1)).astype(float)
+        best = min(search_along(numeric("log_staff", staff), audited, firm, rng).tests,
+                   key=lambda b: b.p_value)
+        found += best.p_value <= 0.001 and best.p_sharp <= 0.05 and abs(best.cutoff - 0.3) < 0.2
+    assert found >= 6
+
+
 def test_an_oblique_boundary_needs_the_search_over_pairs():
     for seed in range(4):
         rng = np.random.default_rng(seed)
@@ -311,6 +330,20 @@ def test_an_oblique_boundary_needs_the_search_over_pairs():
         assert np.abs(best.normal).min() > 0.5  # it crosses both variables
         where, cutoff, _ = place(best)
         assert np.isnan(cutoff) and where.startswith(("a + ", "b + "))
+
+
+def test_firms_cross_a_boundary_in_two_variables_as_well():
+    """Averaged over the years, 60 firms were too few to be searched at all."""
+    found = 0
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        firm = np.repeat(np.arange(60), 10)
+        z = rng.normal(0, 1, (60, 2))[firm] + rng.normal(0, 0.13, (600, 2))
+        t = (rng.random(600) < np.where(z.sum(axis=1) >= 0.4, 0.85, 0.1)).astype(float)
+        tests = search_across([numeric("staff", z[:, 0]), numeric("sales", z[:, 1])], t, firm,
+                              rng).tests
+        found += bool(tests) and tests[0].p_value <= 0.01
+    assert found >= 7
 
 
 def test_a_boundary_in_many_columns_is_told_in_a_short_sentence():

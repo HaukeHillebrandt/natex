@@ -344,30 +344,56 @@ def search_along(
 ) -> Search:
     """Cutoffs of treatment ``t`` along one running variable.
 
+    Units that stand still along the variable are one observation each, however many rows
+    they have. Most move a little, like a firm whose staff changes from year to year. If its
+    treatment changes, too, that may go with the staff of the year or with the usual staff:
+    then both are tried, and the p-values double.
+    """
+    ok = np.isfinite(v.values) & np.isfinite(t) & (True if unit is None else unit >= 0)
+    still = steady(v.values, unit)
+    if still is None or _rule_steps(v.values[ok], t[ok], unit[ok])[0].size:
+        return _cutoffs(v, v.values, t, unit, rng, replicas)
+    usual = _cutoffs(v, still, t, unit, rng, replicas, average=True)
+    if any(b.rule for b in usual.tests) or not (
+            _differ(v.values[ok], unit[ok]) and _differ(t[ok], unit[ok])):
+        return usual
+    best = min(usual, _cutoffs(v, v.values, t, unit, rng, replicas),
+               key=lambda s: min((b.p_value for b in s.tests), default=np.inf))
+    best.tests = [replace(b, p_value=min(1.0, 2 * b.p_value), p_sharp=min(1.0, 2 * b.p_sharp))
+                  for b in best.tests]
+    return best
+
+
+def _differ(y: np.ndarray, unit: np.ndarray) -> bool:
+    """Do rows of one unit differ in ``y``?"""
+    order = np.lexsort((y, unit))
+    return bool(((np.diff(unit[order]) == 0) & (np.diff(y[order]) != 0)).any())
+
+
+def _cutoffs(
+    v: Variable, x: np.ndarray, t: np.ndarray, unit: np.ndarray | None,
+    rng: np.random.Generator, replicas: int, average: bool = False,
+) -> Search:
+    """Cutoffs of ``t`` along ``x``, which is ``v`` or, with ``average``, its mean by unit.
+
     After a cutoff is found the rows on either side of it are searched again; when none is
     found in all rows, each half is searched on its own. A treatment that follows a rule
     without exception needs no background: its cutoffs are read off, and the p-value is the
-    chance of a perfect separation. Units that stand still along the variable are one
-    observation each, however many rows they have. A rule may still hold for the rows only,
-    when some units cross the cutoff over the years, or only for the averages of units.
+    chance of a perfect separation.
     """
-    ok = np.isfinite(v.values) & np.isfinite(t) & (True if unit is None else unit >= 0)
+    ok = np.isfinite(x) & np.isfinite(t) & (True if unit is None else unit >= 0)
     n, group = int(ok.sum()), None if unit is None else unit[ok]
-    steps, mixed = _rule_steps(v.values[ok], t[ok], group)
-    still = None if steps.size else steady(v.values, unit)
-    x = v.values if still is None else still
     xs, ts = x[ok], t[ok]
-    if still is not None:
+    if average:
         _, first, ids = np.unique(group, return_index=True, return_inverse=True)
         xs, ts, group = xs[first], np.bincount(ids, ts) / np.bincount(ids), None
-        steps, mixed = _rule_steps(xs, ts, None)
     if xs.size < 2 * MIN_SIDE:
-        return Search([], n, f"only {xs.size} complete {'rows' if still is None else 'units'} "
+        return Search([], n, f"only {xs.size} complete {'units' if average else 'rows'} "
                              f"(need {2 * MIN_SIDE})")
     if np.ptp(ts) == 0:
         return Search([], n, "the treatment is the same in every complete row")
+    steps, mixed = _rule_steps(xs, ts, group)
     found: list[tuple] = []  # (cutoff, interval, gap, llr, p, p_sharp, rule)
-    reason = None
     share = np.unique(ts, return_counts=True)[1] / xs.size
     weight = xs.size if group is None else np.unique(group).size
     edges = np.r_[-np.inf, steps, np.inf]
@@ -380,12 +406,23 @@ def search_along(
             p = min(1.0, p * np.unique(xs).size)
         found.append((float(c), gap, gap, float(-weight * (share * np.log(share)).sum()), p, p,
                       True))
+
+    def scan(rows: np.ndarray) -> BreakTest:
+        return _scan(xs[rows], ts[rows], None if group is None else group[rows], rng, replicas)
+
+    def neighbours(c: float) -> tuple[float, float]:
+        """The cutoffs next to ``c``. Only one that is clear among all places tried here may
+        narrow the view of another."""
+        clear = np.array([f[0] for f in found if f[5] * len(found) <= ALPHA])
+        return clear[clear < c].max(initial=-np.inf), clear[clear > c].min(initial=np.inf)
+
+    reason = None
     todo = [] if steps.size else [np.ones(xs.size, dtype=bool)]
     while todo and len(found) < 3 * MOST_CUTOFFS:
         rows = todo.pop(0)
         if rows.sum() < 2 * MIN_SIDE:
             continue
-        test = _scan(xs[rows], ts[rows], None if group is None else group[rows], rng, replicas)
+        test = scan(rows)
         if not np.isfinite(test.p_value):
             reason = reason or test.reason
             continue
@@ -398,15 +435,11 @@ def search_along(
         else:
             continue
         todo += [rows & (xs < at), rows & (xs >= at)]
-    # only a neighbour that is clear among all places tried here may narrow the view of another
-    cuts = np.sort([f[0] for f in found if f[5] * len(found) <= ALPHA])
     out = []
     for c, interval, gap, llr, p, p_sharp, rule in found:
-        lo, hi = cuts[cuts < c], cuts[cuts > c]
-        part = (ok & ~left_out & (x >= (lo[-1] if lo.size else -np.inf))
-                & (x < (hi[0] if hi.size else np.inf)))
+        lo, hi = neighbours(c)
         here = left_out & (x == c)
-        place = np.where(part, x, np.nan)
+        place = np.where(ok & ~left_out & (x >= lo) & (x < hi), x, np.nan)
         below, above, strength = _describe(place, t, c, unit)
         out.append(Boundary(place, c, interval, gap, llr, p, p_sharp, rule, below, above,
                             strength, (v,), np.ones(1), np.ones(1), np.array([c]), rule,
@@ -575,12 +608,14 @@ def search_across(
     given, the rows that share one of the labels in ``groups`` or a value of a running
     variable are checked for something in common.
     """
-    still = [steady(v.values, unit) for v in vs]
-    alone = unit is None or any(x is None for x in still)  # every row is an observation
-    z = np.stack([v.values for v in vs] if alone else still, axis=1)
+    z = np.stack([v.values for v in vs], axis=1)
     ok = np.isfinite(z).all(axis=1) & np.isfinite(t) & (True if unit is None else unit >= 0)
+    still = [steady(v.values, unit) for v in vs]
+    alone = unit is None or any(x is None for x in still) or (  # every row is an observation
+        _differ(t[ok], unit[ok]) and any(_differ(x, unit[ok]) for x in z[ok].T))
     rows, ts = np.flatnonzero(ok), t[ok]
     if not alone:  # a unit that stands still is one
+        z = np.stack(still, axis=1)
         _, first, ids = np.unique(unit[ok], return_index=True, return_inverse=True)
         rows, ts = rows[first], np.bincount(ids, ts) / np.bincount(ids)
     n, d = int(ok.sum()), z.shape[1]

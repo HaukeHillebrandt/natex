@@ -72,11 +72,12 @@ values stay together, so whole-number scores work. The best cutoff is compared w
 best cutoffs of at least 199 tables drawn from the background, each searched in the same
 way. It must also beat the steepest smooth selection: an S-shaped curve from 0 to 100% (for
 a dose, from its smallest to its largest value), and a climb from one level to another within
-a fifth of the range. The p-value of
-this comparison (`p_sharp`) is multiplied by the number of columns tried for the treatment,
-because the share of the sick can climb steeply along each of twenty blood values. Then the
-rows on both sides of a cutoff are searched again; when nothing is found in all rows, each
-half is searched on its own.
+a fifth of the range. The p-value of this comparison (`p_sharp`) is multiplied by the number
+of columns tried for the treatment, because the share of the sick can climb steeply along
+each of twenty blood values.
+
+Then the rows on both sides of a cutoff are searched again; when nothing is found in all rows,
+each half is searched on its own.
 
 **Along several variables together** (`search_across`): LoRD3 itself, because only
 neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
@@ -105,10 +106,12 @@ they treat are respected to the degree to which their patients are alike, wherev
 neighbourhood would hold a few clinics only; so are larger units around smaller ones, like
 the villages of households. When no column names the units, rows with the same value of the
 running variable count as one as soon as they are more alike than chance lets them be: pupils
-described by the poverty of their school. A rule may be followed row by row by units that
-cross the cutoff over the years. When rows are counted, each stays where it was in its year,
-because the average of a unit hides the year in which it got over the cutoff; the counts are
-divided by how strongly the rows of a unit stick together.
+described by the poverty of their school. The staff of a firm changes a little from year to
+year. If its treatment changes, too, a rule may count the staff of the year or the usual
+staff: both are tried along one variable, and the p-value doubles; several variables are
+searched year by year. When rows are counted, each stays where it was in its year, because
+the average of a unit hides the year in which it got over the cutoff; the counts are divided
+by how strongly the rows of a unit stick together.
 
 **Correction.** All places that were tested, in all configurations, enter one correction
 (Benjamini-Hochberg, 5%). It allows for more doubtful places the more certain ones there are,
