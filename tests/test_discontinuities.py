@@ -156,6 +156,50 @@ def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
     assert "names rows" in left_out["participant"]
 
 
+@pytest.mark.parametrize("n, refused", [(100, 0), (500, 20)])
+def test_a_rank_in_a_sorted_file_is_named_and_asked_about(n, refused, tmp_path):
+    """1, 2, 3 ... may be a rank or only number the rows of a file that was sorted by the
+    treatment. The numbers look the same, so the cutoff is reported and left to the user."""
+    rng = np.random.default_rng(0)
+    rank, last = np.arange(1, n + 1), n * 2 // 5
+    support = (rank <= last).astype(int)
+    support[rng.choice(last, refused, replace=False)] = 0
+    df = pd.DataFrame({"rank": rank, "support": support, "savings": rng.normal(size=n)})
+    where = f"support drops at rank = {last}"
+    found = look(df, tmp_path / "asked")
+    assert found.status == "inconclusive"
+    for words in (where, "it numbers the rows in their order", "natex discover --forcing rank"):
+        assert words in found.reason, found.reason
+    said = look(df, tmp_path / "declared", roles={"rank": "forcing"})
+    assert said.status in USABLE and where in said.reason, said.reason
+
+
+@pytest.mark.parametrize("name, first", [("from_23", -60), ("rank", 1)])
+def test_a_distance_and_a_rank_in_random_order_do_not_number_the_rows(name, first, tmp_path):
+    """Months to the 23rd birthday, one row each from -60 to 60: no row has the number -60."""
+    x = np.arange(first, first + 121)
+    uninsured = (x > first + 60).astype(int)
+    df = pd.DataFrame({name: x, "uninsured": uninsured,
+                       "visits": np.random.default_rng(1).normal(size=121) - 2 * uninsured})
+    if first > 0:
+        df = df.sample(frac=1, random_state=1, ignore_index=True)
+    found = look(df, tmp_path)
+    assert found.status == "credible" and f"{name} = {first + 60}" in found.reason, found.reason
+
+
+def test_a_number_of_the_row_hides_no_other_cutoff(tmp_path):
+    """Sorted by age, and sorted by who was treated: the numbers follow both."""
+    df = scholarship(1.0, seed=3).drop(columns="student_id")
+    for by in ("score", "scholarship"):
+        table = df.sort_values(by, kind="stable", ignore_index=True)
+        table.insert(0, "position", np.arange(1, len(df) + 1))
+        found = look(table, tmp_path / by)
+        assert found.status == "credible" and "score = 70" in found.reason, found.reason
+        assert not any("position" in d["running"] and d["status"] in USABLE
+                       for d in found.diagnostics["designs"])
+        assert "position" in found.diagnostics["searched"]["role_space"]["forcing"]
+
+
 @pytest.mark.parametrize("ids", ["text", "code", "none"])
 def test_ten_rows_of_one_firm_are_one_firm(ids, tmp_path):
     """A coin decided for each of 40 firms; every firm has ten rows and hardly changes size."""

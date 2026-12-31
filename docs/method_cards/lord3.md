@@ -46,12 +46,16 @@ the others are listed, so a bad design never hides a good one.
 
 Not searched, and listed with the reason under `searched.excluded`: declared outcomes; rounded
 or rescaled copies of another running variable; and, unless declared as running variable,
-ids, record numbers and calendar time (everything before a date is compared with everything
-after it, which is the interrupted time series of `natex sweep`).
+ids and calendar time (everything before a date is compared with everything after it, which is
+the interrupted time series of `natex sweep`).
+
+A column that counts 1, 2, 3 ... from the first row to the last may be a rank, or the number of
+the row in a file that was sorted by treatment. It is searched, but a cutoff along it is
+`inconclusive` until somebody declares the column as running variable.
 
 Missing values cost only the rows of the step that needs the column: an outcome known for a
 third of the rows is measured on that third. A running variable that is missing in most rows
-is searched alone, not together with others.
+is searched alone, not together with others; so is one that may only number the rows.
 
 Never reported as an effect or used as a placebo: the treatment in other words (another
 coding, another unit, or its amount, which is the same in every untreated row), and columns
@@ -112,7 +116,7 @@ corrected for the search inside one configuration, `p_corrected` for the whole t
 |---|---|---|
 | Is it a cutoff at all? | a smooth curve describes it as well, or the treatment jump is below √10 = 3.2 times its error: `inconclusive` | |
 | Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%: `null` | a doubling would have been missed, or guessed values pile up at a few round numbers |
-| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 40 rows: `inconclusive`, with the advice to declare it | |
+| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | it numbers the rows in their order; or nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 40 rows: `inconclusive`, with the advice to declare it | |
 | Is it a place of its own? | the running variable itself changes at a better place of the same treatment, so it is a result of the treatment or of its rule; or the same boundary was found with fewer variables: `null` | |
 | Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
 
