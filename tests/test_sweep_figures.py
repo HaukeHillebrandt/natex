@@ -49,6 +49,14 @@ def _table(which: str) -> pd.DataFrame:
                       rng.poisson(np.where(np.arange(80) < 45, 12, 34)))
         return pd.DataFrame({"filed": m + pd.to_timedelta(rng.integers(0, 28, m.size), "D"),
                              "outcome": rng.normal(size=m.size)})
+    if which.endswith("spell"):  # a level that returns: of all rows, of one region, of their number
+        day = rng.integers(0, 2922, 2 * n)
+        day = np.r_[day, rng.integers(1500, 1680, 300 * (which == "arrivals spell"))]
+        g = rng.choice(list("ABCD"), day.size)
+        on = (day >= 1500) & (day < 1680) & ((g == "C") | (which != "did spell"))
+        return pd.DataFrame({
+            "date": pd.to_datetime("2012-01-01") + pd.to_timedelta(day, "D"), "region": g,
+            "outcome": 5 * on * (which != "arrivals spell") + rng.normal(0, 3, day.size)})
     x = rng.uniform(0, 100, 5000)
     move = (x > 50) & (x < 62) & (rng.random(5000) < 0.7)
     x[move] = rng.uniform(44, 50, move.sum()) if which == "density" else 50
@@ -56,7 +64,8 @@ def _table(which: str) -> pd.DataFrame:
 
 
 CASES = {"rd": "rd", "rd kink": "rd", "rd share": "rd", "its": "its", "did": "did",
-         "policy": "policy", "arrivals": "arrivals", "density": "density", "pile": "density"}
+         "policy": "policy", "arrivals": "arrivals", "density": "density", "pile": "density",
+         "its spell": "its", "did spell": "did", "arrivals spell": "arrivals"}
 
 
 @pytest.fixture(scope="module", params=list(CASES))
@@ -85,6 +94,19 @@ def test_the_headline_and_the_cutoff_are_on_the_figure(drawn):
     assert f.headline in words and any("cases" in w or "units" in w for w in words)
     assert ax.texts and ax.texts[0].get_text()
     assert ax.get_xlabel() and ax.get_ylabel()
+
+
+def test_the_time_of_a_temporary_change_is_shaded_and_a_line_says_what_was_to_be_expected(drawn):
+    which, f, _, (ax, side) = drawn
+    if not which.endswith("spell"):
+        return
+    assert f.test.kind == "spell" and f.headline.startswith("A temporary rise in ")
+    first, last = (f.headline.split(" from ")[1].split(",")[0].split(" to "))
+    assert ax.texts[0].get_text() == f"{first} to {last}"  # above the shaded time
+    names = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert any(n == "what the time before and after implies" or n.endswith(
+        ", if parallel to the others") for n in names)
+    assert [t.get_text() for t in side.get_xticklabels()] == ["before\nand after", "during it"]
 
 
 def test_nothing_is_cut_off(drawn):
