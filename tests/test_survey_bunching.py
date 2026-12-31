@@ -101,6 +101,31 @@ def test_whole_and_round_numbers_are_not_bunching():
     assert res.status == "inconclusive" and "different values (5)" in res.reason
 
 
+def test_focal_values_near_the_threshold_are_named_and_not_counted():
+    """40 hours a week and prices of 49.99 are there with or without a limit at 35 or 50."""
+    said = []
+    for seed in range(6):
+        r = np.random.default_rng(seed)
+        usual = np.round(np.clip(r.normal(37, 9, 3000), 1, 80))
+        res, _ = ask(pd.DataFrame({"hours": np.where(r.random(3000) < 0.35, 40, usual)}),
+                     {"hours": 35.0})
+        assert res.status == "null", res.reason
+        said.append("rows at exactly 40 are a pile of their own and are not counted" in res.reason)
+    assert any(said)
+
+    def prices(extra):
+        r = np.random.default_rng(4)
+        x = np.floor(np.exp(r.normal(3.5, 0.6, 3000)))
+        cents = np.where(r.random(3000) < 0.6, 0.99, r.integers(0, 100, 3000) / 100)
+        return pd.DataFrame({"price": np.round(np.r_[x + cents, np.full(extra, 49.99)], 2)})
+
+    assert ask(prices(0), {"price": 50.0})[0].status == "null"
+    res, _ = ask(prices(90), {"price": 50.0})
+    assert res.status == "credible", res.reason
+    assert "other values that end like 49.99" in res.reason
+    assert "to 49.99, where" in res.reason  # it said "to 50", which is the other side
+
+
 def test_a_lasting_jump_in_the_number_of_rows_is_not_bunching():
     rng = np.random.default_rng(5)
     x = np.r_[rng.uniform(0, 50, 2000), rng.uniform(50, 100, 1000)]

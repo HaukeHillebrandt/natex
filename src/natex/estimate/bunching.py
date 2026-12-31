@@ -6,15 +6,20 @@ curve is fitted to the bins away from the threshold, and the rows above that cur
 excess mass (Saez 2010; Chetty et al. 2011; Kleven and Waseem 2013).
 
 * Bins are whole multiples of the measuring unit and start at the threshold, so no bin holds
-  more possible values than another (ages, hours, rounded money).
+  more possible values than another (ages, hours, rounded money). When many values end alike
+  (0.99, or 000), that ending repeats in a larger unit, and the bins are multiples of it.
 * Nobody has to say how wide the pile is: narrow and wide bins and windows of several widths
   are tried, on both sides and on either side of the threshold, and the p-value counts that
   search.
 * The number of rows may also step up or down at the threshold for good. That is not a pile:
   the extra rows must stand out whether or not the curve is allowed to step there.
 * The scatter of the other bins, not Poisson theory, says how far a count strays by chance.
-* Rounded data pile up at every round number. When the extra rows share one round value,
-  they are compared with the rows at all other values that are as round.
+  Data without a pile are drawn around the best smooth curve through all bins, so the top of a
+  hump does not count as a pile.
+* Rounded data pile up at every round number, and prices at .99. When the extra rows share one
+  value, they are compared with the rows at all other values that are as round or end alike.
+* A pile at one value farther away (40 hours a week, for a limit at 35) belongs to that value.
+  Its rows are set aside.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ WIDTHS = (1, 3)  # of the bins, relative to the narrowest that hold enough rows
 REACH = 20  # bins on either side that the curve is fitted to: further away says little
 HALF_WIDTHS = (1, 2, 3, 4, 6)  # of the windows tried, in bins
 BESIDE = 5  # bins needed on either side of a window to draw the curve
+HUMP = 4  # terms of a curve that can describe the top of a hump: with more it follows a pile
 SIDES = ("both sides", "below", "above")
 NAN = float("nan")
 
@@ -58,9 +64,10 @@ class ExcessMass:
     elasticity: float = NAN  # only when the size of the kink is given
     elsewhere: float = NAN  # if it is clear: share of the other places with a pile as clear
     pile: float = NAN  # the single value that holds most of the extra rows, if there is one
-    round_step: float = NAN  # it was compared with the other multiples of this
+    round_step: float = NAN  # it was compared with the values at multiples of this from it
     round_p: float = NAN
     others: dict[float, float] = field(default_factory=dict)  # their rows, over the curve
+    aside: dict[float, int] = field(default_factory=dict)  # piles at other values, and their rows
     reason: str | None = None  # why nothing could be said
 
 
@@ -114,13 +121,27 @@ def _grids(x: np.ndarray, t: float) -> list[tuple[np.ndarray, float, int]] | str
     least = min(hi - lo, near) / float(np.clip(2 * np.sqrt(x.size), 20, 100))
     if least == 0:
         return "almost all rows have the same value"
+    unit = _rounded_to(x, step, least)
     grids = {}
     for scale in WIDTHS:
-        width = step * np.ceil(scale * least / step - 1e-6) if step else scale * least
+        width = unit * np.ceil(scale * least / unit - 1e-6) if unit else scale * least
         first, last = np.ceil((lo - t) / width - 1e-6), np.floor((hi + step - t) / width + 1e-6)
         if first < 0 < last:
             grids[width] = (t + width * np.arange(first, last + 1), step, int(-first))
     return list(grids.values()) or "the threshold is outside the bulk of the data"
+
+
+def _rounded_to(x: np.ndarray, step: float, width: float) -> float:
+    """The power of ten, no wider than two bins, in which many values end alike: 1 for prices of
+    3.99 and 5.99. Without any: the measuring unit."""
+    least = np.log10(max(2 * step, width / 1000))
+    for power in range(int(np.floor(np.log10(2 * width))), int(np.ceil(least)) - 1, -1):
+        r = 10.0**power
+        ending = np.round(np.mod(x / r, 1.0), 6) % 1.0
+        share = np.unique(ending, return_counts=True)[1].max() / x.size
+        if share > max(0.1, 3 * step / r):
+            return r
+    return step
 
 
 def _measure(
@@ -153,8 +174,24 @@ def _measure(
     def clearest(series: np.ndarray) -> np.ndarray:
         return np.max([v.search(series)[0] for v in windows], axis=0)
 
-    null = np.maximum(clearest(height + rng.choice(rest, (replicas, z.size))), 0.0)
-    p = tail_p_value(null**2, stat**2, z.size / df) if stat > 0 else 1.0
+    count, edges = all_counts[here], all_edges[at - left : at + right + 1]
+    expected = np.maximum(height**2 / 4 - 3 / 8 + scatter**2 / 4, 0.0)
+    inside = w.sides[side]
+    rows, usual = float(inside @ count), float(inside @ expected)
+    excess = rows - usual
+
+    null = np.maximum(clearest(w.smooth(z) + rng.choice(rest, (replicas, z.size))), 0.0)
+    p = tail_p_value(null**2, stat**2, z.size / df) if min(stat, excess) > 0 else 1.0
+    lo, hi = (float(edges[i]) for i in (left - w.k * (side != 2), left + w.k * (side != 1)))
+    pile = _pile(x + dust, edges, expected, step, lo, hi, excess)
+    if p <= 0.05 and abs(pile["pile"] - t) > width + dust:
+        # it belongs to that value: look again without it
+        there = np.abs(x - pile["pile"]) < 2 * dust
+        fair = expected[np.searchsorted(edges, pile["pile"], "right") - 1] * step / width
+        e = _measure(np.r_[x[~there], x[there][: round(fair)]], n, t, all_edges, step, at, rng,
+                     replicas)
+        aside = {float(x[there][0]): int(there.sum()), **e.aside}
+        return e if e.reason else replace(e, aside=aside, observed=count)
     elsewhere = NAN
     away = [j for j in range(left, all_z.size - right + 1) if abs(j - at) >= 2 * w.k]
     if p <= 0.05 and len(away) >= 10:
@@ -162,18 +199,11 @@ def _measure(
         series = np.array([all_z[j - left : j + right] for j in away])
         elsewhere = float(np.mean(clearest(series) >= stat))
 
-    count, edges = all_counts[here], all_edges[at - left : at + right + 1]
-    expected = np.maximum(height**2 / 4 - 3 / 8 + scatter**2 / 4, 0.0)
-    inside = w.sides[side]
-    rows, usual = float(inside @ count), float(inside @ expected)
-    excess = rows - usual
     drawn = (inside * height / 2) @ X @ bridge
     se = scatter * float(np.sqrt(inside @ count + drawn @ drawn))
     reach = float(stats.t.ppf(0.975, df)) * se
     per_unit = float(expected[left - 1 : left + 1].mean() / width)
     response = excess / per_unit if per_unit > 0 else NAN
-    lo, hi = (float(edges[i]) for i in (left - w.k * (side != 2), left + w.k * (side != 1)))
-    pile = _pile(x + dust, edges, expected, step, lo, hi, excess)
     return ExcessMass(
         threshold=t, rows=rows, usual=usual, excess=excess, se=se,
         ci=(excess - reach, excess + reach),
@@ -196,6 +226,7 @@ class _Window:
         u, above = (np.arange(m) + 0.5) / m, np.arange(m) >= left
         self.curves = []  # design, its orthonormal columns outside the window, the contrasts
         self.steps = []  # may the level step at the threshold?
+        self.whole = []  # for the plainer curves: orthonormal columns over all bins
         for size, B in smooth_bases(u, np.ones(m), max(2, m // 5)):
             if size < 2:  # distributions are humped: a line would take the hump for a pile
                 continue
@@ -207,6 +238,8 @@ class _Window:
                     contrast[:, self.out] -= self.sides @ X @ np.linalg.pinv(rows)
                     self.curves.append((X, np.linalg.qr(rows)[0], contrast))
                     self.steps.append(step)
+                    if size <= HUMP:
+                        self.whole.append(np.linalg.qr(X)[0])
 
     def search(self, z: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """For every series (row): its clearest pile as excess over standard error, the side
@@ -225,12 +258,19 @@ class _Window:
         s = np.min([scores[b, np.arange(len(z))] for b in best], axis=0)
         return s.max(1), s.argmax(1), np.argmin(bic, axis=0)
 
+    def smooth(self, z: np.ndarray) -> np.ndarray:
+        """The best curve (by BIC) if there is no pile: the bins of the window count as well."""
+        fits = [q @ (q.T @ z) for q in self.whole]
+        rest = [max(float(((z - f) ** 2).sum()), 1e-12) for f in fits]
+        return fits[int(np.argmin([z.size * np.log(r / z.size) + q.shape[1] * np.log(z.size)
+                                   for r, q in zip(rest, self.whole)]))]
+
 
 _window = lru_cache(maxsize=128)(_Window)  # the same few layouts serve every column
 
 
 def _pile(x, edges, expected, step, lo: float, hi: float, excess: float) -> dict:
-    """Do the extra rows share one round value, and do other values as round hold as many?"""
+    """Do the extra rows share one value, and do other values that look like it hold as many?"""
     values, count = np.unique(x[(x >= lo) & (x < hi)], return_counts=True)
     out = dict(pile=NAN, round_step=NAN, round_p=NAN, others={})
     if excess <= 0 or values.size == 0:
@@ -245,6 +285,8 @@ def _pile(x, edges, expected, step, lo: float, hi: float, excess: float) -> dict
     if rows - curve(pile) * step / width < excess / 2:
         return out
     r, others = _as_round(pile, edges[0], edges[-1], max(2 * step, width), lo, hi)
+    if others.size == 0 and step:
+        r, others = _ending_alike(pile, edges[0], edges[-1], step, lo, hi)
     if others.size == 0:
         return out | dict(pile=pile)
     held = np.array([np.sum(np.abs(x - v) < 2e-6 * width) for v in others], dtype=float)
@@ -271,4 +313,16 @@ def _as_round(v: float, lo: float, hi: float, least: float, a: float, b: float):
             other = other[(other < a) | (other >= b)]
             if other.size >= 3:
                 return r, other
+    return NAN, np.empty(0)
+
+
+def _ending_alike(v: float, lo: float, hi: float, step: float, a: float, b: float):
+    """For a value that is not round, such as 49.99: the values at multiples of the largest power
+    of ten from it, with at least five of them in the data outside [a, b); and that power."""
+    for power in range(int(np.floor(np.log10(hi - lo))), int(np.ceil(np.log10(2 * step))) - 1, -1):
+        r = 10.0**power
+        other = v + r * np.arange(np.ceil((lo - v) / r), np.floor((hi - v) / r) + 1)
+        other = other[(other < a) | (other >= b)]
+        if other.size >= 5:
+            return r, other
     return NAN, np.empty(0)

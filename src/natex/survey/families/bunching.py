@@ -35,7 +35,8 @@ COMMON = 0.10  # a pile as clear at more than this share of the other places is 
 
 def _pile_words(e: ExcessMass, r: Variable) -> tuple[str, str]:
     """(what was counted, what it was compared with) in plain words."""
-    first, last = (exact(r, v) if r.kind == "time" else format_number(v) for v in e.place)
+    first, last = (exact(r, v) if r.kind == "time" or np.isclose(v, round(v, 2), rtol=1e-12)
+                   else format_number(v) for v in e.place)
     counted = (
         f"{e.rows:,.0f} rows {f'are at {first}' if first == last else f'lie from {first} to {last}'}"
         f", where a smooth curve through the rest predicts {e.usual:,.0f} ({abs(e.excess):,.0f} "
@@ -45,8 +46,13 @@ def _pile_words(e: ExcessMass, r: Variable) -> tuple[str, str]:
         counted += f", most of the extra ones at exactly {exact(r, e.pile)}"
     said = []
     if np.isfinite(e.round_step):
+        times = e.pile / e.round_step
+        alike = (f"multiples of {format_number(e.round_step)}" if abs(times - round(times)) < 1e-6
+                 else f"values that end like {exact(r, e.pile)}")
         said.append(f"{'more' if e.round_p <= ALPHA else 'no more'} than at the {len(e.others)} "
-                    f"other multiples of {format_number(e.round_step)}")
+                    f"other {alike}")
+    said += [f"the {rows:,} rows at exactly {exact(r, v)} are a pile of their own and are not "
+             "counted" for v, rows in e.aside.items()]
     if np.isfinite(e.elsewhere):
         said.append("no other place holds a pile as clear" if e.elsewhere == 0 else
                     f"{e.elsewhere:.0%} of the other places hold a pile as clear")
