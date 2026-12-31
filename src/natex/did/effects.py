@@ -96,8 +96,7 @@ def _apply_control_to(
     if control.method == "synthetic":
         if control.weights is None:
             return np.full(n_tau, np.nan)
-        code = np.unique(panel.t, return_inverse=True)[1]
-        return synthetic_prediction(panel, v, tau_mask, control)[code[tau_mask]]
+        return synthetic_prediction(panel, v, tau_mask, control)  # one value per s_tau record
 
     if control.control_mask is None:
         return np.full(n_tau, np.nan)

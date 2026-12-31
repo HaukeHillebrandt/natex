@@ -914,3 +914,25 @@ def test_two_periods_are_enough_for_a_standard_error():
     df["y"] += np.random.default_rng(0).normal(0, 0.5, len(df))
     eff = did_effect(*unit_discovery(df, range(6), 8.0))
     assert eff.tau == pytest.approx(3.0, abs=1.0) and 0.1 < eff.se < 0.6
+
+
+@pytest.mark.parametrize("control", ["dd", "synthetic", "gess"])
+@pytest.mark.parametrize("treated,rows", [
+    (6, lambda d: d),
+    (6, lambda d: d.sort_values(["t", "unit"])),
+    (6, lambda d: d.sample(frac=1, random_state=0)),
+    (1, lambda d: d[(d["unit"] > 0) | (d["t"] >= 5)]),
+], ids=["by unit", "by period", "shuffled", "a single unit that enters late"])
+def test_the_order_of_the_rows_changes_neither_the_dose_nor_the_drawn_gap(treated, rows, control):
+    """An amount that rises by 4 in the group, on top of a level per unit. With a synthetic
+    control one value per record was read as one value per period: doses of 2.9 to 4.9 instead
+    of 4, gaps of 3 before the date, and an IndexError for the unit that enters late."""
+    df = staircase(treated=treated)
+    df["theta"] = 0.5 * df["unit"] + 4.0 * df["theta"]
+    panel, disc = unit_discovery(rows(df), range(treated), 8.0)
+    eff = did_effect(panel, disc, control=control)
+    assert eff.dose == pytest.approx(4.0, abs=1e-6) and eff.tau == pytest.approx(0.75, abs=1e-6)
+    drawn = period_gaps(panel, disc, control=control)
+    before = drawn.times < 8.0
+    np.testing.assert_allclose(drawn.gap[before], 0.0, atol=1e-6)
+    np.testing.assert_allclose(drawn.gap[~before], 3.0, atol=1e-6)
