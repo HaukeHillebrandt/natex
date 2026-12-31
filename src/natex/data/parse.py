@@ -152,6 +152,8 @@ _DECIMAL_COMMA = r"[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?(?:[eE][-+]?\d+)?"
 _BELOW_ONE = r"[-+]?0+,\d"  # 0,072 groups no thousands
 _MONEY = r"[$€£¥₹]|\b(?:USD|EUR|GBP|CHF)\b"
 _LIMIT = r"^[<>≤≥]=?\s*|\+$"  # <5 and 85+
+_NOTE = r"(?<=[\d)])(?:\s*(?:\[[^\]]*\]|\([a-z]{1,2}\)|[*†‡§#^]))+$"  # 12.3[1], 12.3 (e), 5*
+_HOURS = r"^(?:(\d+) days? )?(\d{1,3}):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?(?:\s?([ap])\.?m\.?)?$"
 _GAPS = r"^(\D*[1-9]\d{0,2}(?:[\s'’]\d{3})+)(?!\d)"  # 1 200 and 1'200, but no phone number 030 555 123
 _WITH_UNIT = (r"^([-+]?[\d.,]*\d[.,]?(?:[eE][-+]?\d+)?)\s*"
               r"((?!(?:st|nd|rd|th)$)[^\W\d_]\D*|[%°]\D*)?$")  # 1st and 2nd are no amounts
@@ -412,18 +414,19 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
 def _bare(s: pd.Series) -> tuple[pd.Series, np.ndarray]:
     """The numbers in a column of texts without what stands around them, and their factors.
 
-    A currency goes, (1,200) is negative, 1 200 and 1'200 are one number, and "<5" and "85+"
-    count as the limit. A unit goes if all cells have the same one ("36 months"), while k, M
-    and million are factors. Other cells become missing.
+    A currency goes, and so do notes such as [1], (e) or *. (1,200) is negative, 1 200 and
+    1'200 are one number, and "<5" and "85+" count as the limit. A unit goes if all cells have
+    the same one ("36 months"), while k, M and million are factors. Other cells become missing.
     """
     text = s.astype("string").reset_index(drop=True).str.replace(_MONEY, "", regex=True).str.strip()
     factor, unit = np.ones(len(text)), text.where(text.isna(), "")
     odd = ~text.str.fullmatch(f"{_NUMBER_TEXT}|{_DECIMAL_COMMA}").fillna(True).to_numpy(dtype=bool)
     if odd.any():
-        cells = text[odd].str.replace("\u2212", "-").str.replace(r"^\((.*)\)$", r"-\1", regex=True)
-        limit = cells.str.replace(_LIMIT, "", regex=True)
+        cells = text[odd].str.replace("[\u2212\u2013](?=[\\d.])", "-", regex=True)
+        limit = cells.str.replace(_NOTE, "", regex=True).str.replace(_LIMIT, "", regex=True)
         if limit.nunique() >= 0.8 * cells.nunique():  # but <50 and 50+ are two groups
             cells = limit
+        cells = cells.str.replace(r"^\((.*)\)$", r"-\1", regex=True)
         cells = cells.str.replace(_GAPS, lambda m: re.sub(r"[\s'’]", "", m[1]), regex=True)
         parts = cells.str.extract(_WITH_UNIT)
         text[odd] = parts[0]
@@ -496,9 +499,28 @@ def _numbered_periods(s: pd.Series) -> np.ndarray | None:
     return named.to_numpy()
 
 
+def _hours(s: pd.Series) -> np.ndarray | None:
+    """14:35, 2:35 PM, 3:59:58 and "1 days 02:30:00" in hours, if nearly all cells are such
+    times; else None.
+
+    Beside 1:02:03, 59:58 is 59 minutes. A game can end 25:23, so without seconds hours after
+    23 need minutes after 29.
+    """
+    parts = s.astype("string").str.strip().str.lower().str.extract(_HOURS)
+    days, first, second, third = parts[[0, 1, 2, 3]].astype(float).to_numpy().T
+    known, exact = np.isfinite(first), np.isfinite(third)
+    if known.sum() < 0.9 * s.notna().sum() or (
+            not exact.any() and np.nanmax(first) > 23 and np.nanmax(second) < 30):
+        return None
+    x = first + second / 60 + np.nan_to_num(third) / 3600
+    noon = parts[4].map({"a": 0.0, "p": 12.0}).to_numpy(dtype=float)  # 12:05 a.m. is 0:05
+    x = np.where(np.isfinite(noon), x % 12 + noon, np.where(exact.any() & ~exact, x / 60, x))
+    return x + 24 * np.nan_to_num(days)
+
+
 def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
-    """"$1,200", "12%", "12,5", "36 months" and "wave 2" as numbers, if nearly every cell is
-    one; else None.
+    """"$1,200", "12%", "12,5", "36 months", "14:35" (in hours) and "wave 2" as numbers, if
+    nearly every cell is one; else None.
 
     ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
     without it 2,000 is two thousand.
@@ -509,6 +531,8 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
         return periods
     if s.dropna().astype("string").str.contains(r"\d").mean() < 0.9:
         return None
+    if (hours := _hours(s)) is not None:
+        return hours
     text, factor = _bare(s)
     read = _comma(text[s.notna().to_numpy()])
     if read is None:
@@ -1006,6 +1030,9 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             words = [f"{c} is {v:g}" for c, v in sorted(words.items(), key=lambda w: w[1])
                      if not re.search(r"\d", c)]
             words[1:-1] = words[1:-1] if len(words) < 5 else ["..."]  # January to December
+            i = int(np.argmax(np.isfinite(x)))
+            if ":" in (cell := str(s.iloc[i]).strip()):  # a time of day
+                words = [f"{cell} is {x[i]:.4g}"]
             out[name] = x
             read_as[str(name)] = f"number ({', '.join(words)})" if words else "number"
         elif s.notna().any():

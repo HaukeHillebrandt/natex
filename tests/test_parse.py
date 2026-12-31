@@ -416,18 +416,37 @@ def test_commas_are_thousands_or_decimals():
     (["USD 1,200", "USD 3"], [1200, 3]), (["36 months", "60 months", "1 month"], [36, 60, 1]),
     (["12.5kg", "80 kg", "7"], [12.5, 80, 7]), (["€110.5M", "€500K", "0"], [110.5e6, 5e5, 0]),
     (["1.2 million", "3 thousand"], [1.2e6, 3000]), (["<5", "85+", "7"], [5, 85, 7]),
-    (["10,000+", "500+", "1,000,000+"], [1e4, 500, 1e6]), (["1.2e5", "3E-2"], [1.2e5, 0.03])])
+    (["10,000+", "500+", "1,000,000+"], [1e4, 500, 1e6]), (["1.2e5", "3E-2"], [1.2e5, 0.03]),
+    (["12.3[1]", "1,200 [note 2]", "5"], [12.3, 1200, 5]), (["\u20135.5", "3"], [-5.5, 3]),
+    (["12.3 (e)", "(7) (p)", "5*", "6 ***", "8\u2020"], [12.3, -7, 5, 6, 8]),
+    (["14:35", "8:05", "0:30"], [14.583333, 8.083333, 0.5]),
+    (["2:35 PM", "12:05 a.m.", "12:30 pm"], [14.583333, 0.083333, 12.5]),
+    (["3:59:58", "59:58", "4:00:03.6"], [3.999444, 0.999444, 4.001]),
+    (["0 days 03:00:00", "1 days 02:30:00"], [3, 26.5])])
 def test_numbers_are_read_with_their_units_and_signs(texts, numbers):
     x = parse_numbers(pd.Series(texts, dtype=object))
-    np.testing.assert_allclose(x, numbers)
+    np.testing.assert_allclose(x, numbers, rtol=1e-5)
 
 
 @pytest.mark.parametrize("texts", [
     ["10-19", "20-29", "30-39"], ["<50", "50+"], ["1/2", "3/4"], ["5 km", "300 miles"], ["15B", "3A", "12C"],
-    ["12:30", "8:05"], ["030 555 1234", "030 555 9876"], ["10.0.0.1", "10.0.0.2"], ["B12", "B7"],
+    ["25:23", "17:25"], ["16:9", "4:3"], ["030 555 1234", "030 555 9876"], ["10.0.0.1", "10.0.0.2"], ["B12", "B7"],
     ["12 High Street", "7 Low Road"], ["1st", "2nd", "3rd"], ["1,2,3", "4,5"]])
 def test_texts_that_only_begin_with_a_number_stay_texts(texts):
     assert parse_numbers(pd.Series(texts)) is None
+
+
+def test_a_rule_can_start_at_a_time_of_day():
+    """No alcohol is sold from 22:00 on. When the police was called was a text without a use."""
+    rng = np.random.default_rng(1)
+    minute = rng.integers(18 * 60, 24 * 60, 900)
+    ban = minute >= 22 * 60
+    df = pd.DataFrame({"called": [f"{m // 60}:{m % 60:02d}" for m in minute], "ban": ban * 1,
+                       "injured": (10 - 3 * ban + rng.normal(0, 2, 900)).round(1)})
+    assert typed_frame(df)[1] == {"called": f"number ({df['called'][0]} is {minute[0] / 60:.4g})"}
+    r = run_family(df, "rdd")
+    assert r.status == "credible" and "at called = 22" in r.reason, r.reason
+    assert read_value("22:00") == 22
 
 
 @pytest.mark.parametrize("mark", ["..", ":", ".", "-", "\u2013", "*", "n.a.", "N.A.", "missing", "#DIV/0!", "unknown"])
