@@ -836,6 +836,18 @@ def test_a_change_for_everybody_has_nobody_to_compare_with():
     d["wage"] += 3.0 * d["post"]
     r = run_family(d[["state", "year", "post", "wage"]], "did")
     assert r.status == "inconclusive" and "no comparison group" in r.reason
+    assert "no group's outcome left the path of the others" in r.reason
+
+
+def test_a_change_for_everybody_does_not_end_the_search():
+    """Every table with a column for the recession, or one per year, was sent back with "no
+    comparison group", whatever else had happened in it."""
+    d = panel(effect=0.0)
+    d["wage"] += 8.0 * ((d["state"] == "s05") & (d["year"] >= 2001))
+    r = run_family(d[["state", "year", "post", "wage"]], "did", q=None)
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["group"], r.key_numbers["date"]) == ("state = s05", "2001")
+    assert r.diagnostics["searched"]["changed_for_everybody"] == ["post"]
 
 
 def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():

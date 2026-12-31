@@ -1004,20 +1004,21 @@ def _verdict(
 ) -> tuple[str, str]:
     r, scans = s.reading, searched["take_up_scans"]
     policies = [p for p in pairs if p.policy != UNRECORDED]
+    about = _about_take_up(s, scans)
+    if r.everyone:
+        c, d = next(iter(r.everyone.items()))
+        about += (f"{c} changes for everybody at once in {s.when(d)}, so there is no comparison "
+                  "group, and ")
     if best is None:
         if not pairs and searched.get("not_compared"):
             return "inconclusive", no_outcome_left(searched)
         why = next((p.reason for p in pairs if p.reason), None)
-        if not policies and r.everyone:
-            c, d = next(iter(r.everyone.items()))
-            return "inconclusive", (f"{c} changes for everybody at once in {s.when(d)}, so there "
-                                    "is no comparison group")
         if policies and why is not None:
             return "inconclusive", f"no pair of policy and outcome could be tested: {why}"
-        about = _about_take_up(s, scans) or "no column records a policy that some units took up, and "
-        return "inconclusive", about + (
+        return "inconclusive", (
+            about or "no column records a policy that some units took up, and ") + (
             "the table is too short or too small to search for a group that broke away"
-            if s.units or r.groups else "none names groups that could be compared")
+            if s.units or r.groups else "no column names groups that could be compared")
     tried = "1 pair tried" if len(pairs) == 1 else f"{len(pairs)} pairs tried"
     if not np.isfinite(best.p_value):
         several = f" This is the clearest of {tried}." if len(pairs) > 1 else ""
@@ -1040,8 +1041,8 @@ def _verdict(
             f"{best.outcome} of {best.group} left the path of the others in {best.date}")
         return "null", f"{what} ({p}), but {best.failed[0].detail}"
     if not policies:
-        return "null", (f"{_about_take_up(s, scans)}no group's outcome left the path of the others "
-                        f"({p} at best)")
+        return "inconclusive" if r.everyone else "null", (
+            f"{about}no group's outcome left the path of the others ({p} at best)")
     lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
     lead += f" ({best.unit}, {best.date})"
     if all(q.reachable_p > ALPHA for q in policies if np.isfinite(q.p_value)):
@@ -1085,7 +1086,7 @@ def run_did(
     guesses = [p for p in policies if p.guessed]
     if guesses:
         policies = []
-    elif not policies and not r.everyone:
+    elif not policies:
         guesses = _guesses(df, s)
     if policies or guesses:
         clean, caveats = separated(policies, df, s.t) if policies else (guesses, [])
@@ -1103,7 +1104,7 @@ def run_did(
             for p in pairs:
                 p.group, p.policy = tried[p.policy], UNRECORDED
         _correct(pairs)
-    elif not r.everyone:
+    else:
         table, pairs = _breaks(df, s, fam_rng)
     if pairs:
         _look_closely(table, s, pairs)

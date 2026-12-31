@@ -406,6 +406,7 @@ who was treated ("drug", "placebo") names no places: then every patient counts.
 
 ### 4. Without any recorded policy
 
+A column that only changes for everybody (a recession, one column per year) does not count as one.
 Tables with ten or more periods get the sweep's search for a group that left the path of the
 others; in shorter ones every group is tried from every date on. Groups are the values of every
 category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single
