@@ -130,7 +130,8 @@ of the best of a hundred positions is the p-value of a best-of-a-hundred. Very s
 extrapolated with an exponential tail that is never thinner than that of a likelihood ratio.
 
 Three designs work on something derived from the data first. For `did` it is the gap between the
-group and all other rows, period by period. For `policy` the effect is an average over the
+group and all other rows, period by period; where the rows are independent, those inside each
+period show how uncertain the gap is. For `policy` the effect is an average over the
 units that switch, each compared with units that had not switched, and the p-value counts how
 often a random assignment of the same dates to units gives an effect as large. For `waves` it is
 the difference of two differences with a Welch test, within units when the same ones are seen
@@ -165,8 +166,8 @@ policies are corrected as families of their own.
 | Check | Fails when | Applies to |
 |---|---|---|
 | known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap | `rd`, piles |
-| clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01) | all |
-| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02) | all but `policy` and piles |
+| clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
+| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | all but `policy` and piles |
 | window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
 | placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened | all |
 | as round | other values that are as round hold as many rows | piles at one value |

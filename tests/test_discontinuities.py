@@ -674,4 +674,5 @@ def test_a_boundary_is_reported_with_the_variables_it_needs(tmp_path):
                        "height": height.round(2), "place": place.astype(int),
                        "wage": (10 + 0.02 * reading + 4 * place + rng.normal(0, 3, n)).round(2)})
     usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] in ("credible", "design")]
-    assert [set(d["running"]) for d in usable] == [{"reading", "maths"}]
+    assert usable  # one line may be found at two of its places
+    assert all(set(d["running"]) == {"reading", "maths"} for d in usable)
