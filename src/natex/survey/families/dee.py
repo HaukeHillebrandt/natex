@@ -15,7 +15,6 @@ import numpy as np
 import pandas as pd
 
 from natex.data.levels import in_other_words
-from natex.data.parse import are_dates, decimal_year_to_date
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.observational import comparable_rows
@@ -34,7 +33,6 @@ from natex.survey.families.common import (
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.columns import ColumnTable
 from natex.sweep.local import pick_bandwidth
-from natex.validate.density import lattice_step
 from natex.words import format_number
 
 MIN_PLACES = 3  # fewer cannot tell how the error of the plain comparison varies
@@ -74,15 +72,12 @@ def _second(frame: pd.DataFrame, names: list[str], t: np.ndarray, x: np.ndarray)
     return max(told, key=told.get) if told else None
 
 
-def _finest(values: np.ndarray) -> float | None:
-    """The step in which positions were written down (points, or days, weeks or months in
-    years), or None when they were measured finely."""
-    if values.size < 2 or not are_dates(values):
-        return lattice_step(values)
-    dates = pd.DatetimeIndex([decimal_year_to_date(v) for v in values])
-    if dates.day.nunique() == 1:  # always the first of a month
-        return np.gcd.reduce(np.diff(12 * dates.year + dates.month)) / 12
-    return np.gcd.reduce(np.diff((dates - dates[0]).days)) / 365.25
+def _evenly_spaced(values: np.ndarray) -> bool:
+    """Do most values lie one step apart, like points, months of birth or round sums? Those
+    repeat among strangers."""
+    gaps = np.diff(values)
+    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1] if gaps.size else gaps
+    return alike.max(initial=0) >= gaps.size / 2
 
 
 def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.ndarray,
@@ -96,12 +91,9 @@ def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.nd
     """
     groups = groupings(ColumnTable(len(frame), [], {}, []), frame, t, unit)
     values, spot, count = np.unique(x, return_inverse=True, return_counts=True)
-    step = _finest(values)
-    rough = step is not None and values.size >= np.subtract(
-        *np.quantile(values, [0.75, 0.25])) / step  # points and birthdays repeat among strangers
     if unit in frame.columns:
         ids = groups[0][1]
-    elif np.median(count) >= 2 and not rough:
+    elif np.median(count) >= 2 and not _evenly_spaced(values[count > 1]):
         ids = spot
     else:
         ids = next((g for _, g in groups if steady(x, g) is not None
