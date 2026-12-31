@@ -38,6 +38,7 @@ from natex.estimate.local2sls import EffectEstimate, local_2sls, wald_estimate
 from natex.rdd.lord3 import Discovery, LoRD3Result, lord3_scan
 from natex.validate.honest import honest_split
 from natex.validate.placebo import placebo_tests
+from natex.validate.randomization import randomization_test
 
 
 @dataclass
@@ -210,6 +211,7 @@ def honest_experiments(
     k: int,
     degree: int = 1,
     null_max_llrs: np.ndarray | None = None,
+    q_null: int = 0,
     m_prime: int | None = None,
     k_prime: int = 200,
     t_side: int = 30,
@@ -227,13 +229,16 @@ def honest_experiments(
     parts, so every row still measures once.
 
     A place counts when its score exceeds the 95% point of ``null_max_llrs``,
-    the maxima of scans without any jump (:func:`select_m_prime`), or, without
-    these, when it is among the ``m_prime`` best of its half. At most
+    the maxima of scans without any jump (:func:`select_m_prime`); ``q_null`` > 0
+    draws that many here, for the very rows and centers that each half scans.
+    Without either, the ``m_prime`` best of every half count, and nothing shows
+    that a place is more than a steep part of a smooth curve. At most
     ``max_centers`` neighborhoods per half are scanned, drawn at random. Never
     reads y. ``QuasiExperiment.half`` tells which half found an experiment.
     """
-    if null_max_llrs is None and m_prime is None:
-        raise ValueError("pass null_max_llrs, or m_prime for a fixed number of candidates")
+    if null_max_llrs is None and m_prime is None and q_null < 1:
+        raise ValueError(
+            "pass null_max_llrs or q_null, or m_prime for a fixed number of candidates")
     halves = honest_split(dataset.n, rng=rng)
     parts = []
     for half, (find, measure) in enumerate((halves, halves[::-1])):
@@ -244,7 +249,11 @@ def honest_experiments(
         if find.size > max_centers:
             centers = np.sort(rng.choice(find.size, max_centers, replace=False))
         scan = lord3_scan(part, k=min(k, find.size), degree=degree, centers=centers)
-        m = m_prime if null_max_llrs is None else select_m_prime(scan, null_max_llrs)
+        null = null_max_llrs
+        if null is None and q_null > 0:
+            null = randomization_test(part, scan, Q=q_null, rng=rng, centers=centers,
+                                      scan_kwargs={"degree": degree}).null_max_llrs
+        m = m_prime if null is None else select_m_prime(scan, null)
         # the half has its own means and spreads: restate its planes in those of the table
         stretch = _spread(dataset.Z) / _spread(part.Z)
         moved = [

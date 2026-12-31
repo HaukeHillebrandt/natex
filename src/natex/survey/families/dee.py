@@ -16,7 +16,6 @@ import pandas as pd
 
 from natex.dee.cutoffs import agreement, by_place, listed, pool
 from natex.dee.debias import dee_debias
-from natex.dee.observational import comparable_rows
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
@@ -29,8 +28,6 @@ from natex.survey.families.common import (
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
 
-MIN_PLACES = 3  # fewer cannot tell how the error of the plain comparison varies
-MIN_COMPARABLE = 1 / 3  # share of the rows with a counterpart, below which nothing is compared
 MAX_OUTCOMES = 10  # a check takes a second or two; the intervals allow for every candidate
 _CAVEAT = (
     "The jumps show the effect for those who follow the rule; for those who break it, it may be "
@@ -72,8 +69,8 @@ def _explain(a: dict, treatment: str, alike: str, share: float, where: str,
     )
 
 
-def _where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, plain: float,
-                      yes_no: bool) -> str:
+def where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, plain: float,
+                     yes_no: bool) -> str:
     """Whether the cutoffs, or the places along the only one, show one effect, and whether the
     plain comparison is wrong by the same amount on both sides."""
     out = ""
@@ -140,24 +137,16 @@ def run_dee(
     diagnostics |= {"treatment": treatment, "cutoffs": [d.where for d in p.designs],
                     "not_used": p.not_used, "places_along": divided[0], "alike_in": p.alike,
                     "left_out": p.moved}
-    for names, values in ((p.running, data.Z[:, :p.n_axes]), (p.alike, data.X)):
-        share = float(comparable_rows(values, data.T, fam_rng).mean())
-        key_numbers["share_comparable"] = share
-        if share < MIN_COMPARABLE:
-            return unclear(
-                f"{listed(names)} settle{'s' * (len(names) == 1)} who gets {treatment} for "
-                f"{1 - share:.0%} of the rows, so there are hardly any rows alike with and "
-                "without it to compare")
+    share, why = p.comparable(fam_rng)
+    key_numbers["share_comparable"] = share
+    if why is not None:
+        return unclear(why)
 
     # --- places along the cutoffs, chosen without reading any outcome ----------------
-    n = key_numbers["n_places"] = p.places(treatment).n_places
-    if n < MIN_PLACES:
-        found = (f"divided into places along {where}, the jump in {treatment} is clear at only {n} "
-                 "of them" if any(divided) else f"the jump in {treatment} is clear at {n} "
-                 f"place{'s' * (n != 1)} ({where}), and no second running variable is left along "
-                 "which to divide it")
-        return unclear(f"{found}; at least {MIN_PLACES} are needed to tell how the error of the "
-                       "plain comparison varies")
+    places = p.places(treatment)
+    key_numbers["n_places"] = places.n_places
+    if (why := p.shortage(places, treatment)) is not None:
+        return unclear(why)
 
     # --- each outcome at these places ---------------------------------------------
     clear = {o.outcome: float(np.nan_to_num(o.p_value, nan=1.0)) for o in best.outcomes}
@@ -168,9 +157,8 @@ def run_dee(
     answers, runs = [], {}
     for outcome in chosen:
         places = p.places(outcome)
-        if places.n_places < MIN_PLACES:
-            left_out[outcome] = (f"too few rows with {outcome} lie so close to {where} that it "
-                                 f"follows straight lines, for {MIN_PLACES} places to be clear")
+        if (why := p.shortage(places, outcome)) is not None:
+            left_out[outcome] = why
             continue
         res = dee_debias(data.with_outcome(outcome), None, places, cutoffs=p.cutoffs,
                          balance_alpha=None, rng=fam_rng)
@@ -209,7 +197,7 @@ def run_dee(
     )
     yes_no = set(np.unique(data.df[outcome].dropna())) <= {0.0, 1.0}
     reason = _explain(main, treatment, listed(p.alike), share, where, len(outcomes), yes_no)
-    reason += _where_it_differs(cutoffs, p_same, divided[0], main["plain"], yes_no)
+    reason += where_it_differs(cutoffs, p_same, divided[0], main["plain"], yes_no)
     if p.lost > 0.1:
         gaps = listed(list(dict.fromkeys(name for name in divided if name)))
         reason += f" The {p.lost:.0%} of the rows that do not report {gaps} were left out."

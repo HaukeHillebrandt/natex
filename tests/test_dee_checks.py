@@ -1,0 +1,106 @@
+"""Could the jump at a place have another cause than the treatment?"""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.data.spec import Dataset, DatasetSpec
+from natex.dee.checks import check_places
+from natex.dee.vknn import Cutoff, VKNNResult, honest_experiments, places_along, strong_experiments
+
+
+def table(seed=0, n=3000, trait=0.0, where=-1.0, moved=0.0):
+    """T is likelier from x0 = 0 on. ``trait`` jumps there by this much where x1 >= ``where``;
+    the share ``moved`` of the rows just below 0 got themselves above it."""
+    rng = np.random.default_rng(seed)
+    x, u = rng.uniform(-1, 1, (n, 2)), rng.normal(size=n)
+    s = x[:, 0].copy()
+    m = (s < 0) & (s > -0.1) & (rng.random(n) < moved)
+    s[m] = -s[m]
+    T = (np.where(s >= 0, 1.2, -1.2) + u > 0) * 1.0
+    df = pd.DataFrame({"x0": s, "x1": x[:, 1], "T": T, "y": np.nan,
+                       "trait": trait * ((s >= 0) & (x[:, 1] >= where)) + 0.5 * s
+                       + rng.normal(size=n)})
+    ds = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["x0", "x1"],
+                                 covariates=["x0", "x1", "trait"]))
+    places = places_along(ds, 0.0, np.arange(ds.n))
+    return ds, VKNNResult(places, np.arange(len(places)), np.empty(0, int), 0, 0), rng
+
+
+def test_sound_places_stay():
+    kept = dropped = 0
+    for seed in range(12):
+        ds, found, rng = table(seed)
+        checked = check_places(ds, found, rng)
+        kept, dropped = kept + checked.kept.n_places, dropped + len(checked.dropped)
+        assert checked.n == len(found.experiments) == checked.kept.n_places + len(checked.dropped)
+        assert checked.bare == 0 and checked.rest == 0
+    assert dropped / (kept + dropped) < 0.15  # two tests at a level of 5%
+
+
+@pytest.mark.parametrize("fault", [{"trait": 1.5}, {"moved": 0.8}])
+def test_no_place_stays_when_most_fail(fault):
+    ds, found, rng = table(**fault)
+    checked = check_places(ds, found, rng)
+    assert checked.kept.experiments == [] and len(checked.dropped) == checked.n
+    said = " ".join(checked.sentences("T"))
+    if "trait" in fault:
+        assert checked.moved["trait"] >= checked.n - 1
+        assert "trait jumps, too. If it is a result of T, leave it out" in said
+    else:
+        assert checked.chosen >= checked.n - 1
+        assert "the number of rows jumps, too: rows may have chosen their side there" in said
+    assert (checked.rest > 0) == ("the others were left out as well" in said)
+
+
+def test_a_fault_at_a_few_places_costs_only_these():
+    ds, found, rng = table(trait=2.0, where=0.4)
+    checked = check_places(ds, found, rng)
+    bad = [d["place"] for d in checked.dropped]
+    assert checked.moved["trait"] >= 2 and checked.rest == 0
+    assert checked.kept.n_places >= 4
+    x1 = ds.df["x1"].to_numpy()
+    assert max(x1[e.members].mean() for e in checked.kept.experiments) < 0.5
+    assert all("row" in place for place in bad)  # the default label
+
+
+def test_one_bad_cutoff_does_not_cost_the_other():
+    ds, found, rng = table(trait=1.5)
+    other = [e for e in places_along(ds, Cutoff(0.5, 0, 1), np.flatnonzero(ds.Z[:, 0] > 0.25))]
+    for e in other:
+        e.cutoff = 1
+    both = VKNNResult([*found.experiments, *other], np.arange(len(found.experiments) + len(other)),
+                      np.empty(0, int), 0, 0)
+    kept = check_places(ds, both, rng).kept
+    assert kept.experiments and {e.cutoff for e in kept.experiments} == {1}
+
+
+def test_columns_that_cannot_be_tested_are_counted():
+    ds, found, rng = table()
+    checked = check_places(ds, found, rng, columns=["x0"])  # it says itself where a row lies
+    assert checked.bare == checked.n and checked.moved == {}
+    assert "no other column could be tested" in " ".join(checked.sentences("T"))
+
+
+def test_the_tests_never_read_the_outcome():
+    ds, found, rng = table()
+    assert np.isnan(ds.y).all()
+    assert check_places(ds, found, rng).kept.n_places >= 3
+
+
+def test_the_scan_can_tell_a_jump_from_a_steep_curve():
+    """The best of many neighbourhoods look like jumps where the share only rises steeply; scans
+    of tables that follow such a curve say how good the best ones get."""
+    rng = np.random.default_rng(8)
+    x = rng.uniform(-1.7, 1.7, (1200, 2))
+    sizes = {"k": 50, "k_prime": 250, "t_side": 15, "max_centers": 150}
+
+    def places(T, **more):
+        ds = Dataset(pd.DataFrame({"x0": x[:, 0], "x1": x[:, 1], "T": T}), DatasetSpec(
+            treatment="T", outcome="T", forcing=["x0", "x1"], covariates=["x0", "x1"]))
+        return strong_experiments(ds, honest_experiments(ds, **sizes, **more, rng=rng)).n_places
+
+    smooth = (rng.random(1200) < 1 / (1 + np.exp(-x[:, 0] / 0.1))) * 1.0
+    assert places(smooth, m_prime=25) >= 3 and places(smooth, q_null=19) <= 1
+    rule = (rng.random(1200) < np.where(x[:, 0] >= 0, 0.97, 0.03)) * 1.0
+    assert places(rule, q_null=19) >= 3

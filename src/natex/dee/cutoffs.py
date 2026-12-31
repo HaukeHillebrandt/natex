@@ -20,6 +20,7 @@ from scipy import stats
 from natex.data.levels import in_other_words
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.debias import DEEResult
+from natex.dee.observational import comparable_rows
 from natex.dee.vknn import (
     Cutoff,
     QuasiExperiment,
@@ -41,6 +42,9 @@ MOST_GAPS = 0.1  # share of the rows that a further cutoff may cost
 MOST_ALIKE = 0.9  # correlation of two axes; from 0.97 on, the effects at both went wrong by 0.4
 FEWEST_GROUPS = 3  # places along a cutoff
 STRAIGHT = 0.7  # part of the widest window without a visible bend that the places use
+MIN_PLACES = 3  # fewer cannot tell how the error of the plain comparison varies
+MIN_COMPARABLE = 1 / 3  # share of the rows with a counterpart, below which nothing is compared
+NEEDED = f"at least {MIN_PLACES} are needed to tell how the error of the plain comparison varies"
 
 
 @dataclass(frozen=True, eq=False)
@@ -69,6 +73,7 @@ class Pool:
     along: list[_Axis | None]  # what tells the places of every cutoff apart
     alike: list[str]  # columns in which treated and untreated rows are compared
     moved: list[str]  # columns that jump at a cutoff as well, so not among these
+    recorded: list[str]  # all columns but the treatment in any wording, the outcomes and ids
     not_used: dict[str, str]  # further cutoffs, and why they are left out
     lost: float  # share of the rows with a gap in one of the forcing columns after the first
 
@@ -90,6 +95,35 @@ class Pool:
         if self.n_axes == 1:
             return f"the {len(self.designs)} cutoffs of {self.designs[0].running[0]}"
         return f"the cutoffs {listed([_short(d) for d in self.designs])}"
+
+    def comparable(self, rng: np.random.Generator) -> tuple[float, str | None]:
+        """The share of the rows that have a counterpart with the other treatment, and why
+        these are too few, if they are."""
+        share, treatment = float("nan"), self.data.spec.treatment
+        for names, values in ((self.running, self.data.Z[:, :self.n_axes]),
+                              (self.alike, self.data.X)):
+            share = float(comparable_rows(values, self.data.T, rng).mean())
+            if share < MIN_COMPARABLE:
+                return share, (
+                    f"{listed(names)} settle{'s' * (len(names) == 1)} who gets {treatment} for "
+                    f"{1 - share:.0%} of the rows, so there are hardly any rows alike with and "
+                    "without it to compare")
+        return share, None
+
+    def shortage(self, places: VKNNResult, outcome: str) -> str | None:
+        """Why :meth:`places` found too few for this outcome, or for any when they are named
+        after the treatment. None when they suffice."""
+        n, treatment, where = places.n_places, self.data.spec.treatment, self.where
+        if n >= MIN_PLACES:
+            return None
+        if outcome != treatment:
+            return (f"too few rows with {outcome} lie so close to {where} that it follows "
+                    f"straight lines, for {MIN_PLACES} places to be clear")
+        if any(self.along):
+            return (f"divided into places along {where}, the jump in {treatment} is clear at only "
+                    f"{n} of them; {NEEDED}")
+        return (f"the jump in {treatment} is clear at {n} place{'s' * (n != 1)} ({where}), and no "
+                f"second running variable is left along which to divide it; {NEEDED}")
 
     def places(self, outcome: str) -> VKNNResult:
         """The places along every cutoff at which the treatment clearly jumps, among the rows
@@ -190,10 +224,11 @@ def pool(
 
     # every column was tested at the cutoffs: what jumps there may be an effect of the treatment
     moved = {name for d in cuts for name in changes(d)}
-    controls = [c for c in dict.fromkeys((*(v for d in cuts for v in d.running), *others,
+    recorded = [c for c in dict.fromkeys((*(v for d in cuts for v in d.running), *others,
                                           *frame.columns))
-                if c not in {treatment, unit, *outcomes, *moved, *ignored}
+                if c not in {treatment, unit, *outcomes, *ignored}
                 and in_other_words(frame[c], frame[treatment], treatment) is None]
+    controls = [c for c in recorded if c not in moved]
 
     # --- what tells the places along every cutoff apart --------------------------------
     whole = np.isfinite(t) & np.isfinite(first.values)
@@ -229,7 +264,7 @@ def pool(
     owner[~np.array(mine)[owner, np.arange(rows.size)]] = -1
     unusable = data.excluded  # names, ids, free text
     return Pool(data, cuts, cutoffs, owner, beside,
-                [c for c in controls if c not in unusable], sorted(moved), not_used,
+                [c for c in controls if c not in unusable], sorted(moved), recorded, not_used,
                 float(1 - known.sum() / max(whole.sum(), 1)))
 
 
