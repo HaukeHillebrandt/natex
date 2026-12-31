@@ -92,6 +92,7 @@ class FirstStage:
     x: np.ndarray  # the instrument, or the treatment that several of them lead to
     step: float  # the change in x that effects are quoted for: no to yes, or one standard deviation
     size: float  # what that does to the treatment
+    arms: tuple[str, str] | None = None  # ... or from the arm with the least of it to the most
 
     @property
     def weakness(self) -> str | None:
@@ -140,8 +141,7 @@ class Pair:
     problem: str | None = None  # why these rows cannot answer
     q: float = _NAN  # Anderson-Rubin p, corrected for all pairs
     j_q: float = _NAN  # the same for the p-value that the instruments agree
-    outcome_step: float = _NAN  # what one step of the instruments does to the outcome
-    explains_away: float = _NAN  # direct effect per step that would leave nothing
+    explains_away: float = _NAN  # a direct effect this large, per step, would explain it all
     outcome_sd: float = _NAN
     excess: str | None = None  # "impossible" or "unlikely": every compatible effect is that large
     checked: dict[str, Relation] = field(default_factory=dict)  # every other variable
@@ -327,8 +327,11 @@ def never_both(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def _stage(treatment: str, columns: dict[str, np.ndarray], t: np.ndarray, codes: np.ndarray,
-           strata: np.ndarray | None) -> FirstStage:
-    """How strongly the instruments in ``columns`` move the treatment ``t``."""
+           strata: np.ndarray | None, source: pd.Series | None) -> FirstStage:
+    """How strongly the instruments in ``columns`` move the treatment ``t``.
+
+    ``source`` is the text column whose values they stand for, if there is one.
+    """
     z = np.column_stack([*columns.values()])
     m = complete(strata, t, z)[1]
     x, step = z[:, 0], 1.0
@@ -340,7 +343,16 @@ def _stage(treatment: str, columns: dict[str, np.ndarray], t: np.ndarray, codes:
         step = float(m[:, 1].std()) if len(m) else _NAN
     spread = float(m[:, 1].var()) if len(m) else 0.0
     slope = float(np.mean((m[:, 0] - m[:, 0].mean()) * m[:, 1]) / spread) if spread else _NAN
-    return FirstStage(treatment, [*columns], z, relate(t, z, codes, strata), x, step, slope * step)
+    arms = None
+    if source is not None and abs(slope) > 0:
+        count = source.value_counts()
+        count = count[count >= 5]  # as in encode
+        if len(count) == len(columns) + 1:  # none was left out as useless
+            leads_to = pd.Series(slope * x).groupby(source.to_numpy()).mean()[count.index]
+            arms = str(leads_to.idxmin()), str(leads_to.idxmax())
+            step, slope = float(np.ptp(leads_to)) / abs(slope), abs(slope)
+    return FirstStage(treatment, [*columns], z, relate(t, z, codes, strata), x, step, slope * step,
+                      arms)
 
 
 def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: np.ndarray,
@@ -369,7 +381,6 @@ def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: 
     if fit is not None:
         effect = float(fit.b[0, 0])
         reach = float(stats.t.ppf(1 - alpha / 2, fit.dof)) * fit.se(np.ones(1), np.ones(1))
-        pair.outcome_step = effect * stage.step
         pair.explains_away = max(abs(effect) - reach, 0.0) * stage.step
     return pair
 
@@ -459,7 +470,9 @@ def study_instruments(
     for t in dict.fromkeys(treatments):
         columns = choose_instruments(df, t, pool, level, first, rows, search, strata=dates)[1]
         if columns:
-            stages.append(_stage(t, columns, values[t], codes, strata))
+            text = next((c for c in pool if all(z.startswith(f"{c} = ") for z in columns)), None)
+            stages.append(_stage(t, columns, values[t], codes, strata,
+                                 None if text is None else df[text].iloc[rows]))
     stages.sort(key=lambda s: (-abs(np.nan_to_num(s.relation.r)), s.treatment))
     asked = []
     for stage in [s for s in stages if s.weakness is None][:MAX_TREATMENTS]:

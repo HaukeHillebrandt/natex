@@ -165,6 +165,8 @@ measured after the treatment. The order of the columns never matters.
 Every verdict about an effect says so, and a credible one states the direct effect that would be
 enough to explain the result away: the lower end of the 95% interval of the instrument's effect on
 the outcome (`direct_effect_to_explain`, and `direct_effect_to_explain_sd` in standard deviations).
+It is quoted for a yes instead of a no, for the arm with the most of the treatment instead of the
+arm with the least, or for one standard deviation more of a measured instrument.
 
 **Measured rates** (150 to 400 tables each, 800 to 5,000 rows; "before" is the family before its
 repair, which called every instrument with a clear first stage credible; the interval is the one the

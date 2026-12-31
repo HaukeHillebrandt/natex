@@ -192,7 +192,7 @@ def test_instruments_that_contradict_each_other_are_no_finding():
     assert set(r.diagnostics["each_instrument"]) == {"lottery", "distance_km"}
     fine = _run(_distance(np.random.default_rng(10), by_wealth=0), ["lottery", "distance_km"],
                 treatment="college", outcomes=["log_wage"])
-    assert fine.status == "design" and "2 instruments agree" in fine.reason
+    assert fine.status == "design" and "The instruments agree about" in fine.reason
 
 
 def test_two_good_instruments_and_many_outcomes_do_not_contradict_each_other():
@@ -391,8 +391,13 @@ def test_arms_of_a_trial_are_encoded():
     r = _run(df, ["arm"], treatment="enrolled", outcomes=["saved"])
     assert r.status == "credible", r.reason
     assert len(r.diagnostics["selected"]) == 2 and r.key_numbers["j_p"] is not None
-    # Before: "for one standard deviation more of arm = call and arm = letter taken together".
-    assert "where arm predicts one standard deviation more of enrolled (first stage" in r.reason
+    # Before: "where arm predicts one standard deviation more of enrolled". Now from the arm with
+    # the least of it to the arm with the most.
+    least, most = (100 * df.enrolled[df.arm == a].mean() for a in ("control", "call"))
+    assert r.reason.startswith(f"enrolled is {most - least:.2g} percentage points more common "
+                               "where arm is call instead of control (first stage F = ")
+    direct = r.key_numbers["direct_effect_to_explain"]
+    assert f"a direct effect of {direct:.2g} where arm is call instead of control" in r.reason
     assert "The values of arm agree about the effect (p = " in r.reason
     assert "None of" not in r.reason and "to check arm against" in r.reason
 
@@ -408,11 +413,12 @@ def test_sentences_about_yes_no_columns_speak_of_percentage_points():
         "age": rng.integers(18, 65, 2000)})
     r = _run(df, ["arm"], treatment="course", outcomes=["hired"])
     assert r.status == "credible" and 0.1 < r.key_numbers["tau"] < 0.5, r.reason
-    assert re.search(r"^course is \d\d(\.\d)? percentage points (more|less) common where "
-                     r"arm = (letter|nothing) \(first stage", r.reason)
+    assert re.search(r"^course is \d\d(\.\d)? percentage points more common where "
+                     r"arm is letter instead of nothing \(first stage", r.reason)
     assert re.search(r"the effect of course is \d\d(\.\d)? percentage points "
                      r"\(95% interval [\d.]+ to [\d.]+\), p", r.reason)
-    assert re.search(r"a direct effect of [\d.]+ percentage points where arm = \w+ \(", r.reason)
+    assert re.search(r"a direct effect of [\d.]+ percentage points where arm is letter instead of "
+                     r"nothing \(", r.reason)
 
 
 def test_a_weak_or_outcomeless_instrument_says_nothing_either_way():

@@ -14,6 +14,7 @@ from natex.iv.assignment import MANY_VALUES, OTHER_ROWS, clock
 from natex.iv.pipeline import complete
 from natex.iv.study import (
     AS_DECLARED,
+    FirstStage,
     InstrumentStudy,
     Pair,
     binned,
@@ -64,12 +65,12 @@ def _estimate(pair: Pair, est: IVEstimate, tried: int = 1) -> str:
     return f"{tau} (95% interval {low} to {high}{allowing})"
 
 
-def _instruments(names: list[str]) -> tuple[str, str, str]:
+def _instruments(stage: FirstStage) -> tuple[str, str, str]:
     """The instruments as the subject of a sentence, and the verbs that go with it: moves, was.
-    Several arms of a trial are the one column arm."""
-    names = [name.removesuffix(OTHER_ROWS) for name in names]
+    The arms of a trial are the one column arm."""
+    names = [name.removesuffix(OTHER_ROWS) for name in stage.names]
     columns = [name.split(" = ")[0] for name in names]
-    known = [*dict.fromkeys(c if columns.count(c) > 1 else name
+    known = [*dict.fromkeys(c if stage.arms or columns.count(c) > 1 else name
                             for c, name in zip(columns, names, strict=True))]
     return (_list(known), "moves", "was") if len(known) == 1 else (_list(known), "move", "were")
 
@@ -77,7 +78,10 @@ def _instruments(names: list[str]) -> tuple[str, str, str]:
 def _step(pair: Pair) -> str:
     """The change in the instruments that effects are quoted for."""
     names = pair.stage.names
-    z, moves, _ = _instruments(names)
+    z, moves, _ = _instruments(pair.stage)
+    if pair.stage.arms:
+        least, most = pair.stage.arms
+        return f"where {z} is {most} instead of {least}"
     if len(names) > 1:
         return (f"where {z} {'predicts' if moves == 'moves' else 'predict'} one standard deviation "
                 f"more of {pair.treatment}")
@@ -105,7 +109,7 @@ def _first_stage(pair: Pair, study: InstrumentStudy) -> str:
 
 def _limits(pair: Pair, explain: bool) -> str:
     """What was checked, and what no table can show."""
-    z, moves, _ = _instruments(pair.stage.names)
+    z, moves, _ = _instruments(pair.stage)
     y, est = pair.outcome, pair.estimate
     checked, untested = len(pair.checked_columns), pair.untested_columns
     text = (f"None of the {checked} other columns moves with {z}. " if checked > 1
@@ -125,7 +129,7 @@ def _limits(pair: Pair, explain: bool) -> str:
                  f"so for some the alternative to {pair.treatment} is "
                  f"{left[0] if one else 'one of these'}. ")
     if est.j_p is not None:
-        who = f"values of {z}" if moves == "moves" else f"{len(pair.stage.names)} instruments"
+        who = f"values of {z}" if moves == "moves" else "instruments"
         text += f"The {who} agree about the effect ({_p(pair.j_q)}). "
     text += f"No table can show that {pair.treatment} is the only way from {z} to {y}"
     if explain:
@@ -156,7 +160,7 @@ def _other_arms(pair: Pair, others: pd.DataFrame) -> tuple[list[str], str]:
 def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str]) -> str:
     """What else the instruments move, what remains when it is held fixed, and what to do."""
     t, y = pair.treatment, pair.outcome
-    z, moves, was = _instruments(pair.stage.names)
+    z, moves, was = _instruments(pair.stage)
     # Years and villages set rows apart; an income is something that could be moved.
     apart = [c for c in pair.related_columns if c in others and (
         c in times or not pd.api.types.is_numeric_dtype(others[c]))][:3]
@@ -206,7 +210,7 @@ def _judge(
     """
     t, y, est = pair.treatment, pair.outcome, pair.estimate
     tried = sum(p.problem is None for p in study.pairs)
-    z, moves, was = _instruments(pair.stage.names)
+    z, moves, was = _instruments(pair.stage)
     if pair.problem:
         return "inconclusive", f"But {pair.problem}, so nothing follows about the effect of {t}."
     if pair.contradictory:
@@ -376,7 +380,7 @@ def run_iv(
         return result("inconclusive", f"{text}, so nothing follows about its effects.{hint}",
                       **numbers)
     if not study.pairs:
-        z, moves, _ = _instruments(relevant[0].names)
+        z, moves, _ = _instruments(relevant[0])
         return result("inconclusive", f"{z} {moves} "
                       f"{relevant[0].treatment}, but the table has no column that could be its "
                       "outcome.", first_stage_F=relevant[0].relation.f, **numbers)
@@ -430,7 +434,7 @@ def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFr
     source = names[0].removesuffix(OTHER_ROWS).split(" = ")[0]
     label = (names[0] if plain and not names[0].endswith(OTHER_ROWS) else
              f"{pair.treatment} in the other rows of the same {source}" if plain else
-             f"{pair.treatment} as predicted by {_instruments(names)[0]}")
+             f"{pair.treatment} as predicted by {_instruments(stage)[0]}")
     named = next((c for c in (study.level.column, source) if c in others
                   and not pd.api.types.is_numeric_dtype(others[c])), None)
     dots = None if named is None else others[named].to_numpy(dtype=object)
