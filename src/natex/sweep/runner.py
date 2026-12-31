@@ -42,6 +42,7 @@ from natex.jsonutil import jsonable
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import (
+    KINDS_OF_ROWS,
     MOST_GROUPS,
     NATURAL,
     Job,
@@ -299,24 +300,23 @@ def _width(table: ColumnTable, t: Test) -> float:
     return pick_bandwidth(table[t.running].values, y, t.cutoff, t.kind)
 
 
-def _doubt(table: ColumnTable, t: Test, c: float) -> tuple[bool, float]:
-    """What speaks against a break of this group at ``c``: it is one in the kinds of rows, which
-    is how the table is made up. Or who is in the group changes there, or the others break too."""
+def _doubt(table: ColumnTable, t: Test, c: float) -> float:
+    """What speaks against a break of this group at ``c``: who is in the group changes there, or
+    the others break as well."""
     r, y, g = (table[k].values for k in (t.running, t.target, t.group))
     fits = [local_fit(r, v, c, t.kind) for v in (g, np.where(g == 0, y, np.nan))]
-    return table[t.target].transform == "level", sum(
-        (f.estimate / f.se) ** 2 for f in fits if f.se > 0)
+    return sum((f.estimate / f.se) ** 2 for f in fits if f.se > 0)
 
 
 def _turned(table: ColumnTable, t: Test, groups: set[str], rng) -> Test:
-    """When more people in the North are treated from c on, more of the treated are from the North.
-    That is one fact, and is told in the way that leaves less doubt. The place is that of a
-    search in the other group, the evidence that of the first search."""
+    """When more women are treated from c on, more of the treated are women. That is one fact,
+    and is told in the way that leaves less doubt. The place is that of a search in the other
+    group, the evidence that of the first search."""
     y, g = table[t.target], table[t.group]
-    member = next((v for v in table.variables if (v.source, v.transform) == (g.source, "flag")), g)
+    member = next((v for v in table.variables if (v.source, v.transform) == (g.source, "flag")),
+                  None)
     best, least, width = t, _doubt(table, t, t.cutoff), _width(table, t)
-    sides = table.sides(y) if y.transform == "flag" else (y,)
-    for side in sides if member.outcome else ():
+    for side in table.sides(y) if member is not None and y.transform == "flag" else ():
         twin = replace(t, target=member.key, group=side.key)
         if side.key in groups and (doubt := _doubt(table, twin, t.cutoff)) < least:
             again = _ask_at(table, twin, rng, at=None if t.label is None else t.cutoff)
@@ -346,14 +346,19 @@ def _with_like_groups(table: ColumnTable, t: Test, rng) -> Test:
 
 
 def _told_by_all(t: Test, events: list[Event]) -> bool:
-    """Is the break of a group known as one of all rows?"""
-    return any(m.target == t.target and m.running == t.running and _near(m, t)
+    """Is a break of all rows known in the same variable? Every group shows that one too, and at
+    other places a little of it: a jump looks like a bend further on."""
+    return any((m.running, m.target) == (t.running, t.target)
                for e in events if e.lead.design == "rd" for m in e.members)
 
 
-def _its_own(table: ColumnTable, t: Test, events: list[Event], rng) -> bool | None:
-    """Does a break belong to the group in which it was found? None if nobody can tell."""
-    alone = only_there(table, t, rng)[0].passed
+def _its_own(table: ColumnTable, t: Test, events: list[Event], tried: int, rng) -> bool | None:
+    """Does a break belong to the group in which it was found? None if nobody can tell.
+
+    What all rows do cancels in the difference between the group and the others, which has to
+    break there. The group moved most of all that were ``tried``, and pays for each of them."""
+    apart = tried * _ask_at(table, t, rng, design="did").p_value <= 0.05
+    alone = only_there(table, t, rng)[0].passed and apart
     return False if alone is None and _told_by_all(t, events) else alone
 
 
@@ -362,8 +367,8 @@ def _whose(
 ) -> tuple[list[Event], list[Test]]:
     """Does a break that was found in one group belong to it, to several, or to all rows?
 
-    Where the other rows do the same, all of them are asked about that point, unless the ordinary
-    search has told it already. Also returns the breaks that turned out to be those of all rows."""
+    Unless the group clearly breaks alone, the break belongs to all rows if the ordinary search
+    found one, or if the other rows show it by themselves. Also returns those breaks."""
     found = [e for e in events if e.lead.design == "within"]
     given = {e.lead.label: e.given for e in found}
     events = [e for e in events if e.lead.design != "within"]
@@ -371,12 +376,12 @@ def _whose(
     for t in sorted((t for e in found for t in e.members), key=lambda t: t.p_value):
         t = _turned(table, t, groups, rng.spawn(1)[0])
         t = _with_like_groups(table, t, rng.spawn(1)[0])
-        if _its_own(table, t, events, rng.spawn(1)[0]) is not False:
+        if _its_own(table, t, events, len(groups), rng.spawn(1)[0]) is not False:
             own.append(t)
             continue
         if not _told_by_all(t, events):
             again = _ask_at(table, t, rng.spawn(1)[0], design="rd", group=None)
-            if not again.p_value <= 0.05:  # nothing among all rows, whose levels may differ
+            if not again.p_value <= 0.05 or _gone_without(table, again, t, rng):
                 own.append(t)
                 continue
             events = _events([replace(  # the cutoff and its evidence are those of the search
@@ -428,21 +433,19 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
     def moved(e: Event) -> set[str]:
         return {table[k].source for k in (*e.rule, *(t.target for t in e.members)) if k in table}
 
-    def involved(e: Event) -> set[str]:
-        axes = {table[k].source for k in (e.lead.running, e.lead.group) if k is not None}
-        return axes | moved(e)
+    def axes(e: Event) -> set[str]:
+        return {table[k].source for k in (e.lead.running, e.lead.group) if k is not None}
 
     def mirrors(e: Event, o: Event) -> bool:
         """Is ``e`` the image of ``o``?"""
         axis = table[e.lead.running].source
-        if o is e or axis not in moved(o) or not moved(e) <= involved(o):
+        if o is e or axis not in moved(o) or not moved(e) <= axes(o) | moved(o):
             return False
         if table[o.lead.running].kind == "time":
             return True
         if {e.lead.design, o.lead.design} == {"rd", "within"}:
             one, all_ = (e, o) if e.lead.design == "within" else (o, e)
-            if table[one.lead.running].source in moved(all_) and _gone_without(
-                    table, all_.lead, one.lead, rng):
+            if axes(one) & moved(all_) and _gone_without(table, all_.lead, one.lead, rng):
                 return e is all_
         return o.lead.p_value < e.lead.p_value
 
@@ -805,7 +808,7 @@ def sweep(
         if t.q_value <= fdr:
             e = by_place[(t.design, t.running, t.group, t.label)]
             if t.design == "within":
-                if _its_own(table, t, events, rng.spawn(1)[0]) is False:
+                if _its_own(table, t, events, 1, rng.spawn(1)[0]) is False:
                     continue
                 e.members = [m for m in e.members if m.target != t.target]
             e.members.append(t)
@@ -882,7 +885,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
                     "none and for no change: without a law, a limit or a rule there this is no "
                     "response to anything")
             if t.design in ALONG and rule.passed is None and why is None and (
-                    table.series is None and table[t.target].transform in ("level", "reported")):
+                    table.series is None and table[t.target].transform in KINDS_OF_ROWS):
                 rule = replace(rule, passed=False, detail=(
                     "other kinds of rows begin at this value, and nothing says why: that is how "
                     "the table is made up, and no response to anything"))

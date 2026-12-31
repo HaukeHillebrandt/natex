@@ -67,6 +67,8 @@ MOST_LEVELS, MOST_GROUPS = 12, 24  # groups of one column, and of all columns to
 LOOK_BINS, LOOK_GAIN, LOOKS = 60, 3.0, ((99, 0.03), (499, 0.006))
 SHORT = 3  # periods a policy panel needs
 NATURAL = ("zero", "one half")  # thresholds that no data had to show
+# yes/no variables that say what kinds of rows there are: how the table is made up, no response
+KINDS_OF_ROWS = ("level", "reported")
 
 
 @dataclass(frozen=True)
@@ -604,9 +606,12 @@ def plan(
               and (targets is not None or v.outcome and not _tells_time(v))]
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
+            # more of the insured from the North is no question for every group: it says how the
+            # table is made up, or the same as more insured in the North
+            some = [v for v in ys if targets is not None or v.transform not in KINDS_OF_ROWS]
             for levels, names in [] if timed else parts:
                 if unrelated(r, levels):
-                    add("within", r, [v.key for v in ys if unrelated(v, levels)], groups=names)
+                    add("within", r, [v.key for v in some if unrelated(v, levels)], groups=names)
             # rows are events, unless there is one per period, or one per unit and period
             if one_series or table.cells or targets is not None:
                 pass

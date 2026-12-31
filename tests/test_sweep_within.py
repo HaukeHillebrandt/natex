@@ -1,5 +1,8 @@
 """A rule that holds for one group of rows only: the question, its price, and what is said."""
 
+import importlib
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -115,10 +118,22 @@ def test_one_question_per_running_variable_and_grouping_column():
     both = ("insured = yes", "insured = no")
     assert set(asked) == {(r, g) for r in ("score", "age", "pay") for g in (regions, both)}
     assert asked["score", regions] == {"age", "pay", "insured"}  # never its own levels
-    assert asked["score", both] == {"age", "pay", *regions}
+    assert asked["score", both] == {"age", "pay"}  # nor how many of the insured are from where
     assert not _groups(table, running=["joined"])  # over time groups are compared with each other
     assert set(_groups(table, groups=["region = North"])) == {
         (r, ("region = North",)) for r in ("score", "age", "pay")}
+
+
+def test_the_kinds_of_rows_in_a_group_are_asked_about_only_by_name():
+    # more of the insured from the North: that is how the table is made up, or the same as more
+    # insured in the North. It could never be more than a weak finding
+    df = _people(pay=2.0)
+    df["pay"] = df["pay"].where(np.arange(len(df)) % 3 > 0)  # whether it is known, neither
+    table = build_table(df)
+    kinds = {v.key for v in table.variables if v.transform in ("level", "reported")}
+    assert len(kinds) == 4 and kinds.isdisjoint(set().union(*_groups(table).values()))
+    named = _groups(table, targets=["region = North"], running=["score"])
+    assert named == {("score", ("treated = yes", "treated = no")): {"region = North"}}
 
 
 def test_what_belongs_to_the_running_variable_or_the_outcome_makes_no_groups():
@@ -288,6 +303,29 @@ def test_a_break_of_all_rows_is_no_finding_about_a_group():
     assert any("one group" in n and "all rows" in n for n in out.notes)
 
 
+@pytest.mark.parametrize("seed", [6, 9, 17])
+def test_a_break_of_all_rows_is_not_given_to_the_group_that_moved_most(seed):
+    # one of eleven groups always moves clearly more than the others by chance
+    df, rng = _people(seed, 1500, FIVE, share=None, pay=3.5, regions=FIVE), np.random.default_rng(seed)
+    for column in ("smoker", "insured", "owner"):
+        df[column] = rng.choice(["yes", "no"], len(df))
+    (f,) = _sweep(df, running=["score"], targets=["pay"]).findings
+    assert f.test.design == "rd" and f.test.cutoff == pytest.approx(60, abs=2)
+
+
+def test_an_unclear_difference_does_not_make_it_a_break_of_all_rows(monkeypatch):
+    runner = importlib.import_module("natex.sweep.runner")
+
+    def unclear(*args):
+        check, rest = only_there(*args)
+        return replace(check, passed=False), rest
+
+    monkeypatch.setattr(runner, "only_there", unclear)
+    few = dict(n=3000, share=(0.15, 0.55), regions=FIVE)  # among all rows it is not found
+    assert _groups_told(_sweep(_people(seed=1, **few))) == [("treated", "region = North")]
+    assert _groups_told(_sweep(_people(seed=1, where=FIVE, **few))) == []
+
+
 def test_a_rule_recorded_inside_one_group_explains_its_effect():
     out = _sweep(_people(record=True, share=None, pay=5.0))
     (f,) = _at_sixty(out)
@@ -334,6 +372,15 @@ def test_a_bend_in_one_group_is_not_told_along_the_variable_that_it_changed():
     assert f.test.target == "result" and f.test.group == "school = church"
     assert f.test.cutoff == pytest.approx(25, abs=2) and f.effect.ci[0] < 2 < f.effect.ci[1]
     assert f.headline.endswith("in school = church, and only there")
+
+
+def test_who_has_the_higher_pay_is_no_second_break():
+    # pay jumps in the North, so from some pay on there are more people from the North
+    df, rng = _people(seed=39, pay=6.0, share=None), np.random.default_rng(39)
+    df["pay"] = df["pay"].where(rng.random(len(df)) >= 0.3)
+    df["region"] = df["region"].where(rng.random(len(df)) > 0.1, None)
+    (f,) = _sweep(df).findings
+    assert (f.test.running, f.test.target, f.test.group) == ("score", "pay", "region = North")
 
 
 def test_the_side_that_says_no_can_be_the_group():
