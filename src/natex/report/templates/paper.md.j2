@@ -173,6 +173,10 @@ Configurations not scanned:
 {% else %}
 Every enumerated configuration was scanned.
 {% endif %}
+{% for note in coverage.notes %}
+
+{{ note }}.
+{% endfor %}
 {% endif %}
 
 ## References

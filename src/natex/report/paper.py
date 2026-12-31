@@ -639,6 +639,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
             for key in ("n_total", "n_scanned", "n_skipped_budget",
                         "n_failed", "n_invalid")
         }
+        coverage["notes"] = searched.get("notes") or []
         coverage["not_searched"] = [
             f"{_candidate_label(cfg.get('candidate') or {})} ({cfg.get('status')})"
             for cfg in configs

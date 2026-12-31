@@ -69,6 +69,11 @@ def any_of(names: list[str], most: int = 4) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
 
+def all_of(names: list[str], most: int = 12) -> str:
+    """A, B, C and 3 more"""
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
 def capitalized(s: str) -> str:
     """The sentence with a capital letter; the rest stays as it is."""
     return s[:1].upper() + s[1:]

@@ -157,7 +157,8 @@ def run_rdd(
     left_out = len(df) - len(frame)
     plan_rows = [f"the plan for this table keeps {len(frame)} of {len(df)} rows"]
     diagnostics = {
-        "caveats": [FAMILIES["rdd"].caveat, *(plan_rows if left_out else [])],
+        "caveats": [FAMILIES["rdd"].caveat, *(plan_rows if left_out else []),
+                    *rep.searched["notes"]],
         "searched": rep.searched,
         "designs": [d.to_dict() for d in rep.designs],
         "effects": [

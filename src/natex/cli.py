@@ -627,6 +627,8 @@ def _finish_discover(
         f"scanned {s['n_scanned']}/{s['n_total']} configs "
         f"({s['n_skipped_budget']} skipped by budget)"
     )
+    for note in s.get("notes", []):
+        typer.echo(note)
     best = rep.best()
     if best is None:
         typer.echo("no configuration scanned successfully")
