@@ -10,6 +10,7 @@ import pytest
 from natex.data.parse import dates_to_decimal_years
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, failed_tests, plan
+from natex.sweep.figures import lead_figure
 from natex.sweep.runner import sweep
 from natex.sweep.spell_events import (
     CLEARER,
@@ -17,6 +18,7 @@ from natex.sweep.spell_events import (
     best_shape,
     both_ends,
     ended_again,
+    known_again,
     named_stretch,
     once_more,
     same_spell,
@@ -414,6 +416,71 @@ def test_a_stretch_that_somebody_names():
     assert [g.sentence for g in _told(again)] == [f.sentence]
 
 
+def test_two_stretches_that_somebody_names():
+    """Each of them is asked without the time of the other one, which is known as well."""
+    at = [("date", LOCKDOWN, "first"), ("date", ("2021-01-10", "2021-03-10"), "second")]
+    out = _swept(_twice(3, 9, 4), "its", at=at)
+    a, b = sorted(_told(out), key=lambda f: f.test.cutoff)
+    for f, other, name in ((a, b, "first"), (b, a, "second")):
+        assert f.test.without == ((other.test.cutoff, other.test.end),)
+        assert " are left out: that time may have been different too. " in f.sentence
+        assert f.sentence.endswith(f"That is the time named in advance: {name}.")
+
+
+def test_a_stretch_next_to_one_that_nobody_named():
+    """The other one is larger. It hid the one that was asked for, and is told as well."""
+    out = _swept(_twice(3, 9, 4), "its", at=[("date", ("2021-01-10", "2021-03-10"), "second")])
+    a, b = sorted(_told(out), key=lambda f: f.test.cutoff)
+    assert a.headline.endswith(" from 2020-03-16 to 2020-05-31") and a.test.label is None
+    assert b.headline.endswith(" from 2021-01-10 to 2021-03-10") and b.test.label == "second"
+    assert b.sentence.endswith("That is the time named in advance: second.")
+
+
+def test_a_law_next_to_something_that_nobody_named():
+    df = _visits(rush=1.6, wait=9.0, later=4.0)
+    last, brief = sorted(_told(_swept(df, "its", at=[("date", "2019-01-01", "a law")])),
+                         key=lambda f: f.test.kind)
+    assert last.test.kind == "jump" and last.test.label == "a law"
+    assert last.test.without == ((brief.test.cutoff, brief.test.end),)
+    assert last.sentence.endswith("are left out: what was different then ended again. That is the "
+                                  "point named in advance: a law.")
+
+
+def test_known_places_are_asked_again_without_what_ended_at_another_time():
+    asked = []
+
+    def ask(jobs):
+        asked.extend(jobs)
+        return [replace(_answer(kind, j.at, j.end or np.nan, p=1e-5), label=j.label,
+                        without=j.without) for j in jobs for kind in j.kinds]
+
+    ended = _answer("spell", 2020.2, 2020.4)
+    law = [replace(_answer(k, 2018.0, p=0.2), label="a law", named=2018.0)
+           for k in ("jump", "kink")]
+    before = [law[0], replace(law[0], target="wage"), law[1],
+              replace(ended, cutoff=2016.0, end=2016.1, label="a sale", p_value=0.2),
+              replace(ended, cutoff=2020.3, end=2020.5, label="no other time", p_value=0.2)]
+    after = known_again(before, [ended], ask)
+    assert [(t.kind, t.label, t.p_value) for t in after] == [
+        ("jump", "a law", 1e-5), ("jump", "a law", 0.2), ("kink", "a law", 1e-5),
+        ("spell", "a sale", 1e-5), ("spell", "no other time", 0.2)]
+    assert [(j.at, j.end, j.named) for j in asked] == [(2018.0, None, True), (2016.0, 2016.1, False)]
+    assert {j.without for j in asked} == {((2020.2, 2020.4),)}
+    assert known_again(before, [], ask) == before and len(asked) == 2
+
+
+def test_a_column_that_applies_twice():
+    df = _twice(3, 9, 4)
+    day = pd.to_datetime(df.date)
+    df["lockdown"] = day.between(*LOCKDOWN) | day.between("2021-01-10", "2021-03-10")
+    told = [f for f in _told(_swept(df, "its")) if f.test.target in ("minutes", "cost")]
+    a, b = sorted(told, key=lambda f: f.test.cutoff)
+    assert a.test.without == ((b.test.cutoff, b.test.end),)
+    assert b.test.without == ((a.test.cutoff, a.test.end),)
+    words = " That is exactly one of the times when lockdown applies."
+    assert all(f.sentence.endswith(words) for f in told)
+
+
 def test_a_named_day_after_which_it_ended_again():
     """The day is right and the shape is not: before, this was a rise that lasts, or none."""
     for day, words in ((LOCKDOWN[0], "It begins at the point named in advance: a law."),
@@ -491,6 +558,23 @@ def test_a_named_stretch_that_cannot_be_asked_says_why():
 # ---------------------------------------------------------------------------------------
 # what is written down, and odd tables
 # ---------------------------------------------------------------------------------------
+
+
+def test_the_time_that_is_left_out_is_marked_in_the_figure(monkeypatch, tmp_path):
+    """And no dot is an average of values from both sides of it."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    at = [("date", LOCKDOWN, "first"), ("date", ("2021-01-10", "2021-03-10"), "second")]
+    out = _swept(_twice(3, 9, 4), "its", at=at, search=False)
+    kept = []
+    monkeypatch.setattr(plt, "close", kept.append)
+    for f in _told(out):
+        lead_figure(out.table, f, tmp_path)
+        ax, ((first, end),) = kept[-1].axes[0], f.test.without
+        note, = [t for t in ax.texts if t.get_text() == "left out"]
+        assert first < note.xy[0] < end
+        dots = np.concatenate([c.get_offsets()[:, 0] for c in ax.collections if c.get_offsets(
+            ).size])
+        assert dots.size > 40 and not ((dots >= first) & (dots < end)).any()
 
 
 def test_the_end_is_in_the_files(everywhere, tmp_path):

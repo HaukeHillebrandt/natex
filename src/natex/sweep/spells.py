@@ -965,10 +965,16 @@ def during(r: Variable, first: float, end: float, whole: bool = False) -> str:
     return f"from {one} to {two}"
 
 
+def seams(t: Test) -> tuple[float, ...]:
+    """Where the time begins that an answer leaves out: no average may reach across it."""
+    return tuple(first for first, _ in t.without or ())
+
+
 def left_out_words(r: Variable, t: Test, what: str) -> str:
     """Which stretches of time an answer leaves out, and why, as the end of its sentence."""
-    out = ""
-    for within, why in ((False, "what was different then ended again."),
+    out, known = "", t.kind == SPELL and np.isfinite(t.named)  # so may be the others
+    for within, why in ((False, "that time may have been different too." if known else
+                         "what was different then ended again."),
                         (True, "the level was as usual then.")):
         then = [during(r, a, b, t.counts == "periods") for a, b in t.without or ()
                 if (t.cutoff < a < t.end) == within]

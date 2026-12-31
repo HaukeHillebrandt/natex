@@ -1276,13 +1276,16 @@ def switch_words(table: ColumnTable, f: Finding) -> str:
 
 def while_words(table: ColumnTable, t: Test, rule: tuple[str, ...]) -> str:
     """That a spell is as long as something that a column of the table says."""
-    x, inside = table[t.running].values, []
+    x, inside, times = table[t.running].values, [], "as long as"
     for v in map(table.__getitem__, rule[:3]):
-        y = v.values[(x >= t.cutoff) & (x < t.end) & np.isfinite(v.values)]
+        here = (x >= t.cutoff) & (x < t.end) & np.isfinite(v.values)
+        y = v.values[here]
+        if np.isin(v.values[~here], y).any():
+            times = "one of the times when"
         of = "is different" if v.kind != "binary" else "applies" if y.mean() > 0.5 else (
             "does not apply")
         inside.append(f"{v.key} {of}")
-    return f"That is exactly as long as {' and '.join(inside)}."
+    return f"That is exactly {times} {' and '.join(inside)}."
 
 
 def _jump(e: Effect, told: Told | None = None) -> str:

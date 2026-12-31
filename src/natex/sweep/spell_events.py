@@ -307,6 +307,42 @@ def stretches(table: ColumnTable, rel: Relations
     return out
 
 
+def without_the_others(jobs: Iterable[Job], alike: bool = False) -> list[Job]:
+    """Stretches that are known in advance, each asked without the time of the others along the
+    same variable (``alike``: of those that the same column fixes), unless they share some of it.
+
+    Each of two lockdowns is noise to the other one. Both are known, so nothing is chosen here."""
+    jobs = list(jobs)
+    known = {(j.running, j.label, j.at, j.end) for j in jobs if j.end is not None}
+    return [j if j.end is None else replace(j, without=_joined(
+        (a, b) for running, label, a, b in known if running == j.running
+        and (label == j.label or not alike) and (b <= j.at or j.end <= a)) or None) for j in jobs]
+
+
+def known_again(
+    tests: list[Test], spells: Iterable[Test], ask: Callable[[list[Job]], list[Test]],
+) -> list[Test]:
+    """The answers about places that are known in advance, asked for once more where something else
+    in the series ended again, without the time of that. A lockdown that nobody named hides the
+    one that somebody did name, and the law of the year after."""
+    times, jobs, mine = aside(spells), {}, {}
+    for i, t in enumerate(tests):
+        others = [(a, b) for a, b in times.get(series_of(t), ())
+                  if t.kind != SPELL or b <= t.cutoff or t.end <= a]
+        if np.isfinite(t.p_value) and set(others) - set(t.without or ()):
+            k = series_of(t), t.label, t.cutoff, t.kind == SPELL and t.end
+            jobs[k] = _asked(k[0], [*(t.without or ()), *others], label=t.label, **place(t),
+                             named=np.isfinite(t.named))
+            mine[k, t.kind] = i
+    out, answers = list(tests), iter(ask(list(jobs.values())))
+    for k, job in jobs.items():
+        for kind, t in zip(job.kinds, answers):
+            assert t.kind == kind
+            if (k, kind) in mine:
+                out[mine[k, kind]] = t
+    return out
+
+
 def _span(raw: object) -> pd.DateOffset:
     """How long the time is that somebody wrote down: a year, a quarter, a month or a day."""
     text = "" if isinstance(raw, datetime.date) else str(raw).strip()
@@ -351,6 +387,7 @@ def named_stretch(v: Variable, first: object, last: object) -> tuple[float, floa
     return a, float(later.min()) if later.size else float(np.nextafter(b, np.inf))
 
 
-__all__ = ["CLEARER", "at_once", "best_shape", "both_ends", "day_named", "ended_again",
-           "named_stretch", "once_more", "place", "point_named", "same_spell", "series_of",
-           "shape_words", "stretches", "told_once_more"]
+__all__ = ["CLEARER", "aside", "asked_again", "at_once", "best_shape", "both_ends", "day_named",
+           "ended_again", "known_again", "named_stretch", "once_more", "place", "point_named",
+           "same_spell", "series_of", "shape_words", "stretches", "together", "told_once_more",
+           "without_the_others"]

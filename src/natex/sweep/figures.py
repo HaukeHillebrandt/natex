@@ -54,7 +54,7 @@ from natex.sweep.findings import (
     step_name,
     who,
 )
-from natex.sweep.spells import SPELL
+from natex.sweep.spells import SPELL, seams
 from natex.words import one_of, tick_text
 
 DPI = 200
@@ -235,10 +235,12 @@ def lead_figure(
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     draw = _draw_pile if f.test.kind == "pile" else draw
-    if f.test.kind == SPELL:
-        from natex.sweep.spell_figures import draw  # it is drawn with the tools of this module
+    from natex.sweep import spell_figures  # they are drawn with the tools of this module
+
+    draw = spell_figures.draw if f.test.kind == SPELL else draw
     with plt.rc_context(STYLE):
         fig = draw(plt, table, f)
+        spell_figures.left_out(fig.axes[0], f.test.without or ())
         try:
             return store(fig, out_dir, stem)
         finally:
@@ -264,7 +266,7 @@ def _draw_along(plt, table, f: Finding):
     fig, (_, side) = _draw_break(
         plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
         title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
-        jump=t.kind == "jump", place=cut_place(r, t), others=others)
+        jump=t.kind == "jump", place=cut_place(r, t), others=others, seams=seams(t))
     if t.kind == "kink":
         _placebo_panel(side, f, "slope change", v)
     return fig
@@ -272,12 +274,14 @@ def _draw_along(plt, table, f: Finding):
 
 def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
                 method: str, cut: str, rows: str, jump: bool = True, place: float | None = None,
-                others: tuple[str, np.ndarray, np.ndarray] | None = None):
+                others: tuple[str, np.ndarray, np.ndarray] | None = None,
+                seams: tuple[float, ...] = ()):
     """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff.
 
     ``cutoff`` is where the lines were fitted, the first row on the right side; ``place`` is
     where the cutoff is drawn, such as at 21 when that row is 21.04 years old. ``others`` are
-    the name of the group that is shown, and x and y of the rows that are not in it.
+    the name of the group that is shown, and x and y of the rows that are not in it. ``seams``:
+    more points that no dot reaches across.
     """
     x, y, c, h = r.values, v.values, cutoff, width
     ok = np.isfinite(x) & np.isfinite(y)
@@ -285,7 +289,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     binary = v.kind == "binary"
     single = not binary and x.size <= 200  # few enough rows to show each of them
     n = x.size if single else min(60, max(12, x.size // 8))
-    b = bin_series(x, n, split=c)
+    b = bin_series(x, n, split=(c, *seams))
     center, mean = b.center, b.mean(y)
     if binary:
         mean = np.clip(mean, 0, 1)  # without its season a share can leave 0 to 1

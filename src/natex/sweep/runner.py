@@ -104,6 +104,7 @@ from natex.sweep.spell_events import (
     both_ends,
     day_named,
     ended_again,
+    known_again,
     named_stretch,
     place,
     point_named,
@@ -111,6 +112,7 @@ from natex.sweep.spell_events import (
     series_of,
     shape_words,
     stretches,
+    without_the_others,
 )
 from natex.sweep.spells import SPELL, Course, pick_width
 from natex.sweep.trial import assign, perhaps_assigned
@@ -265,6 +267,8 @@ def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
 def _one_break_per_series(hits: list[Test], known: list[Test]) -> tuple[list[Test], int]:
     """Keep the break that describes a series best: a jump also looks a bit like a bend nearby.
     What ended again is another thing than what lasts, and a series can hold several of them."""
+    hits = [t for t in hits if t.kind != SPELL or not any(_same_break(o, t) for o in known)]
+
     def series(t: Test):
         return (t.running, t.group, t.target, t.label if t.design == "feast" else None,
                 t.kind == SPELL, t.without if t.kind == SPELL else t.without is None)
@@ -312,13 +316,13 @@ def _elsewhere(tests: list[Test], searched: list[Test]) -> set[int]:
     """
     best: dict[tuple, Test] = {}
     for t in searched:
-        k = t.design, t.running, t.group, t.target, t.kind == SPELL
+        k = t.design, t.running, t.group, t.target, t.without, t.kind == SPELL
         if np.isfinite(t.gain) and (k not in best or t.gain > best[k].gain):
             best[k] = t
     out = set()
     for i, t in enumerate(tests):
         for ends in (False, True) if t.kind == SPELL else (False,):
-            o = best.get((t.design, t.running, t.group, t.target, ends))
+            o = best.get((t.design, t.running, t.group, t.target, t.without, ends))
             if o is not None and o.gain > t.gain + CLEARER and not _same_place(o, t):
                 out.add(i)
     return out
@@ -869,8 +873,8 @@ def sweep(
                              "column, such as 'town = Ash'")
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
-    asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
-        if known else []
+    asked = without_the_others(replace(j, named=True) for j in plan(
+        table, at=known, fitting=True, **limits)) if known else []
     notes = [*([turned] if turned else []), *lots, *table.notes]
     if not assigned:
         notes += [f"if {c} was assigned, by lot or by an experimenter, say so with --assigned "
@@ -891,9 +895,13 @@ def sweep(
     steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
     brief = stretches(table, rel) if search else {}  # columns that are different for a while
     steps += [(r, (a, b), " and ".join(names[:3])) for (r, a, b), names in brief.items()]
-    ruled = _with_q(_run(table, [j for j in plan(table, at=steps, **limits)
-                                 if j.design in ("rd", "its", "density")], rng, replicas, workers),
-                    lambda t: "rows" if t.design == "density" else "rule", level)
+
+    def by_rule(t: Test) -> str:
+        return "rows" if t.design == "density" else "rule"
+
+    ruled = _with_q(_run(table, without_the_others(
+        (j for j in plan(table, at=steps, **limits) if j.design in ("rd", "its", "density")),
+        alike=True), rng, replicas, workers), by_rule, level)
     notes += fitted(table, [*asked, *jobs], designs)
     notes += not_asked(table, rel, asked, known, designs, targets, groups)
     named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
@@ -917,6 +925,10 @@ def sweep(
         lambda jobs: _with_q(_run(table, jobs, rng, replicas, workers), lambda t: "again", level),
         lambda *both: np.prod([examine(table, t, rng.spawn(1)[0]).effect.estimate
                                for t in both]) < 0, level)
+    ended = [*ruled, *named, *searched, *more]
+    ruled, named = (_with_q(known_again(
+        tests, ended, lambda jobs: _run(table, jobs, rng, replicas, workers)), family, level)
+        for tests, family in ((ruled, by_rule), (named, lambda t: "known")))
     spells = [t for t in (*ruled, *named, *searched, *more) if t.kind == SPELL]
     over: list[Test] = []  # what seemed to last, and ended again
 
@@ -926,7 +938,9 @@ def sweep(
         return [t for t in (left.get(i, t) for i, t in enumerate(tests)) if t is not None]
 
     def held(tests: list[Test]) -> list[Test]:
-        off = _elsewhere(tests, searched)
+        free = [Job(t.design, t.running, (t.target,), t.group, without=t.without)
+                for t in tests if t.clear and t.without]  # the search has not asked this yet
+        off = _elsewhere(tests, [*searched, *_run(table, free, rng, 19, workers)])
         hits = lasting([t for i, t in enumerate(tests) if t.clear and i not in off])
         return [t for t in hits if not _told_by_a_pile(t, hits)]
 

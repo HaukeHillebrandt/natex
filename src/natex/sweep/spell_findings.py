@@ -66,6 +66,7 @@ from natex.sweep.spells import (
     of_rows,
     parts,
     placebo_spells,
+    seams,
     spell_size,
 )
 from natex.words import capitalized
@@ -200,7 +201,7 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     x, y, (first, end) = r.values[ok], v.values[ok], (t.cutoff, t.end)
     ids = table.dependent(r.key, v.key)
     alone = ids is None
-    b = bin_series(x, split=(first, end))
+    b = bin_series(x, split=(first, end, *seams(t)))
 
     def noise(bins, values) -> Noise | None:
         return of_rows(bins.index, values, bins.count) if alone else None

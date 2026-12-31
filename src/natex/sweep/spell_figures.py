@@ -7,6 +7,7 @@ after it implies. Right: a raincloud of the values during it and around it.
 from __future__ import annotations
 
 import textwrap
+from collections.abc import Iterable
 
 import numpy as np
 
@@ -37,6 +38,15 @@ IMPLIED = "what the time before and after implies"
 def draw(plt, table: ColumnTable, f: Finding):
     """The lead figure of a spell: of all rows, of one group, or of the number of rows."""
     return {"did": _of_a_group, "arrivals": _of_counts}.get(f.test.design, _of_all)(plt, table, f)
+
+
+def left_out(ax, stretches: Iterable[tuple[float, float]]) -> None:
+    """The time that an answer leaves out, in grey and with its name: no dot is missing there by
+    mistake."""
+    for first, end in stretches:
+        ax.axvspan(first, end, color=MUTED, alpha=0.15, linewidth=0, zorder=0)
+        ax.annotate("left out", ((first + end) / 2, 0.02), xycoords=("data", "axes fraction"),
+                    rotation=90, ha="center", va="bottom", color=SOFT_INK, fontsize=8)
 
 
 def _line(c: Course, s: SpellSize, x: np.ndarray) -> np.ndarray:
@@ -179,4 +189,4 @@ def _of_counts(plt, table: ColumnTable, f: Finding):
     return fig
 
 
-__all__ = ["draw"]
+__all__ = ["draw", "left_out"]
