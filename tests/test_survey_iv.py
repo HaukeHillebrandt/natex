@@ -497,7 +497,12 @@ def test_an_instrument_with_a_national_part_is_compared_within_the_year():
     people = _years(rng, rain, 18, 200, own=1.0, pull=0.6)
     r = _run(people, ["law"], **OVER_TIME)
     assert r.status == "inconclusive" and "differs from one year to another" in r.reason
+    assert "Declare year as the time column to compare only rows of the same year" in r.reason
     assert _run(people, ["law"], time="year", **OVER_TIME).diagnostics["level"]["within"] == "year"
+    # A year of birth has to be held fixed as well, but it is no clock of the table.
+    r = _run(people.rename(columns={"year": "birth_year"}), ["law"], **OVER_TIME)
+    assert r.status == "inconclusive" and "among rows with the same birth_year it is" in r.reason
+    assert "as the time column" not in r.reason
 
 
 # ---------------------------------------------------------------------------------------

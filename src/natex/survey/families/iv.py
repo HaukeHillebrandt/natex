@@ -157,8 +157,10 @@ def _other_arms(pair: Pair, others: pd.DataFrame) -> tuple[list[str], str]:
                   "instruments." if arms else "")
 
 
-def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str]) -> str:
-    """What else the instruments move, what remains when it is held fixed, and what to do."""
+def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str],
+           clocks: set[str]) -> str:
+    """What else the instruments move, what remains when it is held fixed, and what to do. A
+    date of birth is one of the ``times``, but none of the ``clocks`` of the table."""
     t, y = pair.treatment, pair.outcome
     z, moves, was = _instruments(pair.stage)
     # Years and villages set rows apart; an income is something that could be moved.
@@ -185,7 +187,7 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
         held = hold_fixed(pair, others[[*apart, *columns]], study.strata)
         text += f"; {how} " + (f"it is {_estimate(pair, held)}" if np.isfinite(held.tau) else
                                f"{z} no longer varies")
-    if study.within is None and (clock := next((c for c in apart if c in times), None)):
+    if study.within is None and (clock := next((c for c in apart if c in clocks), None)):
         text += f". Declare {clock} as the time column to compare only rows of the same {clock}"
     arms, hint = _other_arms(pair, others)
     # a village is no consequence of anything, but passed or failed could be
@@ -395,7 +397,7 @@ def run_iv(
     pair, status, text = min(judged, key=lambda j: (
         order[j[1]] if j[1] != "inconclusive" or j[0].q <= ALPHA else 3,
         -abs(j[0].stage.relation.r), j[0].q, j[0].estimate.ar_p))
-    text = text or _doubt(pair, others, study, times)
+    text = text or _doubt(pair, others, study, times, times & intake.profile.times())
     more = [f"{p.outcome} by {_estimate(p, p.estimate)}" for p, verdict, _ in judged
             if verdict == status == "credible" and p is not pair and p.treatment == pair.treatment]
     if more:
