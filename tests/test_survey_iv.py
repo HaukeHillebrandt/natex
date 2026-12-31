@@ -12,6 +12,7 @@ import pytest
 
 from natex.data.parse import typed_frame
 from natex.intake.analyst import study
+from natex.iv.study import binned
 from natex.survey.families.iv import run_iv
 from natex.survey.registry import DeclaredInputs
 
@@ -381,6 +382,56 @@ def test_judges_are_an_instrument_as_names_and_as_numbers(as_text):
     assert art["first_stage"]["x"].size == 30  # one dot per judge
     assert art["instruments"] == ["judge"]
     assert (art["first_stage"]["label"][0].startswith("J")) == as_text
+
+
+def test_a_dot_is_a_county_only_if_the_county_has_one_rainfall():
+    """Rain that changes from year to year was drawn as one average per county: a cloud in the
+    middle of a long line."""
+    rng = np.random.default_rng(3)
+    county = np.repeat(np.arange(40), 25)
+    once, yearly, crop = rng.normal(size=40)[county], rng.normal(size=1000), rng.normal(size=1000)
+    assert binned(once, once + crop, county)["x"].size == 40
+    dots = binned(yearly, yearly + crop, county)
+    assert dots["x"].size == 20 and np.ptp(dots["x"]) > 3
+    assert np.mean((dots["low"] < dots["x"]) & (dots["x"] < dots["high"])) >= 0.8  # the truth
+    # A law is there or not, whether states keep it or start with it: two dots, not 40 on two lines.
+    kept = (county < 15).astype(float)
+    started = (np.tile(np.arange(25), 40) >= rng.integers(5, 20, 40)[county]).astype(float)
+    for law in (kept, started):
+        assert binned(law, crop, county)["x"].tolist() == [0, 1]
+
+
+def test_yes_and_no_stay_yes_and_no_in_the_figure():
+    """Before: compared within the year, a yes/no law was drawn at values between -0.3 and 1.2."""
+    rng = np.random.default_rng(8)
+    state, year = np.repeat(np.arange(40), 25), np.tile(np.arange(1990, 2015), 40)
+    law = (year >= rng.integers(1992, 2030, 40)[state]).astype(int)
+    talent, boom = rng.normal(size=1000), np.cumsum(rng.normal(size=25))[year - 1990]
+    school = 1.2 * law + talent + boom + rng.normal(size=1000)
+    df = pd.DataFrame({"state": [f"s{i}" for i in state], "year": year, "law": law,
+                       "school": school, "wage": school + talent + boom + rng.normal(size=1000)})
+    art = {}
+    r = _run(df, ["law"], art=art, treatment="school", outcomes=["wage"], time="year", unit="state")
+    assert r.diagnostics["level"]["within"] == "year"
+    dots = art["first_stage"]
+    assert dots["x"].tolist() == [0, 1]
+    assert np.diff(dots["mean"]) == pytest.approx(np.diff(dots["line"][1]))  # the effect in a year
+    assert abs(np.diff(dots["mean"])[0] - 1.2) < 0.4 < abs(school[law == 1].mean() -
+                                                           school[law == 0].mean() - 1.2)
+
+
+def test_the_arms_of_villages_are_drawn_by_arm():
+    """Before: one dot per village, twenty of them on top of each other for each arm."""
+    rng = np.random.default_rng(12)
+    village = np.repeat(np.arange(48), 25)
+    arm, talent = np.array(["none", "letter", "call"])[village % 3], rng.normal(size=1200)
+    took = np.select([arm == "letter", arm == "call"], [1.0, 1.8]) + talent + rng.normal(size=1200) > 1
+    df = pd.DataFrame({"village": [f"v{i}" for i in village], "arm": arm, "took": took.astype(int),
+                       "score": took + talent + rng.normal(size=1200)})
+    art = {}
+    r = _run(df, ["arm"], art=art, treatment="took", outcomes=["score"])
+    assert r.key_numbers["n_groups"] == 48
+    assert art["first_stage"]["label"].tolist() == ["none", "letter", "call"]
 
 
 def test_a_measured_treatment_needs_no_yes_no_column():

@@ -444,7 +444,7 @@ def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFr
     label = (names[0] if plain and not names[0].endswith(OTHER_ROWS) else
              f"{pair.treatment} in the other rows of the same {source}" if plain else
              f"{pair.treatment} as predicted by {_instruments(stage)[0]}")
-    named = next((c for c in (study.level.column, source) if c in others
+    named = next((c for c in (source, study.level.column) if c in others
                   and not pd.api.types.is_numeric_dtype(others[c])), None)
     dots = None if named is None else others[named].to_numpy(dtype=object)
 
@@ -452,6 +452,9 @@ def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFr
         ok, m, _ = complete(study.strata, stage.x, others[column].to_numpy(dtype=float))
         x, v = m.T
         slope = np.cov(x, v)[0, 1] / x.var(ddof=1) if len(m) > 1 and np.ptp(x) > 0 else np.nan
+        if np.unique(stage.x[ok]).size < MANY_VALUES:
+            # Compared within a year, yes and no stay yes and no: rows move along the line.
+            x, v = stage.x[ok], v + slope * (stage.x[ok] - x)
         ends = np.array([x.min(), x.max()]) if len(m) else np.full(2, np.nan)
         return {**binned(x, v, pair.group[ok], None if dots is None else dots[ok]),
                 "ylabel": column, "line": (ends, v.mean() + slope * (ends - x.mean()))

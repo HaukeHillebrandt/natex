@@ -667,9 +667,10 @@ def binned(
 ) -> dict[str, np.ndarray]:
     """Means of ``v`` along ``x`` with 95% intervals: one dot per value, per group, or per bin.
 
-    One dot per group (a county, a judge) when the instrument was handed out to
-    at most 60 groups; otherwise one per distinct value, or ``most`` equally
-    filled bins. Intervals count groups wherever a dot holds several of them.
+    One dot per value when there is a handful (with and without the law); one
+    per group (a county, a judge) when each of at most 60 groups has about one
+    ``x``; otherwise one per value again, or ``most`` equally filled bins.
+    Intervals count groups wherever a dot holds several of them.
     ``names`` labels the rows; a dot gets a label when all of its rows share it.
     """
     ok = np.isfinite(x) & np.isfinite(v)
@@ -677,9 +678,12 @@ def binned(
     if x.size == 0:
         return {name: np.empty(0) for name in ("x", "mean", "low", "high", "n", "label")}
     n_groups = int(group.max()) + 1
-    if n_groups <= 60 and n_groups < x.size:
+    levels = np.unique(x)
+    own = x - (np.bincount(group, x) / np.bincount(group))[group]  # what differs within groups
+    if (levels.size >= MANY_VALUES and n_groups <= 60 and n_groups < x.size
+            and own.var() <= 0.2 * x.var()):
         dot = group
-    elif (levels := np.unique(x)).size <= most:
+    elif levels.size <= most:
         dot = np.searchsorted(levels, x)
     else:
         edges = np.unique(np.quantile(x, np.linspace(0, 1, most + 1)[1:-1]))
