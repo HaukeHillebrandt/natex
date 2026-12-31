@@ -144,7 +144,7 @@ class Pair:
     explains_away: float = _NAN  # a direct effect this large, per step, would explain it all
     outcome_sd: float = _NAN
     excess: str | None = None  # "impossible" or "unlikely": every compatible effect is that large
-    checked: dict[str, Relation] = field(default_factory=dict)  # every other variable
+    checked: dict[str, Check] = field(default_factory=dict)  # every other variable
     related: dict[str, float] = field(default_factory=dict)  # those that move too, corrected p
     # The same by table column. Of yes/no columns that nobody has together with the treatment,
     # rivals move the way it does, and people give up what stands in ``instead`` for it.
@@ -609,7 +609,7 @@ def _check_other_columns(
             if moved is not pair.instead:
                 pair.related[name] = float(q[name])
         aside = {pair.outcome, *pair.instead}
-        pair.checked = {name: c.relation for name, c in checks.items() if name not in aside}
+        pair.checked = {name: c for name, c in checks.items() if name not in aside}
         others = [c for name, c in checks.items()
                   if name not in aside and c.column not in {*own, source}]
         pair.checked_columns = list(dict.fromkeys(

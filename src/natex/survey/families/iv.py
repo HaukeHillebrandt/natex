@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -17,11 +18,13 @@ from natex.iv.study import (
     FirstStage,
     InstrumentStudy,
     Pair,
+    Relation,
     binned,
     hold_fixed,
     is_flag,
     never_both,
     one_by_one,
+    relate,
     repeats,
     study_instruments,
 )
@@ -65,14 +68,18 @@ def _estimate(pair: Pair, est: IVEstimate, tried: int = 1) -> str:
     return f"{tau} (95% interval {low} to {high}{allowing})"
 
 
-def _instruments(stage: FirstStage) -> tuple[str, str, str]:
-    """The instruments as the subject of a sentence, and the verbs that go with it: moves, was.
-    The arms of a trial are the one column arm."""
+def _names(stage: FirstStage) -> list[str]:
+    """The instruments as the table knows them: the arms of a trial are the one column arm."""
     names = [name.removesuffix(OTHER_ROWS) for name in stage.names]
     columns = [name.split(" = ")[0] for name in names]
-    known = [*dict.fromkeys(c if stage.arms or columns.count(c) > 1 else name
-                            for c, name in zip(columns, names, strict=True))]
-    return (_list(known), "moves", "was") if len(known) == 1 else (_list(known), "move", "were")
+    return [*dict.fromkeys(c if stage.arms or columns.count(c) > 1 else name
+                           for c, name in zip(columns, names, strict=True))]
+
+
+def _instruments(stage: FirstStage) -> tuple[str, str, str]:
+    """The instruments as the subject of a sentence, and the verbs that go with it."""
+    names = _names(stage)
+    return (_list(names), "moves", "was") if len(names) == 1 else (_list(names), "move", "were")
 
 
 def _step(pair: Pair) -> str:
@@ -450,13 +457,22 @@ def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFr
                 "ylabel": column, "line": (ends, v.mean() + slope * (ends - x.mean()))
                 if len(m) else (ends, ends)}
 
+    def along(v: np.ndarray, found: Relation) -> Relation:
+        """Several instruments are drawn as the treatment they lead to, which has a direction."""
+        return found if plain else replace(
+            relate(v, stage.x[:, None], pair.group, study.strata), p=found.p)
+
     role = {pair.treatment: "treatment", pair.outcome: "outcome"}
-    moved = [(pair.treatment, stage.relation), (pair.outcome, pair.relation),
-             *((name, relation) for name, relation in pair.checked.items()
-               if name in pair.related or not name.endswith("(any pattern)"))]
+    moved = [(name, along(others[name].to_numpy(dtype=float), found)) for name, found in (
+        (pair.treatment, stage.relation), (pair.outcome, pair.relation))]
+    for name, c in pair.checked.items():
+        if not name.endswith("(any pattern)"):
+            moved.append((name, along(c.values, c.relation)))
+        elif name in pair.related:
+            moved.append((name, c.relation))
     artifacts.update(
         estimate=pair.estimate, treatment=pair.treatment, outcome=pair.outcome,
-        instruments=names, xlabel=label, step=_step(pair), within=study.within,
+        instruments=_names(stage), xlabel=label, step=_step(pair), within=study.within,
         first_stage=panel(pair.treatment), reduced_form=panel(pair.outcome),
         moved=[{"name": name, "r": r.r, "low": r.low, "high": r.high, "p": r.p,
                 "role": role.get(name, "also moved" if name in pair.related else "not moved")}

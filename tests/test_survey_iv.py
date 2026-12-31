@@ -246,6 +246,20 @@ def _trial(rng, n=2000):
     return df.assign(**columns, arm=arm)
 
 
+def test_several_instruments_are_drawn_with_a_direction_and_an_interval():
+    """Before: a multiple correlation, which is never below zero and had no interval, so every
+    column of the table seemed to move a little with the arms."""
+    art, df = {}, _trial(np.random.default_rng(5))[["age", "attended", "arm", "score"]]
+    r = _run(df.assign(debt=-df.score), ["arm"], art=art, treatment="attended",
+             outcomes=["score", "debt"])
+    assert r.status == "credible", r.reason
+    moved = {m["name"]: m for m in art["moved"]}
+    assert set(moved) == {"attended", "score", "age"}
+    assert all(m["low"] < m["r"] < m["high"] for m in moved.values())
+    assert moved["age"]["low"] < 0 < moved["age"]["high"] and moved["score"]["low"] > 0
+    assert moved["attended"]["r"] ** 2 == pytest.approx(r.key_numbers["partial_r2"])
+
+
 def test_the_arms_of_a_trial_may_be_spread_over_columns():
     """Before: "arm_letter and arm_call also move arm_control", "arm also moves arm_letter", and
     inconclusive in all of these ways to write down one and the same trial."""
@@ -365,6 +379,7 @@ def test_judges_are_an_instrument_as_names_and_as_numbers(as_text):
     assert r.key_numbers["n_groups"] == 30 and r.key_numbers["ar_ci_low"] < -1 < r.key_numbers["ar_ci_high"]
     assert "the other rows of the same judge" in r.reason
     assert art["first_stage"]["x"].size == 30  # one dot per judge
+    assert art["instruments"] == ["judge"]
     assert (art["first_stage"]["label"][0].startswith("J")) == as_text
 
 
@@ -388,8 +403,10 @@ def test_arms_of_a_trial_are_encoded():
     push = np.select([arm == "letter", arm == "call"], [0.8, 1.4], 0.0)
     took = (push + u + rng.normal(size=1500) > 0.8).astype(int)
     df = pd.DataFrame({"saved": 1.5 * took + u + rng.normal(size=1500), "enrolled": took, "arm": arm})
-    r = _run(df, ["arm"], treatment="enrolled", outcomes=["saved"])
+    art = {}
+    r = _run(df, ["arm"], art=art, treatment="enrolled", outcomes=["saved"])
     assert r.status == "credible", r.reason
+    assert art["instruments"] == ["arm"]  # in the title of the figure
     assert len(r.diagnostics["selected"]) == 2 and r.key_numbers["j_p"] is not None
     # Before: "where arm predicts one standard deviation more of enrolled". Now from the arm with
     # the least of it to the arm with the most.
