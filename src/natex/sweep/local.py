@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy import stats
 
-from natex.sweep.breaks import bin_series, row_scanner, spline_basis
+from natex.sweep.breaks import autocorrelation, bin_series, row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10  # rows
@@ -235,6 +235,17 @@ def _ar(v: np.ndarray, rho: float) -> np.ndarray:
     return out
 
 
+def left_over(X: np.ndarray, y: np.ndarray, weight: np.ndarray) -> float:
+    """Autocorrelation of what the model of a size leaves over, for the error of that size.
+
+    The scan picks its value together with a curve, and what one period shares with the next
+    can be taken for either. So the pick is often too low, and an interval too narrow with it.
+    """
+    r = np.sqrt(weight / weight.mean())
+    A, v = X * r[:, None], y * r
+    return autocorrelation(v - A @ np.linalg.lstsq(A, v, rcond=None)[0], X.shape[1])
+
+
 def _estimate(x, y, c, kind, h, degree, unit=None, weight=None, rho=0.0):
     """(contrast, se, dof, left, right, n_left, n_right) or None."""
     fit = _fit(x, y, c, kind, h, degree, unit, weight, rho)
@@ -346,7 +357,14 @@ def measure(
     ok = np.isfinite(x) & np.isfinite(y)
     if serial:
         b = bin_series(x[ok], split=c)
-        fit = local_fit(b.center, b.mean(y[ok]), c, kind, weight=b.count, rho=rho)
+        ybar = b.mean(y[ok])
+        fit = local_fit(b.center, ybar, c, kind, weight=b.count, rho=rho)
+        if kind == "jump" and np.isfinite(fit.estimate):  # the same window, an honest error
+            u = (b.center - c) / fit.bandwidth
+            m = np.abs(u) < 1
+            own = left_over(_design(u[m], kind, 1)[0], ybar[m], b.count[m])
+            fit = local_fit(b.center, ybar, c, kind, bandwidth=fit.bandwidth, weight=b.count,
+                            rho=own)
     else:
         fit = local_fit(x, y, c, kind, unit=unit)
     if kind == "jump" or not np.isfinite(fit.estimate):

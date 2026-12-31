@@ -766,7 +766,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     if s is None:
         raise ValueError("too few rows of the group or of the others next to the break")
     drift = t.df > 0
-    gap = gap_effect(s, c, t.kind, rho=t.rho, drift=drift)
+    gap = gap_effect(s, c, t.kind, rho=t.rho, drift=drift, own=True)
     reach = float(max(c - s.center[0], s.center[-1] - c))
     estimates = {1.0: gap.estimate}
     for m in (0.4, 0.6, 0.8):

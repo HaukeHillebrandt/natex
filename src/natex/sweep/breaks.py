@@ -203,6 +203,25 @@ def _lag(x: np.ndarray, rho: float) -> np.ndarray:
     return out
 
 
+def autocorrelation(e: np.ndarray, k: int) -> float:
+    """Lag-one autocorrelation of residuals from ``k`` fitted terms, corrected for bias.
+
+    Fitting a mean, a trend and a break pulls the raw estimate down by about
+    (k + (k + 2) rho) / m. An underestimate makes breaks look too good while an
+    overestimate only costs power, so short series get up to one standard
+    error on top, fading out as the series gets longer.
+    """
+    m = e.size
+    total = float(e @ e)
+    if total <= 0:
+        return 0.0
+    room = max(m - k - 2.0, 0.25 * m)
+    rho = (float(e[1:] @ e[:-1]) / total * m + k) / room
+    rho = float(np.clip(rho, 0.0, 0.97))
+    margin = min(1.0, RHO_MARGIN / m) ** 2
+    return float(min(rho + margin * np.sqrt((1.0 - rho**2) / room), 0.97))
+
+
 def s_curves(w: np.ndarray) -> np.ndarray:
     """Logistic curves in the share of rows passed, one per row: every width and centre."""
     mass = (np.cumsum(w) - 0.5 * w) / w.sum()
@@ -456,7 +475,7 @@ class BreakScanner:
         if not self.serial:
             return mean + (v - lagged @ beta) * inflate[:, None] * flips, 0.0
         left = y - design @ beta
-        rho = self._autocorrelation(left[:, 0], design.shape[1] + (broken is not None))
+        rho = autocorrelation(left[:, 0], design.shape[1] + (broken is not None))
         shocks = _lag(left, rho) * inflate[:, None] * flips
         noise = np.empty_like(shocks)
         noise[0] = shocks[0] / np.sqrt(1.0 - rho**2)
@@ -521,24 +540,6 @@ class BreakScanner:
         if excess > 1 + 2 * np.sqrt(2 / left) or noise is not None and self._rho[i] > 0:
             return None
         return replace(z, excess=max(1.0, excess))
-
-    def _autocorrelation(self, e: np.ndarray, k: int) -> float:
-        """Lag-one autocorrelation of residuals from ``k`` fitted terms, corrected for bias.
-
-        Fitting a mean, a trend and a break pulls the raw estimate down by about
-        (k + (k + 2) rho) / m. An underestimate makes breaks look too good while an
-        overestimate only costs power, so short series get up to one standard
-        error on top, fading out as the series gets longer.
-        """
-        m = self.m
-        total = float(e @ e)
-        if total <= 0:
-            return 0.0
-        room = max(m - k - 2.0, 0.25 * m)
-        rho = (float(e[1:] @ e[:-1]) / total * m + k) / room
-        rho = float(np.clip(rho, 0.0, 0.97))
-        margin = min(1.0, RHO_MARGIN / m) ** 2
-        return float(min(rho + margin * np.sqrt((1.0 - rho**2) / room), 0.97))
 
     def _gain(self, y: np.ndarray, kind: str, use: np.ndarray, more=0.0) -> np.ndarray:
         smooth, broken, _, total = self._ssr(y, (kind,), more, use)

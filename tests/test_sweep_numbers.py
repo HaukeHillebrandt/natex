@@ -5,11 +5,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Test as Question
-from natex.sweep.did import GroupSeries, adoption_effect, gap_effect, group_series
+from natex.sweep.did import GroupSeries, adoption_effect, gap_effect, group_break, group_series
 from natex.sweep.findings import examine
-from natex.sweep.local import leave_one_out, local_fit, spread
+from natex.sweep.local import leave_one_out, local_fit, measure, spread
 from natex.sweep.runner import sweep
 
 
@@ -477,6 +478,39 @@ def test_a_period_that_decides_alone_takes_its_noise_from_the_others():
     others = np.delete(y, 25)
     assert beta[1, 0] == pytest.approx(y[25] - others.mean())
     assert se == pytest.approx(others.std(ddof=1), rel=0.05) and dof == 38
+
+
+def test_the_interval_of_a_step_asks_the_data_again_how_much_periods_hang_together():
+    """The scan picks the autocorrelation together with a curve, and a curve explains what is
+    left of one period in the next just as well. With the value it picks, intervals of 95%
+    missed one step in six."""
+    hit = {"its": [], "did": []}
+    for late in (0.5, 0.8):
+        t, c, series = _steps(0.8, 40, late, 80)
+        two, group = np.r_[t, t], np.repeat([1.0, 0.0], t.size)
+        for y in series:
+            rng = np.random.default_rng(0)
+            scan, b = row_scanner(t, serial=True, kinds=("jump",), at=c)
+            picked = scan.scan(b.mean(y), rng, replicas=1)["jump"].rho
+            low, high = measure(t, y, c, "jump", rng, serial=True, rho=picked).ci
+            hit["its"].append(low <= 2 <= high)
+            found = group_break(two, np.r_[y, 0 * y], group, rng, kinds=("jump",), replicas=1, at=c)
+            low, high = found.effect("jump", c).ci
+            hit["did"].append(low <= 2 <= high)
+    assert all(np.mean(h) >= 0.88 for h in hit.values()), {k: np.mean(h) for k, h in hit.items()}
+
+
+def test_a_finding_reports_the_same_size_whatever_the_scan_has_picked():
+    t, c, (y,) = _steps(0.8, 40, 0.5, 1)
+    d = pd.DataFrame({"year": np.r_[t, t] + 1980, "group": np.repeat(["a", "b"], 40),
+                      "y": np.r_[y, 0.3 * np.random.default_rng(5).normal(size=40)]})
+    said = []
+    for picked in (0.0, 0.8):
+        q = Question("did", "year", "y", "jump", "group = a", None, c + 1980, (c + 1980,) * 2,
+                     (c + 1979, c + 1980), 0.0, 0.01, 0.01, picked, 0, 80, 40, 40, None, None,
+                     q_value=0.01)
+        said.append(examine(build_table(d), q, np.random.default_rng(0)).effect)
+    assert said[0].ci == said[1].ci and said[0].estimate == said[1].estimate
 
 
 # ---------------------------------------------------------------------------------------

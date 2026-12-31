@@ -50,7 +50,7 @@ from natex.sweep.breaks import (
     tail_p_value,
     untestable,
 )
-from natex.sweep.local import HeldOut, _wls, halves, local_fit, summarise_halves
+from natex.sweep.local import HeldOut, _wls, halves, left_over, local_fit, summarise_halves
 
 MIN_GROUP = 16
 DID_BINS = 60
@@ -116,7 +116,7 @@ class GroupBreak:
     def effect(self, kind: str, cutoff: float | None = None) -> GroupEffect:
         t = self.tests[kind]
         return gap_effect(self.series, t.cutoff if cutoff is None else cutoff, kind, rho=t.rho,
-                          drift=t.df_smooth > 0)
+                          drift=t.df_smooth > 0, own=True)
 
 
 def _both_in(n1: np.ndarray, n0: np.ndarray, after: np.ndarray) -> np.ndarray:
@@ -329,14 +329,16 @@ def with_rows(r: BreakTest, s: GroupSeries, t: np.ndarray, y: np.ndarray,
 
 
 def gap_effect(
-    s: GroupSeries, c: float, kind: str, *, rho: float = 0.0, drift: bool = True
+    s: GroupSeries, c: float, kind: str, *, rho: float = 0.0, drift: bool = True,
+    own: bool = False,
 ) -> GroupEffect:
     """Size of the break in the gap at a frozen date, with the parallel-trends diagnostics.
 
     Difference-in-differences in the strict sense: only the level (jump) or the
     slope (kink) of the gap may change at ``c``. With ``drift`` a trend the gap
     had anyway is extended over the whole period; without it the gap is assumed
-    flat, the classical parallel-trends model.
+    flat, the classical parallel-trends model. ``rho`` is the autocorrelation of the scan.
+    With ``own`` the size gets one of its own (see ``left_over``), for an honest interval.
     """
     nan = float("nan")
     d, w = s.difference, s.weights
@@ -346,8 +348,9 @@ def gap_effect(
     u = s.center - c
     post = after.astype(float) if kind == "jump" else np.clip(u, 0, None)
     X = np.c_[np.ones(u.size), u, post] if drift else np.c_[np.ones(u.size), post]
-    est, se, p, ci = _gls(X, d, w, rho, X.shape[1] - 1)
-    line = (_gls(X, d, w, rho, 0)[0], _gls(X, d, w, rho, 1)[0] if drift else 0.0)
+    size = left_over(X, d, w) if own else rho
+    est, se, p, ci = _gls(X, d, w, size, X.shape[1] - 1)
+    line = (_gls(X, d, w, size, 0)[0], _gls(X, d, w, size, 1)[0] if drift else 0.0)
     pre = ~after
     slope, _, pre_p, _ = _gls(np.c_[np.ones(pre.sum()), u[pre]], d[pre], w[pre], rho, 1)
     course_p = _gls(np.c_[np.ones(pre.sum()), u[pre], u[pre] ** 2], d[pre], w[pre], rho, 2)[2]
