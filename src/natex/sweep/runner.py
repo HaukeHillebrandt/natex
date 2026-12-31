@@ -42,6 +42,7 @@ from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import (
     LEVEL,
     NATURAL,
+    TWIN,
     Job,
     Relations,
     Test,
@@ -58,6 +59,7 @@ from natex.sweep.findings import (
     RULE,
     SETTLED,
     Finding,
+    _where,
     after_search,
     examine,
     in_step,
@@ -81,6 +83,7 @@ from natex.sweep.refusals import (
     unusable,
 )
 from natex.sweep.trial import assign, perhaps_assigned
+from natex.words import capitalized
 
 CHUNK = 12  # targets per unit of work
 CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
@@ -735,8 +738,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             some = [t for t in some if wanted(t)][:3] + [
                 t for t in some if not wanted(t) and table[t.target].kind == "binary"][:2]
         picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
-    tasks = [("examine", t, g, bool(_schedules(rel, e)))
-             for (e, t), g in zip(picks, rng.spawn(len(picks)))]
+    own = rng.spawn(len(picks))
+    tasks = [("examine", t, g, bool(_schedules(rel, e))) for (e, t), g in zip(picks, own)]
     done = []
     for (e, t), result in zip(picks, _map(table, tasks, workers)):
         if isinstance(result, str):
@@ -798,11 +801,45 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             lead.sentence += (f" That is where {axis} changes its sign."
                               if lead.test.label == "zero" else f" That is one half of {axis}.")
         elif e.given:
-            lead.sentence = f"{lead.sentence} That is the point named in advance: {e.given}."
+            g = next(g for (owner, _), g in zip(picks, own) if owner is e)
+            title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0])
+            lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     return sorted(findings, key=lambda f: (not f.test.clear, GRADES.index(f.grade),
                                            f.test.p_value))[:most]
+
+
+def _named_place(
+    table: ColumnTable, t: Test, given: str, rng: np.random.Generator,
+) -> tuple[str, str]:
+    """How headline and sentence end when somebody named the place.
+
+    A test at a fixed point also feels a break nearby, sometimes with the wrong sign. So a yes is
+    held against all other places before it reads like a confirmation. Where a trend bends is
+    seldom certain, so the range in which it may do so is told."""
+    here, r = f" That is the point named in advance: {given}.", table[t.running]
+    if not t.clear or t.kind == "pile" or t.design not in (*TWIN, "did"):
+        return "", here
+    free = [o for o in run_job(table, Job(t.design, t.running, (t.target,), t.group), rng,
+                               replicas=19) if np.isfinite(o.gain)]
+    best = max(free, key=lambda o: o.gain, default=t)
+    if best.gain > t.gain and not _same_place(best, t):
+        there = f"a {'jump' if best.kind == 'jump' else 'bend'} {_where(r, best)}"
+        if best.gain <= t.gain + CLEARER:
+            return "", f"{here} {capitalized(there)} fits the data at least as well."
+        return f"; {there} fits better", (f" That is the point named in advance ({given}), but "
+                                          f"{there} describes the same data clearly better.")
+    bend = next((o for o in free if t.kind == o.kind == "kink" and _same_place(o, t)), None)
+    if bend is None:
+        return "", here
+    x = np.unique(r.values[np.isfinite(r.values)])
+    x = x[(x > bend.cutoff_ci[0]) & (x <= bend.cutoff_ci[1])]
+    if x.size < 3 or r.show(x[0]) == r.show(x[-1]):
+        return "", here
+    axis = "" if r.kind == "time" else f"{r.key} = "
+    return "", (f"{here} A bend anywhere from {axis}{r.show(x[0])} to {r.show(x[-1])} fits the "
+                "data about as well.")
 
 
 def _schedules(rel: Relations, e: Event) -> list[str]:

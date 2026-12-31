@@ -1402,3 +1402,40 @@ def test_slopes_are_compared_in_the_steps_of_the_sentence():
         assert side.get_ylabel() == unit
         times = 10 if "score" in unit else 1
         assert _level_line(side) == pytest.approx(times * f.evidence["placebo_own"])
+
+
+@pytest.mark.parametrize("design, make, how, place, better", [
+    ("its", _late_rise, dict(targets=["newcomers"]), ("month", "2014-10-01"), "a bend in Jun 2015"),
+    ("rd", lambda: _people().assign(income=lambda d: d.income + 12 * (d.score >= 60)),
+     dict(targets=["income"]), ("score", 58), "a jump at score = 60"),
+    ("did", lambda: _launches(effect=15, n=1500), dict(targets=["weight"], groups=["maker = A"]),
+     ("launched", "2017-04-15"), "a jump in Jun 2017"),
+    ("arrivals", lambda: _entries(effect=0.8), {}, ("registered", "2012-02-01"),
+     "a jump in May 2012")])
+def test_a_named_place_is_not_confirmed_when_another_one_fits_clearly_better(
+        design, make, how, place, better):
+    """A test at a place near a break feels it as well, even with the wrong sign: income drops
+    at 58 because it jumps at 60."""
+    f = sweep(make(), designs=[design], search=False, fdr=1.0, replicas=99,
+              at=[(*place, "a law")], **how).findings[0]
+    assert f.test.clear and f.headline.endswith(f"; {better} fits better"), f.headline
+    assert f.sentence.endswith(f" That is the point named in advance (a law), but {better} "
+                               "describes the same data clearly better."), f.sentence
+
+
+@pytest.mark.parametrize("name", ["rd", "its", "did", "arrivals"])
+def test_a_named_place_is_confirmed_where_the_break_is(name):
+    f = _ask(name, effect=QUESTIONS[name][3]).findings[0]
+    assert "fits better" not in f.headline and " That is the point named in advance: " in f.sentence
+
+
+def test_a_named_date_that_fits_no_better_than_others_is_told_with_their_range():
+    """A slow rise shows that a trend bends, but not in which month."""
+    f = sweep(_late_rise(per_year=45.0), designs=["its"], targets=["newcomers"], search=False,
+              fdr=1.0, replicas=99, at=[("month", "2015-06-01", "a tool")]).findings[0]
+    assert f.test.kind == "kink" and f.test.clear and "fits better" not in f.headline
+    found = re.search(r"That is the point named in advance: a tool\. A bend anywhere from "
+                      r"(\w{3} \d{4}) to (\w{3} \d{4}) fits the data about as well\.$", f.sentence)
+    assert found, f.sentence
+    first, last = pd.to_datetime(list(found.groups()), format="%b %Y")
+    assert first < pd.Timestamp("2015-06-01") <= last and last - first > pd.Timedelta("80D")
