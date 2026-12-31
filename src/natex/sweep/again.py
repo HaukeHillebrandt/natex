@@ -97,15 +97,15 @@ def _stretches(breaks: list[Test]) -> list[Stretch]:
 
 
 def look_again(
-    told: Sequence[Test], doubtful: Sequence[Test], ask: Callable[[list[Job]], list[Test]],
+    told: Sequence[Test], doubtful: Sequence[Test], ask: Callable[[list[Job]], list[list[Test]]],
     rounds: int = ROUNDS,
 ) -> tuple[dict[int, Test], list[Test], list[Test]]:
     """Every further break of the series in which one is known.
 
     ``told`` are the breaks known by now, ``doubtful`` the answers at places fixed in advance that
-    are no yes, or that a break elsewhere may have caused. ``ask`` runs jobs and says which
-    answers are clear. With no ``rounds`` nothing is searched. Returns what has become of the old
-    answers (id -> new one), the new breaks and all new answers.
+    are no yes, or that a break elsewhere may have caused. ``ask`` returns the answers to every
+    job and says which are clear. With no ``rounds`` nothing is searched. Returns what has become
+    of the old answers (id -> new one), the new breaks and all new answers.
     """
     breaks: dict[tuple, list[Test]] = {}
     for t in told:
@@ -114,22 +114,18 @@ def look_again(
     old = {id(t) for t in told}
     asked, answers = set(), []
     for _ in range(rounds):
-        parts = {key: _stretches(mine) for key, mine in breaks.items()}
-        jobs = [Job(t.design, t.running, (t.target,), t.group, t.unit, between=part)
-                for key, some in parts.items() for t in breaks[key][:1]
-                for part in some if (key, part) not in asked]
-        asked |= {(key, part) for key, some in parts.items() for part in some}
-        tests = ask(jobs) if jobs else []
-        answers += tests
-        found: dict[tuple, list[Test]] = {}
-        for t in tests:
-            if t.clear:
-                part = next(p for p in parts[series_of(t)] if p[0] < t.cutoff <= p[1])
-                found.setdefault((series_of(t), part), []).append(t)
+        jobs = {(key, part): Job(t.design, t.running, (t.target,), t.group, t.unit, between=part)
+                for key, mine in breaks.items() for t in mine[:1] for part in _stretches(mine)
+                if (key, part) not in asked}
+        asked |= set(jobs)
+        found = False
+        for (key, _), tests in zip(jobs, ask(list(jobs.values())) if jobs else ()):
+            answers += tests
+            if hits := [t for t in tests if t.clear]:
+                breaks[key] += _best(hits)
+                found = True
         if not found:
             break
-        for (key, _), hits in found.items():
-            breaks[key] += _best(hits)
     now = {id(t): replace(t, between=neighbours(t.cutoff, mine))
            for mine in breaks.values() for t in mine}
     again = {}
@@ -140,14 +136,16 @@ def look_again(
                 job = Job(t.design, t.running, (t.target,), t.group, t.unit, t.cutoff, t.label,
                           named=np.isfinite(t.named), between=part)
                 again[id(t)] = t.kind, job
-    for (i, (kind, _)), t in zip(again.items(), _one_by_one(ask, again)):
-        now[i] = t
+    jobs = list(dict.fromkeys(job for _, job in again.values()))  # one for a jump and a bend
+    said = dict(zip(jobs, ask(jobs) if jobs else ()))
+    for i, (kind, job) in again.items():
+        now[i] = next(t for t in said[job] if t.kind == kind)
     new = [now[id(t)] for mine in breaks.values() for t in mine if id(t) not in old]
     return now, new, answers
 
 
 def other_groups(
-    hits: Iterable[Test], jobs: Iterable[Job], ask: Callable[[list[Job]], list[Test]],
+    hits: Iterable[Test], jobs: Iterable[Job], ask: Callable[[list[Job]], list[list[Test]]],
 ) -> tuple[list[Test], list[Test]]:
     """The breaks of further groups, and all answers on the way there."""
     home = {(j.design, j.running, j.unit, k, g): j for j in jobs if j.design in ("within", "subset")
@@ -168,20 +166,10 @@ def other_groups(
                 left.append(replace(job, targets=(k,), without=tuple(sorted(gone[job, k]))))
             elif groups:
                 left.append(replace(job, targets=(k,), groups=groups))
-        tests = ask(left) if left else []
+        tests = [t for some in (ask(left) if left else ()) for t in some]
         answers += tests
         hits = [t for t in tests if t.clear]
         new += hits
         if not hits:
             break
     return new, answers
-
-
-def _one_by_one(ask, again: dict[int, tuple[str, Job]]) -> list[Test]:
-    """The answers of the kind that is wanted, in the order of the jobs."""
-    jobs = [job for _, job in again.values()]
-    kinds = [kind for kind, _ in again.values()]
-    found = {(t.design, t.running, t.group, t.target, t.kind, t.label, t.between): t
-             for t in ask(list(dict.fromkeys(jobs)))} if jobs else {}
-    return [found[j.design, j.running, j.group, j.targets[0], k, j.label, j.between]
-            for j, k in zip(jobs, kinds)]

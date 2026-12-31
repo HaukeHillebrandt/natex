@@ -252,17 +252,31 @@ def _map(table: ColumnTable, tasks: list, workers: int) -> list:
         return list(pool.map(_work, tasks, chunksize=max(1, len(tasks) // (16 * workers))))
 
 
-def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]:
-    """All answers. What happens inside groups, and what amounts do, is asked last, with generators
-    of its own, so that the other answers are the same with and without these questions."""
-    parts = [replace(j, targets=j.targets[i: i + size])
-             for j in sorted(jobs, key=lambda j: j.design in LATER and 1 + LATER.index(j.design))
-             for size in [CHUNK.get(j.design, 12)] for i in range(0, len(j.targets), size)]
-    inside = sum(j.design in LATER for j in parts)
+def _turn(j: Job) -> int:
+    """What happens inside groups, and what amounts do, is asked last."""
+    return 1 + LATER.index(j.design) if j.design in LATER else 0
+
+
+def _ask(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[list[Test]]:
+    """The answers to every job. The last ones have generators of their own (``LATER``), so that
+    the other answers are the same with and without these questions."""
+    parts = [(i, replace(j, targets=j.targets[k: k + size]))
+             for i, j in sorted(enumerate(jobs), key=lambda job: _turn(job[1]))
+             for size in [CHUNK.get(j.design, 12)] for k in range(0, len(j.targets), size)]
+    inside = sum(j.design in LATER for _, j in parts)
     rngs = rng.spawn(len(parts) - inside)
     rngs += (rngs[0] if rngs else rng).spawn(inside)
-    tasks = [("job", j, g, replicas) for j, g in zip(parts, rngs)]
-    return [t for done in _map(table, tasks, workers) for t in done]
+    tasks = [("job", j, g, replicas) for (_, j), g in zip(parts, rngs)]
+    out: list[list[Test]] = [[] for _ in jobs]
+    for (i, _), done in zip(parts, _map(table, tasks, workers)):
+        out[i] += done
+    return out
+
+
+def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]:
+    """All answers in one list, the late ones at its end."""
+    answers = _ask(table, jobs, rng, replicas, workers)
+    return [t for _, some in sorted(zip(jobs, answers), key=lambda a: _turn(a[0])) for t in some]
 
 
 # ---------------------------------------------------------------------------------------
@@ -354,7 +368,9 @@ def _of_all_rows(t: Test) -> bool:
 
 
 def _question(t: Test) -> tuple:
-    return t.design, t.running, t.group, t.target, t.label
+    """What was asked: a rule or a person can fix several places under one name."""
+    place = None if t.label is None or np.isnan(t.cutoff) else t.cutoff
+    return t.design, t.running, t.group, t.target, t.label, place
 
 
 def _answers_of_no(
@@ -985,8 +1001,10 @@ def sweep(
         return points[min(mine, key=lambda k: abs(k[1] - t.cutoff))]
 
     # is there more than one group that breaks, and more than one break in a series?
-    def ask(jobs: list[Job]) -> list[Test]:
-        return _with_q(_run(table, jobs, rng, replicas, workers), lambda t: "further", level)
+    def ask(jobs: list[Job]) -> list[list[Test]]:
+        answers = _ask(table, jobs, rng, replicas, workers)
+        flat = iter(_with_q([t for some in answers for t in some], lambda t: "further", level))
+        return [[next(flat) for _ in some] for some in answers]
 
     clear = [t for t in searched if t.clear and t.design != "corner"]
     others, asked_again = other_groups(clear, jobs, ask)
@@ -1081,11 +1099,12 @@ def sweep(
         jobs = [i for j in jobs if j.targets for i in in_stretches(j, breaks)]
         follow += jobs
         owner += [e] * len(jobs)
-    linked = _with_q(_run(table, follow, rng, replicas, workers), lambda t: "linked", level)
-    by_place = {(j.design, j.running, j.group, j.label): e for j, e in zip(follow, owner)}
-    for t in sorted(linked, key=lambda t: t.design == "within"):  # what all rows do comes first
+    answers = _ask(table, follow, rng, replicas, workers)
+    linked = _with_q([t for some in answers for t in some], lambda t: "linked", level)
+    whose = [e for e, some in zip(owner, answers) for _ in some]
+    # what all rows do comes first
+    for t, e in sorted(zip(linked, whose), key=lambda told: told[0].design == "within"):
         if t.clear:
-            e = by_place[(t.design, t.running, t.group, t.label)]
             if t.design == "within":
                 if _its_own(table, t, events, 1, rng.spawn(1)[0]) is False:
                     continue
