@@ -59,3 +59,15 @@ def test_states_over_years_are_not_searched_again_as_zones_over_years():
 
     assert panels(df) == [["state", "year"]]
     assert panels(df[["zone", "year", "law", "wage"]]) == [["zone", "year"]]  # better than none
+
+
+def test_a_mostly_empty_column_is_searched_alone():
+    """Together with the others it would cost them the rows in which it is missing."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({name: rng.normal(size=300) for name in ("a", "b", "c", "rare")})
+    df.loc[rng.random(300) < 0.7, "rare"] = np.nan
+    df["t"] = rng.integers(0, 2, 300)
+    data = Dataset(df, DatasetSpec(treatment="t", outcome=None, forcing=["a"], covariates=["a"]))
+    sets = [c.forcing for c in enumerate_role_configs(data, profile(df), "rdd")[0]]
+    assert ["a", "b", "c"] in sets
+    assert [names for names in sets if "rare" in names] == [["rare"]]
