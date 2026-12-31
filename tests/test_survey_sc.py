@@ -53,6 +53,30 @@ def test_every_treated_state_gets_its_own_mix_and_date():
     assert r.diagnostics["treated_units"] == ["s00", "s01", "s02"]
 
 
+def test_a_group_and_a_date_are_a_policy():
+    """The layout of most textbooks: who was treated in one column, and since when in another."""
+    d = _table(starts=(2000, 2000), noise=0.2)
+    d["east"] = d["state"].isin(["s00", "s01"]).astype(int)
+    d["after"] = (d["year"] >= 2000).astype(int)
+    r = run_family(d[["state", "year", "east", "after", "sales"]], "sc")
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["policy"], r.key_numbers["n_treated"]) == ("east (2000)", 2)
+    assert r.key_numbers["effect"] == pytest.approx(5.0, abs=0.6)
+
+
+def test_sixty_shops_in_two_states_are_two_groups():
+    """Whatever else happens in one of the states moves all of its shops, and no mix of shops in
+    the other state can follow that. Counting the shops made it "credible"."""
+    rng, shop, t = np.random.default_rng(2), np.repeat(np.arange(40), 12), np.tile(range(12), 40)
+    first = shop < 15
+    d = pd.DataFrame({"shop": [f"shop{i:02d}" for i in shop], "year": 1990 + t,
+                      "state": np.where(first, "NJ", "PA"), "law": (first & (t >= 6)).astype(int),
+                      "staff": rng.normal(20, 3, 40)[shop] + rng.normal(0, 2, (2, 12))[1 * first, t]
+                      + rng.normal(size=480)})
+    r = run_family(d, "sc")
+    assert r.status == "inconclusive" and "compares two groups only" in r.reason, r.reason
+
+
 def test_two_kinds_of_people_cannot_be_mixed():
     """Interviews with new people: a state's law can be judged, mothers since a reform cannot."""
     d, rng = _table(noise=0.2), np.random.default_rng(0)

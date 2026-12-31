@@ -363,9 +363,13 @@ state or village is searched instead), unless the column is declared as the trea
   unit when one is treated). A history includes how long its unit was seen before and after the
   start: a programme that ran for one year is judged by single years elsewhere, since one year
   moves more than the mean of ten. (With all of their years, every third table without an effect
-  would be "significant" at 5%.) With so few units that chance alone cannot reach 5%, or with
-  only two groups behind the policy, the gap between them has to jump by more than it usually
-  moves in other periods (ten periods or more).
+  would be "significant" at 5%.) A small state also moves more than a large one. If the treated
+  units were clearly more restless than the rest before the start, their own past sets the scale,
+  or, in two waves, how differently they changed. Without that, treated units that move three
+  times as much as the others were "significant" at 5% in .46, .27 and .15 of the tables without
+  an effect (1, 3 and 8 of 26 units); now it is .10, .03 and .05. With so few units that chance
+  alone cannot reach 5%, or with only two groups behind the policy, the gap between them has to
+  jump by more than it usually moves in other periods (ten periods or more).
 * **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for
   everybody turns every trait into a candidate ("women since the reform", "the married since the
   reform"). Those are corrected on their own, or a policy that the table records would be lost
@@ -393,9 +397,12 @@ passed, failed, not computable.
 | null | tested, and a check speaks against it, or a finished search without a find |
 | inconclusive | too few units for any p-value below .05, only two groups, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
 
-Two groups in two periods (houses near an incinerator, injury benefits) give the textbook number
-with the interval that single rows imply, and "inconclusive": whatever else happened to one of
-two groups looks the same.
+Two groups in fewer than ten periods (houses near an incinerator, injury benefits, shops in New
+Jersey and Pennsylvania) give the textbook number with the interval that single rows or shops
+imply, and "inconclusive": whatever else happened to one of two groups looks the same, however many
+shops there are. Counting the shops made .23 of the tables without an effect credible when a state
+moved from visit to visit by .3 of what a single shop does, and .43 at .6. A column that only says
+who was treated ("drug", "placebo") names no places: then every patient counts.
 
 ### 4. Without any recorded policy
 

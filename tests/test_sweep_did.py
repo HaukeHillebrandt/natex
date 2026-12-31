@@ -273,6 +273,28 @@ def test_units_seen_for_a_short_time_are_judged_by_others_over_as_short_a_time(s
     assert np.mean(np.array(p) <= 0.05) <= 0.12 and np.mean(covered) >= 0.85
 
 
+@pytest.mark.parametrize("n_treated,years", [
+    (1, range(2000, 2020)),
+    (3, range(2000, 2020)),
+    (8, (2008, 2014)),  # two waves: only how differently the eight changed can tell
+])
+def test_restless_units_need_a_larger_change(n_treated, years):
+    """A small state moves three times as much from year to year as a large one. Its ordinary
+    movements are rare among those of the others, so between a fifth and a half of such tables
+    without any effect used to be "significant" at 5%."""
+    p, covered = [], []
+    for seed in range(60):
+        d = _panel(effect=0.0, seed=seed, n_units=26, n_treated=n_treated)
+        restless = d["unit"] < f"u{n_treated:02d}"
+        d["y"] += restless * np.random.default_rng(seed).normal(0, 8**0.5, len(d))
+        d = d[d["year"].isin(years)]
+        r = adoption_effect(d["unit"], d["year"], d["policy"], d["y"],
+                            np.random.default_rng(seed), permutations=99)
+        p.append(r.p_value)
+        covered.append(r.ci[0] <= 0.0 <= r.ci[1])
+    assert np.mean(np.array(p) <= 0.05) <= 0.12 and np.mean(covered) >= 0.85
+
+
 def test_unbalanced_panels_and_policies_that_switch_off():
     df = _panel()
     keep = np.random.default_rng(3).random(len(df)) < 0.8

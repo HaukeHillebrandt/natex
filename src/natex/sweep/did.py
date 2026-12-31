@@ -22,6 +22,8 @@
                      each unit's autocorrelation intact and works with a single
                      treated unit. A history includes when its unit was seen: a
                      programme of one year is judged by single years of others.
+                     Changes are measured by how restless their units are: a small
+                     state moves more from year to year than a large one.
 
 ``two_periods``      Two groups, before and after: the textbook case. Did one group
                      change by more than the other?
@@ -635,6 +637,32 @@ def _column_means(v: np.ndarray) -> np.ndarray:
         return np.where(n > 0, np.nansum(v, axis=0) / n, np.nan)
 
 
+def _stray(filled, before, after, who) -> np.ndarray:
+    """How far the mean change of the units with the policy lies from that of the others by
+    chance alone. Vectorised over leading dimensions.
+
+    All units count as equally restless, unless those with the policy were clearly more so
+    before it started (5% level). Then their own past counts, or, if each was seen only once
+    before, how much their changes differ from each other.
+    """
+    def average(x, units):
+        return np.where(units, x, 0.0).sum(axis=-1) / units.sum(axis=-1)
+
+    n_before, n_after = before.sum(axis=-1), after.sum(axis=-1)
+    n1, n0 = who.sum(axis=-1), (~who).sum(axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        own = np.where(before, filled**2, 0.0).sum(axis=-1) / (n_before - 1)
+        usual, mine = (average(own, units & (n_before > 1)) for units in (n_before > 0, who))
+        df = np.where(who, n_before - 1, 0).sum(axis=-1)
+        change = np.where(after, filled, 0.0).sum(axis=-1) / n_after
+        apart = average((change - average(change, who)[..., None]) ** 2, who) * n1 / (n1 - 1)
+        mine = np.where(df > 0, mine, apart / average(1 / n_before + 1 / n_after, who))
+        df = np.maximum(np.where(df > 0, df, n1 - 1), 1)
+        unsure = (stats.t.ppf(0.975, df) / stats.norm.ppf(0.975)) ** 2  # few periods tell little
+        mine = np.where(mine > usual * stats.chi2.ppf(0.95, df) / df, mine * unsure, usual)
+        return np.sqrt(mine / n1 + np.where(n0 > 0, usual / n0, 0.0))
+
+
 def adoption_effect(
     unit, time, policy, outcome, rng: np.random.Generator, *, permutations: int = 299
 ) -> AdoptionEffect:
@@ -670,7 +698,8 @@ def adoption_effect(
     index = np.arange(periods.size, dtype=float)
 
     def summarise(Y: np.ndarray, first: np.ndarray, seen: np.ndarray):
-        """ATT and pre-adoption drift of the gap; vectorised over leading dimensions."""
+        """ATT, pre-adoption drift of the gap and how far chance alone moves both; vectorised
+        over leading dimensions."""
         gap, on = _gaps(Y, seen, first, periods)
         who = np.isfinite(first)
         start = np.searchsorted(periods, np.where(who, first, periods[0]))
@@ -685,9 +714,9 @@ def adoption_effect(
             x = (k - ((k * pre).sum(axis=(-2, -1)) / n_pre)[..., None, None]) * pre
             sxx = (x**2).sum(axis=(-2, -1))
             slope = np.where(sxx > 0, (x * filled).sum(axis=(-2, -1)) / sxx, np.nan)
-        return att, slope, gap, k, who
+        return att, slope, _stray(filled, ok & ~on, cells, who), gap, k, who
 
-    att, slope, gap, k, who = summarise(Y, first, seen)
+    att, slope, stray, gap, k, who = summarise(Y, first, seen)
     att, slope = float(att), float(slope)
     if not np.isfinite(att):
         return _no_adoption("no treated period has an untreated comparison")
@@ -706,6 +735,12 @@ def adoption_effect(
         given = np.array([rng.permutation(here) for _ in range(permutations)])
     entry, last = (np.where(treated, [periods[row][k] for row in seen], away)
                    for k, away in ((0, -np.inf), (-1, np.inf)))  # each was seen at least once
+
+    def as_restless(others: np.ndarray) -> np.ndarray:
+        """What turns the changes of other units into those of units as restless as ours."""
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where((others > 0) & (stray > 0), stray / others, 1.0)
+
     fits = []
     for g in np.array_split(given, max(1, int(np.ceil(given.size * periods.size / 2e6)))):
         f, use = first[g], seen & (periods <= last[g][..., None])
@@ -715,11 +750,12 @@ def adoption_effect(
         ok = np.all(np.any(use & before, axis=-1) | ~np.isfinite(f), axis=-1)
         if ok.any():
             f, use = f[ok], use[ok]
-            fits.append((summarise(Y, f, use)[:2], summarise(Y - effect, f, use)[0]))
+            a, b, usual = summarise(Y, f, use)[:3]
+            c, _, clean = summarise(Y - effect, f, use)[:3]
+            fits.append((a * as_restless(usual), b * as_restless(usual), c * as_restless(clean)))
     if not fits:
         return _no_adoption("too few units to re-assign the policy")
-    placebo, slopes = (np.concatenate([f[0][i] for f in fits]) for i in (0, 1))
-    noise = np.concatenate([f[1] for f in fits])
+    placebo, slopes, noise = (np.concatenate(x) for x in zip(*fits, strict=True))
     ok = np.isfinite(placebo) & np.isfinite(noise)
     placebo, noise, slopes = placebo[ok], noise[ok], slopes[ok]
     if placebo.size < 9:
