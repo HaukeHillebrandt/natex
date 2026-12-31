@@ -197,18 +197,32 @@ def cut_words(r: Variable, t: Test) -> str:
         return r.show(t.cutoff)
     if t.kind == "pile":  # one of the round values that were tried, or named
         return value_text(natural(r, t.cutoff))
+    if t.design == "density":  # rows that pile up name the value themselves
+        pile = _pile(r.values[np.isfinite(r.values)], t.gap)
+        if pile is not None:
+            return format_number(10.0**pile if r.transform == "log10" else pile)
+    return value_text(_roundest(r, t))
+
+
+def _roundest(r: Variable, t: Test) -> float:
+    """The round number that the data allow as the cutoff, in the units of the table."""
     x = r.values[np.isfinite(r.values)]
     near = 0.015 * float(np.subtract(*np.quantile(x, [0.99, 0.01])))
     lo = min(max(t.cutoff_ci[0], t.cutoff - near), t.gap[0])
     hi = max(min(t.cutoff_ci[1], t.cutoff + near), t.gap[1])
     if r.transform == "log10":
         lo, hi = 10.0**lo, 10.0**hi
-    if t.design == "density":  # rows that pile up name the value themselves
-        pile = _pile(x, t.gap)
-        if pile is not None:
-            return format_number(10.0**pile if r.transform == "log10" else pile)
     # the last value on the left side is not the threshold itself, except next to a notch
-    return value_text(round_number_in(lo, hi, above=t.design != "density"))
+    return round_number_in(lo, hi, above=t.design != "density")
+
+
+def cut_place(r: Variable, t: Test) -> float:
+    """Where a figure draws the cutoff: at the number that names it, if no row lies between."""
+    if r.kind == "time":
+        return t.cutoff
+    named = _roundest(r, t)
+    named = np.log10(named) if r.transform == "log10" else named
+    return float(named) if t.gap[0] < named <= t.gap[1] else t.cutoff
 
 
 def _pile(x: np.ndarray, gap: tuple[float, float]) -> float | None:

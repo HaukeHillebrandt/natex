@@ -176,6 +176,28 @@ def test_answers_of_a_dozen_people_seldom_look_clear():
     assert clear <= 1
 
 
+def test_yes_and_no_can_change_places():
+    """The error of a share was that of a share only when the first row said no."""
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(-1, 1, 60)
+        y = (rng.random(60) < np.where(x > 0, 0.95, 0.5)).astype(float)
+        yes, no = local_fit(x, y, 0.0, "jump"), local_fit(x, 1 - y, 0.0, "jump")
+        assert no.estimate == pytest.approx(-yes.estimate) and no.se == pytest.approx(yes.se)
+        assert no.robust_p == pytest.approx(yes.robust_p)
+
+
+@pytest.mark.parametrize("level", [0.0, 1.0, 1 / 3, 5.3, 1e6])
+def test_an_outcome_that_is_constant_around_the_cutoff_has_no_effect(level):
+    """Rounding errors of the size 1e-16 were an "effect" with p = 0.0001 in every second table."""
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(-1, 1, 400)
+        y = level + np.where(np.abs(x) < 0.6, 0, rng.normal(size=400))
+        fit = local_fit(x, y, 0.0, "jump", bandwidth=0.5)
+        assert fit.estimate == 0 and np.isnan(fit.p_value) and "does not vary" in fit.reason
+
+
 def test_a_side_that_rests_on_too_few_units_has_no_error():
     """Three schools above the cutoff: a bent line runs through all three of them, so nothing
     is left to tell how far off it is. That used to count as no error at all."""

@@ -37,7 +37,15 @@ from natex.report.style import (
 )
 from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.findings import Finding, cut_words, name_of, policy_words, step_name, who
+from natex.sweep.findings import (
+    Finding,
+    cut_place,
+    cut_words,
+    name_of,
+    policy_words,
+    step_name,
+    who,
+)
 from natex.words import tick_text
 
 DPI = 200
@@ -199,15 +207,19 @@ def _draw_along(plt, table, f: Finding):
     fig, (_, side) = _draw_break(
         plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
         title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
-        jump=t.kind == "jump")
+        jump=t.kind == "jump", place=cut_place(r, t))
     if t.kind == "kink":
         _placebo_panel(side, f, "slope change")
     return fig
 
 
 def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
-                method: str, cut: str, rows: str, jump: bool = True):
-    """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff."""
+                method: str, cut: str, rows: str, jump: bool = True, place: float | None = None):
+    """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff.
+
+    ``cutoff`` is where the lines were fitted, the first row on the right side; ``place`` is
+    where the cutoff is drawn, such as at 21 when that row is 21.04 years old.
+    """
     x, y, c, h = r.values, v.values, cutoff, width
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
@@ -221,8 +233,9 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     what = f"every dot is one of the {rows}" if np.all(b.count == 1) else (
         f"dots are averages of {rows}")
     fig, (ax, side) = canvas(plt, title, f"{method} · {x.size:,} {rows} · {what}")
-    left_x = np.linspace(max(c - h, x.min()), c, 50)
-    right_x = np.linspace(c, min(c + h, x.max()), 50)
+    place = c if place is None else place
+    left_x = np.linspace(max(c - h, x.min()), place, 50)
+    right_x = np.linspace(place, min(c + h, x.max()), 50)
     left_y, right_y = _on(lines[0], left_x - c), _on(lines[1], right_x - c)
     if not binary and not single:
         order = np.argsort(x, kind="stable")[thin(np.arange(x.size), 2500).astype(int)]
@@ -234,7 +247,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
         dots(ax, center[m], mean[m], color)
     ax.plot(left_x, left_y, color=SIDES[0], linewidth=2.4, zorder=4, solid_capstyle="round")
     ax.plot(right_x, right_y, color=SIDES[1], linewidth=2.4, zorder=4, solid_capstyle="round")
-    cut_line(ax, c, cut)
+    cut_line(ax, place, cut)
     ax.set_ylim(*limits(mean if binary or single else y, mean, left_y, right_y, share=binary))
     pad = 0.02 * np.ptp(x)
     lo, hi = (x.min(), x.max()) if r.kind == "time" else np.quantile(x, [0.002, 0.998])

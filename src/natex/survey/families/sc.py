@@ -261,6 +261,7 @@ def run_sc(
     # two states, or mothers and others: nothing could be mixed
     mixable = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
     policies = [p for p in mixable if not p.trait] or mixable
+    diagnostics["caveats"] += r.notes
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
@@ -276,9 +277,12 @@ def run_sc(
             f"{any_of([p.name for p in r.policies])} compares two groups only, and a mix needs "
             "several without the policy"), diagnostics=diagnostics)
     if not policies:
-        return FamilyResult("sc", "needs_input", (
-            "no column records which units took something up and when; name a treated unit and "
-            "the date (treated_unit, t0)"), diagnostics=diagnostics)
+        missing = [words for words, known in (
+            ("a treated unit (treated_unit)", declared.treated_unit), ("the date (t0)", declared.t0))
+            if known is None]
+        return FamilyResult("sc", "needs_input", "; ".join((
+            "no column records which units took something up and when", *r.notes,
+            *([f"name {' and '.join(missing)}"] if missing else []))), diagnostics=diagnostics)
     clean, caveats = separated(policies, df, s.t)
     table, results = setting_table(df, s, clean), []
     for p in clean:

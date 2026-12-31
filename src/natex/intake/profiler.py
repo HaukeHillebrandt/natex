@@ -246,15 +246,18 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
 
 def _by_date(numbers: dict[str, np.ndarray], clocks: list[str]) -> dict[str, str]:
     """The numbers of which all rows with the same date have the same one -> the first such
-    clock. Rows that agree by luck do not count: the chance is below 1 in 1,000."""
+    clock. Rows that agree by luck do not count: the chance is below 1 in 1,000. Nor do rows
+    without a date: only who got a grant has a year of it."""
     out: dict[str, str] = {}
     frame = pd.DataFrame({name: x for name, x in numbers.items() if name not in clocks})
     for clock in clocks if frame.size else ():
-        dates = frame.groupby(numbers[clock])
+        known = np.isfinite(numbers[clock])
+        dated = frame[known]
+        dates = dated.groupby(numbers[clock][known])
         rows = dates.count()
         alike = ((dates.max() == dates.min()) | (rows == 0)).all()
         for name in alike.index[alike].difference(list(out)):
-            usual = frame[name].value_counts(normalize=True).max()
+            usual = dated[name].value_counts(normalize=True).max()
             if usual < 1 and usual ** (rows[name] - 1).clip(lower=0).sum() < 0.001:
                 out[name] = clock
     return out

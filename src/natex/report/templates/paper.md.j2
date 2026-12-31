@@ -68,18 +68,18 @@ Verdict on discontinuities: **{{ verdict.status }}**: {{ verdict.reason }}.
 {% endif %}
 ### Discovery scan
 
-| configuration | source | status | max LLR | MC p-value | discoveries | verdict |
+| configuration | source | status | max LLR | p-value | discoveries | verdict |
 |---|---|---|---|---|---|---|
 {% for row in discovery_rows %}
 | {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} | {{ row.verdict }} |
 {% endfor %}
 
-All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
+{{ p_note }}
 {% if best %}
 
 ### Best configuration — {{ best.label }}
 
-* Max LLR = {{ best.llr }}; MC p-value = {{ best.p_value }}.
+* Max LLR = {{ best.llr }}; p-value = {{ best.p_value }}.
 {% if best.design == "rdd" %}
 * Cutoff center (raw forcing coordinates): {{ best.center }}.
 * Forcing-variable influence (|normal| components): {{ best.forcing_influence }}.
@@ -126,9 +126,15 @@ estimated (discovery and validation ran outcome-blind).
 
 {% if validation %}
 {% if validation.design == "rdd" %}
+{% if validation.by_rank %}
 The scan max-LLR was calibrated by randomization against fitted-null replicas
 (+1-rank Monte Carlo p = {{ validation.p_value }}; a parametric bootstrap, never an
-exact test — audit item 1). Local intercept-continuity placebo tests over the
+exact test — audit item 1).
+{% else %}
+The best place has p = {{ validation.p_text }}
+(where it comes from is said below the scans; never an exact test — audit item 1).
+{% endif %}
+Local intercept-continuity placebo tests over the
 remaining covariates: {{ validation.placebo }}, Holm-corrected p = {{ validation.placebo_holm }}.
 The density falsification test on the signed distance along the frozen discovered
 normal gives p = {{ validation.density_p }}; it is valid only for the frozen discovered

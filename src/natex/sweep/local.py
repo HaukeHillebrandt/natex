@@ -106,8 +106,8 @@ def leave_one_out(
     some unit. An observation is a row, all rows of one ``unit``, or the average at one running
     value ``u`` (see ``_repeats``). The spread of the changes is the jackknife error (HC3 and
     CR3). Unlike HC1 and CR1 it stays large enough when few observations carry the fit, and at
-    a cutoff (``u`` = 0) the ones next to it do. ``shares`` gives yes/no columns the spread of
-    a share, which is not zero on a side where everybody says no.
+    a cutoff (``u`` = 0) the ones next to it do. ``shares`` says that ``Y`` is yes (1) or no (0)
+    and gives it the spread of a share, which is not zero on a side where everybody says no.
 
     With 14 rows on one side of a cutoff and 600 on the other, the error of a jump is that of
     the 14. So the side with fewer observations gives the degrees of freedom.
@@ -134,7 +134,7 @@ def leave_one_out(
             return leave_one_out(X[first], X[first] @ beta + mean, w[first] * size, u[first])
     pull = Xw @ inverse
     own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 0.05, None)[:, None]
-    if shares and ((Y == 0) | (Y == 1)).all():
+    if shares:
         share = X @ beta
         for side in sides:
             size = w[side].sum() ** 2 / (w[side] ** 2).sum()  # rows that count there, about
@@ -165,9 +165,9 @@ def spread(change: np.ndarray) -> np.ndarray:
     return change.T @ change * (len(change) - 1) / len(change)
 
 
-def _wls(X, y, w, u=None, unit=None):
+def _wls(X, y, w, u=None, unit=None, shares=False):
     """(coefficients, covariance, degrees of freedom) for one outcome; None when impossible."""
-    fit = leave_one_out(X, y[:, None], w, u, unit, shares=u is not None)
+    fit = leave_one_out(X, y[:, None], w, u, unit, shares)
     return None if fit is None else (fit[0][:, 0], spread(fit[1][:, :, 0]), fit[2])
 
 
@@ -183,13 +183,20 @@ def _fit(x, y, c, kind, h, degree, unit, weight, rho):
     if u.size == 0:
         return None
     X, j = _design(u, kind, degree)
+    shares = weight is None and bool(((v == 0) | (v == 1)).all() and np.ptp(v) > 0)
+    # taken off, so that rounding errors of a constant do not look like scatter
+    first = 0.0 if shares else v[0]
+    v = v - first
     if weight is None:
-        fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m))
+        fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m), shares)
     else:  # an ordered series: flat kernel, AR(1) errors
         r = np.sqrt(weight[m] / weight[m].mean())
         A, v = _ar(X * r[:, None], rho), _ar(v * r, rho)
         fit = _wls(A, v, np.ones(v.size))
-    return None if fit is None else (u, j, *fit)
+    if fit is None:
+        return None
+    fit[0][0] += first
+    return (u, j, *fit)
 
 
 def _ar(v: np.ndarray, rho: float) -> np.ndarray:

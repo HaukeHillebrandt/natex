@@ -29,9 +29,11 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, partial
+from math import comb
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from natex.data.levels import one_of
 from natex.data.parse import dates_to_decimal_years, decimal_year_to_date, name_words
@@ -70,6 +72,14 @@ class Policy:
         """First period with the policy per unit (inf: never), units left out excluded."""
         return _starts(unit, time, self.on)
 
+    def starts_in(self, date: float, unit: np.ndarray, time: np.ndarray) -> bool:
+        """Does it start somewhere in the period of this date, or in the next one if the date
+        lies between two?"""
+        last = time[time <= date].max(initial=-np.inf)
+        following = time[time >= date].min(initial=np.inf)
+        return bool(np.isfinite(following - last)
+                    and self.dates(unit, time).between(last, following).any())
+
 
 @dataclass
 class Reading:
@@ -78,12 +88,14 @@ class Reading:
     policies: list[Policy] = field(default_factory=list)
     groups: list[str] = field(default_factory=list)  # fixed yes/no columns: who, but not when
     everyone: dict[str, float] = field(default_factory=dict)  # changed for all at that date
+    common: dict[str, np.ndarray] = field(default_factory=dict)  # all such columns, 1 once changed
     take_up: list[str] = field(default_factory=list)  # differs within units, or on and off
     answers: list[str] = field(default_factory=list)  # yes/no, from new people every period
     one_of: dict[str, set[str]] = field(default_factory=dict)  # yes/no column -> its alternatives
     cut_from: dict[str, set[str]] = field(default_factory=dict)  # "under 25" -> age
     roles: dict[str, str] = field(default_factory=dict)  # column -> what it was read as
     combined: dict[str, np.ndarray] = field(default_factory=dict)  # units made of two columns
+    notes: list[str] = field(default_factory=list)  # what was declared and is not in the table
 
 
 def smallest_p(dates: pd.Series) -> float:
@@ -325,14 +337,24 @@ def _together(fine: np.ndarray, coarse: np.ndarray, t: np.ndarray, own: np.ndarr
 
 
 def _decisions(fine: np.ndarray, coarse: np.ndarray, t: np.ndarray, own: np.ndarray) -> int:
-    """How often it was decided, if treated units of the same group always start together
-    although dates differ between groups; else 0. A state's law may cover its young only."""
-    rows = (fine >= 0) & (coarse >= 0) & np.isfinite(t) & (own == 1)
-    d = pd.DataFrame({"u": fine[rows], "g": coarse[rows], "t": t[rows]}).sort_values("t")
-    d = d.groupby("u").first()
-    dates, n = d.groupby("g")["t"].nunique(), d["t"].nunique()
-    alike = (dates == 1).mean() >= 1 - STRAY if len(dates) else False
-    return len(dates) if alike and 3 <= n < len(dates) <= len(d) / 2 else 0
+    """How often it was decided, if groups decided for some of their units; else 0. A state's
+    law may cover its young only.
+
+    Treated units of the same group then always start together. That says something if dates
+    differ between groups, or if far fewer groups have treated units than chance would pick
+    (1% level).
+    """
+    ok = (fine >= 0) & (coarse >= 0) & np.isfinite(t) & np.isfinite(own)
+    d = pd.DataFrame({"u": fine[ok], "g": coarse[ok], "t": np.where(own[ok] == 1, t[ok], np.inf)})
+    d = d.sort_values("t").groupby("u").first()
+    treated = np.isfinite(d["t"])
+    dates, n = d[treated].groupby("g")["t"].nunique(), d["t"][treated].nunique()
+    if (not len(dates) or len(dates) > treated.sum() / 2
+            or (dates == 1).mean() < 1 - STRAY):
+        return 0
+    few = (len(dates) <= d["g"].nunique() / 2
+           and stats.chi2_contingency(pd.crosstab(d["g"], treated))[1] < 0.01)
+    return len(dates) if 3 <= n < len(dates) or few else 0
 
 
 def _oddballs(changed: np.ndarray, clean: np.ndarray) -> bool:
@@ -721,7 +743,7 @@ def _names_arms(x: pd.Series) -> bool:
 def read_policies(
     df: pd.DataFrame, t: np.ndarray, units: Sequence[str], wanted: Collection[str], *,
     flags: Collection[str] = (), numbers: Collection[str] = (), named: Collection[str] = (),
-    levels: Collection[str] = (), keep_units: bool = False,
+    levels: Collection[str] = (), keep_units: bool = False, date: float | None = None,
     show: Callable[[float], str] | None = None,
 ) -> Reading:
     """Read every policy recorded in the ``wanted`` columns of ``df``.
@@ -733,7 +755,8 @@ def read_policies(
     ``named`` are columns that somebody called a treatment. ``levels`` are columns that
     become a unit only if a policy turns out to be decided by their values, such as the
     number of a state. With ``keep_units`` such a policy stays with its unit and only
-    names the column (``Policy.shared``). ``show`` tells a period in words.
+    names the column (``Policy.shared``). ``date`` is a date somebody declared, for a group
+    whose column does not say when. ``show`` tells a period in words.
     """
     out, show = Reading(), show or partial(show_time, dated=is_date(t))
     order = [*units, *(c for c in levels if c not in units)]
@@ -807,31 +830,47 @@ def read_policies(
     ) -> tuple[str, list, tuple[str, int] | None]:
         """The same if groups decided, but only for some of their units: states for their young.
 
-        The unit is then "state and young" if a column tells who is covered.
+        The unit is then "state and young" if a column tells who is covered, else "part of
+        state": all units with the policy in one state, and the rest of it. With too few groups
+        for any test (treated states in one of four regions) the group is only named.
         """
-        own = ids[unit]
-        on = np.where(np.isin(own, own[found[0][1] == 1]), found[0][1], np.nan)  # treated units
+        own, on = ids[unit], found[0][1]
         group, n = next(
             ((u, n) for u in coarsest_first if ids[u].max() < own.max()
              and (n := _decisions(own, ids[u], t, on)) and not _only_dates(df[u], ids[u], t, on)),
             (None, 0))
         if group is None:
             return unit, found, None
-        for part in () if keep_units else (*coarsest_first, *yes_no):
-            if part in (group, unit, *skip) or (part in yes_no and part in out.roles):
-                continue
-            i = ids[part] if part in ids else np.nan_to_num(yes_no[part], nan=-1).astype(int)
+        if keep_units or comb(int(ids[group].max()) + 1 + n, n) < 20:
+            return unit, found, (group, n)
+
+        def cells(i: np.ndarray) -> np.ndarray:
+            """A number for every combination of a group and a value of ``i``."""
             both = np.where((ids[group] >= 0) & (i >= 0), ids[group] * (i.max() + 1) + i, -1)
             both[both >= 0] = np.unique(both[both >= 0], return_inverse=True)[1]
+            return both
+
+        def as_unit(name: str, both: np.ndarray, words: list[str]) -> tuple:
+            ids[name], out.combined[name] = both, np.where(both < 0, None, words)
+            return name, read(both), None
+
+        for part in (*coarsest_first, *yes_no):
+            if part in (group, unit, *skip) or (part in yes_no and part in out.roles):
+                continue
+            both = cells(ids[part] if part in ids
+                         else np.nan_to_num(yes_no[part], nan=-1).astype(int))
             if both.max() < own.max() and (now := read(both)) and _together(
-                    own, both, t, found[0][1], now[0][1]):
-                name = f"{group} and {part}"
-                ids[name] = both
-                out.combined[name] = np.array(
-                    [None if k < 0 else f"{plain(a)} and {plain(b)}"
-                     for k, a, b in zip(both, df[group], df[part], strict=True)], dtype=object)
-                return name, now, None
-        return unit, found, (group, n)
+                    own, both, t, on, now[0][1]):
+                return as_unit(f"{group} and {part}", both, [
+                    f"{plain(a)} and {plain(b)}" for a, b in zip(df[group], df[part], strict=True)])
+        covered, k, name = np.isin(own, own[on == 1]), 1, f"part of {group}"
+        rest = np.isin(ids[group], ids[group][covered]) & ~covered
+        both = cells(np.where(own < 0, -1, rest))
+        while not np.array_equal(ids.get(name, both), both):  # that of another policy
+            k += 1
+            name = f"part of {group} ({k})"
+        return as_unit(name, both, [
+            "rest of " * int(r) + plain(a) for r, a in zip(rest, df[group], strict=True)])
 
     def switches(p: np.ndarray) -> Callable[[np.ndarray], list]:
         """Reads a yes/no column: [("end of" or "", on, units left out)]."""
@@ -935,10 +974,14 @@ def read_policies(
     for c in fixed:
         out.roles[c] = "a fixed group: says who, but not when"
     known = {float(d) for p in out.policies for d in p.dates(ids[p.unit], t)}
+    out.common = {c: lasts for c, (_, lasts) in dates.items()}
     open_dates = {c: when for c, when in dates.items() if when[0] not in known}
+    if date is not None and not any(p.starts_in(date, ids[p.unit], t) for p in out.policies):
+        date = float(t[t >= date].min(initial=np.inf))
+        open_dates["the declared date"] = date, (t >= date).astype(float)
     periods = np.unique(t[np.isfinite(t)])
     treated = [c for c in fixed if c in named or _names_a_treatment(c)]
-    two_waves = not dates and periods.size == 2 and not out.policies
+    two_waves = not open_dates and periods.size == 2 and not out.policies
     if two_waves:  # then "after" is the later one, for a group known to be treated
         open_dates["the later wave"] = float(periods[1]), (t == periods[1]).astype(float)
     before = len(out.policies)

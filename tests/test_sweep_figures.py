@@ -1,9 +1,12 @@
 """Every design has a lead figure that shows the break, drawn from the finding's own numbers."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep.findings import cut_place
 from natex.sweep.runner import sweep
 
 pytest.importorskip("matplotlib", reason="needs natex-discovery[plot]")
@@ -128,3 +131,17 @@ def test_differences_are_shown_in_a_unit_that_can_be_read(scale, kind, limits, u
                 <= limits[1]] == shown
     finally:
         plt.close(fig)
+
+
+def test_the_line_is_drawn_at_the_number_that_names_it():
+    """The legal drinking age of 21 was drawn at 21.04, the age of the first row above it."""
+    age = np.linspace(19.04, 22.96, 48)
+    first = age[age >= 21][0]
+    df = pd.DataFrame({"age": age, "deaths": 90 + 9 * (age >= 21) - 2 * (age - 19)
+                       + np.random.default_rng(0).normal(0, 1, 48)})
+    out = sweep(df, rng=np.random.default_rng(0), replicas=99, at=[("age", 21, "legal age")])
+    f = out.findings[0]
+    assert f.test.cutoff == pytest.approx(first) and first > 21
+    assert cut_place(out.table["age"], f.test) == 21
+    # with rows in between the line stays where the two sides meet
+    assert cut_place(out.table["age"], replace(f.test, gap=(21.02, first))) == first
