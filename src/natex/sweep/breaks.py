@@ -345,26 +345,27 @@ class BreakScanner:
         return self.m + (0.0 if self._inside is None else self._inside.weight)
 
     def _ssr(self, y: np.ndarray, kinds: tuple[str, ...] | None = None,
-             more: float | np.ndarray = 0.0):
+             more: float | np.ndarray = 0.0, use: np.ndarray | None = None):
         """Residual sums of squares of every model with and without its best break.
 
-        ``more`` is what the scatter inside the positions adds, a number per column of y."""
+        ``more`` is what the scatter inside the positions adds, a number per column of y.
+        Models that are not in ``use`` are left out: infinity."""
         kinds = self.kinds if kinds is None else kinds
         b = y.shape[1]
         shape = (len(self.models), b)
-        smooth = np.empty(shape)
-        broken = {k: np.empty(shape) for k in kinds}
-        where = {k: np.empty(shape, dtype=int) for k in kinds}
+        smooth = np.full(shape, np.inf)
+        broken = {k: np.full(shape, np.inf) for k in kinds}
+        where = {k: np.zeros(shape, dtype=int) for k in kinds}
         lagged = {rho: _lag(y, rho) for rho in set(self._rho.tolist())}
         total = {rho: (v**2).sum(axis=0) for rho, v in lagged.items()}
         cols = np.arange(b)
         for i, mod in enumerate(self.models):
+            if use is not None and not use[i]:
+                continue
             v = lagged[mod.rho]
             smooth[i] = total[mod.rho] - ((mod.q.T @ v) ** 2).sum(axis=0)
             if mod.bends is not None:  # an S-curve is an alternative to a break, never both
                 smooth[i] -= ((mod.bends @ v) ** 2).max(axis=0)
-                for kind in kinds:
-                    broken[kind][i], where[kind][i] = np.inf, 0
                 continue
             for kind in kinds:
                 g = (mod.breaks[kind] @ v) ** 2
@@ -524,7 +525,7 @@ class BreakScanner:
         return float(min(rho + margin * np.sqrt((1.0 - rho**2) / room), 0.97))
 
     def _gain(self, y: np.ndarray, kind: str, use: np.ndarray, more=0.0) -> np.ndarray:
-        smooth, broken, _, total = self._ssr(y, (kind,), more)
+        smooth, broken, _, total = self._ssr(y, (kind,), more, use)
         best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
 
