@@ -235,6 +235,38 @@ def test_diverging_pre_trends_are_reported_as_such():
     assert r.pretrend_p < 0.05
 
 
+@pytest.mark.parametrize("starts", [(12,), (6, 9, 12, 15)])
+def test_a_drift_before_is_told_in_full(starts):
+    """Units that adopt take part in the fit until then, which hid a third to a half of their
+    drift: with .1 per year and no effect at all, 16 of 60 tables were credible, now 6."""
+    runs = []
+    for seed in range(6):
+        df = _panel(effect=0.0, trend=0.3, starts=starts, seed=seed)
+        runs.append(adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                                    np.random.default_rng(seed), permutations=19))
+    assert abs(np.mean([r.drift for r in runs]) / np.mean([r.estimate for r in runs]) - 1) < 0.15
+
+
+def test_early_adopters_are_compared_with_late_ones_if_everybody_adopts():
+    """The fit absorbs a steady drift that all share, so its slope was 0 up to rounding, and the
+    rank of rounding errors decided: four of six tables were "already drifting away before"."""
+    starts, drifting, effects, added = np.arange(5, 17), [], [], []
+    for faster in (0.0, 0.1):  # how much more those rise per year who start a year earlier
+        for seed in range(8):
+            df = _panel(effect=3.0, n_treated=30, starts=starts, seed=seed)
+            start = df["unit"].map(df[df["policy"] == 1].groupby("unit")["year"].min())
+            df["y"] += faster * (2010 - start) * (df["year"] - 2000)
+            r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
+                                np.random.default_rng(seed), permutations=99)
+            drifting.append(r.pretrend_p <= 0.05)
+            effects.append(r.estimate)
+            added.append(r.drift)  # what the drift adds to the estimate
+            assert r.n_control == 0
+    assert np.abs(np.array(effects[:8]) - 3).max() < 0.6 and min(effects[8:]) > 4.5
+    assert np.abs(np.subtract(effects, added) - 3).max() < 1
+    assert sum(drifting[:8]) <= 1 and sum(drifting[8:]) >= 7
+
+
 def test_pure_noise_panels_do_not_produce_effects():
     p = []
     for seed in range(20):

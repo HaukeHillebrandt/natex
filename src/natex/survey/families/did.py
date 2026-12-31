@@ -802,11 +802,9 @@ def _changes(ids: np.ndarray, t: np.ndarray, on: np.ndarray, y: np.ndarray):
 def _drift(f: Finding) -> Check:
     """Would the drift before the policy, had it gone on, explain the effect?"""
     e = f.evidence["adoption"]
-    k, n = e.path["event_time"], e.path["n"].astype(float)
-    if not np.isfinite(e.pretrend_slope) or not (k < 0).any() or not (k >= 0).any():
+    if not np.isfinite(e.drift):
         return Check("drift continued", None, "too few earlier periods to extend their trend")
-    ahead = np.average(k[k >= 0], weights=n[k >= 0]) - np.average(k[k < 0], weights=n[k < 0])
-    share = e.pretrend_slope * ahead / e.estimate
+    share = e.drift / e.estimate
     if share < 0.5:
         return Check("drift continued", True, "the trend before, continued, does not explain it")
     return Check("drift continued", False, f"the trend before, continued, would explain "

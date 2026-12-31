@@ -390,7 +390,9 @@ state or village is searched instead), unless the column is declared as the trea
 
 Parallel before (drift of the gap), placebo assignments, no single unit behind it, quiet before,
 and whether the drift before, continued, would explain half of the effect. Three answers each:
-passed, failed, not computable.
+passed, failed, not computable. If every unit adopts sooner or later, nobody is left to drift away
+from, and a drift that all share does no harm. Then the question is whether early adopters drift
+away from late ones.
 
 | Verdict | When |
 |---|---|
@@ -422,16 +424,16 @@ states over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
 Simulated panels (26 units × 16 periods, noise with standard deviation .8) at a nominal 5%, share
 of tables called credible **without** an effect: .02 to .03 for 1, 3 or 8 treated units, .03 to
 .04 with autocorrelation .7 or staggered dates, 0 to .03 for wandering units. **With** an effect:
-2.0 in one unit .92, 1.5 in three units .97, .8 in eight units .95, 1.0 in eight staggered units
-.93 (60 to 100 tables each). The weak spot is a slow drift of the treated units that has nothing
-to do with the policy: .05 or .1 per period still passes as credible in about a quarter of the
-tables; .3 per period did in none of 60.
+2.0 in one unit .84, 1.5 in three units .91, .8 in eight units .78, 1.0 in eight staggered units
+.98 (100 tables each). The weak spot is a slow drift of the treated units that has nothing to do
+with the policy. A drift of .1 per period passes as credible in .10 of the tables with eight
+treated units and in .20 with three, one of .05 in .20, and one of .3 in none of 60.
 
 States given only by a number (30 states × 16 years, eight rows per state and year that share the
 state's good and bad years): p ≤ .05 in .06 of 180 tables without an effect; counting the eight
 age groups of a state one by one gave .40. Credible without an effect: .05, and .03 when eight new
-people are interviewed every year. A true effect of one standard deviation of the noise was found
-in .88 and .86 of the tables.
+people are interviewed every year. A true effect of one standard deviation of the noise, in eight
+of the states, was found in .83 of 60 tables.
 
 ### 6. What the report gets
 
