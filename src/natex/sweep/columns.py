@@ -59,7 +59,7 @@ from natex.data.cells import find_cells, total_rows
 from natex.data.records import NOTE, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
-from natex.sweep.dose import unit_of
+from natex.sweep.dose import by_shares, unit_of
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
 
@@ -682,7 +682,8 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
 
     They are treatments, next to the yes/no column "minage rises" that some of them became. Where
     places set them they are laws, and laws are no outcomes. A firm sets its price itself, so that
-    stays an outcome too. ``numbers``: the columns before laws were read.
+    stays an outcome too. A law is told in its own units unless it changes by shares: a tax goes up
+    by a point wherever it was. ``numbers``: the columns before laws were read.
     """
     times = [t for t in table.of_kind("time") if table.panel is None or t.source == table.panel.time]
     grids: dict[str, dict] = {t.key: {} for t in times}
@@ -692,11 +693,18 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
             continue  # set aside, or kinds of a rule
         read = [unit_of(table, t.values, raw(v), named=v.key in keep, grids=grids[t.key])
                 for t in times]
-        unit = next((u for u, why in read if why is None), None)
+        unit, t = next(((u, t) for (u, why), t in zip(read, times, strict=True) if why is None),
+                       (None, None))
         if unit is None:
             continue
+        ruled = not any(o is v for o in left) or bool(name_words(unit) & PLACES)
+        if ruled and v.transform == "log10" and not by_shares(raw(v), grids[t.key][unit]):
+            x = raw(v)  # in the digits of the file: 5.24, and not 5.239999999999999
+            own = replace(v, values=np.round(x, 11 - int(np.log10(np.nanmax(x)))),
+                          transform="identity")
+            table.variables, v = [own if o is v else o for o in table.variables], own
         table.amounts.append(v)
-        if v.key not in keep and (v not in left or name_words(unit) & PLACES):
+        if ruled and v.key not in keep:
             v.law, v.outcome = True, False
 
 

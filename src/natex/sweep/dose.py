@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
+from scipy.stats import spearmanr
 
 from natex.sweep.breaks import tail_p_value
 from natex.sweep.did import (
@@ -144,6 +145,20 @@ def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel
     return True, None
 
 
+def by_shares(x: np.ndarray, grid: Grid) -> bool:
+    """Do units that have more of it take larger steps? Prices go up by 5%, and a tax by one point,
+    wherever it was before."""
+    who, _, level, *_ = grid.cells(x)
+    step, around = np.diff(level), level[1:] + level[:-1]
+    moved = (who[1:] == who[:-1]) & (np.abs(step) > 1e-9 * np.abs(level).max())
+
+    def goes_with_the_level(size: np.ndarray) -> float:
+        size, at = np.round(np.abs(size[moved]), 12), around[moved]
+        return abs(spearmanr(size, at).statistic) if np.ptp(size) and np.ptp(at) else 0.0
+
+    return bool(moved.any() and goes_with_the_level(step / around) < goes_with_the_level(step))
+
+
 def unit_of(table, time: np.ndarray, x: np.ndarray, *, named: bool = False,
             grids: dict | None = None) -> tuple[str | None, str | None]:
     """(the column of units that set the amount ``x`` or None, why nothing can be asked or None).
@@ -195,7 +210,7 @@ class DoseEffect:
     more: Part = Part()  # among units that changed it: how much more do larger steps do, per unit?
     up: Part = Part()  # from units above their first amount
     down: Part = Part()  # from units below it
-    remains: float = float("nan")  # per unit of a change that was taken back: what is still there
+    remains: Part = Part()  # per unit of a change that was taken back: what is still there
     path: dict[str, np.ndarray] = field(default_factory=dict)  # event_time, gap (per unit), n
     steps: dict[str, np.ndarray] = field(default_factory=dict)  # one entry per unit that changed
     stayed: np.ndarray = field(default_factory=lambda: np.zeros(0))  # changes of the others
@@ -330,13 +345,19 @@ def dose_effect(
     begin = np.where(changed, begin, np.inf)
 
     def compare(Y, begin, A, seen):
-        """Effect per unit, gaps, cells that count, and their weights; over leading dimensions."""
+        """Effect per unit, gaps, which cells are before a step, the weights of those after it, and
+        all of those; over leading dimensions."""
         gap, on = _gaps(Y, seen, begin, index, places)
         ok = np.isfinite(gap)
         live = ok & on & (A != 0)
         w = np.where(live, _kept(seen, live, on, places), 0.0)
         gap = np.where(ok, gap, 0.0)
-        return _per_unit(gap, A, w), gap, ok & ~on, w
+        return _per_unit(gap, A, w), gap, ok & ~on, w, ok & on
+
+    def undone(after, A, begin, seen):
+        """The weights of the cells after a step in which the amount is back where it was."""
+        back = after & (A == 0)
+        return np.where(back, _kept(seen, back, index >= begin[..., None], places), 0.0)
 
     def restless(b, gap, before, w, A, begin):
         """How far chance alone moves the change of these units (see ``did._stray``)."""
@@ -357,7 +378,7 @@ def dose_effect(
             slope = np.where(sxx > 1e-9, (x * gap * pre).sum(axis=(-2, -1)) / sxx, np.nan)
             return slope, slope * _per_unit(x, A, w)
 
-    beta, gap, before, w = compare(Y, begin, A, seen)
+    beta, gap, before, w, after = compare(Y, begin, A, seen)
     beta = float(beta)
     if not np.isfinite(beta):
         return unanswerable(ALONE_NO)
@@ -373,11 +394,10 @@ def dose_effect(
 
     # The effect that is taken out for the interval: as large per unit as it was that long after
     since = index - np.where(changed, begin, 0.0)[:, None]
-    on = index >= begin[:, None]
     last = A[np.arange(len(A))[:, None], np.maximum.accumulate(
         np.where(A != 0, index.astype(int), 0), axis=1)]  # what was taken back, where it was
-    back = on & (A == 0) & seen & np.isfinite(_gaps(Y, seen, begin, index, places)[0])
-    effect, back_w = np.zeros(Y.shape), np.where(back, _kept(seen, back, on, places), 0.0)
+    effect, back_w = np.zeros(Y.shape), undone(after, A, begin, seen)
+    rest = np.any(back_w > 0, axis=1)
     for cells, amounts in ((w, A), (back_w, last)):
         for e in np.unique(since[cells > 0]):
             m = np.where(since == e, cells, 0.0)
@@ -397,16 +417,17 @@ def dose_effect(
     begins, enters, leaves, signs = (  # the last entry stands for a unit without a path
         np.append(x, none) for x, none in (
             (begin, np.inf), (enter, 0), (leave, periods.size), (sign, 0.0)))
-    amounts = np.vstack([A, np.zeros(periods.size)])
+    amounts, taken = (np.vstack([x, np.zeros(periods.size)]) for x in (A, last))
 
     def parts(given: np.ndarray):
-        """First step, amounts, rows in use and direction of every unit for the lines of ``given``,
-        some at a time."""
+        """First step, amounts, rows in use, direction, and what was last taken back, of every unit
+        for the lines of ``given``, some at a time."""
         for g in np.array_split(given, max(1, int(np.ceil(given.size * periods.size / BATCH)))):
             f, used = begins[g], seen & (index <= leaves[g][..., None])
             short = used & (index >= enters[g][..., None])
             yield f, amounts[g], np.where(
-                np.any(short & (index < f[..., None]), axis=-1)[..., None], short, used), signs[g]
+                np.any(short & (index < f[..., None]), axis=-1)[..., None], short, used), \
+                signs[g], taken[g]
 
     def as_restless(others: np.ndarray) -> np.ndarray:
         """What turns the changes of other units into those of units as restless as ours."""
@@ -416,22 +437,25 @@ def dose_effect(
     def changes(given: np.ndarray) -> np.ndarray:
         """What the amount seems to do for each way to hand out its paths."""
         out = []
-        for f, a, used, _ in parts(given):
-            b, gaps, pre, cells = compare(Y, f, a, used)
+        for f, a, used, *_ in parts(given):
+            b, gaps, pre, cells, _ = compare(Y, f, a, used)
             out.append(b * as_restless(restless(b, gaps, pre, cells, a, f)))
         b = np.concatenate(out)
         return b[np.isfinite(b)]
 
     def chance(given: np.ndarray) -> np.ndarray:
         """The same without the effect [what, way]: the estimate, what is left in it of an effect
-        of 1 per unit, the drift before, how much more larger steps do, and steps up and down."""
+        of 1 per unit, the drift before, how much more larger steps do, steps up and down, and what
+        is left of a step that was taken back."""
         out = []
-        for f, a, used, s in parts(given):
-            b, gaps, pre, cells = compare(Y - effect, f, a, used)
+        for f, a, used, s, before_that in parts(given):
+            b, gaps, pre, cells, post = compare(Y - effect, f, a, used)
             share = compare(A, f, a, used)[0]
             up, down = (_per_unit(gaps, a, np.where(q * a > 0, cells, 0.0)) for q in (1, -1))
+            left = _per_unit(gaps, before_that, undone(post, a, f, used)) if rest.any() else (
+                np.full(b.shape, np.nan))
             out.append(np.stack([b, share, drifting(gaps, pre, cells, a, f, s, used)[0],
-                                 _slope(*_by_unit(gaps, a, cells)), up, down]) * as_restless(
+                                 _slope(*_by_unit(gaps, a, cells)), up, down, left]) * as_restless(
                 restless(b, gaps, pre, cells, a, f)))
         return np.concatenate(out, axis=1)
 
@@ -475,7 +499,6 @@ def dose_effect(
     def part(estimate, chances, n) -> Part:
         return Part(float(estimate), spread(chances), int(n)) if np.isfinite(estimate) else Part()
 
-    rest = back_w > 0
     return DoseEffect(
         estimate=beta, se=spread(noise[0]), ci=(beta + low, beta + high), p_value=float(p),
         drift=added, pretrend_p=pre_p, n_treated=n1, n_control=n0, n_periods=int(periods.size),
@@ -483,7 +506,7 @@ def dose_effect(
         more=part(_slope(size, change, n), noise[3], n1),
         up=part(_per_unit(gap, A, np.where(A > 0, w, 0.0)), noise[4], (sign > 0).sum()),
         down=part(_per_unit(gap, A, np.where(A < 0, w, 0.0)), noise[5], (sign < 0).sum()),
-        remains=float(_per_unit(gap, last, back_w)) if rest.any() else float("nan"),
+        remains=part(_per_unit(gap, last, back_w), noise[6], rest.sum()),
         path=_course(whole_gaps(Y, seen, begin, index, places), A, w, size, n, since, changed),
         steps={"unit": names[changed], "size": size[changed], "change": (sign * change)[changed],
                "weight": n[changed], "first": periods[begin[changed].astype(int)],

@@ -37,7 +37,6 @@ from natex.sweep.findings import (
     _left_out,
     _many,
     _no_single_unit,
-    _over,
     _percent,
     _placebo,
     _size,
@@ -253,6 +252,22 @@ def _other_way(e: DoseEffect, v: Variable, step: Step) -> Check:
                  f"({back} for as large a step)")
 
 
+def _left_over(e: DoseEffect) -> Check:
+    """Is the change gone where the amount is back where it was? Half of it or more should not be
+    there any more, and a few units cannot tell."""
+    left = e.remains.estimate / e.estimate
+    low, high = sorted((e.remains.estimate + k * e.remains.se) / e.estimate for k in (-2, 2))
+    back = "when the amount is back where it was"
+    if high < 0.5:
+        return Check(GONE, True, f"{back}, {max(100 * left, 0):.0f}% of the change is left")
+    if low > 0 and left >= 0.5:
+        return Check(GONE, False, f"{back}, {100 * left:.0f}% of the change is still there: something "
+                     "that stays explains it as well")
+    who = "one unit" if e.remains.n == 1 else f"{e.remains.n} units"
+    return Check(GONE, None, f"{who} went back to {'its' if e.remains.n == 1 else 'their'} first "
+                 "amount: too few to see whether the change goes away as well")
+
+
 def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """What an outcome does for every unit of an amount that units change in steps."""
     v, amount, ids = table[t.target], table[t.group], table.units[t.unit]
@@ -284,14 +299,8 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
         _other_way(e, v, step),
         _size(e.ci),
     ]
-    if np.isfinite(e.remains):
-        left = _over(e.remains, e.estimate)
-        checks.append(Check(
-            GONE, left < 0.5,
-            f"when the amount is back where it was, {max(100 * left, 0):.0f}% of the change is left"
-            if left < 0.5 else
-            f"when the amount is back where it was, {100 * left:.0f}% of the change is still there: "
-            "something that stays explains it as well"))
+    if e.remains.n:
+        checks.append(_left_over(e))
     ends = sorted(step.size * q for q in e.ci)
     move = step.size * e.estimate
     eff = Effect(move, abs(step.size) * e.se, (ends[0], ends[1]), e.level, e.level + move,

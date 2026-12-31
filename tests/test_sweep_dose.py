@@ -170,7 +170,8 @@ def test_an_amount_that_goes_back_leaves_nothing_behind():
             stays * (changed & (d["year"] > 1999)))
         e = _ask(d.assign(jobs=jobs))
         assert e.estimate == pytest.approx(-2.0, abs=0.4)
-        assert e.remains == pytest.approx(stays / 2, abs=0.4)  # per dollar of what was taken back
+        assert e.remains.n == 10  # per dollar of what was taken back
+        assert e.remains.estimate == pytest.approx(stays / 2, abs=0.4) and 0 < e.remains.se < 0.5
 
 
 # ---------------------------------------------------------------------------------------
@@ -222,6 +223,24 @@ def test_what_is_no_amount(column):
     d = _wages().drop(columns="minwage")
     d["x"] = column(d, np.random.default_rng(0))
     assert not build_table(d).amounts
+
+
+def test_a_tax_goes_up_by_points_and_a_price_by_percent():
+    """Both are spread as widely as prices are. But a tax goes up by a point wherever it was before,
+    and a higher price goes up by more."""
+    rng = np.random.default_rng(0)
+    d, level = _wages(movers=0, units=40), 10.0 ** rng.uniform(-0.3, 1.3, 40)
+    raised = np.zeros((40, 16))
+    for i in range(30):
+        raised[i, rng.integers(4, 12):] += rng.choice([0.5, 1.0, 1.5])
+    tax = np.round(level[:, None] + raised, 2).ravel()
+    price = np.round(level[:, None] * 1.2 ** (2 * raised), 2).ravel()
+    for keep in ([], ["tax", "price"]):
+        table = build_table(d.drop(columns="minwage").assign(tax=tax, price=price), keep=keep)
+        assert {a.key: a.transform for a in table.amounts} == {"tax": "identity", "price": "log10"}
+        assert table["tax"].transform == "identity" and (table["tax"].values == tax).all()
+    firms = build_table(d.rename(columns={"state": "firm"}).assign(minwage=tax))
+    assert firms["minwage"].outcome and firms["minwage"].transform == "log10"  # as an outcome has it
 
 
 def test_a_firm_sets_its_price_and_it_can_respond_to_something():
@@ -429,6 +448,28 @@ def test_a_mere_switch_fails_the_more_the_more():
     assert "it may count that the amount changed, and not how far" in checks[
         "the more, the more"].detail
     assert "Larger steps did not do more: it may count that it changed, not how far." in f.sentence
+
+
+def test_what_is_left_when_an_amount_is_back_where_it_was():
+    """Ten states take their wage back after five years. If jobs come back, too, that speaks for the
+    wage, and if they do not, something else stayed. One or two states cannot tell."""
+    d = _wages(units=40, movers=16, again=0.0, seed=2)
+    back = (d["state"] >= "S20") & (d["state"] < "S30")
+    up = back & d["year"].between(1996, 2000)
+    d["minwage"] += 2.0 * up
+    d["jobs"] -= 4.0 * up
+    _, checks = _told(d)
+    assert checks["gone afterwards"].passed is True
+    assert "% of the change is left" in checks["gone afterwards"].detail
+    _, checks = _told(d.assign(jobs=d["jobs"] - 4.0 * (back & (d["year"] > 2000))))
+    assert checks["gone afterwards"].passed is False
+    assert "something that stays explains it as well" in checks["gone afterwards"].detail
+    alone = (d["state"] == "S20") | ~back
+    rng = np.random.default_rng(0)
+    noisy = d[alone].assign(jobs=d["jobs"] + rng.normal(0, 3, len(d)))
+    _, checks = _told(noisy, fdr=1)
+    assert checks["gone afterwards"].passed is None
+    assert "one unit went back to its first amount" in checks["gone afterwards"].detail
 
 
 def test_steps_of_one_size_say_nothing_about_larger_ones():
