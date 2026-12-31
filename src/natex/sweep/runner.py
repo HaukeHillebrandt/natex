@@ -52,6 +52,24 @@ from natex.sweep.again import (
 )
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
+from natex.sweep.corners import (
+    TwoColumns,
+    edges_of,
+    parents,
+    rule_jobs,
+    told_once,
+    two_columns,
+    without_luck,
+)
+from natex.sweep.cuts import (
+    Cut,
+    columns_to_cut,
+    corner_events,
+    made_groups,
+    named_cut,
+    without_other_axis,
+)
+from natex.sweep.edges import cutoffs_of, other_edge, rule_words
 from natex.sweep.designs import (
     KINDS_OF_ROWS,
     LEVEL,
@@ -107,9 +125,10 @@ from natex.sweep.refusals import (
     unusable,
 )
 from natex.sweep.trial import assign, perhaps_assigned
-from natex.words import capitalized
+from natex.words import any_of, capitalized
 
-CHUNK = {"within": 40}  # targets per unit of work, when not 12: groups get a cheap look first
+# targets per unit of work, when not 12: groups get a cheap look first
+CHUNK = {"within": 40, "corner": 40}
 CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
 ALONG = ("rd", "within")  # along a measured variable, where only a rule explains a break
 
@@ -135,6 +154,7 @@ class SweepResult:
     notes: list[str] = field(default_factory=list)
     name: str = "table"
     about: str = ""
+    two: list[TwoColumns] = field(default_factory=list)  # columns that follow two others
 
     @property
     def asked(self) -> int:
@@ -229,9 +249,10 @@ def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]
     """All answers. What happens inside groups is asked last, with generators of its own, so that
     the other answers are the same with and without these questions."""
     parts = [replace(j, targets=j.targets[i: i + size])
-             for j in sorted(jobs, key=lambda j: j.design == "within")
+             for j in sorted(jobs, key=lambda j: ("within", "corner").index(j.design) + 1 if
+                             j.design in CHUNK else 0)
              for size in [CHUNK.get(j.design, 12)] for i in range(0, len(j.targets), size)]
-    inside = sum(j.design == "within" for j in parts)
+    inside = sum(j.design in CHUNK for j in parts)
     rngs = rng.spawn(len(parts) - inside)
     rngs += (rngs[0] if rngs else rng).spawn(inside)
     tasks = [("job", j, g, replicas) for j, g in zip(parts, rngs)]
@@ -340,7 +361,9 @@ def _answers_of_no(
     Only units that moved together are turned into a group, the clearest ``most`` of them."""
     said = {_question(t) for e in events for t in e.members}
     units = [t for t in tests if t.design == "subset" and t.moved and not t.clear]
-    tests = [*(t for t in tests if t.design != "subset"),
+    cuts = [t for t in tests if t.design == "corner" and np.isfinite(t.cutoff) and not t.clear]
+    tests = [*(t for t in tests if t.design not in ("subset", "corner")),
+             *made_groups(table, sorted(cuts, key=lambda t: t.p_value)[:most]),
              *_as_groups(table, sorted(units, key=lambda t: t.p_value)[:most], rng)]
     best: dict[tuple, Test] = {}
     for t in sorted((t for t in tests if np.isfinite(t.p_value)), key=lambda t: t.p_value):
@@ -440,14 +463,16 @@ def _its_own(table: ColumnTable, t: Test, events: list[Event], tried: int, rng) 
 
 
 def _whose(
-    table: ColumnTable, events: list[Event], groups: set[str], rng
+    table: ColumnTable, events: list[Event], groups: set[str], rng, known=(),
 ) -> tuple[list[Event], list[Test]]:
     """Does a break that was found in one group belong to it, to several, or to all rows?
 
     Unless the group clearly breaks alone, the break belongs to all rows if the ordinary search
-    found one, or if the other rows show it by themselves. Also returns those breaks."""
+    found one, or if the other rows show it by themselves. Also returns those breaks. The groups
+    in ``known``, with their axis, were not searched for: a rule names them."""
     found = [e for e in events if e.lead.design == "within"]
     given = {e.lead.label: e.given for e in found}
+    rules = {_question(e.lead)[:3]: e.rule for e in found if e.rule}
     events = [e for e in events if e.lead.design != "within"]
     own, common = [], []
     for t in sorted((t for e in found for t in e.members), key=lambda t: t.p_value):
@@ -455,7 +480,8 @@ def _whose(
         t = _with_like_groups(table, t, rng.spawn(1)[0])
         if any(_a_part_of(table, t, o) for o in own):
             continue
-        if _its_own(table, t, events, len(groups), rng.spawn(1)[0]) is not False:
+        tried = 1 if any(k[:2] == (t.running, t.group) for k in known) else len(groups)
+        if _its_own(table, t, events, tried, rng.spawn(1)[0]) is not False:
             own.append(t)
             continue
         if not _told_by_all(t, events):
@@ -469,6 +495,7 @@ def _whose(
     events += _events(own)
     for e in events:
         e.given = e.given or given.get(e.lead.label, "")
+        e.rule = e.rule or rules.get(_question(e.lead)[:3], ())
     return events, common
 
 
@@ -519,7 +546,8 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
         return {table[k].source for k in (*e.rule, *(t.target for t in e.members)) if k in table}
 
     def axes(e: Event) -> set[str]:
-        return {table[k].source for k in (e.lead.running, e.lead.group) if k is not None}
+        made = [table[k].source for k in parents(table[e.lead.running]) if k in table]
+        return {*made, *(table[k].source for k in (e.lead.running, e.lead.group) if k is not None)}
 
     def mirrors(e: Event, o: Event) -> bool:
         """Is ``e`` the image of ``o``?"""
@@ -530,7 +558,10 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
             return True
         if {e.lead.design, o.lead.design} == {"rd", "within"}:
             one, all_ = (e, o) if e.lead.design == "within" else (o, e)
-            if axes(one) & moved(all_) and _gone_without(table, all_.lead, one.lead, rng):
+            g = table[one.lead.group]  # rows near the break of all rows are no group of their own
+            near = isinstance(g, Cut) and g.source in axes(all_) | moved(all_)
+            if not near and axes(one) & moved(all_) and _gone_without(
+                    table, all_.lead, one.lead, rng):
                 return e is all_
         return o.lead.p_value < e.lead.p_value
 
@@ -827,7 +858,8 @@ def sweep(
     ignore : columns to leave out, e.g. ids or columns computed from others.
     running, targets, groups, designs : restrict the search (default: everything). With
         ``targets`` only breaks in these columns are looked for; what else changes at the same
-        place is still looked up, because it may be the reason.
+        place is still looked up, because it may be the reason. A group is a yes/no column, one
+        value of a column ("town = Ash") or one side of a value ("income < 20000").
     at : cutoffs known in advance as (column, value, label), e.g.
         ``("published", "2022-11-30", "ChatGPT is released")``.
     assigned : columns that somebody set, by lot or on purpose, which no table shows: a drug and
@@ -860,12 +892,18 @@ def sweep(
     lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
     known = _cutoffs(df, table, at)
-    running, targets, groups = (_keys(table, names, None if df is table else df)
-                                for names in (running, targets, groups))
+    running, targets = (_keys(table, names, None if df is table else df)
+                        for names in (running, targets))
+    groups = _keys(table, groups, None if df is table else df, rel)
     for g in groups or ():
         if table[g].kind != "binary":
             raise ValueError(f"{g!r} is no group: it is neither a yes/no column nor one value of a "
-                             "column, such as 'town = Ash'")
+                             f"column, such as 'town = Ash', nor a side of a value, such as "
+                             f"{f'{g} < 10'!r}")
+    if groups and designs is not None:  # who names the rows on one side has cut already
+        designs = list(dict.fromkeys("within" if d == "corner" else d for d in designs))
+    two = two_columns(table, rel) if search and (
+        designs is None or {"corner", *ALONG} & set(designs)) else []
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
     asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
@@ -881,25 +919,33 @@ def sweep(
     if any(j.design == "within" for j in jobs) and (left := groupings(table, groups)[1]):
         notes.append(f"no break was looked for inside the groups of {', '.join(left)}: more than "
                      f"{MOST_GROUPS} groups in total would take long (choose some with groups=)")
+    if any(j.design == "corner" for j in jobs) and (left := columns_to_cut(table, rel)[1]):
+        notes.append(f"no break was looked for among the rows below or above some value of "
+                     f"{any_of(left, 12)}: so many groups would take long (name one with groups=, such "
+                     f"as {f'{left[0]} < 10'!r})")
     if (running, targets, groups, designs) == (None,) * 4:
         notes += left_out(table, rel, jobs)
-    if not jobs and not known:
+    if not jobs and not known and not two:
         notes.append(nothing_to_test(table, designs))
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
 
     level = LEVEL if fdr >= 1 else fdr
     points = _rule_points(rel) if search else {}
     steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
-    ruled = _with_q(_run(table, [j for j in plan(table, at=steps, **limits)
-                                 if j.design in ("rd", "its", "density")], rng, replicas, workers),
+    corners = edges_of(two)
+    ruled = _with_q(_run(table, [*(j for j in plan(table, at=steps, **limits)
+                                   if j.design in ("rd", "its", "density")),
+                                 *rule_jobs(table, two, **limits)], rng, replicas, workers),
                     _of_rules, level)
+    notes += [r.words for r in two]
     notes += fitted(table, [*asked, *jobs], designs)
     notes += not_asked(table, rel, asked, known, designs, targets, groups)
     named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
     named = [explained(table, t) for t in named]
     natural = [p for p in natural_points(table, rel) if running is None or p[0] in running] \
         if search else []
-    signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
+    signs = _with_q(_run(table, [j for j in plan(table, at=natural, **limits)
+                                 if j.design != "corner"], rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
                        lambda t: t.design if t.design in ("policy", "trial") else "search" if
@@ -918,6 +964,9 @@ def sweep(
         return [t for t in hits if not _told_by_a_pile(t, hits)]
 
     def rule_at(t: Test) -> tuple[str, ...]:
+        if t.group is not None:
+            mine = [k for k in corners if k[:2] == (t.running, t.group)]
+            return corners[min(mine, key=lambda k: abs(k[2] - t.cutoff))]
         mine = [k for k in points if k[0] == t.running]
         return points[min(mine, key=lambda k: abs(k[1] - t.cutoff))]
 
@@ -925,7 +974,7 @@ def sweep(
     def ask(jobs: list[Job]) -> list[Test]:
         return _with_q(_run(table, jobs, rng, replicas, workers), lambda t: "further", level)
 
-    clear = [t for t in searched if t.clear]
+    clear = [t for t in searched if t.clear and t.design != "corner"]
     others, asked_again = other_groups(clear, jobs, ask)
     clear = _as_groups(table, clear + others, rng)
     clear = [t for t in clear if not _told_by_a_pile(t, clear)]
@@ -945,14 +994,28 @@ def sweep(
     events = _events(held(ruled))
     for e in events:
         e.rule = rule_at(e.lead)
-    for e in _events(held(named)):
+    for e in _events(held([t for t in named if t.design != "corner"])):
         e.given = e.lead.label
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
     given = [t for e in events for t in e.members]
     hits = [t for t in hits if not any(_same_break(t, o) for o in given)]
-    events, common = _whose(table, events + _events(hits), {g for j in jobs for g in j.groups}, rng)
+    events, common = _whose(table, events + _events(hits), {
+        g for j in jobs if j.design == "within" for g in j.groups}, rng, corners)
+    more = 0
+    if some := [t for t in (*named, *searched) if t.design == "corner" and t.clear]:
+        found, more = corner_events(table, some, events, rng)
+        events += found
+    events, shown = without_other_axis(table, events, rng)
+    if more := more + shown:
+        notes.append(f"{_count(more, 'break', 'breaks')} among the rows below or above a value of "
+                     "another column, seen from another side or perhaps there in all rows: only "
+                     "listed in tests.csv")
+    events, again = told_once(table, events, two, rng) if two else (events, 0)
+    if again:
+        notes.append(f"{_count(again, 'break', 'breaks')} of a rule that needs two columns, seen "
+                     "along one of them: only listed in tests.csv")
     shadows = [t for t in clear if t.between is None and t.design in AGAIN and not any(
         series_of(t) == series_of(o) and _same_place(t, o) for o in (*given, *hits))]
     if shadows:
@@ -964,7 +1027,7 @@ def sweep(
                      f"{max_findings} clearest (all of them are in tests.csv)")
         events = sorted(events, key=lambda e: e.lead.p_value)[:max_findings]
     quiet = _answers_of_no(
-        table, [*ruled, *[t for t in named if t.design != "within" or groups or designs], *signs,
+        table, [*ruled, *[t for t in named if t.design not in CHUNK or groups or designs], *signs,
                 *(t for t in searched if groups or t.design != "feast" or _of_all_rows(t))],
         events, max_findings, rng) if fdr >= 1 else []
     for e in quiet:
@@ -977,13 +1040,16 @@ def sweep(
         breaks.setdefault(series_of(t), []).append(t)
     follow, owner, parts = [], [], {}
     for e in events:
-        if e.lead.design == "within":
+        if e.lead.design == "within" and (targets is not None or not e.rule):
             if e.lead.group not in parts:
                 part = table.within(e.lead.group)
                 parts[e.lead.group] = part, relations(part)
+                if isinstance(side := table[e.lead.group], Cut) and side.tried:
+                    without_luck(*parts[e.lead.group], side.tried)
                 rel.schedules |= parts[e.lead.group][1].schedules
+            ruled_before = bool(e.rule)
             jobs = _inside(table, e, *parts[e.lead.group])
-            if e.rule:
+            if e.rule and not ruled_before:
                 notes.append(_rule_note(table, rel, e))
         elif e.lead.design not in ("rd", "its", "did") or (
                 e.lead.label is not None and targets is None):  # tested for all columns before
@@ -1027,12 +1093,13 @@ def sweep(
     events += quiet
     findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
                                max_findings, notes, targets)
-    tests = pd.DataFrame([{**t.row(), "stage": stage} for stage, group in
+    tests = pd.DataFrame([{**t.row(), "stage": stage, "moved": () if t.design == "corner" else
+                           t.moved} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
                            ("search", searched), ("further", further),
                            ("linked", linked))
                           for t in group])
-    return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
+    return SweepResult(table, tests, findings, events, rel.rules, notes, name, about, two)
 
 
 def _count(n: int, one: str, many: str) -> str:
@@ -1040,9 +1107,11 @@ def _count(n: int, one: str, many: str) -> str:
 
 
 def _keys(
-    table: ColumnTable, names: Sequence[str] | None, df: pd.DataFrame | None = None
+    table: ColumnTable, names: Sequence[str] | None, df: pd.DataFrame | None = None,
+    rel: Relations | None = None,
 ) -> list[str] | None:
-    """Variables for the names of columns; a category stands for all of its levels."""
+    """Variables for the names of columns; a category stands for all of its levels. With ``rel``
+    the names are those of groups, and "income < 20000" is one."""
     if names is None:
         return None
     out = []
@@ -1050,8 +1119,11 @@ def _keys(
         try:
             out.append(table[name].key)
         except KeyError:
-            levels = [v.key for v in table.variables if v.source == name]
+            side = None if rel is None else named_cut(table, rel, name)
+            levels = [v.key for v in table.variables if v.source == name] if side is None else [
+                side.key] if isinstance(side, Cut) else []
             if not levels:
+                name = side or name  # the column in "incom < 20000"
                 raise ValueError(f"no usable column named {name!r}: "
                                  f"{unusable(table, df, name)}") from None
             out += levels
@@ -1097,7 +1169,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
     for (e, t), g in zip(picks, rng.spawn(len(picks)) if table.records else ()):
         if t.clear and (id(e), t.kind) not in noted:
             noted[id(e), t.kind] = _notes_there(table, t, g)
-    for (e, t), result in zip(picks, _map(table, tasks, workers)):
+    turns = rng.spawn(len(picks))  # not ``own``: other processes may have used those
+    for (e, t), g, result in zip(picks, turns, _map(table, tasks, workers)):
         if isinstance(result, str):
             notes.append(f"could not check {t.target} along {t.running}: {result}")
         else:
@@ -1117,6 +1190,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             if t.design in ALONG and t.kind == "kink" and why is None:
                 rule = replace(rule, passed=False, detail=CURVED)
             result.add(lucky)
+            if t.design == "within" and (more := other_edge(table, rel.two, e, result, g)):
+                result.add(more)
             filled = t.target in table and table[t.target].transform == "reported"
             if filled:
                 result.add(FILLED_IN)
@@ -1160,7 +1235,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         lead = mine[0]
         if e.rule:
             why = _why_there(table, rel, e).removesuffix(" exactly there")
-            lead.sentence += f" That is exactly where {why}."
+            lead.sentence += rule_words(rel.two, e.rule, lead.test) or (
+                f" That is exactly where {why}{cutoffs_of(table[lead.test.running])}.")
         elif lead.test.label in NATURAL and lead.test.kind != "pile":
             axis = lead.test.running
             lead.sentence += (f" That is where {axis} changes its sign."

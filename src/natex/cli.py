@@ -397,8 +397,12 @@ def sweep(
         None, "--assigned", help="column that somebody set, by lot or on purpose: COL, or 'COL "
         "within UNIT' for units seen under several settings (repeatable)"
     ),
+    group: list[str] = typer.Option(
+        None, "--group", help="look only into these rows, and compare them with the others: a "
+        "yes/no column, 'town = Ash' or 'income < 20000' (repeatable)"
+    ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, within, its, did, policy, waves, density, "
+        None, "--design", help="only these: rd, within, corner, its, did, policy, waves, density, "
         "arrivals, trial, feast (repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
@@ -412,7 +416,8 @@ def sweep(
     Needs no treatment, outcome or cutoff. Searches jumps and bends at unknown
     points along dates and measured variables (regression discontinuity and
     kink, interrupted time series), for all rows, inside each group (a rule of one
-    region) and for each group against the others (difference-in-differences),
+    region), below and above values of another column (help from 65 on for low
+    incomes) and for each group against the others (difference-in-differences),
     policy columns that switch on, jumps in
     the number of rows, rows that pile up at a round value (bunching), and what
     happens at feasts whose date moves every year (Easter, Ramadan, Diwali, Chinese New Year).
@@ -433,6 +438,7 @@ def sweep(
         options = {"about": about, "rows": rows, "units": units, "ignore": list(ignore or []),
                    "at": known, "assigned": list(assigned or []),
                    "targets": list(outcome) if outcome else None,
+                   "groups": list(group) if group else None,
                    "designs": list(design) if design else None, **f.options}
         try:
             df = read_table(f.path)
@@ -445,6 +451,8 @@ def sweep(
                             max_findings=max_findings, workers=workers, name=f.name, **options)
         except ValueError as exc:  # a column that does not exist, no dates
             option = "--units" if "dates" in str(exc) else (
+                "--group" if "is no group" in str(exc) else
+                "--group" if group and not outcome and "no usable column" in str(exc) else
                 "--outcome" if "no usable column" in str(exc) else
                 "--assigned" if options["assigned"] and "cutoff" not in str(exc) else "--at")
             typer.echo(f"{f.name}: {option}: {exc}")

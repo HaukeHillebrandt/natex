@@ -17,11 +17,13 @@ import pandas as pd
 
 from natex.sweep.breaks import FEWEST
 from natex.sweep.columns import ColumnTable, Variable, rows_needed
+from natex.sweep.cuts import Cut
 from natex.sweep.designs import (
     AXIS,
     ROWS,
     ROWS_NEEDED,
     TWIN,
+    UNITS_NEEDED,
     Job,
     Relations,
     Test,
@@ -52,6 +54,8 @@ _VALUES = f"with at least {AXIS} distinct values"
 NEEDS = {
     "rd": f"a measured variable {_VALUES}", "density": f"a measured variable {_VALUES}",
     "within": f"a measured variable {_VALUES} and groups of at least {ROWS_NEEDED['within']} rows",
+    "corner": f"an outcome, a measured variable {_VALUES} and another one with at least "
+              f"{ROWS_NEEDED['within']} rows on both sides of some value",
     "its": f"a date {_VALUES}", "arrivals": f"a date {_VALUES}",
     "did": f"a date {_VALUES} and a column of groups",
     "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units",
@@ -230,9 +234,15 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
     if d in ("did", "within") or g is not None:
         if table.series is not None:
             return "groups are compared, and every row is one step of one series"
+        if isinstance(g, Cut) and g.source == r.source:
+            return f"{g.of} is the axis itself, so these are its rows on one side and no group"
         if g is not None and r.kind != "time" and (few := _few(
                 int((g.values == 1).sum()), f"{table.rows_are} with {g.key}", "",
                 ROWS_NEEDED["within"])):
+            return few[0]
+        if isinstance(g, Cut) and unit and r.kind != "time" and table.fixed(g) and (few := _few(
+                np.unique(table.units[unit][(g.values == 1) & (table.units[unit] >= 0)]).size,
+                f"units ({unit}) with {g.key}", "", UNITS_NEEDED)):
             return few[0]
     if v is not None:
         if v.source == r.source:
@@ -354,7 +364,9 @@ def _curve(table: ColumnTable, t: Test) -> list[str]:
 
 def _part(table: ColumnTable, t: Test) -> list[str]:
     """One outcome along a measured variable, among the rows of one group."""
-    return _curve(replace(table.within(t.group), rows_are=f"{table.rows_are} with {t.group}"), t)
+    part = replace(table.within(t.group), rows_are=f"{table.rows_are} with {t.group}")
+    return _curve(part, t) if t.running in part else [
+        f"{t.running} has the same value in all {part.n:,} {part.rows_are}"]
 
 
 def _group(table: ColumnTable, t: Test) -> list[str]:

@@ -20,7 +20,8 @@ Open every table and answer these questions.
   computed from others. They go into `ignore`.
 - **Which dates or cutoffs are known in advance?** Laws, launches, eligibility limits. They go
   into `at` and need much less evidence than a searched one. Name only what you would have
-  named without seeing the outcomes.
+  named without seeing the outcomes. If a limit is for some rows only (help from 65 on, if the
+  income is below 20,000), name these rows as well: `"groups": ["income < 20000"]`.
 - **Was anything assigned?** A lottery, a trial arm, a setting at which the same model was run.
   It goes into `assigned` (`["arm"]`, `["effort within model"]`) and is then measured as an
   experiment. What people chose for themselves was not assigned.

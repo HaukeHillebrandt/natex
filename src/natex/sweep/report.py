@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from natex.report.page import write_page
+from natex.sweep.corners import Made
 from natex.sweep.figures import lead_figure, support_figure
 from natex.sweep.findings import GRADES, NONE, Finding, refuted
 from natex.sweep.runner import SweepResult
@@ -161,9 +162,9 @@ def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
     """Plain statements about what was asked and what was left out."""
     out = [
         "Every column was tested against every date and every measured variable: does it jump or "
-        "bend at any point, in all rows, inside one group, or in one group compared with the "
-        "others? Policies that switch on or off for some units, and jumps in the number of rows, "
-        "were searched too.",
+        "bend at any point, in all rows, inside one group, among the rows below or above some value "
+        "of another column, or in one group compared with the others? Policies that switch on or "
+        "off for some units, and jumps in the number of rows, were searched too.",
         "Each p-value accounts for having tried every position. Within each table the share of "
         "false alarms among the reported breaks is held at the chosen rate (5% by default).",
         CAUSAL_NOTE,
@@ -181,10 +182,11 @@ def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
 
 
 def _account(r: SweepResult) -> list[str]:
-    """What happened with one table: rules, notes, unused columns."""
+    """What happened with one table: rules, notes (those of two columns are among them), unused
+    columns."""
     out = [f"{c} follows a rule: it switches at {run} = "
            f"{', '.join(r.table[run].show(x) for x in cuts)}"
-           for (run, c), cuts in r.rules.items()]
+           for (run, c), cuts in r.rules.items() if not isinstance(r.table[run], Made)]
     return out + r.notes + [f"{c}: not used, {why}" for c, why in r.table.skipped.items()]
 
 
