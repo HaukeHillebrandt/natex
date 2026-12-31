@@ -133,8 +133,18 @@ def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
     """The table with ordinary columns only.
 
     Names are texts, a second "x" is "x.1". Categories, intervals and lists become what they
-    show, periods their first day and durations a number of days.
+    show, periods their first day and durations a number of days. An index with a name or with
+    dates comes first: panels are often kept as ``df.set_index(["state", "year"])``.
     """
+    index: dict[object, pd.Index] = {}
+    for i, name in enumerate(df.index.names):
+        level = df.index.get_level_values(i)
+        if name is None and isinstance(level, (pd.DatetimeIndex, pd.PeriodIndex)):
+            name = "date"
+        if name is not None and name not in df.columns:
+            index[name] = level
+    if index:
+        df = pd.concat([pd.DataFrame(index), df.reset_index(drop=True)], axis=1)
     names: dict[str, None] = {}
     for c in df.columns:
         base = name = " ".join(map(str, c)) if isinstance(c, tuple) else str(c)
