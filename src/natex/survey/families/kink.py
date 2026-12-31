@@ -131,7 +131,8 @@ def typed_table(
 
     What somebody named is used even if it is computed from another column.
     """
-    table = build_table(df, keep=[*columns, *declared.outcomes, declared.treatment or ""])
+    table = build_table(df, keep=[*columns, *declared.outcomes, declared.treatment or ""],
+                        totals=False)  # life expectancy itself bends, not its yearly rise
     for col in columns:
         x = df[col].to_numpy(dtype=float, na_value=np.nan)
         v = next((v for v in table.variables if v.key == col), None)

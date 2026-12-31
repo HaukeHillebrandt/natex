@@ -787,6 +787,7 @@ def build_table(
     max_levels: int = 25,
     min_level_rows: int | None = None,
     rows: str = "rows",
+    totals: bool = True,
 ) -> ColumnTable:
     """Read every column of ``df`` into scannable variables.
 
@@ -795,7 +796,8 @@ def build_table(
     ``max_levels`` caps the category indicators per column (most frequent
     first; the cut is reported in ``notes``). ``min_level_rows`` is the
     support a level, a missingness indicator or its complement needs
-    (default ``max(12, 1% of rows)``).
+    (default ``max(12, 1% of rows)``). Without ``totals`` a series that never falls stays as
+    it is: whoever asks about it means its own course.
     """
     df = plain_columns(df).reset_index(drop=True)
     unknown = [c for c in ignore if c not in df.columns]
@@ -1000,7 +1002,7 @@ def build_table(
         if not table.cells and table.series is None and table.of_kind("time"):
             _join_categories(table)
     _set_copies_aside(table, keep)
-    if table.series is not None:
+    if table.series is not None and totals:
         _read_totals(table)
         table = even_scales(table, table.series)
     return table

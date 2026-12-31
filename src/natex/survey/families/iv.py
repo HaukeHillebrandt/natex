@@ -373,7 +373,7 @@ def run_iv(
     if not pool:
         return result("needs_input", "no usable declared instrument column ("
                       + "; ".join(f"{c} {why}" for c, why in dropped.items()) + ")")
-    table = build_table(df)
+    table = build_table(df, totals=False)
     numeric = {c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])}
     known = {*declared.outcomes, *declared_outcomes(intake)}
     given = declared.treatment is not None
