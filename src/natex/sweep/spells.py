@@ -29,15 +29,18 @@ rows is known it is drawn as such, and only what the values scatter beyond it co
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy import stats
 
 from natex.sweep.breaks import (
     LR_CRIT_95,
+    Bins,
     BreakScanner,
     BreakTest,
+    _Inside,
     _lag,
     autocorrelation,
     tail_p_value,
@@ -45,14 +48,20 @@ from natex.sweep.breaks import (
 )
 from natex.sweep.local import _ar, left_over
 
+if TYPE_CHECKING:
+    from natex.sweep.did import GroupSeries
+
 SPELL = "spell"
 LONGEST = 0.25  # of all positions
 GROWTH = 1.35  # from one length that is tried to the next one: 1, 2, 3, 4, 5, 7, 9, 12, 16, ...
 STARTS = 6  # that are tried within the length of a spell: one of 24 periods at every fourth place
-NARROWEST, WIDEST, WIDER = 6.0, 0.3, 1.4  # humps: positions, share of them, from one to the next
+# Slow waves: humps at least this many positions wide, and this share of them, up to that share.
+# What comes and goes within less than a tenth of the time is no slow wave
+NARROWEST, NARROW, WIDEST, WIDER = 6.0, 0.1, 0.3, 1.4
 FWHM = 2.3548  # width of a bell at half of its height, in standard deviations
 ROWS_INSIDE = 5  # rows that a period needs to say by itself how uncertain its average is
 TOP = 8  # one in so many shocks is drawn along a power law
+HALF, WIDE, MIX, BESIDE = 8, True, "mean", True
 NEAR = 5  # positions on both sides of a spell that its size is measured with at least
 PRIOR = 4.0  # rows that the scatter of all periods counts for in that of a single one
 SMOOTH = ("smooth", "jump", "kink", "hump")  # what a series can be without a spell
@@ -108,7 +117,7 @@ def lengths(most: int, least: int = 1) -> list[int]:
 
 def _bells(at: np.ndarray, m: int) -> np.ndarray:
     """Humps of every width and place, one per row."""
-    j, out, width = np.arange(m), [], NARROWEST
+    j, out, width = np.arange(m), [], max(NARROWEST, NARROW * m)
     while width <= max(WIDEST * m, NARROWEST):
         sd = width / FWHM
         centers = np.arange(at[0], at[-1] + 1e-9, max(1.0, sd / 1.5))
@@ -128,9 +137,9 @@ def _usual(e: np.ndarray, axis: int = -1) -> np.ndarray:
 
 
 def _around(e: np.ndarray, inside: np.ndarray) -> np.ndarray:
-    """How large shocks are at every place: halfway between those around it and all of them.
+    """How large shocks are at every place, from those around it and all of them.
     Those ``inside`` a spell do not count."""
-    m, half = e.size, max(8, e.size // 8)
+    m, half = e.size, max(HALF, e.size // 8) if WIDE else HALF
     seen = np.where(inside, np.nan, e)
     total = float(_usual(seen))
     width = min(2 * half + 1, m)
@@ -138,28 +147,45 @@ def _around(e: np.ndarray, inside: np.ndarray) -> np.ndarray:
     near = _usual(window)
     near = np.where(np.isfinite(window).sum(axis=1) >= 5, near, total)
     at = np.clip(np.arange(m) - half, 0, m - width)
-    return np.maximum(np.sqrt((near[at] ** 2 + total**2) / 2), 1e-12)
+    near = near[at]
+    if MIX == "mean":
+        out = np.sqrt((near**2 + total**2) / 2)
+    elif MIX == "max":
+        out = np.maximum(near, total)
+    else:
+        out = near
+    return np.maximum(out, 1e-12)
 
 
 class _Shocks:
-    """New shocks like those that were seen, the largest ones along a power law."""
+    """New shocks like those that were seen, the largest ones along a power law.
 
-    def __init__(self, z: np.ndarray) -> None:
-        n = z.size
-        k = max(5, n // TOP)
+    How heavy its tail is, a dozen values do not tell exactly. So every new series gets an index of
+    its own, drawn as uncertain as it is: with exact power laws the largest of ``n`` new shocks
+    is then beyond the largest one that was seen as often as it should be. ``hidden`` says that
+    the largest shock was left out because it is the one in question. The others alone would
+    look too tame. In a power law the logarithms of the ratios from one order statistic to the
+    next one are independent (Renyi 1953), so the second largest one stands for it as well."""
+
+    def __init__(self, z: np.ndarray, hidden: bool = False) -> None:
+        n = z.size + hidden
+        self.top = max(5, n // TOP)
         order = np.argsort(np.abs(z), kind="stable")
-        self.body, self.sign = z[order[: n - k]], np.sign(z[order[n - k:]])
+        body, top = order[: n - self.top], order[n - self.top:]
+        self.body, self.sign = z[body], np.sign(z[top])
         self.least = max(float(np.abs(self.body[-1])), 1e-12)
-        beyond = np.log(np.maximum(np.abs(z[order[n - k:]]) / self.least, 1.0)).sum()
-        self.index = float(np.clip((k - 1) / max(beyond, 1e-9), 1.2, 50.0))
+        beyond = np.log(np.maximum(np.abs(z[top]) / self.least, 1.0))
+        self.beyond = max(float(beyond.sum() + hidden * beyond[-1]), 1e-9)
+        self.shape = float(top.size)
 
     def draw(self, rng: np.random.Generator, shape: tuple[int, int]) -> np.ndarray:
-        n = self.body.size + self.sign.size
-        pick = rng.integers(0, n, shape)
-        top = pick >= self.body.size
-        out = self.body[np.where(top, 0, pick)]
-        size = self.least * (1 - rng.random(int(top.sum()))) ** (-1 / self.index)
-        out[top] = self.sign[pick[top] - self.body.size] * size
+        pick = rng.integers(0, self.body.size + self.top, shape)
+        high = pick >= self.body.size
+        out = self.body[np.where(high, 0, pick)]
+        index = np.clip(rng.gamma(self.shape, size=shape[1]) / self.beyond, 0.5, 50.0)
+        size = -np.log1p(-rng.random(int(high.sum()))) / np.broadcast_to(index, shape)[high]
+        out[high] = self.sign[pick[high] % self.sign.size] * self.least * np.exp(
+            np.minimum(size, 50.0))
         return out
 
 
@@ -313,16 +339,33 @@ class SpellScanner:
 
     def _lead(self, look: _Look) -> dict[str, np.ndarray]:
         """By how much a spell describes the series better than everything else, in BIC points."""
-        others = [look.best(k) for k in SMOOTH]
+        others = np.minimum.reduce([look.best(k) for k in SMOOTH])
         if self.ends is not None:
             # both ends were fixed before: neither of them is a free parameter
-            return {"spell": np.minimum.reduce(others) - look.best("spell")
-                    + np.log(self.scanner._size)}
-        if "single" not in look.bic:
-            return {"spell": np.minimum.reduce([*others, look.best("odd")]) - look.best("spell")}
-        other = np.minimum.reduce(others)
-        return {"spell": other - look.best("spell"),
-                "single": np.minimum(other, look.best("second")) - look.best("single")}
+            return {"spell": others - look.best("spell") + np.log(self.scanner._size)}
+        out = {"spell": np.minimum(others, look.best("odd")) - look.best("spell")}
+        if "single" in look.bic:
+            out["single"] = np.minimum(others, look.best("second")) - look.best("single")
+        return out
+
+    def _known(self, y: np.ndarray, gap: tuple[np.ndarray, float], alone, center: float,
+               spread: float) -> _Inside | None:
+        """The noise that the rows inside the periods show, unless the averages scatter more than
+        that around the best description of the series, be it a spell or not."""
+        s = self.scanner
+        s._inside = None
+        look = self._look(y, 0.0, alone)
+        kind = min((k for k in look.bic if k != "second"), key=lambda k: look.best(k)[0])
+        r = int(look.bic[kind][:, 0].argmin())
+        i = self.models[r]
+        rho, k = s.models[i].rho, s._k[i] + EXTRA[kind]
+        rest = s.m * np.exp((look.bic[kind][r, 0] - k * np.log(s.m) + np.log(1 - rho**2)) / s.m)
+        sums = gap[0] * (s.root_w / spread) ** 2
+        left = max(s.m - k - 1, 1.0)
+        excess = rest / left / float(sums.mean())
+        if excess > 1 + 2 * np.sqrt(2 / left) or rho > 0:
+            return None
+        return _Inside("known", sums, float(sums.mean()), gap[1], center, spread, max(1.0, excess))
 
     # -- the test --------------------------------------------------------------------
     def scan(self, ybar: np.ndarray, rng: np.random.Generator, *, replicas: int = 499,
@@ -330,18 +373,23 @@ class SpellScanner:
         """The best spell in the averages ``ybar``, with a p-value that covers the whole search.
 
         ``noise`` says how uncertain every value is, if the rows tell. ``gap`` is the same for the
-        difference of two groups, as :meth:`BreakScanner.scan` takes it: the likelihoods are then
-        those of the search for jumps, so that the gains of all shapes can be compared."""
+        difference of two groups, as :meth:`BreakScanner.scan` takes it: what the rows know then
+        counts in the likelihoods, as it does in the search for jumps."""
         s = self.scanner
         if self.reason is not None:
             return untestable(SPELL, self.reason, int(s.n))
-        scaled = s._scaled(ybar, None, gap)
+        scaled = s._scaled(ybar, None)
         if scaled is None:
             return untestable(SPELL, "constant outcome", int(s.n))
         y, more, center, spread = scaled
         alone = None if noise is None else noise.alone
+        if gap is not None:
+            s._inside = z = self._known(y, gap, alone, center, spread)
+            more = 0.0 if z is None else z.weight * z.variance
         look = self._look(y, more, alone)
         lead = {k: float(v[0]) for k, v in self._lead(look).items()}
+        # one period and several in a row are two questions, and the clearer answer counts for one
+        # of two: how far a single period may stray says nothing about several that stray together
         kind = max(lead, key=lead.get)
         r = int(look.bic[kind][:, 0].argmin())
         i, j = self.models[r], int(look.which[kind][r, 0])
@@ -351,8 +399,7 @@ class SpellScanner:
 
             def leads(b: int) -> np.ndarray:
                 drawn, scatter = null.draw(rng, b)
-                some = self._lead(self._look(drawn, scatter, alone))
-                return np.maximum.reduce(list(some.values()))
+                return self._lead(self._look(drawn, scatter, alone))[kind]
 
             sup = leads(min(99, replicas))
             for enough, total in ((0.15, replicas), (0.02, 4 * replicas)):
@@ -361,7 +408,8 @@ class SpellScanner:
                     break
                 sup = np.r_[sup, leads(total - sup.size)]
             size = s._size
-            p = tail_p_value(sup, lead[kind], size / max(size - s._k[i] - 3, 1.0))
+            p = min(1.0, len(lead) * tail_p_value(
+                sup, lead[kind], size / max(size - s._k[i] - 3, 1.0)))
         pair = self.pairs[j]
         if p == 1.0 and self.ends is None and alone is None and (
                 look.best("odd")[0] + np.log(s._size) < look.best("spell")[0]):
@@ -453,7 +501,8 @@ class _Null:
         # how much periods hang together shows next to the spell, not when it is taken for noise
         own = s.models[s._looser(i)]
         beside = np.c_[own.design, inside * s.root_w]
-        self.rho = autocorrelation(y[:, 0] - beside @ fit(beside, own.rho), beside.shape[1] + 1)
+        rest = y[:, 0] - beside @ fit(beside, own.rho)
+        self.rho = autocorrelation(rest, beside.shape[1] + 1)
         q = np.linalg.qr(_lag(full, mod.rho))[0]
         alone = np.clip(1 - (q**2).sum(axis=1), 0.05, None)
         if odd is not None:
@@ -462,8 +511,14 @@ class _Null:
         out = np.zeros(m, dtype=bool)
         if noise is not None:  # the spell is no noise where the noise is known
             out = inside | (np.r_[False, inside[:-1]] & (self.rho > 0.3))
-        self.scale = _around(shocks, out)
-        self.shocks = _Shocks((shocks / self.scale)[~out])
+        if BESIDE:
+            q = np.linalg.qr(_lag(beside, own.rho))[0]
+            rest = _lag(rest[:, None], self.rho)[:, 0] / np.sqrt(
+                np.clip(1 - (q**2).sum(axis=1), 0.05, None))
+            self.scale = _around(rest, np.zeros(m, dtype=bool))
+        else:
+            self.scale = _around(shocks, out)
+        self.shocks = _Shocks((shocks / self.scale)[~out], hidden=noise is not None)
         self.left = shocks**2
         if noise is not None:
             known = noise.variance * (s.root_w / spread) ** 2
@@ -493,6 +548,108 @@ class _Null:
         else:
             value += np.sqrt(z.variance)[:, None] * rng.normal(size=value.shape)
         return (value - self.center) / unit, 0.0
+
+
+# ---------------------------------------------------------------------------------------
+# asked of rows, of two groups, of numbers of rows
+# ---------------------------------------------------------------------------------------
+
+
+class Scanners:
+    """The scanners for spells in the series of one job. Outcomes with the same rows share one."""
+
+    def __init__(self, ends: tuple[float, float] | None = None) -> None:
+        self.ends = ends
+        self.made: dict[int, SpellScanner] = {}
+
+    def of(self, scanner: BreakScanner) -> SpellScanner:
+        found = self.made.get(id(scanner))
+        if found is None:  # it holds the scanner, so that no other one can get the same id
+            ends = None if self.ends is None or scanner.reason else tuple(
+                int(k) for k in np.searchsorted(scanner.start, self.ends))
+            found = self.made[id(scanner)] = SpellScanner(scanner, ends=ends)
+        return found
+
+
+def in_series(
+    ready: tuple[BreakScanner, Bins] | str, x: np.ndarray, y: np.ndarray, made: Scanners,
+    rng: np.random.Generator, *, replicas: int, independent: bool,
+) -> BreakTest:
+    """The clearest spell of an outcome along time. ``ready`` is what ``row_scanner`` made of the
+    rows, or the reason why it did not. ``independent`` rows tell the noise of their averages."""
+    if isinstance(ready, str):
+        return untestable(SPELL, ready, y.size)
+    scanner, b = ready
+    noise = of_rows(b.index, y, b.count) if independent else None
+    t = made.of(scanner).scan(b.mean(y), rng, replicas=replicas, noise=noise)
+    return exact_ends(t, x, y, b) if t.p_value <= 0.05 and made.ends is None else t
+
+
+def in_gap(series: GroupSeries, scanner: BreakScanner, made: Scanners, rng: np.random.Generator,
+           *, replicas: int, independent: bool) -> BreakTest:
+    """The clearest spell of the gap between a group and the others.
+
+    The search takes a gap that is flat or drifts gently for granted. Whether any smooth curve
+    would do as well is asked afterwards (``p_sharp``)."""
+    gap = series.noise if independent else None
+    noise = None if gap is None else Noise(
+        "averages", gap[0], np.minimum(series.n_treated, series.n_control))
+    scan = made.of(scanner)
+    t = scan.scan(series.difference, rng, replicas=replicas, noise=noise, gap=gap)
+    if not t.p_value <= 0.05:
+        return t
+    free = SpellScanner(scanner, ends=scan.ends, every=True).scan(
+        series.difference, rng, replicas=min(replicas, 199), noise=noise, gap=gap)
+    return replace(t, p_sharp=max(t.p_value, free.p_value))
+
+
+def exact_ends(t: BreakTest, x: np.ndarray, y: np.ndarray, b: Bins, bins: int = 3) -> BreakTest:
+    """``t`` with both ends moved from the edges of the bins to the boundaries between rows.
+
+    Least squares for one level inside and one outside, among the rows of a few bins around either
+    end: one end is moved while the other stays, until nothing changes."""
+    if np.array_equal(b.start, b.end):
+        return t
+    first, stop = (int(k) for k in np.searchsorted(b.start, (t.cutoff, t.end)))
+    lo, hi = b.start[max(first - bins, 0)], b.end[min(stop + bins, b.end.size) - 1]
+    near = (x >= lo) & (x <= hi)
+    values, index = np.unique(x[near], return_inverse=True)
+    n = np.r_[0, np.cumsum(np.bincount(index))].astype(float)
+    total = np.r_[0.0, np.cumsum(np.bincount(index, y[near] - y[near].mean()))]
+    size = n[-1]
+
+    def gains(i, j) -> np.ndarray:
+        """Sum of squares between the values from ``i`` up to ``j`` and all others."""
+        inside = n[j] - n[i]
+        ok = (inside > 0) & (inside < size)
+        part = np.where(ok, inside * (size - inside), 1.0)
+        return np.where(ok, (total[j] - total[i]) ** 2 * size / part, 0.0)
+
+    k = np.arange(values.size)
+    starts = k[(values >= b.start[max(first - bins, 0)]) & (
+        values <= b.end[min(first + bins, stop) - 1])]
+    ends = k[(values >= b.start[max(stop - bins, first)]) & (
+        values <= b.end[min(stop + bins, b.end.size) - 1])]
+    i, j = (int(q) for q in np.searchsorted(values, (t.cutoff, t.end)))
+    for _ in range(10):
+        before = i, j
+        some = starts[(starts > 0) & (starts < j)]
+        i = int(some[gains(some, j).argmax()]) if some.size else i
+        some = ends[ends > i]
+        j = int(some[gains(i, some).argmax()]) if some.size else j
+        if (i, j) == before:
+            break
+    some = np.append(starts[(starts > 0) & (starts < j)], i)
+    seen = gains(some, j)
+    s2 = max((float(((y[near] - y[near].mean()) ** 2).sum()) - float(seen[-1])) / max(size - 3, 1),
+             1e-300)
+    alike = some[(seen[-1] - seen) / s2 <= LR_CRIT_95]
+    inside = int(((x >= values[i]) & (x < values[j])).sum())
+    return replace(
+        t, cutoff=float(values[i]), end=float(values[j]),
+        gap=(float(values[i - 1]), float(values[i])),
+        cutoff_ci=(float(values[alike.min() - 1]), float(values[alike.max()])),
+        n_left=t.n - inside, n_right=inside)
 
 
 # ---------------------------------------------------------------------------------------

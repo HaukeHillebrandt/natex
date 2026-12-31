@@ -1,9 +1,13 @@
 """Changes that last only for a while: both ends, what looks like one, and how large they are."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
-from natex.sweep.breaks import BreakScanner
+from natex.data.parse import dates_to_decimal_years
+from natex.sweep.breaks import BreakScanner, bin_series
+from natex.sweep.columns import build_table
+from natex.sweep.designs import ROWS, Job, failed_tests, plan, run_job
 from natex.sweep.spells import (
     LONGEST,
     Course,
@@ -205,3 +209,127 @@ def test_a_size_that_cannot_be_told():
     y = np.random.default_rng(11).normal(size=30)
     assert np.isnan(size(_course(y, np.zeros(30, bool))).estimate)
     assert np.isnan(size(_course(y, _during(30, 1, 4))).estimate)  # one period before it
+
+
+# ---------------------------------------------------------------------------------------
+# asked along time, in three designs
+# ---------------------------------------------------------------------------------------
+
+
+def _year(day):
+    return float(dates_to_decimal_years(pd.Series([pd.Timestamp(day)]))[0])
+
+
+def _visits(seed=0, n=3000, during=("2020-03-16", "2020-06-01"), wait=0.0, only=None, rush=0.0):
+    """Visits to three clinics in four years. During the strike people wait longer, everywhere or
+    in one clinic only, or more of them come."""
+    rng = np.random.default_rng(seed)
+    first, last = pd.Timestamp("2018-01-01"), pd.Timestamp("2021-12-31")
+    a, b = (pd.Timestamp(d) for d in during)
+    day = rng.integers(0, (last - first).days + 1, n)
+    more = rng.integers((a - first).days, (b - first).days, int(rush * n * (b - a) / (last - first)))
+    date = first + pd.to_timedelta(np.r_[day, more], unit="D")
+    clinic = rng.choice(["Ash", "Birch", "Cedar"], date.size, p=[0.4, 0.35, 0.25])
+    on = (date >= a) & (date < b) & (True if only is None else clinic == only)
+    minutes = rng.gamma(4, 5, date.size) + wait * on
+    return pd.DataFrame({"date": date.strftime("%Y-%m-%d"), "minutes": np.round(minutes, 1),
+                         "clinic": clinic})
+
+
+def _asked(df, design, target, group=None, **more):
+    table = build_table(df)
+    tests = run_job(table, Job(design, "date", (target,), group, **more), np.random.default_rng(1))
+    return {t.kind: t for t in tests}
+
+
+def test_bins_do_not_mix_what_lies_on_both_sides_of_two_points():
+    x = np.repeat(np.arange(1000.0), 3)
+    b = bin_series(x, 40, split=(503, 508))
+    assert {503.0, 508.0} <= set(b.start)
+    assert b.count[np.searchsorted(b.start, 503)] == 15
+
+
+def test_a_change_that_ends_is_asked_for_along_time_only():
+    table = build_table(_visits())
+    df = _visits().assign(age=np.random.default_rng(0).normal(50, 15, 3000))
+    along = {j.design for j in plan(build_table(df))}
+    assert {"its", "did", "arrivals", "rd"} <= along
+    for job in plan(table, designs=["its", "did", "arrivals"]):
+        kinds = [t.kind for t in failed_tests(job, "why")]
+        assert kinds == ["jump", "kink", "spell"] * len(job.targets)
+    rd = next(j for j in plan(build_table(df), designs=["rd"]) if j.running == "age")
+    assert {t.kind for t in failed_tests(rd, "why")} == {"jump", "kink"}
+
+
+def test_a_place_named_in_advance_is_no_stretch_and_a_stretch_is_no_place():
+    table, a, b = build_table(_visits()), _year("2020-03-16"), _year("2020-06-01")
+    one = plan(table, at=[("date", a, "strike")])
+    assert {t.kind for j in one for t in failed_tests(j, "why")} == {"jump", "kink"}
+    both = plan(table, at=[("date", (a, b), "strike")])
+    assert {j.design for j in both} == {"its", "did", "arrivals"}
+    assert all((j.at, j.end, j.label) == (a, b, "strike") for j in both)
+    for job in both:
+        for t in run_job(table, job, np.random.default_rng(0), replicas=99):
+            assert t.kind == "spell" and t.reason is None
+            assert t.cutoff == pytest.approx(a) and t.end == pytest.approx(b)
+
+
+def test_people_wait_longer_for_a_while():
+    t = _asked(_visits(wait=9), "its", "minutes")["spell"]
+    assert t.p_value <= 0.001 and t.gain > 10
+    assert t.cutoff == pytest.approx(_year("2020-03-16"), abs=3 / 365)  # to the day, not the bin
+    assert t.end == pytest.approx(_year("2020-06-01"), abs=3 / 365)
+    assert t.n_left + t.n_right == t.n == 3000 and 100 < t.n_right < 220
+    assert t.row()["end"] == t.end
+
+
+def test_people_wait_longer_in_one_clinic():
+    tests = _asked(_visits(wait=14, only="Birch"), "did", "minutes", "clinic = Birch")
+    t = tests["spell"]
+    assert t.p_value <= 0.001
+    assert abs(t.cutoff - _year("2020-03-16")) < 0.08 and abs(t.end - _year("2020-06-01")) < 0.08
+    assert t.gain > tests["jump"].gain + 6 and t.gain > tests["kink"].gain + 6
+
+
+def test_more_people_come_for_a_month():
+    df = _visits(during=("2019-09-01", "2019-10-01"), rush=2.5)
+    tests = _asked(df, "arrivals", ROWS)
+    t = tests["spell"]
+    assert t.p_value <= 0.001 and t.counts == "periods"
+    assert t.cutoff == pytest.approx(2019 + 8 / 12) and t.end == pytest.approx(2019 + 9 / 12)
+    assert t.gain > tests["jump"].gain + 6
+    assert np.isnan(tests["jump"].end) and np.isnan(tests["kink"].row()["end"])
+
+
+def test_days_of_a_named_stretch_are_counted_from_its_first_to_its_last():
+    df = _visits(during=("2020-03-16", "2020-06-01"), rush=1.5)
+    t = _asked(df, "arrivals", ROWS, at=_year("2020-03-16"), end=_year("2020-06-01"))["spell"]
+    assert t.p_value <= 0.001
+    few = _asked(df, "arrivals", ROWS, at=_year("2018-01-20"), end=_year("2018-02-20"))["spell"]
+    assert np.isnan(few.p_value) and "before it and after it" in few.reason
+
+
+def test_the_answers_about_lasting_changes_stay_as_they_were():
+    """The new question draws its random numbers from a generator of its own."""
+    table = build_table(_visits(wait=2))
+    for design, target, group in (("its", "minutes", None), ("did", "minutes", "clinic = Ash"),
+                                  ("arrivals", ROWS, None)):
+        job, jobs = Job(design, "date", (target,), group), []
+        for kinds in (("jump", "kink"), ("jump", "kink", "spell")):
+            with pytest.MonkeyPatch.context() as m:
+                m.setitem(__import__("natex.sweep.designs", fromlist=["x"]).KINDS_OF, design, kinds)
+                tests = run_job(table, job, np.random.default_rng(3), replicas=199)
+                jobs.append([(t.kind, t.cutoff, t.p_value) for t in tests][:2])
+        assert jobs[0] == jobs[1]
+
+
+def test_a_series_of_one_unit_with_a_strike():
+    rng, months = np.random.default_rng(2), pd.date_range("2010-01-01", periods=96, freq="MS")
+    y = 50 + np.cumsum(rng.normal(0, 0.3, 96)) + rng.normal(0, 1, 96)
+    y[60:64] -= 12
+    df = pd.DataFrame({"month": months.strftime("%Y-%m-%d"), "output": y})
+    table = build_table(df)
+    t = {t.kind: t for t in run_job(table, Job("its", table.series, ("output",)),
+                                    np.random.default_rng(1))}["spell"]
+    assert t.p_value <= 0.01
+    assert (table["month"].show(t.cutoff), table["month"].show(t.end)) == ("Jan 2015", "May 2015")

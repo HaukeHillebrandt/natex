@@ -2,7 +2,8 @@
 
 ``rd``        any variable against any measured variable: discontinuity or kink
 ``within``    the same inside every group of a column: a limit that holds in one region only
-``its``       any variable against time: interrupted time series
+``its``       any variable against time: interrupted time series. Here, in ``did`` and in
+              ``arrivals`` a change may also end again (a spell)
 ``did``       one group against all others, date unknown: difference-in-differences
 ``subset``    several units against the others, units and date unknown: the scan of SuDDDS
 ``policy``    a yes/no column that switches on or off for some units: difference-in-differences
@@ -59,12 +60,15 @@ from natex.sweep.did import (
 )
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
+from natex.sweep.spells import SPELL, Scanners, counted, in_series
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
 from natex.sweep.trial import compare
 
 KINDS = ("jump", "kink")
+TIMED = (*KINDS, SPELL)  # what happens in time can end again; along a measured value that is a hump
 KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",), "subset": ("jump",),
-            "feast": ("jump",), "density": ("jump", "pile")}
+            "feast": ("jump",), "density": ("jump", "pile"), "its": TIMED, "did": TIMED,
+            "arrivals": TIMED}
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
@@ -99,6 +103,20 @@ class Job:
     label: str | None = None  # what fixed it
     groups: tuple[str, ...] = ()  # the groups that are searched one by one (within)
     named: bool = False  # by a person, not by a rule in the table or the number zero
+    end: float | None = None  # with ``at``: a change that ends again, at this first value after it
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        """What is asked. One place that is fixed in advance stands for a change that lasts, and
+        two of them for one that ends."""
+        if self.end is not None:
+            return (SPELL,)
+        kinds = KINDS_OF.get(self.design, KINDS)
+        return kinds if self.at is None else tuple(k for k in kinds if k != SPELL)
+
+    @property
+    def ends(self) -> tuple[float, float] | None:
+        return None if self.end is None else (self.at, self.end)
 
 
 @dataclass(frozen=True)
@@ -131,6 +149,7 @@ class Test:
     counts: str = "rows"  # what n, n_left and n_right are a number of
     rows: int = 0  # of the table, with all values that the question needs
     named: float = float("nan")  # the place that a person named, on the scale of ``running``
+    end: float = float("nan")  # first value after a change that lasts only for a while
     adoption: AdoptionEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
 
@@ -601,13 +620,14 @@ def plan(
     running: Iterable[str] | None = None,
     targets: Iterable[str] | None = None,
     groups: Iterable[str] | None = None,
-    at: Sequence[tuple[str, float, str | None]] | None = None,
+    at: Sequence[tuple[str, float | tuple[float, float], str | None]] | None = None,
     fitting: bool = False,
 ) -> list[Job]:
     """All jobs the table supports; the keyword arguments restrict them.
 
     ``at`` lists (running variable, cutoff, label) known in advance; only those
-    cutoffs are then tested. With ``fitting`` a design that does not fit the axis stands for
+    cutoffs are then tested. A pair in place of the cutoff is the first value of a stretch of
+    time and the first one after it. With ``fitting`` a design that does not fit the axis stands for
     the one that does: a discontinuity along a date is an interrupted series.
     """
     rel = relations(table) if rel is None else rel
@@ -645,8 +665,10 @@ def plan(
 
     def add(design: str, r: Variable, keys: list[str], **kw) -> None:
         if keys and asked(design):
-            jobs.extend(Job(design, r.key, tuple(keys), at=c, label=lab, **kw)
-                        for c, lab in where[r.key])
+            for place, lab in where[r.key]:
+                c, end = place if isinstance(place, tuple) else (place, None)
+                if end is None or SPELL in KINDS_OF.get(design, KINDS):
+                    jobs.append(Job(design, r.key, tuple(keys), at=c, end=end, label=lab, **kw))
 
     one_series = table.series is not None
     parts = groupings(table, None if groups is None else [v.key for v in flags])[0] if asked(
@@ -822,9 +844,16 @@ def _align(edges: np.ndarray, at: float | None) -> np.ndarray:
     return edges + (at - near)
 
 
-def count_edges(x: np.ndarray, timed: bool, at: float | None = None) -> np.ndarray:
-    """The steps in which rows are counted; a cutoff known in advance lies between two of them."""
+def count_edges(x: np.ndarray, timed: bool, at: float | None = None,
+                end: float | None = None) -> np.ndarray:
+    """The steps in which rows are counted; a cutoff known in advance lies between two of them,
+    and a stretch of time that is known in advance is made of whole steps."""
     edges = _align(count_grid(x, timed), at)
+    if end is not None:
+        step = (end - at) / max(1, round((end - at) / (edges[1] - edges[0])))
+        before, after = (min(int((side + 1e-9) / step), MAX_BINS // 2)
+                         for side in (at - edges[0], edges[-1] - at))
+        edges = at + step * np.arange(-before, after + 1)
     return edges[:-1] if timed and edges.size > 12 else edges  # the newest period is filling up
 
 
@@ -894,10 +923,12 @@ def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
             rows: float | None = None, timed: bool = False) -> Test:
     if timed and job.at is not None and t.gap[0] < job.at <= t.gap[1]:
         t = replace(t, cutoff=job.at)  # the date in question, not that of the first row after it
+        t = t if job.end is None else replace(t, end=job.end)
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason, counts=counts,
-                rows=t.n if rows is None else int(rows), named=_named(job))
+                rows=t.n if rows is None else int(rows), named=_named(job),
+                end=t.end if t.kind == SPELL else float("nan"))
 
 
 def _named(job: Job) -> float:
@@ -906,8 +937,7 @@ def _named(job: Job) -> float:
 
 def failed_tests(job: Job, reason: str) -> list[Test]:
     """The job's questions, marked as not answered."""
-    return [_record(job, key, untestable(k, reason, 0)) for key in job.targets
-            for k in KINDS_OF.get(job.design, KINDS)]
+    return [_record(job, key, untestable(k, reason, 0)) for key in job.targets for k in job.kinds]
 
 
 def run_job(
@@ -940,8 +970,9 @@ def run_job(
             y = table.along(r.key, key, job.group).values
             independent = table.dependent(r.key, key) is None and all(
                 independent_rows(x, y, places, g) for places in table.units.values())
-            result = group_break(x, y, g, rng, replicas=replicas, at=job.at,
-                                 independent=independent, panel=table.periods(r.key))
+            result = group_break(x, y, g, rng, replicas=replicas, at=job.ends or job.at,
+                                 independent=independent, panel=table.periods(r.key),
+                                 kinds=job.kinds)
             s = result.series
             used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
                 s.n_treated + s.n_control)
@@ -982,8 +1013,8 @@ def _series(table: ColumnTable, job: Job, bins: int = MAX_BINS) -> Iterator[
                     k := np.unique(unit[ok]).size) < UNITS_NEEDED:
                 few = f"only {k} units (need {UNITS_NEEDED})"
             cache[sig] = few or row_scanner(
-                x[ok], serial=table.serial(r.key), max_bins=bins,
-                unit=None if unit is None else unit[ok], at=job.at)
+                x[ok], serial=table.serial(r.key), max_bins=bins, split=job.ends,
+                unit=None if unit is None else unit[ok], at=None if job.ends else job.at)
         ready = cache[sig]
         if job.design == "within" and table[key].kind == "binary":  # as in the table of a group
             rarer, least = min((y[ok] == v).sum() for v in (0, 1)), rows_needed(int(inside.sum()))
@@ -1004,14 +1035,19 @@ def _break_tests(
     table: ColumnTable, job: Job, rng: np.random.Generator, replicas: int,
     kinds: dict[str, list[str]] | None = None,
 ) -> dict[str, dict[str, BreakTest]]:
-    """The clearest jump and kink of every target along the running variable (``kinds``: only
-    the one or the other)."""
-    out = {}
+    """The clearest jump, kink and spell of every target along the running variable (``kinds``:
+    only some of them)."""
+    out, made = {}, Scanners(job.ends)
+    own = rng.spawn(1)[0] if SPELL in job.kinds else None
     for key, x, y, ready in _series(table, job):
-        out[key] = tests = _scan(y, ready, rng, replicas, kinds[key] if kinds else KINDS)
+        asked = kinds[key] if kinds else job.kinds
+        out[key] = tests = _scan(y, ready, rng, replicas, [k for k in asked if k != SPELL])
         jump = tests.get("jump")
         if jump is not None and jump.p_value <= REFINE_BELOW and job.at is None:
             tests["jump"] = refined(jump, x, y, ready[1].start, ready[1].end)
+        if SPELL in asked:
+            tests[SPELL] = in_series(ready, x, y, made, own, replicas=replicas,
+                                     independent=table.dependent(job.running, key) is None)
     return out
 
 
@@ -1082,15 +1118,17 @@ def count_tests(
     table: ColumnTable, job: Job, rng: np.random.Generator, *, replicas: int = 499
 ) -> list[Test]:
     """Rows per period or per bin. Any bell-shaped density bends, so along a measured
-    variable only jumps are searched; along time a bend is a change of pace."""
+    variable only jumps are searched; along time a bend is a change of pace, and more rows for a
+    while are a rush."""
     x, timed = table[job.running].values, table[job.running].kind == "time"
     x = x[np.isfinite(x)]
-    kinds = KINDS if timed else ("jump",)
+    asked = job.kinds if timed else ("jump",)
+    kinds = tuple(k for k in asked if k != SPELL)
     if x.size < 50 or np.unique(x).size < 15:
         why = "fewer than 50 rows or 15 distinct values"
         return [_record(job, key, untestable(k, why, x.size)) for key in job.targets
-                for k in kinds]
-    edges = count_edges(x, timed, job.at)
+                for k in asked]
+    edges = count_edges(x, timed, job.at, job.end)
     n = np.histogram(x, edges)[0]
     # a density is a bell, not a trend: it needs a flexible background even over few values
     # rows that hang together lie together: neighbouring bins are not independent then
@@ -1098,7 +1136,8 @@ def count_tests(
     grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
                         end=edges[1:], serial=clumped, kinds=kinds, min_side=5, min_bins=5,
                         counted=True,
-                        per_df=6 if timed else 3, at=job.at)
+                        per_df=6 if timed else 3, at=None if job.ends else job.at)
+    made, own = Scanners(job.ends), rng.spawn(1)[0] if SPELL in asked else None
     out, known = [], np.isfinite(table[job.running].values)
     unit = table.repeated(job.running)
     unit = None if unit is None else unit[known]
@@ -1111,7 +1150,9 @@ def count_tests(
             inside = int(np.histogram(x[g == 1], edges)[0].sum())
         c = without_season(table[job.running], edges, c)[0]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
-            k: untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
+            k: untestable(k, "fewer than 50 rows in the group", total) for k in asked}
+        if SPELL in asked and total >= 50:
+            tests[SPELL] = made.of(grid).scan(c, own, replicas=replicas, noise=counted(c.size))
         if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:
             tests["jump"] = _refine_density(tests["jump"], x, float(edges[1] - edges[0]))
         out += [_record(job, key, t, "periods" if timed else "bins", inside)

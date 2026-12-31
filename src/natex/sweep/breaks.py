@@ -122,10 +122,11 @@ class Bins:
         return np.bincount(self.index, y, self.count.size) / self.count
 
 
-def bin_series(x: np.ndarray, max_bins: int = MAX_BINS, split: float | None = None) -> Bins:
+def bin_series(x: np.ndarray, max_bins: int = MAX_BINS,
+               split: float | tuple[float, float] | None = None) -> Bins:
     """Sort x into at most ``max_bins`` equal-count bins, keeping ties together.
 
-    With ``split`` no bin contains values from both sides of that point.
+    With ``split`` no bin contains values from both sides of that point, or of both points.
     """
     x = np.asarray(x, dtype=float)
     order = np.argsort(x, kind="stable")
@@ -136,7 +137,8 @@ def bin_series(x: np.ndarray, max_bins: int = MAX_BINS, split: float | None = No
         start_rank = np.flatnonzero(first)
         coarse = (start_rank * max_bins) // xs.size
         if split is not None:
-            coarse = coarse + (xs[start_rank] >= split)  # the bin at the split is cut in two
+            for point in np.atleast_1d(split):  # the bin at the split is cut in two
+                coarse = coarse + (xs[start_rank] >= point)
         b = np.unique(coarse, return_inverse=True)[1][uid]
     else:
         b = uid
@@ -823,11 +825,12 @@ def scan_breaks(
 def row_scanner(
     x: np.ndarray, *, serial: bool = False, kinds: tuple[str, ...] = ("jump", "kink"),
     max_bins: int = MAX_BINS, unit: np.ndarray | None = None, at: float | None = None,
-    few: bool = False,
+    few: bool = False, split: tuple[float, float] | None = None,
 ) -> tuple[BreakScanner, Bins]:
     """Scanner and bins for complete rows ``x``; reuse them for every outcome. ``few`` accepts
-    five values, and two on one side of a break: there, a jump and a slope look the same."""
-    b = bin_series(x, max_bins, split=at)
+    five values, and two on one side of a break: there, a jump and a slope look the same.
+    ``split``: both ends of a stretch that no bin may reach across."""
+    b = bin_series(x, max_bins, split=at if split is None else split)
     cluster = None
     if unit is not None and not serial:
         cluster = (b.index, np.unique(unit, return_inverse=True)[1])
