@@ -55,6 +55,7 @@ Failed computations are NaN with a ``reason``, never 0.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -545,6 +546,15 @@ class BreakScanner:
         best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
 
+    def first_gains(self, ybars: np.ndarray) -> dict[str, np.ndarray]:
+        """The gain of the best jump and of the best kink for every column of averages, from
+        these averages alone: a cheap first look at many outcomes. Infinite for a constant."""
+        self._inside = None
+        spread = np.ptp(ybars, axis=0)
+        flat = ~(spread > 1e-12 * np.maximum(np.abs(ybars).max(axis=0), 1e-300))
+        y = (ybars - ybars.mean(axis=0)) / np.where(flat, 1.0, spread) * self.root_w[:, None]
+        return {k: np.where(flat, np.inf, self._gain(y, k, self._easy)) for k in self.kinds}
+
     def gains(self, rows: np.ndarray, kind: str) -> np.ndarray:
         """The gain that the last ``scan`` would report for every column of raw ``rows``: to
         compare a break with null data that the caller draws from a model of its own."""
@@ -588,23 +598,26 @@ class BreakScanner:
     def scan(
         self, ybar: np.ndarray, rng: np.random.Generator, *, replicas: int = 499,
         rows: np.ndarray | None = None, noise: tuple[np.ndarray, float] | None = None,
+        kinds: Iterable[str] | None = None,
     ) -> dict[str, BreakTest]:
         """Best jump and best kink in the binned means ``ybar`` with adjusted p-values.
 
         ``noise`` is the variance of every value and the degrees of freedom behind it, where
-        the caller knows it from independent rows (the gap between two groups)."""
+        the caller knows it from independent rows (the gap between two groups). ``kinds`` asks
+        for one of the two only."""
+        kinds = self.kinds if kinds is None else tuple(kinds)
         if self.reason is not None:
-            return {k: untestable(k, self.reason, int(self.n)) for k in self.kinds}
+            return {k: untestable(k, self.reason, int(self.n)) for k in kinds}
         scaled = self._scaled(ybar, rows, noise)
         if scaled is None:
-            return {k: untestable(k, "constant outcome", int(self.n)) for k in self.kinds}
+            return {k: untestable(k, "constant outcome", int(self.n)) for k in kinds}
         y, more, _, _ = scaled
-        smooth, broken, where, total = self._ssr(y, more=more)
+        smooth, broken, where, total = self._ssr(y, kinds, more)
         bic0, aic0 = (self._ic(smooth, total, 0, c)[:, 0] for c in ("bic", "aicc"))
         hidden = np.where(self._easy, 0.0, np.inf)  # models reserved for the sharpness check
         first = min(99, replicas)
         out: dict[str, BreakTest] = {}
-        for kind in self.kinds:
+        for kind in kinds:
             bic1, aic1 = (self._ic(broken[kind], total, 1, c)[:, 0] for c in ("bic", "aicc"))
             best = int((bic1 + hidden).argmin())
             gain = float((bic0 + hidden).min() - bic1[best])

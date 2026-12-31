@@ -1,6 +1,7 @@
 """Every design that a table allows, enumerated and tested.
 
 ``rd``        any variable against any measured variable: discontinuity or kink
+``within``    the same inside every group of a column: a limit that holds in one region only
 ``its``       any variable against time: interrupted time series
 ``did``       one group against all others, date unknown: difference-in-differences
 ``subset``    several units against the others, units and date unknown: the scan of SuDDDS
@@ -27,7 +28,7 @@ wherever one of them jumps in time, which says nothing about either.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -37,13 +38,14 @@ from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
     LR_CRIT_95,
     MAX_BINS,
+    Bins,
     BreakScanner,
     BreakTest,
     refined,
     row_scanner,
     untestable,
 )
-from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.columns import ColumnTable, Variable, rows_needed
 from natex.sweep.derived import raw, schedule
 from natex.sweep.did import adoption_effect, group_break, independent_rows, two_periods
 from natex.sweep.season import cycles_of, seasonal
@@ -59,7 +61,15 @@ SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to whic
 FEWEST_ROWS = 20  # of a unit whose rows are counted
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
 AXIS = 10  # distinct values a variable needs before a break along it can be searched
-ROWS_NEEDED = {"rd": 40}  # complete rows, when not 20: two curves through a cloud, not a series
+# complete rows, when not 20: two curves through a cloud, not a series
+ROWS_NEEDED = {"rd": 40, "within": 100}
+UNITS_NEEDED = 12  # units of a panel in a group: a break has to repeat itself in several of them
+MOST_LEVELS, MOST_GROUPS = 12, 24  # groups of one column, and of all columns together
+# Which groups are worth a full search? First the gain of the averages in a few bins, then some
+# replicas and more replicas, each with the p-value up to which it goes on. Whoever stops here has
+# a large p-value. The first look overlooked 2 of 644 breaks with p <= 0.01, but none of the 301
+# with p <= 0.003
+LOOK_BINS, LOOK_GAIN, LOOKS = 60, 3.0, ((99, 0.03), (499, 0.006))
 SHORT = 3  # periods a policy panel needs
 NATURAL = ("zero", "one half")  # thresholds that no data had to show
 
@@ -73,6 +83,7 @@ class Job:
     unit: str | None = None  # panel unit of a policy job
     at: float | None = None  # cutoff fixed in advance, on the variable's own scale
     label: str | None = None  # what fixed it
+    groups: tuple[str, ...] = ()  # the groups that are searched one by one (within)
 
 
 @dataclass(frozen=True)
@@ -501,6 +512,49 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
     return list({(a.key, g.key): (a, g) for a, g in out}.values())
 
 
+def groupings(table: ColumnTable, chosen: Iterable[str] | None = None
+              ) -> tuple[list[tuple[list[Variable], tuple[str, ...]]], list[str]]:
+    """The columns whose groups are searched one by one, each with the names of its groups, and
+    the columns that are left out because the groups would be too many.
+
+    Categories come first, then yes/no columns, whose two sides are both groups. A treatment, a law
+    and a policy make no groups. In a panel the units have to stay in their group, and it needs
+    several of them. The rows of a single series are no groups."""
+    if table.series is not None:
+        return [], []
+    unit = None if table.panel is None else table.panel.unit
+    treatments = {unit, *(a.column for a in table.arms.values())}
+    ids = None if unit is None else table.units[unit]
+
+    def large(rows: np.ndarray) -> bool:
+        return rows.sum() >= ROWS_NEEDED["within"] and (
+            ids is None or np.unique(ids[rows & (ids >= 0)]).size >= UNITS_NEEDED)
+
+    def usable(v: Variable) -> bool:
+        return not v.law and v.key not in table.products and v.source not in treatments and (
+            table.fixed(v)) and not any(_policy(table, t, v) for t in table.of_kind("time"))
+
+    wanted = None if chosen is None else set(chosen)
+    found: list[tuple[str, list[Variable], tuple[str, ...]]] = []
+    for column in table.categories:
+        levels = [v for v in table.variables if v.source == column and v.transform == "level"]
+        names = [v.key for v in levels if large(v.values == 1)]
+        if 2 <= len(names) <= MOST_LEVELS and all(usable(v) for v in levels):
+            found.append((column, levels, tuple(k for k in names if wanted is None or k in wanted)))
+    for v in table.of_kind("binary"):
+        if v.transform == "flag" and (wanted is None or v.key in wanted) and (
+                large(v.values == 1) and large(v.values == 0) and usable(v)):
+            found.append((v.key, [v], tuple(side.key for side in table.sides(v))))
+    kept, left, total = [], [], 0
+    for column, levels, names in found:
+        if total + len(names) > MOST_GROUPS:
+            left.append(column)
+        elif names:
+            total += len(names)
+            kept.append((levels, names))
+    return kept, left
+
+
 def plan(
     table: ColumnTable,
     *,
@@ -538,6 +592,12 @@ def plan(
     def eligible(v: Variable, *against: Variable) -> bool:
         return all(v.source != a.source and not rel.linked(v.key, a.key) for a in against)
 
+    def unrelated(v: Variable, levels: list[Variable]) -> bool:
+        """May groups be compared along ``v``, or in it? Not if one follows from the other: adults
+        from the age, a city from its country. But a grant may exist in one region only."""
+        return all(v.source != g.source and (v.key, g.key) not in rel.rules and (
+            v.transform == "flag" or not rel.linked(v.key, g.key)) for g in levels)
+
     jobs: list[Job] = []
 
     def add(design: str, r: Variable, keys: list[str], **kw) -> None:
@@ -546,6 +606,8 @@ def plan(
                         for c, lab in where[r.key])
 
     one_series = table.series is not None
+    parts = [] if wanted is not None and "within" not in wanted else groupings(
+        table, None if groups is None else [v.key for v in flags])[0]
     declared = table.products if targets is None else {}  # treatments, not outcomes
     if at is None and running is None:
         for arms in table.arms.values():
@@ -575,6 +637,9 @@ def plan(
               and (targets is not None or v.outcome and not _tells_time(v))]
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
+            for levels, names in [] if timed else parts:
+                if unrelated(r, levels):
+                    add("within", r, [v.key for v in ys if unrelated(v, levels)], groups=names)
             # rows are events, unless there is one per period, or one per unit and period
             if one_series or table.cells or targets is not None:
                 pass
@@ -745,7 +810,6 @@ def run_job(
     """Run one job: one running variable (and group) against all of its targets."""
     r = table[job.running]
     x = r.values
-    timed = r.kind == "time"
     if job.design == "arrivals":
         return count_tests(table, job, rng, replicas=replicas)
     if job.design == "density":
@@ -759,8 +823,10 @@ def run_job(
         return [_trial_test(table, job, key, rng, replicas) for key in job.targets]
     if job.design == "subset":
         return [_subset_test(table, job, key, rng, replicas) for key in job.targets]
-    out: list[Test] = []
+    if job.design == "within":
+        return _within_tests(table, job, rng, replicas)
     if job.design == "did":
+        out: list[Test] = []
         g = table[job.group].values
         for key in job.targets:
             y = table.along(r.key, key, job.group).values
@@ -775,31 +841,127 @@ def run_job(
                     t = refined(t, x, own, s.start, s.end)
                 out.append(_record(job, key, t))
         return out
+    return [_record(job, key, t) for key, tests in _break_tests(table, job, rng, replicas).items()
+            for t in tests.values()]
+
+
+def _series(table: ColumnTable, job: Job, bins: int = MAX_BINS) -> Iterator[
+        tuple[str, np.ndarray, np.ndarray, tuple[BreakScanner, Bins] | str]]:
+    """What a job along one running variable scans: every target with x and y of its complete
+    rows, and a scanner for them or the reason why there is none.
+
+    Only the rows of ``job.group`` count when a group is searched."""
+    r = table[job.running]
+    x = r.values
+    inside = table[job.group].values == 1 if job.design == "within" else np.ones(table.n, bool)
     cache: dict[tuple, tuple | str] = {}
-    alone = timed or r.key == table.series  # the rows of a series are not those of units
+    alone = r.kind == "time" or r.key == table.series  # the rows of a series are not those of units
     need = 20 if alone else ROWS_NEEDED.get(job.design, 20)
     for key in job.targets:
         y = table.along(r.key, key).values
         unit = None if alone else table.dependent(job.running, key)
-        ok = np.isfinite(x) & np.isfinite(y) & (True if unit is None else unit >= 0)
+        ok = np.isfinite(x) & np.isfinite(y) & inside & (True if unit is None else unit >= 0)
         sig = np.packbits(ok).tobytes(), 0 if unit is None else int(unit.max())
         if sig not in cache:
             if len(cache) >= 24:
                 cache.clear()
-            cache[sig] = f"only {int(ok.sum())} complete rows (need {need})" if ok.sum() < need else (
-                row_scanner(x[ok], serial=table.serial(r.key),
-                            unit=None if unit is None else unit[ok],
-                            at=job.at))
+            few = f"only {int(ok.sum())} complete rows (need {need})" if ok.sum() < need else None
+            if few is None and unit is not None and job.design == "within" and (
+                    k := np.unique(unit[ok]).size) < UNITS_NEEDED:
+                few = f"only {k} units (need {UNITS_NEEDED})"
+            cache[sig] = few or row_scanner(
+                x[ok], serial=table.serial(r.key), max_bins=bins,
+                unit=None if unit is None else unit[ok], at=job.at)
         ready = cache[sig]
-        if isinstance(ready, str):
-            tests = {k: untestable(k, ready, int(ok.sum())) for k in KINDS}
-        else:
-            scanner, b = ready
-            tests = scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
-            jump = tests["jump"]
-            if jump.p_value <= REFINE_BELOW and job.at is None:
-                tests["jump"] = refined(jump, x[ok], y[ok], b.start, b.end)
-        out += [_record(job, key, t) for t in tests.values()]
+        if job.design == "within" and table[key].kind == "binary":  # as in the table of a group
+            rarer, least = min((y[ok] == v).sum() for v in (0, 1)), rows_needed(int(inside.sum()))
+            if 0 < rarer < least:
+                ready = f"only {rarer} rows with the rarer value (need {least})"
+        yield key, x[ok], y[ok], ready
+
+
+def _scan(y: np.ndarray, ready: tuple[BreakScanner, Bins] | str, rng, replicas: int,
+          kinds: Iterable[str] = KINDS) -> dict[str, BreakTest]:
+    if isinstance(ready, str):
+        return {k: untestable(k, ready, y.size) for k in kinds}
+    scanner, b = ready
+    return scanner.scan(b.mean(y), rng, replicas=replicas, rows=y, kinds=kinds)
+
+
+def _break_tests(
+    table: ColumnTable, job: Job, rng: np.random.Generator, replicas: int,
+    kinds: dict[str, list[str]] | None = None,
+) -> dict[str, dict[str, BreakTest]]:
+    """The clearest jump and kink of every target along the running variable (``kinds``: only
+    the one or the other)."""
+    out = {}
+    for key, x, y, ready in _series(table, job):
+        out[key] = tests = _scan(y, ready, rng, replicas, kinds[key] if kinds else KINDS)
+        jump = tests.get("jump")
+        if jump is not None and jump.p_value <= REFINE_BELOW and job.at is None:
+            tests["jump"] = refined(jump, x, y, ready[1].start, ready[1].end)
+    return out
+
+
+def _first_looks(
+    table: ColumnTable, job: Job, rng: np.random.Generator, replicas: int
+) -> tuple[dict[str, dict[str, BreakTest]], dict[str, list[str]]]:
+    """An answer for every target of a group that costs little, and which of them are worth a
+    full search: target -> jump, kink or both."""
+    series = {key: (y, ready) for key, _, y, ready in _series(table, job, LOOK_BINS)}
+    alike: dict[int, list[str]] = {}
+    for key, (_, ready) in series.items():
+        alike.setdefault(id(ready), []).append(key)
+    found, todo = {}, {}
+    for keys in alike.values():
+        ready = series[keys[0]][1]
+        if isinstance(ready, str) or ready[0].reason is not None:
+            found |= {key: _scan(*series[key], rng, 0) for key in keys}
+            continue
+        gains = ready[0].first_gains(np.stack([ready[1].mean(series[k][0]) for k in keys], axis=1))
+        for i, key in enumerate(keys):
+            found[key] = {kind: replace(untestable(kind, None, series[key][0].size), gain=g[i],
+                                        p_value=1.0, p_sharp=1.0) for kind, g in gains.items()}
+            todo[key] = [kind for kind, g in gains.items() if g[i] > LOOK_GAIN]
+    for b, enough in LOOKS:
+        for key, kinds in todo.items():
+            if kinds:
+                found[key] |= _scan(*series[key], rng, min(b, replicas), kinds)
+                todo[key] = [kind for kind in kinds if found[key][kind].p_value <= enough]
+    return found, {key: kinds for key, kinds in todo.items() if kinds}
+
+
+def _within_tests(
+    table: ColumnTable, job: Job, rng: np.random.Generator, replicas: int
+) -> list[Test]:
+    """The clearest break among the groups of one column. Its p-value is the smallest one times
+    the number of groups that could be searched, since each of them had its chance. Chosen among
+    several groups that all show a break, it looks sharper than it is, too."""
+    groups = job.groups or (job.group,)
+    found: dict[str, dict[str, dict[str, BreakTest]]] = {}
+    for g in groups:
+        some = replace(job, group=g)
+        if len(groups) == 1:
+            found[g] = _break_tests(table, some, rng, replicas)
+            continue
+        found[g], kinds = _first_looks(table, some, rng, replicas)
+        full = _break_tests(table, replace(some, targets=tuple(kinds)), rng, replicas, kinds)
+        for key, tests in full.items():
+            found[g][key] |= tests
+    out = []
+    for key in job.targets:
+        for kind in KINDS:
+            tried = {g: found[g][key][kind] for g in groups}
+            known = {g: t for g, t in tried.items() if np.isfinite(t.p_value)}
+            if not known:
+                out.append(_record(job, key, next(iter(tried.values()))))
+                continue
+            best = min(known, key=lambda g: (known[g].p_value, -known[g].gain))
+            t = known[best]
+            p = min(1.0, len(known) * t.p_value)
+            clear = sum(len(known) * a.p_value <= 0.05 for a in known.values())
+            sharp = min(1.0, max(p, max(1, clear) * t.p_sharp))
+            out.append(_record(replace(job, group=best), key, replace(t, p_value=p, p_sharp=sharp)))
     return out
 
 

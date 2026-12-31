@@ -88,6 +88,7 @@ class Variable:
     outcome: bool = True  # False for rules, codes and the units of a panel: nothing moves them
     law: bool = False  # a rule recorded per unit and period: a policy, and no group of units
     after: bool | None = None  # of two periods, 1 is the later (True) or the earlier one (False)
+    other: str | None = None  # what 0 stands for in a column with two values, if not for "no"
 
     @property
     def n(self) -> int:
@@ -297,23 +298,60 @@ class ColumnTable:
             if v.source == column and v.transform == "level" and np.array_equal(
                     v.values[known], flag[known]):
                 return v
+        return self._made(Variable(named, column, "binary", flag, "level"))
+
+    def _made(self, new: Variable) -> Variable:
+        """``new``, or the variable that was made for the same group before."""
         for v in self.combined:
-            if v.key == named and np.array_equal(v.values, flag, equal_nan=True):
+            if v.key == new.key and np.array_equal(v.values, new.values, equal_nan=True):
                 return v
-        v = Variable(named, column, "binary", flag, "level")
-        self.combined.append(v)
-        return v
+        self.combined.append(new)
+        return new
 
     def ended(self, key: str) -> Variable:
         """A policy seen from its end: 1 from the moment it no longer applies."""
         v = self[key]
-        name = f"end of {v.key}"
-        for c in self.combined:
-            if c.key == name:
-                return c
-        self.combined.append(Variable(name, v.source, "binary", 1.0 - v.values, "ended",
-                                      level=v.key))
-        return self.combined[-1]
+        return self._made(Variable(f"end of {v.key}", v.source, "binary", 1.0 - v.values, "ended",
+                                   level=v.key))
+
+    def sides(self, v: Variable) -> tuple[Variable, Variable]:
+        """Both sides of a yes/no column as groups that have a name: "insured = yes" and
+        "insured = no", or "year = 81" and "year = 78"."""
+        def side(value: str, values: np.ndarray) -> Variable:
+            return self._made(Variable(f"{v.source} = {value}", v.source, "binary", values, "level",
+                                       level=value))
+
+        return (side("yes", v.values) if v.key == v.source else v,
+                side(v.other or "no", 1.0 - v.values))
+
+    def within(self, key: str) -> ColumnTable:
+        """The rows of one group as a table of their own.
+
+        Columns that say nothing there are left out: those that do not vary, and yes/no columns
+        with a handful of rows on one side."""
+        rows = self[key].values == 1
+        few = rows_needed(int(rows.sum()))
+
+        def cut(found: list[Variable]) -> list[Variable]:
+            out = []
+            for v in found:
+                known = v.values[rows][np.isfinite(v.values[rows])]
+                if known.size and known.min() < known.max() and (
+                        v.kind != "binary" or min((known == 0).sum(), (known == 1).sum()) >= few):
+                    out.append(replace(v, values=v.values[rows]))
+            return out
+
+        variables = cut(self.variables)
+        keys = {v.key for v in variables}
+        return replace(
+            self, n=int(rows.sum()), variables=variables, unit_flags=cut(self.unit_flags),
+            categories={k: a[rows] for k, a in self.categories.items()
+                        if len({x for x in a[rows] if x is not None}) > 1},
+            units={k: ids[rows] for k, ids in self.units.items()},
+            names={k: who[rows] for k, who in self.names.items()},
+            records=cut(self.records), combined=[], copies={}, arms={},
+            products={k: pq for k, pq in self.products.items() if keys.issuperset({k, *pq})},
+            pairs=None if self.pairs is None else self.pairs[rows], _cycles={}, _along={})
 
     def blank(self, key: str, rows: np.ndarray) -> ColumnTable:
         """The same table with variable ``key`` missing in ``rows``."""
@@ -321,6 +359,11 @@ class ColumnTable:
         new = replace(old, values=np.where(rows, np.nan, old.values))
         return replace(self, variables=[new if v is old else v for v in self.variables],
                        _along={}, _cycles={})  # both are read off the axis
+
+
+def rows_needed(n: int) -> int:
+    """Rows that both sides of a yes/no column need in a table of ``n``."""
+    return max(12, int(np.ceil(0.01 * n)))
 
 
 def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | None) -> Variable:
@@ -631,7 +674,7 @@ def build_table(
         raise ValueError(f"ignored columns not in the table: {unknown}")
     words = {str(c) for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])}
     n = len(df)
-    support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
+    support = rows_needed(n) if min_level_rows is None else int(min_level_rows)
     table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
     seen: dict[bytes, Variable] = {}
     dates: dict[str, np.ndarray | None] = {}  # 2005, 2008 and "never"
@@ -725,7 +768,8 @@ def build_table(
                 plain = set(levels.tolist()) == {0.0, 1.0}
                 key = name if plain else f"{name} = {format_number(levels[1])}"
                 later_one = one_is_later(name) if plain else is_calendar_counter(name, v) or None
-                add(Variable(key, name, "binary", flag, "flag", after=later_one))
+                add(Variable(key, name, "binary", flag, "flag", after=later_one,
+                             other=None if plain else format_number(levels[0])))
                 continue
             if is_calendar_counter(name, number):
                 dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
@@ -768,7 +812,8 @@ def build_table(
         if split is None and (after := later(counts)) is not None:  # two periods, no groups
             ind = np.full(n, np.nan)
             ind[where] = (text == after).astype(float)
-            add(Variable(f"{name} = {after}", name, "binary", ind, "flag", after=True))
+            before = next(t for t in counts if t != after)
+            add(Variable(f"{name} = {after}", name, "binary", ind, "flag", after=True, other=before))
             continue
         cat = np.full(n, None, dtype=object)
         cat[where] = text.to_numpy() if split is None else _whole_cells(rows, support)
