@@ -656,6 +656,14 @@ def test_rain_that_neighbouring_counties_share_is_not_sixty_draws():
     how = dict(treatment="crops", outcomes=["unrest"], unit="county", time="year")
     r = _run(table().drop(columns="state"), ["rain"], **how)
     assert r.status == "design" and r.key_numbers["n_groups"] == 60, r.reason
+    assert ("60 independent draws, because rows of the same county belong together; what several "
+            "of them share in the same year is allowed for)") in r.reason
+    assert len(r.diagnostics["caveats"]) == 2
+    few = _run(table()[lambda d: d.year < 2008].drop(columns="state"), ["rain"], **how)
+    assert few.diagnostics["caveats"][2] == (
+        "Neighbours often have the same weather. If several of the 60 draws are alike in the same "
+        "year, they count for less, and the table covers too few dates to allow for that: at least "
+        "10 are needed.")
     r = _run(table(effect=0.5), ["rain"], **how)
     assert r.status == "credible", r.reason
     assert r.key_numbers["ar_ci_low"] < 0.5 < r.key_numbers["ar_ci_high"]

@@ -100,8 +100,9 @@ and Miller 2011), and the fewer of the two are counted. With sixty counties in t
 most of both, 32% of tables without an effect were credible, and the interval covered the truth in
 0.68 (now 2% and 0.98). Where counties share nothing, the interval is 10% wider, and an effect that
 was found in 78% of tables is found in 72%. States differ in rain only if they do so year after year;
-before, a column for the state made all of these tables inconclusive. With fewer than ten dates, or
-one row per county, nothing shows what neighbours share.
+before, a column for the state made all of these tables inconclusive. With fewer than ten dates this
+is not possible (4 to 8 years: 18 to 30% false alarms if neighbours share most of their rain); the
+caveats of the result say so. With one row per county nothing shows what neighbours share.
 
 **Gaps.** A column can name the draws when half of the rows report it, whatever the value of the
 instrument (a counselor whom only winners have names nothing). Of two names for the same groups the

@@ -11,7 +11,7 @@ import pandas as pd
 from natex.data.parse import name_words
 from natex.estimate.iv2sls import IVEstimate
 from natex.intake.analyst import IntakeReport
-from natex.iv.assignment import MANY_VALUES, OTHER_ROWS, clock
+from natex.iv.assignment import MANY_VALUES, MIN_GROUPS, OTHER_ROWS, clock
 from natex.iv.pipeline import complete
 from natex.iv.study import (
     AS_DECLARED,
@@ -111,6 +111,8 @@ def _first_stage(pair: Pair, study: InstrumentStudy) -> str:
     draws = (f"each of the {stage.relation.n:,} rows{half} counts as a draw of its own"
              if study.level.by_row else
              f"{stage.relation.n_groups:,} independent draws{half}, because {study.level.how}")
+    if pair.cluster.ndim > 1:
+        draws += f"; what several of them share in the same {study.within} is allowed for"
     within = f" in the same {study.within}" if study.within else ""
     strength = ("every row follows it" if stage.relation.r**2 > 1 - 1e-9 else
                 f"first stage F = {format_number(stage.relation.f)}")
@@ -463,6 +465,12 @@ def run_iv(
         diagnostics["caveats"].append(
             f"This is the effect for those whose {pair.treatment} changes with "
             f"{_instruments(pair.stage)[0]}. For everybody else it may differ.")
+        varies = pd.Series(pair.stage.x).groupby(pair.group).nunique().max() > 1
+        if study.within and varies and pair.cluster.ndim == 1:
+            diagnostics["caveats"].append(
+                f"Neighbours often have the same weather. If several of the {level.n_groups:,} draws "
+                f"are alike in the same {study.within}, they count for less, and the table covers "
+                f"too few dates to allow for that: at least {MIN_GROUPS} are needed.")
     diagnostics.update(
         treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
         other_columns={"checked": len(pair.checked_columns),
