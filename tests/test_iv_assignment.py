@@ -244,10 +244,12 @@ def test_common_level_keeps_every_draw_whole():
     n = 2000
     county, year = rng.integers(0, 40, n), rng.integers(1980, 2010, n)
     df = pd.DataFrame({"county": [f"c{k}" for k in county], "year": year,
-                       "rain": rng.normal(size=40)[county], "price": rng.normal(size=30)[year - 1980],
+                       "rain": rng.normal(size=40)[county],
+                       "price": rng.normal(size=30)[year - 1980],
                        "lottery": rng.integers(0, 2, n), "x": rng.normal(size=n)})
     df.loc[rng.random(n) < 0.05, "rain"] = np.nan  # a gap is no second county
-    levels = {name: find_assignment(df, name, times=["year"]) for name in ("rain", "lottery", "price")}
+    levels = {name: find_assignment(df, name, times=["year"])
+              for name in ("rain", "lottery", "price")}
     level, dropped = common_level({name: levels[name] for name in ("lottery", "rain")})
     assert level.column == "county" and not dropped
     level, dropped = common_level(levels)

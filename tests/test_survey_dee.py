@@ -81,7 +81,7 @@ def test_the_plain_comparison_is_corrected_toward_the_truth(corrected):
     assert k["plain"] > 2.3  # the truth is 1.0
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
     # each of the two models on its own: the plain comparison minus its error, and the jumps
-    assert k["debiased"] == pytest.approx(1.0, abs=0.4) and k["direct"] == pytest.approx(1.0, abs=0.4)
+    assert [k["debiased"], k["direct"]] == pytest.approx([1.0, 1.0], abs=0.4)
     assert k["n_places"] >= 3
     assert "not separate evidence" in r.reason
     assert f"The jumps at {k['n_places']} places along score = 0.2 correct" in r.reason

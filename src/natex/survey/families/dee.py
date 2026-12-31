@@ -75,8 +75,10 @@ def _evenly_spaced(values: np.ndarray) -> bool:
     """Do most values lie one step apart, like points, months of birth or round sums? Those
     repeat among strangers."""
     gaps = np.diff(values)
-    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1] if gaps.size else gaps
-    return alike.max(initial=0) >= gaps.size / 2
+    if gaps.size == 0:
+        return True
+    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1]
+    return alike.max() >= gaps.size / 2
 
 
 def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.ndarray,
