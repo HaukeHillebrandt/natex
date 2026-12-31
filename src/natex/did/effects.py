@@ -116,8 +116,10 @@ def _between_unit_se(
     makes intervals far too narrow (a third to a half of the right width was
     typical). Each unit's change, net of what all untreated units did, enters once;
     ``se^2 = s^2 (1/k + sum of squared control weights)`` with the spread ``s``
-    pooled over the k treated and the comparison units. NaN with fewer than two
-    units to measure a spread.
+    pooled over the k treated and the comparison units. With five units or more on
+    each side they also get a spread of their own, and the larger error counts: a
+    group that entered a year before the policy varies more than the others. NaN with
+    fewer than two units to measure a spread.
     """
     mask = np.asarray(discovery.mask, dtype=bool)
     fit = fit_untreated(panel, y, mask, ~mask, discovery.t0)
@@ -132,7 +134,10 @@ def _between_unit_se(
     if k == 0 or df < 1:
         return float("nan")
     s2 = sum(float(np.sum((x - x.mean()) ** 2)) for x in sides if x.size) / df
-    return float(np.sqrt(s2 * (1.0 / k + spread)))
+    var = s2 * (1.0 / k + spread)
+    if min(x.size for x in sides) >= 5:
+        var = max(var, float(sides[0].var(ddof=1) / k + sides[1].var(ddof=1) * spread))
+    return float(np.sqrt(var))
 
 
 def _mean_gap(
