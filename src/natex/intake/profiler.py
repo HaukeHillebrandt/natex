@@ -267,7 +267,7 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str],
             tried, usable = made[c.name], len(category.usable)
             if tried == 0 and usable == 0:
                 kind = "a code that names rows" if c.is_code else "names or free text"
-                few = f"no value has {category.support} rows and leaves as many others"
+                few = f"no value splits the rows into two groups of at least {category.support}"
                 out[c.name] = few if c.n_unique < 0.5 * len(category.rows) else kind
             elif c.cut_from:
                 out[c.name] = (
@@ -275,7 +275,8 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str],
                     "definition. If it decides who gets something, declare the value that counts "
                     f"as treated, for example {f'{c.name} = {category.usable[0]}'!r}")
             elif tried == 0:
-                out[c.name] = f"{MOST_GROUPS} groups from categories with fewer values are tried"
+                out[c.name] = (f"at most {MOST_GROUPS} groups are tried, and categories with fewer "
+                               "values came first")
             elif not category.two and tried < usable:
                 out[c.name] = (
                     f"only its {tried} most frequent values are tried as groups, of {usable}")
