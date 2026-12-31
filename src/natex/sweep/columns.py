@@ -299,7 +299,8 @@ def even_scales(table: ColumnTable, axis: str) -> ColumnTable:
     level that rises from 3 to 30 and scatters by one unit all along is no such amount. Its
     logarithm scatters most where it is low, which hides where the rise begins.
     """
-    order = np.argsort(table[axis].values, kind="stable")
+    x = table[axis].values
+    order = np.argsort(x, kind="stable")[: np.isfinite(x).sum()]  # rows without a value come last
 
     def grows(y: np.ndarray) -> float:
         """How the ups and downs from one row to the next go with the level around them."""

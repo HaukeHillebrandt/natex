@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table
+from natex.sweep.columns import build_table, even_scales
 
 
 def _models(n=400, seed=0):
@@ -125,6 +125,16 @@ def test_a_series_is_compared_in_units_when_its_noise_is_the_same_at_every_level
         shares += table["growing"].transform == "log10"
         counts += table["cases"].transform == "log10"
     assert (units, shares, counts) == (10, 10, 10)
+
+
+def test_rows_without_a_value_do_not_decide_about_the_scale():
+    """They lie nowhere on the axis: from one of them to the next, everything goes up and down."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, 600)
+    y = np.maximum(3 + 0.6 * np.maximum(x - 50, 0) + rng.normal(size=600), 0.2)
+    table = build_table(pd.DataFrame({"score": np.where(x % 2 < 1, np.nan, x), "y": y}))
+    assert table["y"].transform == "log10"
+    assert even_scales(table, "score")["y"].transform == "identity"
 
 
 def test_every_column_is_used_or_explained():
