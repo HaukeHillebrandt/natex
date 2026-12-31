@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -182,6 +183,14 @@ class Dataset:
         other.spec = self.spec.model_copy(update={"outcome": outcome})
         return other
 
+    def with_treatment(self, values: np.ndarray) -> "Dataset":
+        """The same rows and the same background with another treatment, such as one that was
+        drawn from the background to see what chance alone finds."""
+        self.X  # what the background leaves out depends on the treatment: settle it here
+        other = copy.copy(self)
+        other.df = self.df.assign(**{self.spec.treatment: values})
+        return other
+
     @property
     def n(self) -> int:
         return len(self.df)
@@ -278,7 +287,7 @@ class Dataset:
         """Covariates that the background model of the treatment does not use, and why."""
         return self.covariate_table()[1]
 
-    @property
+    @cached_property
     def X(self) -> np.ndarray:
         """Covariates of the background model. A gap is filled with the average of its column,
         which says nothing about the row: a mark for gaps would often tell who was treated."""

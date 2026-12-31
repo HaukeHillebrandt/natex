@@ -108,9 +108,7 @@ def randomization_test(
         if kind == "bernoulli" and np.ptp(t_star) == 0:
             null_max[q_i] = 0.0  # one class only: no split gains anything
             continue
-        df_star = dataset.df.copy()
-        df_star[dataset.spec.treatment] = t_star
-        ds_star = Dataset(df_star, dataset.spec)
+        ds_star = dataset.with_treatment(t_star)
         if search is None:
             res_star = lord3_scan(
                 ds_star, model=kind, rng=rng, geometry=geometry, centers=centers, **scan_kwargs
