@@ -319,10 +319,11 @@ def numbered(followed: bool, effect: float = 2.5) -> pd.DataFrame:
 def test_states_that_are_only_a_number_are_still_the_ones_that_decide(followed):
     """Every group of people used to count as a decision of its own (40% false alarms), and
     interviews with new people every year were not compared at all."""
-    r = run_family(numbered(followed), "did")
+    r = run_family(numbered(followed).sample(frac=1, random_state=1), "did")
     assert r.status == "credible", r.reason
     k = r.key_numbers
-    assert k["group"].startswith("fips = ") and (k["n_treated"], k["n_control"]) == (6, 18)
+    assert k["group"] == "fips = 4, 13, 22 or 3 more"  # in order, whatever the rows' order
+    assert (k["n_treated"], k["n_control"]) == (6, 18)
     assert k["ci_low"] < 2.5 < k["ci_high"]
     assert "fips" in r.diagnostics["units"]
     assert {p["outcome"] for p in r.diagnostics["pairs"]} == {"wage"} | (

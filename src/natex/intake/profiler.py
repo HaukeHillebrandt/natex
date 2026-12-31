@@ -19,6 +19,7 @@ from natex.data.parse import (
     is_unit_number,
     measured,
     one_is_later,
+    tells_age,
     typed_frame,
 )
 from natex.data.units import PER_CELL, find_panels
@@ -40,6 +41,7 @@ class ColumnProfile:
     made_from: str | None = None  # the category behind a yes/no column "tier = gold"
     cut_from: str | None = None  # the number behind a category such as an age group
     counts_rows: bool = False  # 1, 2, 3 ... from the first row to the last: no outcome
+    tells_age: bool = False  # a clock that says when a row began: a date of birth
 
 
 @dataclass
@@ -71,6 +73,10 @@ class IntakeProfile:
                      and (c.is_time_like or c.made_from is None)
                      and not (c.is_binary and one_is_later(column) is False)), None)
 
+    def times(self) -> set[str]:
+        """The clocks that say when rows were observed, which a date of birth does not."""
+        return {c.name for c in self.columns if c.is_time_like and not c.tells_age}
+
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), default=str, indent=1)
 
@@ -96,8 +102,7 @@ def no_treatment(p: IntakeProfile) -> str:
 
 def running_variables(p: IntakeProfile) -> list[str]:
     """The numbers to jump along. Time is none: before and after is compared across units."""
-    clocks = {c.name for c in p.columns if c.is_time_like}
-    return [c for c in p.forcing_candidates if c not in clocks]
+    return [c for c in p.forcing_candidates if c not in p.times()]
 
 
 def no_running_variable(p: IntakeProfile) -> str:
@@ -208,6 +213,8 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
     levels = [c.name for c in two if c.made_from and by[c.made_from].n_unique > 2]
     again = _told_before(cols, two, numbers)
     seen = {p.time for p in panels if p.per_cell <= PER_CELL}  # not the year of birth of a person
+    for c in cols:
+        c.tells_age = c.is_time_like and c.name not in seen and tells_age(c.name)
     varied = [c.name for c in cols
               if c.is_numeric and not c.is_code and c.n_unique >= FEW_VALUES]
     trends = {name: t for name in varied for t in sorted(seen)

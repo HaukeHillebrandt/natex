@@ -149,7 +149,7 @@ def mechanical_step(
     Staggered (unit-specific) adoption is deliberately NOT flagged — the
     per-time treated share is then strictly between 0 and 1.
     """
-    candidates = time_like_columns(intake)
+    candidates = intake.profile.times()
     if declared is not None and declared.time is not None:
         candidates = candidates | {declared.time}
     return mechanical_step_column(df, treatment, candidates)

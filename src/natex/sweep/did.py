@@ -47,6 +47,7 @@ from natex.sweep.local import HeldOut, _wls, halves, local_fit, summarise_halves
 
 MIN_GROUP = 16
 DID_BINS = 60
+INSIDE_DF = 30  # rows beyond the averages that a group needs to show how noisy they are
 GAP_DF = 2  # the gap between groups may drift gently; anything wigglier is AR(1) noise
 
 
@@ -61,6 +62,8 @@ class GroupSeries:
     control: np.ndarray
     n_treated: np.ndarray
     n_control: np.ndarray
+    noise: tuple[np.ndarray, float] | None = None  # variance of every gap between the averages,
+    # if the rows are independent, and its degrees of freedom; None: too few rows per period
 
     @property
     def difference(self) -> np.ndarray:
@@ -132,8 +135,33 @@ def group_series(
     end = np.full(m, -np.inf)
     np.minimum.at(start, b, t)
     np.maximum.at(end, b, t)
+    noise = _gap_noise([(b[one], y[one], n) for one, n in ((g, n1), (~g, n0))], keep)
     return GroupSeries(center[keep], start[keep], end[keep], y1[keep], y0[keep],
-                       n1[keep].astype(float), n0[keep].astype(float))
+                       n1[keep].astype(float), n0[keep].astype(float), noise)
+
+
+def _gap_noise(
+    groups: list[tuple[np.ndarray, np.ndarray, np.ndarray]], keep: np.ndarray, prior: float = 4.0,
+) -> tuple[np.ndarray, float] | None:
+    """Variance of the difference of two averages in every period, from the rows inside.
+
+    A few rows say little about their own variance, so that of the whole group counts as
+    much as ``prior`` more of them. ``groups``: (period and value of every row, rows per period).
+    """
+    total, parts = np.zeros(keep.size), []
+    for b, y, n in groups:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = np.bincount(b, y, keep.size) / n
+        inside = np.bincount(b, (y - mean[b]) ** 2, keep.size)
+        df = float(np.clip(n[keep] - 1, 0, None).sum())
+        pooled = float(inside[keep].sum()) / max(df, 1.0)
+        if df < INSIDE_DF or not pooled > 0:
+            return None
+        part = (inside + prior * pooled) / (np.clip(n - 1, 0, None) + prior) / np.maximum(n, 1)
+        total += part
+        parts.append((float(part[keep].mean()), df))
+    share = sum(v for v, _ in parts)
+    return total[keep], share**2 / sum(v**2 / df for v, df in parts)  # Satterthwaite
 
 
 def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None) -> BreakScanner:
@@ -165,10 +193,12 @@ def held_out_group(
 def group_break(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
     kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499, at: float | None = None,
+    independent: bool = False,
 ) -> GroupBreak:
     """Search every date for a jump or a kink in the gap between group ``g`` and the rest.
 
-    ``at`` tests one date fixed in advance instead.
+    ``at`` tests one date fixed in advance instead. ``independent`` rows (new people every
+    year, not the same firms) show inside each period how uncertain its averages are.
     """
     t, y, g = (np.asarray(v, dtype=float) for v in (t, y, g))
     s = group_series(t, y, g, split=at)
@@ -177,7 +207,8 @@ def group_break(
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
     scanner = _gap_scanner(s, kinds, at)
-    return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas))
+    return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas,
+                                      noise=s.noise if independent else None))
 
 
 def gap_effect(

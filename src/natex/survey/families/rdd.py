@@ -20,7 +20,6 @@ from natex.survey.families.common import (
     first_candidate_index,
     mechanical_step,
     outcome_columns,
-    time_like_columns,
     treatment_columns,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
@@ -72,7 +71,7 @@ def declared_roles(intake: IntakeReport, declared: DeclaredInputs | None) -> dic
         roles = {c: role for c, role in roles.items() if role != "outcome"}
         roles |= dict.fromkeys(declared.outcomes, "outcome")
     # a cutoff is one of a running variable; one in time stays with the search over time
-    roles |= dict.fromkeys(set(declared.cutoffs) - time_like_columns(intake), "forcing")
+    roles |= dict.fromkeys(set(declared.cutoffs) - intake.profile.times(), "forcing")
     roles |= {c: role for c, role in ((declared.time, "time"), (declared.unit, "unit")) if c}
     return roles
 
@@ -118,6 +117,9 @@ def _headline(d: Design):
 def _open_questions(d: Design) -> list[str]:
     """What a usable design leaves unanswered."""
     out = []
+    if d.boundary.mixed is not None:
+        out.append(f"{d.boundary.mixed.sum()} rows at {d.where} are left out: some are treated "
+                   "and some are not, as if the values had been rounded after the rule was applied")
     if d.sorting.passed is None:
         why = d.sorting.note or "too few rows to notice if their number doubled at the cutoff"
         out.append(f"whether rows chose their side cannot be judged: {why}")

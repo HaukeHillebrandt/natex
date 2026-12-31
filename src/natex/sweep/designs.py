@@ -598,7 +598,8 @@ def run_job(
         g = table[job.group].values
         for key in job.targets:
             y = table.along(r.key, key, job.group).values
-            result = group_break(x, y, g, rng, replicas=replicas, at=job.at)
+            result = group_break(x, y, g, rng, replicas=replicas, at=job.at,
+                                 independent=table.dependent(r.key, key) is None)
             for t in result.tests.values():
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
                     s = result.series  # date the group's own rows, common movement removed

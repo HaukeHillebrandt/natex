@@ -288,7 +288,7 @@ def enumerate_role_configs(
     What cannot be a running variable or a treatment is listed with the reason in the
     returned role-space dict: calendar time and treatments that are a global step in it
     (:func:`mechanical_step_column`, issue #52: everything before is compared with
-    everything after) unless it is declared as running variable, like a date of birth; ids
+    everything after) unless it is a date of birth or declared as running variable; ids
     and record numbers; copies of another column. The bound configuration from
     :func:`enumerate_configs` is not filtered here.
     """
@@ -299,8 +299,7 @@ def enumerate_role_configs(
         known_outcomes = {spec.outcome} if spec.outcome is not None else set()
     outcomes = known_outcomes | {c for c, role in roles.items() if role == "outcome"}
     declared = [c for c, role in roles.items() if role == "treatment"]
-    time_cols = {c.name for c in profile.columns
-                 if c.is_time_like and roles.get(c.name) != "forcing"}
+    time_cols = {c for c in profile.times() if roles.get(c) != "forcing"}
     excluded: list[dict] = []
 
     def leave_out(column: str, role: str, reason: str) -> None:
@@ -545,17 +544,32 @@ class _Discontinuities:
         """Pass 2: correct over every place tested, then examine the places that survive.
 
         Rules come first: where one cutoff decides a treatment without exception, no other
-        place can hold a second experiment with it.
+        place can hold a second experiment with it. The same rule with a further variable is
+        no other rule. When two different variables decide the treatment, one of them may be a
+        result of it, and only a declaration can say which.
         """
         corrected(list(self.searches.values()), benjamini_hochberg)
         places = [(treatment, b, search.unit) for (treatment, _), search in self.searches.items()
                   for b in search.tests if b.significant]
-        rules: dict[str, str] = {}
-        for treatment, b, unit in sorted(places, key=lambda p: not p[1].decides):
-            d = self._examine(treatment, b, unit, None if b.decides else rules.get(treatment))
-            self.designs[id(b)] = d
-            if b.decides and d.doubt is None:
-                rules.setdefault(treatment, d.where)
+        rules: dict[str, list[Design]] = {}
+
+        def older(b: Boundary) -> bool:
+            return {v.key for v in b.running} <= self.first
+
+        for treatment, b, unit in sorted(places, key=lambda p: (
+                not p[1].decides, not older(p[1]), len(p[1].running))):
+            known, names = rules.setdefault(treatment, []), {v.key for v in b.running}
+            settled = next((d.where for d in known if not b.decides or set(d.running) < names
+                            or older(d.boundary) and not older(b)), None)
+            d = self.designs[id(b)] = self._examine(treatment, b, unit, settled)
+            if b.decides and settled is None and d.doubt is None:
+                known.append(d)
+        for treatment, known in rules.items():
+            for d in known:
+                rival = next((o.where for o in known if o.running != d.running), None)
+                if rival is not None and not older(d.boundary):
+                    d.doubt = f"{rival} decides {treatment} just as completely"
+                    d.outcomes = []
         return conclude(list(self.designs.values()), self.frame)
 
     def _examine(self, treatment: str, b: Boundary, unit: np.ndarray | None,
@@ -564,6 +578,7 @@ class _Discontinuities:
         fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
         outcomes, others, repeats, said = [], [], {}, {}
         apart = other_values(self.frame, treatment)
+        category = made_from(treatment, self.frame.columns)
         for name in self.frame.columns:
             if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
                 continue
@@ -582,7 +597,7 @@ class _Discontinuities:
                 others += [name] if not words else []
                 continue
             y = self._column(name)
-            if not_measured(name, y):
+            if name == category or not_measured(name, y):
                 continue
             if words:
                 repeats[name] = words[0]

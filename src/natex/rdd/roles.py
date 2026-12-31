@@ -12,11 +12,10 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import ID_WORDS, name_words
+from natex.data.parse import are_dates, counts_rows, is_code
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import relations
 
-ALWAYS_LABELS = {"id", "ids", "uuid", "idx", "code", "codes", "zip", "fips"}
 MIN_UNITS = 10  # fewer groups than this cannot stand in for independent observations
 STEADY = 0.5  # share of a column's variation between units from which on it is theirs
 WORTH = 1.3  # rows are counted as units only if they tell at least this much less than alone
@@ -28,16 +27,9 @@ def is_whole(v: np.ndarray) -> bool:
 
 def not_measured(name: str, values: np.ndarray) -> str | None:
     """Why a numeric column only labels its rows, or None when it measures something."""
-    known = np.isfinite(values)
-    v = values[known]
-    if v.size < 3 or not is_whole(v):
-        return None
-    unique = np.unique(v).size == v.size
-    words = name_words(name)
-    if words & ALWAYS_LABELS or (unique and words & ID_WORDS):
+    if is_code(name, values):
         return "an identifier: it names the rows and measures nothing"
-    row = np.flatnonzero(known).astype(float)
-    if unique and np.all(np.diff(v) > 0) and np.corrcoef(row, v)[0, 1] > 0.985:
+    if counts_rows(values) and np.unique(values).size == values.size:
         return "a record number: whole numbers that count the rows of the file"
     return None
 
@@ -49,7 +41,8 @@ def variable(table: ColumnTable, frame: pd.DataFrame, name: str) -> Variable:
         if found.kind != "time":
             return found
     values = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-    return Variable(name, name, "numeric", np.where(np.isfinite(values), values, np.nan))
+    return Variable(name, name, "numeric", np.where(np.isfinite(values), values, np.nan),
+                    "date" if are_dates(values) else "identity")
 
 
 def copies(variables: list[Variable]) -> dict[str, str]:

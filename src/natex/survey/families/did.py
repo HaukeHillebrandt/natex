@@ -377,7 +377,8 @@ def who_and_when(df: pd.DataFrame, s: Setting, p: Policy, dates: pd.Series) -> d
     first = dates.to_numpy(dtype=float)
     treated = np.isfinite(first)
     when = np.unique(first[treated])
-    group = group_name(p.unit, unit_names(df, p.unit)[dates.index[treated]])
+    who = pd.factorize(df[p.unit])[1][dates.index[treated]]
+    group = group_name(p.unit, sorted(who, key=lambda v: (isinstance(v, str), v)))
     if p.follows is not None:  # shorter, and the reason to be careful
         group = group_name(p.follows, [df[p.follows][p.on == 1].iloc[0]])
     return dict(policy=p.name, group=group, unit=p.unit,
