@@ -124,8 +124,11 @@ def run_bunching(
     artifacts["thresholds"] = [drawing for *_, drawing in answers]
     head = answers[0][1]
     also = [d["headline"] for *_, d in answers[1:] if d["status"] == "credible"]
+    reason = head["reason"] + (f" Also: {'; '.join(also)}." if also else "")
+    if skipped:
+        reason += f" Not tested: {'; '.join(skipped.values())}."
     return FamilyResult(
-        "bunching", head["status"], head["reason"] + (f" Also: {'; '.join(also)}." if also else ""),
+        "bunching", head["status"], reason,
         key_numbers={k: head[k] for k in (
             "column", "threshold", "rows", "usual", "excess", "ci_low", "ci_high", "share",
             "response", "side", "p_value", "corrected_p", "jump_p", "n")},

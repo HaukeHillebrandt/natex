@@ -162,6 +162,16 @@ def test_too_few_rows_on_one_side_say_nothing():
 # ------------------------------------------------------------------ the figure
 
 
+def test_a_threshold_in_an_unusable_column_is_named_beside_the_others():
+    """A misspelled column was left out without a word next to a threshold that was tested."""
+    rng = np.random.default_rng(4)
+    df = pd.DataFrame({"income": rng.normal(100, 20, 2000), "name": ["a", "b"] * 1000})
+    res, _ = ask(df, {"income": (100.0,), "incom": (100.0,), "name": (1.0,)})
+    assert res.status == "null" and res.reason.endswith(
+        "Not tested: threshold column 'incom' not in the dataset; "
+        "threshold column 'name' is not numeric.")
+
+
 def test_nothing_lies_below_zero_in_amounts():
     """The number of rows was tested at 1 instead, and "does not jump there" was the answer."""
     debt = np.exp(np.random.default_rng(4).normal(0, 2.2, 1200))
