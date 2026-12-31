@@ -646,7 +646,7 @@ def test_a_bend_that_may_be_a_curve_is_not_called_nothing():
     open_ones = [r for r in said if r.status == "inconclusive"]
     assert open_ones and all("smooth curve" in r.reason for r in open_ones)
     assert "is not the same before and after month = 15" in open_ones[0].reason
-    assert "y per unit of month)" in open_ones[0].reason
+    assert " per month and " in open_ones[0].reason
     calm = [ask(short_series(s, 0.0), {"month": 15.0}, s)[0].status for s in range(12)]
     assert calm.count("null") >= 11, calm
 
@@ -665,8 +665,10 @@ def test_growth_that_speeds_up_smoothly_is_told_as_that():
     t = np.arange(120.0)
     y = 3 * 30 ** (t / 119) + np.random.default_rng(1).normal(size=120)
     res, art = ask(table(month=t, y=y), {"month": 60.0})
-    assert res.status == "null" and res.reason.endswith(
-        "y per unit of month), but a smooth curve without a bend looks like that, too.")
+    assert res.status == "null" and res.reason == (
+        "The trend in y is not the same before and after month = 60 (+0.25 per month and +1 per "
+        "month), but a smooth curve without a bend looks like that, too.")
+    assert res.key_numbers["effect_in"] == "y per month"
     assert art["cutoffs"][0]["headline"] == (
         "The trend in y is not the same before and after month = 60")
 
@@ -677,7 +679,7 @@ def test_the_slopes_of_two_trends_are_those_that_one_sees():
     t = np.arange(120.0)
     y = 30 * (1 - np.exp(-4 * t / 119)) + np.random.default_rng(1).normal(size=120)
     res, art = ask(table(month=t, y=y), {"month": 60.0})
-    assert res.status == "null" and "(+0.33 and +0.069 y per unit of month)" in res.reason
+    assert res.status == "null" and "(+0.33 per month and +0.069 per month)" in res.reason
     drawn = art["cutoffs"][0]  # the figure draws the same two lines, through all readings
     assert [round(slope, 2) for _, slope in drawn["lines"]] == [0.33, 0.07]
     assert drawn["bandwidth"] > 59 and round(drawn["estimate"].tau, 2) == -0.26

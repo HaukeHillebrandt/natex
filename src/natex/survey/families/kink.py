@@ -50,7 +50,7 @@ from natex.sweep.columns import (
 )
 from natex.sweep.derived import raw
 from natex.sweep.designs import Job, Test, benjamini_hochberg, relations, run_job
-from natex.sweep.findings import Effect, Finding, examine, most_elsewhere
+from natex.sweep.findings import Effect, Finding, _slope, examine, most_elsewhere
 from natex.sweep.local import LocalFit, local_fit, measure, placebo_cutoffs, with_control
 from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
@@ -627,9 +627,10 @@ class _Answer:
     @property
     def sentence(self) -> str:
         if self.finding is None:
-            seen = self.trends or self.size
-            sizes = f" ({seen.left:+.2g} and {seen.right:+.2g} {self.row()['effect_in']})"
-            return f"{self.headline}{sizes if self.test.kind == 'kink' else ''}, {self.why}."
+            seen, v = self.trends or self.size, self.point.table[self.test.target]
+            left, right = (_slope(v, self.point.running, s) for s in (seen.left, seen.right))
+            slopes = f" ({left} and {right})" if self.test.kind == "kink" else ""
+            return f"{self.headline}{slopes}, {self.why}."
         return (f"{self.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
                 f"corrected for all questions {self.q:.2g}; {self.why}.")
 
@@ -639,8 +640,9 @@ class _Answer:
         unit = f"log10 of {v.key}" if v.transform == "log10" else (
             f"share with {v.key}" if v.kind == "binary" else v.key)
         if t.kind == "kink":
-            unit += " per " + (f"tenfold increase in {r.key}" if r.transform == "log10" else
-                               "year" if r.transform == "date" else f"unit of {r.key}")
+            unit += " per " + ("year" if r.transform == "date" else r.key if r.kind == "time" else
+                               f"{'tenfold increase in' if r.transform == 'log10' else 'unit of'} "
+                               f"{r.key}")
         return {
             "point": self.point.key, "column": self.point.column, "cutoff": self.point.value,
             "outcome": t.target, "kind": t.kind, "group": t.group, "effect": e.estimate,
