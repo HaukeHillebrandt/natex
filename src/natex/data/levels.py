@@ -133,6 +133,82 @@ def same_category(names: Collection[str], columns: Collection[str]) -> set[str]:
     return {c for c in columns if c in sources or made_from(c, columns) in sources}
 
 
+def one_of(flags: dict[str, np.ndarray]) -> dict[str, set[str]]:
+    """Yes/no columns that are answers to one question, each with the other answers.
+
+    A branch of industry or a region is often spread over such columns. Whoever changes to
+    one of them leaves another, so a rise in one is not an effect on the others. Exactly one
+    is 1 in every row, or (one category is often left out) no row has two of them, although
+    several rows would by chance. A ban and what it ends look like that as well. So either
+    the names differ only at the end (arm_b, arm_c), or a third column excludes both. That
+    must be no accident: two columns that should meet in m rows never do so with probability
+    exp(-m), and m is large enough for 1 table in 20 at most to have such a third column.
+    Missing answers do not count, and columns that are mostly empty are not looked at.
+    """
+    names = [c for c, x in flags.items() if np.isfinite(x).mean() >= 0.5]
+    if len(names) < 2:
+        return {}
+    X = np.column_stack([np.where(np.isfinite(flags[c]), flags[c], 2) for c in names])
+    yes, no, out = np.asfortranarray(X == 1), np.asfortranarray(X == 0), {}
+    ones, known = yes.astype(np.float32), (X < 2).astype(np.float32)
+    ones_if_known = ones.T @ known  # of one column, in the rows where the other is known
+    by_chance = ones_if_known * ones_if_known.T / np.maximum(known.T @ known, 1)
+    together = ones.T @ ones > 0
+
+    def complete(chosen: list[int], unanswered: np.ndarray, tries: list[int]) -> list[int]:
+        """Add columns that never overlap until every row has its answer; [] if none fit."""
+        if not unanswered.any():
+            return chosen
+        for k in np.flatnonzero(yes[np.argmax(unanswered)]):
+            tries[0] -= 1
+            if tries[0] < 0:
+                break
+            if not together[k, chosen].any() and (
+                    found := complete([*chosen, k], unanswered & no[:, k], tries)):
+                return found
+        return []
+
+    for j, name in enumerate(names):
+        if name in out or np.any(no[:, j] & no[:, ~together[j]].all(axis=1)):
+            continue  # some row answers neither with it nor with anything that excludes it
+        found = complete([j], no[:, j], [1000])
+        for k in found:  # also of a second set, where a category is spelled twice
+            out.setdefault(names[k], set()).update(names[i] for i in found if i != k)
+    stems = np.unique([_stem(name) or name for name in names], return_inverse=True)[1]
+    for m, alike in ((3, stems == stems[:, None]), (np.log(20 * len(names)), None)):
+        left = np.array([name not in out for name in names])
+        apart = ~together & (by_chance >= m) & left & left[:, None]
+        if alike is None:
+            alike = apart.astype(np.float32) @ apart > 0  # a third column excludes both
+        out |= {names[j]: {names[i] for i in np.flatnonzero(others)}
+                for j, others in enumerate(apart & alike) if others.any()}
+    return out
+
+
+def _stem(name: str) -> str:
+    """A name without its last word or number: "arm_" for arm_b, "reg" for reg661."""
+    return re.sub(r"(?:\d+|[A-Z]?[a-z]+|[A-Z]+)$", "", name)
+
+
+def other_values(df: pd.DataFrame, name: str) -> dict[str, str]:
+    """:func:`one_of` for one column: the other regions, or the other arms of a programme, each
+    with the reason why it is neither an effect of ``name`` nor a control."""
+
+    def number(c: str) -> np.ndarray:
+        return df[c].to_numpy(dtype=float, na_value=np.nan)
+
+    numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    if name not in numeric:
+        return {}
+    some = np.flatnonzero(number(name) == 1)[:200]
+    if all(df[c].iloc[some].any() for c in numeric):
+        return {}  # nothing excludes it
+    flags = {c: x for c in numeric if np.any((x := number(c)) == 0) and np.any(x == 1)
+             and np.all((x == 0) | (x == 1) | np.isnan(x))}
+    return {c: f"another answer to the same question as {name} (no row has both)"
+            for c in one_of(flags).get(name, ())}
+
+
 def _stretches(category: np.ndarray, x: np.ndarray) -> np.ndarray | None:
     """How many different numbers each value of a category covers, None when two overlap."""
     order = np.lexsort((x, category))

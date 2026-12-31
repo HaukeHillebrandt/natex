@@ -646,6 +646,28 @@ def test_take_up_without_a_recorded_policy_is_searched():
     assert k["effect_per_dose"] == pytest.approx(5.0, abs=0.8)
 
 
+@pytest.mark.parametrize("numbers", [False, True])
+def test_take_up_is_searched_among_states_and_not_among_ages(numbers):
+    """New people every year. "young" is decided by age, which makes age no place: a change in
+    six states, given by their name or by their number, is looked for among the states."""
+    rng = np.random.default_rng(5)
+    n, codes = 6000, np.sort(rng.choice(np.arange(1, 57), 20, replace=False))
+    state, year = rng.integers(0, 20, n), rng.integers(1990, 2004, n)
+    age, law = rng.integers(18, 66, n), (state < 6) & (year >= 1998)
+    insured = (rng.random(n) < 0.2 + 0.5 * law).astype(int)
+    d = pd.DataFrame({
+        "year": year, "state": codes[state] if numbers else [f"S{c:02d}" for c in codes[state]],
+        "age": age, "young": (age < 25).astype(int), "insured": insured,
+        "wage": np.round(20 + rng.normal(0, 1, 20)[state] + 4 * insured + rng.normal(0, 3, n), 2)})
+    r = run_family(d, "did", q=99)
+    k, scans = r.key_numbers, r.diagnostics["searched"]["take_up_scans"]
+    assert [x["column"] for x in scans] == ["young", "insured"]
+    assert all(x["group"].startswith("state = ") for x in scans)
+    assert (r.status, k["policy"], k["date"], k["n_treated"]) == (
+        "credible", "change in insured", "1998", 6), r.reason
+    assert k["effect_per_dose"] == pytest.approx(4, abs=1.2)
+
+
 def test_many_columns_of_take_up_get_the_repetitions_their_correction_needs():
     """Six yes/no columns that go on and off, one of them because of an unrecorded law."""
     rng = np.random.default_rng(3)

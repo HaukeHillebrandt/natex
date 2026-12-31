@@ -11,7 +11,7 @@ import pandas as pd
 from pydantic import BaseModel, model_validator
 
 from natex.data.files import read_table
-from natex.data.levels import in_numbers, in_other_words, made_from
+from natex.data.levels import in_numbers, in_other_words, made_from, other_values
 from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
 
 MOST_VALUES = 10  # of a category among the controls; and at least 20 rows per value
@@ -89,6 +89,8 @@ class Dataset:
         # explain the treatment completely, and what tells the outcome would let the search
         # read the outcome.
         self._left_out: dict[str, str] = {}
+        others = {c: why for name in (spec.outcome, spec.treatment) if name is not None
+                  for c, why in other_values(df, name).items()}
         for c in spec.covariates:
             if c in (*spec.forcing, spec.time, spec.unit):
                 continue
@@ -101,6 +103,8 @@ class Dataset:
                     self._left_out[c] = f"the {role} is one of its values"
                 elif name is not None and (again := in_other_words(df[c], df[name], name)):
                     self._left_out[c] = again
+            if c not in self._left_out and c in others:
+                self._left_out[c] = others[c]
         if self._left_out:
             kept = [c for c in spec.covariates if c not in self._left_out]
             spec = spec.model_copy(update={"covariates": kept})

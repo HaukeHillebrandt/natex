@@ -60,7 +60,7 @@ at how a column goes together with a possible outcome.
 | categories | Frequent values become yes/no columns, `tier = gold`: one for a column with two values (the rarer one, unless it says no, control, refused, uninsured or before; of group 1 and 2 it is 2), else the 5 most frequent ones that have at least 5% of the rows (and 20) on each side, at most 20 per table. |
 | cut from a number | An age group only spells the age: each of its three or more values covers a stretch of its own (too neatly for chance, 1 in 1,000). It changes at 65 by definition, so its values are no treatments unless somebody declares one (`--treatment "tier = gold"` when points decide the tier). `cut_from` in the profile names the number. |
 | running variables | Numbers with at least 6 different values. The numbers of a panel's units (plot 1 to 24) are none, since plot 7 is no more than plot 6; an age is one even where each row is an age in a year. In a panel, a number that only rises (or only falls) from each time to the next is time once more: a trend, a price level that is the same for all, the number of the row. |
-| treatments and outcomes | Yes/no columns are candidates for both. Values of longer categories are tried as treatments after them. Of columns that split the rows into the same two groups (granted, its label, rejected) only the first counts. Every measured number is an outcome too, except one that numbers the rows (1, 2, 3 from the first row to the last). A category named as the outcome is set aside with all its values, since they would explain each other. |
+| treatments and outcomes | Yes/no columns are candidates for both. Values of longer categories are tried as treatments after them. Of columns that split the rows into the same two groups (granted, its label, rejected) only the first counts. Every measured number is an outcome too, except one that numbers the rows (1, 2, 3 from the first row to the last). A category named as the outcome is set aside with all its values, since they would explain each other. The same holds for one category that is spread over yes/no columns, such as one per region or per arm: no row has two of them. Exactly one is 1 in every row, or their names differ only at the end (`arm_b`, `arm_c`), or a third column excludes both. Two columns alone may also be a ban and what it ended, and that is an effect. |
 | panels | A unit seen at several times, whatever it is called. A plain number is one only if no name or code is, so the number of fines in a state is no unit. People in states over years are a panel once each state and year is averaged: such pairs are in `cells_to_average`, and their rows are not independent. |
 | not used | `not_scanned` names every column that is not used, or only in part, with the reason. |
 
@@ -70,8 +70,8 @@ in a panel also needs the covariates that define groups. `Dataset.nan_dropped_by
 counts the rows lost to each column. The background model (`Dataset.X`) fills gaps of the
 other covariates with the average of the column. It leaves out names, ids, free text and
 categories with many values, since one column per row would explain any treatment, the
-treatment told once more (its label, its amount, `rejected` beside `granted`), and columns
-that only one treatment group reports (the dose of a drug). `Dataset.excluded` lists them
+treatment told once more (its label, its amount, `rejected` beside `granted`, the other arms), and
+columns that only one treatment group reports (the dose of a drug). `Dataset.excluded` lists them
 with the reason.
 
 **Nothing to search.** A table without a yes/no column, or without a number to jump along and

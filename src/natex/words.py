@@ -28,6 +28,18 @@ def format_number(x: float) -> str:
     return f"{x:.2g}"
 
 
+def exact_number(x: float) -> str:
+    """A value as somebody would write it: 2005, 49.99, 50,000, 1e26."""
+    if abs(x) < 1e4:
+        return f"{x:g}"
+    return format_number(x) if abs(x) >= 1e9 else f"{x:,.2f}".removesuffix(".00")
+
+
+def value_text(x: float) -> str:
+    """A value of a column: in full when it has two decimals at most, else rounded."""
+    return exact_number(x) if np.isclose(x, round(x, 2), rtol=1e-12) else format_number(x)
+
+
 def tick_text(x: float) -> str:
     """A number on an axis: 1.25 stays 1.25, where a sentence would say 1.2."""
     if abs(x) >= 10_000 or 0 < abs(x) < 1e-4:
