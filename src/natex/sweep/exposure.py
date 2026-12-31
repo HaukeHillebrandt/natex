@@ -25,7 +25,7 @@ the course of the slopes breaks, the other that it is this amount and not a few 
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -38,7 +38,9 @@ from natex.sweep.breaks import (
     tail_p_value,
     untestable,
 )
+from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.did import COURSE, DID_BINS, INSIDE_DF, _gap_scanner
+from natex.sweep.season import Cycle, _clearest
 from natex.sweep.subset import _over, _precision, _step
 
 FEWEST_ROWS = 60
@@ -51,6 +53,11 @@ PRIOR = 10.0  # rows that say how large the noise of a period usually is
 TOGETHER = 2.0  # standard errors by which rows of one place are alike before it counts
 FIRST_LOOK, PERMUTATIONS = 99, 499  # times that amounts are handed out at random
 QUIET = 4.0  # a unit that hardly moves by itself counts at most as much as so many usual ones
+MOST_AMOUNTS = 24  # of one table: every one of them is asked about every outcome
+EARLY = 1 / 8  # of the periods of a unit say what it had at first
+KEEPS = 0.9  # share of the variance of an amount between units from which on they "keep" it
+LASTS = 0.5  # the same for what the first periods say about the later ones
+TIMED = 0.9  # share of the variance between periods from which on a column only tells the time
 
 
 @dataclass(frozen=True)
@@ -679,5 +686,292 @@ def _with_rows(r: BreakTest, s: SlopeSeries) -> BreakTest:
         r, n=n, n_left=before, n_right=n - before)
 
 
-__all__ = ["ExposureBreak", "RowAmounts", "SlopeSeries", "UnitAmounts", "UnitCells",
-           "exposure_break", "limits", "middle", "ready_for", "slopes_of"]
+# ---------------------------------------------------------------------------------------
+# in a table: which columns are amounts, who keeps them, and which outcomes are asked
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Amount:
+    """A measured column that an outcome may depend on. ``unit``: the column whose values keep it,
+    such as the county or the firm; None if every row has an amount of its own."""
+
+    key: str
+    unit: str | None = None
+
+
+def held(table: ColumnTable, running: str, key: str, unit: str | None) -> np.ndarray:
+    """The amount that counts for every row: its own one, or that of its unit.
+
+    An amount that changes may itself respond to what happens. So a unit counts with what it had
+    at first, in ``EARLY`` of the periods in which it is seen. These periods are left out (NaN):
+    whatever moved the amount then may have moved the outcome with it."""
+    a = table[key].values
+    if unit is None:
+        return a
+    ids, t = table.units[unit], table[running].values
+    ok, known = np.isfinite(a) & np.isfinite(t) & (ids >= 0), ids >= 0
+    out = np.full(a.size, np.nan)
+    if not ok.any():
+        return out
+    size = int(ids.max()) + 1
+    low, high = np.full(size, np.inf), np.full(size, -np.inf)
+    np.minimum.at(low, ids[ok], a[ok])
+    np.maximum.at(high, ids[ok], a[ok])
+    seen = np.isfinite(low)
+    if np.all((high - low)[seen] <= 1e-9 * np.ptp(a[ok])):
+        out[known] = np.where(seen, low, np.nan)[ids[known]]
+        return out
+    order = np.flatnonzero(ok)[np.lexsort((t[ok], ids[ok]))]
+    who, when = ids[order], t[order]
+    first = np.r_[True, who[1:] != who[:-1]]
+    rank = np.cumsum(first | np.r_[True, when[1:] > when[:-1]])
+    rank -= rank[first][np.cumsum(first) - 1]  # 0, 1, 2, ... for the times of every unit
+    times = np.zeros(size)
+    np.maximum.at(times, who, rank + 1)
+    early = rank < np.maximum(1, np.round(EARLY * times[who]))
+    n = np.bincount(who, early, size)
+    base = np.divide(np.bincount(who, early * a[order], size), n, out=np.full(size, np.nan),
+                     where=n > 0)
+    until = np.full(size, -np.inf)
+    np.maximum.at(until, who[early], when[early])
+    out[known] = np.where(t[known] > until[ids[known]], base[ids[known]], np.nan)
+    return out
+
+
+def _off_period(t: np.ndarray, v: np.ndarray) -> np.ndarray:
+    b = np.unique(t, return_inverse=True)[1].ravel()
+    return v - (np.bincount(b, v) / np.bincount(b))[b]
+
+
+def lasting(t: np.ndarray, a: np.ndarray, base: np.ndarray) -> float:
+    """How much of the differences between units in later periods those of the beginning explain."""
+    ok = np.isfinite(t) & np.isfinite(a) & np.isfinite(base)
+    if ok.sum() < 10:
+        return 0.0
+    x, y = (_off_period(t[ok], v[ok]) for v in (base, a))
+    size = float((x**2).sum() * (y**2).sum())
+    return float((x * y).sum()) ** 2 / size if size > 0 else 0.0
+
+
+def of_the_time(t: np.ndarray, a: np.ndarray) -> float:
+    """How much of the variance of a column lies between periods. An amount that is there anyway
+    hardly changes with time; what responds to the times does."""
+    ok = np.isfinite(t) & np.isfinite(a)
+    if ok.sum() < 3:
+        return 1.0
+    rank = np.argsort(np.argsort(a[ok], kind="stable"), kind="stable").astype(float)
+    b = np.searchsorted(periods_of(t[ok], None), t[ok], side="right") - 1
+    n, m = b.size, int(b.max()) + 1
+    inside = float((_off_period(b, rank) ** 2).sum())
+    between = float(((rank - rank.mean()) ** 2).sum()) - inside
+    if n <= m or m < 2:
+        return 1.0
+    each, own = between / (m - 1), inside / (n - m)
+    return float(np.clip((each - own) / max(each + (n / m - 1) * own, 1e-300), 0.0, 1.0))
+
+
+def _keeper(table: ColumnTable, rel, v: Variable, r: Variable) -> str | None:
+    """The coarsest column whose values keep the amount ``v`` over time: then these units are
+    independent, and not the rows. All counties of a state have its tax."""
+    best, fewest, t = None, np.inf, table[r.key].values
+    known = np.isfinite(v.values) & np.isfinite(t)
+    total = float(v.values[known].var()) if known.any() else 0.0
+    for name in table.grouping():
+        ids = table.units[name]
+        ok = known & (ids >= 0)
+        if name in (v.source, r.source) or not ok.any() or ok.sum() < 0.8 * known.sum():
+            continue
+        n = np.bincount(ids[ok])
+        k = int((n > 0).sum())
+        cell = np.unique(np.c_[ids[ok], t[ok]], axis=0)[:, 0].astype(int)
+        often = np.bincount(cell, minlength=n.size) >= 3
+        if k >= fewest or n[often].sum() < 0.5 * n.sum():
+            continue
+        inside = v.values[ok] - (np.bincount(ids[ok], v.values[ok]) / np.maximum(n, 1))[ids[ok]]
+        varies = float((inside**2).sum()) / max(ok.sum() - k, 1)
+        if varies > (1 - KEEPS) * total or varies > 1e-12 * total and any(
+                rel.linked(v.key, w.key) or (v.key, w.key) in rel.rules
+                for w in table.variables if w.source == name):
+            continue  # small, medium and large firms do not keep a size, they are made of it
+        best, fewest = name, k
+    return best
+
+
+def amounts(table: ColumnTable, rel, r: Variable, chosen: Iterable[Variable] | None = None
+            ) -> tuple[list[Amount], dict[str, list[str]]]:
+    """The amounts of a table with the time ``r``, those first that units keep and then the ones
+    that change least over time; and what is left out, as reason -> columns.
+
+    A code, a law and what follows from the date are no amounts. ``chosen``: somebody named them."""
+    found, left = [], {}
+    for v in table.of_kind("numeric") if chosen is None else chosen:
+        if v.source == r.source or rel.linked(v.key, r.key) or (r.key, v.key) in rel.rules or (
+                chosen is None and (v.law or not v.outcome)) or (
+                np.unique(v.values[np.isfinite(v.values)]).size < 3):
+            continue
+        moves = of_the_time(r.values, v.values)
+        if moves > TIMED:
+            continue
+        unit = _keeper(table, rel, v, r)
+        if unit is None and table.panel is not None:
+            unit = table.panel.unit
+            if chosen is None and lasting(
+                    r.values, v.values, held(table, r.key, v.key, unit)) < LASTS:
+                left.setdefault(f"what a {unit} had at first says little about what it has later",
+                                []).append(v.key)
+                continue
+        found.append((unit is None, moves, len(found), Amount(v.key, unit)))
+    kept = [a for *_, a in sorted(found, key=lambda f: f[:3])]
+    if chosen is None and len(kept) > MOST_AMOUNTS:
+        left[f"more than {MOST_AMOUNTS} amounts would take long (choose some with groups=)"] = [
+            a.key for a in kept[MOST_AMOUNTS:]]
+        kept = kept[:MOST_AMOUNTS]
+    return kept, left
+
+
+def can_be_amount(table: ColumnTable, v: Variable, designs: Collection[str] | None) -> bool:
+    """May a measured column stand where a group is named? Only this design knows amounts."""
+    return (designs is None or "exposure" in designs) and v.kind == "numeric" and (
+        table.series is None and bool(table.of_kind("time")))
+
+
+def not_followed(table: ColumnTable, rel, running: Iterable[str]) -> list[str]:
+    """One line for the amounts that nothing is asked about, and why."""
+    left: dict[str, list[str]] = {}
+    for r in (table[k] for k in running if k in table):
+        if r.kind == "time" and table.series is None:
+            for why, keys in amounts(table, rel, r)[1].items():
+                left[why] = list(dict.fromkeys([*left.get(why, []), *keys]))
+    return [f"no date was looked for from which {', '.join(keys[:6])}"
+            + (f" and {len(keys) - 6} more" if len(keys) > 6 else "")
+            + f" may matter more: {why}" for why, keys in left.items()]
+
+
+def no_amount(table: ColumnTable, rel, r: Variable, v: Variable | None = None) -> str | None:
+    """Why ``v`` is no amount over the time ``r``, or why no column is; None if nothing is wrong."""
+    if table.series is not None:
+        return "rows of one period are compared, and every row is one step of one series"
+    if r.kind != "time":
+        return f"it says from which date on an amount matters, and {r.key} is no date"
+    if v is None:
+        kept, left = amounts(table, rel, r)
+        return None if kept else "; ".join(f"{', '.join(keys[:3])}: {why}" for why, keys in
+                                           left.items()) or "no measured column is an amount"
+    if v.kind == "binary":
+        return f"{v.key} splits the table into two groups and is no amount; ask for did"
+    known = v.values[np.isfinite(v.values)]
+    if np.unique(known).size < 3:
+        return f"{v.key} has only {np.unique(known).size} different values"
+    if v.source == r.source or rel.linked(v.key, r.key) or (r.key, v.key) in rel.rules or (
+            of_the_time(r.values, v.values) > TIMED):
+        return f"{v.key} is about the same for all {table.rows_are} of a period, so it tells the time"
+    return None
+
+
+def missing(
+    table: ColumnTable, running: str, target: str, amount: str, unit: str | None, at: float,
+) -> tuple[list[tuple[int, str, str, int]], np.ndarray, np.ndarray]:
+    """What a question needs, as (how many there are, of what, which of them, how many are needed);
+    and all periods with the rows in them that have much of the amount or little, whichever are
+    fewer."""
+    r, a, rows = table[running], held(table, running, amount, unit), table.rows_are
+    ids = None if unit is None else table.units[unit]
+    y = outcome_of(table, running, target, a, ids).values
+    ok = np.isfinite(r.values) & np.isfinite(y) & np.isfinite(a) & (True if ids is None else ids >= 0)
+    t, a, none = r.values[ok], a[ok], np.zeros(0)
+    if unit is None:
+        few = [(t.size, f"complete {rows}", "", FEWEST_ROWS)]
+        starts = periods_of(t, at if np.isfinite(at) else None) if t.size else none
+    else:
+        often = np.bincount(np.unique(np.c_[ids[ok], t], axis=0)[:, 0].astype(int)) >= 2 if (
+            t.size) else none
+        few = [(int(often.sum()), f"units ({unit})", "that are seen twice or more", FEWEST_UNITS)]
+        starts = np.unique(t)
+    few.append((starts.size, "periods", "" if unit else f"with {PER_PERIOD} {rows} or more",
+                FEWEST_PERIODS))
+    few.append((np.unique(a).size, "different amounts", "", 3))
+    if not starts.size:
+        return few, none, none
+    b = np.maximum(np.searchsorted(starts, t, side="right") - 1, 0)
+    much = np.bincount(b, a > middle(a), starts.size)
+    return few, starts, np.minimum(much, np.bincount(b, minlength=starts.size) - much)
+
+
+def exposures(
+    table: ColumnTable, rel, r: Variable, outcomes: Sequence[Variable], *,
+    chosen: Iterable[Variable] | None = None, named: bool = False,
+    asked: Collection[str] = (),
+) -> Iterator[tuple[Amount, list[str]]]:
+    """Every amount with the outcomes that may depend on it in another way from some date on.
+
+    Where rows have amounts of their own, "larger flats became dearer" and "dearer flats became
+    larger" are one fact. So every pair is asked once: the column that changes less over time is
+    the amount. A yes/no column is no outcome here if its two groups are compared anyway
+    (``asked``). None of this holds for what somebody named (``chosen`` amounts, ``named``
+    outcomes)."""
+    kept = amounts(table, rel, r, chosen)[0]
+    rank = {a.key: k for k, a in enumerate(kept) if a.unit is None}
+    for a in kept:
+        v, keys = table[a.key], []
+        for y in outcomes:
+            if y.source == v.source or rel.linked(y.key, v.key):
+                continue
+            if not named and (y.key in asked or y.transform in ("level", "reported")):
+                continue
+            if not named and chosen is None and a.unit is None and rank.get(y.key, 1e9) < rank[
+                    a.key]:
+                continue
+            keys.append(y.key)
+        if keys:
+            yield a, keys
+
+
+def outcome_of(
+    table: ColumnTable, running: str, key: str, amount: np.ndarray, unit: np.ndarray | None,
+    break_at: tuple[float, str] | None = None,
+) -> Variable:
+    """``key`` as it is compared over time: without its season, and without what the season does
+    to its slope on the amount. Large shops may sell much more before Christmas.
+
+    ``break_at``: a break found by now that must not be mistaken for a part of the season."""
+    v, r = table.along(running, key, break_at=break_at), table[running]
+    cycles = table._cycles.get(r.key)
+    if not cycles:
+        return v
+    ok = np.isfinite(v.values) & np.isfinite(amount) & (True if unit is None else unit >= 0)
+    if ok.sum() < FEWEST_ROWS:
+        return v
+    a, y, every = np.clip(amount, *limits(amount[ok])) - amount[ok].mean(), v.values, []
+    if unit is not None:
+        level = np.bincount(unit[ok], y[ok]) / np.maximum(np.bincount(unit[ok]), 1)
+        y = y - level[np.maximum(unit, 0)]
+    shape = None
+    if break_at is not None:
+        u = r.values - break_at[0]
+        shape = np.where(np.isfinite(u), (u >= 0) if break_at[1] == "jump" else np.clip(
+            u, 0, None), np.nan)
+    taken = np.zeros(y.size)
+
+    def by_place(c: Cycle) -> tuple[np.ndarray, np.ndarray]:
+        use = ok & (c.place >= 0)
+        p, x, z = c.place[use], a[use], (y - taken)[use]
+        n = np.maximum(np.bincount(p), 1)
+        x = x - (np.bincount(p, x) / n)[p]
+        size, whole = np.bincount(p, x**2), int(c.place.max()) + 1 - n.size
+        slope = np.bincount(p, x * z) / np.where(size > 0, size, np.nan)
+        return np.r_[slope, np.full(whole, np.nan)], np.r_[size, np.zeros(whole)]
+
+    for choice in [[c] for c in cycles] if cycles[0].every == "year" else [cycles]:
+        best = _clearest(choice, lambda c: (  # noqa: B023
+            *by_place(c), c.length, None if shape is None else c.cells(shape)[0]))
+        if best is not None:
+            taken = taken + best[0].spread(best[1]) * np.where(np.isfinite(a), a, 0.0)
+            every.append(best[0].every)
+    return v if not every else replace(v, values=v.values - taken, season=" and every ".join(
+        dict.fromkeys([*(v.season.split(" and every ") if v.season else ()), *every])))
+
+
+__all__ = ["Amount", "ExposureBreak", "RowAmounts", "SlopeSeries", "UnitAmounts", "UnitCells",
+           "amounts", "can_be_amount", "exposure_break", "exposures", "held", "limits", "middle",
+           "missing", "no_amount", "not_followed", "outcome_of", "ready_for", "slopes_of"]

@@ -93,10 +93,14 @@ from natex.sweep.refusals import (
     nothing_to_test,
     unusable,
 )
+from natex.sweep.exposed import told_once
+from natex.sweep.exposure import can_be_amount, not_followed
 from natex.sweep.trial import assign, perhaps_assigned
 from natex.words import capitalized
 
-CHUNK = {"within": 40}  # targets per unit of work, when not 12: groups get a cheap look first
+# targets per unit of work, when not 12: groups get a cheap look first, and what an amount needs is
+# prepared once for all outcomes
+CHUNK = {"within": 40, "exposure": 40}
 CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
 ALONG = ("rd", "within")  # along a measured variable, where only a rule explains a break
 
@@ -213,14 +217,16 @@ def _map(table: ColumnTable, tasks: list, workers: int) -> list:
 
 
 def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]:
-    """All answers. What happens inside groups is asked last, with generators of its own, so that
-    the other answers are the same with and without these questions."""
+    """All answers. What happens inside groups and along amounts is asked last, with generators of
+    its own, so that the other answers are the same with and without these questions."""
+    late = {"within": 1, "exposure": 2}
     parts = [replace(j, targets=j.targets[i: i + size])
-             for j in sorted(jobs, key=lambda j: j.design == "within")
+             for j in sorted(jobs, key=lambda j: late.get(j.design, 0))
              for size in [CHUNK.get(j.design, 12)] for i in range(0, len(j.targets), size)]
-    inside = sum(j.design == "within" for j in parts)
-    rngs = rng.spawn(len(parts) - inside)
-    rngs += (rngs[0] if rngs else rng).spawn(inside)
+    n = [sum(late.get(j.design, 0) == k for j in parts) for k in range(3)]
+    rngs = rng.spawn(n[0])
+    for more in n[1:]:
+        rngs += (rngs[0] if rngs else rng).spawn(more)
     tasks = [("job", j, g, replicas) for j, g in zip(parts, rngs)]
     return [t for done in _map(table, tasks, workers) for t in done]
 
@@ -813,7 +819,7 @@ def sweep(
     running, targets, groups = (_keys(table, names, None if df is table else df)
                                 for names in (running, targets, groups))
     for g in groups or ():
-        if table[g].kind != "binary":
+        if table[g].kind != "binary" and not can_be_amount(table, table[g], designs):
             raise ValueError(f"{g!r} is no group: it is neither a yes/no column nor one value of a "
                              "column, such as 'town = Ash'")
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
@@ -831,6 +837,8 @@ def sweep(
     if any(j.design == "within" for j in jobs) and (left := groupings(table, groups)[1]):
         notes.append(f"no break was looked for inside the groups of {', '.join(left)}: more than "
                      f"{MOST_GROUPS} groups in total would take long (choose some with groups=)")
+    if search and groups is None and (designs is None or "exposure" in designs):
+        notes += not_followed(table, rel, dict.fromkeys(j.running for j in jobs))
     if not jobs and not known:
         notes.append(nothing_to_test(table, designs))
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
@@ -905,7 +913,7 @@ def sweep(
             jobs = _inside(table, e, *parts[e.lead.group])
             if e.rule:
                 notes.append(_rule_note(table, rel, e))
-        elif e.lead.design not in ("rd", "its", "did") or (
+        elif e.lead.design not in ("rd", "its", "did", "exposure") or (
                 e.lead.label is not None and targets is None):  # tested for all columns before
             continue
         else:
@@ -913,7 +921,9 @@ def sweep(
             jobs = [replace(j, targets=tuple(k for k in j.targets if table[k].source not in taken))
                     for j in plan(table, at=[(e.lead.running, e.lead.cutoff,
                                               e.lead.label or e.lead.target)],
-                                  **{**limits, "targets": None, "designs": [e.lead.design]})
+                                  **{**limits, "targets": None, "designs": [e.lead.design], **(
+                                      {"groups": [e.lead.group]} if e.lead.design == "exposure"
+                                      else {})})
                     if j.group == e.lead.group]
         jobs = [j for j in jobs if j.targets]
         follow += jobs
@@ -935,8 +945,10 @@ def sweep(
         notes.append(f"{mirrored} breaks are mirror images of the findings (the variable that "
                      "changed, used as the axis) and are only listed in tests.csv")
     events, shadowed = _without_shadows(table, events, rng)
+    events, once_more = told_once(table, events, lambda other, t: _ask_at(
+        other, t, rng.spawn(1)[0], 99))
     told = sum(_told_by_all(t, events) for t in common)
-    shadowed += len(common) - told
+    shadowed += len(common) - told + once_more
     if told:
         notes.append(f"{told} breaks were found in one group of rows, but all rows show them: "
                      "they are told as breaks of all rows")
@@ -976,7 +988,7 @@ def _keys(
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
     """The break of ``t``, looked for in the notes, links and sources at the same place."""
     design = {"arrivals": "its", "density": "rd"}.get(t.design, t.design)
-    if design not in ("its", *ALONG, "did", "policy", "waves") or t.kind == "pile":
+    if design not in ("its", *ALONG, "did", "exposure", "policy", "waves") or t.kind == "pile":
         return []
     group = None if t.group is None else table[t.group].source
     rows = table.within(t.group) if design == "within" else table
@@ -1168,10 +1180,13 @@ def _on_firm_ground(tests: list[Test]) -> list[Test]:
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
           switch: Finding | None) -> list[str]:
     out = [f.headline for f in rest]
-    if e.parts:
-        names = list(dict.fromkeys(t.group for t in e.parts))
-        out.append(f"the same break within {', '.join(names[:4])}"
-                   + (f" and {len(names) - 4} more" if len(names) > 4 else ""))
+    for amount, start, end in ((False, "the same break within ", ""),
+                               (True, "it also goes with ", ", but less clearly")):
+        names = list(dict.fromkeys(t.group for t in e.parts if t.group is not None and (
+            t.design == "exposure") == amount))
+        if names:
+            out.append(start + ", ".join(names[:4])
+                       + (f" and {len(names) - 4} more" if len(names) > 4 else "") + end)
     told = {f.test.target for f in (lead, *rest, switch) if f is not None}
     more = [t.target for t in e.members if t.clear and t.target not in told]
     names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k

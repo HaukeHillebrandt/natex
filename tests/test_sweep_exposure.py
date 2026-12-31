@@ -1,12 +1,19 @@
 """Dates from which an amount matters more or less: the statistic alone, and as a design."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from natex.sweep import exposure
+from natex.sweep.columns import build_table
+from natex.sweep.designs import plan, relations, run_job
 from natex.sweep.exposure import (
+    Amount,
     RowAmounts,
     UnitAmounts,
+    amounts,
     exposure_break,
+    held,
     limits,
     slopes_of,
 )
@@ -223,3 +230,169 @@ def test_outcomes_of_the_same_rows_share_what_they_can(rng):
     again = exposure_break(t, y, a, np.random.default_rng(3), known=known)
     assert len(known) == 1 and first.tests["jump"].p_value > 0.01
     assert alone.tests == again.tests
+
+
+# ---------------------------------------------------------------------------------------
+# which questions a table is asked
+# ---------------------------------------------------------------------------------------
+
+
+def by_county(rng, effect=0.0, **kw):
+    """Counties with a share of low wages that never changes, and what else is known of them."""
+    t, y, a, unit = counties(rng, effect=effect, **kw)
+    size = unit.max() + 1
+    state = np.array(["Ohio", "Iowa", "Utah", "Maine"])[unit % 4]
+    pay = 20 + rng.normal(0, 2, size)[unit] + 0.2 * t + rng.normal(0, 0.3, t.size)
+    return pd.DataFrame({
+        "county": [f"{s} {u:02d}" for s, u in zip(state, unit)], "year": 1990 + t.astype(int),
+        "low wage share": (10 + 5 * a).round(1), "hourly pay": pay.round(2),
+        "jobs": (100 + 3 * y).round(2), "rain": rng.gamma(9, 80, t.size).round()})
+
+
+def flats(rng, n=1500, effect=0.0, at=4.0):
+    """Flats with a size and a rent; from ``at`` on every square metre costs more."""
+    t = np.sort(np.floor(12 * 8 * rng.random(n)))
+    size = rng.gamma(12, 6, n).round()
+    rent = 300 + 0.5 * t + (8 + effect * (t >= 12 * at)) * size + rng.normal(0, 90, n)
+    return pd.DataFrame({"month": pd.date_range("2012-01-01", periods=96, freq="MS")[
+        t.astype(int)].strftime("%Y-%m-%d"), "size": size, "rent": rent.round(),
+        "floor": rng.integers(0, 9, n), "garden": rng.random(n) < 0.3})
+
+
+def asked(df, **kw):
+    """(amount, unit) -> outcomes of every question about an amount."""
+    jobs = plan(build_table(df), designs=["exposure"], **kw)
+    assert {j.design for j in jobs} <= {"exposure"}
+    return {(j.group, j.unit): set(j.targets) for j in jobs}
+
+
+def test_units_are_asked_about_what_they_keep(rng):
+    table = build_table(by_county(rng))
+    kept, left = amounts(table, relations(table), table["year"])
+    assert kept[0] == Amount("low wage share", "county")
+    assert left == {"what a county had at first says little about what it has later": ["rain"]}
+    todo = asked(by_county(rng))
+    assert todo["low wage share", "county"] == {"hourly pay", "jobs", "rain"}
+    assert "low wage share" not in todo.get(("hourly pay", "county"), set())  # it never changes
+
+
+def test_an_amount_that_changes_counts_as_it_was_at_first(rng):
+    """Later values may already answer what happened, and are never looked at."""
+    df = by_county(rng)
+    table = build_table(df)
+    a = held(table, "year", "hourly pay", "county")
+    early = df.year < 1993  # an eighth of 24 years
+    assert np.isnan(a[early]).all() and np.isfinite(a[~early]).all()
+    first = df[early].groupby("county")["hourly pay"].mean()
+    np.testing.assert_allclose(a[~early], first[df.county[~early]])
+    df.loc[~early, "hourly pay"] = 7.0  # whatever comes later
+    np.testing.assert_array_equal(held(build_table(df), "year", "hourly pay", "county"), a)
+
+
+def test_an_amount_that_never_changes_counts_everywhere(rng):
+    df = by_county(rng)
+    known = df["low wage share"].copy()
+    df.loc[rng.random(len(df)) < 0.5, "low wage share"] = np.nan  # known from some years
+    np.testing.assert_allclose(held(build_table(df), "year", "low wage share", "county"), known)
+
+
+def test_the_units_are_those_that_keep_the_amount(rng):
+    """Every county has the tax of its state, so states are independent and not counties."""
+    df = by_county(rng, units=60)
+    state = df.county.str.split().str[1].astype(int) % 15
+    df["state"] = np.array([f"S{k:02d}" for k in range(15)])[state]
+    df["tax"] = rng.gamma(4, 2, 15).round(2)[state]
+    table = build_table(df)
+    kept, _ = amounts(table, relations(table), table["year"])
+    assert {a.key: a.unit for a in kept}["tax"] == "state"
+    assert {a.key: a.unit for a in kept}["low wage share"] == "county"
+
+
+def test_rows_with_amounts_of_their_own_are_asked_once_about_every_pair(rng):
+    """Larger flats became dearer, dearer flats became larger: one fact, one question."""
+    todo = asked(flats(rng, effect=2.0))
+    assert {unit for _, unit in todo} == {None}
+    pairs = [frozenset((a, y)) for (a, _), keys in todo.items() for y in keys]
+    assert len(pairs) == len(set(pairs))
+    assert {frozenset(p) for p in (("size", "rent"), ("size", "floor"), ("rent", "floor"),
+                                   ("size", "garden"))} <= set(pairs)
+    assert "rent" in todo["size", None]  # rents rise with time, sizes hardly do
+
+
+def test_two_groups_that_are_compared_anyway_are_no_second_question(rng):
+    df = flats(rng)
+    every = {(j.design, j.group, k) for j in plan(build_table(df)) for k in j.targets}
+    assert ("did", "garden", "rent") in every
+    assert not any(d == "exposure" and k == "garden" for d, _, k in every)
+    named = {(j.design, j.group, k) for j in plan(build_table(df), targets=["garden"])
+             for k in j.targets}
+    assert ("exposure", "size", "garden") in named  # somebody wants to know
+
+
+def test_somebody_may_name_the_amount(rng):
+    todo = asked(flats(rng), groups=["rent"])
+    assert set(todo) == {("rent", None)} and "size" in todo["rent", None]
+    jobs = plan(build_table(by_county(rng)), groups=["rain"], designs=["exposure"])
+    assert [(j.group, j.unit) for j in jobs] == [("rain", "county")]  # as it was at first
+    yes_no = plan(build_table(flats(rng)), groups=["garden"])
+    assert not any(j.design == "exposure" for j in yes_no)
+
+
+def test_what_follows_from_another_column_is_no_outcome(rng):
+    df = flats(rng)
+    df["size in feet"] = (df["size"] * 10.7639).round(1)
+    df["months since 2012"] = (pd.to_datetime(df.month) - pd.Timestamp("2012-01-01")).dt.days // 30
+    todo = asked(df)
+    assert not any("size" in {a, *ys} and "size in feet" in {a, *ys}
+                   for (a, _), ys in todo.items())
+    assert not any("months since 2012" in {a, *ys} for (a, _), ys in todo.items())
+
+
+def test_a_wide_table_is_asked_about_its_steadiest_amounts(rng, monkeypatch):
+    monkeypatch.setattr(exposure, "MOST_AMOUNTS", 2)
+    table = build_table(flats(rng, effect=2.0))
+    kept, left = amounts(table, relations(table), table["month"])
+    assert len(kept) == 2 and list(left.values()) == [["rent"]]
+    assert "more than 2 amounts" in next(iter(left))
+    some, left = amounts(table, relations(table), table["month"], [table["rent"]])
+    assert [a.key for a in some] == ["rent"] and not left
+
+
+def test_a_job_is_answered_with_a_jump_and_a_bend(rng):
+    table = build_table(flats(rng, effect=6.0))
+    job = next(j for j in plan(table, designs=["exposure"]) if j.group == "size")
+    tests = run_job(table, job, rng)
+    assert len(tests) == 2 * len(job.targets)
+    found = min(tests, key=lambda t: t.p_value)
+    assert (found.target, found.kind, found.group, found.unit) == ("rent", "jump", "size", None)
+    assert found.p_value < 0.001 and found.cutoff == pytest.approx(2016.0, abs=0.1)
+    assert found.n == len(table["size"].values) == found.rows
+    table = build_table(by_county(rng, effect=2.0, units=60))
+    job = next(j for j in plan(table, designs=["exposure"]) if j.group == "low wage share")
+    found = min(run_job(table, job, rng), key=lambda t: t.p_value)
+    assert (found.target, found.unit, found.cutoff) == ("jobs", "county", 2002)
+
+
+def test_a_date_that_somebody_names_is_tested_alone(rng):
+    table = build_table(flats(rng, effect=6.0))
+    job = next(j for j in plan(table, designs=["exposure"], groups=["size"], targets=["rent"],
+                               at=[("month", 2016.0, "a new law")]))
+    assert job.at == 2016.0
+    found = next(t for t in run_job(table, job, rng) if t.kind == "jump")
+    assert found.p_value < 1e-4 and found.label == "a new law" and found.cutoff == 2016.0
+
+
+def test_the_season_of_a_slope_is_no_break(rng):
+    """Large shops sell more before Christmas, every year."""
+    n = 6000
+    month = np.sort(rng.integers(0, 96, n))
+    size = rng.gamma(12, 6, n).round()
+    sales = 50 + (2 + 3.0 * (month % 12 >= 10)) * size + rng.normal(0, 60, n)
+    df = pd.DataFrame({"month": pd.date_range("2012-01-01", periods=96, freq="MS")[month].strftime(
+        "%Y-%m-%d"), "size": size, "sales": sales.round()})
+    table = build_table(df)
+    v = exposure.outcome_of(table, "month", "sales", table["size"].values, None)
+    assert v.season == "year"
+    late = month % 12 >= 10
+    slopes = [np.polyfit(size[m], v.values[m], 1)[0] for m in (late, ~late)]
+    assert slopes[0] == pytest.approx(slopes[1], abs=0.25)

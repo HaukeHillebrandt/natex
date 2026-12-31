@@ -983,6 +983,10 @@ def _on_a_scale(table: ColumnTable, f: Finding) -> Effect:
     else:
         scale = f"share of the {table.rows_are}, from 0 to 1" if v.kind == "binary" else (
             f"as in the table, from 0 to {v.top:.0f}")
+    if "dose" in f.evidence:  # what goes with one step of an amount
+        scale = f"{scale}, for {f.evidence['dose'].words}"
+        if t.kind == "jump":
+            return replace(e, scale=scale)
     if t.kind == "kink":  # a slope has no level that could be turned back
         return replace(e, scale=f"{scale}; slopes per {'year' if r.transform == 'date' else r.key}"
                        if r.kind == "time" else f"{scale}; slopes per unit of {r.key}")
@@ -1044,6 +1048,10 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
         return _policy(table, test, r, rng)
     if test.design == "did":
         return _did(table, test, r, rng)
+    if test.design == "exposure":
+        from natex.sweep.exposed import examine_exposure  # needs the words and checks of this file
+
+        return examine_exposure(table, test, r, rng)
     if test.design == "waves":
         return _waves(table, test)
     if test.design == "trial":
