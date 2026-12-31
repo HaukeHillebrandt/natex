@@ -122,6 +122,15 @@ def test_a_single_failure_among_many_places_is_called_chance():
     assert "If trait is a result of T" in said and "If age" not in said
 
 
+def test_many_columns_that_jump_do_not_fill_the_page():
+    ds, found, _ = table()
+    checked = replace(check_places(ds, found, np.random.default_rng(0)), n=8, chosen=0, rest={},
+                      moved={f"c{i}": i for i in range(1, 9)}, dropped=[{}] * 8)
+    said = " ".join(checked.sentences("T"))
+    assert "at 8 c8 jumps, too; at 7 c7 jumps, too; at 6 c6 jumps, too; at some 5 more columns" in said
+    assert "c5 jumps" not in said and "If c8, c7, c6 and 3 more are results of T" in said
+
+
 def test_the_tests_never_read_the_outcome():
     ds, found, rng = table()
     assert np.isnan(ds.y).all()

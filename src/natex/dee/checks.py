@@ -40,11 +40,13 @@ class CheckedPlaces:
 
     def sentences(self, treatment: str, hint: str = "") -> list[str]:
         """What a reader has to know about the tests. ``hint`` says how to leave out a column."""
+        often = Counter(self.moved).most_common()
         out, many = [], list(dict.fromkeys([
-            *self.whole, *(name for name, k in self.moved.items() if self._beyond_chance(k))]))
+            *self.whole, *(name for name, k in often if self._beyond_chance(k))]))
         faults = [f"at {self.chosen} the number of rows jumps, too, so they may have chosen their "
                   "side"] * (self.chosen > 0)
-        faults += [f"at {k} {name} jumps, too" for name, k in self.moved.items()]
+        faults += [f"at {k} {name} jumps, too" for name, k in often[:3]]
+        faults += [f"at some {len(often) - 3} more columns jump"] * (len(often) > 3)
         faults += [f"{k} because {why}, so the same fault may only have been missed there"
                    for why, k in self.rest.items()]
         if faults:
