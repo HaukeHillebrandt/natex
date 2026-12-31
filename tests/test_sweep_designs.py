@@ -157,6 +157,13 @@ def test_few_questions_of_one_kind_are_not_drowned_by_many_of_another():
     assert 0.03 < np.mean(alarms) < 0.07
 
 
+def test_a_correction_never_makes_a_result_look_better():
+    """A kind with few questions weighs more. That may not push its corrected value below the
+    value it had on its own."""
+    p, kind = np.r_[0.9, np.linspace(0.01, 0.4, 40)], np.r_[["few"], ["many"] * 40]
+    assert (benjamini_hochberg(p, kind) >= p).all()
+
+
 def test_benjamini_hochberg_ignores_untestable_rows():
     q = benjamini_hochberg(np.array([0.001, np.nan, 0.02, 0.9]))
     np.testing.assert_allclose(q[[0, 2, 3]], [0.003, 0.03, 0.9])
