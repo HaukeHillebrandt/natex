@@ -18,7 +18,7 @@ from numbers import Number
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import FEW, level_flags
+from natex.data.levels import AFTER, BEFORE, FEW, join_follow_up, level_flags
 from natex.words import any_of
 
 TRUE_WORDS = {"yes", "true", "y", "t"}
@@ -37,6 +37,9 @@ _STRETCH = {
 }
 _TIME = _MOMENT | _STRETCH
 _NUMBERED_TIME = {"w", "m", "d", "y", "q", "v", "p", "wk", "mo", "yr"}  # W12, M06, V3
+# "after school", "post office" and the product "treated x after" are no periods.
+_NO_PERIOD = {"school", "hours", "tax", "office", "graduate", "secondary", "natal", "partum",
+              "menopausal", "treated", "treat"}
 _SINCE = {"since", "after", "before", "until"}
 _OVER = {  # hours worked last week, grade in the first year
     "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third", "final",
@@ -526,7 +529,8 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
             return bool(u.size > 1 and v.size >= 10 * u.size and np.diff(u).max() <= 10)
         return _counts(v) and (v.size >= 2 * u.size or _in_order(v))
     if set(u) <= {0.0, 1.0}:  # before and after; "T", "visit" and "first year" are answers
-        return words <= _TIME | _NUMBERED and not words <= {"t", "visit"}
+        return words <= _TIME | _NUMBERED and not (
+            words <= {"t", "visit"} or {"year", "round"} <= words)
     cycle = next((_CYCLE[w] for w in reversed(name_parts(name)[0]) if w in _CYCLE), 0)
     if said == "amount":
         return whole and bool(
@@ -543,6 +547,23 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
     if said in ("count", "several") and whole and 5 * u.size <= v.size and u.size <= 20 and _evenly(v):
         return True  # visits in weeks 0, 4, 24 and 52
     return said != "part" and (_counts(v) or _in_order(v))
+
+
+def one_is_later(name: str) -> bool | None:
+    """What 1 means in a yes/no column that tells two periods apart: the later one for "post",
+    "after 2010", "pre_post" and "wave 2", the earlier one for "pre", "baseline" and "wave 1".
+    None for all other columns, such as "part time", "after school" and "treated x after"."""
+    said = name_words(join_follow_up(str(name)))
+    number = {w for w in said if w.isdigit()}
+    words = said - number
+    if words & _NO_PERIOD:
+        return None
+    if words & (AFTER - {"posttest"}):
+        return True
+    if words & (BEFORE - {"prior", "pretest"}):
+        return False if words <= BEFORE | _TIME | {"treatment", "policy", "reform"} else None
+    clock = bool(words) and is_calendar_counter(" ".join(words), np.array([0.0, 1.0]))
+    return number != {"1"} if clock else None
 
 
 def is_code(name: str, x: np.ndarray) -> bool:

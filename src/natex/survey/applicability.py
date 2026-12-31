@@ -260,31 +260,51 @@ def _as_read(declared: DeclaredInputs, profile: IntakeProfile) -> DeclaredInputs
     202001 declared for a column of dates is January 2020. A column "arm" with the words
     treated and control is the yes/no column "arm = treated", a time column with the words
     before and after is "period = after", and a longer category named as an outcome stands
-    for all its yes/no columns.
+    for all its yes/no columns. A column that cannot play its part ends the survey: with
+    another one in its place, the answer would be one to a question nobody asked.
     """
+    columns = {c.name: c for c in profile.columns}
     clocks = {c.name for c in profile.columns if c.is_time_like}
 
     def read(mapping: dict) -> dict:
         return {col: [read_value(v, date=col in clocks) for v in values]
                 for col, values in mapping.items()}
 
-    treatment = declared.treatment
+    def varies(role: str, name: str, least: int = 2) -> None:
+        n = columns[name].n_unique if name in columns else least
+        if n < least:
+            raise ValueError(f"the {role} {name} has {'one' if n else 'no'} value, so there is "
+                             "nothing to compare")
+
+    def in_numbers(role: str, name: str) -> list[str]:
+        varies(role, name)
+        found = profile.stands_for(name)
+        if found[0] in columns and not columns[found[0]].is_numeric:
+            raise ValueError(f"the {role} {name} is text, and none of its values is frequent "
+                             "enough to compare the rows with it to the others")
+        return found
+
+    treatment, unit, time = declared.treatment, declared.unit, declared.time
+    if unit is not None:
+        varies("unit", unit, least=1)
     if treatment is not None:
-        treatment, *more = profile.stands_for(treatment)
+        treatment, *more = in_numbers("treatment", treatment)
         if more:
-            values = next(c.n_unique for c in profile.columns if c.name == declared.treatment)
             raise ValueError(
-                f"the treatment {declared.treatment} has {values} values: name the one that "
+                f"the treatment {declared.treatment} has "
+                f"{columns[declared.treatment].n_unique} values: name the one that "
                 f"counts as treated, for example {treatment!r}")
-    time = None if declared.time is None else profile.clock(declared.time)
-    if time is None and declared.time is not None:
-        raise ValueError(
-            f"the time column {declared.time} holds words, and their order in time is not "
-            "known: write dates or numbers, such as 0 for before and 1 for after")
+    if time is not None:
+        varies("time column", time)
+        time = profile.clock(time)
+        if time is None:
+            raise ValueError(
+                f"it is not clear which value of {declared.time} comes first: write dates or "
+                "numbers that count up, such as 0 for before and 1 for after")
     return dataclasses.replace(
         declared, cutoffs=read(declared.cutoffs), thresholds=read(declared.thresholds),
         treatment=treatment, time=time,
-        outcomes=[c for name in declared.outcomes for c in profile.stands_for(name)],
+        outcomes=[c for name in declared.outcomes for c in in_numbers("outcome", name)],
     )
 
 

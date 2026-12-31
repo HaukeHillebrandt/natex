@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, model_validator
 
-from natex.data.levels import made_from
+from natex.data.levels import in_numbers, made_from
 from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
 
 MOST_VALUES = 10  # of a category among the controls; and at least 20 rows per value
@@ -150,6 +150,7 @@ class Dataset:
         unit: str | None = None,
     ) -> "Dataset":
         df, _ = typed_frame(pd.read_csv(path))
+        treatment, outcome = (c and in_numbers(c, df) for c in (treatment, outcome))
         if covariates == "auto":
             covariates = [c for c in df.columns if c not in (treatment, outcome)]
             if time is not None and not forcing:

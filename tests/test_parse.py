@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from natex.data.parse import (
+    one_is_later,
     dates_to_decimal_years,
     decimal_year_to_date,
     is_calendar_counter,
@@ -436,6 +437,19 @@ def test_columns_of_every_kind_are_read():
     assert {"x", "x.1", "stay", "paid"} <= set(profile(df).forcing_candidates)
     for rows in (0, 1, 2):
         assert profile(df.iloc[:rows]).n_rows == rows
+
+
+@pytest.mark.parametrize("later, names", [
+    (True, ["post", "After", "after_2010", "post2008", "Post-treatment", "post_reform", "follow_up",
+            "FollowUp", "endline", "pre_post", "prepost", "wave", "period", "wave_2", "year2"]),
+    (False, ["pre", "before", "baseline", "pre_period", "PreTreatment", "before_2010", "wave_1"]),
+    (None, ["part_time", "full_time", "first_time_buyer", "year_round", "after_school", "T", "visit",
+            "post_office", "after_tax", "post_menopausal", "treated_post", "treat_after", "prior",
+            "baseline_smoker", "follow_rules", "first_year", "sometimes", "member"])])
+def test_a_yes_no_column_that_tells_two_periods_apart(later, names):
+    """Women in part-time jobs earn less: "a drop in wage for female with part_time" was a
+    comparison over time. And with pre_post = 1 afterwards a gain was told as a drop."""
+    assert [name for name in names if one_is_later(name) is not later] == []
 
 
 @pytest.mark.parametrize("name, cells, numbers", [

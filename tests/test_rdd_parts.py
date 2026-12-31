@@ -9,7 +9,7 @@ import pytest
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import _rare_between, place
 from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
-from natex.rdd.search import corrected, search_across, search_along
+from natex.rdd.search import _surface, corrected, search_across, search_along
 from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
@@ -245,6 +245,16 @@ def test_habits_of_clinics_are_no_boundary():
     assert found <= 3
 
 
+def test_rows_of_a_single_firm_can_be_searched():
+    """All rows on one side of a first cutoff were of one firm: the search divided by zero."""
+    rng = np.random.default_rng(0)
+    x = np.arange(400.0)
+    firm = np.where(x < 200, 0, 1 + np.arange(400) % 20)
+    t = (rng.random(400) < np.select([x < 100, x < 200], [0.1, 0.9], 0.5)).astype(float)
+    best = search_along(numeric("score", x), t, firm, rng, 99).tests[0]
+    assert best.p_value <= 0.01 and abs(best.cutoff - 100) < 5
+
+
 def test_patients_count_as_clinics_only_where_clinics_differ():
     _, df = clinics(0, noise=5.0)
     treated, beds, age = (df[name].to_numpy() for name in ("treated", "beds", "age"))
@@ -263,3 +273,12 @@ def test_a_boundary_needs_different_values_on_both_sides():
         found = search_across([numeric("tax", tax), numeric("height", height)],
                               (income < 45).astype(float), None, rng)
         assert not [b for b in found.tests if b.p_value <= 0.05], seed
+
+
+def test_a_step_that_no_row_here_has_taken_does_not_erase_the_background():
+    """An all-zero column used to turn the whole surface into NaN, and none of it was left."""
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=(200, 2))
+    basis = _surface(z, [2, 2], 2, np.zeros((200, 1)))
+    assert np.isfinite(basis).all() and basis.shape[1] >= 5
+    assert np.allclose(basis.T @ basis, np.eye(basis.shape[1]), atol=1e-8)

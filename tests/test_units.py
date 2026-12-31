@@ -72,8 +72,7 @@ def test_the_row_numbers_that_other_programs_write_are_codes():
 def test_a_yes_no_column_is_an_answer_even_under_the_name_of_a_thing():
     """state = 1 for one state and 0 for the other is a treatment as it stands."""
     df = pd.DataFrame({"state": [0, 1] * 60, "group": [1, 2] * 60, "y": np.arange(120.0) % 7})
-    p = profile(df)
-    assert "state" in p.treatment_candidates and "group = 2" in p.treatment_candidates
+    assert profile(df).treatment_candidates == ["state", "group = 2"]
 
 
 def _panel(unit, name="unit", units=24, years=20, keep=1.0):
@@ -190,6 +189,17 @@ def test_the_units_are_those_a_rule_was_made_for():
     assert profile(df.drop(columns="raised")).panel_candidates == [("town", "year")]
 
 
+def test_a_number_that_goes_with_a_law_is_no_unit_next_to_the_states():
+    """Everybody in a state and year has the same number of fines, so they were compared as
+    if "3 fines" were a place, and nobody asked what the law did to the fines."""
+    df = _people()
+    year = df.groupby(["state", "year"]).ngroup()
+    df["fines"] = df["raised"] * np.random.default_rng(1).integers(1, 6, year.max() + 1)[year]
+    df["first_year"] = df["raised"] * (df["year"] == 2015)
+    p = profile(df)
+    assert p.panel_candidates == [("state", "year")] and "fines" in p.forcing_candidates
+
+
 def test_events_on_scattered_dates_are_no_panel():
     """Organisations that publish now and then are not observed over time."""
     for seed in range(6):
@@ -262,11 +272,16 @@ def test_an_analyst_can_name_a_period_in_words():
     assert (first.treatment, first.time) == ("arm = fertilizer", "period = after")
     assert not [c for c in others if c.design == "did"]
     assert report.prepare().spec.time == "period = after"
-    assert any("arm: the order of its words in time is not known" in e for e in report.guidance_errors)
+    assert any("not clear which value of arm comes first" in e for e in report.guidance_errors)
 
 
-def test_a_time_column_in_words_needs_a_known_order(tmp_path):
-    df = _farms(["alpha", "beta"], "phase")
+@pytest.mark.parametrize("name, values, why", [
+    ("phase", ["alpha", "beta"], "not clear which value of phase comes first"),
+    ("baseline", [1, 0], "not clear which value of baseline comes first"),
+    ("visited", [2010, 2010], "visited has one value"), ("day", [None, None], "day has no value")])
+def test_a_declared_time_has_to_count_up(name, values, why, tmp_path):
+    """With 1 for the rows before, the effect would have the wrong sign."""
+    df = _farms(values, name)
     assert not any(c.is_time_like for c in profile(df).columns)
-    with pytest.raises(ValueError, match="phase holds words, and their order in time is not known"):
-        survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time="phase")
+    with pytest.raises(ValueError, match=why):
+        survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, time=name)

@@ -22,24 +22,34 @@ SEPARATORS = (";", "|", "\n", ",")
 MOST_VALUES = 5  # tried per category with three values or more
 MOST_GROUPS = 20  # tried per table, categories with few values first
 FEW = 5  # rows that each of two values needs
-_BEFORE = {"before", "pre", "prior", "baseline", "pretest", "pretreatment"}
-_AFTER = {"after", "post", "later", "follow", "followup", "endline", "posttest", "posttreatment"}
+BEFORE = {"before", "pre", "prior", "baseline", "pretest", "pretreatment"}
+AFTER = {"after", "post", "prepost", "later", "followup", "endline", "posttest", "posttreatment"}
 # Of two values the one with such a word is the 0: "arm = treated", not "arm = control".
 _REST = {
     "no", "not", "non", "without", "never", "none", "control", "controls", "comparison", "placebo",
-    "untreated", "other",
+    "untreated", "other", "refused", "denied", "rejected", "failed", "lost",
 }
 
 
+def join_follow_up(text: str) -> str:
+    return re.sub(r"follow[\s_-]*up", "followup", text, flags=re.IGNORECASE)
+
+
 def _words(value: str) -> set[str]:
-    return set(re.findall("[a-z]+", str(value).lower()))
+    return set(re.findall("[a-z]+", join_follow_up(str(value).lower())))
+
+
+def _says_no(value: str, other: str) -> bool:
+    """Is ``value`` the one without: "control", "no aid", or "uninsured" beside "insured"?"""
+    return bool(_words(value) & _REST) or re.fullmatch(
+        rf"(?:un|in|il|ir|non)[\s-]?{re.escape(other)}", value, re.IGNORECASE) is not None
 
 
 def later(values: Collection[str]) -> str | None:
     """Of two periods in words ("before 2010" and "after 2010") the second; else None."""
     if len(values) == 2:
         for first, second in (tuple(values), tuple(values)[::-1]):
-            if _words(first) & _BEFORE and _words(second) & _AFTER:
+            if _words(first) & BEFORE and _words(second) & AFTER:
                 return second
     return None
 
@@ -76,11 +86,13 @@ class Category:
         self.usable = [t for t in order if self.support <= self.count[t] <= n - self.support]
 
     def tried(self) -> list[str]:
-        """Of two values the rarer one, unless it says "control" or "before"; else the first few."""
+        """Of two values the rarer one, unless it says "control" or "before", and group 2 of 1
+        and 2; else the first few."""
         if not self.two:
             return self.usable[:MOST_VALUES]
         return sorted(self.usable, key=lambda t: (
-            not _words(t) & _REST, not _words(t) & _BEFORE))[-1:]
+            not any(_says_no(t, u) for u in self.usable), not _words(t) & BEFORE,
+            t.isdigit() and int(t)))[-1:]
 
     def flag(self, value: str) -> np.ndarray:
         out = np.full(self.present.size, np.nan)
@@ -96,6 +108,23 @@ def made_from(name: str, columns: Collection[str]) -> str | None:
     if month and month in columns:
         heads.append(year)
     return next((head for head in heads if head in columns), None)
+
+
+def in_numbers(name: str, df: pd.DataFrame) -> str:
+    """The column to use when somebody names ``name`` in a table that was read: the yes/no
+    column of a category with two values ("arm = treated" for arm), else the column itself."""
+    if name not in df.columns:
+        return name
+    n = df[name].nunique()
+    if n < 2:
+        raise ValueError(f"{name} has {'one' if n else 'no'} value, so there is nothing to compare")
+    flags = [c for c in df.columns if c.startswith(f"{name} = ") and made_from(c, df.columns) == name]
+    if len(flags) > 1:
+        raise ValueError(f"{name} has {n} values: name one, for example {flags[0]!r}")
+    if not flags and not pd.api.types.is_numeric_dtype(df[name]):
+        raise ValueError(f"{name} is text, and none of its values is frequent enough to compare the "
+                         "rows with it to the others")
+    return flags[0] if flags else name
 
 
 def same_category(names: Collection[str], columns: Collection[str]) -> set[str]:

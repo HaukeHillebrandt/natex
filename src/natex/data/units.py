@@ -62,7 +62,7 @@ def find_panels(df: pd.DataFrame, clocks: Mapping[str, np.ndarray]) -> list[Unit
     numbers = df[[c for c in names if pd.api.types.is_numeric_dtype(df[c])]].astype(float)
     flags = numbers[[c for c in numbers if set(numbers[c].dropna().unique()) == {0.0, 1.0}]]
     clean: list[tuple[bool, UnitTime]] = []
-    ruled: list[UnitTime] = []
+    ruled: list[tuple[bool, UnitTime]] = []
     groups: list[UnitTime] = []
     for time, x in clocks.items():
         for col, unit in names.items():
@@ -95,13 +95,14 @@ def find_panels(df: pd.DataFrame, clocks: Mapping[str, np.ndarray]) -> list[Unit
             if pair.per_cell <= PER_CELL:
                 clean.append((named, pair))
             elif _follows_a_rule(flags[keep], cells, cell):
-                ruled.append(pair)
+                ruled.append((named, pair))
             elif named:
                 groups.append(pair)
-    have = {pair.time for named, pair in clean if named}
-    clean = [(named, pair) for named, pair in clean if named or pair.time not in have]
+    have = {pair.time for named, pair in (*clean, *ruled) if named}
+    clean, ruled = ([(named, pair) for named, pair in found if named or pair.time not in have]
+                    for found in (clean, ruled))
     out = [pair for _, pair in sorted(clean, key=lambda c: (c[0], c[1].n_units), reverse=True)]
-    out += sorted(ruled, key=lambda pair: pair.n_units)
+    out += [pair for _, pair in sorted(ruled, key=lambda c: c[1].n_units)]
     if not out:
         for time in clocks:
             out += sorted((g for g in groups if g.time == time), key=lambda g: -g.n_units)[:1]

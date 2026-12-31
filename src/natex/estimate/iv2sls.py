@@ -1,4 +1,4 @@
-"""General k-instrument 2SLS with HC1 sandwich errors and Hansen J.
+"""General k-instrument 2SLS with sandwich errors (HC1, or by group) and Hansen J.
 
 Audit item 4: 2SLS is the ONLY estimator family — the papers' printed
 group-instrument form (Eq 5.14, W = T - mu) is inconsistent and is never

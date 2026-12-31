@@ -42,11 +42,19 @@ def test_two_groups_in_words_are_a_yes_no_column():
 @pytest.mark.parametrize("zero, one", [
     ("control", "fertilizer"), ("untreated", "treated"), ("no insurance", "insurance"),
     ("non-smoker", "smoker"), ("never married", "married"), ("before 2010", "2010 or later"),
-    ("no prior conviction", "prior conviction")])
+    ("no prior conviction", "prior conviction"), ("refused", "granted"), ("Uninsured", "insured"),
+    ("ineligible", "eligible"), ("non smoker", "smoker"), ("failed", "passed")])
 def test_of_two_values_the_one_that_says_no_is_the_zero(zero, one):
     """Even where it is the rarer one, else the effect of a treatment changes its sign."""
     df = pd.DataFrame({"x": [zero] * 10 + [one] * 30, "y": np.arange(40.0)})
     assert [c.name for c in profile(df).columns if c.made_from] == [f"x = {one}"]
+
+
+def test_group_1_and_2_are_read_like_any_two_numbers():
+    """The survey told what is so in group 1 and the search what is so in group 2."""
+    df = pd.DataFrame({"group": [1] * 10 + [2] * 30, "y": np.arange(40.0)})
+    assert profile(df).treatment_candidates == ["group = 2"]
+    assert "group = 2" in {v.key for v in build_table(df).variables}
 
 
 def test_two_numbers_are_low_and_high_and_the_code_is_kept_in_the_record():

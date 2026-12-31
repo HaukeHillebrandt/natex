@@ -321,7 +321,8 @@ def search_along(
         else:
             continue
         todo += [rows & (xs < at), rows & (xs >= at)]
-    cuts = np.sort([f[0] for f in found if f[4] <= ALPHA])
+    # only a neighbour that is clear among all places tried here may narrow the view of another
+    cuts = np.sort([f[0] for f in found if f[5] * len(found) <= ALPHA])
     out = []
     for c, interval, gap, llr, p, p_sharp, rule in found:
         lo, hi = cuts[cuts < c], cuts[cuts > c]
@@ -354,7 +355,8 @@ def _surface(z: np.ndarray, df: list[int], mixed: int, steps: np.ndarray) -> np.
     cols += [u[:, i] ** a * u[:, j] ** b for i in range(d) for j in range(i + 1, d)
              for a in range(1, mixed) for b in range(1, mixed - a + 1)]
     X = np.stack([*cols, *steps.T], axis=1)
-    q, r = np.linalg.qr(X / np.sqrt((X**2).sum(axis=0)))
+    length = np.sqrt((X**2).sum(axis=0))
+    q, r = np.linalg.qr(X[:, length > 0] / length[length > 0])
     size = np.abs(np.diag(r))
     return q[:, size > 1e-8 * size.max()]
 

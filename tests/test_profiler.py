@@ -75,14 +75,17 @@ def test_time_like_detection_by_name_covers_elapsed_time_running_variables():
 
 
 def test_the_role_of_a_column_does_not_depend_on_words_inside_its_name():
+    """Whole numbers that count on, 0 to 39, are a clock only under the name of one."""
     rng = np.random.default_rng(3)
-    x = rng.uniform(0, 100, 300)
-    for name in ("vote_margin", "candidate_margin", "lifetime_points", "Training time (hours)",
-                 "yearly_income", "sentiment_score"):
-        by = {c.name: c for c in profile(pd.DataFrame({name: x, "won": (x > 50).astype(int)})).columns}
-        assert not by[name].is_time_like, name
-    prof = profile(pd.DataFrame({"y": x, "T": (x > 50).astype(int)}))
-    assert not any(c.is_time_like for c in prof.columns) and prof.treatment_candidates == ["T"]
+    for x in (rng.uniform(0, 100, 300), rng.integers(0, 40, 300)):
+        won = (x > 30).astype(int)
+        for name in ("vote_margin", "candidate_margin", "lifetime_points", "Training time (hours)",
+                     "yearly_income", "sentiment_score"):
+            p = profile(pd.DataFrame({name: x, "won": won}))
+            assert not any(c.is_time_like for c in p.columns), name
+            assert (p.forcing_candidates, p.treatment_candidates) == ([name], ["won"])
+        p = profile(pd.DataFrame({"y": x, "T": won}))
+        assert not any(c.is_time_like for c in p.columns) and p.treatment_candidates == ["T"]
 
 
 def test_two_waves_are_time_and_not_an_answer():
@@ -112,7 +115,8 @@ def test_a_number_with_few_values_can_carry_a_cutoff():
     p = profile(df)
     assert p.forcing_candidates == ["age"] and p.treatment_candidates == ["insured"]
     assert set(p.not_scanned) == {"stars", "note", "empty", "same", "topic", "fee"}
-    assert p.not_scanned["stars"].startswith("only 4 different numbers")
+    assert p.not_scanned["stars"] == ("only 4 different numbers: nothing to jump along, used as an "
+                                      "outcome, and as a treatment only if you declare it")
     assert p.not_scanned["fee"] == (
         "only 2 different numbers, one of them in fewer than 5 rows, used as an outcome")
     assert p.not_scanned["note"] == "names or free text"

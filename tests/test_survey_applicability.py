@@ -93,6 +93,25 @@ def test_did_needs_only_a_time_column(columns):
     assert verdicts["sc"].status == "applicable"
 
 
+@pytest.mark.parametrize("role, column, why", [
+    ("treatment", "gap", "the treatment gap has no value"),
+    ("treatment", "same", "the treatment same has one value, so there is nothing to compare"),
+    ("treatment", "note", "the treatment note is text, and none of its values is frequent"),
+    ("outcomes", "same", "the outcome same has one value"),
+    ("outcomes", "note", "the outcome note is text"),
+    ("time", "same", "the time column same has one value"),
+    ("unit", "gap", "the unit gap has no value"),
+])
+def test_a_declared_column_that_cannot_play_its_part_ends_with_a_sentence(role, column, why):
+    """An empty treatment was dropped without a word, and the survey reported the effect of
+    another column instead."""
+    df = _cross_section().assign(gap=np.nan, same=3, note=lambda d: [f"n{i}" for i in d.index])
+    declared = DeclaredInputs(**{role: [column] if role == "outcomes" else column})
+    with pytest.raises(ValueError, match=why):
+        resolve_applicability(profile(df), None, declared, None)
+    resolve_applicability(profile(df), None, DeclaredInputs(unit="same"), None)  # one firm alone
+
+
 def test_declared_cutoff_enables_kink():
     declared = DeclaredInputs(cutoffs={"z": 1.5})
     verdicts = heuristic_applicability(profile(_cross_section()), None, declared)
@@ -116,8 +135,9 @@ def test_thresholds_enable_bunching():
 
 
 def test_min_rows_gate():
-    floors = {"rdd": 100, "did": 60, "kink": 60, "iv": 80, "sc": 40, "bunching": 60, "dee": 200}
-    verdicts = heuristic_applicability(profile(_cross_section(n=20)), None, DeclaredInputs())
+    # did: ten units seen twice, five of them treated, can be re-assigned in 252 ways
+    floors = {"rdd": 100, "did": 20, "kink": 60, "iv": 80, "sc": 40, "bunching": 60, "dee": 200}
+    verdicts = heuristic_applicability(profile(_cross_section(n=16)), None, DeclaredInputs())
     for family, floor in floors.items():
         assert verdicts[family].status == "inapplicable", family
         assert f"at least {floor} rows" in verdicts[family].reason, family
@@ -160,7 +180,7 @@ def test_every_reason_says_what_is_missing_what_comes_closest_and_what_to_do():
     df = _no_answers()
     assert _reasons(df)["rdd"] == (
         "needs a yes/no treatment, but no column has exactly two values and no category has a "
-        "frequent one (dose comes closest with 3: a yes/no column made from it would do). natex "
+        "frequent one (dose comes closest with 3: name it with --treatment if it is one). natex "
         "sweep needs no treatment. Needs a running variable (a number that a rule could cut), but "
         "apart from the time (year) no number has 6 different values (grade comes closest with 5)")
     timeless = _reasons(df.drop(columns="year"))

@@ -121,6 +121,21 @@ def test_panel_shape_end_to_end(tmp_path):
 # ---------------------------------------------------------------- kink
 
 
+def test_a_declared_dose_needs_no_yes_no_column_beside_it(tmp_path):
+    """The family stopped with "no treatment candidate available": it looked for a guess
+    although the dose was declared."""
+    rng = np.random.default_rng(5)
+    score = rng.uniform(0, 100, 400)
+    dose = np.where(score >= 60, rng.integers(2, 5, 400), rng.integers(0, 3, 400))
+    df = pd.DataFrame({"score": score, "dose": dose, "wage": 20 + 1.5 * dose + rng.normal(0, 2, 400)})
+    asked = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False)
+    assert "dose comes closest with 5: name it with --treatment" in asked.families["rdd"].reason
+    told = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False,
+                  treatment="dose").families
+    assert told["rdd"].status == "credible" and "dose jumps at score = 60" in told["rdd"].reason
+    assert told["dee"].status == "inconclusive" and "not either on or off" in told["dee"].reason
+
+
 def test_kink_declared_cutoff(tmp_path):
     res = survey(_kink_df(seed=0), rng=np.random.default_rng(0),
                  out_dir=tmp_path / "out", cutoffs={"z": 2.0})

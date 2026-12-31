@@ -115,3 +115,31 @@ uv run python benchmarks/run_sweep_calibration.py --tables 5 --worlds survey "sc
 About five seconds per table and CPU. The results are in the
 [method card](../docs/method_cards/sweep.md); `tests/test_sweep_calibration.py` runs three
 tables in the default suite.
+
+# Published effects, searched blind
+
+`run_published.py` asks the hardest question: does `natex sweep` find effects from the
+literature when nobody tells it what to look for? The tables are the 150 CSV files that ship
+with five packages for textbooks and tutorials on PyPI. The search is told nothing about
+them. 13 effects in them were published and should show as an abrupt change.
+
+```sh
+uv run python benchmarks/run_published.py --workers 4     # downloads the tables once
+uv run python benchmarks/run_published.py --only drinking injury
+```
+
+PUBLISHED_TABLE
+
+# The review's cases, before and after
+
+`run_review_cases.py` replays the failures that a review of version 0.3 found: 42 small
+made-up tables with a known truth, each drawn anew 12 times and put through the whole
+survey. Half hold an effect that should be found, half hold none. It runs on older versions,
+too, when their `src` folder comes first in `PYTHONPATH`.
+
+```sh
+uv run python benchmarks/run_review_cases.py --workers 4 --out benchmarks/out/now.json
+uv run python benchmarks/run_review_cases.py --show benchmarks/out/before.json benchmarks/out/now.json
+```
+
+The results of both versions are in the [review](../docs/status/pipeline-review.md).

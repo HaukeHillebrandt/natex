@@ -38,7 +38,7 @@ uv sync --extra dev
 Core dependencies are exactly numpy/scipy/pandas/scikit-learn/typer/pydantic;
 everything else is an optional extra: `plot` (matplotlib figures), `report`
 (jinja2 LaTeX paper), `paperbanana` (diagram generation), `ml` (econml
-T-learner), `gp` (torch/gpytorch/botorch surfaces for DEE), `llm` (anthropic +
+T-learner), `gp` (torch/gpytorch/botorch surfaces for `natex.dee` on large data), `llm` (anthropic +
 google-genai API backends). All features degrade gracefully when an extra is
 missing.
 
@@ -124,9 +124,9 @@ and blocking until you answer. You — the coding agent — are the LLM backend.
   files already on disk, so a re-run never overwrites earlier questions.
 - **Logging.** Every request and response is appended to
   `OUT/guidance_log.jsonl` for reproducibility.
-- **Advisory-only contract.** Your answers may propose and veto but never
-  fabricate statistics: a veto is recorded as a flag only, and the statistical
-  output is bitwise identical with and without guidance. Never invent columns
+- **Advisory-only contract.** Your answers choose what is tested and may veto (a
+  veto is recorded as a flag only), but they never compute or change a statistic:
+  the same test gives the same numbers with and without guidance. Never invent columns
   that are not in the payload; never substitute a number for a `null`.
 
 Worked example — natex writes `out/guidance/requests/0000_understand.json`

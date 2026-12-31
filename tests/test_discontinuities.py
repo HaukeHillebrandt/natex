@@ -131,6 +131,19 @@ def test_a_trial_is_not_certified_by_its_own_outcome(outcome, tmp_path):
         assert found.status not in USABLE, found.reason
 
 
+def test_a_result_and_its_start_value_are_no_rule(tmp_path):
+    """Whoever was treated has more revenue than the start value promises: along the two
+    columns together the arms of a trial lie apart. Before: a "design" in half of the tables,
+    because no exception among 100 neighbours counted as a rule."""
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        treated, start = rng.integers(0, 2, 400), rng.lognormal(3, 0.8, 400)
+        revenue = start * np.exp(1.2 * treated + rng.normal(0, 0.3, 400))
+        df = pd.DataFrame({"start": start.round(2), "treated": treated,
+                           "revenue": revenue.round(2)})
+        assert look(df, tmp_path / str(seed), seed=seed).status not in USABLE
+
+
 def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
     rng = np.random.default_rng(0)
     arm = np.repeat([1, 0], 150)
@@ -429,3 +442,51 @@ def test_artifacts_describe_the_best_design(tmp_path):
     spec = art["dee"]["ds"].spec
     assert (spec.treatment, set(spec.forcing)) == ("scholarship", {"score", "age"})
     assert spec.outcome == found.diagnostics["headline_outcome"] == "gpa"
+
+
+def hidden_cause(seed, n=2500):
+    """Money from score 0.2 on, and to the ambitious, who also earn more whatever they get."""
+    rng = np.random.default_rng(seed)
+    score, drive = rng.normal(size=(2, n))
+    grant = 3.2 * ((score >= 0.2) - 0.5) + 0.9 * drive + 0.6 * rng.normal(size=n) > 0
+    pay = 0.5 * score + grant + drive + 0.5 * rng.normal(size=n)
+    return pd.DataFrame({"score": score.round(3), "distance": rng.normal(size=n).round(3),
+                         "grant": grant.astype(int), "pay": pay.round(3)})
+
+
+def test_what_the_treatment_moves_does_not_decide_about_it(tmp_path):
+    """Before: "grant jumps at pay + 1.1 x score = 0.66" was a second design. Pay tells who is
+    ambitious and who got the grant, so the share with a grant is steep along it."""
+    for seed in range(3):
+        best, *others = designs(
+            look(hidden_cause(seed), tmp_path / str(seed), seed=seed)).values()
+        assert (best["running"], best["status"]) == (["score"], "credible")
+        assert not [d for d in others if d["status"] in ("credible", "design")]
+        for d in others:
+            if d["status"] == "null" and "pay" in d["running"]:
+                assert "but pay itself changes at score = 0.2" in d["reason"]
+
+
+def test_a_second_rule_for_the_same_treatment_survives(tmp_path):
+    rng = np.random.default_rng(4)
+    n = 3000
+    age, income = rng.uniform(20, 90, n), rng.uniform(0, 100, n)
+    entitled = (age >= 65) | (income < 30)
+    help_ = rng.random(n) < np.where(entitled, 0.9, 0.1)
+    df = pd.DataFrame({"age": age.round(1), "income": income.round(1), "help": help_.astype(int),
+                       "health": (50 - 0.1 * age + 8 * help_ + rng.normal(0, 5, n)).round(1)})
+    usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] == "credible"]
+    assert {tuple(d["running"]) for d in usable} >= {("age",), ("income",)}
+
+
+def test_a_boundary_is_reported_with_the_variables_it_needs(tmp_path):
+    """The line through reading and maths is found again when a third variable takes part."""
+    rng = np.random.default_rng(5)
+    n = 3000
+    reading, maths, height = rng.uniform(0, 100, n), rng.uniform(0, 100, n), rng.normal(0, 1, n)
+    place = rng.random(n) < np.where(reading + maths >= 110, 0.9, 0.1)
+    df = pd.DataFrame({"reading": reading.round(1), "maths": maths.round(1),
+                       "height": height.round(2), "place": place.astype(int),
+                       "wage": (10 + 0.02 * reading + 4 * place + rng.normal(0, 3, n)).round(2)})
+    usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] in ("credible", "design")]
+    assert [set(d["running"]) for d in usable] == [{"reading", "maths"}]

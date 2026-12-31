@@ -671,8 +671,8 @@ class SyntheticControls:
             return out
         gaps = self._fit(s, s.who, s.start)
         if gaps is None:
-            out.reason = (f"only {n_donors} units without the policy are observed in "
-                          f"{1 - MAX_MISSING:.0%} of the periods, and a mix needs two")
+            out.reason = ("fewer than two units without the policy are observed in "
+                          f"{1 - MAX_MISSING:.0%} of the periods, so there is nothing to mix")
             return out
         middle = np.array([int(np.median(s.start))])
         s.alone = np.full((len(s.Y), 2), np.nan)
