@@ -321,6 +321,16 @@ def test_regions_were_searched_although_single_states_are_too_short():
     assert reasons["region"] is None and "fewer than 16 rows" in reasons["state"]
 
 
+def test_a_trait_of_a_single_state_can_be_too_rare_to_search():
+    """One of four states lies at the coast, for ten years: the search over all dates needs more
+    rows than that, does not keep the column, and crashed when it was asked for it."""
+    d = panel(effect=0.0).query("year < 2005 and state in ['s00', 's01', 's02', 's03']")
+    d = d[["state", "year", "wage"]].assign(coast=(d["state"] == "s00").astype(int))
+    r = run_family(d, "did")
+    assert r.status == "inconclusive", r.reason
+    assert "too short or too small to search" in r.reason
+
+
 def test_the_good_years_of_a_region_are_no_break():
     """Eight states of a region share its good and bad years. Counted one by one they made a break
     out of them in 16 of 40 tables. A column that says who was treated is no such region."""

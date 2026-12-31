@@ -1060,7 +1060,8 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
     sides = {v.key: v.source for v in (*seen.of_kind("binary"), *seen.unit_flags)
              if v.source in {*names, *flags} and v.transform in ("level", "flag")}
     states = [g for g, source in sides.items() if df[source].nunique() <= MAX_UNITS]
-    sides = s.reading.groups or states or list(sides)  # not 200 of 3,000 counties
+    traits = [c for c in s.reading.groups if c in sides]  # a rare one was not kept
+    sides = traits or states or list(sides)  # not 200 of 3,000 counties
     if not sides:
         return seen, []
     targets = [v.key for v in seen.variables if v.source in s.outcomes
