@@ -126,6 +126,7 @@ class ColumnTable:
     series: str | None = None  # the axis (time, age), when every row is one step of one series
     categories: dict[str, np.ndarray] = field(default_factory=dict)
     units: dict[str, np.ndarray] = field(default_factory=dict)  # column -> level id (-1 missing)
+    names: dict[str, np.ndarray] = field(default_factory=dict)  # "firm × city" -> both, per row
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
     combined: list[Variable] = field(default_factory=list)  # groups found to move together
     copies: dict[str, tuple[str, np.ndarray, np.ndarray]] = field(default_factory=dict)
@@ -264,10 +265,9 @@ class ColumnTable:
         """The category (or panel unit) of every row, None when missing."""
         if column in self.categories:
             return self.categories[column]
+        if column in self.names:
+            return self.names[column]
         out = np.full(self.n, None, dtype=object)
-        if self.cells and column in self.units:  # one name per series
-            ids = self.units[column]
-            out[ids >= 0] = ids[ids >= 0].astype(str)
         for v in self.unit_flags:
             if v.source == column:
                 out[v.values == 1] = v.level
@@ -471,9 +471,10 @@ def _read_cells(df: pd.DataFrame, table: ColumnTable) -> pd.DataFrame:
         unit = " × ".join(keys)
         parts = [df[label[k]].astype(object).where(df[label[k]].notna(), "?").astype(str)
                  for k in keys]
-        df = df.assign(**{unit: [" · ".join(p) for p in zip(*parts, strict=True)]})
-        ids, when = pd.factorize(df[unit])[0], clock.values
-        table.units[unit] = np.where(total, -1, ids)
+        both = np.array([" · ".join(p) for p in zip(*parts, strict=True)], dtype=object)
+        df = df.assign(**{unit: both})
+        ids, when = pd.factorize(both)[0], clock.values
+        table.units[unit], table.names[unit] = np.where(total, -1, ids), np.where(total, None, both)
         table.panel = Panel(unit, clock.source, int(np.unique(ids[~total]).size),
                             int(np.unique(when[np.isfinite(when)]).size))
     if total.any():
@@ -803,8 +804,28 @@ def build_table(
         if table.series is not None:
             table = even_scales(table, table.series)
         table.pairs = _find_pairs(df, table)
+        if not table.cells and table.series is None and table.of_kind("time"):
+            _join_categories(table)
     _set_copies_aside(table, keep)
     return table
+
+
+def _join_categories(table: ColumnTable, most: int = 4) -> None:
+    """Searches for drugs in Colorado: what happens may concern one state and one kind only."""
+    size = {k: np.unique(ids[ids >= 0]).size for k, ids in table.units.items()
+            if k in table.categories}
+    columns = sorted((k for k in size if size[k] >= 2), key=lambda k: -size[k])[:most]
+    for i, a in enumerate(columns):
+        for b in columns[i + 1:]:
+            x, y = table.units[a], table.units[b]
+            ok = (x >= 0) & (y >= 0)
+            pair = np.unique(x[ok].astype(np.int64) * (int(y.max()) + 1) + y[ok])
+            if pair.size < 1.5 * max(size[a], size[b]):
+                continue  # cities lie in one state each
+            both = np.full(table.n, None, dtype=object)
+            both[ok] = [f"{p} · {q}" for p, q in zip(
+                table.categories[a][ok], table.categories[b][ok], strict=True)]
+            table.names[f"{a} × {b}"] = both
 
 
 def _whole_cells(rows: list[list[str]], support: int) -> list[str | None]:

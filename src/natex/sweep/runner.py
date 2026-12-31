@@ -41,6 +41,7 @@ from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import (
     NATURAL,
+    ROWS,
     Job,
     Relations,
     Test,
@@ -299,6 +300,27 @@ def _without_mirrors(table: ColumnTable, events: list[Event]) -> tuple[list[Even
                 continue
         keep.append(e)
     return keep, len(events) - len(keep)
+
+
+def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
+    """Units that changed together become one group, compared with all others; the rows of a group
+    are counted. The date is that of the group's own test, if it finds a break there."""
+    out = []
+    for t in hits:
+        if t.design != "subset":
+            out.append(t)
+            continue
+        names = {str(v) for v in table.labels(t.unit) if v is not None}
+        group = table.group(t.unit, sorted(t.moved), sorted(names - set(t.moved)))
+        what = ("arrivals", t.running, (f"{ROWS}: {group.key}",)) if t.target == ROWS else (
+            "did", t.running, (t.target,), group.key)
+        free, fixed = (next(a for a in run_job(table, Job(*what, at=c), rng.spawn(1)[0],
+                                               replicas=199) if a.kind == "jump")
+                       for c in (None, t.cutoff))
+        near = free.cutoff_ci[0] <= t.cutoff_ci[1] and t.cutoff_ci[0] <= free.cutoff_ci[1]
+        found = free if near and free.p_value <= 0.05 else replace(fixed, cutoff_ci=t.cutoff_ci)
+        out.append(replace(found, p_value=t.p_value, q_value=t.q_value))
+    return out
 
 
 def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
@@ -578,7 +600,7 @@ def sweep(
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
-    clear = [t for t in searched if t.q_value <= fdr]
+    clear = _as_groups(table, [t for t in searched if t.q_value <= fdr], rng)
     hits, shadows = _one_break_per_series([t for t in clear if not _told_by_a_pile(t, clear)],
                                           [t for e in events for t in e.members])
     events += _events(hits)

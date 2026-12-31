@@ -3,6 +3,7 @@
 ``rd``        any variable against any measured variable: discontinuity or kink
 ``its``       any variable against time: interrupted time series
 ``did``       one group against all others, date unknown: difference-in-differences
+``subset``    several units against the others, units and date unknown: the scan of SuDDDS
 ``policy``    a yes/no column that switches on or off for some units: difference-in-differences
 ``waves``     two groups before and after, for tables with two periods or a column
               ``treated × after``: the textbook difference-in-differences
@@ -25,6 +26,7 @@ wherever one of them jumps in time, which says nothing about either.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 
@@ -45,13 +47,16 @@ from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw, schedule
 from natex.sweep.did import adoption_effect, group_break, independent_rows, two_periods
 from natex.sweep.season import cycles_of, seasonal
+from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
 from natex.sweep.trial import compare
 
 KINDS = ("jump", "kink")
-KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",),
+KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",), "subset": ("jump",),
             "density": ("jump", "pile")}
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
+SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
+FEWEST_ROWS = 20  # of a unit whose rows are counted
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
 AXIS = 10  # distinct values a variable needs before a break along it can be searched
 ROWS_NEEDED = {"rd": 40}  # complete rows, when not 20: two curves through a cloud, not a series
@@ -95,6 +100,7 @@ class Test:
     reason: str | None
     q_value: float = float("nan")
     within: str | None = None  # units are only compared with others of the same value of it
+    moved: tuple[str, ...] = ()  # the units that changed together (subset)
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -573,7 +579,26 @@ def plan(
         for g in table.unit_flags:
             if groups is None and r not in short:
                 add("did", r, [v.key for v in ys if eligible(v, g) and is_rate(v, g)], group=g.key)
+        if groups is None and at is None and r not in short:
+            events = table.panel is None and not table.cells and targets is None
+            for column in _many(table):
+                add("subset", r, [*[ROWS] * events, *[
+                    v.key for v in ys if v.source not in column.split(" × ")
+                    and (single is None or v.kind != "binary")]], unit=column)
     return jobs
+
+
+def _many(table: ColumnTable) -> list[str]:
+    """Columns with enough values that some can change together while others do not."""
+    if table.panel is not None:
+        return [table.panel.unit]
+    out = []
+    for column in (*table.categories, *table.names):
+        names = table.labels(column)
+        rows = Counter(names[names != None])  # noqa: E711
+        if sum(k >= FEWEST_PERIODS for k in rows.values()) >= FEWEST_UNITS:
+            out.append(column)
+    return out
 
 
 # ---------------------------------------------------------------------------------------
@@ -700,6 +725,8 @@ def run_job(
         return [_waves_test(table, job, key) for key in job.targets]
     if job.design == "trial":
         return [_trial_test(table, job, key, rng, replicas) for key in job.targets]
+    if job.design == "subset":
+        return [_subset_test(table, job, key, rng, replicas) for key in job.targets]
     out: list[Test] = []
     if job.design == "did":
         g = table[job.group].values
@@ -830,6 +857,51 @@ def _waves_test(table, job, key) -> Test:
     return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
                 int(e.counts[:, 1].sum()), job.label, e.reason)
+
+
+def _subset_test(table, job, key, rng, replicas) -> Test:
+    """Did some units change while the others did not?
+
+    It may be a single one where nobody asks every unit by itself. Units can also drift apart
+    smoothly, as those do that all grow by the same percentage. So the gap between the group and
+    the others has to show a break at that date, too.
+    """
+    x, names = table[job.running].values, table.labels(job.unit)
+    known = names != None  # noqa: E711
+    levels, ids = np.unique(names[known].astype(str), return_inverse=True)
+    unit = np.full(table.n, -1)
+    unit[known] = ids
+    asked = {v.key for v in (*table.variables, *table.unit_flags) if v.source == job.unit}
+    alone = levels.size > len(asked)
+    rows = key == ROWS
+    if rows:
+        edges = count_grid(x[np.isfinite(x)], True)
+        edges = edges[:-1] if edges.size > 12 else edges  # the newest period is still filling up
+        use = np.flatnonzero(np.bincount(ids) >= FEWEST_ROWS)
+        y = np.concatenate([counts(x, edges, unit == i) for i in use] or [np.zeros(0)])
+        s = subset_break(np.tile(edges[:-1], use.size), y, np.repeat(use, edges.size - 1), rng,
+                         replicas=replicas, alone=alone)
+        ok = np.isfinite(x) & (unit >= 0)
+        s = replace(s, n=int(ok.sum()))
+    else:
+        y = table.along(job.running, key).values
+        s = subset_break(x, y, unit, rng, replicas=replicas, alone=alone)
+        ok = np.isfinite(x) & np.isfinite(y) & (unit >= 0)
+    p = s.p_value
+    if p <= REFINE_BELOW:
+        flag = np.where(unit >= 0, np.isin(unit, s.moved), np.nan)
+        if rows:  # the share of the group among all rows
+            scanner, b = row_scanner(x[ok], at=s.cutoff)
+            gap = scanner.scan(b.mean(flag[ok]), rng, replicas=replicas, rows=flag[ok])["jump"]
+        else:
+            gap = group_break(x, y, flag, rng, at=s.cutoff, kinds=("jump",), replicas=replicas,
+                              independent=table.dependent(job.running, key) is None).tests["jump"]
+        smooth = float(np.nan_to_num(gap.p_value, nan=1.0))
+        p = p if smooth <= SMOOTH else max(p, smooth)
+    t = BreakTest("jump", s.cutoff, s.around, (s.around[0], s.cutoff), s.score, p,
+                  float("nan"), 0.0, 0, s.n, int((x[ok] < s.cutoff).sum()),
+                  int((x[ok] >= s.cutoff).sum()), s.reason)
+    return replace(_record(job, key, t), moved=tuple(str(m) for m in levels[s.moved]))
 
 
 def _trial_test(table, job, key, rng, replicas) -> Test:

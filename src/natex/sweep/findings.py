@@ -284,12 +284,16 @@ def _factors(*r: float) -> list[str]:
     return [f"{q:.2g}x" if q < 100 else f"{q:.0f}x" for q in r]
 
 
+def _counted(z: float) -> float:
+    """A number of rows from its square-root scale."""
+    return max(0.05, (z / 2) ** 2 - 3 / 8)
+
+
 def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
     """(size, interval) of a jump in words."""
     lo, hi = e.ci
     if v is None:
-        n = [max(0.05, (z / 2) ** 2 - 3 / 8) for z in (e.left, e.right)]
-        return _ratio(n[1] / n[0]), ""
+        return _ratio(_counted(e.right) / _counted(e.left)), ""
     unsure = ", so maybe no change" if lo <= 0 <= hi else ""
     if v.kind == "binary":
         return (f"{abs(100 * e.estimate):.0f} percentage points "
@@ -756,7 +760,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     ratio = ratio[np.isfinite(ratio)]
     held = held_out_group(x, y, flag, t.kind, rng)
     own = None
-    if g.source in table.categories or (table.panel is not None and g.source == table.panel.unit):
+    if g.source in table.categories or g.source in table.names or (
+            table.panel is not None and g.source == table.panel.unit):
         own = table.labels(g.source).copy()  # the group itself counts as one, however many joined
         own[np.isnan(flag)] = None
         own[flag == 1] = "(the group itself)"
@@ -876,22 +881,36 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
-    who = rows if group is None else f"{rows} with {group}"
+    of = rows if group is None else f"{rows} with {group}"
+    calm = None
+    if group is not None and timed and t.kind == "jump":  # do the others do the same?
+        rest = local_fit(center, without_season(
+            r, edges, counts(x, edges, ~keep, unit), shape=(u >= -1e-9).astype(float))[0],
+            t.cutoff, t.kind, **series)
+        size = _change(None, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))[0]
+        own, others = (np.log(_counted(f.right) / _counted(f.left)) for f in (fit, rest))
+        calm = not (rest.p_value <= 0.01 and _over(others, own) > 0.5)
+        checks.insert(1, _verdict(
+            "others stay calm", rest.p_value, calm,
+            f"the number of all other {rows} changes less at that moment, or not at all",
+            f"the number of all other {rows} changes at the same moment, too ({size})",
+            f"too few periods to see what all other {rows} do"))
     unit = f"per {step_name(float(edges[1] - edges[0]), r)}"
     up = e.estimate > 0
     where = f"in {at}" if timed else f"at {r.key} = {at}"
     if t.kind == "jump":
-        headline = f"The number of {who} {'jumps' if up else 'drops'} {where}"
-        sentence = (f"There are {_level(None, e.left)} {who} {unit} just "
+        headline = f"The number of {of} {'jumps' if up else 'drops'} {where}"
+        sentence = (f"There are {_level(None, e.left)} {of} {unit} just "
                     f"{'before' if timed else 'below'} and {_level(None, e.right)} just "
                     f"{'after' if timed else 'above'} ({_change(None, e)[0]}).")
     else:
-        headline = f"The number of {who} starts to {'rise' if up else 'fall'} faster {where}"
-        sentence = (f"The trend in the number of {who} {unit} turns {'up' if up else 'down'} "
+        headline = f"The number of {of} starts to {'rise' if up else 'fall'} faster {where}"
+        sentence = (f"The trend in the number of {of} {unit} turns {'up' if up else 'down'} "
                     f"{where}.")
     sentence += season_words(season)
     assumption = (
-        "This is causal if nothing else changed at that moment; there is no comparison group."
+        f"This is causal if nothing else changed for {who(table[group])} at that moment." if calm
+        else "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
         f"{capitalized(rows)} pile up on one side of a point when someone responds to it, or when "
         "values are rounded."

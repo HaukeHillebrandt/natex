@@ -1,0 +1,167 @@
+"""Groups of units that change together: the scan alone, and as a design of the sweep."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex import sweep
+from natex.sweep.columns import build_table
+from natex.sweep.designs import ROWS, plan, run_job
+from natex.sweep.subset import _precision, subset_break
+
+STATES = ["Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Delaware",
+          "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Iowa", "Kansas", "Kentucky",
+          "Maine"]
+
+
+@pytest.fixture
+def rng():
+    return np.random.default_rng(0)
+
+
+def panel(rng, units=16, periods=20, moved=(), at=10, effect=0.0, persistence=0.0):
+    """(date, value, unit) of every row; some units shift at ``at``, all share the ups and downs."""
+    noise = rng.normal(size=(units, periods))
+    for k in range(1, periods):
+        noise[:, k] += persistence * noise[:, k - 1]
+    y = rng.normal(0, 3, (units, 1)) + np.cumsum(rng.normal(0, 0.5, periods)) + noise
+    y[list(moved), at:] += effect
+    return np.tile(np.arange(periods), units), y.ravel(), np.repeat(np.arange(units), periods)
+
+
+def by_state(rng, **kw):
+    t, y, unit = panel(rng, **kw)
+    return pd.DataFrame({"state": np.array(STATES)[unit], "year": 2000 + t,
+                         "rate": (50 + y).round(2)})
+
+
+def cases(rng, fall=0.0, at=30, per_month=14.0):
+    """Individual cases by state and kind; one kind falls in one state only."""
+    many = np.full((6, 4, 60), per_month) * np.exp(rng.normal(0, 0.3, (6, 4, 1)))
+    many[2, 1, at:] *= 1 - fall
+    n = rng.poisson(many)
+    state, kind, month = (np.repeat(i.ravel(), n.ravel()) for i in np.indices(n.shape))
+    return pd.DataFrame({
+        "state": np.array(STATES)[state], "kind": np.array(["fraud", "theft", "arson", "speeding"])[
+            kind], "month": pd.date_range("2010-01-01", periods=60, freq="MS")[month].strftime(
+            "%Y-%m-%d"), "age": rng.normal(40, 12, state.size).round()})
+
+
+def test_the_scan_names_exactly_the_units_that_changed(rng):
+    t, y, unit = panel(rng, moved=(2, 5, 7, 12), at=9, effect=3.0)
+    found = subset_break(t, y, unit, rng)
+    assert found.p_value < 0.01
+    assert sorted(found.moved) == [2, 5, 7, 12]
+    assert found.cutoff == 9 and found.around == (8, 10)
+
+
+def test_a_group_that_falls_is_found_as_well(rng):
+    t, y, unit = panel(rng, moved=(0, 1, 3, 9), at=12, effect=-3.0)
+    found = subset_break(t, y, unit, rng)
+    assert found.p_value < 0.01 and sorted(found.moved) == [0, 1, 3, 9]
+
+
+@pytest.mark.parametrize("persistence", [0.0, 0.8, 1.0])
+def test_units_that_wander_on_their_own_are_no_group(persistence):
+    p = []
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        p.append(subset_break(*panel(rng, persistence=persistence), rng, alone=True).p_value)
+    assert np.mean(np.array(p) <= 0.05) <= 0.125  # 5 of 40; more than that has p < 0.05
+
+
+def test_changes_at_different_dates_are_no_group():
+    wrong = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        t, y, unit = panel(rng)
+        own = rng.integers(3, 17, 16)
+        y += 4.0 * ((t >= own[unit]) & (unit % 2 == 0))
+        wrong += subset_break(t, y, unit, rng).p_value <= 0.01
+    assert wrong <= 2
+
+
+def test_a_single_unit_counts_only_when_nobody_asks_it_by_itself(rng):
+    t, y, unit = panel(rng, moved=(4,), at=10, effect=12.0)
+    assert subset_break(t, y, unit, rng).p_value > 0.05
+    alone = subset_break(t, y, unit, rng, alone=True)
+    assert alone.p_value < 0.01 and list(alone.moved) == [4] and alone.cutoff == 10
+
+
+def test_what_cannot_be_answered_says_why(rng):
+    t, y, unit = panel(rng, units=5)
+    assert "only 5 units" in subset_break(t, y, unit, rng).reason
+    t, y, unit = panel(rng, periods=8)
+    assert "only 8 periods" in subset_break(t, y, unit, rng).reason
+    t, y, unit = panel(rng)
+    found = subset_break(t, unit.astype(float), unit, rng)
+    assert found.reason == "most units never change" and np.isnan(found.p_value)
+
+
+def test_an_average_of_few_rows_counts_less(rng):
+    count = np.tile([1.0, 4.0, 16.0, 4.0, 1.0, 16.0], (8, 3))
+    rows = [[rng.normal(size=int(n)) for n in unit] for unit in count]
+    total = np.array([[r.sum() for r in unit] for unit in rows])
+    squares = np.array([[(r**2).sum() for r in unit] for unit in rows])
+    w = _precision(count, total, squares)
+    assert 8 < w[0, 2] / w[0, 0] <= 16  # independent rows: nearly in proportion to their number
+    alike = _precision(np.ones((8, 18)), total, total**2)  # one row per unit and period
+    assert np.all(alike == 1)
+
+
+def test_the_sweep_names_the_states_that_changed_together():
+    hits = 0
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        four = sorted(rng.choice(16, 4, replace=False))
+        df = by_state(rng, moved=four, at=11, effect=3.5)
+        r = sweep(df, rng=rng)
+        for f in r.findings:
+            if f.test.design == "did" and set(df.state[r.table[f.test.group].values == 1]) == {
+                    STATES[i] for i in four}:
+                hits += f.grade in ("strong", "moderate") and f.test.cutoff == 2011
+                assert all(STATES[i] in f.headline for i in four)
+                break
+    assert hits >= 3
+
+
+def test_a_group_is_part_of_the_search_and_pays_for_it():
+    rng = np.random.default_rng(0)
+    r = sweep(by_state(rng, moved=(1, 4, 6, 9), at=11, effect=3.5), rng=rng)
+    asked = r.tests[r.tests.design == "subset"]
+    assert len(asked) == 1 and asked.unit.item() == "state"
+    assert asked.q_value.item() > asked.p_value.item()
+
+
+def test_units_that_all_grow_by_the_same_percentage_are_no_group():
+    wrong = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        unit, t = np.repeat(np.arange(20), 24), np.tile(np.arange(24), 20)
+        y = np.exp(rng.normal(3, 0.3, 20)[unit] + 0.06 * t) + rng.normal(0, 0.6, unit.size)
+        table = build_table(pd.DataFrame({
+            "town": [f"town {i:02d}" for i in unit], "year": 1990 + t, "value": y - 30}))
+        for job in plan(table):
+            if job.design == "subset":
+                wrong += run_job(table, job, rng, replicas=199)[0].p_value <= 0.01
+    assert wrong <= 1
+
+
+def test_one_kind_of_case_in_one_state_is_a_group_of_its_own():
+    rng = np.random.default_rng(3)
+    r = sweep(cases(rng, fall=0.7), rng=rng)
+    assert all("Arizona" in f.headline and "theft" in f.headline for f in r.findings)
+    counted = next(f for f in r.findings if f.test.design == "arrivals")
+    assert "Arizona · theft" in counted.headline and "drops" in counted.headline
+    assert abs(counted.test.cutoff - 2012.5) < 0.3
+    assert {c.name: c.passed for c in counted.checks}["others stay calm"] is True
+    assert "nothing else changed for Arizona · theft" in counted.assumption
+
+
+def test_cases_are_counted_per_group_only_where_rows_are_events():
+    rng = np.random.default_rng(1)
+    counted = [j for j in plan(build_table(cases(rng))) if j.design == "subset"]
+    assert {j.unit for j in counted} == {"state", "state × kind"}
+    assert all(j.targets[0] == ROWS for j in counted)
+    of_states = [j for j in plan(build_table(by_state(rng))) if j.design == "subset"]
+    assert [j.targets for j in of_states] == [("rate",)]

@@ -108,7 +108,8 @@ def format_axis(axis, v: Variable | None, label: str) -> None:
         axis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.0f}"))
     else:
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
-    axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ..."))
+    axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ...") if axis.axis_name == "x"
+                        else textwrap.fill(label, 46, max_lines=2, placeholder=" ..."))
 
 
 def change_axis(axis, v: Variable | None) -> str:
@@ -582,8 +583,8 @@ def _draw_counts(plt, table, f: Finding):
     cut_line(ax, c, cut_words(r, t))
     ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
-    counted = t.target.replace("rows", table.rows_are, 1)
-    format_axis(ax.yaxis, None, _measured(counted, season=f.evidence["season"]))
+    format_axis(ax.yaxis, None, _measured(f"number of {table.rows_are} per {step}",
+                                          season=f.evidence["season"]))
     if t.kind == "jump":
         raincloud(side, [n[used & ~after], n[used & after]],
                   labels=("before", "after") if r.kind == "time" else ("below", "above"),

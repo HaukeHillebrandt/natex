@@ -1,0 +1,396 @@
+"""Which units changed together? The subset scan of SuDDDS for any column.
+
+Asked one by one, four of sixteen states that rise together have to stand out each on its own, and
+the search pays for all sixteen. Together they are obvious. So this asks one question about a
+column: is there a date at which some units change in the same direction and the others do not?
+
+For every date c and several widths w each unit gets the change of its average from the w periods
+before c to the w periods after it. What the units share at c is the median of these changes and
+is taken out. The rest is divided by what is usual for the unit. Of all sets of units the clearest
+one is among those that hold the k largest changes (Neill 2012), so it is found by sorting:
+
+    F(c, w) = max over k >= 2 of (sum of the k largest z)^2 / k
+
+The largest z counts as much as the second largest only: a single state with a huge jump is another
+question, which ``alone`` adds for columns whose units nobody else asks one by one. A crisis moves
+all units more than usual, some up and some down. That is no group, so F is divided by the variance
+of z within the set and within the rest where that is larger than usual.
+
+Null distribution: the shocks of this panel (what is left of a period's values once the last ones
+are known) in random order, every period as a whole and exactly once. Units that share good and bad
+years still do, and shocks fade as fast as they do in the data; the shock that may be the break is
+left out. Where nothing carries over from one period to the next this is a permutation test. A
+second look lets every unit keep its whole course from a random date on: units that change now and
+then, each at its own date, are no group either.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from natex.sweep.breaks import tail_p_value
+
+CAP = 8.0  # largest change that counts, in usual changes
+FEWEST_UNITS = 6
+MOST_UNITS = 400
+FEWEST_PERIODS = 10
+MOST_PERIODS = 120
+MOST_CELLS = 4_000_000  # numbers in memory at once
+WIDTHS = (3, 6, 12, 24)
+MARGIN = 4.0  # what one period leaves for the next is rounded up by this / number of periods
+UPPER = 1.0  # standard errors added to it for a single unit, which stands out by chance if it wanders
+FIRST_LOOK = 99  # replicas before it is clear that nothing is there
+SAME_DATE = 0.1  # p-value of "each unit changed at its own date" up to which it is a group
+
+
+@dataclass(frozen=True)
+class Subset:
+    """The clearest group of units that changed together."""
+
+    cutoff: float
+    p_value: float
+    score: float
+    moved: np.ndarray  # ids of the units that changed, the clearest first
+    around: tuple[float, float]  # last period before the cutoff, second one after it
+    n: int
+    reason: str | None = None
+
+
+def _nothing(reason: str, n: int = 0) -> Subset:
+    nan, none = float("nan"), np.zeros(0, dtype=int)
+    return Subset(nan, nan, nan, none, (nan, nan), n, reason)
+
+
+def _median(v: np.ndarray, axis: int) -> np.ndarray:
+    """Median of the finite values, NaN where there are none; the axis is kept."""
+    s = np.sort(v, axis=axis)  # NaN come last
+    m = np.isfinite(v).sum(axis=axis, keepdims=True)
+    low, high = (np.take_along_axis(s, np.clip(i, 0, None), axis) for i in ((m - 1) // 2, m // 2))
+    return np.where(m > 0, 0.5 * (low + high), np.nan)
+
+
+def _mean(v: np.ndarray) -> np.ndarray:
+    """Per unit, over the finite values of the last axis; 0 where there are none."""
+    n = np.isfinite(v).sum(axis=-1, keepdims=True)
+    return np.nansum(v, axis=-1, keepdims=True) / np.maximum(n, 1)
+
+
+def _over(a: np.ndarray, b: np.ndarray | float) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(b > 0, a / b, np.nan)
+
+
+def _cells(value: np.ndarray) -> np.ndarray:
+    """Less the median of its period."""
+    return value - _median(value, -2)
+
+
+def _shared(own: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """Variances from n values each, drawn towards the middle one as far as chance alone explains
+    their differences (empirical Bayes, Smyth 2004)."""
+    x = np.maximum(n, 2.0) / 2
+    known = own > 0
+    log = np.log(np.where(known, own, 1.0)) + 1 / (2 * x) + 1 / (12 * x**2)
+    units = np.maximum(known.sum(axis=-2, keepdims=True), 2)
+    center = np.where(known, log, 0).sum(axis=-2, keepdims=True) / units
+    spread = np.where(known, (log - center) ** 2, 0).sum(axis=-2, keepdims=True) / (units - 1)
+    chance = np.where(known, 1 / x + 1 / (2 * x**2), 0).sum(axis=-2, keepdims=True) / units
+    real = np.maximum(spread - chance, 1e-3)
+    prior = 1 / real + 0.5
+    typical = np.exp(center - 1 / (2 * prior))
+    return (x * np.where(known, own, 0) + prior * typical) / (x * known + prior)
+
+
+def _step(value: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """What every unit usually changes from one period to the next, for a weight of one. A single
+    jump hardly counts."""
+    with np.errstate(divide="ignore"):
+        noise = 1 / weight[..., 1:] + 1 / weight[..., :-1]
+    d = np.abs(np.diff(_cells(value), axis=-1)) / np.sqrt(noise)
+    middle = _median(d, -1)
+    d = np.minimum(d, np.where(middle > 0, 4 * middle, np.inf))
+    n = np.isfinite(d).sum(axis=-1, keepdims=True)
+    return np.sqrt(_shared(_mean(d**2), n / 1.5))  # neighbouring changes share one value
+
+
+def _dates(periods: int, w: int) -> np.ndarray:
+    """Periods that can be the first one after a break, for windows of w periods."""
+    edge = w or min(WIDTHS)
+    return np.arange(edge, periods - edge + 1)
+
+
+def _changes(value: np.ndarray, weight: np.ndarray, w: int) -> np.ndarray:
+    """Average of the w periods from c on minus that of the w before, per unit and date c, in
+    units of its noise for a weight of one. With w = 0 it is all periods from c on and before."""
+    def add_up(v: np.ndarray, first: np.ndarray, end: np.ndarray) -> np.ndarray:
+        run = np.concatenate([np.zeros((*v.shape[:-1], 1)), np.cumsum(v, axis=-1)], axis=-1)
+        return run[..., end] - run[..., first]
+
+    periods = value.shape[-1]
+    c = _dates(periods, w)
+    few = (w + 1) // 2 or 2
+    total = np.where(weight > 0, value, 0.0) * weight
+    sides, noise = [], 0.0
+    for first, end in ((c, c + w if w else 0 * c + periods), (c - w if w else 0 * c, c)):
+        known = add_up(weight, first, end)
+        seen = add_up((weight > 0).astype(float), first, end)
+        sides.append(np.where(seen >= few, _over(add_up(total, first, end), known), np.nan))
+        noise = noise + _over(np.ones(1), known)
+    d = sides[0] - sides[1]
+    d = np.where(np.isfinite(d).sum(axis=-2, keepdims=True) >= FEWEST_UNITS, d, np.nan)
+    d = d - _median(d, -2)
+    # a steady drift of its own is usual for a unit; a break touches less than half of the dates
+    d = d - _median(d, -1) if w and c.size >= 4 * w + 1 else d
+    return d / np.sqrt(noise)
+
+
+def _widths(periods: int) -> list[int]:
+    """Periods on each side of a break; 0 stands for all of them."""
+    some = (2, 4) if periods < 12 else WIDTHS
+    return [w for w in some if periods - 2 * w + 1 >= max(5, w)] + [0]
+
+
+def _looks(value: np.ndarray, weight: np.ndarray, typical: list[np.ndarray] | None = None):
+    """Changes in usual changes for every width: (list of arrays, typical size at every date).
+
+    ``value`` and ``weight`` have units and periods as their last two axes, and so have the
+    results, with dates in the place of periods. ``typical`` is measured when it is not given.
+    """
+    step = _step(value, weight)
+    out, sizes = [], []
+    for i, w in enumerate(_widths(value.shape[-1])):
+        d = _changes(value, weight, w) / step
+        if typical is None:
+            known = np.isfinite(d)
+            squares = (np.where(known, d, 0.0) ** 2).sum(axis=(0, 1))
+            size = np.sqrt(squares / np.maximum(known.sum(axis=(0, 1)), 1))
+        else:
+            size = typical[i]
+        d = _over(d, size)
+        if w:  # a unit that changes more than others all the time; looks that do not overlap
+            looks = np.isfinite(d).sum(axis=-1, keepdims=True) / (2 * w)
+            own = np.nan_to_num(_median(np.abs(d), -1)) / 0.6745
+            d = d / np.sqrt((looks * own**2 + 4) / (looks + 4))
+        out.append(np.nan_to_num(d))
+        sizes.append(size)
+    return out, sizes
+
+
+def _sets(z: np.ndarray) -> np.ndarray:
+    """F of the set with the k largest values, for k = 2, 3, ... half of the units and each date."""
+    n = z.shape[-2]
+    half = n // 2
+    k = np.arange(2, half + 1)[:, None]
+    order = np.sort(np.clip(z, -CAP, CAP), axis=-2)[..., ::-1, :]
+    sums, squares = np.cumsum(order, axis=-2), np.cumsum(order**2, axis=-2)
+    mine, rest = sums[..., 1:half, :], sums[..., -1:, :] - sums[..., 1:half, :]
+    within = (squares[..., -1:, :] - mine**2 / k - rest**2 / (n - k)) / n
+    even = mine - order[..., :1, :] + order[..., 1:2, :]  # the largest as large as the second
+    return np.clip(even, 0, None) ** 2 / k / np.maximum(within, 1.0)
+
+
+def _score(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """F of the clearest set at every date, and its direction."""
+    up, down = (_sets(side).max(axis=-2) for side in (z, -z))
+    return np.maximum(up, down), np.where(up >= down, 1, -1)
+
+
+def _best_set(z: np.ndarray, sign: int) -> np.ndarray:
+    """The units of the clearest set at one date, the clearest first."""
+    k = int(_sets(z[:, None] * sign).argmax()) + 2
+    return np.argsort(-z * sign, kind="stable")[:k]
+
+
+def _several(looks: list[np.ndarray]) -> np.ndarray:
+    """The largest F of every width, one row per replica."""
+    return np.column_stack([_score(z)[0].max(axis=-1) for z in looks])
+
+
+def _one(looks: list[np.ndarray]) -> np.ndarray:
+    """The largest z^2 of every width, one row per replica."""
+    return np.column_stack([(z**2).max(axis=(-2, -1)) for z in looks])
+
+
+def _carried_over(y: np.ndarray, both: np.ndarray, upper: float = 0.0) -> np.ndarray:
+    """How much of a value is left in the next one, for every unit.
+
+    Units are drawn towards the middle one as far as chance alone explains their differences.
+    ``upper``: so many standard errors more. Too little is worse than too much, and it is measured
+    too low in short series.
+    """
+    n = np.maximum(both.sum(axis=1), 1)
+    r = np.where(both, y[:, 1:] * y[:, :-1], 0).sum(axis=1) / n
+    r = np.clip((r * (n + 1) + 1) / np.maximum(n - 2, 1), 0.0, 1.0)
+    middle = float(np.median(r))
+    chance = np.maximum(1 - r**2, 0.2) / n
+    real = max(float(np.mean((r - middle) ** 2) - np.mean(chance)), 0.0)
+    r = middle + (r - middle) * real / (real + chance) + upper * np.sqrt(
+        real * chance / (real + chance))
+    return np.minimum(r * (1 + MARGIN / (n + 1)), 0.999)[:, None]
+
+
+def _shocks(value: np.ndarray, upper: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """(what is left of every value once the last one is known, how much of a value is left in the
+    next one)"""
+    y = _cells(value)
+    y = y - _mean(y)
+    size = np.sqrt(_mean(y**2))
+    both = np.isfinite(y[:, 1:]) & np.isfinite(y[:, :-1])
+    r = _carried_over(y / np.where(size > 0, size, 1.0), both, upper)
+    first = np.sqrt(1 - r**2) * y[:, :1]
+    return np.c_[first, np.where(both, y[:, 1:] - r * y[:, :-1], np.nan)], r
+
+
+def _null_panels(
+    shocks: np.ndarray, r: np.ndarray, weight: np.ndarray, rng: np.random.Generator, b: int,
+) -> np.ndarray:
+    """``b`` panels with the shocks in random order. An average of few rows is a noisy one, so a
+    shock takes the size that is usual where it goes to."""
+    e = shocks * np.sqrt(weight)
+    for i in np.flatnonzero(~np.isfinite(e).all(axis=1)):  # what is missing: another of its shocks
+        gone = ~np.isfinite(e[i])
+        e[i, gone] = rng.choice(e[i, ~gone], gone.sum()) if (~gone).any() else 0.0
+    when = np.argsort(rng.random((b, e.shape[1])), axis=1)
+    x = np.moveaxis(e[:, when], 0, 1) / np.sqrt(np.where(weight > 0, weight, 1.0))
+    x[..., :1] /= np.sqrt(1 - r**2)
+    for k in range(1, x.shape[-1]):
+        x[..., k] += r[:, 0] * x[..., k - 1]
+    return np.where(weight > 0, x, np.nan)
+
+
+def _shifted(z: np.ndarray, share: np.ndarray) -> np.ndarray:
+    """Every unit's course begins at its own random date; ``share`` is (replicas, units)."""
+    dates = z.shape[1]
+    first = np.floor(share * dates).astype(int)[:, :, None]
+    at = (np.arange(dates)[None, None, :] + first) % dates
+    return np.take_along_axis(np.broadcast_to(z, (share.shape[0], *z.shape)), at, axis=2)
+
+
+def _grid(t: np.ndarray, u: np.ndarray, y: np.ndarray, most: int):
+    """(start of every period; number, sum and sum of squares of the rows per unit and period)"""
+    periods, k = np.unique(t, return_inverse=True)
+    if periods.size > most:  # periods that follow each other are put together
+        rank = np.cumsum(np.bincount(k)) - 1
+        k = np.unique((rank * most // t.size)[k], return_inverse=True)[1]
+    start = np.full(k.max() + 1, np.inf)
+    np.minimum.at(start, k, t)
+    shape = int(u.max()) + 1, start.size
+    cell, size = u * start.size + k, shape[0] * shape[1]
+    return start, *(np.bincount(cell, v, size).reshape(shape) for v in (0 * y + 1, y, y**2))
+
+
+def _precision(count: np.ndarray, total: np.ndarray, squares: np.ndarray) -> np.ndarray:
+    """Weight of every average: 1 / (variance from one period to the next + variance of the rows /
+    their number), in units of the variance of the rows. Equal weights where rows do not vary
+    within periods, or where there is one row per period."""
+    free = np.maximum(count - 1, 0).sum(axis=1, keepdims=True)
+    inside = np.maximum(squares - _over(total**2, count), 0)
+    rows = _over(np.nansum(inside, axis=1, keepdims=True), free)
+    known = (rows > 1e-9 * np.nanmax(squares)) & (free >= 10)
+    if known.sum() < FEWEST_UNITS:
+        return (count > 0).astype(float)
+    shocks = _shocks(_over(total, count))[0]
+    extra = _over(shocks**2, rows) - _over(np.ones(1), count)
+    between = max(float(np.nanmedian(np.where(known, _mean(extra), np.nan))), 0.0)
+    return np.where(count > 0, 1 / (between + _over(np.ones(1), count)), 0.0)
+
+
+def _p_value(null: np.ndarray, top: np.ndarray) -> tuple[float, int, int]:
+    """(p-value, the clearest width, replicas that are as clear) over several widths. A wide
+    window has fewer dates to choose from, so every width is measured by its usual top."""
+    level = np.median(null, axis=0)
+    joint, mine = (null / level).max(axis=1), float((top / level).max())
+    best = int((top / level).argmax())
+    return tail_p_value(joint * level[best], mine * level[best]), best, int((joint >= mine).sum())
+
+
+def _by_chance(
+    value: np.ndarray, weight: np.ndarray, shocks: np.ndarray, r: np.ndarray, tops: Callable,
+    rng: np.random.Generator, replicas: int,
+) -> tuple[float, int, list[np.ndarray], np.ndarray]:
+    """(p-value of the largest of ``tops``, its width, the changes per width, the usual tops)"""
+    null, typical, looks, result = None, None, [], (1.0, 0, 0)
+    batch = int(np.clip(MOST_CELLS // value.size, 20, 200))
+    while null is None or null.shape[0] < replicas:
+        b = FIRST_LOOK if null is None else min(replicas - null.shape[0], batch)
+        made, typical = _looks(_null_panels(shocks, r, weight, rng, b), weight, typical)
+        if null is None:
+            looks = _looks(value, weight, typical)[0]
+        null = tops(made) if null is None else np.r_[null, tops(made)]
+        result = _p_value(null, tops([z[None] for z in looks])[0])
+        if result[2] > 10:
+            break
+    return result[0], result[1], looks, np.median(null, axis=0)
+
+
+def subset_break(
+    t: np.ndarray, y: np.ndarray, ids: np.ndarray, rng: np.random.Generator, *,
+    replicas: int = 499, alone: bool = False,
+) -> Subset:
+    """Look for a date at which some units change together, and the others do not.
+
+    ``ids`` numbers the units (-1: unknown). ``alone``: it may also be a single unit.
+    """
+    t, y = np.asarray(t, dtype=float), np.asarray(y, dtype=float)
+    ok = np.isfinite(t) & np.isfinite(y) & (ids >= 0)
+    n = int(ok.sum())
+    if n < 60:
+        return _nothing(f"only {n} complete rows", n)
+    units, u = np.unique(ids[ok], return_inverse=True)
+    per_cell = n / np.unique(u * n + np.unique(t[ok], return_inverse=True)[1]).size
+    events = per_cell > 1.5 or np.unique(t[ok]).size > n / 5  # else one row per unit and period
+    start, count, total, squares = _grid(t[ok], u, y[ok] - y[ok].mean(), int(np.clip(
+        n / units.size / 5, FEWEST_PERIODS, MOST_PERIODS)) if events else MOST_PERIODS)
+    if start.size < FEWEST_PERIODS:
+        return _nothing(f"only {start.size} periods (need {FEWEST_PERIODS})", n)
+    often = (count > 0).sum(axis=1)
+    use = np.flatnonzero(often >= max(6, 0.3 * start.size))
+    use = np.sort(use[np.argsort(-often[use], kind="stable")][:MOST_UNITS])
+    if use.size < FEWEST_UNITS:
+        return _nothing(f"only {use.size} units seen often enough (need {FEWEST_UNITS})", n)
+    count, total, squares = count[use], total[use], squares[use]
+    value, weight = _over(total, count), _precision(count, total, squares)
+    if np.nanmean(np.abs(np.diff(_cells(value), axis=1)) > 0) < 0.5 and np.nanmedian(
+            np.nanmax(np.abs(np.diff(_cells(value), axis=1)), axis=1)) == 0:
+        return _nothing("most units never change", n)
+
+    widths = _widths(start.size)
+
+    def clearest(tops: Callable, upper: float = 0.0) -> tuple:
+        """(p-value, units, date, score, changes, usual tops) of the clearest set or unit"""
+        def place(looks: list[np.ndarray], best: int) -> tuple[np.ndarray, int, float]:
+            z = looks[best]
+            if tops is _one:
+                i, at = np.unravel_index(np.abs(z).argmax(), z.shape)
+                who, score = np.array([i]), z[i, at] ** 2
+            else:
+                score, sign = _score(z)
+                at = int(score.argmax())
+                who, score = _best_set(z[:, at], sign[at]), score[at]
+            return who, int(_dates(start.size, widths[best])[at]), float(score)
+
+        # what may have changed, by a first guess of what is usual; then without those shocks
+        shocks, r = _shocks(value, upper)
+        _, best, looks, _ = _by_chance(value, weight, shocks, r, tops, rng, FIRST_LOOK)
+        who, c, _ = place(looks, best)
+        shocks[who, c] = np.nan
+        p, best, looks, level = _by_chance(value, weight, shocks, r, tops, rng, replicas)
+        return p, *place(looks, best), looks, level
+
+    p, who, c, score, looks, level = clearest(_several)
+    if p <= 0.05:
+        moved = _several([_shifted(z, rng.random((199, use.size))) for z in looks])
+        mine = (_several([z[None] for z in looks]) / level).max()
+        own_dates = int(((moved / level).max(axis=1) >= mine).sum())
+        if own_dates + 1 > 200 * SAME_DATE:
+            p = max(p, (1 + own_dates) / 200)
+    if alone:
+        one = clearest(_one, UPPER)
+        if one[0] < p:
+            _, who, c, score = one[:4]
+        p = min(1.0, 2 * min(one[0], p))
+    return Subset(float(start[c]), float(p), float(score), units[use[who]],
+                  (float(start[c - 1]), float(start[min(c + 1, start.size - 1)])), n)
