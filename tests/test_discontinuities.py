@@ -241,22 +241,42 @@ def test_the_design_with_the_clearest_effect_speaks_first(tmp_path):
 
 
 def test_the_treatment_in_other_words_is_no_effect(tmp_path):
-    """The amount of a grant (0 for everybody without it), its label and the reversed column
-    jump with it. None of them is a result, and none is a second treatment."""
+    """The amount of a grant (0 for everybody without it), its label, a longer list with the
+    grant among its values and the reversed column jump with it. None of them is a result or
+    another change at the same place, and none is a second treatment."""
     rng = np.random.default_rng(2)
     need = rng.normal(50, 10, 300).round(1)
     grant = (need >= 55).astype(int)
     found = look(pd.DataFrame({
         "test_gain": rng.normal(size=300), "grant": grant, "need_index": need,
         "grant_amount": (grant * np.exp(rng.normal(6, 0.5, 300))).round(),
-        "arm": np.where(grant == 1, "programme", "control"), "refused": 1 - grant}), tmp_path)
+        "arm": np.where(grant == 1, "programme", "control"), "refused": 1 - grant,
+        "support": np.where(grant == 1, "grant", rng.choice(["loan", "none"], 300))}), tmp_path)
     assert found.status == "design" and list(designs(found)) == [("grant", "need_index = 55")]
     design = found.diagnostics["designs"][0]
     assert design["also_changes"] == []
     why = {o["outcome"]: o["reason"] for o in design["outcomes"]}
     assert why == {"test_gain": None, "refused": "it is grant in other words",
                    "arm = programme": "it is grant in other words",
+                   "support = grant": "it is grant in other words",
+                   "support = loan": "a value of support, and it is grant in more detail",
+                   "support = none": "a value of support, and it is grant in more detail",
                    "grant_amount": "it is the amount of grant: 0 in every row without it"}
+
+
+def test_the_outcome_in_other_words_is_no_treatment(tmp_path):
+    """Passed was declared as the outcome, and the search took "failed" for a treatment."""
+    rng = np.random.default_rng(2)
+    score = rng.uniform(0, 100, 600)
+    tutor = (score < 50).astype(int)
+    passed = (rng.random(600) < np.where(tutor == 1, 0.8, 0.3)).astype(int)
+    df = pd.DataFrame({"failed": 1 - passed, "score": score, "tutor": tutor, "passed": passed,
+                       "result": np.where(passed == 1, "pass", "fail")})
+    found = look(df, tmp_path, outcomes=("passed",))
+    assert {d["treatment"] for d in found.diagnostics["designs"]} == {"tutor"}
+    assert found.status == "credible" and "passed is" in found.reason
+    left_out = {e["column"]: e["reason"] for e in found.diagnostics["searched"]["excluded"]}
+    assert left_out["failed"] == "it is passed in other words"
 
 
 def test_a_search_that_was_not_needed_reports_no_numbers(tmp_path):

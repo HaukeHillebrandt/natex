@@ -216,6 +216,19 @@ def test_a_change_at_a_date_is_not_one_at_a_value(declared):
                     **declared) == 4
 
 
+def test_a_column_that_is_read_as_time_is_named_as_untested():
+    """People have been unemployed for 10.3 "weeks", series run in weeks: nobody can tell from
+    the table alone. The column was left out without a word."""
+    rng = np.random.default_rng(6)
+    df = table(wage=rng.uniform(10, 100, 800).round(1), y=rng.normal(size=800),
+               weeks=rng.normal(10, 3, 800).clip(0).round(1))
+    res, _ = ask(df, {"wage": 50.0})
+    assert "declare" in res.diagnostics["per_cutoff"]["wage"]["not_outcomes"]["weeks"]
+    res, _ = ask(df, {"wage": 50.0}, outcomes=("weeks",))
+    assert {t["outcome"] for t in res.diagnostics["tests"]} == {"weeks"}
+    assert not res.diagnostics["per_cutoff"]["wage"]["not_outcomes"]
+
+
 def test_nothing_lies_below_zero_on_a_log_scale():
     rng = np.random.default_rng(4)
     df = table(debt=np.exp(rng.normal(0, 2.2, 1200)), y=rng.normal(size=1200))

@@ -736,6 +736,9 @@ def run_kink(
     targets = [k for k in keys(outcomes) if k not in {*policy, *axes}]
     design = {*axes, declared.unit, table.panel and table.panel.unit}
     clocks = {declared.time, *(c.name for c in intake.profile.columns if tells_time(c))}
+    untested = {} if declared.outcomes else {
+        c: "read as time; declare it as an outcome if it is one"
+        for c in df.columns if c in clocks and c not in axes}
     fixed = [v.key for v in table.variables if v.transform != "reported"
              and v.source not in design and v.key not in (*policy, *targets)
              and (declared.outcomes or v.source in clocks
@@ -775,8 +778,8 @@ def run_kink(
         "status": "inconclusive" if a is None else a.verdict,
         "reason": p.problem or (a.sentence if a is not None and a.changed else
                                 "no outcome clearly changes"),
-        "policy": None if p.policy is None else p.policy.words, "not_outcomes": p.left_out,
-        "rows_jump_p": p.sorting,
+        "policy": None if p.policy is None else p.policy.words,
+        "not_outcomes": untested | p.left_out, "rows_jump_p": p.sorting,
     } for p, a in zip(points, best.values())}
     diagnostics["tests"] = [a.row() for a in answers]
     artifacts["cutoffs"] = [a.drawing() for a in answers

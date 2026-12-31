@@ -194,6 +194,29 @@ def test_a_treatment_is_found_however_it_is_written(answer):
     np.testing.assert_array_equal(rep.prepare().T, (x >= 60).astype(float))
 
 
+def test_a_yes_no_fact_that_is_told_several_times_is_one_treatment(tmp_path):
+    """Granted, its label, the reverse and one value of a longer list: four treatments were
+    tried, each finding was told as often, and all of them counted in the correction."""
+    rng = np.random.default_rng(3)
+    score = rng.uniform(0, 100, 500)
+    granted = (rng.random(500) < np.where(score >= 60, 0.85, 0.1)).astype(int)
+    df = pd.DataFrame({
+        "score": score, "granted": granted, "female": rng.integers(0, 2, 500),
+        "rejected": 1 - granted, "label": np.where(granted == 1, "granted", "not granted"),
+        "support": np.where(granted == 1, "grant", rng.choice(["loan", "none"], 500)),
+        "y": granted + rng.normal(size=500)})
+    p = profile(df)
+    assert p.treatment_candidates == ["granted", "female"]
+    assert p.level_candidates == ["support = loan", "support = none"]
+    for again in ("rejected", "label"):
+        assert p.not_scanned[again] == "says the same as granted"
+    assert "granted" not in p.not_scanned and "support" not in p.not_scanned
+    found = survey(df, rng=rng, out_dir=tmp_path, search=False).families["rdd"]
+    treatments = {d["treatment"] for d in found.diagnostics["designs"]}
+    assert found.reason.startswith("granted jumps at score = 60")
+    assert treatments <= {"granted", "support = loan", "support = none"}
+
+
 def test_a_category_that_is_the_outcome_is_no_treatment(tmp_path):
     """With --outcome tier the survey called it credible that tier = gold jumps at 60 and that
     tier = tin then falls. That is one fact, and nothing is said about its cause."""

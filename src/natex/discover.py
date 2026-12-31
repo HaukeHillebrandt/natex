@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import in_other_words, made_from
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
@@ -36,14 +37,7 @@ from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
 from natex.rdd.evidence import Design, conclude, examine, place
-from natex.rdd.roles import (
-    copies,
-    groupings,
-    in_other_words,
-    not_measured,
-    units,
-    variable,
-)
+from natex.rdd.roles import copies, groupings, not_measured, units, variable
 from natex.rdd.search import ALPHA, Boundary, Search, corrected, search_across, search_along
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
@@ -324,7 +318,8 @@ def enumerate_role_configs(
                       "(natex sweep) covers this")
         elif t in outcomes or roles.get(t, "treatment") != "treatment":
             leave_out(t, "treatment", f"declared as {roles.get(t, 'outcome')}")
-        elif twins := [w for k in treatments if (w := in_other_words(df[t], df[k], k))]:
+        elif twins := [w for k in (*treatments, *(c for c in outcomes if c in df.columns))
+                       if (w := in_other_words(df[t], df[k], k))]:
             leave_out(t, "treatment", twins[0])
         else:
             treatments.append(t)
@@ -563,15 +558,19 @@ class _Discontinuities:
                  rule: str | None) -> Design:
         running = [v.key for v in b.running]
         fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
-        outcomes, others, repeats = [], [], {}
+        outcomes, others, repeats, said = [], [], {}, {}
         for name in self.frame.columns:
             if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
                 continue
             if name in self.declared:
                 outcomes.append(name)  # measured whatever it looks like
                 continue
-            words = [w for o in (treatment, *running)
-                     if (w := in_other_words(self.frame[name], self.frame[o], o))]
+            words = said[name] = [
+                w for o in (treatment, *running)
+                if (w := in_other_words(self.frame[name], self.frame[o], o))]
+            source = made_from(name, self.frame.columns)
+            if not words:  # "support = loan" is 0 wherever support = grant
+                words = [f"a value of {source}, and {w}" for w in said.get(source, [])]
             if not pd.api.types.is_numeric_dtype(self.frame[name]):
                 others += [name] if not words else []
                 continue

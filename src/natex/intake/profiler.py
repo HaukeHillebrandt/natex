@@ -206,19 +206,41 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
         c.is_code |= c.is_numeric and is_unit_number(c.name, numbers[c.name])
     two = [c for c in cols if c.is_binary and c.n_unique == 2 and not c.is_time_like]
     levels = [c.name for c in two if c.made_from and by[c.made_from].n_unique > 2]
+    again = _told_before(cols, two, numbers)
     return IntakeProfile(
         n_rows=n, columns=cols, panel_candidates=[(p.unit, p.time) for p in panels],
         cells_to_average=[(p.unit, p.time) for p in panels if p.per_cell > PER_CELL],
         forcing_candidates=[c.name for c in cols if c.is_numeric and not c.is_code
                             and c.n_unique >= FEW_VALUES],
-        treatment_candidates=[c.name for c in two if c.name not in levels],
-        level_candidates=[name for name in levels if by[name].made_from not in units
-                          and not by[by[name].made_from].cut_from],
-        not_scanned=_not_scanned(df, cols, units),
+        treatment_candidates=[c.name for c in two if c.name not in (*levels, *again)],
+        level_candidates=[name for name in levels if name not in again and not (
+            by[name].made_from in units or by[by[name].made_from].cut_from)],
+        not_scanned=_not_scanned(df, cols, units, again),
     )
 
 
-def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str]) -> dict[str, str]:
+def _told_before(cols: list[ColumnProfile], two: list[ColumnProfile],
+                 numbers: dict[str, np.ndarray]) -> dict[str, str]:
+    """Columns that split the rows into the same two groups as an earlier one (rejected and
+    granted, a yes/no column and its label), and categories whose values all do -> that one."""
+    first: dict[bytes, str] = {}
+    again: dict[str, str] = {}
+    for c in two:
+        x = numbers[c.name]
+        known = np.isfinite(x)
+        groups = np.where(known, x == x[known][0], -1).astype(np.int8).tobytes()
+        if first.setdefault(groups, c.name) != c.name:
+            again[c.name] = first[groups]
+    values: dict[str | None, list[str]] = {}
+    for c in two:
+        values.setdefault(c.made_from, []).append(c.name)
+    source = {c.name: c.made_from or c.name for c in cols}
+    return again | {name: source[again[found[0]]] for name, found in values.items()
+                    if name is not None and all(v in again for v in found)}
+
+
+def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str],
+                 again: dict[str, str]) -> dict[str, str]:
     """Why a column of the table is not used, or only in part."""
     made = Counter(c.made_from for c in cols)
     out: dict[str, str] = {}
@@ -229,6 +251,8 @@ def _not_scanned(df: pd.DataFrame, cols: list[ColumnProfile], units: set[str]) -
             out[c.name] = "empty"
         elif c.n_unique == 1:
             out[c.name] = "the same value in every row"
+        elif c.name in again:
+            out[c.name] = f"says the same as {again[c.name]}"
         elif c.is_numeric and not c.is_code:
             if c.n_unique < FEW_VALUES and not c.is_binary:
                 out[c.name] = f"only {c.n_unique} different numbers" + (
