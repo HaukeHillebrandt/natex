@@ -274,6 +274,24 @@ def test_the_good_years_of_a_region_are_no_break():
     assert judged == ["other state units", "how much the gap moves in other periods"]
 
 
+@pytest.mark.parametrize("periods, words", [
+    (4, "with so few periods and 18 pairs tried"), (2, "only two groups are compared")])
+def test_so_few_periods_cannot_say_that_no_region_broke_away(periods, words):
+    """A region that jumps by four standard deviations in the third of four periods was reported
+    as "no group's outcome left the path of the others": two periods on each side do not show how
+    much a gap moves anyway."""
+    rng = np.random.default_rng(1)
+    state, year = (x.ravel() for x in np.indices((48, periods)))
+    own = state % 6 == 2
+    d = pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": 2000 + year,
+                      "region": [f"R{i % 6}" for i in state],
+                      "wage": rng.normal(0, 3, 48)[state] + rng.normal(size=state.size)
+                      + 4.0 * own * (year >= periods // 2)})
+    r = run_family(d, "did")
+    assert r.status == "inconclusive" and words in r.reason, r.reason
+    assert ("Nothing in the table says that anything happened" in r.reason) == (periods == 2)
+
+
 def test_a_group_that_drifts_all_along_did_not_break_away():
     """No year is recorded, so the report claims a break in the year that looks most like one. A
     region that gains .3 standard deviations every year has such a year as well, and the three

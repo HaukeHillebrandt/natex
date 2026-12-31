@@ -90,6 +90,7 @@ MAX_UNITS = 200  # single units that can be groups of their own, all or none
 MAX_SCANS = 20  # take-up columns searched for a group and a date
 MAX_LISTED = 60  # units with one row per period that a treated group may be made of by name
 EXAMINED = 12  # pairs that get the full set of checks
+CLEAR = 10.0  # standard errors: a gap between two groups cannot jump more clearly than that
 CLOSEST = 4  # pairs that are looked at for a usable comparison when nothing moved
 SHOWN = 200  # pairs listed in the diagnostics
 CELLS = 1e7  # units x periods x re-assignments per estimate
@@ -675,7 +676,7 @@ def _pairs(
                             copy.deepcopy(child), permutations=draws,
                             place=None if place is None else place[known])
         nan = fit = float("nan")
-        estimate, ci = e.estimate, e.ci
+        estimate, ci, reach = e.estimate, e.ci, floor
         if e.reason is not None:  # no p-value, but the size of the change can still be told
             changes, own_change, _ = _changes(ids, s.t, p.on, v.values, place)
             estimate, ci = _mean(changes[own_change]), (nan, nan)
@@ -683,7 +684,8 @@ def _pairs(
                 e = replace(e, reason=f"{e.reason} {same_place(p.within, df[p.within].nunique())}")
         elif p.follows is not None:  # it counts shops, and only two states decided
             e = _between_two_groups(e)
-            ci = e.ci
+            ci, df_gap = e.ci, e.path["event_time"].size - 2
+            reach = max(floor, float(2 * stats.t.sf(CLEAR, max(df_gap, 1))))
         if e.reason is None:
             before = e.path["event_time"] < 0
             fit = abs(e.estimate) * float(np.sqrt(before.mean() * (~before).sum()))
@@ -700,7 +702,7 @@ def _pairs(
                         outcome=v.source, kind="level", judged_by=f"other {p.unit} units"
                         if p.follows is None else "how much the gap moves in other periods",
                         **show_change(v, estimate, ci), p_value=e.p_value, reason=e.reason,
-                        reachable_p=floor, fit=fit, test=test, rng=child, table=view,
+                        reachable_p=reach, fit=fit, test=test, rng=child, table=view,
                         finding=told))
     return out
 
@@ -1205,22 +1207,32 @@ def _verdict(
         c, d = next(iter(r.everyone.items()))
         about += (f"{c} changes for everybody at once in {s.when(d)}, so there is no comparison "
                   "group, and ")
+    nobody = about or "no column records a policy that some units took up, and "
     if best is None:
         if not pairs and searched.get("not_compared"):
             return "inconclusive", no_outcome_left(searched)
         why = next((p.reason for p in pairs if p.reason), None)
         if policies and why is not None:
             return "inconclusive", f"no pair of policy and outcome could be tested: {why}"
-        return "inconclusive", (
-            about or "no column records a policy that some units took up, and ") + (
+        return "inconclusive", nobody + (
             "the table is too short or too small to search for a group that broke away"
             if s.units or r.groups else "no column names groups that could be compared")
     tried = "1 pair tried" if len(pairs) == 1 else f"{len(pairs)} pairs tried"
     if not np.isfinite(best.p_value):
         several = f" This is the clearest of {tried}." if len(pairs) > 1 else ""
+        unknown = "" if policies else (
+            f" Nothing in the table says that anything happened to {best.group} then. If it is the "
+            "treated group, declare it as the treatment.")
         return "inconclusive", (
-            f"{best.finding.sentence} But {best.finding.checks[0].detail}.{several}")
+            f"{best.finding.sentence} But {best.finding.checks[0].detail}.{unknown}{several}")
     p = f"corrected p = {best.corrected_p:.2g}, {tried}"
+    p_at_best = f"corrected p = {best.corrected_p:.2g} at best, {tried}"
+    hopeless = all(q.reachable_p > ALPHA for q in policies or pairs if np.isfinite(q.p_value))
+    too_few = (f"with so few units and {tried}, chance alone reaches p = {best.reachable_p:.2g}, "
+               "whatever the policy did")
+    if best.source is not None and best.source.follows is not None:
+        too_few = (f"with so few periods and {tried}, even a very clear change would leave "
+                   f"p = {best.reachable_p:.2g}")
     if best.moved and not best.failed:
         found = f"{best.finding.sentence} ({p})"
         alike = next((c for c in best.finding.checks if c.name == "parallel before"), None)
@@ -1238,19 +1250,19 @@ def _verdict(
             f"{best.outcome} of {best.group} left the path of the others in {best.date}")
         return "null", f"{what} ({p}), but {best.failed[0].detail}"
     if not policies:
+        if hopeless:
+            return "inconclusive", nobody + too_few
         return "inconclusive" if r.everyone else "null", (
-            f"{about}no group's outcome left the path of the others ({p} at best)")
+            f"{about}no group's outcome left the path of the others ({p_at_best})")
     lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
     lead += f" ({best.unit}, {best.date})"
     if best.source.follows is not None:
         lead = f"{best.policy} starts in {best.group} ({best.date})"
-    if all(q.reachable_p > ALPHA for q in policies if np.isfinite(q.p_value)):
-        return "inconclusive", (
-            f"{lead}: with so few units and {tried}, chance alone reaches "
-            f"p = {best.reachable_p:.2g}, whatever the policy did")
+    if hopeless:
+        return "inconclusive", f"{lead}: {too_few}"
     if best.failed:
-        return "null", f"{lead}, but {best.failed[0].detail} ({p} at best)"
-    return "design", f"{lead}, but no outcome clearly moved ({p} at best)"
+        return "null", f"{lead}, but {best.failed[0].detail} ({p_at_best})"
+    return "design", f"{lead}, but no outcome clearly moved ({p_at_best})"
 
 
 def run_did(

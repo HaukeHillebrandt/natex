@@ -450,7 +450,8 @@ over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
 In short tables a region counts as one group, however many states it has, because they share its
 good and bad years. The gap to the others has to jump by more than it moves from period to period
 anyway (a t-test, as for two groups above). Only for a column that says who was treated do the
-single states count.
+single states count. If even a jump of ten standard errors would stay above 5% after the
+correction, as with four periods, the answer is "inconclusive" and not that nothing happened.
 
 Measured with eight periods and 48 states, eight of them in the region that breaks away or ten with
 the same trait (40 tables each): two standard deviations of what a single state does were called
