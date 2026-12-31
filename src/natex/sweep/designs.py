@@ -278,18 +278,20 @@ def _policy(table: ColumnTable, t: Variable, column: Variable) -> tuple[str, str
     policy that ends is examined through the variable "end of ...".
     """
     ok = np.isfinite(t.values) & np.isfinite(column.values)
-    if np.unique(t.values[ok]).size > 200:
+    when, period = np.unique(t.values[ok], return_inverse=True)
+    if when.size > 200:
         return None
-    for name in table.units:
-        ids = table.units[name]
-        use = ok & (ids >= 0)
+    for name, ids in table.units.items():
+        use = ids[ok] >= 0
         if use.sum() < 40:
             continue
-        pairs, cell = np.unique(np.c_[ids[use], t.values[use]], axis=0, return_inverse=True)
-        mean = np.bincount(cell.ravel(), column.values[use]) / np.bincount(cell.ravel())
+        cell = ids[ok][use] * when.size + period[use]
+        rows = np.bincount(cell)
+        seen = np.flatnonzero(rows)
+        mean = np.bincount(cell, column.values[ok][use])[seen] / rows[seen]
         if np.mean((mean == 0) | (mean == 1)) < 0.98:
             continue
-        unit, on = pairs[:, 0].astype(int), (mean >= 0.5).astype(int)  # sorted by unit, then time
+        unit, on = seen // when.size, (mean >= 0.5).astype(int)  # sorted by unit, then time
         same = unit[1:] == unit[:-1]
         ups = np.bincount(unit[1:][same & (np.diff(on) > 0)], minlength=unit.max() + 1)
         downs = np.bincount(unit[1:][same & (np.diff(on) < 0)], minlength=unit.max() + 1)
