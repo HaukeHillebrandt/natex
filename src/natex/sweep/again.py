@@ -108,13 +108,20 @@ def ended_again(tests: Sequence[Test], spells: Iterable[Test]) -> set[int]:
     it was better than any lasting change, and where it is not (one odd period) it has to be so
     by far. A series can hold both: a deadline brings a rush and then a new rule. Whether anything
     lasts has to be asked without the time of the spell."""
-    known: dict[tuple, list[Test]] = {}
+    def where(t: Test) -> tuple:
+        return t.design, series_of(t), rows_of(t)
+
+    brief: dict[tuple, list[Test]] = {}
+    lasting: dict[tuple, float] = {}  # how well the best lasting change describes the same rows
     for o in spells:
         if o.kind == SPELL and np.isfinite(o.gain):
-            known.setdefault((o.design, series_of(o), rows_of(o)), []).append(o)
+            brief.setdefault(where(o), []).append(o)
+    for t in tests:
+        if t.kind != SPELL and np.isfinite(t.gain):
+            lasting[where(t)] = max(t.gain, lasting.get(where(t), -np.inf))
     return {i for i, t in enumerate(tests) if t.kind != SPELL and t.clear and any(
-        o.clear or o.gain > t.gain + CLEARER
-        for o in known.get((t.design, series_of(t), rows_of(t)), ()))}
+        o.clear or o.gain > lasting.get(where(t), np.inf) + CLEARER
+        for o in brief.get(where(t), ()))}
 
 
 def strays(clear: Iterable[Test], spells: Iterable[Test]) -> dict[tuple, Test]:

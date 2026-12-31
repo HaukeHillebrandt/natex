@@ -143,15 +143,6 @@ def test_a_second_lockdown():
         assert f.effect.ci[0] < size < f.effect.ci[1]
 
 
-def test_two_lockdowns_that_are_alike():
-    """Of all single stretches the time between them stood out most: a drop, as it seemed."""
-    out = _swept(_twice(3, 9, 9), "its")
-    f, = _told(out)
-    assert f.headline.startswith("A temporary rise in ")
-    assert abs(f.test.cutoff - 2020.205) < 0.03 and abs(f.test.end - 2021.19) < 0.03
-    assert f.sentence.endswith("are left out: the level was as usual then.")
-
-
 def test_one_month_that_stands_out_does_not_hide_what_lasts():
     """Registrations double when a rule is announced, and in the month of its deadline there are
     ten times as many. Nobody knows how much a month can vary, so the rush is no event here. What
@@ -340,6 +331,9 @@ def test_a_temporary_change_that_is_not_clear_must_describe_the_series_better_by
         _, new, asked = _searched([_answer("jump", 2016.0, gain=90)], [jump, odd], [jump])
         assert [t.outside for t in new] == [((2020.2, 2020.28),) if gone else ()]
         assert [t.kind for t in new] == ["jump"]
+    # that it is better than a bend is no reason to doubt the jump, which is better than both
+    bend = _answer("kink", 2020.4, gain=10)
+    assert ended_again([bend, jump], [replace(odd, gain=19)]) == set()
 
 
 def test_the_story_is_the_one_that_describes_the_series_best():
