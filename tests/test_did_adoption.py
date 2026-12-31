@@ -603,18 +603,23 @@ def test_how_much_of_it_a_county_got_is_no_place():
     assert (p.unit, p.within, p.follows) == ("county", None, None)
 
 
-def test_of_nested_groups_the_finest_uneven_one_counts():
-    """Most counties follow in the south and few in the north, but states differ as well. Compared
-    inside a region, what else happens to a state would still look like the law."""
-    state, county, year = (x.ravel() for x in np.indices((20, 10, 8)))
-    follow = np.array([1, 3, 2, 1, 3, 2, 4, 3, 2, 4, 8, 6, 7, 8, 6, 9, 7, 8, 9, 7])
-    d = pd.DataFrame({"county": [f"c{s:02d}{c}" for s, c in zip(state, county, strict=True)],
+def test_of_nested_groups_the_finest_one_with_differences_of_its_own_counts():
+    """Most counties follow in the south and few in the north, but states of a region differ, too.
+    Compared inside a region, what else happens to a state would still look like the law. The
+    districts of a state do not differ, so nothing is gained by looking at each on its own."""
+    state, county, year = (x.ravel() for x in np.indices((20, 12, 8)))
+    follow = np.array([1, 6, 1, 1, 4, 1, 6, 1, 1, 5, 11, 6, 11, 11, 8, 11, 7, 11, 11, 8])
+    d = pd.DataFrame({"county": [f"c{s:02d}{c:02d}" for s, c in zip(state, county, strict=True)],
+                      "district": [f"d{s:02d}{c % 4}" for s, c in zip(state, county, strict=True)],
                       "state": [f"s{s:02d}" for s in state], "region": [f"r{s // 5}" for s in state],
                       "year": 2000 + year,
                       "law": ((county < follow[state]) & (year >= 4)).astype(int)})
-    (p,) = read(d, ["law"], units=["region", "state", "county"]).policies
+    places = ["region", "state", "district", "county"]
+    (p,) = read(d, ["law"], units=places).policies
     assert (p.unit, p.within) == ("county", "state")
-    assert read(d, ["law"], units=["region", "county"]).policies[0].within == "region"
+    for missing, then in (("state", "region"), ("region", "state")):
+        units = [c for c in places if c != missing]
+        assert read(d, ["law"], units=units).policies[0].within == then
 
 
 def test_counties_are_compared_inside_the_group_that_matters_most():

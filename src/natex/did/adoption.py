@@ -364,24 +364,31 @@ def _decisions(fine: np.ndarray, coarse: np.ndarray, t: np.ndarray, own: np.ndar
     return len(dates) if 3 <= n < len(dates) <= treated.sum() / 2 else 0
 
 
-def _spread(place: np.ndarray, first: pd.Series) -> tuple[float, float]:
+def _spread(
+    place: np.ndarray, first: pd.Series, inside: np.ndarray | None = None
+) -> tuple[float, float]:
     """Do some groups of units have a policy more often than others? Returns the logarithm of the
     probability of such differences by chance, and how much the groups say about who has it (0
     nothing, 1 everything).
 
     ``place`` holds the group of every unit and ``first`` its date. Counted at the date by which
-    about half of the units had the policy.
+    about half of the units had the policy. With ``inside`` (larger groups) a group is only
+    measured against others in the same larger one.
     """
     early = min((first <= x for x in np.unique(first[np.isfinite(first)])),
                 key=lambda e: abs(e.mean() - 0.5)).to_numpy()
     own = place[first.index]
-    table = np.array([np.bincount(own[(own >= 0) & side], minlength=place.max() + 1)
-                      for side in (early, ~early)])
-    table = table[:, table.any(axis=0)]
-    if early.sum() < 2 or table.shape[1] < 2 or not table.any(axis=1).all():
-        return 0.0, 0.0
-    chi2, _, df, _ = stats.chi2_contingency(table, correction=False)
-    return float(stats.chi2.logsf(chi2, df)), float(chi2 / table.sum())
+    known, chi2, df = own >= 0, 0.0, 0
+    around = np.zeros(own.size, dtype=int) if inside is None else inside[first.index]
+    for g in np.unique(around[known]) if early.sum() > 1 else ():
+        m = known & (around == g)
+        at = np.unique(own[m], return_inverse=True)[1]
+        table = np.array([np.bincount(at[side[m]], minlength=at.max() + 1)
+                          for side in (early, ~early)])
+        if table.shape[1] > 1 and table.any(axis=1).all():
+            more = stats.chi2_contingency(table, correction=False)
+            chi2, df = chi2 + more.statistic, df + more.dof
+    return (float(stats.chi2.logsf(chi2, df)), float(chi2 / known.sum())) if df else (0.0, 0.0)
 
 
 def _inside(fine: np.ndarray, coarse: np.ndarray) -> bool:
@@ -1062,9 +1069,11 @@ def read_policies(
                 p, until=last, on=np.where(t >= last, np.nan, p.on))
         elif uneven:
             place, most = places(p.unit), min(uneven, key=lambda c: spread[c][0])
-            # states inside this region that differ as well: what happens to a state counts, too
-            most = max((c for c in uneven if _inside(place[c], place[most])),
-                       key=lambda c: place[c].max())
+            # states of a region that differ as well: what happens to a state counts, too
+            while finer := {c: chance for c in uneven if _inside(place[c], place[most])
+                            and (chance := _spread(place[c], first, place[most])[0])
+                            < np.log(0.01)}:
+                most = min(finer, key=finer.get)
             out.policies[i] = replace(p, within=most, on=np.where(groups[most] < 0, np.nan, p.on))
     if not panel:  # what new people answer says who they are, but it may also respond
         busy = {*named, *treated, *(c for c in out.roles if c not in {*fixed, *out.take_up})}
