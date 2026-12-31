@@ -64,8 +64,8 @@ STARTS = 6  # that are tried within the length of a spell: one of 24 periods at 
 # begins in the middle of a month changes only half of its days. Counted in halves of a period
 MOVES = (np.arange(-10, 11, 2)[:, None],) * 3 + (np.array([[-1], [1]]),) * 3
 # Slow waves: humps at least this many positions wide, and this share of them, up to that share.
-# What comes and goes within less than a tenth of the time is no slow wave
-NARROWEST, NARROW, WIDEST, WIDER = 6.0, 0.1, 0.3, 1.4
+# What comes and goes within less than an eighth of the time is no slow wave
+NARROWEST, NARROW, WIDEST, WIDER = 6.0, 0.125, 0.3, 1.4
 FWHM = 2.3548  # width of a bell at half of its height, in standard deviations
 ROWS_INSIDE = 5  # rows that a period needs to say by itself how uncertain its average is
 TOP = 8  # one in so many shocks is drawn along a power law
