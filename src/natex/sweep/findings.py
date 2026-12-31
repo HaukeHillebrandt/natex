@@ -9,7 +9,8 @@ summarises them:
               and something says why it happens there (``Check.needed``)
 ``moderate``  at most one check failed, or nothing failed but one of these is missing
 ``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``),
-              or one failed and the result could be luck among so many questions
+              or one failed and the result could be luck among so many questions; or the answer
+              is no (``Test.clear``), and the finding says how large a change could still be
 
 "Strong" means the pattern is real, abrupt and not explained by the usual
 artefacts. Whether it is causal rests on the assumption printed with it.
@@ -40,6 +41,7 @@ from natex.sweep.designs import (
     Test,
     _align,
     count_grid,
+    count_of,
     count_tests,
     counts,
     natural,
@@ -76,8 +78,11 @@ from natex.sweep.trial import Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, capitalized, format_number, value_text
 
 GRADES = ("strong", "moderate", "weak")
+NONE = "none"  # what is printed in place of a grade when the answer is no
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE = "clear after the search", "known rule"
+CAUSAL = "This is causal if"  # how the assumption of a finding begins
+NO_CAUSE = "As an answer about cause and effect this holds if"
 # columns whose values are names, which need no "country = " in front of them
 NAMED = {
     "agency", "bank", "brand", "categorization", "category", "city", "company", "continent",
@@ -132,7 +137,10 @@ class Finding:
     def add(self, check: Check, first: bool = False) -> None:
         """One more check, made after the finding was first graded."""
         self.checks.insert(0 if first else len(self.checks), check)
-        self.grade = grade_of(self.checks, self.comparison)
+        self.regrade()
+
+    def regrade(self) -> None:
+        self.grade = grade_of(self.checks, self.comparison) if self.test.clear else "weak"
 
     @property
     def paragraph(self) -> str:
@@ -254,7 +262,7 @@ def step_name(width: float, r: Variable) -> str:
 
 def _level(v: Variable | None, x: float) -> str:
     if v is None:
-        return format_number(max(0.0, round((x / 2) ** 2 - 3 / 8, 1)))
+        return format_number(round(float(count_of(x)), 1))
     if v.kind == "binary":
         return f"{100 * min(max(x, 0.0), 1.0):.0f}%"
     return format_number(10.0**x) if v.transform == "log10" else format_number(x)
@@ -284,46 +292,140 @@ def _factors(*r: float) -> list[str]:
     return [f"{q:.2g}x" if q < 100 else f"{q:.0f}x" for q in r]
 
 
-def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
-    """(size, interval) of a jump in words."""
+@dataclass(frozen=True)
+class Told:
+    """A change in words, on the scale that a reader knows."""
+
+    left: str  # just before it, or what the comparison implies
+    right: str
+    size: str  # "3.2 higher"
+    interval: str  # "1.1 to 5.3"
+    low: str  # the two ends of the interval on their own: "1.1 lower"
+    high: str
+    beside: str = ""  # is that much? told with numbers that can be checked in the table
+
+
+def _amount(v: Variable | None, e: Effect, d: float) -> str:
+    """A difference ``d`` from the level on the left, in words."""
+    more = "higher" if d > 0 else "lower"
+    if v is None:
+        return _ratio(max(float(count_of(e.left + d)), 0.05) / max(float(count_of(e.left)), 0.05))
+    if v.kind == "binary":
+        return f"{abs(100 * d):.0f} percentage points {more}"
+    return _ratio(10.0**d) if v.transform == "log10" else f"{format_number(abs(d))} {more}"
+
+
+def _interval(v: Variable | None, e: Effect) -> str:
     lo, hi = e.ci
     if v is None:
-        n = [max(0.05, (z / 2) ** 2 - 3 / 8) for z in (e.left, e.right)]
-        return _ratio(n[1] / n[0]), ""
-    unsure = ", so maybe no change" if lo <= 0 <= hi else ""
+        base = max(float(count_of(e.left)), 0.05)
+        return " to ".join(_factors(*(float(count_of(e.left + q)) / base for q in (lo, hi))))
     if v.kind == "binary":
-        return (f"{abs(100 * e.estimate):.0f} percentage points "
-                f"{'higher' if e.estimate > 0 else 'lower'}",
-                f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points{unsure}")
+        return f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points"
     if v.transform == "log10":
-        return (_ratio(10.0**e.estimate),
-                f"{' to '.join(_factors(10.0**lo, 10.0**hi))}{unsure}")
-    return (f"{format_number(abs(e.estimate))} {'higher' if e.estimate > 0 else 'lower'}",
-            f"{format_number(lo)} to {format_number(hi)}{unsure}")
+        return " to ".join(_factors(10.0**lo, 10.0**hi))
+    return f"{format_number(lo)} to {format_number(hi)}"
 
 
-def _slope(v: Variable | None, r: Variable, s: float, window: float = np.inf) -> str:
-    """How steep a trend is, in steps that a reader can picture: per year, per 100 units.
+def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
+    """(size, interval) of a jump in words."""
+    unsure = ", so maybe no change" if e.ci[0] <= 0 <= e.ci[1] else ""
+    return _amount(v, e, e.estimate), _interval(v, e) + unsure
+
+
+def _told(v: Variable | None, e: Effect) -> Told:
+    """A jump in words."""
+    low, high = (_amount(v, e, q).replace("percentage points", "points") for q in e.ci)
+    return Told(_level(v, e.left), _level(v, e.right), *_change(v, e), low, high, _beside(v, e))
+
+
+def _beside(v: Variable | None, e: Effect) -> str:
+    """How wide is the interval? It stands next to what the table itself shows, so that everybody
+    can judge whether an answer of no says much."""
+    (lo, hi), narrow = e.ci, " and rule out more."
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        return ""
+    if v is None or v.transform == "log10":
+        a, b = (count_of(e.left + np.array([lo, hi])) / max(float(count_of(e.left)), 0.05)
+                if v is None else 10.0 ** np.array([lo, hi]))
+        return narrow if a > 1 / 2 and b < 2 else "."
+    if v.kind == "binary":
+        return narrow if lo > -e.left or hi < 1 - e.left else (
+            ". That is everything from 0% to 100%: the data cannot tell.")
+    y = v.values[np.isfinite(v.values)]
+    q1, q3 = np.quantile(y, [0.25, 0.75])
+    if q3 > q1:
+        usual, seen = q3 - q1, (f"half of all values lie between {format_number(q1)} and "
+                                f"{format_number(q3)}")
+    else:  # most rows share one value
+        usual, seen = abs(y.mean()), f"the average is {format_number(y.mean())}"
+    return (f"{narrow} For comparison: {seen}." if max(-lo, hi) <= usual else
+            f". That is a lot: {seen}.")
+
+
+def _title(t: Test, yes: str, no: str) -> str:
+    """The headline: what changes, or what kind of change was looked for and is not there."""
+    return yes if t.clear else f"No clear {no}"
+
+
+def _luck(t: Test) -> str:
+    """Why an answer is no, in numbers."""
+    alone = f"p = {t.p_value:.2g}"
+    return f"{alone} for this question alone, {t.q_value:.2g} when all that were asked count" \
+        if t.p_value <= t.level else alone
+
+
+def _answer(t: Test, e: Effect, told: Told, yes: str, no: str, what: str) -> str:
+    """The sentences with the numbers. ``yes`` holds the size and its interval. ``no`` only names
+    both levels: what is worth knowing then is how large a change the data still allow."""
+    if t.clear:
+        return yes
+    allowed = f"The data allow anything from {told.low} to {told.high}{told.beside or '.'}" \
+        if np.isfinite(e.ci).all() else "The data are too few to say how large a change could be."
+    return f"{no}: no clear {what} ({_luck(t)}). {allowed}"
+
+
+def _pace(r: Variable, window: float = np.inf) -> tuple[float, str]:
+    """(step, words) in which a reader can picture a trend: per year, per 100 units.
 
     A trend that was measured within ``window`` is not told for a longer stretch."""
     if r.kind == "time":
         yearly = r.transform == "date" or "year" in r.key.lower()
-        per = "per year" if yearly else f"per {r.key}"
-    elif r.transform == "log10":
-        per = f"per tenfold increase in {r.key}"
-    else:
-        x = r.values[np.isfinite(r.values)]
-        spread = float(np.subtract(*np.quantile(x, [0.75, 0.25]))) if x.size else 0.0
-        spread = min(spread, window) if window > 0 else spread
-        step = 10.0 ** np.floor(np.log10(spread)) if spread > 0 else 1.0
-        many = "unit" if step == 1 else f"{format_number(step)} units"
-        per = f"per {many if step >= 1 else format_number(step)} of {r.key}"
-        s *= step
+        return 1.0, "per year" if yearly else f"per {r.key}"
+    if r.transform == "log10":
+        return 1.0, f"per tenfold increase in {r.key}"
+    x = r.values[np.isfinite(r.values)]
+    spread = float(np.subtract(*np.quantile(x, [0.75, 0.25]))) if x.size else 0.0
+    spread = min(spread, window) if window > 0 else spread
+    step = 10.0 ** np.floor(np.log10(spread)) if spread > 0 else 1.0
+    many = "unit" if step == 1 else f"{format_number(step)} units"
+    return step, f"per {many if step >= 1 else format_number(step)} of {r.key}"
+
+
+def _steepness(v: Variable | None, s: float) -> str:
+    """How much ``v`` changes per step."""
     if v is not None and v.transform == "log10":
-        return f"{_factors(10.0**s)[0]} {per}"
+        return _factors(10.0**s)[0]
     if v is not None and v.kind == "binary":
-        return f"{_signed(100 * s, '.1f')} points {per}"
-    return f"{'+' if s >= 0 else ''}{format_number(s)} {per}"
+        return f"{_signed(100 * s, '.1f')} points"
+    return f"{'+' if s >= 0 else ''}{format_number(s)}"
+
+
+def _slope(v: Variable | None, r: Variable, s: float, window: float = np.inf) -> str:
+    """How steep a trend is, in steps that a reader can picture."""
+    step, per = _pace(r, window)
+    return f"{_steepness(v, s * step)} {per}"
+
+
+def _told_bend(v: Variable | None, r: Variable, e: Effect, window: float = np.inf) -> Told:
+    """A change of slope in words. The interval says how steep the second slope can be, given
+    the first: a reader can compare two slopes, but not the difference of two growth rates."""
+    step, per = _pace(r, window)
+    left, right, low, high = (_steepness(v, s * step) for s in (
+        e.left, e.right, e.left + e.ci[0], e.left + e.ci[1]))
+    then = "afterwards" if r.kind == "time" else "above it"
+    return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}",
+                f"{low} to {high}", low, f"{high} {per} {then}")
 
 
 # ---------------------------------------------------------------------------------------
@@ -357,7 +459,7 @@ def in_step(f: Finding, other: str) -> None:
         if c.name == "sharp" and c.passed is False:
             f.checks[i] = replace(c, passed=None, decisive=False, needed=True, detail=(
                 f"{c.detail}, but {other} jumps at the same place, which no curve describes"))
-    f.grade = grade_of(f.checks, f.comparison)
+    f.regrade()
 
 
 def _window(estimates: dict[float, float], stable: bool) -> Check:
@@ -420,6 +522,9 @@ def known_rule(why: str | None, perhaps: str | None = None) -> Check:
 
 def after_search(t: Test) -> Check:
     """Clear enough for one of very many questions? (false-discovery rate)"""
+    if not t.clear:
+        return Check(SEARCHED, False, f"no: chance alone does as much too often ({_luck(t)})",
+                     needed=True)
     clear = t.q_value <= CLEAR
     return Check(SEARCHED, True if clear else None,
                  f"clear even after correcting for every question asked (q = {t.q_value:.2g})"
@@ -553,6 +658,14 @@ def examine(
     the outcome to find that place. Another outcome that bends there is no such reason, and
     neither is a column that switches there: "over 50" may be a mere name for the upper half.
     """
+    found = _by_design(table, test, rng, rule)
+    if not test.clear:  # the checks ask what else could explain a change: there is none
+        found.grade = "weak"
+        found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
+    return found
+
+
+def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool) -> Finding:
     r = table[test.running]
     if test.design == "policy":
         return _policy(table, test, r, rng)
@@ -631,26 +744,30 @@ def _along(
     if t.kind == "jump" and not alone:
         checks += _by_definition(v, x, c, h)
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
-    at, rows = cut_words(r, t), table.rows_are
-    size, interval = _change(v, e)
+    at, rows, the = cut_words(r, t), table.rows_are, _the(v, table.rows_are)
     where = f"in {at}" if timed else f"at {r.key} = {at}"
+    first, second = ("before", "after") if timed else ("below", "above that point")
     if t.kind == "jump":
-        headline = f"A {_jump(e)} in {_the(v, rows)} {where}"
-        side = ("just before", "just after") if timed else ("just below", "just above")
-        sentence = (f"{capitalized(_average(v, rows))} goes from {_level(v, e.left)} {side[0]} to "
-                    f"{_level(v, e.right)} {side[1]} {'' if timed else 'that point ' }"
-                    f"({size}; 95% interval {interval}).")
+        told, average = _told(v, e), capitalized(_average(v, rows))
+        headline = _title(t, f"A {_jump(e)} in {the} {where}", f"jump in {the} {where}")
+        sentence = _answer(
+            t, e, told, f"{average} goes from {told.left} just {first} to {told.right} just "
+            f"{second} ({told.size}; 95% interval {told.interval}).",
+            f"{average} is {told.left} just {first} and {told.right} just {second}", "jump")
     else:
-        headline = f"The trend in {_the(v, rows)} bends {_bend(e)} {where}"
-        sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left, h)} to "
-                    f"{_slope(v, r, e.right, h)}.")
-    if not alone:
+        told = _told_bend(v, r, e, h)
+        headline = _title(t, f"The trend in {the} bends {_bend(e)} {where}",
+                          f"bend in the trend of {the} {where}")
+        sentence = _answer(
+            t, e, told, f"The slope of {the} changes from {told.left} to {told.right}.",
+            f"The slope of {the} is {told.left} {first} and {told.right} {second}", "bend")
+    if not alone and t.clear:
         sentence += _for_whom(table, t, r, v, h, rng)
     sentence += season_words(v.season)
     assumption = (
-        "This is causal if nothing else changed at that moment; there is no comparison group."
+        f"{CAUSAL} nothing else changed at that moment; there is no comparison group."
         if timed else
-        f"This is causal if {rows} just below and just above that point would otherwise be alike."
+        f"{CAUSAL} {rows} just below and just above that point would otherwise be alike."
     )
     # the periods of one series are neighbours in time, not two groups that can be compared
     alike = not timed and table.series in (None, r.key)
@@ -815,19 +932,24 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         right = whole.line[t.kind == "kink"] + whole.estimate
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
-    size, interval = _change(v, e)
+    the, not_here = _the(v, rows), f"{who(g)} {where}, compared with the others"
     if t.kind == "jump":
-        headline = f"A {_jump(e)} in {_the(v, rows)} for {who(g)} {where}, but not for the others"
-        sentence = (f"From {at} on, {_average(v, rows)} for {g.key} is {_level(v, e.right)} "
-                    f"instead of the {_level(v, e.left)} that all other {rows} imply ({size}; "
-                    f"95% interval {interval}).")
+        told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {g.key}"
+        headline = _title(t, f"A {_jump(e)} in {the} for {who(g)} {where}, but not for the others",
+                          f"jump in {the} for {not_here}")
+        sentence = _answer(
+            t, e, told, f"{average} is {told.right} instead of the {told.left} that all other "
+            f"{rows} imply ({told.size}; 95% interval {told.interval}).",
+            f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
     else:
-        headline = (f"The trend in {_the(v, rows)} for {who(g)} bends {_bend(e)} {where}, but not "
-                    "for the others")
-        sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
-                    f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
-                    f"other {rows} imply.")
-    if together:
+        told, slope = _told_bend(v, r, e), f"After {at} the slope of {the} for {g.key}"
+        headline = _title(t, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, but not "
+                          "for the others", f"bend in the trend of {the} for {not_here}")
+        sentence = _answer(
+            t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
+            f"{rows} imply.",
+            f"{slope} is {told.right}, and all other {rows} imply {told.left}", "bend")
+    if together and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
                     f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
@@ -836,7 +958,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
-                   f"This is causal if {who(g)} would otherwise have kept {path}.",
+                   f"{CAUSAL} {who(g)} would otherwise have kept {path}.",
                    comparison=not drifting,
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
@@ -847,6 +969,13 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
 def _subset(s: GroupSeries, m: np.ndarray) -> GroupSeries:
     return replace(s, **{k: getattr(s, k)[m] for k in (
         "center", "start", "end", "treated", "control", "n_treated", "n_control")})
+
+
+def _in_rows(e: Effect, level: float) -> Effect:
+    """Slopes of a count in rows per unit of time, near ``level`` on the scale of ``counts``."""
+    each = max(level, 0.0) / 2  # how many rows one step on that scale is
+    return replace(e, estimate=each * e.estimate, se=each * e.se, left=each * e.left,
+                   right=each * e.right, ci=(each * e.ci[0], each * e.ci[1]))
 
 
 def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
@@ -881,17 +1010,23 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     up = e.estimate > 0
     where = f"in {at}" if timed else f"at {r.key} = {at}"
     if t.kind == "jump":
-        headline = f"The number of {who} {'jumps' if up else 'drops'} {where}"
-        sentence = (f"There are {_level(None, e.left)} {who} {unit} just "
-                    f"{'before' if timed else 'below'} and {_level(None, e.right)} just "
-                    f"{'after' if timed else 'above'} ({_change(None, e)[0]}).")
+        told = _told(None, e)
+        headline = _title(t, f"The number of {who} {'jumps' if up else 'drops'} {where}",
+                          f"jump in the number of {who} {where}")
+        seen = (f"There are {told.left} {who} {unit} just {'before' if timed else 'below'} and "
+                f"{told.right} just {'after' if timed else 'above'}")
+        sentence = _answer(t, e, told, f"{seen} ({told.size}).", seen, "jump")
     else:
-        headline = f"The number of {who} starts to {'rise' if up else 'fall'} faster {where}"
-        sentence = (f"The trend in the number of {who} {unit} turns {'up' if up else 'down'} "
-                    f"{where}.")
+        told = _told_bend(None, r, _in_rows(e, fit.lines[0][0]))
+        headline = _title(t, f"The number of {who} starts to {'rise' if up else 'fall'} faster "
+                          f"{where}", f"bend in the number of {who} {where}")
+        sentence = _answer(
+            t, e, told, f"The trend in the number of {who} {unit} turns {'up' if up else 'down'} "
+            f"{where}.", f"The number of {who} {unit} changes by {told.left} before and by "
+            f"{told.right} after", "bend")
     sentence += season_words(season)
     assumption = (
-        "This is causal if nothing else changed at that moment; there is no comparison group."
+        f"{CAUSAL} nothing else changed at that moment; there is no comparison group."
         if timed else
         f"{capitalized(rows)} pile up on one side of a point when someone responds to it, or when "
         "values are rounded."
@@ -906,15 +1041,22 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
 COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special
 
 
+def _rows_there(e: ExcessMass, rows: str, show=value_text) -> str:
+    first, last = (show(v) for v in e.place)
+    return (f"{e.rows:,.0f} {rows} "
+            f"{f'are at {first}' if first == last else f'lie from {first} to {last}'}"
+            f", where a smooth curve through the rest predicts {e.usual:,.0f}")
+
+
+def _more_rows(n: float) -> str:
+    return f"{abs(n):,.0f} {'more' if n >= 0 else 'fewer'}"
+
+
 def pile_words(e: ExcessMass, rows: str = "rows", show=value_text) -> tuple[str, str]:
     """(what was counted, what it was compared with) in plain words."""
     first, last = (show(v) for v in e.place)
-    counted = (
-        f"{e.rows:,.0f} {rows} "
-        f"{f'are at {first}' if first == last else f'lie from {first} to {last}'}"
-        f", where a smooth curve through the rest predicts {e.usual:,.0f} ({abs(e.excess):,.0f} "
-        f"{'more' if e.excess >= 0 else 'fewer'}; 95% interval {e.ci[0]:+,.0f} to "
-        f"{e.ci[1]:+,.0f})")
+    counted = (f"{_rows_there(e, rows, show)} ({_more_rows(e.excess)}; 95% interval "
+               f"{e.ci[0]:+,.0f} to {e.ci[1]:+,.0f})")
     if first != last and np.isfinite(e.round_step if e.p_value > 0.05 else e.pile):
         counted += f", most of the extra ones at exactly {show(e.pile)}"
     said = []
@@ -959,14 +1101,18 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         [True, True, False], [True, True, True], [False, True, True])
     where = "at" if mostly_there else {
         "below": "just below", "above": "just above", "both sides": "around"}[e.side]
-    headline = f"{capitalized(rows)} pile up {where} {r.key} = {cut_words(r, t)}"
+    headline = _title(t, f"{capitalized(rows)} pile up {where} {r.key} = {cut_words(r, t)}",
+                      f"pile of {rows} at {r.key} = {cut_words(r, t)}")
+    eff = Effect(e.excess, e.se, e.ci, e.usual, e.rows, bandwidth=(e.window[1] - e.window[0]) / 2)
+    low, high = map(_more_rows, e.ci)
+    sentence = _answer(
+        t, eff, Told("", "", "", "", low, high), f"{counted}. That is {e.share:.1%} of all {rows} "
+        "more than expected.", _rows_there(e, rows), "pile")
     assumption = (
         f"{capitalized(rows)} pile up at a limit when somebody gains from staying on one side of "
         "it. They also do where values are rounded or come in standard sizes.")
     return Finding(
-        t, Effect(e.excess, e.se, e.ci, e.usual, e.rows, bandwidth=(e.window[1] - e.window[0]) / 2),
-        checks, grade_of(checks, comparison=True), headline, f"{counted}. That is {e.share:.1%} "
-        f"of all {rows} more than expected.", assumption,
+        t, eff, checks, grade_of(checks, comparison=True), headline, sentence, assumption,
         evidence={"pile": dict(column=r.key, threshold=at, edges=e.edges, observed=e.observed,
                                expected=e.expected, window=e.window),
                   "one side": not mostly_there and e.side != "both sides"})
@@ -1039,15 +1185,16 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     ]
     m = e.means
     eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))
-    size, interval = _change(v, eff)
-    when = _later(late)
+    told, when = _told(v, eff), _later(late)
+    seen = f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {told.right}"
+    there = f"in {_the(v, rows_are)} for {who(g)} {when}, compared with the others"
     return Finding(
         t, eff, checks, grade_of(checks, comparison=False),
-        f"A {_jump(eff)} in {_the(v, rows_are)} for {who(g)} {when}, compared with the others",
-        f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {_level(v, eff.right)} "
-        f"instead of the {_level(v, eff.left)} that the change among the others implies ({size}; "
-        f"95% interval {interval}).",
-        f"This is causal if {who(g)} and the others would otherwise have changed alike, which "
+        _title(t, f"A {_jump(eff)} {there}", f"jump {there}"),
+        _answer(t, eff, told, f"{seen} instead of the {told.left} that the change among the "
+                f"others implies ({told.size}; 95% interval {told.interval}).",
+                f"{seen}, and the change among the others implies {told.left}", "jump"),
+        f"{CAUSAL} {who(g)} and the others would otherwise have changed alike, which "
         "two periods cannot show." + (
             "" if late.after or late.transform == "ended" or table.of_kind("time") else
             f" {late.key} is taken for the later period."),
@@ -1095,17 +1242,20 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         _size(c.ci),
     ]
     eff = Effect(c.estimate, c.se, c.ci, *c.means)
-    size, interval = _change(v, eff)
     rows_are, way = table.rows_are, "rise" if c.estimate > 0 else "fall"
+    told = _told(v, eff)
     versus = f" instead of {arms.other}" if arms.other else ""
     without = f"with {arms.column} = {arms.other}" if arms.other else "without"
-    told = (f"with {arms.on.key}, {_average(v, rows_are)} is {_level(v, eff.right)} instead of "
-            f"{_level(v, eff.left)} {without} ({size}; 95% interval {interval})")
+    seen = f"with {arms.on.key}, {_average(v, rows_are)} is {told.right}"
+    here = f"in {_the(v, rows_are)} from {arms.on.key}{versus}"
     if c.paired:
         d = c.differences * np.sign(c.estimate)
         more = "higher" if c.estimate > 0 else "lower"
-        sentence = (f"Each {arms.block} is compared with itself: {told}. It is {more} for "
-                    f"{(d > 0).sum()} of {c.units}.")
+        itself = f"Each {arms.block} is compared with itself: {seen}"
+        sentence = _answer(
+            t, eff, told, f"{itself} instead of {told.left} {without} ({told.size}; 95% interval "
+            f"{told.interval}). It is {more} for {(d > 0).sum()} of {c.units}.",
+            f"{itself}, and {told.left} {without}", "change")
         assumption = (f"This is causal if the two differ in nothing but {arms.column}, which a "
                       "reader said was set on purpose. No table can show that.")
     else:
@@ -1115,13 +1265,15 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
                      "these are compared")
         elif arms.block:
             among += f", always within the same {arms.block}"
-        sentence = f"{capitalized(told)}: {among}."
-        assumption = (f"This is causal if {arms.column} was drawn by lot, or as good as that: a "
+        sentence = _answer(
+            t, eff, told, f"{capitalized(seen)} instead of {told.left} {without} ({told.size}; 95% "
+            f"interval {told.interval}): {among}.",
+            f"{capitalized(seen)}, and {told.left} {without} ({among})", "change")
+        assumption = (f"{CAUSAL} {arms.column} was drawn by lot, or as good as that: a "
                       f"reader said so, and no table can show it. If {v.source} was fixed before, "
                       "it is no effect, but an uneven draw.")
     return Finding(t, eff, checks, grade_of(checks, comparison=True),
-                   f"A {way} in {_the(v, rows_are)} from {arms.on.key}{versus}", sentence,
-                   assumption,
+                   _title(t, f"A {way} {here}", f"change {here}"), sentence, assumption,
                    evidence={"placebo": c.placebo, "trial": c, "arms": arms,
                              "beside": ("drawn again at random", "The same difference by luck")})
 
@@ -1216,28 +1368,33 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         after &= e.trajectories["time"] < end[-1]
     actual = float(np.nanmean(e.trajectories["treated"][after]))
     eff = Effect(e.estimate, e.se, e.ci, actual - e.estimate, actual)
-    size, interval = _change(v, eff)
+    told, way = _told(v, eff), "rise" if e.estimate > 0 else "fall"
     n = e.n_treated + e.n_control
     first = r.show(float(e.trajectories["adoption"][0]))
     rows = table.rows_are
     what, turns = policy_words(policy)
     others = "it" if t.within is None else (
         f"it {same_place(t.within, np.unique(place[place >= 0]).size)}")
-    headline = f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {what} {turns}"
-    sentence = (f"{capitalized(what)} {turns} in {e.n_treated} of {n} units ({t.unit}), first in "
-                f"{first}. Afterwards {_average(v, rows)} is {size} there than the units without "
-                f"{others} imply (95% interval {interval}).")
+    when, then = f"once {what} {turns}", "Afterwards"
+    where = f"{turns} in {e.n_treated} of {n} units ({t.unit}), first in {first}"
     if passing:
         state = "suspended" if policy.transform == "ended" else "in force"
         times, same = e.trajectories["time"], np.unique(e.trajectories["adoption"]).size == 1
         to = r.show(float(times[times < end[-1]][-1]))
         span = f"for a while, first in {first}" if not same or end[0] != end[-1] else (
             f"in {first}" if to == first else f"from {first} to {to}")
-        headline = f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} while {what} is {state}"
-        sentence = (f"{capitalized(what)} is {state} in {e.n_treated} of {n} units ({t.unit}) "
-                    f"{span}. During that time {_average(v, rows)} is {size} there than the units "
-                    f"without {others} imply (95% interval {interval}).")
+        when, then = f"while {what} is {state}", "During that time"
+        where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {span}"
+    average, where = _average(v, rows), f"{capitalized(what)} {where}."
+    headline = _title(t, f"A {way} in {_the(v, rows)} {when}", f"change in {_the(v, rows)} {when}")
+    sentence = _answer(
+        t, eff, told, f"{where} {then} {average} is {told.size} there than the units without "
+        f"{others} imply (95% interval {told.interval}).",
+        f"{capitalized(when)}, {average} there is {told.right}, and the units without {others} "
+        f"imply {told.left}", "change")
+    if not t.clear:  # the answer comes first
+        sentence += f" {where}"
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
-                   "This is causal if the adopting units would otherwise have moved in parallel "
-                   "with the others.",
+                   f"{CAUSAL} the adopting units would otherwise have moved in parallel with the "
+                   "others.",
                    evidence={"placebo": e.placebo, "adoption": e})

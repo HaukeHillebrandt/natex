@@ -57,6 +57,7 @@ AXIS = 10  # distinct values a variable needs before a break along it can be sea
 ROWS_NEEDED = {"rd": 40}  # complete rows, when not 20: two curves through a cloud, not a series
 SHORT = 3  # periods a policy panel needs
 NATURAL = ("zero", "one half")  # thresholds that no data had to show
+LEVEL = 0.05  # share of false alarms that is allowed, unless a run says otherwise
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,12 @@ class Test:
     reason: str | None
     q_value: float = float("nan")
     within: str | None = None  # units are only compared with others of the same value of it
+    level: float = LEVEL  # up to this q-value (or p-value) the answer is yes
+
+    @property
+    def clear(self) -> bool:
+        """Is the answer yes? Else chance does as much too often, given all that was asked."""
+        return bool((self.q_value if np.isfinite(self.q_value) else self.p_value) <= self.level)
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -626,6 +633,11 @@ def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
         at = np.minimum(np.searchsorted(edges, x[inside], side="right") - 1, edges.size - 2)
         c = np.bincount(np.unique(np.c_[unit[inside], at], axis=0)[:, 1], minlength=edges.size - 1)
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
+
+
+def count_of(z):
+    """How many rows stand behind a value on the scale of :func:`counts`."""
+    return np.maximum((np.maximum(z, 0.0) / 2.0) ** 2 - 3.0 / 8.0, 0.0)
 
 
 def without_season(r: Variable, edges: np.ndarray, z: np.ndarray, *,

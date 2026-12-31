@@ -449,8 +449,8 @@ def sweep(
             raise typer.Exit(code=2) from None
         results.append(res)
         typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
-                   f"{len(res.findings)} findings")
-        _echo_findings((found.grade, found.headline) for found in res.findings)
+                   f"{len(res.found)} findings")
+        _echo_findings((f.grade if f.test.clear else "none", f.headline) for f in res.findings)
     if not results:
         raise typer.Exit(code=2)
     page = write_report(results, out, failed=failed, workers=workers)

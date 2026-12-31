@@ -40,6 +40,7 @@ from natex.jsonutil import jsonable
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import (
+    LEVEL,
     NATURAL,
     Job,
     Relations,
@@ -101,6 +102,11 @@ class SweepResult:
         """How many questions the data could answer."""
         return int(self.tests["p_value"].notna().sum()) if len(self.tests) else 0
 
+    @property
+    def found(self) -> list[Finding]:
+        """The findings that say yes. The others are answers of no, which a run lists on request."""
+        return [f for f in self.findings if f.test.clear]
+
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``."""
         out = Path(folder)
@@ -121,7 +127,8 @@ class SweepResult:
     @staticmethod
     def describe(f: Finding) -> dict:
         return {
-            "headline": f.headline, "grade": f.grade, "sentence": f.sentence,
+            "headline": f.headline, "clear": f.test.clear, "grade": f.grade,
+            "sentence": f.sentence,
             "assumption": f.assumption, "also": f.also, "test": asdict(f.test),
             "effect": asdict(f.effect), "checks": [asdict(c) for c in f.checks],
         }
@@ -185,8 +192,9 @@ def _run(table, jobs: list[Job], rng, replicas: int, workers: int) -> list[Test]
 # ---------------------------------------------------------------------------------------
 
 
-def _with_q(tests: list[Test], family) -> list[Test]:
-    """Attach q-values, corrected within each family of questions, designs sharing equally."""
+def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
+    """Attach q-values, corrected within each family of questions, designs sharing equally, and
+    the ``level`` up to which they count as a yes."""
     names = np.array([family(t) for t in tests], dtype=object)
     designs = np.array([t.design for t in tests], dtype=str)
     p = np.array([t.p_value for t in tests], dtype=float)
@@ -194,7 +202,7 @@ def _with_q(tests: list[Test], family) -> list[Test]:
     for f in set(names.tolist()):
         m = names == f
         q[m] = benjamini_hochberg(p[m], designs[m])
-    return [replace(t, q_value=float(v)) for t, v in zip(tests, q)]
+    return [replace(t, q_value=float(v), level=level) for t, v in zip(tests, q)]
 
 
 def _one_break_per_series(hits: list[Test], known: list[Test]) -> tuple[list[Test], int]:
@@ -259,6 +267,23 @@ def _events(hits: list[Test]) -> list[Event]:
         else:
             home.members.append(t)
     return events
+
+
+def _question(t: Test) -> tuple:
+    return t.design, t.running, t.group, t.target, t.label
+
+
+def _answers_of_no(tests: list[Test], events: list[Event]) -> list[Event]:
+    """The places at which something was asked and nothing is there, unless one of the ``events``
+    answers the same question: a series that jumps need not bend as well.
+
+    Nobody has to ask further about them, so nothing is looked up, renamed or merged for them."""
+    said = {_question(t) for e in events for t in e.members}
+    best: dict[tuple, Test] = {}
+    for t in sorted((t for t in tests if np.isfinite(t.p_value)), key=lambda t: t.p_value):
+        if not t.clear and _question(t) not in said:
+            best.setdefault(_question(t), t)
+    return _events(list(best.values()))
 
 
 def _rule_points(rel: Relations) -> dict[tuple[str, float], tuple[str, ...]]:
@@ -510,7 +535,9 @@ def sweep(
         a placebo, or ``"effort within model"`` for models run at two settings. Their effect on
         every other column is measured (:mod:`natex.sweep.trial`).
     search : False tests only the cutoffs of ``at``, and nothing else.
-    fdr : expected share of false alarms among the reported breaks.
+    fdr : expected share of false alarms among the reported breaks. With 1 every answer is
+        listed, also those that say no and tell how large a change could still be; at 5% it
+        then says yes. That is meant for a few questions named in advance.
     workers : processes; the result does not depend on it.
     units : what the numeric columns are when each of them is one unit ("state"), as in
         "Year, Ohio, Iowa, Utah, ..."; every unit is then compared with the others.
@@ -550,35 +577,40 @@ def sweep(
                      "10 distinct values, and a second column")
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
 
+    level = LEVEL if fdr >= 1 else fdr
     along = [d for d in ("rd", "its", "density") if designs is None or d in designs]
     points = _rule_points(rel) if search else {}
     steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
     ruled = _with_q(_run(table, plan(table, at=steps, **{**limits, "designs": along}),
                          rng, replicas, workers),
-                    lambda t: "rows" if t.design == "density" else "rule")
+                    lambda t: "rows" if t.design == "density" else "rule", level)
     named = _with_q(_run(table, plan(table, at=known, **limits), rng, replicas, workers),
-                    lambda t: "known") if known else []
+                    lambda t: "known", level) if known else []
     natural = [p for p in natural_points(table, rel) if running is None or p[0] in running] \
         if search else []
     signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
-                    lambda t: "natural") if natural else []
+                    lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: t.design if t.design in ("policy", "trial") else "search")
+                       lambda t: t.design if t.design in ("policy", "trial") else "search", level)
+
     def held(tests: list[Test]) -> list[Test]:
         off = _elsewhere(tests, searched)
-        hits = [t for i, t in enumerate(tests) if t.q_value <= fdr and i not in off]
+        hits = [t for i, t in enumerate(tests) if t.clear and i not in off]
         return [t for t in hits if not _told_by_a_pile(t, hits)]
+
+    def rule_at(t: Test) -> tuple[str, ...]:
+        mine = [k for k in points if k[0] == t.running]
+        return points[min(mine, key=lambda k: abs(k[1] - t.cutoff))]
 
     events = _events(held(ruled))
     for e in events:
-        mine = [k for k in points if k[0] == e.lead.running]
-        e.rule = points[min(mine, key=lambda k: abs(k[1] - e.lead.cutoff))]
+        e.rule = rule_at(e.lead)
     for e in _events(held(named)):
         e.given = e.lead.label
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
-    clear = [t for t in searched if t.q_value <= fdr]
+    clear = [t for t in searched if t.clear]
     hits, shadows = _one_break_per_series([t for t in clear if not _told_by_a_pile(t, clear)],
                                           [t for e in events for t in e.members])
     events += _events(hits)
@@ -589,6 +621,10 @@ def sweep(
         notes.append(f"{len(events)} separate places with a break; followed up the "
                      f"{max_findings} clearest (all of them are in tests.csv)")
         events = sorted(events, key=lambda e: e.lead.p_value)[:max_findings]
+    quiet = _answers_of_no([*ruled, *named, *signs, *searched], events) if fdr >= 1 else []
+    for e in quiet:
+        e.rule = rule_at(e.lead) if any(t is e.lead for t in ruled) else ()
+        e.given = e.lead.label if any(t is e.lead for t in named) else ""
 
     # what else changes at a cutoff that was found from one column?
     follow, owner = [], []
@@ -604,10 +640,10 @@ def sweep(
                 if rest:
                     follow.append(replace(j, targets=rest))
                     owner.append(e)
-    linked = _with_q(_run(table, follow, rng, replicas, workers), lambda t: "linked")
+    linked = _with_q(_run(table, follow, rng, replicas, workers), lambda t: "linked", level)
     by_place = {(j.design, j.running, j.group, j.label): e for j, e in zip(follow, owner)}
     for t in linked:
-        if t.q_value <= fdr:
+        if t.clear:
             by_place[(t.design, t.running, t.group, t.label)].members.append(t)
 
     events = _who_moved(table, events, rng)
@@ -619,6 +655,7 @@ def sweep(
     if shadowed:
         notes.append(f"{shadowed} breaks are a finding seen from the other side (the remaining "
                      "groups, a part of the group, or the total) and are only listed in tests.csv")
+    events += quiet
     findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
                                max_findings, notes, targets)
     tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
@@ -690,7 +727,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             if t.design == "rd" and table.series is None:
                 there = [o for o in tests if (o.design, o.running) == ("rd", t.running)
                          and o.cutoff == e.lead.cutoff]
-                changed = dict.fromkeys(table[m.target].source for m in e.members)
+                changed = dict.fromkeys(table[m.target].source for m in e.members if m.clear)
                 result.add(other_columns(table, t, there, changed))
             done.append(((e, t), result))
     findings = []
@@ -699,7 +736,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if not mine:
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
-        switch = next((f for f in mine if switches(table, f)), None)
+        switch = next((f for f in mine if f.test.clear and switches(table, f)), None)
         if switch is not None and one_sided(table, switch):
             words = switch_words(table, switch).removeprefix("That is ").removesuffix(".")
             for f in mine:  # perhaps a rule that some rows do not follow
@@ -726,7 +763,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             lead.sentence = f"{lead.sentence} That is the point named in advance: {e.given}."
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
-    return sorted(findings, key=lambda f: (GRADES.index(f.grade), f.test.p_value))[:most]
+    return sorted(findings, key=lambda f: (not f.test.clear, GRADES.index(f.grade),
+                                           f.test.p_value))[:most]
 
 
 def _schedules(rel: Relations, e: Event) -> list[str]:
@@ -773,7 +811,7 @@ def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
         out.append(f"the same break within {', '.join(names[:4])}"
                    + (f" and {len(names) - 4} more" if len(names) > 4 else ""))
     told = {f.test.target for f in (lead, *rest, switch) if f is not None}
-    more = [t.target for t in e.members if t.target not in told]
+    more = [t.target for t in e.members if t.clear and t.target not in told]
     names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k
                                for k in more))
     if names:
