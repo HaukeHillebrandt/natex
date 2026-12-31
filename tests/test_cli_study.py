@@ -305,6 +305,26 @@ def test_discover_plan_scans_the_full_role_space_and_reports_effects_by_outcome(
     assert any(c["summary"]["effects_by_outcome"] for c in scanned)
 
 
+def test_discover_plan_takes_the_options_of_the_policy_search(tmp_path):
+    """--windows, --restarts, --bins, --degree and --method were ignored without a word."""
+    rng = np.random.default_rng(0)
+    state, year = np.repeat(np.arange(12), 12), np.tile(np.arange(2000, 2012), 12)
+    law = ((state < 4) & (year >= 2006)) * 1
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year, "law": law,
+                  "sales": rng.normal(size=144) + 3 * law}).to_csv(tmp_path / "law.csv", index=False)
+    run = ["--out", str(tmp_path / "study")]
+    assert runner.invoke(app, ["study", str(tmp_path / "law.csv"), *run]).exit_code == 0
+    res = runner.invoke(app, [
+        "discover", str(tmp_path / "law.csv"), "--plan", str(tmp_path / "study/intake_report.json"),
+        "--design", "did", "--q", "9", "--windows", "3,5", "--restarts", "2", "--bins", "3",
+        "--degree", "2", "--method", "greedy", "--max-configs", "1", "--out", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    report = json.loads((tmp_path / "discover_report.json").read_text())
+    said = {"windows": [3, 5], "restarts": 2, "bins": 3, "degree": 2, "method": "greedy"}
+    assert report["searched"]["budget"].items() >= said.items()
+    assert report["configs"][0]["summary"]["searched_windows"] == [3, 5]
+
+
 def test_plan_mode_says_what_a_table_without_a_treatment_lacks(tmp_path):
     """"candidate index 0 out of range for 0 ranked candidates" helped nobody."""
     csv, out = tmp_path / "t.csv", tmp_path / "out"

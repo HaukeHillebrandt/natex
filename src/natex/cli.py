@@ -451,6 +451,10 @@ def sweep(
     typer.echo(f"report: {page}")
 
 
+def _widths(windows: str | None) -> tuple[float, ...] | None:
+    return tuple(float(w) for w in windows.split(",")) if windows else None
+
+
 def _discover_plan(
     ctx: typer.Context,
     *,
@@ -462,10 +466,7 @@ def _discover_plan(
     workdir: Path | None,
     max_configs: int | None,
     design: str,
-    k: int,
-    q: int,
-    coarse: bool,
-    n_coarse: int,
+    settings: dict,
     seed: int,
     out: Path,
     fallback_inference: str | None = None,
@@ -476,8 +477,8 @@ def _discover_plan(
     csv (or the report's recorded source), and runs :func:`natex.discover`
     with the report's search plan: ranked candidates first, exhaustive
     remainder still, every budget cut listed as ``skipped_budget``. Budget =
-    plan hints overridden by CLI options the user explicitly passed
-    (k/q/coarse/n-coarse) plus ``--max-configs``. Exits 1 when no
+    plan hints overridden by those of the CLI options ``settings`` that the user
+    explicitly passed, plus ``--max-configs``. Exits 1 when no
     configuration scanned successfully.
     """
 
@@ -521,10 +522,7 @@ def _discover_plan(
         model if given("model") else None,  # bare --model default is the did scan model
         workdir if workdir is not None else out / "guidance",
     )
-    budget: dict = {}
-    for key, value in (("k", k), ("q", q), ("coarse", coarse), ("n_coarse", n_coarse)):
-        if given(key):
-            budget[key] = value
+    budget = {key: value for key, value in settings.items() if given(key)}
     if max_configs is not None:
         budget["max_configs"] = max_configs
     if fallback_inference is not None:
@@ -728,8 +726,9 @@ def discover(
         _discover_plan(
             ctx, csv=csv, plan=plan, prep_plan=prep_plan, backend=backend,
             model=model, workdir=workdir, max_configs=max_configs, design=design,
-            k=k, q=q, coarse=coarse, n_coarse=n_coarse, seed=seed, out=out,
-            fallback_inference=fallback,
+            settings=dict(k=k, q=q, coarse=coarse, n_coarse=n_coarse, degree=degree, bins=bins,
+                          windows=_widths(windows), restarts=restarts, method=method),
+            seed=seed, out=out, fallback_inference=fallback,
         )
         return
     if prep_plan is not None:
@@ -1554,7 +1553,6 @@ def _discover_did(
         time=time, unit=unit,
     )
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
-    window_grid = tuple(float(w) for w in windows.split(",")) if windows else None
     rng = np.random.default_rng(seed)
     panel = build_panel(ds, bins=bins)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's
@@ -1563,7 +1561,7 @@ def _discover_did(
     # an explicit --model bernoulli still raises inside suddds_scan.
     model = resolve_default_model(model, method)
     res = suddds_scan(
-        ds, windows=window_grid, restarts=restarts, model=model, method=method,
+        ds, windows=_widths(windows), restarts=restarts, model=model, method=method,
         bins=bins, degree=degree, rng=rng, panel=panel,
     )
     if not res.discoveries:
