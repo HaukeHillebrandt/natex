@@ -24,6 +24,7 @@ import pandas as pd
 from scipy import stats
 
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
+from natex.rdd.roles import one_measure
 from natex.rdd.search import ALPHA, Boundary
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
@@ -351,8 +352,8 @@ def _repeats(d: Design, better: Design) -> str | None:
             if name in results:
                 return (f"{name} itself changes at {better.where}, so it is a result of "
                         f"{d.treatment} or of its rule and does not decide about it")
-    if len(d.running) > len(better.running):
-        x, z = d.boundary.position, better.boundary.position
+    x, z = d.boundary.position, better.boundary.position
+    if len(d.running) > len(better.running) or one_measure(z, x, z >= better.boundary.cutoff):
         both = np.isfinite(x) & np.isfinite(z)
         if both.sum() >= 20:
             same = np.mean((x[both] >= d.boundary.cutoff) == (z[both] >= better.boundary.cutoff))
@@ -362,10 +363,12 @@ def _repeats(d: Design, better: Design) -> str | None:
 
 
 def _second_places(designs: list[Design]) -> None:
-    """Mark every design that only repeats a better one: of fewer variables, or sharper."""
+    """Mark every design that only repeats a better one: of fewer variables, or sharper, or
+    along the variable that the rule names and not one in which rows at the cutoff are mixed."""
     kept: list[Design] = []
     for d in sorted((d for d in designs if _objection(d) is None), key=lambda d: (
-            len(d.running), not d.boundary.rule, -d.boundary.first_stage_t)):
+            len(d.running), not d.boundary.rule, -np.isfinite(d.boundary.position).sum(),
+            -d.boundary.first_stage_t)):
         d.follows = next((why for better in kept if better.treatment == d.treatment
                           and (why := _repeats(d, better))), None)
         if d.follows is None:

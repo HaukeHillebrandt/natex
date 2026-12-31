@@ -13,6 +13,7 @@ from natex.data.parse import (
     decimal_year_to_date,
     is_calendar_counter,
     parse_numbers,
+    plain_columns,
     read_value,
     typed_frame,
 )
@@ -550,3 +551,23 @@ def test_twelfths_of_a_year_are_months(digits):
     assert clock.kind == "time" and clock.show(months[13]) == "Feb 2006"
     days = pd.Series(pd.date_range("2019-01-01", "2020-12-31"))  # whole days stay what they are
     assert [decimal_year_to_date(x) for x in dates_to_decimal_years(days)] == list(days)
+
+
+def test_an_index_that_says_something_is_part_of_the_table():
+    """Panels are often kept as df.set_index(["state", "year"]). The states and the years were
+    lost without a word, and the survey found no column that tells the time."""
+    df = pd.DataFrame({"state": ["a", "a", "b", "b"], "year": [2000, 2001] * 2,
+                       "wage": [1.0, 2.0, 3.0, 4.0]})
+    plain = plain_columns(df)
+    for table in (df.set_index(["state", "year"]), df.set_index("state"), df.set_index("year"),
+                  df.set_index("year", drop=False)):
+        again = plain_columns(table)
+        assert set(again.columns) == set(plain.columns)
+        assert again[list(plain.columns)].reset_index(drop=True).equals(plain)
+        assert plain_columns(again).equals(again)
+    days = pd.date_range("2020-01-01", periods=3)
+    for index in (days, days.to_period("D")):
+        read, read_as = typed_frame(pd.DataFrame({"sales": [1.0, 2.0, 3.0]}, index=index))
+        assert list(read.columns) == ["date", "sales"] and read_as == {"date": "date"}
+    # the row numbers that are left after a filter say nothing
+    assert list(plain_columns(df[df["wage"] > 1]).columns) == list(df.columns)

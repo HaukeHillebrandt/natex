@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.data.parse import name_words
+from natex.data.parse import name_words, tells_age
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
@@ -489,7 +489,7 @@ def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding
 def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """Discontinuity or kink along a measured variable or along time."""
     v = table.along(r.key, t.target, break_at=(t.cutoff, t.kind))
-    timed = r.kind == "time"
+    timed = r.kind == "time" and not tells_age(r.key)  # those born before and after are people
     alone = timed or r.key == table.series  # one row per step: nothing else to compare with
     x, y, c = r.values, v.values, t.cutoff
     ok = np.isfinite(x) & np.isfinite(y)
