@@ -1,6 +1,7 @@
 """The picture that carries a finding: the break itself, next to a raincloud.
 
-``lead_figure``     left: binned means, the two fitted lines and the cutoff;
+``lead_figure``     left: binned means, the two fitted lines and the cutoff (for one group
+                    of rows also what all other rows do, in grey);
                     right: raincloud of the values on both sides (jump) or of the
                     same slope change measured where nothing should happen (kink)
 ``support_figure``  is it unusual (the effect among its placebos) and does it
@@ -52,6 +53,8 @@ from natex.words import tick_text
 DPI = 200
 DESIGN_NAMES = {
     ("rd", "jump"): "Regression discontinuity", ("rd", "kink"): "Regression kink",
+    ("within", "jump"): "Regression discontinuity in one group",
+    ("within", "kink"): "Regression kink in one group",
     ("its", "jump"): "Interrupted time series", ("its", "kink"): "Interrupted time series",
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
@@ -204,23 +207,29 @@ def _on(line, u: np.ndarray) -> np.ndarray:
 
 
 def _draw_along(plt, table, f: Finding):
-    t = f.test
+    t, others = f.test, None
+    if t.design == "within":
+        outside = table[t.group].values == 0
+        others = t.group, *(table[k].values[outside] for k in (t.running, t.target))
+        table = table.within(t.group)
     r, v = table[t.running], f.evidence["values"]
     fig, (_, side) = _draw_break(
         plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
         title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
-        jump=t.kind == "jump", place=cut_place(r, t))
+        jump=t.kind == "jump", place=cut_place(r, t), others=others)
     if t.kind == "kink":
         _placebo_panel(side, f, "slope change")
     return fig
 
 
 def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
-                method: str, cut: str, rows: str, jump: bool = True, place: float | None = None):
+                method: str, cut: str, rows: str, jump: bool = True, place: float | None = None,
+                others: tuple[str, np.ndarray, np.ndarray] | None = None):
     """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff.
 
     ``cutoff`` is where the lines were fitted, the first row on the right side; ``place`` is
-    where the cutoff is drawn, such as at 21 when that row is 21.04 years old.
+    where the cutoff is drawn, such as at 21 when that row is 21.04 years old. ``others`` are
+    the name of the group that is shown, and x and y of the rows that are not in it.
     """
     x, y, c, h = r.values, v.values, cutoff, width
     ok = np.isfinite(x) & np.isfinite(y)
@@ -234,23 +243,30 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
         mean = np.clip(mean, 0, 1)  # without its season a share can leave 0 to 1
     what = f"every dot is one of the {rows}" if np.all(b.count == 1) else (
         f"dots are averages of {rows}")
-    fig, (ax, side) = canvas(plt, title, f"{method} · {x.size:,} {rows} · {what}")
+    whose = "" if others is None else f" in {others[0]}"
+    fig, (ax, side) = canvas(plt, title, textwrap.shorten(
+        f"{method} · {x.size:,} {rows}{whose} · {what}", 130, placeholder=" ..."))
     place = c if place is None else place
     left_x = np.linspace(max(c - h, x.min()), place, 50)
     right_x = np.linspace(place, min(c + h, x.max()), 50)
     left_y, right_y = _on(lines[0], left_x - c), _on(lines[1], right_x - c)
+    # what lies further away than the lines is grey, unless grey stands for the other rows
+    far = [MUTED, MUTED] if others is None else SIDES
     if not binary and not single:
         order = np.argsort(x, kind="stable")[thin(np.arange(x.size), 2500).astype(int)]
-        ax.scatter(x[order], y[order], s=7, color=MUTED, linewidths=0, zorder=2,
-                   alpha=float(np.clip(9 / np.sqrt(order.size), 0.12, 0.45)))
+        ax.scatter(x[order], y[order], s=7, color=np.where(x[order] < c, *far), linewidths=0,
+                   zorder=2, alpha=float(np.clip(9 / np.sqrt(order.size), 0.12, 0.45)))
     used = np.abs(center - c) < h
-    dots(ax, center[~used], mean[~used], MUTED, 22)
+    for m, color in ((center < c, far[0]), (center >= c, far[1])):
+        dots(ax, center[m & ~used], mean[m & ~used], color, 22 if others is None else 12)
     for m, color in ((used & (center < c), SIDES[0]), (used & (center >= c), SIDES[1])):
         dots(ax, center[m], mean[m], color)
-    ax.plot(left_x, left_y, color=SIDES[0], linewidth=2.4, zorder=4, solid_capstyle="round")
-    ax.plot(right_x, right_y, color=SIDES[1], linewidth=2.4, zorder=4, solid_capstyle="round")
+    own = tuple(ax.plot(*line, color=color, linewidth=2.4, zorder=4, solid_capstyle="round")[0]
+                for line, color in zip(((left_x, left_y), (right_x, right_y)), SIDES))
+    theirs = [] if others is None else _draw_others(ax, *others, own, c, binary, rows)
     cut_line(ax, place, cut)
-    ax.set_ylim(*limits(mean if binary or single else y, mean, left_y, right_y, share=binary))
+    ax.set_ylim(*limits(mean if binary or single else y, mean, left_y, right_y, *theirs,
+                        share=binary))
     pad = 0.02 * np.ptp(x)
     lo, hi = (x.min(), x.max()) if r.kind == "time" else np.quantile(x, [0.002, 0.998])
     ax.set_xlim(min(lo, c - 0.2 * h) - pad, max(hi, c + 0.2 * h) + pad)
@@ -276,6 +292,26 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     side.set_title("Moved to the cutoff along the lines" if fitted else
                    "The rows next to the cutoff", loc="left", color=SOFT_INK)
     return fig, (ax, side)
+
+
+def _draw_others(ax, group: str, x: np.ndarray, y: np.ndarray, own: tuple, c: float,
+                 share: bool, rows: str) -> list[np.ndarray]:
+    """What the rows outside a group do, as a grey line that starts anew at the cutoff ``c``: a
+    jump of theirs would show as well. ``own`` are the lines of the group, for the legend."""
+    from matplotlib.legend_handler import HandlerTuple
+
+    ok = np.isfinite(x) & np.isfinite(y)
+    b = bin_series(x[ok], min(60, max(12, int(ok.sum()) // 8)), split=c)
+    mean, drawn, line = b.mean(y[ok]), [], None
+    for m in (b.start < c, b.start >= c):
+        if m.sum() > 2:
+            smooth = _smooth(b.center[m], mean[m], b.count[m])
+            drawn.append(np.clip(smooth, 0, 1) if share else smooth)
+            line, = ax.plot(b.center[m], drawn[-1], color=MUTED, linewidth=2, zorder=3.5)
+    ax.legend([own, *([] if line is None else [line])], [group, f"the other {rows}"],
+              handler_map={tuple: HandlerTuple(ndivide=None, pad=0)}, loc="best", fontsize=8.5,
+              frameon=True, framealpha=0.85, edgecolor="none", labelcolor=INK)
+    return drawn
 
 
 def column(name: str, values, scale: str = "linear") -> Variable:

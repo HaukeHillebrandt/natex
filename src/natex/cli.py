@@ -398,8 +398,8 @@ def sweep(
         "within UNIT' for units seen under several settings (repeatable)"
     ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, its, did, policy, waves, density, arrivals, trial "
-        "(repeatable)"
+        None, "--design", help="only these: rd, within, its, did, policy, waves, density, "
+        "arrivals, trial (repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),
@@ -411,8 +411,9 @@ def sweep(
 
     Needs no treatment, outcome or cutoff. Searches jumps and bends at unknown
     points along dates and measured variables (regression discontinuity and
-    kink, interrupted time series), for all rows and for each group against the
-    others (difference-in-differences), policy columns that switch on, jumps in
+    kink, interrupted time series), for all rows, inside each group (a rule of one
+    region) and for each group against the others (difference-in-differences),
+    policy columns that switch on, jumps in
     the number of rows, and rows that pile up at a round value (bunching).
     Writes OUT/report.html, which opens with the figures.
     """

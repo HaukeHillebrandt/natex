@@ -4,7 +4,7 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Five more contain one planted break that the
+every finding there is a false alarm. Six more contain one planted break that the
 sweep has to find without being told anything.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
@@ -147,6 +147,13 @@ def _scholarship(rng):
     return df
 
 
+def _regional_rule(rng):
+    df = _survey(rng, 3000)
+    entitled = (df["test"] >= 60) & (df["region"] == "North")
+    df["aid"] = rng.random(len(df)) < np.where(entitled, 0.55, 0.15)
+    return df
+
+
 def _new_rule(rng):
     df = _records(rng)
     df.loc[df["day"] >= "2017-04-01", "size"] *= 1.6
@@ -187,6 +194,10 @@ WORLDS = {
     "score rule": World(_scholarship, "aid from 60 points raises later pay by 1 SD (fuzzy)",
                         lambda f, c: f.test.running == "test" and "later_pay" in f.test.target
                         and 57 <= c <= 61),
+    "rule for one region": World(
+        _regional_rule, "3,000 people, aid for 55% instead of 15% from 60 points in one of 4 regions",
+        lambda f, c: f.test.running == "test" and "aid" in f.test.target
+        and f.test.group == "region = North" and 57 <= c <= 61),
     "new rule for all": World(_new_rule, "sizes jump by 60% (0.9 SD) one day",
                               _at_date("size", "its did")),
     "new rule for one kind": World(_one_kind_hit, "one of three kinds jumps by 70% (1 SD)",
@@ -200,6 +211,10 @@ WORLDS = {
 }
 
 
+# the tables of a world depend on its place here: new worlds go last and leave the others alone
+PLACES = [*sorted(WORLDS.keys() - {"rule for one region"}), "rule for one region"]
+
+
 def _cutoff(out: SweepResult, f: Finding) -> float:
     log = out.table[f.test.running].transform == "log10"
     return 10**f.test.cutoff if log else f.test.cutoff
@@ -208,12 +223,13 @@ def _cutoff(out: SweepResult, f: Finding) -> float:
 def one_table(task: tuple[str, int, int]) -> dict:
     name, seed, replicas = task
     world = WORLDS[name]
-    data_rng, rng = np.random.default_rng([sorted(WORLDS).index(name), seed]).spawn(2)
+    data_rng, rng = np.random.default_rng([PLACES.index(name), seed]).spawn(2)
     out = sweep(world.make(data_rng), rng=rng, replicas=replicas)
     shown = [f for f in out.findings if f.grade in REPORTED]
     hits = [f for f in shown if world.hit is not None and world.hit(f, _cutoff(out, f))]
     return {"world": name, "seed": seed, "asked": out.asked, "reported": len(shown),
-            "strong": sum(f.grade == "strong" for f in shown), "found": bool(hits),
+            "strong": sum(f.grade == "strong" for f in shown),
+            "in one group": sum(f.test.design == "within" for f in shown), "found": bool(hits),
             "led": bool(shown and hits and shown[0] is hits[0]),
             "estimate": hits[0].effect.estimate if hits else np.nan,
             "headlines": " | ".join(f"[{f.grade}] {f.headline}" for f in shown)}

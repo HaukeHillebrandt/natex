@@ -562,6 +562,8 @@ def examine(
         return _waves(table, test)
     if test.design == "trial":
         return _trial(table, test, rng)
+    if test.design == "within":
+        return _within(table, test, rng, rule)
     if test.kind == "pile":
         return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
@@ -663,6 +665,46 @@ def _along(
                              "season": v.season})
 
 
+def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
+    """Is a break in one group its own? At the same cutoff all other rows must not move the same
+    way, or less than half as much, and the two must differ clearly. Also what the others do."""
+    r, v, inside = table[t.running], table[t.target], table[t.group].values
+    unit, rows = table.dependent(r.key, v.key), table.rows_are
+    own, rest = (measure(r.values, np.where(inside == side, v.values, np.nan), t.cutoff, t.kind,
+                         rng, unit=unit) for side in (1, 0))
+    way = np.sign(own.estimate)
+    apart = way * (own.estimate - rest.estimate)
+    clear = apart > np.hypot(np.ptp(own.ci) / 2, np.ptp(rest.ci) / 2)
+    if t.kind == "jump":
+        size, interval = _change(v, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))
+        told = f"it is {size} beyond that point (95% interval {interval})"
+    else:
+        told = f"the slope changes by {_slope(v, r, rest.estimate, rest.bandwidth)}"
+    return _verdict(
+        "only there", apart, clear and way * rest.estimate < abs(own.estimate) / 2,
+        f"among the other {rows} {told}",
+        f"among the other {rows} {told}: this may be true of all {rows}",
+        f"too few other {rows} on both sides of that point"), rest
+
+
+def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool) -> Finding:
+    """A break among the rows of one group. They are a table of their own for every check, and
+    the other rows tell whether it is there only."""
+    part = table.within(t.group)
+    f = _along(part, replace(t, design="rd"), part[t.running], rng, rule)
+    f.test = t
+    check, rest = only_there(table, t, rng)
+    f.add(check)
+    where, share = "", _over(rest.estimate, f.effect.estimate)
+    if check.passed:
+        still = abs(share) < 0.01 or rest.ci[0] <= 0 <= rest.ci[1]
+        where = ", and only there" if still else (
+            ", and less elsewhere" if share > 0 else ", and the other way elsewhere")
+    f.headline += f" in {t.group}{where}"
+    f.sentence = f"In {t.group}, {f.sentence[0].lower()}{f.sentence[1:]}"
+    return f
+
+
 def season_words(every: str | None) -> str:
     if every is None:
         return ""
@@ -690,7 +732,7 @@ def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: floa
 
 def switches(table: ColumnTable, f: Finding) -> bool:
     """A yes/no column that flips for a large part of the rows: the mark of a rule."""
-    return (f.test.kind == "jump" and f.test.design in ("rd", "its", "did")
+    return (f.test.kind == "jump" and f.test.design in ("rd", "within", "its", "did")
             and f.test.target in table and table[f.test.target].transform in ("flag", "level")
             and abs(f.effect.estimate) >= SWITCH)
 

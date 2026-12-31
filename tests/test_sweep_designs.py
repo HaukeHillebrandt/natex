@@ -53,7 +53,7 @@ def test_every_pair_is_planned_and_nothing_is_tested_against_itself():
     did = {(j.group, t) for j in jobs if j.design == "did" for t in j.targets}
     assert ("region = north", "income") in did
     assert not any(table[g].source == table[t].source for g, t in did)
-    assert {j.design for j in jobs} == {"rd", "its", "did", "density", "arrivals"}
+    assert {j.design for j in jobs} == {"rd", "within", "its", "did", "density", "arrivals"}
 
 
 def test_the_calendar_year_of_a_date_is_not_a_finding():
