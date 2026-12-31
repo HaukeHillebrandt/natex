@@ -113,6 +113,26 @@ def test_three_dates_in_one_series_are_told_apart():
 # ------------------------------------------------------------------ what is not
 
 
+def test_the_season_is_taken_out_at_every_named_date():
+    """Only the first of several dates was tested without the season, and the numbers of a date
+    at which nothing changes always contained it."""
+    rng = np.random.default_rng(5)
+    t = np.arange(240)
+    date = pd.date_range("2000-01-01", periods=240, freq="MS").strftime("%Y-%m-%d")
+    sales = (50 + 6 * np.sin(2 * np.pi * t / 12) + 3.0 * (t >= 60) + 3.0 * (t >= 180)
+             + rng.normal(size=240))
+    dates = ["2005-01-01", "2010-01-01", "2015-01-01"]
+    res, art = ask(table(date=date, sales=sales), {"date": dates})
+    jumps = {r["cutoff"]: r for r in res.diagnostics["tests"] if r["kind"] == "jump"}
+    assert [jumps[c]["verdict"] for c in (2005, 2010, 2015)] == ["credible", "null", "credible"]
+    for year, planted in ((2005, 3.0), (2010, 0.0), (2015, 3.0)):
+        r = jumps[year]
+        assert r["ci_low"] < planted < r["ci_high"] and r["ci_high"] - r["ci_low"] < 4, r
+    drawn = next(a for a in art["cutoffs"] if a["cutoff"] == 2010.0)
+    inside = np.isfinite(drawn["running"])
+    assert np.std(drawn["outcome_values"][inside]) < 1.5  # 4.4 with the season
+
+
 @pytest.mark.parametrize("curve, sd, at", [
     (lambda u: u**2, 0.1, 0.5), (lambda u: np.sin(2 * np.pi * u), 1.0, 0.25),
     (lambda u: 1 / (1 + np.exp(-(u - 0.4) * 8)), 0.1, 0.5),
@@ -139,6 +159,82 @@ def test_a_series_is_a_series_whatever_its_column_is_called(name):
     def make(rng):
         return table(**{name: np.arange(120.0), "y": ar(rng, 120, 0.8)})
     assert credible(make, {name: 60.0}, range(12)) <= 1
+
+
+@pytest.mark.parametrize("step", [1.0, 0.5])
+def test_readings_on_an_even_grid_resemble_their_neighbours(step):
+    """Time under another name, in whole steps or in half ones."""
+    x = step * np.arange(100)
+    assert credible(lambda rng: table(elapsed=x, y=0.02 * x + ar(rng, 100, 0.8)),
+                    {"elapsed": 50.0 * step}, range(20)) <= 2
+
+
+def test_averages_by_age_are_compared_below_and_above_an_age():
+    """Published tables hold one row per bin; their axis was called a time ("just before")."""
+    rng = np.random.default_rng(3)
+    age = 19 + np.arange(48) / 12
+    deaths = 92 + (age - 21) + 7.7 * (age >= 21) + rng.normal(0, 1.1, 48)
+    res, art = ask(table(agecell=age, deaths=deaths), {"agecell": 21.0})
+    assert res.status == "credible", res.reason
+    assert "at agecell = 21" in res.reason and "just below" in res.reason
+    assert "before" not in res.reason and "date" not in res.reason
+    assert res.key_numbers["effect"] == pytest.approx(7.7, abs=1.5)
+
+
+def price_series(rng, change):
+    """A price that wanders for 160 months and sales that ``change`` at a price of 55."""
+    price = 50 + 10 * np.sin(np.arange(160) / 9) + rng.normal(0, 4, 160)
+    return table(month=np.arange(160), price=price.round(2), open=(price >= 42).astype(int),
+                 sales=100 - price + change * (price >= 55) + rng.normal(size=160))
+
+
+@pytest.mark.parametrize("declared", [{}, {"time": "month"}, {"outcomes": ("sales", "open")}])
+def test_a_series_can_have_a_cutoff_in_a_measured_column(declared):
+    """The family stopped with an error: the axis that orders the rows was taken away."""
+    res, _ = ask(price_series(np.random.default_rng(11), 8.0), {"price": 55.0}, **declared)
+    assert res.status == "credible", res.reason
+    assert res.key_numbers["outcome"] == "sales"
+    assert res.key_numbers["effect"] == pytest.approx(8, abs=1.5)
+
+
+def drifting(rng, at_a_date, at_the_value, spread, towns=60, years=20):
+    """Income grows every year. Crime falls in 2010, or where income passes 40, or never."""
+    u, t = np.repeat(np.arange(towns), years), np.tile(np.arange(years), towns)
+    income = 20 + 2.0 * t + rng.normal(0, spread, towns)[u] + rng.normal(0, 0.7, u.size)
+    crime = (rng.normal(size=towns)[u] - at_a_date * (t >= 10) - at_the_value * (income >= 40)
+             + rng.normal(size=u.size))
+    return table(town=[f"t{i}" for i in u], year=2000 + t, income=income, crime=crime)
+
+
+@pytest.mark.parametrize("declared", [{}, {"time": "year"}, {"outcomes": ("crime",)}])
+def test_a_change_at_a_date_is_not_one_at_a_value(declared):
+    """Whatever grows with time passes every value at some date: crime falls in 2010, and so it
+    falls along income. Half of these tables used to be credible."""
+    assert credible(lambda rng: drifting(rng, 3.0, 0.0, spread=0.7), {"income": 40.0}, range(8),
+                    **declared) == 0
+    assert credible(lambda rng: drifting(rng, 0.0, 3.0, spread=4.0), {"income": 40.0}, range(4),
+                    **declared) == 4
+
+
+def test_a_column_that_is_read_as_time_is_named_as_untested():
+    """People have been unemployed for 10.3 "weeks", series run in weeks: nobody can tell from
+    the table alone. The column was left out without a word."""
+    rng = np.random.default_rng(6)
+    df = table(wage=rng.uniform(10, 100, 800).round(1), y=rng.normal(size=800),
+               weeks=rng.normal(10, 3, 800).clip(0).round(1))
+    res, _ = ask(df, {"wage": 50.0})
+    assert "declare" in res.diagnostics["per_cutoff"]["wage"]["not_outcomes"]["weeks"]
+    res, _ = ask(df, {"wage": 50.0}, outcomes=("weeks",))
+    assert {t["outcome"] for t in res.diagnostics["tests"]} == {"weeks"}
+    assert not res.diagnostics["per_cutoff"]["wage"]["not_outcomes"]
+
+
+def test_nothing_lies_below_zero_on_a_log_scale():
+    rng = np.random.default_rng(4)
+    df = table(debt=np.exp(rng.normal(0, 2.2, 1200)), y=rng.normal(size=1200))
+    res, _ = ask(df, {"debt": 0.0})
+    assert res.status == "inconclusive"
+    assert res.reason == "debt = 0 could not be tested: there are no rows on one side of it."
 
 
 def test_many_rows_of_one_person_are_not_many_people():
@@ -357,6 +453,35 @@ def test_a_copy_of_the_running_variable_leaves_nothing_to_test():
     x = np.random.default_rng(16).uniform(0, 100, 500)
     res, _ = ask(table(x=x, copy=2 * x + 1), {"x": 50.0})
     assert res.status == "needs_input" and "copy: " in res.reason, res.reason
+
+
+def earnings(rng, n=1500):
+    """Income is 35% higher from a score of 60 on, and hours are 2 higher from an income of 25,000."""
+    score = rng.uniform(0, 100, n)
+    income = np.exp(10 + 0.004 * score + 0.3 * (score >= 60) + rng.normal(0, 0.4, n)).round()
+    hours = 20 + 3 * np.log(income / 22_000) + 2.0 * (income >= 25_000) + rng.normal(size=n)
+    return table(score=score, income=income, log_income=np.log(income), hours=hours.round(1))
+
+
+@pytest.mark.parametrize("name, copy, effect", [
+    ("log_income", lambda d: np.log(d.income), 0.3),
+    ("income_in_thousands", lambda d: d.income / 1000, np.log10(np.exp(0.3)))])
+def test_a_named_outcome_is_tested_even_if_it_is_computed_from_another(name, copy, effect):
+    """The logarithm of a column that is in the table too was refused as a copy of it."""
+    df = earnings(np.random.default_rng(7)).drop(columns=["log_income", "hours"])
+    res, _ = ask(df.assign(**{name: copy(df)}), {"score": 60.0}, outcomes=(name,))
+    assert res.status == "credible", res.reason
+    assert res.key_numbers["outcome"] == name and "no check speaks against it" in res.reason
+    assert res.key_numbers["effect"] == pytest.approx(effect, abs=0.1)
+
+
+def test_a_cutoff_in_a_computed_column_is_tested_along_that_column():
+    """A cutoff in the logarithm was carried over to the original column, on another scale."""
+    df = earnings(np.random.default_rng(7)).drop(columns="score")
+    res, _ = ask(df, {"log_income": float(np.log(25_000))}, outcomes=("hours",))
+    assert res.status == "credible", res.reason
+    assert res.key_numbers["column"] == "log_income" and "log_income = 10.1" in res.reason
+    assert res.key_numbers["effect"] == pytest.approx(2.0, abs=0.4)
 
 
 def test_the_running_variable_is_not_its_own_policy():

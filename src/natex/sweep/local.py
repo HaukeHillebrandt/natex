@@ -389,9 +389,13 @@ def summarise_halves(results: list[tuple[float, float, float, float]]) -> HeldOu
 
 def held_out_check(
     x: np.ndarray, y: np.ndarray, kind: str, rng: np.random.Generator, *, splits: int = 5,
-    serial: bool = False, unit: np.ndarray | None = None,
+    serial: bool = False, unit: np.ndarray | None = None, at: float | None = None,
 ) -> HeldOut:
-    """Find the cutoff in a random half of the data, test it in the other half; repeat."""
+    """Find the cutoff in a random half of the data, test it in the other half; repeat.
+
+    Half of a short table can be too little to look for a break as close to the end as the one
+    in question (``at``). Such halves are left out: they are no evidence against it.
+    """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, unit = x[ok], y[ok], _take(unit, ok)
     results = []
@@ -399,9 +403,12 @@ def held_out_check(
         if min(find.sum(), test.sum()) < 20:
             continue
         scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
+        if at is not None and np.searchsorted(b.start, at) not in scan.position:
+            continue
         c, sign = scan.locate(b.mean(y[find]), kind)
-        if np.isfinite(c):
-            f = local_fit(x[test], y[test], c, kind, unit=_take(unit, test))
+        if np.isfinite(c):  # it lies between two rows of this half: who is there, is on no side
+            sure = test & ((x >= c) | (x <= x[find & (x < c)].max()))
+            f = local_fit(x[sure], y[sure], c, kind, unit=_take(unit, sure))
             results.append((c, sign, f.estimate, f.p_value))
     return summarise_halves(results)
 

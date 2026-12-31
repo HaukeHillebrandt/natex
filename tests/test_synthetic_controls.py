@@ -173,7 +173,7 @@ def test_a_treated_unit_needs_a_history():
 def test_two_untreated_units_are_the_minimum():
     Y, first = _panel(np.random.default_rng(10), (10,) * 5, n=6, effect=5.0)
     e = _judge(Y, first).effects["y"]
-    assert np.isnan(e.effect) and "only 1 unit" in e.reason
+    assert np.isnan(e.effect) and "fewer than two units without the policy" in e.reason
 
 
 def test_the_checks_pass_for_a_clean_effect():

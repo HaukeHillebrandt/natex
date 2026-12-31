@@ -3,6 +3,7 @@ there. The search and the verdict are those of :func:`natex.discover.discover`."
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,18 @@ def rdd_dataset(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs
                    if c in frame.columns and c not in (treatment, outcome)]
     return Dataset(frame, DatasetSpec(
         treatment=treatment, outcome=outcome, forcing=forcing, covariates=forcing))
+
+
+def _with_gappy_columns(intake: IntakeReport, declared: DeclaredInputs | None) -> IntakeReport:
+    """The plan without the columns that it leaves out because most values are missing, or
+    although somebody declared them. Elsewhere a gap costs the whole row; here every step
+    uses the rows it needs."""
+    keep = {c.name for c in intake.profile.columns if c.n_unique > 1 and c.missing_frac > 0.5}
+    if declared is not None:
+        keep |= {declared.treatment, declared.unit, *declared.outcomes, *declared.cutoffs}
+    plan = intake.prep_plan
+    drop = [c for c in plan.drop_cols if c not in keep]
+    return replace(intake, prep_plan=plan.model_copy(update={"drop_cols": drop}))
 
 
 def declared_roles(intake: IntakeReport, declared: DeclaredInputs | None) -> dict[str, str]:
@@ -128,6 +141,7 @@ def run_rdd(
     fam_dir: Path,
     artifacts: dict,
 ) -> FamilyResult:
+    intake = _with_gappy_columns(intake, declared)
     data = rdd_dataset(df, intake, declared)
     frame, roles = data.df_input, declared_roles(intake, declared)
     known = declared_outcomes(intake) if declared is None or not declared.outcomes else set(

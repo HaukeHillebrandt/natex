@@ -19,6 +19,7 @@ from natex.intake.prep import Subsample
 from natex.rdd.evidence import RANK
 from natex.survey.families.rdd import run_rdd
 from natex.survey.registry import DeclaredInputs
+from natex.survey.runner import survey
 
 USABLE = {"credible", "design"}
 
@@ -303,6 +304,16 @@ def test_text_and_gaps_in_other_columns_cost_no_rows(tmp_path):
         assert found.key_numbers["cutoff"] == 70 and found.key_numbers["n_rows"] == 300
 
 
+@pytest.mark.parametrize("declared", [{}, {"outcomes": ["gpa"]}])
+def test_an_outcome_known_for_a_third_of_the_rows_is_measured(declared, tmp_path):
+    """The plan leaves out columns with many gaps. Here they cost nothing but their own rows."""
+    df = scholarship(3, n=900)[["score", "scholarship", "gpa"]]
+    df.loc[np.random.default_rng(1).random(900) < 0.65, "gpa"] = np.nan
+    found = look(df, tmp_path, **declared)
+    assert found.status == "credible" and "gpa is" in found.reason, found.reason
+    assert found.key_numbers["n_rows"] == 900
+
+
 def test_rows_that_the_plan_leaves_out_are_counted(tmp_path):
     """Large tables are analysed on a sample. Whoever reads the row count has to know."""
     df, rng = scholarship(2, n=600), np.random.default_rng(0)
@@ -435,6 +446,24 @@ def test_declared_outcomes_are_measured_and_never_searched_along(tmp_path):
     searched = {z for c in found.diagnostics["searched"]["role_space"]["forcing"] for z in [c]}
     assert "gpa" not in searched
     assert {r["outcome"] for r in found.diagnostics["effects"]} == {"gpa"}
+
+
+def test_a_dose_that_is_declared_as_the_treatment_is_searched(tmp_path):
+    """Without a yes/no column nobody can guess the treatment, but somebody named it."""
+    rng = np.random.default_rng(0)
+    age = rng.uniform(20, 80, 800).round(1)
+    dose = (rng.gamma(4, 1, 800) + 4 * (age >= 60)).round(2)
+    df = pd.DataFrame({"age": age, "dose": dose, "weight": rng.normal(75, 12, 800).round(1),
+                       "pressure": (90 + 0.5 * age - 2 * dose + rng.normal(0, 5, 800)).round(1)})
+
+    def ask(**declared):
+        return survey(df, rng=np.random.default_rng(1), out_dir=tmp_path / str(len(declared)),
+                      **declared).families["rdd"]
+
+    assert ask().status == "skipped"
+    found = ask(treatment="dose", outcomes=["pressure"])
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("dose jumps at age = 60"), found.reason
 
 
 def test_the_interval_of_the_effect_narrows_with_the_table(tmp_path):
