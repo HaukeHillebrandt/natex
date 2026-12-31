@@ -67,9 +67,11 @@ with all rows and a smooth background as flexible as the data ask for. Rows with
 values stay together, so whole-number scores work. The best cutoff is compared with the
 best cutoffs of at least 199 tables drawn from the background, each searched in the same
 way. A yes/no treatment must also beat the steepest smooth selection: an S-shaped curve from
-0 to 100%, and a climb from one level to another within a fifth of the range. Then the rows
-on both sides of a cutoff are searched again; when nothing is found in all rows, each half
-is searched on its own.
+0 to 100%, and a climb from one level to another within a fifth of the range. The p-value of
+this comparison (`p_sharp`) is multiplied by the number of columns tried for the treatment,
+because the share of the sick can climb steeply along each of twenty blood values. Then the
+rows on both sides of a cutoff are searched again; when nothing is found in all rows, each
+half is searched on its own.
 
 **Along several variables together** (`search_across`): LoRD3 itself, because only
 neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
@@ -112,7 +114,7 @@ corrected for the search inside one configuration, `p_corrected` for the whole t
 |---|---|---|
 | Is it a cutoff at all? | a smooth curve describes it as well, or the treatment jump is below √10 = 3.2 times its error: `inconclusive` | |
 | Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%: `null` | a doubling would have been missed, or guessed values pile up at a few round numbers |
-| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 40 rows: `inconclusive`, with the advice to declare it | |
+| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 60 rows: `inconclusive`, with the advice to declare it | |
 | Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
 
 "Cannot tell" neither helps nor harms; it is listed under the caveats. All of these can
@@ -155,14 +157,17 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | every row two or three times; households in villages and pupils in schools, with and without their names | 4 of 360 |
 | 30 regions over 20 years with a law that starts at different times | 1 of 60 |
 | people who choose the treatment by skill and motivation | 0 of 60 |
+| 300 sick and healthy people who differ a lot in 6 or 12 blood values | 2 of 120 |
+| trials of 24 to 200 people whose result moves by 3 to 8 standard deviations | 0 of 600 |
 
-| Tables with a cutoff | 300 rows | 1000 rows |
+| Tables of two scores, a treatment and its result, nothing declared: usable at the right place | 300 rows | 1000 rows |
 |---|---|---|
-| treated share jumps by 30 points: usable | 7% | 47% |
-| by 50 points | 37% | 93% |
-| by 80 points | 89% | 100% |
-| by 80 points across an oblique line in two variables | 63% | 100% |
-| by 80 points in one corner, or inside a circle | 26% | 80%, 94% |
+| a rule without exception | 95% | 95% |
+| treated share jumps by 80 points | 75% | 95% |
+| by 50 points | 5% | 85% |
+| by 30 points | 0% | 23% |
+| by 80 points across an oblique line in two scores | 25% | 90% |
+| by 80 points in one corner, or inside a circle | 15%, 12% | 80%, 60% |
 
 | At a known cutoff | 300 rows | 1000 rows |
 |---|---|---|
@@ -183,8 +188,8 @@ minute.
 ## Where it is weak
 
 * **Very steep smooth selection.** When the chance of treatment climbs from 20 to 80% within
-  15% of the range, 12 to 18% of tables get a cutoff; within 10% of the range 16% of tables
-  with 300 rows and 47% with 1500. Look at the figure.
+  15% of the range of the only running variable, 12 to 18% of tables get a cutoff; within 10%
+  of the range 16% of tables with 300 rows and 47% with 1500. Look at the figure.
 * **Small jumps in small tables**, two moderate steps in one variable, and corners need about
   1000 rows. Many are then reported as `inconclusive`: a slope may describe them.
 * **Few units.** A rule for whole schools that raises results by two standard deviations of
@@ -192,10 +197,11 @@ minute.
 * **Cutoffs that differ between groups** (another threshold in every state) are not found in
   the pooled table. Search each group by itself.
 * **Columns that nobody declared.** An outcome can then be searched as a running variable. The
-  check for this needs rows: it doubts an honest rule in 1 to 22% of tables with 60 rows, 1 to
-  11% with 100 and at most 3% from 200 on, and a trial whose arms the result just separates
-  passes for a design in 3 to 12% of tables with 40 rows and hardly ever with 60. Declaring
-  outcomes, running variables and what was fixed before the treatment settles both.
+  check for this needs rows: it doubts an honest rule in all tables with fewer than 60 rows (or
+  schools, if whole schools are treated), in up to 31% with 60, 19% with 100 and 6% with 200,
+  most when the values are evenly spread and hardly ever when they are bell-shaped. A trial
+  whose arms the result just separates passes for a design in 1 to 3% of tables with 60 rows.
+  Declaring outcomes, running variables and what was fixed before the treatment settles both.
 * **The row count check** cannot tell in most tables with fewer than 300 rows, and often not
   where values are guessed. It accuses 22 to 30% of honest tables when the most common value
   lies right beside the cutoff.

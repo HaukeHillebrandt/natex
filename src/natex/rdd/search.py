@@ -78,6 +78,7 @@ class Boundary:
     decides: bool = False  # a rule for the whole table: no other place can add to it
     mixed: np.ndarray | None = None  # rows at the cutoff itself, treated and not: no side
     p_corrected: float = float("nan")  # over all configurations, set by the caller
+    p_sharp_corrected: float = float("nan")  # over the columns tried for the treatment
 
     @property
     def significant(self) -> bool:
@@ -299,17 +300,22 @@ def _scan(
     x: np.ndarray, t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
     replicas: int,
 ) -> BreakTest:
-    """The strongest jump of ``t`` along ``x``; its ``p_sharp`` also faces the S-curve."""
+    """The strongest jump of ``t`` along ``x``; its ``p_sharp`` faces the S-curve.
+
+    The most flexible wavy curve only has to fail at 5%, because it can imitate half a jump.
+    """
     scanner, bins = row_scanner(x, kinds=("jump",), unit=unit)
     test = scanner.scan(bins.mean(t), rng, replicas=replicas, rows=t)["jump"]
     if not test.p_value <= ALPHA:
         return test
-    share = _s_curve(x[:, None], t) if set(np.unique(t)) <= {0.0, 1.0} else None
-    if share is not None:
-        drawn = _draws(share, _level(unit, t, share), rng, replicas)
-        null = np.stack([bins.mean(y) for y in drawn.T], axis=1)
-        smooth = tail_p_value(scanner.gains(null, "jump"), test.gain)
-        test = replace(test, p_sharp=max(test.p_sharp, smooth))
+    if test.p_sharp <= ALPHA:
+        steep = test.p_value
+        share = _s_curve(x[:, None], t) if set(np.unique(t)) <= {0.0, 1.0} else None
+        if share is not None:
+            drawn = _draws(share, _level(unit, t, share), rng, replicas)
+            null = np.stack([bins.mean(y) for y in drawn.T], axis=1)
+            steep = max(steep, tail_p_value(scanner.gains(null, "jump"), test.gain))
+        test = replace(test, p_sharp=steep)
     return refined(test, x, t, bins.start, bins.end)
 
 
@@ -714,9 +720,20 @@ def _boundary(
                     strength, tuple(vs), way, sd, middle + sd * (centre + c * way), decides)
 
 
-def corrected(searches: list[Search], adjust) -> None:
-    """Write the p-value corrected over every test of every configuration."""
-    tests = [(s, i) for s in searches for i in range(len(s.tests))]
-    q = adjust(np.array([s.tests[i].p_value for s, i in tests], dtype=float))
-    for (s, i), value in zip(tests, q, strict=True):
-        s.tests[i] = replace(s.tests[i], p_corrected=float(value))
+def corrected(searches: dict[tuple[str, frozenset[str]], Search], adjust) -> None:
+    """Write both p-values corrected; ``searches`` go by (treatment, running variables).
+
+    The one of a place is corrected over every test of every configuration. The one against
+    steep curves is multiplied by the number of columns tried for the treatment, because each
+    of them offers one such curve.
+    """
+    tests = [(treatment, s, i) for (treatment, _), s in searches.items()
+             for i in range(len(s.tests))]
+    q = adjust(np.array([s.tests[i].p_value for _, s, i in tests], dtype=float))
+    tried: dict[str, set[str]] = {}
+    for treatment, names in searches:
+        tried.setdefault(treatment, set()).update(names)
+    for (treatment, s, i), value in zip(tests, q, strict=True):
+        b = s.tests[i]
+        sharp = float(np.minimum(1.0, len(tried[treatment]) * b.p_sharp))
+        s.tests[i] = replace(b, p_corrected=float(value), p_sharp_corrected=sharp)
