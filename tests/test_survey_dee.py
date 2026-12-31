@@ -81,7 +81,7 @@ def test_the_plain_comparison_is_corrected_toward_the_truth(corrected):
     assert k["plain"] > 2.3  # the truth is 1.0
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
     # each of the two models on its own: the plain comparison minus its error, and the jumps
-    assert k["debiased"] == pytest.approx(1.0, abs=0.4) and k["direct"] == pytest.approx(1.0, abs=0.4)
+    assert [k["debiased"], k["direct"]] == pytest.approx([1.0, 1.0], abs=0.4)
     assert k["n_places"] >= 3
     assert "not separate evidence" in r.reason
     assert f"The jumps at {k['n_places']} places along score = 0.2 correct" in r.reason
@@ -408,6 +408,23 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
     assert k["n_places"] >= 6 and k["n_rows"] == 2000
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
+
+
+def test_a_second_column_with_gaps_still_tells_the_places_apart():
+    """Three in ten do not report their distance. Before: "no second running variable is left"."""
+    rng = np.random.default_rng(70)
+    df = _table(rng, columns=3)
+    df.loc[rng.random(2000) < 0.3, "distance"] = np.nan
+    df.loc[rng.random(2000) < 0.7, "age"] = np.nan  # too few rows would be left
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design" and art["labels"][0].startswith("distance near"), r.reason
+    assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"] and k["n_rows"] == df.distance.count()
+    assert "The 30% of the rows that do not report distance were left out." in r.reason
+    df["age"] = rng.normal(size=2000)  # better a column that every row reports
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    assert r.key_numbers["n_rows"] == 2000 and art["labels"][0].startswith("age near")
+    assert "left out" not in r.reason
 
 
 def test_one_cutoff_in_one_column_is_one_place():

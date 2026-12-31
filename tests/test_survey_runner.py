@@ -258,7 +258,7 @@ def test_kink_family_says_when_a_group_contrast_is_not_expressible(tmp_path):
 
     kink = res.families["kink"]
     caveats = " ".join(kink.diagnostics["caveats"])
-    assert "cannot express" in caveats and "--design dik" in caveats
+    assert "watered down by the others" in caveats and "--design dik" in caveats
     if kink.status == "null":
         assert "group" in kink.reason
 

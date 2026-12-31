@@ -136,13 +136,24 @@ def test_the_season_is_taken_out_at_every_named_date():
 @pytest.mark.parametrize("curve, sd, at", [
     (lambda u: u**2, 0.1, 0.5), (lambda u: np.sin(2 * np.pi * u), 1.0, 0.25),
     (lambda u: 1 / (1 + np.exp(-(u - 0.4) * 8)), 0.1, 0.5),
+    (lambda u: np.exp(-(u - 0.5) ** 2 / 0.03), 0.5, 0.5),
 ])
 def test_a_curve_is_not_a_bend(curve, sd, at):
-    """Straight lines on both sides of a point in a curve always meet at an angle."""
+    """Straight lines on both sides of a point in a curve always meet at an angle, and at the
+    top of a hump they meet at a sharp one."""
     def make(rng):
         x = rng.uniform(0, 1, 1000)
         return table(x=x, y=curve(x) + rng.normal(0, sd, 1000))
     assert credible(make, {"x": at}, range(12)) <= 1
+
+
+def test_a_wave_that_peaks_at_the_named_date_does_not_say_what_ended_it():
+    def make(rng):
+        week = np.arange(150.0)
+        return table(week=week, cases=4 / np.cosh((week - 60) / 14) ** 2 + rng.normal(size=150))
+    assert credible(make, {"week": 60.0}, range(12)) <= 1
+    res, _ = ask(make(np.random.default_rng(0)), {"week": 60.0})
+    assert res.status == "inconclusive" and "smooth curve" in res.reason, res.reason
 
 
 def test_smooth_growth_over_time_has_no_break_at_a_named_month():
@@ -341,7 +352,7 @@ def claims(rng, bend_in_benefit, noise=1.0):
 def test_a_policy_that_does_not_change_there_is_not_the_cause():
     res, _ = ask(claims(np.random.default_rng(8), 0.0), {"wage": 60.0}, treatment="benefit")
     assert res.status == "null", res.reason
-    assert "policy column benefit does not change" in res.reason
+    assert "at that point the policy column benefit shows no clear change" in res.reason
 
 
 def test_bend_in_the_outcome_over_bend_in_the_policy():
@@ -378,6 +389,54 @@ def benefit_rule(rng, noise=1.0):
     return table(wage=wage, benefit=benefit, claim_length=length.round(1),
                  total_paid=np.round(4 * benefit * length + rng.normal(0, 300, 1500)),
                  age=rng.integers(20, 60, 1500))
+
+
+def test_the_effect_of_one_unit_of_a_policy_along_skewed_wages():
+    """Wages are compared on a log scale, where 60% of the wage up to 2,500 is a curve. Straight
+    lines gave a policy bend of -3,000 (per tenfold wage), and an interval that missed the true
+    effect of 4 weeks per 1,500 of benefit in 5 of 17 tables."""
+    said = []
+    for seed in range(10):
+        df = benefit_rule(np.random.default_rng(seed), noise=0.5).drop(columns="total_paid")
+        res, _ = ask(df, {"wage": 2500.0}, seed)
+        k = res.key_numbers
+        if res.status == "credible" and k["kind"] == "kink":
+            assert k["policy_bend"] == pytest.approx(-0.6, abs=0.01)
+            slope = k["effect"] / (2500 * np.log(10))  # per unit of wage, at the cutoff
+            assert k["effect_per_unit_of_policy"] == pytest.approx(slope / k["policy_bend"])
+            said.append(k["per_unit_ci_low"] < 4 / 1500 < k["per_unit_ci_high"])
+    assert len(said) >= 8 and np.mean(said) >= 0.9
+
+
+def test_a_dose_that_rises_and_falls_smoothly_is_no_policy_that_bends():
+    """The top of the hump is where the dose is highest, not where a rule changes. It used to
+    count as one in 6 of these 12 tables."""
+    said, changed = [], []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        score = rng.uniform(0, 100, 1200)
+        dose = np.exp(-((score - 50) / 20) ** 2 / 2) + rng.normal(0, 0.6, 1200)
+        res, _ = ask(table(score=score, dose=dose, y=2 * dose + rng.normal(0, 0.5, 1200)),
+                     {"score": 50.0}, seed, treatment="dose")
+        said.append(res.diagnostics["per_cutoff"]["score"]["policy"])
+        changed += [t["verdict"] for t in res.diagnostics["tests"] if t["changed"]]
+        assert res.status != "credible", res.reason
+    assert sum("bends (slope" in s for s in said) <= 1, said
+    assert sum("hardly more than elsewhere" in s for s in said) >= 4, said
+    assert "inconclusive" in changed  # it may be an effect of the dose, which nobody can tell here
+
+
+def test_a_bend_where_a_policy_bends_needs_less_than_one_that_somebody_points_at():
+    """A cap on the benefit was not put where the curve of an outcome is sharpest. That such a bend
+    had to be three times as large as the changes of the trend elsewhere left 9 in 10 of these
+    tables open. Without the benefit in the table nothing says why it should be at 2,500."""
+    tables = [benefit_rule(np.random.default_rng(seed)).drop(columns="total_paid")
+              for seed in range(12)]
+    verdicts = [ask(df, {"wage": 2500.0}, seed)[0].status for seed, df in enumerate(tables)]
+    assert verdicts.count("credible") >= 6, verdicts
+    alone = [ask(df.drop(columns="benefit"), {"wage": 2500.0}, seed)[0].status
+             for seed, df in enumerate(tables)]
+    assert alone.count("credible") <= 3, alone
 
 
 @pytest.mark.parametrize("declared", [

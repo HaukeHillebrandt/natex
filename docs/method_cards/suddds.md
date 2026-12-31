@@ -16,7 +16,8 @@ background, statistics, mdss, suddds, controls, effects, metrics), `natex.valida
 | Only take-up: some people or places use something more from some date on, but neither the group nor the date is known | **SuDDDS**, this card's main subject: it names the group and the date. |
 | No policy at all | A search for a group whose *outcome* left the path of all others at some date (`natex.sweep.did.group_break`). |
 
-`natex survey` chooses by itself; `natex discover --design did` always runs the SuDDDS scan.
+`natex survey` chooses by itself; `natex discover --design did` always runs the SuDDDS scan. If
+it tries several treatments or panels, `p_corrected` counts them all (Benjamini-Hochberg).
 
 ## What the scan does
 
@@ -140,7 +141,8 @@ unit. With `degree = 1` six of nine simulated designs named the wrong group.
   units. Periods of one unit resemble each other; counting them as separate evidence gave
   "95%" intervals that covered the truth in .22 to .82 of simulated tables. Now it is .91 to .99.
 * A dose, or a yes/no policy that only part of the group followed, gives the effect per unit of
-  dose (audit item 19): the same contrast applied to `theta` divides the result.
+  dose (audit item 19): the same contrast applied to `theta` divides the result. Where a policy
+  ends the dose is −1, so the effect is that of having it, with or without a stray cell.
 
 ### Printed-equation typos absorbed (audit typo list)
 
@@ -363,9 +365,13 @@ state or village is searched instead), unless the column is declared as the trea
   unit when one is treated). A history includes how long its unit was seen before and after the
   start: a programme that ran for one year is judged by single years elsewhere, since one year
   moves more than the mean of ten. (With all of their years, every third table without an effect
-  would be "significant" at 5%.) With so few units that chance alone cannot reach 5%, or with
-  only two groups behind the policy, the gap between them has to jump by more than it usually
-  moves in other periods (ten periods or more).
+  would be "significant" at 5%.) A small state also moves more than a large one. If the treated
+  units were clearly more restless than the rest before the start, their own past sets the scale,
+  or, in two waves, how differently they changed. Without that, treated units that move three
+  times as much as the others were "significant" at 5% in .46, .27 and .15 of the tables without
+  an effect (1, 3 and 8 of 26 units); now it is .10, .03 and .05. With so few units that chance
+  alone cannot reach 5%, or with only two groups behind the policy, the gap between them has to
+  jump by more than it usually moves in other periods (ten periods or more).
 * **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for
   everybody turns every trait into a candidate ("women since the reform", "the married since the
   reform"). Those are corrected on their own, or a policy that the table records would be lost
@@ -393,12 +399,16 @@ passed, failed, not computable.
 | null | tested, and a check speaks against it, or a finished search without a find |
 | inconclusive | too few units for any p-value below .05, only two groups, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
 
-Two groups in two periods (houses near an incinerator, injury benefits) give the textbook number
-with the interval that single rows imply, and "inconclusive": whatever else happened to one of
-two groups looks the same.
+Two groups in fewer than ten periods (houses near an incinerator, injury benefits, shops in New
+Jersey and Pennsylvania) give the textbook number with the interval that single rows or shops
+imply, and "inconclusive": whatever else happened to one of two groups looks the same, however many
+shops there are. Counting the shops made .23 of the tables without an effect credible when a state
+moved from visit to visit by .3 of what a single shop does, and .43 at .6. A column that only says
+who was treated ("drug", "placebo") names no places: then every patient counts.
 
 ### 4. Without any recorded policy
 
+A column that only changes for everybody (a recession, one column per year) does not count as one.
 Tables with ten or more periods get the sweep's search for a group that left the path of the
 others; in shorter ones every group is tried from every date on. Groups are the values of every
 category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single

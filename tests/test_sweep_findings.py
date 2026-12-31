@@ -1,5 +1,7 @@
 """From a test result to a checked, graded, readable finding."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -16,6 +18,7 @@ from natex.sweep.findings import (
     examine,
     grade_of,
     round_number_in,
+    who,
 )
 from natex.sweep.runner import sweep
 from natex.words import format_number, value_text
@@ -117,6 +120,82 @@ def test_time_series_breaks_are_never_strong_without_a_comparison():
     assert "2018" in f.headline or "2017" in f.headline
     assert "times" in f.sentence or "%" in f.sentence  # a log-scale outcome reads as a ratio
     assert "comparison" in f.assumption
+
+
+def _bends(curve, noise, *, timed, seeds=10):
+    """Grade and checks of the best bend in ``seeds`` tables that follow ``curve``."""
+    for seed in range(seeds):
+        rng = np.random.default_rng(seed)
+        u = np.arange(120) / 120 if timed else rng.uniform(0, 1, 1000)
+        df = pd.DataFrame({"y": curve(u) + rng.normal(0, noise, u.size)})
+        if timed:
+            df["date"] = pd.date_range("2010-01-01", periods=u.size, freq="MS")
+        else:
+            df["score"] = 100 * u
+        yield _find(df, design="its" if timed else "rd", target="y", kind="kink",
+                    running=None if timed else "score", seed=seed)[2]
+
+
+@pytest.mark.parametrize("curve, noise", [
+    (lambda u: np.exp(-(u - 0.5) ** 2 / 0.01), 0.2),
+    (lambda u: np.exp(-(np.log(u + 1e-3) + 1.6) ** 2 / 0.5), 0.25),  # up fast, down slowly
+], ids=["hump", "skewed hump"])
+def test_the_top_of_a_hump_is_no_bend(curve, noise):
+    """Two straight lines and a bend imitate it, and the date of the top is where they meet."""
+    found = list(_bends(curve, noise, timed=True))
+    assert sum(f.grade != "weak" for f in found) <= 1
+    why = [c for f in found for c in f.checks if c.name == "placebo dates"]
+    assert sum("as it does around the turn of a smooth curve" in c.detail for c in why) >= 5
+
+
+def test_a_trend_that_changes_at_one_point_is_a_bend():
+    """No other point comes near it. Until this was the question, a steep curve was, and three
+    in four of these bends were taken for one."""
+    found = list(_bends(lambda u: u + 30 * np.clip(u - 0.6, 0, None), 1.0, timed=False))
+    assert sum(f.grade != "weak" for f in found) >= 9
+    assert {c.name for c in found[0].checks} >= {"placebo cutoffs", "window", "held-out halves"}
+    assert "at 95% of" in found[0].checks[0].detail
+
+
+def test_outcomes_that_share_a_hump_do_not_bend_at_its_top():
+    """A trend that turns round needs more than one that only gets steeper. As long as it did not,
+    one of three outcomes with a common age profile passed for a bend in 5 of these 15 tables."""
+    passed = 0
+    for seed in range(15):
+        rng = np.random.default_rng(seed)
+        age = rng.uniform(0, 100, 1000)
+        hump = 2 * np.exp(-((age - 50) / 25) ** 2 / 2)
+        df = pd.DataFrame({"age_index": age} | {
+            name: hump + rng.normal(size=1000) for name in ("wage", "hours", "savings")})
+        found = sweep(df, designs=("rd",), rng=rng, workers=1).findings
+        passed += any(f.test.kind == "kink" and f.grade != "weak" for f in found)
+    assert passed <= 1
+
+
+def test_only_a_rule_at_that_point_makes_it_easier_for_a_bend_to_count():
+    """Another outcome that bends there is none: the humps of two outcomes often share a top."""
+    asked = []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 1000)
+        df = pd.DataFrame({"x": x, "y": 0.1 * np.maximum(x - 60, 0) + rng.normal(0, 1.5, 1000),
+                           "other": rng.normal(size=1000)})
+        t, test, _ = _find(df, design="rd", target="y", kind="kink", running="x", seed=seed)
+        asked.append([examine(t, replace(test, label=label), np.random.default_rng(0), rule=rule)
+                      .checks[0].passed for label, rule in ((None, False), ("other", False),
+                                                            (None, True))])
+    alone, beside, ruled = map(sum, zip(*asked))
+    assert alone == beside < ruled
+
+
+def test_the_size_of_a_bend_in_a_curve():
+    """Straight lines take the curve for a part of the bend: their interval contained the true
+    size in 3 of these 10 tables."""
+    found = list(_bends(lambda u: 6 * u**2 + 8 * np.clip(u - 0.6, 0, None), 0.3, timed=False))
+    sizes = [f.effect for f in found]
+    assert sum(e.ci[0] <= 0.08 <= e.ci[1] for e in sizes) >= 9
+    assert all(e.ci[0] <= e.estimate <= e.ci[1] for e in sizes)
+    assert np.mean([e.estimate for e in sizes]) == pytest.approx(0.08, rel=0.15)
 
 
 def test_group_divergence_reports_parallel_trends_and_placebo_groups():
@@ -418,3 +497,15 @@ def test_a_group_that_only_follows_the_others_less_is_no_finding():
     assert mine and "but not for the others" not in mine[0].headline
     check = next(c for c in mine[0].checks if c.name == "others stay calm")
     assert check.passed is False and "9" in check.detail
+
+
+@pytest.mark.parametrize("column, level, said", [
+    ("Country", "China", "China"),
+    ("Organization categorization", "Industry alone", "Industry alone"),
+    ("sector", "Health, Trade or 3 more", "Health, Trade or 3 more"),
+    ("certainty", "Likely", "certainty = Likely"),  # "for Likely" says nothing
+    ("region", "3", "region = 3"), ("school", "B", "school = B"),
+])
+def test_a_group_is_called_by_its_name_where_that_says_enough(column, level, said):
+    assert who(Variable(f"{column} = {level}", column, "binary", np.ones(3), "level")) == said
+    assert who(Variable("urban", "urban", "binary", np.ones(3), "flag")) == "urban"

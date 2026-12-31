@@ -184,3 +184,12 @@ def test_what_all_rows_share_on_a_date_is_known():
     # nothing is known from one row per date, and two rows are both zero by luck
     assert profile(df[df["state"] == "s0"]).shared({}) == {}
     assert profile(df[df["state"].isin(["s0", "s1"])]).shared({}) == {"us_unemployment": "year"}
+
+
+def test_a_year_that_only_the_treated_have_is_no_date_of_everybody():
+    """The year of a grant made the grant "the same for all rows at the same grant_year", and
+    the score that decides who gets it was not looked at."""
+    rng = np.random.default_rng(0)
+    grant = rng.integers(0, 2, 600)
+    year = np.where(grant == 1, rng.integers(2010, 2020, 600), np.nan)
+    assert profile(pd.DataFrame({"grant": grant, "grant_year": year})).shared({}) == {}

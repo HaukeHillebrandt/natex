@@ -62,7 +62,8 @@ def _saved(plt, fig, folder: Path, stem: str) -> FigurePaths:
 
 def _rest(lead: dict, ax) -> None:
     among_others(ax, lead["reassigned_effects"], lead["effect"], "treated on paper",
-                 "The same gap for other units")
+                 "The same gap for other units",
+                 column(lead["outcome"], [], lead["outcome_scale"]))
 
 
 def mix_figure(lead: dict, folder: Path, stem: str) -> FigurePaths:

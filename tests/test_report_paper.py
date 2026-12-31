@@ -384,7 +384,7 @@ def test_render_did(did):
     res = render_paper(bundle, "md")
     text = res.markdown.read_text(encoding="utf-8")
     assert "SuDDDS" in text  # the did method card was pulled in
-    assert "Treated subset" in text
+    assert "Group whose treatment changed" in text
     assert "T0" in text
 
 

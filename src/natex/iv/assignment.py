@@ -40,7 +40,7 @@ OTHER_ROWS = " (other rows)"
 class Assignment:
     """The groups of rows that share one draw of the instrument."""
 
-    codes: np.ndarray  # group of every row
+    codes: np.ndarray  # group of every row, -1 where the table does not say
     n_groups: int
     column: str | None = None  # the column that names the groups
     how: str = "every row has its own draw"
@@ -113,6 +113,17 @@ def _tell_apart(figure: pd.Series, group: np.ndarray, z: np.ndarray) -> np.ndarr
     return cell if shared[value != np.bincount(z).argmax()].mean() <= 0.5 else None
 
 
+def _tells(named: np.ndarray, z: np.ndarray) -> bool:
+    """Do half of the rows, or more, name their group, whatever the value of the instrument?
+
+    Some people do not say in which state they live. But a counselor whom only the winners of
+    a lottery have names no groups that drew it.
+    """
+    known = z >= 0
+    rows, told = (np.bincount(z[c], minlength=z.max() + 1) for c in (known, known & named))
+    return bool(named[known].mean() >= 0.5 and np.all(told >= rows / 2 - np.sqrt(rows)))
+
+
 def _is_measured(s: pd.Series) -> bool:
     """Figures like 812.374 are measured, once for everybody who shares them; a dose of 0.5 is
     given to one person at a time."""
@@ -137,7 +148,8 @@ def find_assignment(
     The reading with the fewest groups wins, which can only cost precision.
     A column measured ``after`` the draw names its groups only if it takes many
     values: a crime rate that hundreds of rows share is the rate of their
-    county, while three doses are what belongs to three arms.
+    county, while three doses are what belongs to three arms. Rows that do not
+    name their group belong to none (-1).
     """
     n, column = len(df), df[instrument]
     z = _codes(column)
@@ -152,7 +164,8 @@ def find_assignment(
     labels = set()
 
     def add(codes: np.ndarray, name: str | None, how: str) -> None:
-        found.append(Assignment(codes, int(np.unique(codes[known]).size), name, how))
+        groups = np.unique(codes[known & (codes >= 0)])
+        found.append(Assignment(codes, int(groups.size), name, how))
 
     dated = _by_date(df, instrument, z, times)
     if unit is not None and unit in df.columns:
@@ -165,7 +178,7 @@ def find_assignment(
         if name == instrument or name in after and codes.max() + 1 < MANY_VALUES:
             continue
         # two rows per value at least: a measured figure repeats now and then by chance
-        if not 1 < codes.max() + 1 <= n / 2 or both.sum() < 0.9 * known.sum():
+        if not 1 < codes.max() + 1 <= both.sum() / 2 or not _tells(codes >= 0, z):
             continue
         fits, same = _one_draw_each(codes[both], z[both], baseline), "all"
         if fits is None and pd.api.types.is_numeric_dtype(df[name]):
@@ -190,7 +203,7 @@ def find_assignment(
             both = known & (a >= 0) & (b >= 0)
             cell = a[both] * (b.max() + 1) + b[both]
             cells = np.unique(cell).size
-            if cells < 0.8 * n and np.unique(cell * values + z[both]).size == cells:
+            if cells < 0.8 * cell.size and np.unique(cell * values + z[both]).size == cells:
                 add(a, name, f"{instrument} differs only by {name} and {time}")
     if repeats and (values >= MANY_VALUES or _is_measured(column)):
         add(z, None, f"{instrument} takes only {values:,} different values" if number
@@ -198,9 +211,11 @@ def find_assignment(
     if dated is not None or not found:
         return replace(dated or Assignment(np.arange(n), n), labels=frozenset(labels))
 
-    def preference(a: Assignment) -> tuple:  # fewest groups, then a name, whatever the column order
+    def preference(a: Assignment) -> tuple:
+        """Fewest groups, fewest gaps, then a name, whatever the order of the columns."""
         named = a.column is not None and not pd.api.types.is_numeric_dtype(df[a.column])
-        return a.n_groups, not named, a.column is None, str(a.column)
+        gaps = np.count_nonzero(known & (a.codes < 0))
+        return a.n_groups, gaps, not named, a.column is None, str(a.column)
 
     return replace(min(found, key=preference), labels=frozenset(labels))
 
@@ -229,7 +244,7 @@ def _by_date(
     for time in (t for t in times if t in df.columns and t != instrument):
         when = clock(df[time])
         rows = np.flatnonzero((z >= 0) & np.isfinite(when))
-        if rows.size < 0.9 * np.count_nonzero(z >= 0):
+        if not _tells(np.isfinite(when), z):
             continue
         dates, date = np.unique(when[rows], return_inverse=True)
         path = np.unique(date * (z.max() + 1) + z[rows], return_index=True)[1]  # in order of time

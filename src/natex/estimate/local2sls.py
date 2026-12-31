@@ -30,6 +30,7 @@ import numpy as np
 from scipy import stats
 
 from natex.data.spec import Dataset
+from natex.estimate.iv2sls import iv_2sls
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import determined
 from natex.sweep.local import LocalFit, _design, leave_one_out, local_fit, spread
@@ -90,8 +91,8 @@ def jumps(
         return None
     X, j = _design(u, "jump", degree)
     w = np.ones(u.size) if flat else 1.0 - np.abs(u)
-    fit = leave_one_out(X, Y, w, u, None if unit is None else unit[m])
-    return None if fit is None else (fit[0][j], *spread(fit[1][:, j], X.shape[1]))
+    fit = leave_one_out(X, Y - Y[0], w, u, None if unit is None else unit[m])
+    return None if fit is None else (fit[0][j], spread(fit[1][:, j]), fit[2])
 
 
 def ratio_interval(d: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float]:
@@ -160,7 +161,7 @@ class EffectEstimate:
     weak_instrument: bool
     n_used: int = 0  # members with finite y actually used
     ar_ci: tuple[float, float] | None = None  # weak-IV-robust AR/Fieller interval (2SLS only)
-    ar_kind: str | None = None  # "interval" | "unbounded" (then ar_ci is None)
+    ar_kind: str | None = None  # "interval" | "empty" | "disjoint" | "unbounded"
     reason: str | None = None  # why there is no estimate, where that is known
 
 
@@ -296,12 +297,11 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     meat = Zmat.T @ (Zmat * (e**2)[:, None])
     cov = ZtX_inv @ meat @ ZtX_inv.T * (n / max(n - p, 1))
     fs_jump, fs_t = _first_stage(Tm, controls, gf)
-    # Weak-IV-robust AR/Fieller set (audit section 3 adopted): every effect that leaves no
-    # clear jump in y - effect * T, with the errors of outcome_jump, because the noise may
-    # differ between the two sides. No fit without two distances on a side; see above.
-    fit = leave_one_out(Zmat, np.c_[ym, Tm], np.ones(n))
-    low, high = (float("nan"),) * 2 if fit is None else ratio_interval(
-        fit[0][-1], *spread(fit[1][:, -1], p))
+    # Weak-IV-robust Anderson-Rubin set (audit section 3 adopted): k = 1 with the frozen
+    # oriented side indicator as the instrument and [1, s, s*g] as the controls, on the same
+    # finite-y rows. Either side may be the noisier one. With two distances on both sides the
+    # controls do not say it all about the instrument, so the set is always defined here.
+    robust = iv_2sls(ym, Tm, gf, controls=np.c_[s, s * gf])
     return _package(
         beta[-1],
         np.sqrt(max(cov[-1, -1], 0.0)),
@@ -309,8 +309,8 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
         fs_jump,
         fs_t,
         n_used,
-        ar_ci=(low, high) if np.isfinite(low) else None,
-        ar_kind=None if np.isnan(low) else "interval" if np.isfinite(low) else "unbounded",
+        ar_ci=robust.ar_ci,
+        ar_kind=robust.ar_kind,
     )
 
 

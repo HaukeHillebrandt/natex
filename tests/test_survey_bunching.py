@@ -101,6 +101,22 @@ def test_whole_and_round_numbers_are_not_bunching():
     assert res.status == "inconclusive" and "different values (5)" in res.reason
 
 
+def test_a_window_does_not_hide_the_other_values_that_people_round_to():
+    """With a window of 5,000 every table with rounded incomes had a credible pile at 50,000."""
+    def pay(seed, extra):
+        r = np.random.default_rng(seed)
+        x = r.uniform(20_000, 90_000, 3000)
+        x = np.where(r.random(3000) < 0.3, 5000 * np.round(x / 5000), x)
+        return ask(pd.DataFrame({"pay": np.r_[x, np.full(extra, 50_000.0)]}), {"pay": 50_000.0},
+                   seed, bunching_window=5000.0)[0]
+
+    plain = [pay(seed, 0) for seed in range(10)]
+    assert sum(r.status == "credible" for r in plain) <= 1
+    assert all("other multiples of 10,000" in r.reason for r in plain)
+    res = pay(0, 250)
+    assert res.status == "credible" and "more than at the" in res.reason, res.reason
+
+
 def test_focal_values_near_the_threshold_are_named_and_not_counted():
     """40 hours a week and prices of 49.99 are there with or without a limit at 35 or 50."""
     said = []

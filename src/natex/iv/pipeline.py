@@ -27,7 +27,7 @@ Exclusion remains untestable either way (audit item 3 lineage): the
 estimation-half Hansen J tests only the overidentifying restrictions given at
 least one valid instrument; ``j_p`` is None when just-identified, never a
 fabricated value. Audit item 10: first-stage strength is re-checked on the
-estimation half by ``iv_2sls`` (HC1 F, ``weak_instrument``) — discovery-half
+estimation half by ``iv_2sls`` (robust F, ``weak_instrument``) — discovery-half
 selection never implies estimation-half relevance.
 
 NaN policy (spec section 5 item 8): an empty selection yields a NaN
@@ -74,11 +74,13 @@ _DISHONEST_CAVEAT = (
 def split_groups(
     level: Assignment, frac: float, rng: np.random.Generator
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Row numbers of a discovery and an estimation part that never share a group."""
-    names, group = np.unique(level.codes, return_inverse=True)
+    """Row numbers of a discovery and an estimation part that never share a group. Rows that do
+    not name theirs are in neither."""
+    named = level.codes >= 0
+    names = np.unique(level.codes[named])
     first, _ = honest_split(names.size, frac, rng=rng)
-    chosen = np.isin(group, first)
-    return np.flatnonzero(chosen), np.flatnonzero(~chosen)
+    chosen = np.isin(level.codes, names[first])
+    return np.flatnonzero(chosen), np.flatnonzero(named & ~chosen)
 
 
 def complete(
@@ -123,7 +125,8 @@ def choose_instruments(
     lam: float | str = "plugin", rng: np.random.Generator | None = None,
     strata: np.ndarray | None = None,
 ) -> tuple[InstrumentSearchResult, dict[str, np.ndarray]]:
-    """The instruments that move ``treatment``, judged by the rows ``first``, as columns over ``rows``.
+    """The instruments that move ``treatment``, judged by the rows ``first``, as columns over
+    ``rows``.
 
     With ``search`` a Lasso picks them from the pool (within the values of
     ``strata``, if given), otherwise all are taken as they are. Each set of
@@ -206,7 +209,7 @@ def discover_instruments(
     c_full = df[list(controls)].to_numpy(dtype=float) if controls else None
 
     extras: dict = {"level": level}
-    idx_d = idx_e = np.arange(len(df))
+    idx_d = idx_e = np.flatnonzero(level.codes >= 0)
     if select and honest:
         idx_d, idx_e = split_groups(level, frac_discovery, rng)
     elif select:

@@ -43,6 +43,7 @@ import pandas as pd  # noqa: E402
 
 from natex.sweep.findings import Finding  # noqa: E402
 from natex.sweep.runner import SweepResult, sweep  # noqa: E402
+from natex.words import tick_text  # noqa: E402
 
 PACKAGES = (  # name, version, file on PyPI, SHA-256
     ("causaldata", "0.1.5", "causaldata-0.1.5.tar.gz",
@@ -95,8 +96,8 @@ PUBLISHED = (
     Published("rdrobust_RDsenate", "A party that just wins a Senate seat gets 7.4 points more "
               "in the next election", "Cattaneo, Frandsen and Titiunik 2015",
               _is("rd", "vote", near=(-1, 1), sign=1)),
-    Published("drinking", "4.5 more deaths in car accidents per 100,000 from the legal "
-              "drinking age on", "Carpenter and Dobkin 2009",
+    Published("drinking", "7.7 more deaths per 100,000 from the legal drinking age on, 4.5 of "
+              "them in car accidents", "Carpenter and Dobkin 2009",
               _is("rd", "mva|all|external", near=(20.9, 21.1), sign=1),
               {"at": [("agecell", 21, "the legal drinking age")]}),
     Published("injury", "High earners stay away from work 21% longer after Kentucky raised "
@@ -199,7 +200,8 @@ def report(path: Path, seed: int) -> list[dict]:
                 known = [(i, as_) for i, p in enumerate(PUBLISHED)
                          if p.table == path.stem and (as_ := p.seen(f))]
                 row |= {"grade": f.grade, "headline": f.headline, "design": f.test.design,
-                        "at": f.test.cutoff, **size(result, f), "q": f.test.q_value,
+                        "target": f.test.target, "at": f.test.cutoff, **size(result, f),
+                        "q": f.test.q_value,
                         "failed": ", ".join(c.name for c in f.checks if c.passed is False),
                         "published": known[0][0] if known else None,
                         "seen": known[0][1] if known else None}
@@ -219,9 +221,13 @@ def summary(out: pd.DataFrame) -> str:
             asked = mine[mine["named"].ne("") == hinted]
             hit = asked[asked["published"].eq(i) & asked["grade"].ne("weak")]
             hit = hit.sort_values("seen", ascending=False)  # the leading outcome first
-            cells.append("" if asked.empty else "not found" if hit.empty else hit.iloc[0].grade + (
-                ": {effect:.3g}{unit} [{low:.3g}, {high:.3g}]".format(**hit.iloc[0])
-                if hit.iloc[0].seen == "lead" else ", next to another outcome"))
+            if asked.empty or hit.empty:
+                cells.append("" if asked.empty else "not found")
+                continue
+            best = hit.iloc[0]
+            size, low, high = (tick_text(float(f"{best[k]:.3g}")) for k in ("effect", "low", "high"))
+            cells.append(f"{best.grade}: {best.target} {size}{best.unit} [{low}, {high}]"
+                         if best.seen == "lead" else f"{best.grade}, next to another outcome")
         lines.append(f"| {p.effect} | {cells[0]} | {cells[1]} | {p.source} |")
     blind = out[out["named"].eq("")]
     tables = blind.drop_duplicates(["package", "table"])

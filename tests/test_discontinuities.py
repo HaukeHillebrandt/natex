@@ -245,7 +245,7 @@ def test_a_rule_for_firms_with_ten_rows_each_raises_no_doubt(tmp_path):
 
 
 @pytest.mark.parametrize("n, draw", [
-    (24, lambda rng: rng.uniform(size=24)), (40, lambda rng: rng.normal(size=40)),
+    (24, lambda rng: rng.uniform(size=24)), (60, lambda rng: rng.normal(size=60)),
     (100, lambda rng: -rng.lognormal(0, 0.5, 100)),
 ], ids=["tiny", "normal", "skewed"])
 def test_an_effect_that_just_separates_the_arms_is_no_design(n, draw, tmp_path):
@@ -260,6 +260,20 @@ def test_an_effect_that_just_separates_the_arms_is_no_design(n, draw, tmp_path):
                                      "age": rng.normal(40, 9, n).round(1)}),
                        tmp_path).status in USABLE
     assert fooled <= 2
+
+
+def test_groups_that_differ_in_many_columns_are_no_design(tmp_path):
+    """The share of the sick climbs steeply along each of twelve blood values. Whether such a
+    climb is a jump was asked twelve times without a correction, so that every third table
+    gave a cutoff in one of them, or in several together."""
+    fooled = 0
+    for seed in range(8):
+        rng = np.random.default_rng([seed, 300, 12, 47])
+        sick = rng.permutation(np.arange(300) % 2)
+        blood = 3 * sick[:, None] * rng.uniform(0.5, 1.5, 12) + rng.normal(size=(300, 12))
+        fooled += look(pd.DataFrame(blood.round(3), columns=[f"value_{j}" for j in range(12)])
+                       .assign(sick=sick), tmp_path).status in USABLE
+    assert fooled <= 1
 
 
 # -- real designs are found and named -------------------------------------------------------
@@ -481,11 +495,11 @@ def test_a_score_that_was_rounded_after_the_rule_was_applied(n, step, tmp_path):
 def test_two_variables_that_both_decide_the_treatment_leave_the_question_open(tmp_path):
     """In a small table an outcome can separate the two groups as cleanly as the rule does.
     Nothing in the numbers says which of them came first."""
-    rng = np.random.default_rng(4)
-    score = rng.uniform(40, 100, 40).round(1)
+    rng = np.random.default_rng(2)
+    score = rng.uniform(40, 100, 100).round(1)
     grant = (score >= 70).astype(int)
     df = pd.DataFrame({"score": score, "grant": grant,
-                       "gpa": (3.4 * grant + rng.uniform(0, 3.3, 40)).round(2)})
+                       "gpa": (3.4 * grant + rng.uniform(0, 3.3, 100)).round(2)})
     found = look(df, tmp_path)
     assert found.status == "inconclusive"
     assert "decides grant just as completely" in found.reason

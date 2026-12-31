@@ -72,7 +72,7 @@ class ExcessMass:
     pile: float = NAN  # the single value that holds most of the extra rows, if there is one
     round_step: float = NAN  # it was compared with the values at multiples of this from it
     round_p: float = NAN
-    others: dict[float, float] = field(default_factory=dict)  # their rows, over the curve
+    others: dict[float, float] = field(default_factory=dict)  # their rows, for each one around
     aside: dict[float, int] = field(default_factory=dict)  # piles at other values, and their rows
     tried: int = 1  # thresholds that the p-value counts
     reason: str | None = None  # why nothing could be said
@@ -90,7 +90,7 @@ def excess_mass(
 ) -> ExcessMass:
     """Test for and measure the rows that pile up at ``threshold``.
 
-    ``within`` limits everything to values this close to the threshold, and ``widest`` the
+    ``within`` limits the curve to values this close to the threshold, and ``widest`` the
     range of values that may count as the pile. ``kink`` is the size of
     the change in incentives there, as the log change of what is kept of one more unit:
     log((1 - t0) / (1 - t1)) for tax rates t0 and t1. It turns the pile into an elasticity.
@@ -98,9 +98,7 @@ def excess_mass(
     x = np.asarray(values, dtype=float)
     x = x[np.isfinite(x)]
     n, t = x.size, float(threshold)
-    if within is not None:
-        x = x[np.abs(x - t) <= within]
-    grids = _grids(x, t)
+    grids = _grids(x if within is None else x[np.abs(x - t) <= within], t)
     if isinstance(grids, str):
         return _nothing(t, n, grids)
     tried = [_measure(x, n, t, *grid, np.inf if widest is None else widest, rng, replicas)
@@ -334,7 +332,11 @@ _window = lru_cache(maxsize=128)(_Window)  # the same few layouts serve every co
 
 
 def _pile(x, edges, expected, step, lo: float, hi: float, excess: float) -> dict:
-    """Do the extra rows share one value, and do other values that look like it hold as many?"""
+    """Do the extra rows share one value, and do other values that look like it hold as many?
+
+    What counts is how many rows are at a value for each row around it. The other values come
+    from all of the data: close to the threshold there may be none that people round to as often.
+    """
     values, count = np.unique(x[(x >= lo) & (x < hi)], return_counts=True)
     out = dict(pile=NAN, round_step=NAN, round_p=NAN, others={})
     if excess <= 0 or values.size == 0:
@@ -348,26 +350,30 @@ def _pile(x, edges, expected, step, lo: float, hi: float, excess: float) -> dict
     pile, rows = float(values[top] - 1e-6 * width), float(count[top])
     if rows - curve(pile) * step / width < excess / 2:
         return out
-    r, others = _as_round(pile, edges[0], edges[-1], max(2 * step, width), lo, hi)
+    bulk = np.quantile(x, [0.01, 0.99])
+    r, others = _as_round(pile, *bulk, max(2 * step, width), lo, hi)
     if others.size == 0 and step:
-        r, others = _ending_alike(pile, edges[0], edges[-1], step, lo, hi)
+        r, others = _ending_alike(pile, *bulk, step, lo, hi)
     if others.size == 0:
         return out | dict(pile=pile)
-    held = np.array([np.sum(np.abs(x - v) < 2e-6 * width) for v in others], dtype=float)
-    usual = held.sum() / max(curve(others).sum(), 1e-9)
+    x, v, dust = np.sort(x), np.r_[pile, others], 2e-6 * width
 
-    def more(rows, v):
-        return 2 * np.sqrt(rows + 3 / 8) - 2 * np.sqrt(usual * curve(v) + 3 / 8)
+    def within(reach: float) -> np.ndarray:
+        return (np.searchsorted(x, v + reach, "right") - np.searchsorted(x, v - reach)).astype(float)
 
-    spread = max(1.0, float(np.std(more(held, others), ddof=1))) * np.sqrt(1 + 1 / others.size)
-    p = float(stats.t.sf(more(rows, pile) / spread, others.size - 1))
-    return dict(pile=pile, round_step=r, round_p=p,
-                others=dict(zip(others.tolist(), (held / np.maximum(curve(others), 1e-9)).tolist())))
+    held = within(dust)
+    around = within(r / 2 + dust) - held
+    usual = held[1:].sum() / max(around[1:].sum(), 1e-9)
+    more = 2 * np.sqrt(held + 3 / 8) - 2 * np.sqrt(usual * around + 3 / 8)
+    spread = max(1.0, float(np.std(more[1:], ddof=1))) * np.sqrt(1 + 1 / others.size)
+    p = float(stats.t.sf(more[0] / spread, others.size - 1))
+    return dict(pile=pile, round_step=r, round_p=p, others=dict(
+        zip(others.tolist(), (held[1:] / np.maximum(around[1:], 1.0)).tolist())))
 
 
 def _as_round(v: float, lo: float, hi: float, least: float, a: float, b: float):
     """The coarsest round step (1, 2, 2.5 or 5 times a power of ten) that ``v`` is a multiple
-    of, with at least three more multiples in the data outside [a, b); and those multiples."""
+    of, with at least five more multiples in the data outside [a, b); and those multiples."""
     for power in range(int(np.floor(np.log10(hi - lo))), int(np.floor(np.log10(least))) - 1, -1):
         for lead in (5.0, 2.5, 2.0, 1.0):
             r = lead * 10.0**power
@@ -375,7 +381,7 @@ def _as_round(v: float, lo: float, hi: float, least: float, a: float, b: float):
                 continue
             other = r * np.arange(np.ceil(lo / r), np.floor(hi / r) + 1)
             other = other[(other < a) | (other >= b)]
-            if other.size >= 3:
+            if other.size >= 5:
                 return r, other
     return NAN, np.empty(0)
 

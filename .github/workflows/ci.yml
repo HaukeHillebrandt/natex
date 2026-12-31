@@ -12,4 +12,4 @@ jobs:
       - run: uv python install ${{ matrix.python-version }}
       - run: uv sync --extra dev --extra plot --extra report
       - run: uv run ruff check src tests
-      - run: uv run pytest -q
+      - run: uv run pytest -q -n auto --dist loadfile

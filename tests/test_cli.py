@@ -540,6 +540,40 @@ def test_issue_37_did_nan_randomization_p_prints_refusal(tmp_path):
     assert "only 3 usable placebos" in dd["p_refusal"]
 
 
+@pytest.mark.parametrize("ends", [False, True])
+def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
+    """8 of 24 states start, or end, a law that adds 3. The command and the paper reported -3 for
+    the law that ended, and called the states that lost it treated."""
+    pytest.importorskip("jinja2")
+    rng = np.random.default_rng(0)
+    unit, year = np.repeat(np.arange(24), 12), np.tile(np.arange(2000, 2012), 24)
+    law = (unit < 8) & (year >= 2006)
+    law = ~law if ends else law
+    csv, out = tmp_path / "law.csv", tmp_path / "out"
+    pd.DataFrame({
+        "state": [f"s{u:02d}" for u in unit], "year": year, "law": law * 1,
+        "region": np.where(unit < 8, "east", "west"),
+        "sales": rng.normal(0, 2, 24)[unit] + 0.3 * year + 3 * law + rng.normal(size=288),
+    }).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "law", "--outcome", "sales",
+        "--time", "year", "--unit", "state", "--q", "9", "--seed", "0", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    did = json.loads((out / "results.json").read_text())["did"]
+    assert did["discoveries"][0]["subset_values"] == {"region": ["east"]}
+    for block in did["effects"].values():
+        assert block["tau"] == pytest.approx(3.0, abs=0.6)
+        assert block["dose"] == (pytest.approx(-1.0) if ends else None)
+    assert ("tau is the effect per unit of law, which changed by -1" in result.output) == ends
+    for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+        result = CliRunner().invoke(app, [command, "--bundle", str(out)])
+        assert result.exit_code == 0, result.output
+        text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+        text = text[text.index("## Results" if page else "## Discovered designs"):]
+        assert "Group whose treatment changed: region in {east}" in text
+        assert ("per unit of the treatment, which changed by -1" in text) == ends
+
+
 def test_discover_did_requires_time(tmp_path):
     """--design did without --time: nonzero exit, message names --time."""
     ds, _ = make_did_synthetic(n=50, d=2, V=3, zeta=8.0, rng=np.random.default_rng(0))

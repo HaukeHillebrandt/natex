@@ -151,12 +151,12 @@ def _start(table: ColumnTable) -> None:
 
 def _work(args):
     """One unit of work. A failed computation costs its own answer, not the whole sweep."""
-    what, item, rng, replicas = args
+    what, item, rng, more = args
     with _one_thread():
         try:
             if what == "examine":
-                return examine(_TABLE, item, rng)
-            return run_job(_TABLE, item, rng, replicas=replicas)
+                return examine(_TABLE, item, rng, rule=more)
+            return run_job(_TABLE, item, rng, replicas=more)
         except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
             why = f"computation failed: {type(e).__name__}: {e}"
             return why if what == "examine" else failed_tests(item, why)
@@ -647,7 +647,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             some = [t for t in some if t.target in asked][:3] + [
                 t for t in some if t.target not in asked and table[t.target].kind == "binary"][:2]
         picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
-    tasks = [("examine", t, g, 0) for (_, t), g in zip(picks, rng.spawn(len(picks)))]
+    tasks = [("examine", t, g, bool(e.rule)) for (e, t), g in zip(picks, rng.spawn(len(picks)))]
     done = []
     for (e, t), result in zip(picks, _map(table, tasks, workers)):
         if isinstance(result, str):

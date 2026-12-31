@@ -61,13 +61,14 @@ def _level(t: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 def _second(frame: pd.DataFrame, names: list[str], t: np.ndarray, x: np.ndarray) -> str | None:
     """The column along which the places lie: beyond the position ``x`` across the cutoff, it
-    tells most about who is treated, so the plain comparison may go wrong differently there."""
+    tells most about who is treated, so the plain comparison may go wrong differently there.
+    Rows with a gap in it are lost, so a column that nearly every row reports comes first."""
     rest, told = t - _level(t, x), {}
     for name in names:
         v = _numbers(frame, name)
         known = np.isfinite(v)
-        if known.mean() >= 0.9 and np.unique(v[known]).size > MIN_PLACES:
-            told[name] = float(np.var(_level(rest[known], v[known])))
+        if known.mean() >= 0.5 and np.unique(v[known]).size > MIN_PLACES:
+            told[name] = known.mean() >= 0.9, float(np.var(_level(rest[known], v[known])))
     return max(told, key=told.get) if told else None
 
 
@@ -75,8 +76,10 @@ def _evenly_spaced(values: np.ndarray) -> bool:
     """Do most values lie one step apart, like points, months of birth or round sums? Those
     repeat among strangers."""
     gaps = np.diff(values)
-    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1] if gaps.size else gaps
-    return alike.max(initial=0) >= gaps.size / 2
+    if gaps.size == 0:
+        return True
+    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1]
+    return alike.max() >= gaps.size / 2
 
 
 def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.ndarray,
@@ -220,8 +223,9 @@ def run_dee(
     second = _second(frame.iloc[rows], [c for c in ds.spec.forcing if c in controls
                                         and (c not in running or len(running) > 1)],
                      t[rows], x[rows])
-    if second is not None:
-        rows = rows[np.isfinite(_numbers(frame, second)[rows])]
+    known = np.ones(rows.size, bool) if second is None else np.isfinite(
+        _numbers(frame, second)[rows])
+    rows = rows[known]
     rows = rows[_one_row_each(frame.iloc[rows].drop(columns=outcomes), declared.unit, t[rows],
                               x[rows], fam_rng)]
     if rows.size > MAX_ROWS:
@@ -303,6 +307,9 @@ def run_dee(
     seen = np.unique(data.df[outcome].dropna())
     reason = _explain(main, treatment, _names(alike), share, where, len(outcomes),
                       set(seen) <= {0.0, 1.0})
+    if known.mean() < 0.9:
+        reason += (f" The {1 - known.mean():.0%} of the rows that do not report {second} were left "
+                   "out.")
     if also := [c for c in moved if c not in outcomes]:
         reason += (f" Rows were not made alike in {_names(sorted(also))}, because that may be an "
                    f"effect of {treatment}.")

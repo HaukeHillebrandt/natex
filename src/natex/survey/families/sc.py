@@ -28,6 +28,7 @@ from natex.survey.families.common import NO_OUTCOME_REASON, SC_ALPHA, FamilyResu
 from natex.survey.families.did import (
     SHOWN,
     Setting,
+    no_outcome_left,
     not_compared,
     outcomes_for,
     read_setting,
@@ -210,7 +211,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
 
 def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tuple[str, str]:
     if best is None or not np.isfinite(best.p_value):
-        why = next((r.reason for r in results if r.reason), "no outcome changes within units")
+        why = next(r.reason for r in results if r.reason)
         return "inconclusive", f"no synthetic control could be judged: {why}"
     n = len(results)
     tried = "1 pair tried" if n == 1 else f"{n} pairs of policy and outcome tried"
@@ -257,7 +258,10 @@ def run_sc(
         return FamilyResult("sc", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
     r, df = s.reading, df.assign(**s.reading.combined)
-    policies = [p for p in r.policies if not p.trait]  # mothers or not: nothing could be mixed
+    # two states, or mothers and others: nothing could be mixed
+    mixable = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
+    policies = [p for p in mixable if not p.trait] or mixable
+    diagnostics["caveats"] += r.notes
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
@@ -273,9 +277,12 @@ def run_sc(
             f"{any_of([p.name for p in r.policies])} compares two groups only, and a mix needs "
             "several without the policy"), diagnostics=diagnostics)
     if not policies:
-        return FamilyResult("sc", "needs_input", (
-            "no column records which units took something up and when; name a treated unit and "
-            "the date (treated_unit, t0)"), diagnostics=diagnostics)
+        missing = [words for words, known in (
+            ("a treated unit (treated_unit)", declared.treated_unit), ("the date (t0)", declared.t0))
+            if known is None]
+        return FamilyResult("sc", "needs_input", "; ".join((
+            "no column records which units took something up and when", *r.notes,
+            *([f"name {' and '.join(missing)}"] if missing else []))), diagnostics=diagnostics)
     clean, caveats = separated(policies, df, s.t)
     table, results = setting_table(df, s, clean), []
     for p in clean:
@@ -284,6 +291,9 @@ def run_sc(
     diagnostics["caveats"] += caveats
     diagnostics["searched"]["not_compared"] = not_compared(
         s, clean, {(r.policy, r.outcome) for r in results})
+    if not results:
+        return FamilyResult("sc", "inconclusive", no_outcome_left(diagnostics["searched"]),
+                            diagnostics=diagnostics)
     n_policies = _correct_for_policies(results)
     _look_closely(table, s, results)
     results.sort(key=lambda r: (not np.isfinite(r.corrected_p), r.corrected_p))
