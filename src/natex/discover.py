@@ -360,8 +360,8 @@ def enumerate_role_configs(
         roles.get(z) == "forcing" or _cannot_decide(z, t, shared) is None)] for t in treatments}
     for t in [t for t in treatments if t in shared and not along[t]]:
         treatments.remove(t)
-        leave_out(t, "treatment", f"the same for all rows at the same {shared[t]}, so only the "
-                  "time decides it; the search over time (natex sweep) covers this")
+        leave_out(t, "treatment", f"the same for all rows at the same {shared[t]}, so nothing that "
+                  "differs between them decides it; the search over time (natex sweep) covers this")
     for z in [z for z in forcing if z in shared and not any(z in zs for zs in along.values())]:
         forcing.remove(z)
         leave_out(z, "forcing", _cannot_decide(z, "", shared))

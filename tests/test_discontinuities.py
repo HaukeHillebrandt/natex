@@ -759,8 +759,9 @@ def test_a_column_for_one_year_is_no_treatment(tmp_path):
     for column, found in (("y96", look(df, tmp_path)),
                           ("y94", look(df, tmp_path, treatment="y94"))):
         assert found.status == "inconclusive" and found.reason == (
-            f"nothing could be tested: {column}: the same for all rows at the same year, so only "
-            "the time decides it; the search over time (natex sweep) covers this")
+            f"nothing could be tested: {column}: the same for all rows at the same year, so "
+            "nothing that differs between them decides it; the search over time (natex sweep) "
+            "covers this")
     df["grant"] = (df["spending"] < 48) * 1
     found = look(df, tmp_path)
     assert found.reason.startswith("grant drops at spending = 48 ")
