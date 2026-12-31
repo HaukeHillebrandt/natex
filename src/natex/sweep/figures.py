@@ -19,8 +19,9 @@ import textwrap
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
-from natex.data.parse import decimal_year_to_date
+from natex.data.parse import dates_to_decimal_years, decimal_year_to_date
 from natex.report.raincloud import raincloud, thin
 from natex.report.style import (
     AXIS,
@@ -41,10 +42,15 @@ from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.findings import (
     Finding,
+    as_told,
+    by_a_curve,
     cut_place,
     cut_words,
+    logs_of,
+    measured_again,
     name_of,
     policy_words,
+    settings,
     step_name,
     who,
 )
@@ -59,7 +65,7 @@ DESIGN_NAMES = {
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
     ("waves", "jump"): "Difference-in-differences with two periods",
-    ("trial", "jump"): "Experiment",
+    ("trial", "jump"): "Two settings compared",  # whether somebody drew lots is not known here
     ("density", "jump"): "Jump in the density", ("density", "pile"): "Bunching",
     ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
@@ -70,8 +76,14 @@ def _rows_to_count(z: np.ndarray) -> np.ndarray:
     return np.maximum((np.asarray(z, dtype=float) / 2) ** 2 - 3 / 8, 0.0)
 
 
+def _timed(f: Finding) -> bool:
+    """Whether two groups are compared in two periods, and not under two settings."""
+    return f.evidence.get("settings", ("before", "after")) == ("before", "after")
+
+
 def _design(f: Finding) -> str:
-    return DESIGN_NAMES[f.test.design, f.test.kind]
+    name = DESIGN_NAMES[f.test.design, f.test.kind]
+    return name if _timed(f) else name.replace("two periods", "two settings")
 
 
 # ---------------------------------------------------------------------------------------
@@ -79,14 +91,18 @@ def _design(f: Finding) -> str:
 # ---------------------------------------------------------------------------------------
 
 
-def format_axis(axis, v: Variable | None, label: str) -> None:
-    """Readable ticks: dates, powers of ten, percent."""
+def format_axis(axis, v: Variable | None, label: str, base: float | None = None) -> None:
+    """Readable ticks: dates, powers of ten, percent. ``base`` says that the values drawn are
+    logarithms, and that the ticks should name what is behind them."""
     from matplotlib.ticker import FuncFormatter, MaxNLocator
 
     lo, hi = sorted(axis.get_view_interval())
+    base = 10.0 if v is not None and v.transform == "log10" else base
     if v is not None and v.kind == "binary":
         axis.set_major_formatter(FuncFormatter(lambda x, _: f"{100 * x:.0f}%"))
-    elif v is not None and v.transform == "log10":
+    elif base is not None:
+        tens = np.log10(base)  # how many powers of ten one unit of the axis is
+        lo, hi = tens * lo, tens * hi
         if hi - lo >= 2:
             step = max(1, int(np.ceil((hi - lo) / 7)))
             axis.set_major_locator(MaxNLocator(nbins=7, integer=True, steps=[1, 2, 5, 10]))
@@ -95,17 +111,15 @@ def format_axis(axis, v: Variable | None, label: str) -> None:
             raw = [m * 10.0**k for k in range(int(np.floor(lo)), int(np.ceil(hi)) + 1)
                    for m in ((1, 2, 5) if hi - lo > 0.8 else (1, 1.5, 2, 3, 4, 5, 7))]
             ticks = np.log10([r for r in raw if lo <= np.log10(r) <= hi])
+        if len(ticks) < 3 and hi - lo < 1:  # from 27 to 35
+            raw = MaxNLocator(nbins=6).tick_values(10.0**lo, 10.0**hi)
+            ticks = np.log10([r for r in raw if r > 0 and lo <= np.log10(r) <= hi])
         if len(ticks) >= 2:
-            axis.set_ticks(ticks)
-        axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(float(f"{10.0**x:.3g}"))))
-    elif v is not None and v.transform == "date":
-        if hi - lo >= 3:
-            axis.set_major_locator(MaxNLocator(nbins=8, integer=True))
-            axis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.0f}"))
-        else:
-            axis.set_major_locator(MaxNLocator(nbins=6))
-            axis.set_major_formatter(
-                FuncFormatter(lambda x, _: decimal_year_to_date(x).strftime("%b %Y")))
+            axis.set_ticks(np.asarray(ticks) / tens)
+        axis.set_major_formatter(
+            FuncFormatter(lambda x, _: tick_text(float(f"{10.0**(tens * x):.3g}"))))
+    elif v is not None and v.transform == "date" and hi - lo < 3:
+        axis.set_ticks(*_days(lo, hi))
     elif v is not None and v.kind == "time":
         axis.set_major_locator(MaxNLocator(nbins=8, integer=True))
         axis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:.0f}"))
@@ -113,6 +127,28 @@ def format_axis(axis, v: Variable | None, label: str) -> None:
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
     axis.set_label_text(textwrap.shorten(label, 70, placeholder=" ...") if axis.axis_name == "x"
                         else textwrap.fill(label, 46, max_lines=2, placeholder=" ..."))
+
+
+def _days(lo: float, hi: float) -> tuple[np.ndarray, list[str]]:
+    """Ticks and their words for less than three years: the first of every month, or of every
+    third, sixth or twelfth, so that quarters and years begin at a tick. A few weeks get days."""
+    start, stop = (decimal_year_to_date(x) for x in (lo, hi))
+    first = pd.date_range(start.normalize().replace(day=1), stop, freq="MS")
+    first = first[first >= start]
+    if first.size >= 3:
+        step = next(s for s in (1, 3, 6, 12) if ((first.month - 1) % s == 0).sum() <= 8)
+        days = first[(first.month - 1) % step == 0]
+        words = [f"{d:%b %Y}" for d in days]
+    else:
+        step = next(s for s in (1, 2, 5, 7, 14, 28) if (stop - start).days / s <= 6)
+        days = pd.date_range(start.ceil("D"), max(stop, start.ceil("D")), freq=f"{step}D")
+        words = [f"{d.day} {d:%b %Y}" for d in days]
+    return dates_to_decimal_years(pd.Series(days)), words
+
+
+def value_axis(axis, v: Variable, rows: str = "rows") -> None:
+    """The axis on which an outcome is drawn, in the units in which the sentence tells it."""
+    format_axis(axis, v, _measured(v, rows), logs_of(v))
 
 
 def change_axis(axis, v: Variable | None) -> str:
@@ -123,10 +159,11 @@ def change_axis(axis, v: Variable | None) -> str:
     if v is not None and v.kind == "binary":
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(round(100 * x, 1))))
         return ", in points"
-    if v is None or v.transform != "log10":
+    if logs_of(v) is None:
         axis.set_major_formatter(FuncFormatter(lambda x, _: tick_text(x)))
         return ""
-    lo, hi = sorted(axis.get_view_interval())
+    tens = np.log10(logs_of(v))
+    lo, hi = (tens * q for q in sorted(axis.get_view_interval()))
     if hi - lo < 1:
         ticks = MaxNLocator(nbins=6).tick_values(10.0**lo, 10.0**hi)
     else:
@@ -134,8 +171,9 @@ def change_axis(axis, v: Variable | None) -> str:
         ticks = np.array([m * 10.0**k for k in range(int(np.floor(lo)), int(np.ceil(hi)) + 1)
                           for m in digits])
     ticks = np.log10(ticks[ticks > 0])
-    axis.set_ticks(ticks[(ticks >= lo) & (ticks <= hi)])
-    axis.set_major_formatter(FuncFormatter(lambda x, _: f"×{tick_text(float(f'{10.0**x:.3g}'))}"))
+    axis.set_ticks(ticks[(ticks >= lo) & (ticks <= hi)] / tens)
+    axis.set_major_formatter(
+        FuncFormatter(lambda x, _: f"×{tick_text(float(f'{10.0**(tens * x):.3g}'))}"))
     return ", as a factor"
 
 
@@ -143,7 +181,9 @@ def _measured(v: Variable | str, rows: str = "", season: str | None = None) -> s
     """The name on the value axis, and what was taken out of the values."""
     every = season if isinstance(v, str) else v.season
     out = {None: "", "year": ", without its season"}.get(every, f", without its {every} pattern")
-    return (v if isinstance(v, str) else name_of(v, rows)) + out
+    if not isinstance(v, str):
+        v = name_of(v, rows) if v.base is None else f"values behind {v.key}"
+    return v + out
 
 
 def limits(values: np.ndarray, *must: np.ndarray, share: bool = False) -> tuple[float, float]:
@@ -219,7 +259,7 @@ def _draw_along(plt, table, f: Finding):
         title=f.headline, method=_design(f), cut=cut_words(r, t), rows=table.rows_are,
         jump=t.kind == "jump", place=cut_place(r, t), others=others)
     if t.kind == "kink":
-        _placebo_panel(side, f, "slope change")
+        _placebo_panel(side, f, "slope change", v)
     return fig
 
 
@@ -273,7 +313,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     ax.set_xlim(min(lo, c - 0.2 * h) - pad, max(hi, c + 0.2 * h) + pad)
     ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, v, _measured(v, rows))
+    value_axis(ax.yaxis, v, rows)
     if not jump:
         return fig, (ax, side)
 
@@ -288,8 +328,8 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     raincloud(side, slid, labels=words, marks=[lines[0][0], lines[1][0]],
               bounds=(0, 1) if binary else (-np.inf, np.inf))
     same_scale(ax, side)
-    format_axis(ax.yaxis, v, _measured(v, rows))
-    format_axis(side.yaxis, v, "")
+    value_axis(ax.yaxis, v, rows)
+    format_axis(side.yaxis, v, "", logs_of(v))
     side.set_title("Moved to the cutoff along the lines" if fitted else
                    "The rows next to the cutoff", loc="left", color=SOFT_INK)
     return fig, (ax, side)
@@ -353,10 +393,15 @@ def same_scale(ax, side) -> None:
     side.set_ylim(lo, hi)
 
 
-def _comparable(f: Finding) -> float:
-    """The effect as measured with the placebos' own window."""
-    own = f.evidence.get("placebo_own", float("nan"))
-    return float(own) if np.isfinite(own) else f.effect.estimate
+def _compared(f: Finding, v: Variable | None) -> tuple[np.ndarray, float, str, str]:
+    """(the same estimate elsewhere, this one measured like them, for which step a slope is told,
+    why this one is not the size in the text), in the units of the text."""
+    fake = np.asarray(f.evidence.get("placebo", []), dtype=float)
+    fake, own = fake[np.isfinite(fake)], f.evidence.get("placebo_own", float("nan"))
+    again = bool(fake.size) and np.isfinite(own)
+    to, per = as_told(f, elsewhere=bool(fake.size))
+    real = float(np.ravel(to(own if again else f.effect.estimate))[0])
+    return to(fake), real, per, measured_again(f, v) if again else ""
 
 
 def _placebo_panel(ax, f: Finding, what: str, v: Variable | None = None) -> None:
@@ -366,29 +411,46 @@ def _placebo_panel(ax, f: Finding, what: str, v: Variable | None = None) -> None
              "trial": "drawn again at random"}
     label, title = f.evidence.get("beside", (names.get(f.test.design, "at other points"),
                                              f"The same {what} elsewhere"))
-    among_others(ax, f.evidence.get("placebo", []), _comparable(f), label, title, v)
+    fake, real, per, why = _compared(f, v)
+    among_others(ax, fake, real, label, title, v, ci=as_told(f)[0](f.effect.ci))
+    if f.test.kind == "kink":
+        ax.set_ylabel(f"change of slope {per}".rstrip() + change_axis(ax.yaxis, v))
+        ax.set_title(title, loc="left", color=SOFT_INK)
+    if why:
+        ax.set_xlabel(textwrap.fill(why, 42), fontsize=8.5)
 
 
 def among_others(
-    ax, others, real: float, label: str, title: str, v: Variable | None = None,
+    ax, others, real: float, label: str, title: str, v: Variable | None = None, *,
+    ci: tuple[float, float] | None = None,
 ) -> None:
     """Raincloud of what the same estimate gives elsewhere, and a line at the real one; ``v``
-    is the column in which they are differences."""
+    is the column in which they are differences. If there is nothing elsewhere, the interval
+    ``ci`` of the real one takes its place; an empty ``label`` says that nobody looked."""
     fake = np.asarray(others, dtype=float)
     fake = fake[np.isfinite(fake)]
+    values = np.r_[fake, real, 0.0]
     if fake.size:
         raincloud(ax, [fake], labels=[label], colors=[MUTED])
     else:
         ax.set_xticks([])
         ax.set_xlim(-0.5, 0.5)
-        ax.text(0, real / 2, "nothing to compare with", ha="center", va="center", color=SOFT_INK)
-    ax.axhline(real, color=VERMILLION, linewidth=2)
-    values = np.r_[fake, real, 0.0]
+        ends = np.asarray([real, real] if ci is None else ci, dtype=float)
+        if np.isfinite(ends).all():
+            values = np.r_[values, ends]
+            ax.plot([0, 0], ends, color=VERMILLION, linewidth=2.4)
+            dots(ax, np.zeros(1), np.array([real]), VERMILLION, 60)
+            ax.axhline(0, color=AXIS, linewidth=1)
+        if label:
+            ax.text(0.5, 0.03, "nothing to compare with", transform=ax.transAxes, ha="center",
+                    va="bottom", color=SOFT_INK)
     lo, hi = values.min(), values.max()
-    ax.set_ylim(lo - 0.1 * (hi - lo), hi + 0.14 * (hi - lo))
-    ax.annotate("this one", (0.98, real), xycoords=("axes fraction", "data"),
-                xytext=(0, 4), textcoords="offset points", ha="right", va="bottom", color=INK,
-                fontsize=9.5, fontweight="bold")
+    ax.set_ylim(lo - 0.14 * (hi - lo), hi + 0.14 * (hi - lo))
+    if label:
+        ax.axhline(real, color=VERMILLION, linewidth=2)
+        ax.annotate("this one", (0.98, real), xycoords=("axes fraction", "data"),
+                    xytext=(0, 4), textcoords="offset points", ha="right", va="bottom", color=INK,
+                    fontsize=9.5, fontweight="bold")
     ax.set_title(f"{title}{change_axis(ax.yaxis, v)}", loc="left", color=SOFT_INK)
     ax.set_ylabel("")
 
@@ -419,13 +481,13 @@ def _draw_did(plt, table, f: Finding):
             label=f"{who(g)}, after")
     ax.plot(s.center[after], expected[after], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
             zorder=4, label=f"{who(g)}, if parallel to the others")
-    cut_line(ax, c, cut_words(r, t))
+    cut_line(ax, cut_place(r, t), cut_words(r, t))
     ax.set_ylim(*limits(np.r_[s.treated, s.control], expected, actual, share=share))
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, v, _measured(v, table.rows_are))
+    value_axis(ax.yaxis, v, table.rows_are)
     gap = s.treated - smooth
     if t.kind == "jump":
         flat = gap - drift * u  # the drift that was there anyway is taken out
@@ -436,7 +498,7 @@ def _draw_did(plt, table, f: Finding):
         side.set_title(f"Gap to the others{unit}", loc="left", color=SOFT_INK)
         side.set_xlabel("one dot per period")
     else:
-        _placebo_panel(side, f, "bend")
+        _placebo_panel(side, f, "bend", v)
     return fig
 
 
@@ -495,7 +557,7 @@ def _draw_policy(plt, table, f: Finding):
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    value_axis(ax.yaxis, v, table.rows_are)
     _placebo_panel(side, f, "effect", v)
     return fig
 
@@ -511,7 +573,8 @@ def _draw_waves(plt, table, f: Finding):
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     cells = [v.values[(g.values == i) & (late.values == j) & np.isfinite(v.values)]
              for i in (0, 1) for j in (0, 1)]
-    colors, labels = [MUTED, MUTED, SIDES[0], SIDES[1]], ["before", "after"] * 2
+    colors = [MUTED, MUTED, SIDES[0], SIDES[1]]
+    labels = [textwrap.fill(name, 18) for name in f.evidence["settings"]] * 2
     level = e.means.ravel()
     if share:
         error = 1.96 * np.sqrt(level * (1 - level) / n.ravel())
@@ -530,12 +593,13 @@ def _draw_waves(plt, table, f: Finding):
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
-    format_axis(ax.yaxis, v, name_of(v, table.rows_are))
-    _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], who(g))
+    value_axis(ax.yaxis, v, table.rows_are)
+    _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], who(g),
+                   "from before to after" if _timed(f) else "between the two settings")
     return fig
 
 
-def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
+def _changes_panel(ax, v: Variable, e, errors, group: str, which: str) -> None:
     """How much both groups changed; the effect is the distance between the two."""
     change = e.means[:, 1] - e.means[:, 0]
     error = 1.96 * np.hypot(errors[::2], errors[1::2])
@@ -547,22 +611,21 @@ def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
     ax.set_xlim(-0.5, 1.5)
     ax.grid(True, axis="y")
     unit = change_axis(ax.yaxis, v)
-    ax.set_title(f"Change from before to after{unit}", loc="left", color=SOFT_INK)
+    ax.set_title(f"Change {which}{unit}", loc="left", color=SOFT_INK)
 
 
 def _draw_trial(plt, table, f: Finding):
     """Every value under both settings; units seen under both are linked and their own
     differences shown."""
     v, c, arms = table[f.test.target], f.evidence["trial"], f.evidence["arms"]
-    other = f"{arms.column} = {arms.other}" if arms.other else f"without {arms.on.key}"
+    no, yes = settings(arms.on, arms.other)
     n = c.counts
     who_is = f"each {arms.block} under both settings ({c.units:,} of them)" if c.paired else (
         f"compared by {arms.whole} ({c.units:,} of them)" if arms.whole else
-        f"{n[1]:,} {table.rows_are} with {arms.on.key}, {n[0]:,} {'' if arms.other else 'without'}"
-        + (f"with {other}" if arms.other else ""))
+        f"{n[1]:,} {table.rows_are} with {yes}, {n[0]:,} with {no}")
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(
         f"{_design(f)} · {who_is}", 120, placeholder=" ..."))
-    names = [textwrap.fill(other, 28), textwrap.fill(arms.on.key, 28)]
+    names = [textwrap.fill(no, 28), textwrap.fill(yes, 28)]
     level = np.array(c.means)
     if v.kind == "binary" and not (c.paired and np.unique(c.differences).size > 5):
         error = 1.96 * np.sqrt(np.clip(level * (1 - level), 0, None) / np.array(n))
@@ -583,7 +646,7 @@ def _draw_trial(plt, table, f: Finding):
             ax.set_ylim(*limits(many, level))
     ax.plot([0, 1], level, color=INK, linewidth=2, zorder=4)
     ax.grid(True, axis="y")
-    format_axis(ax.yaxis, v, name_of(v, table.rows_are))
+    value_axis(ax.yaxis, v, table.rows_are)
     if not c.paired:
         _placebo_panel(side, f, "difference", v)
         return fig
@@ -627,7 +690,8 @@ def _draw_counts(plt, table, f: Finding):
                   marks=[float(_rows_to_count(z)) for z in (f.effect.left, f.effect.right)],
                   bounds=(0, np.inf))
         same_scale(ax, side)
-        side.set_title(f"Per {step}, near the cutoff", loc="left", color=SOFT_INK)
+        side.set_title(f"Per bar, near the {'date' if r.kind == 'time' else 'cutoff'}", loc="left",
+                       color=SOFT_INK)
         format_axis(side.yaxis, None, "")
     else:
         _placebo_panel(side, f, "bend")
@@ -679,53 +743,75 @@ def pile_axes(plt, title: str, item: dict, at: str, rows: str = "rows"):
 def support_figure(
     table: ColumnTable, f: Finding, out_dir: str | Path, stem: str = "support"
 ) -> FigurePaths | None:
-    """Placebo raincloud and sensitivity to the window; None when neither can be drawn."""
-    fake = np.asarray(f.evidence.get("placebo", []), dtype=float)
-    fake = fake[np.isfinite(fake)]
+    """Placebo raincloud and sensitivity to the window, each if there is one; None without
+    either."""
+    t = f.test
+    v = table[t.target] if t.target in table else None
+    if t.kind == "jump" and "counts" in f.evidence:  # numbers of rows are compared as ratios
+        v = column("", [], "log10")
+    fake = _compared(f, v)[0]
     widths = {m: w for m, w in sorted((f.evidence.get("widths") or {}).items()) if np.isfinite(w)}
     if fake.size < 3 and len(widths) < 2:
         return None
+    ratios = [1.5] * (fake.size > 0) + [1.0] * (len(widths) >= 2)
     plt = mpl()
-    where = {"did": "other groups, same date", "policy": "policy re-assigned at random",
-             "waves": "other groups, same periods", "trial": "other draws of the lot",
-             "its": "other dates", "arrivals": "other dates"}.get(f.test.design, "other cutoffs")
     with plt.rc_context(STYLE):
-        fig, (ax, side) = plt.subplots(1, 2, figsize=(10.4, 2.5), width_ratios=(1.5, 1))
+        fig, axes = plt.subplots(1, len(ratios), figsize=(10.4, 2.5), width_ratios=ratios,
+                                 squeeze=False)
         try:
             fig.subplots_adjust(left=0.085, right=0.985, bottom=0.2, top=0.8, wspace=0.24)
-            e = f.effect
+            axes = list(axes[0])
             if fake.size:
-                raincloud(ax, [fake], labels=[""], colors=[MUTED], orientation="horizontal")
-            else:
-                ax.set_yticks([])
-            real = _comparable(f)
-            ax.axvline(real, color=VERMILLION, linewidth=2)
-            ax.axvline(0, color=AXIS, linewidth=1)
-            ax.annotate("this effect", (real, 1.0), xycoords=("data", "axes fraction"),
-                        xytext=(0, 3), textcoords="offset points", ha="center", va="bottom",
-                        fontsize=9, color=INK, fontweight="bold")
-            v = table[f.test.target] if f.test.kind == "jump" and f.test.target in table else None
-            unit = change_axis(ax.xaxis, v)
-            ax.set_title(f"Same estimate at {fake.size} {where}{unit}", loc="left",
-                         color=SOFT_INK, pad=16)
-            m = np.array(list(widths))
-            w = np.array(list(widths.values()))
-            for i, (a, b) in enumerate(zip(m, w)):
-                color = VERMILLION if a == 1.0 else MUTED
-                side.plot([b], [i], marker="o", markersize=8, color=color,
-                          markeredgecolor="white", markeredgewidth=1.2)
-            side.plot(e.ci, [list(m).index(1.0)] * 2 if 1.0 in widths else [0, 0],
-                      color=VERMILLION, linewidth=2, zorder=1)
-            side.axvline(0, color=AXIS, linewidth=1)
-            side.set_yticks(range(m.size), [f"{100 * a:.0f}%" for a in m])
-            side.set_ylim(-0.6, m.size - 0.4)
-            side.grid(True, axis="x")
-            change_axis(side.xaxis, v)
-            side.set_title("Same estimate with other window widths", loc="left", color=SOFT_INK,
-                           pad=16)
+                _elsewhere(fig, axes.pop(0), f, v)
+            if axes:
+                _other_widths(axes[0], f, v, widths)
             return store(fig, out_dir, stem)
         finally:
             plt.close(fig)
+
+
+def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
+    """The effect among the same estimates where nothing should happen."""
+    fake, real, per, why = _compared(f, v)
+    n = f"{fake.size:,}"
+    where = {
+        "did": f"for {n} other groups, same date",
+        "policy": f"for {n} random assignments of the policy",
+        "waves": f"for {n} other groups, same {'periods' if _timed(f) else 'settings'}",
+        "trial": f"in {n} other draws of the lot",
+        "its": f"at {n} other dates", "arrivals": f"at {n} other dates",
+    }.get(f.test.design, f"at {n} other cutoffs")
+    raincloud(ax, [fake], labels=[""], colors=[MUTED], orientation="horizontal")
+    ax.axvline(real, color=VERMILLION, linewidth=2)
+    ax.axvline(0, color=AXIS, linewidth=1)
+    ax.annotate("this effect", (real, 1.0), xycoords=("data", "axes fraction"), xytext=(0, 3),
+                textcoords="offset points", ha="center", va="bottom", fontsize=9, color=INK,
+                fontweight="bold")
+    unit = change_axis(ax.xaxis, v)
+    slope = f": change of slope {per}".rstrip() if f.test.kind == "kink" else ""
+    ax.set_title(f"Same estimate {where}{slope}{unit}", loc="left", color=SOFT_INK, pad=16)
+    if why:
+        lines = textwrap.wrap(why, 100 if len(fig.axes) > 1 else 150)
+        ax.set_xlabel("\n".join(lines), fontsize=8.5, loc="left")
+        fig.subplots_adjust(bottom=0.2 + 0.06 * len(lines))
+
+
+def _other_widths(ax, f: Finding, v: Variable | None, widths: dict[float, float]) -> None:
+    """The same estimate when more or fewer rows around the cutoff are used."""
+    to, curve = as_told(f)[0], by_a_curve(f.test)
+    for i, (m, w) in enumerate(widths.items()):
+        ax.plot(np.ravel(to(w)), [i], marker="o", markersize=8, markeredgecolor="white",
+                color=VERMILLION if m == 1.0 else MUTED, markeredgewidth=1.2)
+    ax.plot(np.ravel(to(f.effect.ci)), [list(widths).index(1.0) if 1.0 in widths else 0] * 2,
+            color=VERMILLION, linewidth=2, zorder=1)
+    ax.axvline(0, color=AXIS, linewidth=1)
+    ax.set_yticks(range(len(widths)), ["in the text" if curve and m == 1.0 else f"{100 * m:.0f}%"
+                                       for m in widths])
+    ax.set_ylim(-0.6, len(widths) - 0.4)
+    ax.grid(True, axis="x")
+    change_axis(ax.xaxis, v)
+    ax.set_title("Two straight lines in other windows" if curve else
+                 "Same estimate with other window widths", loc="left", color=SOFT_INK, pad=16)
 
 
 __all__ = ["among_others", "break_figure", "canvas", "column", "format_axis", "lead_figure",

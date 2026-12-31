@@ -11,7 +11,7 @@
 ``density``   the number of rows along a measured variable: a jump, or a pile at a round
               value (bunching, avoidance)
 ``arrivals``  the number of new rows per period, in total and per group
-``trial``     an experiment: one setting against another, for a column that a reader says
+``trial``     an experiment: one setting against another, for a column that the caller says
               was assigned (``ColumnTable.arms``)
 
 Nobody has to say which column is the treatment. A threshold is searched for in
@@ -74,6 +74,7 @@ SHORT = 3  # periods a policy panel needs
 NATURAL = ("zero", "one half")  # thresholds that no data had to show
 # yes/no variables that say what kinds of rows there are: how the table is made up, no response
 KINDS_OF_ROWS = ("level", "reported")
+LEVEL = 0.05  # share of false alarms that is allowed, unless a run says otherwise
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Job:
     at: float | None = None  # cutoff fixed in advance, on the variable's own scale
     label: str | None = None  # what fixed it
     groups: tuple[str, ...] = ()  # the groups that are searched one by one (within)
+    named: bool = False  # by a person, not by a rule in the table or the number zero
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,15 @@ class Test:
     q_value: float = float("nan")
     within: str | None = None  # units are only compared with others of the same value of it
     moved: tuple[str, ...] = ()  # the units that changed together (subset)
+    level: float = LEVEL  # up to this q-value (or p-value) the answer is yes
+    counts: str = "rows"  # what n, n_left and n_right are a number of
+    rows: int = 0  # of the table, with all values that the question needs
+    named: float = float("nan")  # the place that a person named, on the scale of ``running``
+
+    @property
+    def clear(self) -> bool:
+        """Is the answer yes? Else chance does as much too often, given all that was asked."""
+        return bool((self.q_value if np.isfinite(self.q_value) else self.p_value) <= self.level)
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -514,6 +525,11 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
     return list({(a.key, g.key): (a, g) for a, g in out}.values())
 
 
+# the same question along a measured variable and along time
+TWIN = {"rd": "its", "its": "rd", "density": "arrivals", "arrivals": "density", "within": "did",
+        "did": "within"}
+
+
 def groupings(table: ColumnTable, chosen: Iterable[str] | None = None
               ) -> tuple[list[tuple[list[Variable], tuple[str, ...]]], list[str]]:
     """The columns whose groups are searched one by one, each with the names of its groups, and
@@ -566,11 +582,13 @@ def plan(
     targets: Iterable[str] | None = None,
     groups: Iterable[str] | None = None,
     at: Sequence[tuple[str, float, str | None]] | None = None,
+    fitting: bool = False,
 ) -> list[Job]:
     """All jobs the table supports; the keyword arguments restrict them.
 
     ``at`` lists (running variable, cutoff, label) known in advance; only those
-    cutoffs are then tested.
+    cutoffs are then tested. With ``fitting`` a design that does not fit the axis stands for
+    the one that does: a discontinuity along a date is an interrupted series.
     """
     rel = relations(table) if rel is None else rel
     wanted = None if designs is None else set(designs)
@@ -602,14 +620,17 @@ def plan(
 
     jobs: list[Job] = []
 
+    def asked(design: str) -> bool:
+        return wanted is None or design in wanted or fitting and TWIN.get(design) in wanted
+
     def add(design: str, r: Variable, keys: list[str], **kw) -> None:
-        if keys and (wanted is None or design in wanted):
+        if keys and asked(design):
             jobs.extend(Job(design, r.key, tuple(keys), at=c, label=lab, **kw)
                         for c, lab in where[r.key])
 
     one_series = table.series is not None
-    parts = [] if wanted is not None and "within" not in wanted else groupings(
-        table, None if groups is None else [v.key for v in flags])[0]
+    parts = groupings(table, None if groups is None else [v.key for v in flags])[0] if asked(
+        "within") else []
     declared = table.products if targets is None else {}  # treatments, not outcomes
     if at is None and running is None:
         for arms in table.arms.values():
@@ -645,8 +666,9 @@ def plan(
             for levels, names in [] if timed else parts:
                 if unrelated(r, levels):
                     add("within", r, [v.key for v in some if unrelated(v, levels)], groups=names)
-            # rows are events, unless there is one per period, or one per unit and period
-            if one_series or table.cells or targets is not None:
+            # rows are events, unless there is one per period, or one per unit and period; who
+            # names an outcome does not ask about the number of rows, unless with --design
+            if one_series or table.cells or targets is not None and wanted is None:
                 pass
             elif not timed:
                 add("density", r, [ROWS])
@@ -740,6 +762,12 @@ def _align(edges: np.ndarray, at: float | None) -> np.ndarray:
     return edges + (at - near)
 
 
+def count_edges(x: np.ndarray, timed: bool, at: float | None = None) -> np.ndarray:
+    """The steps in which rows are counted; a cutoff known in advance lies between two of them."""
+    edges = _align(count_grid(x, timed), at)
+    return edges[:-1] if timed and edges.size > 12 else edges  # the newest period is filling up
+
+
 def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
            unit: np.ndarray | None = None) -> np.ndarray:
     """Rows per bin on a variance-stabilised scale (roughly normal with variance one).
@@ -753,6 +781,11 @@ def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
         at = np.minimum(np.searchsorted(edges, x[inside], side="right") - 1, edges.size - 2)
         c = np.bincount(np.unique(np.c_[unit[inside], at], axis=0)[:, 1], minlength=edges.size - 1)
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
+
+
+def count_of(z):
+    """How many rows stand behind a value on the scale of :func:`counts`."""
+    return np.maximum((np.maximum(z, 0.0) / 2.0) ** 2 - 3.0 / 8.0, 0.0)
 
 
 def without_season(r: Variable, edges: np.ndarray, z: np.ndarray, *,
@@ -797,10 +830,16 @@ def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
                    cutoff_ci=(float(before[inside[0]]), float(after[inside[-1]])))
 
 
-def _record(job: Job, target: str, t: BreakTest) -> Test:
+def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
+            rows: float | None = None) -> Test:
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
-                t.n_left, t.n_right, job.label, t.reason)
+                t.n_left, t.n_right, job.label, t.reason, counts=counts,
+                rows=t.n if rows is None else int(rows), named=_named(job))
+
+
+def _named(job: Job) -> float:
+    return job.at if job.named and job.at is not None else float("nan")
 
 
 def failed_tests(job: Job, reason: str) -> list[Test]:
@@ -839,12 +878,16 @@ def run_job(
                 independent_rows(x, y, places, g) for places in table.units.values())
             result = group_break(x, y, g, rng, replicas=replicas, at=job.at,
                                  independent=independent)
+            s = result.series
+            used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
+                s.n_treated + s.n_control)
             for t in result.tests.values():
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
-                    s = result.series  # date the group's own rows, common movement removed
+                    # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
                     t = refined(t, x, own, s.start, s.end)
-                out.append(_record(job, key, t))
+                out.append(_record(job, key, t, "rows of the smaller side of every period",
+                                   used.sum()))
         return out
     return [_record(job, key, t) for key, tests in _break_tests(table, job, rng, replicas).items()
             for t in tests.values()]
@@ -959,7 +1002,8 @@ def _within_tests(
             tried = {g: found[g][key][kind] for g in groups}
             known = {g: t for g, t in tried.items() if np.isfinite(t.p_value)}
             if not known:
-                out.append(_record(job, key, next(iter(tried.values()))))
+                most = max(tried, key=lambda g: tried[g].n)
+                out.append(_record(replace(job, group=most), key, tried[most]))
                 continue
             best = min(known, key=lambda g: (known[g].p_value, -known[g].gain))
             t = known[best]
@@ -982,9 +1026,7 @@ def count_tests(
         why = "fewer than 50 rows or 15 distinct values"
         return [_record(job, key, untestable(k, why, x.size)) for key in job.targets
                 for k in kinds]
-    edges = _align(count_grid(x, timed), job.at)
-    if timed and edges.size > 12:
-        edges = edges[:-1]  # the newest period is still filling up
+    edges = count_edges(x, timed, job.at)
     n = np.histogram(x, edges)[0]
     # a density is a bell, not a trend: it needs a flexible background even over few values
     # rows that hang together lie together: neighbouring bins are not independent then
@@ -998,16 +1040,18 @@ def count_tests(
     unit = None if unit is None else unit[known]
     for key in job.targets:
         c = counts(x, edges, unit=unit)
-        total = int(n.sum())
+        inside = total = int(n.sum())
         if key != ROWS:
             g = table[key.removeprefix(f"{ROWS}: ")].values[known]
             c, total = counts(x, edges, g == 1, unit), int((g == 1).sum())
+            inside = int(np.histogram(x[g == 1], edges)[0].sum())
         c = without_season(table[job.running], edges, c)[0]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
             k: untestable(k, "fewer than 50 rows in the group", total) for k in kinds}
         if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:
             tests["jump"] = _refine_density(tests["jump"], x, float(edges[1] - edges[0]))
-        out += [_record(job, key, t) for t in tests.values()]
+        out += [_record(job, key, t, "periods" if timed else "bins", inside)
+                for t in tests.values()]
     return out
 
 
@@ -1045,7 +1089,8 @@ def _pile_test(table, job, rng, replicas) -> Test:
     return Test(job.design, r.key, ROWS, "pile", None, None,
                 float(np.log10(e.threshold)) if r.transform == "log10" else e.threshold,
                 (float(place[0]), float(place[1])), (float(gap[0]), float(gap[1])), float("nan"),
-                e.p_value, e.p_value, 0.0, 2, e.n, below.size, above.size, job.label, None)
+                e.p_value, e.p_value, 0.0, 2, e.n, below.size, above.size, job.label, None,
+                rows=e.n, named=_named(job))
 
 
 def _waves_test(table, job, key) -> Test:
@@ -1055,7 +1100,7 @@ def _waves_test(table, job, key) -> Test:
     nan = float("nan")
     return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
-                int(e.counts[:, 1].sum()), job.label, e.reason)
+                int(e.counts[:, 1].sum()), job.label, e.reason, rows=int(e.counts.sum()))
 
 
 def _subset_test(table, job, key, rng, replicas) -> Test:
@@ -1110,17 +1155,19 @@ def _trial_test(table, job, key, rng, replicas) -> Test:
     nan = float("nan")
     return Test("trial", job.running, key, "jump", None, arms.whole, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, c.p_value, c.p_value, nan, 0, sum(c.counts), *c.counts, job.label, c.reason,
-                within=arms.block)
+                within=arms.block, rows=sum(c.counts))
 
 
 def _policy_test(table, job, key, rng, replicas) -> Test:
     ids = table.units[job.unit]
     use = ids >= 0
-    e = adoption_effect(ids[use], table[job.running].values[use], table[job.group].values[use],
-                        table[key].values[use], rng, permutations=min(replicas, 299), spells=True)
+    columns = [table[k].values[use] for k in (job.running, job.group, key)]
+    e = adoption_effect(ids[use], *columns, rng, permutations=min(replicas, 299), spells=True)
     nan = float("nan")
     when = e.trajectories["adoption"] if e.trajectories else np.array([nan])
     first, last = float(when[0]), float(when[-1])
     return Test("policy", job.running, key, "jump", job.group, job.unit, float(np.median(when)),
                 (first, last), (first, last), nan, e.p_value, e.p_value, nan, 0,
-                int(use.sum()), e.n_control, e.n_treated, job.label, e.reason)
+                int(use.sum()), e.n_control, e.n_treated, job.label, e.reason,
+                counts="rows (n), units without and with it (n_left, n_right)",
+                rows=int(np.all(np.isfinite(columns), axis=0).sum()))

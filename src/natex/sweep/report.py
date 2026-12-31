@@ -20,7 +20,7 @@ import numpy as np
 
 from natex.report.page import write_page
 from natex.sweep.figures import lead_figure, support_figure
-from natex.sweep.findings import GRADES, Finding, refuted
+from natex.sweep.findings import GRADES, NONE, Finding, refuted
 from natex.sweep.runner import SweepResult
 from natex.words import capitalized
 
@@ -51,9 +51,10 @@ class _Entry:
             "headline": f.headline,
             "paragraph": " ".join(s for s in (self.about, f.paragraph) if s),
             "alt": f"{f.headline}. {f.sentence}",
-            "grade": f.grade,
+            "grade": f.grade if f.test.clear else NONE,
             "table": self.result.name,
-            "verdict": f"{GRADE_WORDS[f.grade]}: {ok} of {len(ran)} checks passed",
+            "verdict": f"{GRADE_WORDS[f.grade]}: {ok} of {len(ran)} checks passed"
+            if f.test.clear else f"No clear change (p = {f.test.p_value:.2g})",
             "also": list(f.also),
             "checks": [[None if c.passed is None else bool(c.passed), c.name, c.detail]
                        for c in f.checks],
@@ -94,14 +95,19 @@ def _folders(results: Sequence[SweepResult]) -> list[str]:
     return out
 
 
-def _rank(f: Finding) -> tuple[int, float]:
-    return GRADES.index(f.grade), f.test.p_value
+def _rank(f: Finding) -> tuple[bool, int, float]:
+    return not f.test.clear, GRADES.index(f.grade), f.test.p_value
+
+
+def _doubted(f: Finding) -> bool:
+    """A break that fails its checks. An answer of no has none that could fail."""
+    return f.grade == "weak" and f.test.clear
 
 
 def _entries(results: Sequence[SweepResult], folders: Sequence[str]) -> list[_Entry]:
     """Best table first, best finding first; the data are described once per table."""
     out: list[_Entry] = []
-    held = [([f for f in r.findings if f.grade != "weak"], r, d) for r, d in zip(results, folders)]
+    held = [([f for f in r.findings if not _doubted(f)], r, d) for r, d in zip(results, folders)]
     held = [h for h in held if h[0]]
     for good, r, folder in sorted(held, key=lambda h: min(map(_rank, h[0]))):
         for i, f in enumerate(sorted(good, key=_rank)):
@@ -116,7 +122,7 @@ def _doubtful(results: Sequence[SweepResult]) -> list[list[str]]:
     return [[f.headline + (f" ({r.name})" if several else ""),
              capitalized("; ".join(c.detail for c in f.checks if c.passed is False))]
             for r in results for f in sorted(r.findings, key=_rank)
-            if f.grade == "weak" and not refuted(f)]
+            if _doubted(f) and not refuted(f)]
 
 
 def _draw(args) -> tuple[Path | None, Path | None]:
@@ -145,7 +151,9 @@ def _draw_all(entries: list[_Entry], out: Path, workers: int) -> str | None:
 def _summary(results: Sequence[SweepResult], found: int, weak: int) -> str:
     tables = f" in {len(results)} tables" if len(results) > 1 else ""
     more = f" · {weak} more did not hold up" if weak else ""
-    return (f"{found} finding{'s' if found != 1 else ''}{tables}{more} · "
+    k = sum(len(r.findings) - len(r.found) for r in results)
+    no = f" · {k} answer{' that says' if k == 1 else 's that say'} no" if k else ""
+    return (f"{found} finding{'s' if found != 1 else ''}{tables}{more}{no} · "
             f"{sum(r.asked for r in results):,} questions asked")
 
 
@@ -160,13 +168,13 @@ def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
         "false alarms among the reported breaks is held at the chosen rate (5% by default).",
         CAUSAL_NOTE,
     ]
-    gone = sum(refuted(f) for r in results for f in r.findings if f.grade == "weak")
+    gone = sum(refuted(f) for r in results for f in r.findings if _doubted(f))
     if gone:
         out.append(f"{gone} break{'s were' if gone > 1 else ' was'} refuted by a check that settles "
                    "it alone: a smooth curve fits as well, or the same happens where nothing did, "
                    "or the notes about the rows change there too. "
                    f"{'They are' if gone > 1 else 'It is'} only listed in findings.json.")
-    quiet = [f"{r.name} ({r.asked:,} questions)" for r in results if not r.findings]
+    quiet = [f"{r.name} ({r.asked:,} questions)" for r in results if not r.found]
     if quiet:
         out.append(f"No break stood out from chance in {', '.join(quiet)}.")
     return out + [f"{name} could not be used: {why}." for name, why in failed.items()]
@@ -195,13 +203,13 @@ def sweep_page(
     for r, folder in zip(results, folders):
         r.save(out / folder)
     entries, doubtful = _entries(results, folders), _doubtful(results)
-    weak = sum(f.grade == "weak" for r in results for f in r.findings)
+    weak = sum(_doubted(f) for r in results for f in r.findings)
     missing = _draw_all(entries, out, workers) if figures else None
     if title is None:
         title = results[0].name if len(results) == 1 else "Breaks that look causal"
     return {
         "title": title,
-        "summary": _summary(results, len(entries), weak),
+        "summary": _summary(results, sum(e.finding.test.clear for e in entries), weak),
         "note": missing,
         "findings": [e.describe(out) for e in entries],
         "nothing": ("No break held up under the checks." if weak
@@ -209,7 +217,7 @@ def sweep_page(
         "doubtful": doubtful,
         "how": _how(results, failed or {}),
         "accounts": [{"table": r.name, "lines": _account(r),
-                      "text": f"{r.asked:,} questions, {len(r.findings)} findings"}
+                      "text": f"{r.asked:,} questions, {len(r.found)} findings"}
                      for r in results],
     }
 

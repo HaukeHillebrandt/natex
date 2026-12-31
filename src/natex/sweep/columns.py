@@ -44,6 +44,7 @@ from natex.data.parse import (
     is_code,
     is_unit_number,
     joined_clocks,
+    name_parts,
     name_words,
     one_is_later,
     one_spelling,
@@ -66,6 +67,17 @@ if TYPE_CHECKING:
 
 LEVELS_OF_A_LIMIT = 12  # most distinct values of a legal limit: ages of 18, 19, 21
 KINDS_OF_A_LAW = 6  # most codes for kinds of a law: 0 none, 1 primary, 2 secondary
+PERCENT, SHARE = {"percent", "percentage", "pct"}, {"share", "fraction", "proportion"}
+NO_SHARE = {  # what makes "percent change" or "share price" something without an end
+    "change", "changes", "growth", "increase", "decrease", "rise", "fall", "decline", "gap",
+    "difference", "diff", "points", "inflation", "return", "returns", "interest", "yield", "price",
+    "prices", "value", "volume", "count", "number", "capital", "dividend", "holders", "cost",
+}
+LOGS = {"log": np.e, "ln": np.e, "lg": 10.0}  # log10 and log2 name their base themselves
+NO_LOG = {  # names that only sound like it, and logarithms of what nobody counts
+    "loss", "losses", "likelihood", "lik", "prob", "probability", "evidence", "return", "returns",
+    "file", "files", "entry", "entries", "book", "books", "id",
+}
 PLACES = {
     "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
     "village", "zone", "nation", "territory", "canton", "prefecture", "department", "fips",
@@ -89,6 +101,8 @@ class Variable:
     law: bool = False  # a rule recorded per unit and period: a policy, and no group of units
     after: bool | None = None  # of two periods, 1 is the later (True) or the earlier one (False)
     other: str | None = None  # what 0 stands for in a column with two values, if not for "no"
+    top: float | None = None  # 1 or 100 for shares and percentages: no value can be larger
+    base: float | None = None  # what the table holds are logarithms to this base
 
     @property
     def n(self) -> int:
@@ -107,6 +121,16 @@ class Variable:
         if self.transform == "log10":
             return format_number(10.0**x)
         return format_number(x)
+
+
+    def place(self, x: float) -> str:
+        """A place that somebody named. A date is told to the day, unless the table holds months
+        or longer periods and it is the start of one."""
+        if self.transform != "date" or not 1 <= x < 10_000:
+            return self.show(x)
+        seen = np.unique(self.values[np.isfinite(self.values)])
+        months = seen.size > 1 and np.median(np.diff(seen)) >= 0.05 and np.abs(seen - x).min() < 1e-9
+        return self.show(x) if months else f"{decimal_year_to_date(x):%Y-%m-%d}"
 
 
 @dataclass(frozen=True)
@@ -141,7 +165,7 @@ class ColumnTable:
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
     pairs: np.ndarray | None = None  # unit of every row when units are seen twice, -1 unknown
-    arms: dict[str, Arms] = field(default_factory=dict)  # settings that a reader says were assigned
+    arms: dict[str, Arms] = field(default_factory=dict)  # settings that the caller says were assigned
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
@@ -362,7 +386,7 @@ class ColumnTable:
 
 
 def rows_needed(n: int) -> int:
-    """Rows that both sides of a yes/no column need in a table of ``n``."""
+    """How many of ``n`` rows must have a value, and how many another one, to be compared."""
     return max(12, int(np.ceil(0.01 * n)))
 
 
@@ -394,6 +418,27 @@ def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | Non
     values = v.values.copy()
     values[ok] = y - level[u] + usual[side]
     return replace(v, values=values)
+
+
+def _top(name: str, v: np.ndarray) -> float | None:
+    """The largest value that a column can hold because it is a share or a percentage of something.
+    The smallest is 0. The growth of a price in percent has no such limits, a share price neither."""
+    words = name_words(name)
+    if v.min() < 0 or v.max() > 100 or words & NO_SHARE or not words & (PERCENT | SHARE):
+        return None
+    return 1.0 if v.max() <= 1 and not words & PERCENT else 100.0
+
+
+def _base(name: str, v: np.ndarray) -> float | None:
+    """The base of the logarithms that a column holds, if its name says so and its values can be
+    some: log files are whole numbers, and no table counts up to 1e40."""
+    before, after = name_parts(name)
+    words = [*before, *after]
+    at = next((i for i, w in enumerate(words) if w in LOGS), None)
+    if at is None or NO_LOG & set(words) or np.all(v == np.round(v)):
+        return None
+    base = {"10": 10.0, "2": 2.0}.get(words[at + 1] if at + 1 < len(words) else "", LOGS[words[at]])
+    return base if np.abs(v).max() * np.log10(base) <= 40 else None
 
 
 def _skew(v: np.ndarray) -> float:
@@ -777,9 +822,11 @@ def build_table(
                 continue
             if _wants_log(v):
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    add(Variable(name, name, "numeric", np.log10(number), "log10"))
+                    add(Variable(name, name, "numeric", np.log10(number), "log10",
+                                 top=_top(name, v)))
             else:
-                add(Variable(name, name, "numeric", number, "identity"))
+                add(Variable(name, name, "numeric", number, "identity", top=_top(name, v),
+                             base=_base(name, v)))
             continue
 
         # ---- text: categories, lists of categories, or free text / names ----

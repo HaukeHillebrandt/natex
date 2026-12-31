@@ -1,6 +1,6 @@
 """Experiments: somebody decided which rows got which setting.
 
-No table shows that. A reader has to say so (``--assigned COLUMN``), and then the plain comparison
+No table shows that. The caller has to say so (``--assigned COLUMN``), and then the plain comparison
 is the best evidence there is: apart from the setting the two sides differ by chance only. Who is
 compared with whom follows from the design, and that the rows do show:
 
@@ -329,7 +329,7 @@ def _whole(df, table, on, skip) -> tuple[str, np.ndarray] | None:
 
 
 def assign(df: pd.DataFrame, table: ColumnTable, assigned: Sequence[str]) -> list[str]:
-    """Fill ``table.arms`` from what a reader says was assigned; notes for the report.
+    """Fill ``table.arms`` from what the caller says was assigned; notes for the report.
 
     Each entry is the name of a column, or ``"column within unit"`` to say who is compared with
     itself. What was assigned is a treatment, so it is no outcome of anything.
@@ -375,7 +375,7 @@ def assign(df: pd.DataFrame, table: ColumnTable, assigned: Sequence[str]) -> lis
 
 
 def perhaps_assigned(table: ColumnTable) -> list[str]:
-    """Columns that read as if somebody had assigned them, which only a reader can know."""
+    """Columns that read as if somebody had assigned them, which no table shows."""
     if table.panel is not None:
         return []
     out = []

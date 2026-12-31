@@ -482,8 +482,10 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
         more = run_job(point.table, point.job(*rising), rng)
         point.tests += more
         point.found |= {(t.target, t.kind): t for t in more if t.p_value <= ALPHA}
-    # words and figures must name this point, not the next reading or a round number beside it
-    here = dict(cutoff=point.c, cutoff_ci=(point.c, point.c), gap=(point.c, point.c))
+    # words and figures must name this point, not the next reading or a round number beside it,
+    # and write it as the rest of the survey does: a day by its month
+    here = dict(cutoff=point.c, cutoff_ci=(point.c, point.c), gap=(point.c, point.c),
+                named=np.nan)
     point.tests = [replace(t, **here) for t in point.tests]
     point.found = {k: replace(t, **here) for k, t in point.found.items()}
     if point.tests and not any(np.isfinite(t.p_value) for t in point.tests):

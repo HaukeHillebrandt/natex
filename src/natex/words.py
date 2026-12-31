@@ -28,6 +28,41 @@ def format_number(x: float) -> str:
     return f"{x:.2g}"
 
 
+def _last_digit(x: float) -> float:
+    """What one unit of the last digit is worth in ``format_number(x)``, 0 if nothing is cut off."""
+    x = abs(x)
+    if x == float(f"{x:.3g}") if x >= 10 else abs(x - round(x, 2)) < 1e-9:
+        return 0.0
+    if 1000 <= x < 1e6:
+        return 1.0
+    return 10.0 ** (np.floor(np.log10(x)) - (1 if x >= 1e15 or x < 10 else 2))
+
+
+def apart(a: float, b: float) -> tuple[str, str]:
+    """Two numbers, with as many digits as it takes to see by how much they differ: 11.62 and
+    11.65, not twice 11.6."""
+    a, b = float(a), float(b)
+    gap = abs(b - a)
+    if not np.isfinite(gap) or gap <= 1e-6 * max(abs(a), abs(b)) or (
+            max(_last_digit(a), _last_digit(b)) <= gap / 2):
+        return format_number(a), format_number(b)
+    step = 10.0 ** np.floor(np.log10(gap / 2))
+    return _to_step(a, step), _to_step(b, step)
+
+
+def _to_step(x: float, step: float) -> str:
+    """A number rounded to multiples of ``step``, a power of ten."""
+    if x < 0:
+        return f"{MINUS}{_to_step(-x, step)}"
+    if x >= 1e15 or 0 < x < 1e-4:
+        power = np.floor(np.log10(x))
+        return f"{x / 10.0**power:.{max(int(power - np.log10(step)), 0)}f}e{int(power)}"
+    size, word = next((q for q in ((1e12, " trillion"), (1e9, " billion"), (1e6, " million"))
+                       if x >= q[0]), (1.0, ""))
+    digits = max(int(round(np.log10(size / step))), 0)
+    return f"{x / size:{',' if x >= 10_000 else ''}.{digits}f}{word}"
+
+
 def exact_number(x: float) -> str:
     """A value as somebody would write it: 2005, 49.99, 50,000, 1e26."""
     if x < 0:
@@ -67,6 +102,13 @@ def any_of(names: list[str], most: int = 4) -> str:
     if len(names) > most:
         names = [*names[: most - 1], f"{len(names) - most + 1} more"]
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+
+
+def one_of(things: str) -> str:
+    """The singular of a plain plural: "row", "country", "rows of both sides" stays as it is."""
+    if things.endswith("ies"):
+        return things[:-3] + "y"
+    return things.removesuffix("s") if not things.endswith("ss") else things
 
 
 def capitalized(s: str) -> str:

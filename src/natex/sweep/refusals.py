@@ -1,0 +1,417 @@
+"""Why a question got no answer: everything that is missing, and what the table has instead.
+
+A test stops at the first condition that fails and says so in a few words. Somebody who asked
+about one place or one group wants to know more. Would two more rows help, or does the date lie
+too close to the end of the table anyway? Here all conditions are looked at.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import replace
+from difflib import get_close_matches
+
+import numpy as np
+import pandas as pd
+
+from natex.sweep.breaks import FEWEST
+from natex.sweep.columns import ColumnTable, Variable, rows_needed
+from natex.sweep.designs import (
+    AXIS,
+    ROWS,
+    ROWS_NEEDED,
+    TWIN,
+    Job,
+    Relations,
+    Test,
+    _policy,
+    count_edges,
+    failed_tests,
+)
+from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
+from natex.sweep.findings import (
+    _is_time,
+    _later,
+    name_of,
+    policy_words,
+    settings,
+    step_name,
+    who,
+)
+from natex.sweep.subset import FEWEST_UNITS
+from natex.sweep.trial import ARM
+from natex.words import any_of, one_of, value_text
+
+# how the notes begin that whoever asked has to read
+NO_ANSWER, INSTEAD, NOTHING = "no answer", "asked as", "nothing to test"
+COUNTS = ("density", "arrivals")
+_VALUES = f"with at least {AXIS} distinct values"
+NEEDS = {
+    "rd": f"a measured variable {_VALUES}", "density": f"a measured variable {_VALUES}",
+    "within": f"a measured variable {_VALUES} and groups of at least {ROWS_NEEDED['within']} rows",
+    "its": f"a date {_VALUES}", "arrivals": f"a date {_VALUES}",
+    "did": f"a date {_VALUES} and a column of groups",
+    "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units",
+    "policy": "a date and a yes/no column that switches on for some units and not for others",
+    "waves": "two periods and a yes/no column that says who is in the group",
+    "trial": "a column that somebody set, named with --assigned",
+}
+
+
+def unusable(table: ColumnTable, df: pd.DataFrame | None, name: str) -> str:
+    """Why a column that somebody named cannot be used."""
+    why = table.skipped.get(name, "natex cannot tell what it holds")
+    if df is None:
+        return why
+    columns = {str(c): c for c in df.columns}
+    column, _, level = name.partition(" = ")
+    if name not in columns and column in columns:
+        values = df[columns[column]].dropna().astype(str).str.strip()
+        n, rows = int((values == level).sum()), table.rows_are
+        rest, least = values.size - n, rows_needed(len(df))
+        if n == 0:
+            return "no row has this value" + _or_rather(level, values.unique(), f"{column} = ")
+        few, what = (n, "this") if n < least else (rest, "another")
+        return why if few >= least else (
+            f"only {few} {f'{rows} have' if few > 1 else f'{one_of(rows)} has'} {what} value "
+            f"(need {least})")
+    if name not in columns:
+        return "the table has none" + _or_rather(name, columns)
+    values = df[columns[name]]
+    known = values.dropna()
+    if known.empty:
+        return "it is empty"
+    if known.astype(str).nunique() == 1:
+        only = known.iloc[0]
+        only = value_text(float(only)) if isinstance(only, (int, float, np.number)) else only
+        return f"it is {only} in all {known.size:,} {table.rows_are}" + (
+            " that have a value" if known.size < values.size else "")
+    return "it is different in every row, like a name" if why == "row identifier" else why
+
+
+def _or_rather(name: str, others, before: str = "") -> str:
+    near = get_close_matches(name, list(others), 2, 0.6)
+    return f"; did you mean {' or '.join(repr(before + n) for n in near)}?" if near else ""
+
+
+def explained(table: ColumnTable, t: Test) -> Test:
+    """A question without an answer, with the reason in full."""
+    if t.reason is None or t.reason.startswith("computation failed"):
+        return t
+    if t.reason == "constant outcome":
+        return replace(t, reason=f"{t.target} has the same value in all {t.n:,} {table.rows_are}")
+    look = {"rd": _curve, "its": _curve, "within": _part, "did": _group, "density": _counted,
+            "arrivals": _counted, "policy": _units, "waves": _cells, "trial": _arms}.get(t.design)
+    return t if look is None else replace(t, reason="; ".join(look(table, t)) or t.reason)
+
+
+def no_answers(
+    table: ColumnTable, tests: Sequence[Test], targets: Sequence[str] | None = None,
+    groups: Sequence[str] | None = None, designs: Sequence[str] | None = None,
+) -> list[str]:
+    """One line per question that got no answer at all. What nobody named (a column, a group, a
+    design) is no question of its own: something could be said about the place."""
+    asked: dict[tuple, list[Test]] = {}
+    for t in tests:
+        counted = t.design in COUNTS  # no outcome was named for these, and the group is in it
+        key = (None if designs is None else t.design, t.running, t.label,
+               None if (groups if counted else targets) is None else t.target,
+               None if groups is None or counted else t.group)
+        asked.setdefault(key, []).append(t)
+    out = []
+    for (design, _, _, target, group), some in asked.items():
+        if any(np.isfinite(t.p_value) for t in some):
+            continue
+        ways = {d: Counter(t.reason for t in some if t.design == d).most_common(1)[0][0]
+                for d in dict.fromkeys(t.design for t in some)}
+        why = next(iter(ways.values())) if len(ways) == 1 else "; ".join(
+            f"{w} ({d})" for d, w in ways.items())
+        target = ROWS if target is None and design in COUNTS else target
+        out.append(f"{NO_ANSWER}{_question(table, some[0], target, group)}: {why}")
+    return out
+
+
+def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
+    """Why a search has no question at all."""
+    if designs is None:
+        return (f"{NOTHING}: a sweep needs a date or a measured variable with at least {AXIS} "
+                "distinct values, and a second column")
+    needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
+             f"natex has no design {d!r}, only {', '.join(NEEDS)}" for d in designs]
+    other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
+             for v in table.of_kind("time" if d in ("rd", "density", "within") else "numeric")
+             if np.unique(v.values[np.isfinite(v.values)]).size >= AXIS]
+    return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
+        f".{other[0]}" if other else "")
+
+
+def fitted(table: ColumnTable, jobs: Sequence[Job], designs: Sequence[str] | None) -> list[str]:
+    """One line per design that did not fit the axis and was replaced by the one that does."""
+    return list(dict.fromkeys(
+        f"{INSTEAD} {j.design} instead of {TWIN[j.design]}: {j.running} is "
+        f"{'a time' if table[j.running].kind == 'time' else 'no time'}"
+        for j in jobs if designs is not None and j.design not in designs))
+
+
+def not_asked(
+    table: ColumnTable, rel: Relations, jobs: Sequence[Job],
+    known: Sequence[tuple[str, float, str | None]], designs: Sequence[str] | None,
+    targets: Sequence[str] | None, groups: Sequence[str] | None,
+) -> list[str]:
+    """One line per question about a named place for which no test exists, with the reason."""
+    out = []
+    for key, c, label in known:
+        r = table[key]
+        mine = [j for j in jobs if (j.running, j.at, j.label) == (r.key, c, label)]
+        for d in designs or [None]:
+            some = [j for j in mine if d is None or j.design in (d, TWIN.get(d))]
+            alone = d in ("rd", "its", "density")  # these know no groups
+            for g in [None] if alone else groups or [None]:
+                for k in [ROWS if g is None else f"{ROWS}: {g}"] if d in COUNTS else (
+                        targets or [None]):
+                    if any((k is None or k in j.targets) and (
+                            g in (None, j.group, *j.groups) or d in COUNTS) for j in some):
+                        continue
+                    v = table[k] if k in table else None
+                    t = failed_tests(Job(d or "did", r.key, (k or ROWS,), g, at=c, label=label,
+                                         named=True), "")[0]
+                    why = _no_way(table, rel, r, v, None if g is None else table[g], d)
+                    asked = _question(table, t, k, None if d in COUNTS else g)
+                    out.append(f"{NO_ANSWER}{asked}: {why}")
+    return list(dict.fromkeys(out))
+
+
+def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
+            g: Variable | None, d: str | None) -> str:
+    """Why there is no test for ``v`` along ``r``, for all rows or for a group."""
+    unit = None if table.panel is None else table.panel.unit
+    if d is not None and d not in NEEDS:
+        return f"natex has no design {d!r}"
+    if d == "policy":
+        return "policy reads its dates from the column that switches, so ask without a date"
+    if d in ("waves", "trial"):
+        return f"{d} compares two settings and knows no place, so ask without one"
+    if d in COUNTS and (table.series is not None or table.cells):
+        what = "step of one series" if table.series is not None else "cell of a cross table"
+        return f"every row is one {what}, so there is nothing to count"
+    if d in ("did", "within") or g is not None:
+        if table.series is not None:
+            return "groups are compared, and every row is one step of one series"
+        if g is not None and r.kind != "time" and (few := _few(
+                int((g.values == 1).sum()), f"{table.rows_are} with {g.key}", "",
+                ROWS_NEEDED["within"])):
+            return few[0]
+    if v is not None:
+        if v.source == r.source:
+            return "it is the axis itself"
+        if rel.linked(v.key, r.key):
+            return _another_name(r, v)
+        if (r.key, v.key) in rel.rules:
+            places = " and ".join(r.show(c) for c in rel.rules[r.key, v.key][:3])
+            return f"it follows a rule along {r.key} and switches at {places}, so it is no outcome"
+        if table.still(v):
+            return f"it never changes for any {unit}"
+        if v.kind == "binary" and r.kind == "time" and _policy(table, r, v) is not None:
+            return (f"some units{f' ({unit})' if unit else ''} take it up over time and others do "
+                    "not, so it is a policy and no outcome")
+    if g is not None:
+        if g.source == r.source or (r.key, g.key) in rel.rules:
+            return f"{g.key} switches along {r.key} for all rows, so it is a period and no group"
+        if g.law or not table.fixed(g):
+            turns = _policy(table, r, g, named=True) is not None
+            return (f"{unit or 'a unit'} changes from one side of {g.key} to the other, so it is no "
+                    f"fixed group{'; ask for policy' if turns else ''}")
+        if v is not None and (v.source == g.source or rel.linked(v.key, g.key)):
+            return "the group says the same as the outcome"
+        if v is not None and v.kind == "binary" and g.source == unit:
+            return f"one {unit} is either yes or no in a period, and that is no share that can jump"
+        if d == "arrivals" and unit:
+            return f"every {unit} has one row per period, so there is nothing to count"
+    if d in ("did", "within"):
+        size = "" if r.kind == "time" else f" of {ROWS_NEEDED['within']} {table.rows_are} or more"
+        return f"no column splits the table into two fixed groups{size} that can be compared"
+    return f"no column can be an outcome along {r.key}"
+
+
+def _another_name(r: Variable, v: Variable) -> str:
+    """Why a column that is linked to the axis is no outcome along it."""
+    ok = np.isfinite(r.values) & np.isfinite(v.values)
+    order = np.lexsort((v.values[ok], r.values[ok]))
+    step = np.diff(v.values[ok][order])
+    if (step >= 0).all() or (step <= 0).all():
+        way = "rises" if step.sum() > 0 else "falls"
+        if (step != 0).all():
+            return f"it {way} from every row to the next, like another name for {r.key}"
+        never = "falls" if way == "rises" else "rises"
+        return f"it never {never} along {r.key}, so it may be {r.key} in other words"
+    return f"it says no more than {r.key} does"
+
+
+def _question(table: ColumnTable, t: Test, target: str | None, group: str | None) -> str:
+    """" for births at year = 1974 (a law)"."""
+    r = table[t.running]
+    what = "" if target is None else f" for {_outcome(table, target)}"
+    mine = "" if group is None else f" for {who(table[group])}"
+    if np.isfinite(t.named):
+        label = f" ({t.label})" if t.label and not t.label.startswith(f"{r.key} = ") else ""
+        return f"{what}{mine} at {r.key} = {r.place(t.named)}{label}"
+    if t.design == "policy":
+        return f"{what} once {' '.join(policy_words(table[t.group]))}"
+    if t.design == "trial":
+        return f"{what} from {t.running}"
+    if t.design == "waves":
+        return f"{what}{mine} {_later(r, _is_time(table, r))}"
+    return f"{what}{mine} along {r.key}"
+
+
+def _outcome(table: ColumnTable, target: str) -> str:
+    """A column, or the number of rows, perhaps of those in a group."""
+    if target in table:
+        return name_of(table[target], table.rows_are)
+    group = target.removeprefix(f"{ROWS}: ")
+    return f"the number of {table.rows_are}" + ("" if group == target else f" with {group}")
+
+
+def _few(n: int, what: str, more: str, need: int) -> list[str]:
+    """[what is missing], or an empty list if there is enough of it. ``what`` is a plural, perhaps
+    with a part: "rows with town = Ash"."""
+    if n >= need:
+        return []
+    things, joint, part = what.partition(" with ")
+    many = f"only {n:,} {one_of(things) if n == 1 else things}" if n else f"no {things}"
+    return [f"{many}{joint}{part}{' ' if more else ''}{more} (need {need})"]
+
+
+def _sides(r: Variable, at: float) -> tuple[str, str]:
+    if r.kind == "time":
+        return f"before {r.place(at)}", f"from {r.place(at)} on"
+    return f"below {r.key} = {r.place(at)}", f"from {r.key} = {r.place(at)} on"
+
+
+def _beside(
+    r: Variable, at: float, places: np.ndarray, n: np.ndarray, rows: str, periods: str, *,
+    least: int,
+) -> list[str]:
+    """What is missing on either side of a named place: rows (``n`` at each of the ``places``), or
+    different places, of which there must be four."""
+    out = []
+    for side, where in zip((places < at, places >= at), _sides(r, at)) if np.isfinite(at) else ():
+        few = _few(int(n[side].sum()), rows, where, least)
+        out += few
+        if not few or n[side].sum() > side.sum():
+            out += _few(int(side.sum()), periods, where, 4)
+    return out
+
+
+def _curve(table: ColumnTable, t: Test) -> list[str]:
+    """One outcome along a measured variable or along time."""
+    r = table[t.running]
+    alone = r.kind == "time" or r.key == table.series
+    unit = None if alone else table.dependent(r.key, t.target)
+    ok = np.isfinite(r.values) & np.isfinite(table.along(r.key, t.target).values)
+    x = r.values[ok if unit is None else ok & (unit >= 0)]
+    return [*_few(x.size, f"complete {table.rows_are}", "",
+                  20 if alone else ROWS_NEEDED.get(t.design, 20)),
+            *_few(np.unique(x).size, f"different values of {r.key}", "", FEWEST),
+            *_beside(r, t.named, *np.unique(x, return_counts=True), table.rows_are,
+                     f"values of {r.key}", least=int(np.clip(0.03 * x.size, 10, 40)))]
+
+
+def _part(table: ColumnTable, t: Test) -> list[str]:
+    """One outcome along a measured variable, among the rows of one group."""
+    return _curve(replace(table.within(t.group), rows_are=f"{table.rows_are} with {t.group}"), t)
+
+
+def _group(table: ColumnTable, t: Test) -> list[str]:
+    """A group against all others: both need rows in the same periods."""
+    r, g, rows = table[t.running], table[t.group], table.rows_are
+    y = table.along(r.key, t.target, t.group).values
+    ok = np.isfinite(r.values) & np.isfinite(y) & np.isfinite(g.values)
+    x, on = r.values[ok], g.values[ok] == 1
+    periods, at = np.unique(x, return_inverse=True)
+    crowded = periods.size > DID_BINS  # several dates are one period then, with three rows each
+    out = []
+    for n, what, more in ((on.sum(), rows, f"with {g.key}"), ((~on).sum(), f"other {rows}", "")):
+        out += _few(int(n), what, more, 30 if crowded else MIN_GROUP)
+    own, rest = (np.bincount(at[side], minlength=periods.size) for side in (on, ~on))
+    small = np.minimum(own, rest)
+    whose = f"{rows} with {g.key}" if (own <= rest).all() else f"other {rows}" if (
+        rest <= own).all() else f"{rows} of the smaller side"
+    series = group_series(x, y[ok], g.values[ok], split=t.named if np.isfinite(t.named) else None)
+    if series is not None:
+        periods, small = series.start, np.minimum(series.n_treated, series.n_control)
+    elif crowded:
+        small = own if own.sum() <= rest.sum() else rest
+    periods, small = periods[small > 0], small[small > 0]
+    if series is None and not crowded:
+        out += _few(periods.size, "periods", f"with {rows} of both sides", 10)
+    return out + _beside(r, t.named, periods, small, whose, "periods",
+                         least=int(np.clip(0.08 * small.sum(), 6, 25)))
+
+
+def _counted(table: ColumnTable, t: Test) -> list[str]:
+    """Rows per period or per step along a measured variable."""
+    r, rows, known = table[t.running], table.rows_are, np.isfinite(table[t.running].values)
+    x = r.values[known]
+    out = [*_few(x.size, rows, "", 50), *_few(np.unique(x).size, f"different values of {r.key}", "",
+                                              15)]
+    if t.target != ROWS:
+        g = t.target.removeprefix(f"{ROWS}: ")
+        out += _few(int((table[g].values[known] == 1).sum()), rows, f"with {g}", 50)
+    if out or t.kind == "pile" or not np.isfinite(t.named):
+        return out
+    edges = count_edges(x, r.kind == "time", t.named)
+    after = edges[:-1] >= t.named - 1e-9
+    for n, where in zip(((~after).sum(), after.sum()), _sides(r, t.named)):
+        if n < 5:
+            out.append(f"{rows} are counted per {step_name(float(edges[1] - edges[0]), r)}, and "
+                       f"{f'only {n}' if n else 'none'} of these steps {'lies' if n == 1 else 'lie'}"
+                       f" {where} (need 5)")
+    return out
+
+
+def _units(table: ColumnTable, t: Test) -> list[str]:
+    """Units that take up a policy, and others that could have done so."""
+    ids, policy = table.units[t.unit], table[t.group]
+    ok = (ids >= 0) & np.all([np.isfinite(table[k].values) for k in (t.running, t.group, t.target)],
+                             axis=0)
+    seen, with_it = np.unique(ids[ok]).size, np.unique(ids[ok & (policy.values == 1)]).size
+    out = _few(seen, "units", f"({t.unit})", 5)
+    if with_it == 1 and not out:
+        out = _few(seen - 1, "other units",
+                   f"({t.unit}) could have had {policy_words(policy)[0]} instead", 9)
+    return out
+
+
+def _cells(table: ColumnTable, t: Test) -> list[str]:
+    """Two groups in two periods, or in two settings."""
+    late, g, rows = table[t.running], table[t.group], table.rows_are
+    ok = np.all([np.isfinite(v.values) for v in (late, g, table[t.target])], axis=0)
+    ok &= True if table.pairs is None else table.pairs >= 0
+    out, timed = [], _is_time(table, late)
+    first = "before" if timed else f"where {settings(late)[0]}"
+    for a, when in enumerate((first, _later(late, timed))):
+        for on, what, more in ((1, rows, f"with {g.key} "), (0, f"other {rows}", "")):
+            n = int((ok & (late.values == a) & (g.values == on)).sum())
+            out += _few(n, what, f"{more}{when}", 8)
+    return out
+
+
+def _arms(table: ColumnTable, t: Test) -> list[str]:
+    """The two settings of an assigned column; whole groups count once if they share a setting."""
+    arms = table.arms[t.running]
+    ok = np.isfinite(table[t.target].values) & np.isfinite(arms.on.values)
+    what, least = table.rows_are, ARM
+    if arms.whole:
+        what, least = f"units ({arms.whole})", 2
+    out = []
+    for a, named in enumerate(settings(arms.on, arms.other)):
+        here = ok & (arms.on.values == a)
+        n = np.unique(arms.wholes[here]).size if arms.whole else int(here.sum())
+        out += _few(n, what, f"with {named}", least)
+    return out
+
+
+__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "not_asked",
+           "nothing_to_test", "unusable"]

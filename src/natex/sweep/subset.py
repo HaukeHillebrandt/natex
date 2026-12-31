@@ -37,6 +37,7 @@ CAP = 8.0  # largest change that counts, in usual changes
 FEWEST_UNITS = 6
 MOST_UNITS = 400
 FEWEST_PERIODS = 10
+EDGE = 4  # periods before and after a break, as in every comparison of groups
 MOST_PERIODS = 120
 MOST_CELLS = 4_000_000  # numbers in memory at once
 WIDTHS = (3, 6, 12, 24)
@@ -117,8 +118,9 @@ def _step(value: np.ndarray, weight: np.ndarray) -> np.ndarray:
 
 
 def _dates(periods: int, w: int) -> np.ndarray:
-    """Periods that can be the first one after a break, for windows of w periods."""
-    edge = w or min(WIDTHS)
+    """Periods that can be the first one after a break, for windows of w periods. The size of a
+    break near either end of the table cannot be measured, so nothing is looked for there."""
+    edge = max(w, EDGE)
     return np.arange(edge, periods - edge + 1)
 
 
