@@ -74,6 +74,21 @@ def test_people_born_before_and_after_a_day_are_compared_with_each_other():
     assert " in " in f.headline and "no comparison group" in f.assumption and f.grade != "strong"
 
 
+def test_a_school_law_of_one_region_is_told_by_year_of_birth():
+    """The children born from 1958 on stayed longer at school. Nothing happened in 1958."""
+    rng = np.random.default_rng(1)
+    born, region = rng.integers(1940, 1976, 3000), rng.choice(list("ABCDEF"), 3000)
+    df = pd.DataFrame({
+        "birth_year": born, "region": region,
+        "schooling": 9 + 0.05 * (born - 1940) + 1.5 * ((region == "B") & (born >= 1958))
+        + rng.normal(0, 1.5, 3000)})
+    _, _, f = _find(df, design="did", target="schooling", running="birth_year",
+                    group="region = B")
+    assert f.headline == ("A jump in schooling for region = B at birth_year = 1958, but not for "
+                          "the others")
+    assert f.sentence.startswith("From birth_year = 1958 on, the average of schooling")
+
+
 def test_an_effect_that_lives_in_one_group_is_not_strong():
     df = _grants(tau=0.0)
     df["income"] += 24.0 * ((df.score >= 60) & (df.school == "a"))

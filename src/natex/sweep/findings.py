@@ -691,6 +691,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
     common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
     at, rows = cut_words(r, t), table.rows_are
+    where = f"in {at}"
+    if tells_age(r.key):  # nothing happened in the year in which these people were born
+        at = f"{r.key} = {at}"
+        where = f"at {at}"
     checks = [
         _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
                  "the gap to the others was drifting before, but steadily, and that drift is taken "
@@ -722,19 +726,19 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                bandwidth=treated.bandwidth)
     size, interval = _change(v, e)
     if t.kind == "jump":
-        headline = f"A {_jump(e)} in {_the(v, rows)} for {g.key} in {at}, but not for the others"
+        headline = f"A {_jump(e)} in {_the(v, rows)} for {g.key} {where}, but not for the others"
         sentence = (f"From {at} on, {_average(v, rows)} for {g.key} is {_level(v, e.right)} "
                     f"instead of the {_level(v, e.left)} that all other {rows} imply ({size}; "
                     f"95% interval {interval}).")
     else:
-        headline = (f"The trend in {_the(v, rows)} for {g.key} bends {_bend(e)} in {at}, but not "
+        headline = (f"The trend in {_the(v, rows)} for {g.key} bends {_bend(e)} {where}, but not "
                     "for the others")
         sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
                     f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
                     f"other {rows} imply.")
     if together:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
-        headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} in {at}, and for "
+        headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
                     f"{g.key} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
     sentence += season_words(v.season)
