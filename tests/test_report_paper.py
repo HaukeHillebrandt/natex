@@ -21,7 +21,15 @@ from natex.data.spec import Dataset, DatasetSpec
 from natex.discover import discover
 from natex.intake.profiler import profile
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import BANNER, _fmt, _full, _paper_context, _subset, render_paper
+from natex.report.paper import (
+    BANNER,
+    _effect_rows,
+    _fmt,
+    _full,
+    _paper_context,
+    _subset,
+    render_paper,
+)
 from natex.report.research_brief import research_brief
 from report_helpers import (
     make_did_bundle,
@@ -462,6 +470,12 @@ def test_texesc_escapes_every_special():
 # ---------------------------------------------------------------------------
 # 9. _md_to_tex: bounded method-card converter (lossy by design)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("n, name", [(1, "the one place that counts"), (3, "average of 3 places")])
+def test_the_average_over_places_says_how_many_count(n, name):
+    average = {"tau": 1.0, "se": 0.5, "ci": [0.0, 2.0], "n_places": n}
+    assert _effect_rows("rdd", {"average": average})[0]["estimator"] == name
 
 
 def test_md_to_tex_bounded_converter():

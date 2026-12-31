@@ -4,6 +4,7 @@ reimplemented per docs/math_audit_final.md."""
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -57,6 +58,24 @@ class LoRD3Result:
 
     def top(self, m: int) -> list[Discovery]:
         return self.discoveries[:m]
+
+
+def separate_places(discoveries: Sequence[Discovery]) -> list[Discovery]:
+    """The best neighbourhood of every place: one that scores higher than all it shares rows with.
+
+    Whatever shows the jump at a cutoff holds the rows next to it on both sides, so the
+    neighbourhoods around one cutoff share rows and say the same thing many times. Places have no
+    row in common, so each can be checked and measured by itself. Two cutoffs that are less than
+    a neighbourhood apart count as one place; a smaller ``k`` tells them apart.
+    """
+    ranked = sorted(discoveries, key=lambda d: d.llr, reverse=True)
+    seen = np.zeros(max((int(d.members.max()) for d in ranked), default=-1) + 1, dtype=bool)
+    places = []
+    for d in ranked:
+        if not seen[d.members].any():
+            places.append(d)
+        seen[d.members] = True  # also those of a neighbourhood that is no place of its own
+    return places
 
 
 def fit_treatment_model(X: np.ndarray, T: np.ndarray, model: str, degree: int):

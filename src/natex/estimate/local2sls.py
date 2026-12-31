@@ -24,6 +24,7 @@ columns) and makes the reported first-stage jump nonnegative; relevance
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -285,6 +286,18 @@ def _nan_estimate(method, fs_jump, fs_t, n_used, reason=None):
         n_used=n_used,
         reason=reason,
     )
+
+
+def average_effect(estimates: Sequence[EffectEstimate]) -> EffectEstimate:
+    """The plain average over places, as in the paper of LoRD3. The places must have no row in
+    common (``natex.rdd.lord3.separate_places``): then their errors are independent."""
+    m = len(estimates)
+    if not m:
+        return _nan_estimate("average", float("nan"), float("nan"), 0, "no place to average")
+    return _package(
+        np.mean([e.tau for e in estimates]), np.sqrt(np.sum([e.se**2 for e in estimates])) / m,
+        "average", float(np.mean([abs(e.first_stage_jump) for e in estimates])),
+        float(min(abs(e.first_stage_t) for e in estimates)), sum(e.n_used for e in estimates))
 
 
 def _wald_first_stage(Tm: np.ndarray, g: np.ndarray):

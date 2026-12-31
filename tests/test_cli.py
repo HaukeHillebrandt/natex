@@ -14,6 +14,9 @@ from natex.cli import app
 from natex.data.registry import REGISTRY
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_did import make_did_synthetic
+from natex.report.bundle import ResultsBundle
+from natex.report.paper import render_paper
+from natex.report.research_brief import research_brief
 
 
 def test_every_command_has_help_text():
@@ -462,6 +465,64 @@ def test_lord3_finds_a_cutoff_in_whole_numbers(tmp_path):
     assert "values of mark that occur more than once were moved apart" in result.output
     assert "2SLS: one side of the cutoff has a single value" in result.output
     assert "Wald tau=" in result.output
+
+
+def _three_cutoffs(path, moved=0.8, effect=2.0):
+    """Help is likely from .25 to .5 and again from .75 on. Rows just above .5 moved below it."""
+    rng = np.random.default_rng(11)
+    z = rng.random(1600)
+    cheats = (z > 0.5) & (z < 0.54) & (rng.random(z.size) < moved)
+    z[cheats] = 1.0 - z[cheats]
+    likely = np.where((z >= 0.25) & (z < 0.5) | (z >= 0.75), 0.9, 0.1)
+    helped = (rng.random(z.size) < likely).astype(int)
+    y = effect * helped + 3.0 * cheats + rng.normal(size=z.size)
+    pd.DataFrame({"z": z, "helped": helped, "y": y}).to_csv(path, index=False)
+    return ["discover", str(path), "--design", "lord3", "--treatment", "helped", "--outcome", "y",
+            "--forcing", "z", "--k", "120"]
+
+
+def test_lord3_checks_and_measures_every_place_that_stands_out(tmp_path):
+    """Only the best neighbourhood was checked and measured; two more cutoffs went unmentioned,
+    and the one that was shown could be the one that rows had chosen their side of."""
+    args = [*_three_cutoffs(tmp_path / "d.csv"), "--q", "19", "--out", str(tmp_path)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    found = json.loads((tmp_path / "results.json").read_text())
+    places = {round(4 * p["center_z"][0]) / 4: p for p in found["places"]}
+    assert sorted(places) == [0.25, 0.5, 0.75] and len(found["places"]) == 3
+    for cutoff, place in places.items():
+        assert place["center_z"][0] == pytest.approx(cutoff, abs=0.04 if cutoff == 0.5 else 0.01)
+        assert place["llr"] > found["scan"]["threshold"] and place["p_value"] == 0.05
+        assert (place["left_out"] is None) == (cutoff != 0.5)
+    assert "rows may have chosen their side" in places[0.5]["left_out"]
+    assert not places[0.5]["validation"]["density_passed"]
+    mean, single = found["effects"]["average"], [
+        places[c]["effects"]["2sls"] for c in (0.25, 0.75)]
+    assert mean["n_places"] == 2
+    assert mean["tau"] == pytest.approx(np.mean([e["tau"] for e in single]))
+    assert mean["se"] == pytest.approx(np.hypot(*(e["se"] for e in single)) / 2)
+    assert abs(mean["tau"] - 2.0) < 3 * mean["se"] < 2.0
+    assert "3 places stand out, no two of which share a row" in result.output
+    assert "average of the 2 places that count: tau=" in result.output
+    bundle = ResultsBundle.load(tmp_path)
+    for page in (render_paper(bundle, "md").markdown, research_brief(bundle, tmp_path)):
+        text = page.read_text(encoding="utf-8")
+        assert "average of 2 places" in text and "rows may have chosen their side" in text
+
+
+def test_lord3_says_when_no_place_stands_out(tmp_path):
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"z": rng.random(400), "t": rng.integers(0, 2, 400), "y": rng.random(400)})
+    df.to_csv(tmp_path / "d.csv", index=False)
+    for q, said in (("19", "no place stands out (95% of 19 tables drawn without a cutoff score at "),
+                    ("9", "9 drawn tables are too few to call any place significant at 5%")):
+        result = CliRunner().invoke(app, [
+            "discover", str(tmp_path / "d.csv"), "--design", "lord3", "--treatment", "t",
+            "--outcome", "y", "--k", "50", "--q", q, "--out", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        found = json.loads((tmp_path / "results.json").read_text())
+        assert said in result.output and found["places"] == [] and "average" not in result.output
+        assert found["discoveries"] and set(found["effects"]) == {"2sls", "wald"}
 
 
 def test_a_scan_outlives_an_error_in_its_effects(tmp_path, monkeypatch):

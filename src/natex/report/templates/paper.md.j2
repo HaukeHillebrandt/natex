@@ -84,6 +84,9 @@ Verdict on discontinuities: **{{ verdict.status }}**: {{ verdict.reason }}.
 * Cutoff center (raw forcing coordinates): {{ best.center }}.
 * Forcing-variable influence (|normal| components): {{ best.forcing_influence }}.
 * Density falsification p (frozen discovered geometry): {{ best.density_p }}.
+{% for line in best.places %}
+* Stands out ({{ loop.index }} of {{ best.places | length }}): {{ line }}.
+{% endfor %}
 {% else %}
 * {{ best.subset_label }}: {{ best.subset }}.
 * Intervention time T0 = {{ best.t0 }}; scan window = {{ best.window }}.

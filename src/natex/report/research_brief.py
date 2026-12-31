@@ -26,6 +26,7 @@ from natex.report.paper import (
     _fmt,
     _full,
     _p_value,
+    _place_lines,
     _side_unknown,
     _subset,
     _subset_label,
@@ -153,6 +154,7 @@ def _design_lines(cfg: dict) -> list[str]:
         lines += [
             f"- Cutoff center (raw forcing coordinates): {_center(cand, summ)}",
             f"- Top forcing influence: {_top_influence(summ)}",
+            *(f"- Place {i}: {line}" for i, line in enumerate(_place_lines(cand, summ), start=1)),
         ]
     else:
         lines += [

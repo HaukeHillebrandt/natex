@@ -144,6 +144,7 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "placebo_note": validation.get("placebo_note"),
             "placebo_holm": validation.get("placebo_holm"),
             "density_p": validation.get("density_p"),
+            "places": payload.get("places") or [],
             "effects": payload.get("effects") or {},
         }
         if payload.get("coarse") is not None:

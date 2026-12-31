@@ -289,6 +289,21 @@ def _center(cand: dict, summ: dict) -> str:
     return ", ".join(center) or _EM
 
 
+def _place_lines(cand: dict, summ: dict) -> list[str]:
+    """Every place that stands out in the scan of the LoRD3 paper, measured by itself."""
+    lines = []
+    for place in summ.get("places") or []:
+        effects = place.get("effects") or {}
+        est = effects.get("wald" if (effects.get("2sls") or {}).get("reason") else "2sls") or {}
+        lo, hi = est.get("ci") or (None, None)
+        lines.append(
+            f"{_center(cand, place)}: max LLR = {_fmt(place.get('llr'))}, "
+            f"p = {_fmt(place.get('p_value'))}"
+            + (f", tau = {_fmt(est.get('tau'))} [{_fmt(lo)}, {_fmt(hi)}]" if est else "")
+            + (f". It does not count: {place['left_out']}" if place.get("left_out") else ""))
+    return lines
+
+
 def _subset(summ: dict) -> str:
     """The treated group of a did configuration."""
     sv = summ.get("subset_values")
@@ -454,13 +469,22 @@ def _effect_rows(design: str | None, effects) -> list[dict]:
                 "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
                 "flags": f"p = {_fmt(jump.get('p'))} ({_fmt(jump.get('p_corrected'))} "
                          "corrected for all outcomes)"})
+        mean = effects.get("average")
+        if isinstance(mean, dict):
+            ci, m = mean.get("ci") or [None, None], mean.get("n_places")
+            rows.append({
+                "estimator": "the one place that counts" if m == 1 else f"average of {m} places",
+                "tau": _fmt(mean.get("tau")), "se": _fmt(mean.get("se")),
+                "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
+                "flags": _EM if m == 1 else "every place counts the same"})
         slopes, wald = effects.get("2sls"), effects.get("wald")
         missing = isinstance(slopes, dict) and slopes.get("reason")
         for block in (slopes, wald if missing else None):
             if not isinstance(block, dict):
                 continue
             ci = block.get("ci") or [None, None]
-            flags = ["ignores the trends on both sides"] if block is wald else []
+            flags = ["the best place alone"] if isinstance(mean, dict) else []
+            flags += ["ignores the trends on both sides"] if block is wald else []
             if block.get("reason"):
                 flags.append(str(block["reason"]))
             elif block.get("weak_instrument"):
@@ -518,6 +542,7 @@ def _best_block(cfg: dict) -> dict:
             ", ".join(f"{k} = {_fmt(v)}" for k, v in infl.items()) or _EM
         )
         best["density_p"] = _fmt(summ.get("density_p"))
+        best["places"] = _place_lines(cand, summ)
     else:
         best["subset"] = _subset(summ)
         best["subset_label"] = _subset_label(summ)

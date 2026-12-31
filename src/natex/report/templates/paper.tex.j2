@@ -107,6 +107,9 @@ configuration & source & status & max LLR & p-value & discoveries & verdict \\
 \item Cutoff center (raw forcing coordinates): {{ best.center | texesc }}.
 \item Forcing-variable influence (absolute normal components): {{ best.forcing_influence | texesc }}.
 \item Density falsification p (frozen discovered geometry): {{ best.density_p | texesc }}.
+{% for line in best.places %}
+\item Stands out ({{ loop.index }} of {{ best.places | length }}): {{ line | texesc }}.
+{% endfor %}
 {% else %}
 \item {{ best.subset_label }}: {{ best.subset | texesc }}.
 \item Intervention time $T_0$ = {{ best.t0 | texesc }}; scan window = {{ best.window | texesc }}.
