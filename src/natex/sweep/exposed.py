@@ -86,7 +86,15 @@ from natex.sweep.findings import (
     name_of,
     season_words,
 )
-from natex.sweep.local import HeldOut, drop_groups, halves, local_fit, placebo_cutoffs, summarise_halves
+from natex.sweep.local import (
+    HeldOut,
+    drop_groups,
+    halves,
+    left_over,
+    local_fit,
+    placebo_cutoffs,
+    summarise_halves,
+)
 from natex.words import capitalized, format_number
 
 HAND_OUTS = 199  # times that the amounts are handed out at random
@@ -270,12 +278,16 @@ def thirds_of(case: _Case, s: SlopeSeries, amount: Variable, rho: float) -> Thir
         [moves(level[i + 1] - level[i], both[i], drift=case.drift) for i in range(k - 1)])
 
 
-def _reader(s: SlopeSeries, case: _Case) -> np.ndarray:
-    """Weights with which the slopes of all periods add up to their change at the date."""
-    u, r = s.center - case.c, np.sqrt(s.spread / s.spread.mean())
+def _reader(s: SlopeSeries, case: _Case, own: bool = False) -> np.ndarray:
+    """Weights with which the slopes of all periods add up to their change at the date. With
+    ``own`` they add up to the printed size, which knows how much neighbouring periods share."""
+    u, step = s.center - case.c, np.diag(np.sqrt(s.spread / s.spread.mean()))
     post = (s.start >= case.c).astype(float) if case.kind == "jump" else np.clip(u, 0, None)
     X = np.c_[np.ones(u.size), u, post] if case.drift else np.c_[np.ones(u.size), post]
-    return np.linalg.pinv(X * r[:, None])[-1] * r
+    if own and (rho := left_over(X, s.slope, s.spread)) > 0:
+        step = step - rho * np.vstack([np.zeros(u.size), step[:-1]])
+        step[0] *= np.sqrt(1 - rho**2)
+    return np.linalg.pinv(step @ X)[-1] @ step
 
 
 def _as_units_tell(case: _Case, s: SlopeSeries, e: GroupEffect) -> GroupEffect:
@@ -286,7 +298,7 @@ def _as_units_tell(case: _Case, s: SlopeSeries, e: GroupEffect) -> GroupEffect:
     it. That shows when the change is measured without one part of the units after the other."""
     if s.cells is None or not np.isfinite(e.estimate):
         return e
-    cells, read = s.cells, _reader(s, case)
+    cells, read = s.cells, _reader(s, case, own=True)
     k, part = min(cells.amount.size, PARTS), np.empty(cells.amount.size, dtype=int)
     part[np.argsort(cells.amount, kind="stable")] = np.arange(part.size) % k  # all have large ones
     left = np.array([read @ UnitCells(cells.value[m], cells.weight[m], cells.amount[m]).slopes(

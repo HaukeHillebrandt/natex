@@ -15,6 +15,7 @@ from natex.sweep.exposed import (
     _as_units_tell,
     _Case,
     _in_thirds,
+    _reader,
     dose_of,
     examine_exposure,
     side_by_side,
@@ -118,6 +119,14 @@ def test_a_crisis_that_hit_every_county_by_luck_widens_the_interval(rng):
         held += wide.ci[0] < truth < wide.ci[1]
         assert wide.estimate == e.estimate and wide.se >= e.se
     assert held >= 17 and alone <= 14
+
+
+@pytest.mark.parametrize("kind, drift", [("jump", False), ("jump", True), ("kink", True)])
+def test_a_size_is_a_sum_of_slopes(rng, kind, drift):
+    t, y, a, unit = counties(rng, units=30, effect=1.0, persistence=0.7)
+    case, s = _Case(t, y, a, unit, 12.0, kind, drift), slopes_of(t, y, a, unit, split=12.0)
+    assert _reader(s, case) @ s.slope == pytest.approx(case.effect(s).estimate)
+    assert _reader(s, case, own=True) @ s.slope == pytest.approx(case.effect(s, own=True).estimate)
 
 
 def test_the_printed_interval_counts_units(rng):
