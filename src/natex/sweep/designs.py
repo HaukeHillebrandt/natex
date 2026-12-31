@@ -158,10 +158,11 @@ def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndar
 
     With ``kind``, one label per question, every kind of question gets an equal part of the
     allowed false alarms however many questions it has (Genovese, Roeder and Wasserman 2006).
-    Otherwise the thousands of questions about groups of rows drown the few about dates.
+    Otherwise the thousands of questions about groups of rows drown the few about dates. No
+    correction makes a result look better than it did without one.
     """
-    p = np.array(p, dtype=float)
-    q = np.full(p.shape, np.nan)
+    alone = np.array(p, dtype=float)
+    p, q = alone.copy(), np.full(alone.shape, np.nan)
     ok = np.flatnonzero(np.isfinite(p))
     if ok.size:
         if kind is not None:
@@ -170,7 +171,7 @@ def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndar
         order = ok[np.argsort(p[ok], kind="stable")]
         scaled = p[order] * ok.size / np.arange(1, ok.size + 1)
         q[order] = np.minimum(1.0, np.minimum.accumulate(scaled[::-1])[::-1])
-    return q
+    return np.maximum(q, alone)
 
 
 # ---------------------------------------------------------------------------------------
