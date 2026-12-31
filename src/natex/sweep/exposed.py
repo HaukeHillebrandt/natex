@@ -92,6 +92,7 @@ REMAINS = 0.4  # as much of a change has to be left when something else is held 
 ALIKE = 0.8  # share of its variance from which on another column is the same amount once more
 MOST_OTHERS, MOST_LEVELS = 8, 12  # other columns that are held fixed, and levels of each
 WAVES = 10.0  # a jump that is so much better than any wave (in BIC) is none
+CLASSES_OF_UNITS = 40  # of similar amounts, in which averages are compared as ratios
 
 
 # ---------------------------------------------------------------------------------------
@@ -503,14 +504,88 @@ def _same_kind(case: _Case, s: SlopeSeries, own: float, unit: str | None, rows: 
         "mix", "too few rows to compare the same mix of amounts")
 
 
-def _in_percent(case: _Case, v: Variable, own: float) -> Check | None:
+def _fit_ratios(yes: np.ndarray, n: np.ndarray, a: np.ndarray, moves: np.ndarray, odds: bool
+                ) -> np.ndarray:
+    """How the logarithm of an average (or of the odds of a share) follows the amount times each
+    of the ``moves``, besides a level for every class of amounts and every period.
+
+    ``yes`` adds up the outcome and ``n`` the rows of every class and period, ``a`` is their
+    average amount. Iterated least squares; NaN if there is too little to compare."""
+    here, before = n > 0, None
+    while before is None or (here != before).any():
+        before = here  # without a single yes there is no ratio, and without a no there are no odds
+        for some in (here & (yes > 0), *([here & (yes < n)] if odds else [])):
+            here = here & some.any(axis=0) & some.any(axis=1)[:, None]
+    k, p = np.nonzero(here)
+    none = np.full(moves.shape[1], np.nan)
+    if np.unique(k).size < 3 or np.unique(p).size < 4:
+        return none
+    n, yes, a = n[here], yes[here], a[here]
+    D = np.c_[k[:, None] == np.unique(k), p[:, None] == np.unique(p), a, a[:, None] * moves[p]]
+    usual = yes.sum() / n.sum()
+    mean = (yes + usual) / (n + 1)
+    level = np.log(mean / (1 - mean) if odds else mean)
+    for _ in range(100):
+        slope = mean * (1 - mean) if odds else mean
+        w = np.sqrt(n * slope)
+        beta = np.linalg.lstsq(D * w[:, None], (level + (yes / n - mean) / slope) * w,
+                               rcond=1e-10)[0]
+        before, level = level, np.clip(D @ beta, -30, 30)
+        mean = 1 / (1 + np.exp(-level)) if odds else np.exp(level)
+        if np.abs(level - before).max() < 1e-6:
+            return beta[-moves.shape[1]:]
+    return none
+
+
+def _as_ratios(case: _Case, s: SlopeSeries, odds: bool, top: float) -> float:
+    """The change of the slope if not the outcome but the logarithm of its average (or of its odds)
+    follows the amount. One zero has no logarithm, so rows with similar amounts are put together."""
+    shared, ok = ready_for(case.t, case.y, case.a, case.unit, split=case.c)
+    y, u, own = case.y[ok] / top, s.center - case.c, None
+    if isinstance(shared, RowAmounts):
+        n, yes, a = (v[shared.keep].T for v in (
+            shared.count, shared._sums(y), shared.first[..., 0]))
+        a = a / np.maximum(n, 1)
+    else:
+        size = shared.shape[0] * shared.shape[1]
+        n, yes = (np.bincount(shared.cell, v, size).reshape(shared.shape) for v in (
+            None, y[shared.use]))
+        k = min(shared.shape[0], CLASSES_OF_UNITS)
+        kind = np.unique(np.searchsorted(np.quantile(shared.amount, np.arange(1, k) / k),
+                                         shared.amount, side="right"), return_inverse=True)[1]
+        own = np.eye(int(kind.max()) + 1)[:, kind.ravel()]  # classes × units
+        a = np.tile((own @ shared.amount / own.sum(axis=1))[:, None] / shared.unit, n.shape[1])
+        if not odds:  # a town that is there in some years only counts by its own size
+            n = n * (yes.sum(axis=1) / np.maximum(n.sum(axis=1), 1))[:, None]
+        n, yes = own @ n, own @ yes
+    moves = np.c_[u, case.post(u)] if case.drift else case.post(u)[:, None]
+    yes = np.clip(yes, 0, n) if odds else np.maximum(yes, 0)
+    return float(_fit_ratios(yes, n, a, moves, odds)[-1]) / shared.unit
+
+
+def _in_percent(case: _Case, s: SlopeSeries, v: Variable, low: float, own: float) -> Check | None:
     """If everything gets dearer by a tenth, what costs more goes up by more. That is one change
-    for all and has nothing to do with the amount. None where a percentage makes no sense."""
-    y = case.y[case.known]
-    if logs_of(v) is not None or v.kind == "binary" or not y.min() > 0:
+    for all and has nothing to do with the amount. A share that is near 0% or 100% has no room to
+    move, so shares are compared in odds. None where neither makes sense (``low``: the smallest
+    value of the outcome)."""
+    share, usual = v.kind == "binary" or v.top is not None, float(case.y[case.known].mean())
+    if logs_of(v) is not None or low < 0:
         return None
-    with np.errstate(invalid="ignore", divide="ignore"):
-        left = case.change(y=np.log(np.where(case.y > 0, case.y, np.nan))) / (own / y.mean())
+    if share:
+        top = v.top or 1.0
+        usual /= top
+        left = _as_ratios(case, s, True, top) * usual * (1 - usual) / (own / top)
+        return replace(_verdict(
+            "in odds, too", left, left > REMAINS,
+            "it is no matter of how much room a share has to move: the odds change by another "
+            "factor as well",
+            "in odds all change alike: a share that is near 0% or 100% has less room to move",
+            "too few cases to compare odds"), decisive=True)
+    if low > 0 and (case.y[case.known] > 0).all():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            left = case.change(y=np.log(np.where(case.y > 0, case.y, np.nan))) / (own / usual)
+    else:
+        left = _as_ratios(case, s, False, 1.0) / (own / usual)
     return replace(_verdict(
         "in percent, too", left, left > REMAINS,
         "those with more of the amount change by another percentage as well",
@@ -789,7 +864,8 @@ def examine_exposure(
         _others("other variables", fixed, "other columns")[0],
         _all_along(case, th, own, moved),
         _same_kind(case, s, own, t.unit, rows),
-        *(q for q in [_in_percent(case, v, own)] if q is not None),
+        *(q for q in [_in_percent(case, s, v, float(np.nanmin(table[t.target].values)), own)]
+          if q is not None),
         _size(gap.ci),
     ]
     times = dose.step * (pace if t.kind == "kink" else 1.0)

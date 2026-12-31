@@ -200,6 +200,45 @@ def test_the_same_percentage_for_all_is_no_matter_of_the_amount(rng):
     assert re.match(r"Price jumps in \w{3} 201\d, and more where size is high", f.headline)
 
 
+def strikes(rng, n=3000, common=0.0, more=0.0, base=-2.5):
+    """Yes or no for firms of different size: from 2016 on more often, by the same factor for all
+    of them (``common``, in odds), or only where there is much staff (``more``)."""
+    t, z = np.sort(rng.random(n) * 8), rng.normal(size=n)
+    p = 1 / (1 + np.exp(-(base + 0.9 * z + (t >= 4) * (common + more * z))))
+    return pd.DataFrame({"year": 2012 + t, "staff": np.exp(3 + z).round(1),
+                         "strike": np.where(rng.random(n) < p, "yes", "no")})
+
+
+def test_what_becomes_common_everywhere_rises_most_where_it_was_common(rng):
+    """The odds are four times as high for everybody. In points that is more where they were high."""
+    f = finding(strikes(rng, common=1.4), rng, "strike", "staff", "year")
+    assert f.test.p_value < 0.01 and f.grade == "weak"
+    odds = next(c for c in f.checks if c.name == "in odds, too")
+    assert odds.passed is False and "in odds all change alike" in odds.detail
+    f = finding(strikes(rng, more=1.2, base=-1.0), rng, "strike", "staff", "year")
+    assert f.test.p_value < 1e-3 and checks(f)["in odds, too"]
+
+
+@pytest.mark.parametrize("who", ["rows", "towns"])
+def test_counts_with_zeros_are_compared_in_percent_too(rng, who):
+    """Twice as many visits everywhere are more visits where there are many. Some have none."""
+    grades = {}
+    for name, common, more in (("alike", 0.7, 0.0), ("more", 0.0, 0.6)):
+        if who == "rows":
+            t, z, unit = np.sort(rng.random(3000) * 8), rng.normal(size=3000), None
+            df = pd.DataFrame({"year": 2012 + t, "staff": (50 + 10 * z).round(1)})
+        else:
+            i, t = (v.ravel() for v in np.indices((60, 24)))
+            z, unit, t = rng.normal(size=60)[i], "town", t / 3
+            df = pd.DataFrame({"town": [f"town {k}" for k in i], "year": 1990 + (3 * t).astype(int),
+                               "staff": (50 + 10 * z).round(1)})
+        df["visits"] = rng.poisson(np.exp(0.6 + 0.6 * z + (t >= 4) * (common + more * z)))
+        f = finding(df, rng, "visits", "staff", "year", unit=unit)
+        assert f.test.p_value < 0.01 and (df["visits"] == 0).any()
+        grades[name] = checks(f)["in percent, too"], f.grade
+    assert grades["alike"] == (False, "weak") and grades["more"][0]
+
+
 def test_other_amounts_from_some_date_on_are_seen(rng):
     """The price follows a curve along the size, and larger flats come. The curve is known."""
     df = sold(rng, effect=4.0, shift=12)
@@ -408,6 +447,15 @@ def test_a_named_question_without_an_answer_says_why(rng, change, ask, words):
     r = sweep(df, rng=rng, designs=["exposure"], targets=["price"], **{"groups": ["size"], **ask},
               at=[("sold", "2016-01-01", None)], search=False, fdr=1.0)
     assert any(re.search(words, n) for n in r.notes), r.notes
+
+
+def test_an_amount_that_was_computed_from_the_outcome_is_refused_by_name(rng):
+    df = by_county(rng)
+    df["usual jobs"] = df.groupby("county")["jobs"].transform("mean").round(2)
+    r = sweep(df, rng=rng, designs=["exposure"], targets=["jobs"], groups=["usual jobs"],
+              at=[("year", 2002, None)], search=False)
+    assert "no answer for jobs by usual jobs at year = 2002: the amount was computed from the " \
+           "outcome" in r.notes
 
 
 def test_units_of_which_the_outcome_is_never_known(rng):

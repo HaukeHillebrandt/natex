@@ -12,6 +12,7 @@ from natex.sweep.exposure import (
     RowAmounts,
     UnitAmounts,
     amounts,
+    computed_from,
     exposure_break,
     held,
     limits,
@@ -332,6 +333,38 @@ def test_a_rank_among_ever_more_rows_is_no_amount(rng):
     assert ("rank", "county") in asked(towns)
 
 
+def test_what_was_computed_from_the_outcome_is_not_its_cause(rng):
+    """Towns whose jobs grew from 1990 to 2013 have more jobs later. That is no discovery."""
+    df = by_county(rng)
+    jobs = df.pivot(index="county", columns="year", values="jobs")
+    df["job growth"] = df["county"].map((jobs[2013] - jobs[1990]).round(1))
+    df["usual jobs"] = df["county"].map(jobs.mean(axis=1).round(1))
+    df["job growth in percent"] = df["county"].map((100 * jobs[2013] / jobs[1990] - 100).round(1))
+    todo = asked(df)
+    for name in ("job growth", "usual jobs", "job growth in percent"):
+        assert todo[name, "county"] == {"hourly pay", "rain"}, name
+    assert "jobs" in todo["low wage share", "county"]
+
+
+@pytest.mark.parametrize("name", ["first", "last", "growth", "in 2005", "largest", "sum"])
+def test_an_amount_that_knows_the_luck_of_an_outcome_was_computed_from_it(rng, name):
+    """Also where units come and go, and never because the outcome follows an amount closely."""
+    t, y, a, unit = counties(rng, units=50, effect=4.0)
+    first = rng.integers(0, 12, 50)
+    seen = (t >= first[unit]) & (t < (first + rng.integers(8, 24, 50))[unit]) & (
+        rng.random(t.size) < 0.95)
+    df = pd.DataFrame({"t": t, "y": y, "unit": unit})[seen]
+    each = df.groupby("unit")["y"]
+    made = {"first": each.first(), "last": each.last(), "growth": each.last() - each.first(),
+            "in 2005": df[df.t == 15].set_index("unit")["y"], "largest": each.max(),
+            "sum": each.sum()}[name].round(2).reindex(range(50)).to_numpy()
+    assert computed_from(t[seen], y[seen], made[unit][seen], unit[seen])
+    for noise in (1.0, 0.02):  # an amount that says nearly everything knows no luck
+        close = 3 * a * (t >= 12) + noise * y
+        assert not computed_from(t[seen], close[seen], a[seen], unit[seen])
+    assert not computed_from(t[seen], (3 * a * (t >= 12) + t)[seen], a[seen], unit[seen])
+
+
 def test_two_groups_that_are_compared_anyway_are_no_second_question(rng):
     df = flats(rng)
     every = {(j.design, j.group, k) for j in plan(build_table(df)) for k in j.targets}
@@ -340,6 +373,18 @@ def test_two_groups_that_are_compared_anyway_are_no_second_question(rng):
     named = {(j.design, j.group, k) for j in plan(build_table(df), targets=["garden"])
              for k in j.targets}
     assert ("exposure", "size", "garden") in named  # somebody wants to know
+
+
+def test_a_table_that_is_too_small_for_any_amount_is_not_asked(rng):
+    """Unless somebody asks for it. Then the reason is told."""
+    def planned(df, **kw):
+        return [j for j in plan(build_table(df), **kw) if j.design == "exposure"]
+
+    few_rows, few_towns = flats(rng, n=59), by_county(rng, units=11)
+    for df, name in ((few_rows, "size"), (few_towns, "low wage share")):
+        assert not planned(df)
+        assert planned(df, designs=["exposure"]) and planned(df, groups=[name])
+    assert planned(flats(rng, n=90)) and planned(by_county(rng, units=12))
 
 
 def test_somebody_may_name_the_amount(rng):

@@ -30,7 +30,7 @@ from natex.sweep.designs import (
     failed_tests,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
-from natex.sweep.exposure import missing, no_amount
+from natex.sweep.exposure import amounts, missing, no_amount, tied
 from natex.sweep.feasts import FEASTS
 from natex.sweep.feasts import FEWEST as FEWEST_FEASTS
 from natex.sweep.findings import (
@@ -231,7 +231,8 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
             return (f"some units{f' ({unit})' if unit else ''} take it up over time and others do "
                     "not, so it is a policy and no outcome")
     if amount and v is not None and g is not None:
-        return "the amount says the same as the outcome"
+        kept = amounts(table, rel, r, [g])[0]
+        return kept and tied(table, rel, r.key, kept[0], v) or "it cannot depend on this amount"
     if g is not None and not amount:
         if g.source == r.source or (r.key, g.key) in rel.rules:
             return f"{g.key} switches along {r.key} for all rows, so it is a period and no group"

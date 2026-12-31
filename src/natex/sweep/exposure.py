@@ -40,6 +40,7 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.derived import raw
 from natex.sweep.did import COURSE, DID_BINS, INSIDE_DF, _gap_scanner
 from natex.sweep.season import Cycle, _clearest
 from natex.sweep.subset import _over, _precision, _step
@@ -59,6 +60,7 @@ EARLY = 1 / 8  # of the periods of a unit say what it had at first
 KEEPS = 0.9  # share of the variance of an amount between units from which on they "keep" it
 LASTS = 0.5  # the same for what the first periods say about the later ones
 TIMED = 0.9  # share of the variance between periods from which on a column only tells the time
+KNOWS = 0.05  # an amount that leaves so little of what it leaves of the next year knows the outcome
 
 
 @dataclass(frozen=True)
@@ -799,6 +801,106 @@ def _keeper(table: ColumnTable, rel, v: Variable, r: Variable) -> str | None:
     return best
 
 
+def _summaries(t: np.ndarray, y: np.ndarray, who: np.ndarray, units: int
+               ) -> Iterator[tuple[bool, np.ndarray, int, np.ndarray | float]]:
+    """What people compute from the course of every unit: its value at every time, the change
+    between two times, and the average, sum, smallest and largest value up to a time and from a
+    time on.
+
+    Yields whether it is made of logarithms; an array of units × times (× times), so that
+    neighbours in time lie side by side; how many places further the same was computed from
+    clearly other rows; and how much of the variance of a single value is in it at least."""
+    times, b = np.unique(t, return_inverse=True)
+    m, cell = times.size, who * times.size + b.ravel()
+    n, total = (np.bincount(cell, v, units * m).reshape(units, m) for v in (None, y))
+    values, seen = np.where(n > 0, total / np.maximum(n, 1), np.nan), n > 0
+    courses = [(values, times)]
+    if not seen.all():  # the first and the last times at which every unit was seen by itself
+        nth, own = np.cumsum(seen, axis=1), np.full((units, 6), np.nan)
+        for j in range(3):
+            for column, k in ((j, np.full(units, j + 1)), (5 - j, nth[:, -1] - j)):
+                has = (k > 0) & (k <= nth[:, -1])
+                own[has, column] = values[has, (nth >= k[:, None]).argmax(axis=1)[has]]
+        courses.append((own, np.arange(6.0)))
+    for v, when in courses:
+        for logs in (False, True) if y.min() > 0 else (False,):
+            v = np.log(v) if logs else v
+            yield logs, v, 1, 1.0
+            if when.size > DID_BINS:
+                continue
+            change, years = v[:, :, None] - v[:, None, :], when[:, None] - when
+            yield logs, change, 1, 1.0
+            if logs:
+                years = np.where(years, years, np.nan)
+                yield logs, np.exp(change), 1, 1.0
+                yield logs, np.exp(change / years), 1, 1 / years**2
+    low, high = np.full(units * m, np.inf), np.full(units * m, -np.inf)
+    np.minimum.at(low, cell, y)
+    np.maximum.at(high, cell, y)
+    ends = np.unique(np.linspace(0, m, min(m, 24) + 1).astype(int)[1:]) - 1
+    for way in (slice(None), slice(None, None, -1)):
+        rows, sums = (np.cumsum(v[:, way], axis=1)[:, ends] for v in (n, total))
+        least, most = (f.accumulate(v.reshape(units, m)[:, way], axis=1)[:, ends] for f, v in (
+            (np.minimum, low), (np.maximum, high)))
+        usual = rows.mean(axis=0)
+        for v in (sums / np.maximum(rows, 1), sums / usual, least, most):
+            yield False, np.where(rows > 0, v, np.nan), max(1, ends.size // 8), 1 / usual
+
+
+def _unexplained(a: np.ndarray, some: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The variance of numbers that every unit has (units first) that its amount leaves
+    unexplained, and all of it. NaN where fewer than half of the units have one."""
+    v = some.reshape(a.size, -1)
+    known = np.isfinite(v)
+    n = np.maximum(known.sum(axis=0), 1)
+    v = np.where(known, v - np.where(known, v, 0).sum(axis=0) / n, 0.0)
+    x = np.where(known, a[:, None] - (known * a[:, None]).sum(axis=0) / n, 0.0)
+    size, whole = (x**2).sum(axis=0) / n, (v**2).sum(axis=0) / n
+    left = np.maximum(whole - ((x * v).sum(axis=0) / n) ** 2 / np.where(size > 0, size, np.nan), 0)
+    left[(n < max(8, 0.5 * a.size)) | ~(whole > 0)] = np.nan
+    return left.reshape(some.shape[1:]), whole.reshape(some.shape[1:])
+
+
+def computed_from(t: np.ndarray, y: np.ndarray, a: np.ndarray, unit: np.ndarray, *,
+                  most: int = 60, known: dict | None = None) -> bool:
+    """Was the amount that units keep computed from the outcome, as its value in some year, its
+    average, or its growth between two years? Towns whose jobs grew until 2013 have more jobs in
+    the end. Such an amount knows the luck of the outcome: it explains one of these numbers much
+    better than the same number from the years next to it, and than the noise of the outcome lets
+    any cause do. ``known`` keeps what was computed from an outcome, for its other amounts."""
+    ok, known = np.isfinite(t) & np.isfinite(y) & (unit >= 0), {} if known is None else known
+    if "some" not in known:
+        ids, who, rows = np.unique(unit[ok], return_inverse=True, return_counts=True)
+        chosen = np.sort(np.argsort(-rows, kind="stable")[:most])  # so many are enough to see it
+        place = np.full(ids.size, -1)
+        place[chosen] = np.arange(chosen.size)
+        place = place[who.ravel()]
+        known["ids"], known["some"] = ids[chosen], [] if chosen.size < FEWEST_UNITS else list(
+            _summaries(t[ok][place >= 0], y[ok][place >= 0], place[place >= 0], chosen.size))
+    own, there = np.full(int(unit.max()) + 1, np.nan), np.isfinite(a) & (unit >= 0)
+    own[unit[there]] = a[there]
+    own = own[known["ids"]]
+    has = np.isfinite(own)
+    if has.sum() < FEWEST_UNITS:
+        return False
+    noise: dict[bool, float] = {}
+    for logs, v, apart, share in known["some"]:
+        left, whole = _unexplained(own[has], v[has])
+        if logs not in noise:  # single values come first
+            there = np.isfinite(left)
+            noise[logs] = float(np.median(left[there])) if there.any() else np.inf
+            if there.any() and noise[logs] <= 1e-9 * float(np.median(whole[there])):
+                return False  # nothing is left to luck
+        grid = np.pad(left, apart, constant_values=np.nan)
+        near = np.fmin.reduce([np.roll(grid, k, axis) for axis in range(left.ndim)
+                               for k in (-apart, apart)])[(slice(apart, -apart),) * left.ndim]
+        near = np.fmin(near, noise[logs] * share)
+        if ((left <= KNOWS * near) & (left <= 0.01 * whole) & np.isfinite(near) & (
+                near > 1e-9 * whole)).any():
+            return True
+    return False
+
+
 def _ranks(v: Variable) -> bool:
     """Is it a place among the other rows, by its name and its whole numbers?"""
     known = v.values[np.isfinite(v.values)]
@@ -911,10 +1013,38 @@ def missing(
     return few, starts, np.minimum(much, np.bincount(b, minlength=starts.size) - much)
 
 
+def tied(table: ColumnTable, rel, running: str, amount: Amount, y: Variable,
+         known: dict[str, dict] | None = None) -> str | None:
+    """Why an outcome depends on an amount by definition; None if it does not. ``known`` keeps
+    what was computed from every outcome for the next amount of the same units."""
+    v = table[amount.key]
+    if y.source == v.source or rel.linked(y.key, v.key):
+        return "the amount says the same as the outcome"
+    if amount.unit is not None and computed_from(
+            table[running].values, raw(y), held(table, running, amount.key, amount.unit) if (
+                v.transform != "log10") else 10.0 ** held(table, running, amount.key, amount.unit),
+            table.units[amount.unit],
+            known=None if known is None else known.setdefault(y.key, {})):
+        return "the amount was computed from the outcome"
+    return None
+
+
+def _enough(table: ColumnTable, running: str, amount: Amount) -> bool:
+    """Are there enough rows, or units that are seen twice or more, for any outcome at all?"""
+    t, a = table[running].values, table[amount.key].values
+    ok = np.isfinite(t) & np.isfinite(a)
+    if amount.unit is None:
+        return ok.sum() >= FEWEST_ROWS and periods_of(t[ok], None).size >= FEWEST_PERIODS
+    ids = table.units[amount.unit]
+    seen = np.unique(np.c_[ids, t][np.isfinite(t) & np.isin(ids, ids[ok & (ids >= 0)])], axis=0)
+    return (np.unique(seen[:, 0], return_counts=True)[1] >= 2).sum() >= FEWEST_UNITS and (
+        np.unique(seen[:, 1]).size >= FEWEST_PERIODS)
+
+
 def exposures(
     table: ColumnTable, rel, r: Variable, outcomes: Sequence[Variable], *,
     chosen: Iterable[Variable] | None = None, named: bool = False,
-    asked: Collection[str] = (),
+    asked: Collection[str] = (), every: bool = True,
 ) -> Iterator[tuple[Amount, list[str]]]:
     """Every amount with the outcomes that may depend on it in another way from some date on.
 
@@ -922,20 +1052,21 @@ def exposures(
     larger" are one fact. So every pair is asked once: the column that changes less over time is
     the amount. A yes/no column is no outcome here if its two groups are compared anyway
     (``asked``). None of this holds for what somebody named (``chosen`` amounts, ``named``
-    outcomes)."""
-    kept = amounts(table, rel, r, chosen)[0]
+    outcomes). What has too few rows is left out, unless ``every``: whoever asks for it gets the
+    reason."""
+    kept = [a for a in amounts(table, rel, r, chosen)[0] if every or _enough(table, r.key, a)]
     rank = {a.key: k for k, a in enumerate(kept) if a.unit is None}
+    courses: dict[str | None, dict] = {}
     for a in kept:
-        v, keys = table[a.key], []
+        keys = []
         for y in outcomes:
-            if y.source == v.source or rel.linked(y.key, v.key):
-                continue
             if not named and (y.key in asked or y.transform in ("level", "reported")):
                 continue
             if not named and chosen is None and a.unit is None and rank.get(y.key, 1e9) < rank[
                     a.key]:
                 continue
-            keys.append(y.key)
+            if tied(table, rel, r.key, a, y, courses.setdefault(a.unit, {})) is None:
+                keys.append(y.key)
         if keys:
             yield a, keys
 
@@ -988,5 +1119,6 @@ def outcome_of(
 
 
 __all__ = ["Amount", "ExposureBreak", "RowAmounts", "SlopeSeries", "UnitAmounts", "UnitCells",
-           "amounts", "can_be_amount", "exposure_break", "exposures", "held", "limits", "middle",
-           "missing", "no_amount", "not_followed", "outcome_of", "ready_for", "slopes_of"]
+           "amounts", "can_be_amount", "computed_from", "exposure_break", "exposures", "held",
+           "limits", "middle", "missing", "no_amount", "not_followed", "outcome_of", "ready_for",
+           "slopes_of", "tied"]

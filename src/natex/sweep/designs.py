@@ -732,7 +732,7 @@ def plan(
         if r not in short and asked("exposure") and (chosen is None or chosen):
             compared = {j.group for j in jobs if (j.design, j.running) == ("did", r.key)}
             for a, keys in exposures(table, rel, r, ys, chosen=chosen, named=targets is not None,
-                                     asked=compared):
+                                     asked=compared, every=(wanted, chosen) != (None, None)):
                 add("exposure", r, keys, group=a.key, unit=a.unit)
         for g in table.unit_flags:
             if groups is None and r not in short:
