@@ -70,6 +70,14 @@ class Policy:
         """First period with the policy per unit (inf: never), units left out excluded."""
         return _starts(unit, time, self.on)
 
+    def starts_in(self, date: float, unit: np.ndarray, time: np.ndarray) -> bool:
+        """Does it start somewhere in the period of this date, or in the next one if the date
+        lies between two?"""
+        last = time[time <= date].max(initial=-np.inf)
+        following = time[time >= date].min(initial=np.inf)
+        return bool(np.isfinite(following - last)
+                    and self.dates(unit, time).between(last, following).any())
+
 
 @dataclass
 class Reading:
@@ -78,12 +86,14 @@ class Reading:
     policies: list[Policy] = field(default_factory=list)
     groups: list[str] = field(default_factory=list)  # fixed yes/no columns: who, but not when
     everyone: dict[str, float] = field(default_factory=dict)  # changed for all at that date
+    common: dict[str, np.ndarray] = field(default_factory=dict)  # all such columns, 1 once changed
     take_up: list[str] = field(default_factory=list)  # differs within units, or on and off
     answers: list[str] = field(default_factory=list)  # yes/no, from new people every period
     one_of: dict[str, set[str]] = field(default_factory=dict)  # yes/no column -> its alternatives
     cut_from: dict[str, set[str]] = field(default_factory=dict)  # "under 25" -> age
     roles: dict[str, str] = field(default_factory=dict)  # column -> what it was read as
     combined: dict[str, np.ndarray] = field(default_factory=dict)  # units made of two columns
+    notes: list[str] = field(default_factory=list)  # what was declared and is not in the table
 
 
 def smallest_p(dates: pd.Series) -> float:
@@ -721,7 +731,7 @@ def _names_arms(x: pd.Series) -> bool:
 def read_policies(
     df: pd.DataFrame, t: np.ndarray, units: Sequence[str], wanted: Collection[str], *,
     flags: Collection[str] = (), numbers: Collection[str] = (), named: Collection[str] = (),
-    levels: Collection[str] = (), keep_units: bool = False,
+    levels: Collection[str] = (), keep_units: bool = False, date: float | None = None,
     show: Callable[[float], str] | None = None,
 ) -> Reading:
     """Read every policy recorded in the ``wanted`` columns of ``df``.
@@ -733,7 +743,8 @@ def read_policies(
     ``named`` are columns that somebody called a treatment. ``levels`` are columns that
     become a unit only if a policy turns out to be decided by their values, such as the
     number of a state. With ``keep_units`` such a policy stays with its unit and only
-    names the column (``Policy.shared``). ``show`` tells a period in words.
+    names the column (``Policy.shared``). ``date`` is a date somebody declared, for a group
+    whose column does not say when. ``show`` tells a period in words.
     """
     out, show = Reading(), show or partial(show_time, dated=is_date(t))
     order = [*units, *(c for c in levels if c not in units)]
@@ -935,10 +946,14 @@ def read_policies(
     for c in fixed:
         out.roles[c] = "a fixed group: says who, but not when"
     known = {float(d) for p in out.policies for d in p.dates(ids[p.unit], t)}
+    out.common = {c: lasts for c, (_, lasts) in dates.items()}
     open_dates = {c: when for c, when in dates.items() if when[0] not in known}
+    if date is not None and not any(p.starts_in(date, ids[p.unit], t) for p in out.policies):
+        date = float(t[t >= date].min(initial=np.inf))
+        open_dates["the declared date"] = date, (t >= date).astype(float)
     periods = np.unique(t[np.isfinite(t)])
     treated = [c for c in fixed if c in named or _names_a_treatment(c)]
-    two_waves = not dates and periods.size == 2 and not out.policies
+    two_waves = not open_dates and periods.size == 2 and not out.policies
     if two_waves:  # then "after" is the later one, for a group known to be treated
         open_dates["the later wave"] = float(periods[1]), (t == periods[1]).astype(float)
     before = len(out.policies)
