@@ -855,7 +855,8 @@ def blanks_missing(s: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(s) or pd.api.types.is_bool_dtype(s):
         return s
     if pd.api.types.is_numeric_dtype(s):
-        none = _no_answer(s.name, s.to_numpy(dtype=float, na_value=np.nan))
+        x = s.to_numpy(dtype=float, na_value=np.nan)
+        none = _no_answer(s.name, x) | np.isinf(x)  # pandas writes inf for growth from zero
         return s.where(~none) if none.any() else s
     text = s.astype("string").str.strip()
     there = text.notna().to_numpy()
