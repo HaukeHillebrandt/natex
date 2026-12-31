@@ -30,6 +30,7 @@ from natex.sweep.designs import (
     failed_tests,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
+from natex.sweep.exposure import missing, no_amount
 from natex.sweep.feasts import FEASTS
 from natex.sweep.feasts import FEWEST as FEWEST_FEASTS
 from natex.sweep.findings import (
@@ -55,6 +56,8 @@ NEEDS = {
     "its": f"a date {_VALUES}", "arrivals": f"a date {_VALUES}",
     "did": f"a date {_VALUES} and a column of groups",
     "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units",
+    "exposure": f"a date {_VALUES} and an amount: a measured column that says how much of "
+                "something a row or a unit has",
     "policy": "a date and a yes/no column that switches on for some units and not for others",
     "waves": "two periods and a yes/no column that says who is in the group",
     "trial": "a column that somebody set, named with --assigned",
@@ -105,7 +108,8 @@ def explained(table: ColumnTable, t: Test) -> Test:
     if t.reason == "constant outcome":
         return replace(t, reason=f"{t.target} has the same value in all {t.n:,} {table.rows_are}")
     look = {"rd": _curve, "its": _curve, "within": _part, "did": _group, "density": _counted,
-            "arrivals": _counted, "policy": _units, "waves": _cells, "trial": _arms}.get(t.design)
+            "arrivals": _counted, "policy": _units, "waves": _cells, "trial": _arms,
+            "exposure": _amount}.get(t.design)
     return t if look is None else replace(t, reason="; ".join(look(table, t)) or t.reason)
 
 
@@ -200,7 +204,13 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
     if d in COUNTS and (table.series is not None or table.cells):
         what = "step of one series" if table.series is not None else "cell of a cross table"
         return f"every row is one {what}, so there is nothing to count"
-    if d in ("did", "within") or g is not None:
+    amount = d == "exposure" or g is not None and g.kind != "binary"
+    if amount:
+        if d in ("did", "within"):
+            return f"{g.key} is an amount and splits nothing into two groups; ask for exposure"
+        if (why := no_amount(table, rel, r, g)) is not None:
+            return why
+    elif d in ("did", "within") or g is not None:
         if table.series is not None:
             return "groups are compared, and every row is one step of one series"
         if g is not None and r.kind != "time" and (few := _few(
@@ -220,7 +230,9 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
         if v.kind == "binary" and r.kind == "time" and _policy(table, r, v) is not None:
             return (f"some units{f' ({unit})' if unit else ''} take it up over time and others do "
                     "not, so it is a policy and no outcome")
-    if g is not None:
+    if amount and v is not None and g is not None:
+        return "the amount says the same as the outcome"
+    if g is not None and not amount:
         if g.source == r.source or (r.key, g.key) in rel.rules:
             return f"{g.key} switches along {r.key} for all rows, so it is a period and no group"
         if g.law or not table.fixed(g):
@@ -257,7 +269,8 @@ def _question(table: ColumnTable, t: Test, target: str | None, group: str | None
     """" for births at year = 1974 (a law)"."""
     r = table[t.running]
     what = "" if target is None else f" for {_outcome(table, target)}"
-    mine = "" if group is None else f" for {who(table[group])}"
+    mine = "" if group is None else f" for {who(table[group])}" if table[group].kind == "binary" \
+        else f" by {group}"
     if np.isfinite(t.named):
         label = f" ({t.label})" if t.label and not t.label.startswith(f"{r.key} = ") else ""
         return f"{what}{mine} at {r.key} = {r.place(t.named)}{label}"
@@ -354,6 +367,14 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     if series is None and not crowded:
         out += _few(periods.size, "periods", f"with {rows} of both sides", 10)
     return out + _beside(r, t.named, periods, small, whose, "periods",
+                         least=int(np.clip(0.08 * small.sum(), 6, 25)))
+
+
+def _amount(table: ColumnTable, t: Test) -> list[str]:
+    """An amount that every row or every unit has: enough of them, in enough periods."""
+    few, periods, small = missing(table, t.running, t.target, t.group, t.unit, t.named)
+    out = [line for n, what, more, need in few for line in _few(n, what, more, need)]
+    return out + _beside(table[t.running], t.named, periods, small, table.rows_are, "periods",
                          least=int(np.clip(0.08 * small.sum(), 6, 25)))
 
 
