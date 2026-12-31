@@ -13,6 +13,7 @@ from natex.data.synthetic_did import make_did_synthetic
 from natex.discover import discover, enumerate_configs
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.llm import GuidanceResponse, MockBackend
+from natex.sweep.designs import benjamini_hochberg
 
 # `from natex.discover import ...` resolves the submodule, but attribute access
 # on the package (`natex.discover`) returns the FUNCTION after __init__ rebinds
@@ -878,3 +879,22 @@ def test_did_names_the_adopters_and_their_effect_under_the_default_budget():
         assert effect["tau"] == pytest.approx(4.0, abs=0.7) and effect["p"] <= 0.01
     # years without the unrelated survey count too
     assert rec.n_rows_used == len(df)
+
+
+def test_every_searched_policy_counts_in_the_correction():
+    """Four columns are four chances to find something, whichever of them comes out best."""
+    df, rng = _states(), np.random.default_rng(0)
+    for name in ("coupon", "course", "loan"):  # taken up at random
+        df[name] = rng.integers(0, 2, len(df))
+    ds = Dataset(df, DatasetSpec(treatment="law", outcome="wage", forcing=[], covariates=[],
+                                 time="year", unit="state"))
+    plan = SearchPlan(candidates=[
+        DesignCandidate(design="did", treatment=t, outcome="wage", forcing=[], unit="state",
+                        time="year", priority=i) for i, t in enumerate(("coupon", "course", "loan"))])
+    rep = discover(ds, design="did", search_plan=plan, rng=np.random.default_rng(1),
+                   budget={"q": 19, "restarts": 2, "windows": (4.0,)})
+    p, corrected = (np.array([getattr(r, k) for r in rep.configs])
+                    for k in ("p_value", "p_corrected"))
+    assert len(p) == 4 and rep.best().candidate.treatment == "law"
+    np.testing.assert_allclose(corrected, benjamini_hochberg(p))
+    assert corrected.min() > p.min()

@@ -140,7 +140,7 @@ class ConfigRecord:
     status: str  # "scanned" | "skipped_budget" | "failed" | "invalid"
     llr: float | None = None  # observed max LLR; None unless scanned — never 0.0
     p_value: float | None = None  # corrected for the search inside this configuration
-    p_corrected: float | None = None  # rdd: over every place tested in every configuration
+    p_corrected: float | None = None  # over all configurations (rdd: every place in them)
     n_discoveries: int = 0  # rdd: distinct places with p_corrected <= 0.05
     summary: dict = field(default_factory=dict)  # design-specific block; {} unless scanned
     advisory: dict = field(default_factory=dict)  # guidance hooks (spec 6c); ALWAYS advisory
@@ -1019,11 +1019,15 @@ def discover(
                                    int(eff_budget["report_top_m"]))
         for b in tests:
             home.setdefault(id(rdd.designs.get(id(b))), i)
+    panels = [r for r in records if r.status == "scanned" and r.candidate.design == "did"]
+    for rec, p in zip(panels, benjamini_hochberg(np.array([r.p_value for r in panels])),
+                      strict=True):
+        rec.p_corrected = float(p)
 
-    def rank(i: int) -> tuple[float, float]:
+    def rank(i: int) -> tuple[float, float, float]:
         r = records[i]
-        p = r.p_value if r.p_corrected is None else r.p_corrected
-        return (p if np.isfinite(p) else float("inf"), -r.llr if np.isfinite(r.llr) else 0.0)
+        p, q, llr = (x if np.isfinite(x) else np.inf for x in (r.p_value, r.p_corrected, -r.llr))
+        return q, p, llr
 
     scanned = [i for i, r in enumerate(records) if r.status == "scanned"]
     usable = designs and designs[0].status in ("credible", "design")
