@@ -61,7 +61,7 @@ from natex.sweep.did import (
 )
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
-from natex.sweep.spells import SPELL, Scanners, counted, in_series
+from natex.sweep.spells import SPELL, Scanners, counted, exact_ends, in_series
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
 from natex.sweep.trial import compare
 
@@ -105,6 +105,7 @@ class Job:
     groups: tuple[str, ...] = ()  # the groups that are searched one by one (within)
     named: bool = False  # by a person, not by a rule in the table or the number zero
     end: float | None = None  # with ``at``: a change that ends again, at this first value after it
+    without: tuple[float, float] | None = None  # a stretch of time whose rows do not count
 
     @property
     def kinds(self) -> tuple[str, ...]:
@@ -956,7 +957,8 @@ def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason, counts=counts,
                 rows=t.n if rows is None else int(rows), named=_named(job),
-                end=t.end if t.kind == SPELL else float("nan"))
+                end=float("nan") if t.kind != SPELL else t.end if np.isfinite(t.end) or
+                job.end is None else job.end)
 
 
 def _named(job: Job) -> float:
@@ -974,6 +976,9 @@ def run_job(
     """Run one job: one running variable (and group) against all of its targets."""
     r = table[job.running]
     x, timed = r.values, r.kind == "time"
+    if job.without is not None and job.design != "arrivals":
+        for key in job.targets:
+            table = table.blank(key, (x >= job.without[0]) & (x < job.without[1]))
     if job.design == "arrivals":
         return count_tests(table, job, rng, replicas=replicas)
     if job.design == "density":
@@ -1005,10 +1010,12 @@ def run_job(
             used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
                 s.n_treated + s.n_control)
             for t in result.tests.values():
-                if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
+                if t.kind in ("jump", SPELL) and t.p_value <= REFINE_BELOW and job.at is None:
                     # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
-                    t = with_rows(refined(t, x, own, s.start, s.end), s, x, y, g)
+                    of = np.isfinite(x) & np.isfinite(own)
+                    t = with_rows(refined(t, x, own, s.start, s.end) if t.kind == "jump" else
+                                  exact_ends(t, x[of], own[of], s), s, x, y, g)
                 out.append(_record(job, key, t, rows=used.sum(), timed=timed))
         return out
     return [_record(job, key, t, timed=timed)
@@ -1150,7 +1157,8 @@ def count_tests(
     while are a rush."""
     x, timed = table[job.running].values, table[job.running].kind == "time"
     x = x[np.isfinite(x)]
-    asked = job.kinds if timed else ("jump",)
+    # born before and after a day: the rows of a rule are counted along a time as well
+    asked = ("jump",) if not timed else job.kinds if job.design == "arrivals" else KINDS
     kinds = tuple(k for k in asked if k != SPELL)
     if x.size < 50 or np.unique(x).size < 15:
         why = "fewer than 50 rows or 15 distinct values"
@@ -1163,8 +1171,12 @@ def count_tests(
     # a density is a bell, not a trend: it needs a flexible background even over few values
     # rows that hang together lie together: neighbouring bins are not independent then
     clumped = timed or table.panel is not None or table.series is not None
-    grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
-                        end=edges[1:], serial=clumped, kinds=kinds, min_side=5, min_bins=5,
+    gone = np.zeros(edges.size - 1, dtype=bool)
+    if job.without is not None:
+        gone = (edges[1:] > job.without[0] + 1e-3) & (edges[:-1] < job.without[1] - 1e-3)
+    grid = BreakScanner((edges[:-1] + np.diff(edges) / 2)[~gone], edges[:-1][~gone],
+                        np.ones(int((~gone).sum())), end=edges[1:][~gone], serial=clumped,
+                        kinds=kinds, min_side=5, min_bins=5,
                         counted=True,
                         per_df=6 if timed else 3, at=at if end is None else None)
     made = Scanners(None if end is None else (at, end))
@@ -1179,7 +1191,8 @@ def count_tests(
             g = table[key.removeprefix(f"{ROWS}: ")].values[known]
             c, total = counts(x, edges, g == 1, unit), int((g == 1).sum())
             inside = int(np.histogram(x[g == 1], edges)[0].sum())
-        c = without_season(table[job.running], edges, c)[0]
+        c = without_season(table[job.running], edges, c,
+                           shape=gone.astype(float) if gone.any() else None)[0][~gone]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
             k: untestable(k, "fewer than 50 rows in the group", total) for k in asked}
         if SPELL in asked and total >= 50:

@@ -171,12 +171,13 @@ class ColumnTable:
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
 
     def along(self, running: str, target: str, group: str | None = None, *,
-              break_at: tuple[float, str] | None = None) -> Variable:
+              break_at: tuple[float, str] | tuple[float, str, float] | None = None
+              ) -> Variable:
         """``target`` as it is compared along ``running``: over time, without its season.
 
         With ``group`` the season of the gap between that group and the others is taken out
-        too. ``break_at`` (cutoff, "jump" or "kink") is a break found by now that must not
-        be mistaken for a part of the season.
+        too. ``break_at`` (cutoff, "jump" or "kink"; or start, "spell" and end) is a break found
+        by now that must not be mistaken for a part of the season.
 
         In a panel in which units come and go they are followed one by one: a cheap new city
         lowers the average rent, but no rent fell.
@@ -193,8 +194,9 @@ class ColumnTable:
             shape = None
             if break_at is not None:
                 u = r.values - break_at[0]
-                shape = np.where(np.isfinite(u), (u >= 0) if break_at[1] == "jump"
-                                 else np.clip(u, 0, None), np.nan)
+                over = r.values >= break_at[2] if len(break_at) > 2 else False
+                shape = np.where(np.isfinite(u), np.clip(u, 0, None) if break_at[1] == "kink"
+                                 else (u >= 0) & ~np.asarray(over), np.nan)
             flag = None if group is None else self[group].values
             if self.panel is not None and self.panel.time == r.source and (
                     v.source not in (self.panel.unit, *self.cells)):

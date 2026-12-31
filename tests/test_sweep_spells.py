@@ -1,5 +1,8 @@
 """Changes that last only for a while: both ends, what looks like one, and how large they are."""
 
+import re
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -8,15 +11,20 @@ from natex.data.parse import dates_to_decimal_years
 from natex.sweep.breaks import BreakScanner, bin_series
 from natex.sweep.columns import build_table
 from natex.sweep.designs import ROWS, Job, failed_tests, plan, run_job
+from natex.sweep.did import apart, gap_effect, group_series, movers
+from natex.sweep.findings import examine, grade_of
 from natex.sweep.spells import (
     LONGEST,
     Course,
     Noise,
     SpellScanner,
     counted,
+    during,
     lengths,
     of_rows,
-    size,
+    parts,
+    placebo_spells,
+    spell_size,
 )
 
 
@@ -178,7 +186,7 @@ def _course(y, inside, variance=None):
 
 def test_the_size_against_what_before_and_after_imply():
     rng, inside = np.random.default_rng(9), _during(60, 30, 6)
-    s = size(_course(10 + 0.5 * np.arange(60) + rng.normal(0, 0.5, 60) + 8 * inside, inside))
+    s = spell_size(_course(10 + 0.5 * np.arange(60) + rng.normal(0, 0.5, 60) + 8 * inside, inside))
     assert s.estimate == pytest.approx(8, abs=0.8)
     assert s.ci[0] < 8 < s.ci[1] and s.p_value < 1e-6
     assert s.level == pytest.approx(10 + 0.5 * 32.5 + 8, abs=0.8)
@@ -190,7 +198,7 @@ def test_the_size_against_what_before_and_after_imply():
 def test_what_stays_afterwards():
     rng, inside = np.random.default_rng(10), _during(60, 30, 6)
     y = rng.normal(0, 0.3, 60) + 4 * inside + 3 * (np.arange(60) >= 36)
-    assert size(_course(y, inside)).remains == pytest.approx(0.75, abs=0.2)
+    assert spell_size(_course(y, inside)).remains == pytest.approx(0.75, abs=0.2)
 
 
 @pytest.mark.parametrize("length", [1, 4])
@@ -200,15 +208,15 @@ def test_the_interval_holds_the_truth(length, rho):
     for seed in range(120):
         rng = np.random.default_rng([seed, 13])
         inside = _during(60, int(rng.integers(12, 44)), length)
-        s = size(_course(_ar(rng, 60, rho) + 4 * inside, inside), rho=rho)
+        s = spell_size(_course(_ar(rng, 60, rho) + 4 * inside, inside), rho=rho)
         held += s.ci[0] <= 4 <= s.ci[1]
     assert held >= 104  # 87%: with 93% that happens in one of 100 runs
 
 
 def test_a_size_that_cannot_be_told():
     y = np.random.default_rng(11).normal(size=30)
-    assert np.isnan(size(_course(y, np.zeros(30, bool))).estimate)
-    assert np.isnan(size(_course(y, _during(30, 1, 4))).estimate)  # one period before it
+    assert np.isnan(spell_size(_course(y, np.zeros(30, bool))).estimate)
+    assert np.isnan(spell_size(_course(y, _during(30, 1, 4))).estimate)  # one period before it
 
 
 # ---------------------------------------------------------------------------------------
@@ -227,7 +235,8 @@ def _visits(seed=0, n=3000, during=("2020-03-16", "2020-06-01"), wait=0.0, only=
     first, last = pd.Timestamp("2018-01-01"), pd.Timestamp("2021-12-31")
     a, b = (pd.Timestamp(d) for d in during)
     day = rng.integers(0, (last - first).days + 1, n)
-    more = rng.integers((a - first).days, (b - first).days, int(rush * n * (b - a) / (last - first)))
+    more = rng.integers((a - first).days, (b - first).days,
+                        int(rush * n * (b - a) / (last - first)))
     date = first + pd.to_timedelta(np.r_[day, more], unit="D")
     clinic = rng.choice(["Ash", "Birch", "Cedar"], date.size, p=[0.4, 0.35, 0.25])
     on = (date >= a) & (date < b) & (True if only is None else clinic == only)
@@ -296,7 +305,7 @@ def test_more_people_come_for_a_month():
     tests = _asked(df, "arrivals", ROWS)
     t = tests["spell"]
     assert t.p_value <= 0.001 and t.counts == "periods"
-    assert t.cutoff == pytest.approx(2019 + 8 / 12) and t.end == pytest.approx(2019 + 9 / 12)
+    assert during(build_table(df)["date"], t.cutoff, t.end, whole=True) == "in Sep 2019"
     assert t.gain > tests["jump"].gain + 6
     assert np.isnan(tests["jump"].end) and np.isnan(tests["kink"].row()["end"])
 
@@ -333,3 +342,214 @@ def test_a_series_of_one_unit_with_a_strike():
                                     np.random.default_rng(1))}["spell"]
     assert t.p_value <= 0.01
     assert (table["month"].show(t.cutoff), table["month"].show(t.end)) == ("Jan 2015", "May 2015")
+
+
+# ---------------------------------------------------------------------------------------
+# elsewhere, in the other half, in other groups
+# ---------------------------------------------------------------------------------------
+
+
+def _drifting(rng, m=80, inside=(40, 44), effect=0.0, after=0.0, slope=0.02):
+    at = np.arange(m, dtype=float)
+    on = (at >= inside[0]) & (at < inside[1])
+    y = 5 + slope * at + rng.normal(size=m) + effect * on + after * (at >= inside[1])
+    return Course(at, y, np.ones(m), on)
+
+
+def test_no_other_stretch_of_the_same_length_shows_as_much():
+    c = _drifting(np.random.default_rng(0), effect=6)
+    p = placebo_spells(c, spell_size(c).width)
+    assert 20 <= p.effects.size <= 40 and p.p_value == pytest.approx(1 / (p.effects.size + 1))
+    assert p.own == pytest.approx(spell_size(c).estimate)
+    calm = [placebo_spells(_drifting(np.random.default_rng(s)), 30.0).p_value for s in range(60)]
+    assert np.mean(np.array(calm) <= 0.1) <= 0.2  # as often as luck has it
+    none = placebo_spells(_drifting(np.random.default_rng(0), m=12, inside=(4, 7)), 9.0)
+    assert np.isnan(none.p_value)
+
+
+def test_placebo_stretches_do_not_reach_across_the_spell():
+    c = _drifting(np.random.default_rng(3), effect=50)
+    p = placebo_spells(c, 40.0)
+    assert np.abs(p.effects).max() < 5  # none of them holds a part of it
+    assert not ((p.cutoffs > 36) & (p.cutoffs < 44)).any()
+
+
+def test_halves_split_what_is_independent():
+    rng = np.random.default_rng(0)
+    months = np.repeat(np.arange(48.0), 30)
+    one = (months == 20)
+    a, b = next(iter(parts(months, one, rng, independent=True)))
+    assert (a & one).sum() == pytest.approx(15, abs=1) and not (a & b).any()
+    assert list(parts(months, one, rng, independent=False)) == []  # one month goes to one half
+    days = np.arange(2000.0)
+    a, b = next(iter(parts(days, (days >= 500) & (days < 540), rng, independent=False)))
+    assert (a & (days >= 500) & (days < 540)).sum() == pytest.approx(20, abs=1)
+    unit = np.tile(np.arange(30), 48)
+    year = np.repeat(np.arange(48.0), 30)
+    a, b = next(iter(parts(year, year == 7, rng, unit=unit)))
+    assert set(unit[a]).isdisjoint(unit[b])
+
+
+def test_groups_in_which_it_happens_are_told_from_the_others():
+    rng = np.random.default_rng(1)
+    t = np.tile(np.arange(60.0), 6)
+    town = np.repeat(["a", "b", "c", "d", "e", "f"], 60).astype(object)
+    on = (t >= 30) & (t < 34) & np.isin(town, ["b", "e"])
+    y = rng.normal(size=t.size) + 5 * on
+    m = movers(t, y, town, 30.0, "spell", 20.0, rng, end=34.0)
+    assert m.moved == ["b", "e"] and m.still == ["a", "c", "d", "f"] and m.p_value <= 0.01
+    assert movers(t, rng.normal(size=t.size), town, 30.0, "spell", 20.0, rng, end=34.0) is None \
+        or movers(t, rng.normal(size=t.size), town, 30.0, "spell", 20.0, rng,
+                  end=34.0).p_value > 0.001
+    far = apart(t, y, town, 30.0, "spell", end=34.0)
+    assert far.moved == ["b", "e"]
+
+
+def test_the_gap_between_two_groups_during_a_spell():
+    rng = np.random.default_rng(2)
+    t, g = np.tile(np.arange(60.0), 2), np.repeat([1.0, 0.0], 60)
+    y = np.sin(t / 5) + rng.normal(0, 0.3, 120) + 2 * g * ((t >= 30) & (t < 36))
+    s = group_series(t, y, g, split=(30.0, 36.0))
+    e = gap_effect(s, 30.0, "spell", end=36.0)
+    assert e.estimate == pytest.approx(2, abs=0.4) and e.ci[0] < 2 < e.ci[1]
+    assert e.pretrend_p > 0.01 and e.course_p > 0.01
+    drift = gap_effect(group_series(t, y + 0.1 * t * g, g, split=(30.0, 36.0)), 30.0, "spell",
+                       end=36.0)
+    assert drift.pretrend_p < 0.001 and drift.estimate == pytest.approx(e.estimate, abs=0.05)
+    assert drift.pretrend_slope == pytest.approx(0.1, abs=0.02)
+
+
+# ---------------------------------------------------------------------------------------
+# told
+# ---------------------------------------------------------------------------------------
+
+
+def _time(values, key="date"):
+    return build_table(pd.DataFrame({key: values, "y": np.arange(len(values)) % 7}))[key]
+
+
+def test_a_stretch_of_time_in_words():
+    months = _time(pd.date_range("2004-01-01", periods=40, freq="MS").strftime("%Y-%m-%d"))
+    at = [_year(d) for d in ("2005-09-01", "2005-10-01", "2005-12-01")]
+    assert during(months, at[0], at[1]) == "in Sep 2005"
+    assert during(months, at[0], at[2]) == "from Sep 2005 to Nov 2005"
+    days = _time(pd.date_range("2005-01-01", periods=600, freq="D").strftime("%Y-%m-%d"))
+    assert during(days, at[0], at[1]) == "in Sep 2005"  # from its first day to its last one
+    assert during(days, _year("2005-09-05"), _year("2005-09-06")) == "on 2005-09-05"
+    assert during(days, _year("2005-09-05"), _year("2005-10-12")) == \
+        "from 2005-09-05 to 2005-10-11"
+    few = _time(pd.date_range("2005-01-01", periods=60, freq="10D").strftime("%Y-%m-%d"))
+    a, b = _year("2005-03-02"), _year("2005-04-01")
+    assert during(few, a, b) == "from 2005-03-02 to 2005-03-22"  # the last row before the end
+    assert during(few, a, b, whole=True) == "from 2005-03-02 to 2005-03-31"
+    years = _time(np.arange(1960, 2010), "year")
+    assert during(years, 1990.0, 1991.0) == "in 1990"
+    assert during(years, 1990.0, 1994.0) == "from 1990 to 1993"
+    month = _time(np.arange(1, 90), "month")
+    assert during(month, 60.0, 61.0) == "in month 60"
+    assert during(month, 60.0, 64.0) == "from month 60 to month 63"
+
+
+def _finding(df, design, target, group=None, rng=0, **more):
+    table = build_table(df, rows="visits")
+    job = Job(design, "date", (target,), group, **more)
+    test = next(t for t in run_job(table, job, np.random.default_rng(1)) if t.kind == "spell")
+    return examine(table, replace(test, q_value=test.p_value), np.random.default_rng(rng))
+
+
+def _check(f, name):
+    return next(c for c in f.checks if c.name == name)
+
+
+def test_a_finding_about_an_average():
+    f = _finding(_visits(wait=9), "its", "minutes")
+    told = re.fullmatch(r"A temporary rise in minutes (from (\S+) to (\S+))", f.headline)
+    for seen, true in zip(told.groups()[1:], ("2020-03-16", "2020-05-31")):  # to a few days
+        assert abs((pd.Timestamp(seen) - pd.Timestamp(true)).days) <= 3
+    assert re.fullmatch(
+        rf"F{told[1][1:]} the average of minutes is [\d.]+ instead of the [\d.]+ that the time "
+        r"before and after implies \([\d.]+ higher; 95% interval [\d.]+ to [\d.]+\)\.", f.sentence)
+    assert f.assumption == ("This is causal if nothing else was different at that time; there is "
+                            "no comparison group.")
+    assert f.effect.ci[0] < 9 < f.effect.ci[1] and not f.comparison
+    assert f.effect.left == pytest.approx(20, abs=1.5)
+    assert {c.name: c.passed for c in f.checks} == {
+        "placebo dates": True, "window": True, "back afterwards": True, "not every year": True,
+        "held-out halves": True, "no single group": True, "mix of rows": True, "clear size": True}
+    assert grade_of(f.checks, comparison=False) == "moderate"  # never strong without a comparison
+
+
+def test_a_finding_about_one_group():
+    f = _finding(_visits(wait=14, only="Birch"), "did", "minutes", "clinic = Birch")
+    assert re.fullmatch(r"A temporary rise in minutes for clinic = Birch from 2020-0[3-6]-\d\d to "
+                        r"2020-0[3-6]-\d\d, but not for the others", f.headline)
+    assert re.search(r"the average of minutes for clinic = Birch is [\d.]+ instead of the [\d.]+ "
+                     r"that all other visits imply \([\d.]+ higher; 95% interval", f.sentence)
+    assert f.assumption.startswith("This is causal if clinic = Birch would otherwise have kept")
+    named = {c.name for c in f.checks}
+    assert {"parallel before", "others stay calm", "placebo dates", "back afterwards", "window",
+            "held-out halves", "no single group", "clear size", "sharp"} <= named
+    assert f.effect.ci[0] < 14 < f.effect.ci[1]
+
+
+def test_a_finding_about_the_number_of_rows():
+    df = _visits(during=("2019-09-01", "2019-10-01"), rush=2.5)
+    f = _finding(df, "arrivals", ROWS)
+    assert f.headline == "A temporary rise in the number of visits in Sep 2019"
+    n = int(df.date.str.startswith("2019-09").sum())
+    assert f.sentence.startswith(f"In Sep 2019 there are {n} visits instead of the ")
+    assert re.search(r"instead of the [\d.]+ that the time before and after implies \([\d.]+ times "
+                     r"as many; 95% interval [\d.]+x to [\d.]+x\)\.", f.sentence)
+    assert _check(f, "placebo dates").passed and _check(f, "back afterwards").passed
+    two = _finding(_visits(during=("2019-09-01", "2019-11-01"), rush=2.5), "arrivals", ROWS)
+    assert re.match(r"From Sep 2019 to Oct 2019 there are \d+ visits per month instead",
+                    two.sentence)
+    drop = _visits(n=6000)
+    drop = drop[~drop.date.between("2020-03-01", "2020-05-31") | (np.arange(6000) % 4 == 0)]
+    f = _finding(drop.reset_index(drop=True), "arrivals", ROWS)
+    assert f.headline == "A temporary drop in the number of visits from Mar 2020 to May 2020"
+    assert "% fewer; 95% interval " in f.sentence
+
+
+def test_the_number_of_rows_of_one_group():
+    rng = np.random.default_rng(5)
+    df = _visits(during=("2019-09-01", "2019-10-01"), rush=2.5, seed=4)
+    rush = df.date.str.startswith("2019-09") & (np.arange(len(df)) >= 3000)
+    df.loc[rush, "clinic"] = "Ash"
+    f = _finding(df, "arrivals", f"{ROWS}: clinic = Ash")
+    assert f.headline == "A temporary rise in the number of visits with clinic = Ash in Sep 2019"
+    assert _check(f, "others stay calm").passed
+    df.loc[rush, "clinic"] = rng.choice(["Ash", "Birch", "Cedar"], int(rush.sum()))
+    f = _finding(df, "arrivals", f"{ROWS}: clinic = Ash")
+    assert _check(f, "others stay calm").passed is False
+
+
+def test_an_answer_of_no_says_how_large_it_could_be():
+    a, b = _year("2020-03-16"), _year("2020-06-01")
+    f = _finding(_visits(seed=3), "its", "minutes", at=a, end=b, label="strike", named=True)
+    assert f.headline == "No clear temporary change in minutes from 2020-03-16 to 2020-05-31"
+    assert "no clear temporary change (p = " in f.sentence
+    assert "The data allow anything from" in f.sentence
+
+
+def test_what_comes_back_every_year_is_no_event():
+    """Two summers in two years: too few years to take the season out."""
+    rng = np.random.default_rng(1)
+    day = pd.Timestamp("2018-01-01") + pd.to_timedelta(rng.integers(0, 720, 4000), unit="D")
+    df = pd.DataFrame({"date": day.strftime("%Y-%m-%d"),
+                       "minutes": rng.gamma(4, 5, 4000) + 9 * day.month.isin([6, 7])})
+    a, b = _year("2019-06-01"), _year("2019-08-01")
+    f = _finding(df, "its", "minutes", at=a, end=b, label="x")
+    assert _check(f, "not every year").passed is False and f.grade == "weak"
+    once = df[(day.year != 2018) | ~day.month.isin([6, 7])]
+    f = _finding(once.reset_index(drop=True), "its", "minutes", at=a, end=b, label="x")
+    assert _check(f, "not every year").passed is None  # nothing is known about the other summer
+    df["minutes"] = rng.gamma(4, 5, 4000) + 9 * (day.month.isin([6, 7]) & (day.year == 2019))
+    f = _finding(df, "its", "minutes", at=a, end=b, label="x")
+    assert _check(f, "not every year").passed
+
+
+def test_a_change_that_stays_is_not_back_afterwards():
+    df = _visits(wait=9, during=("2020-03-16", "2021-12-31"))
+    f = _finding(df, "its", "minutes", at=_year("2020-03-16"), end=_year("2020-06-01"), label="x")
+    assert _check(f, "back afterwards").passed is False

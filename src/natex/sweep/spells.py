@@ -33,8 +33,10 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
 from scipy import stats
 
+from natex.data.parse import decimal_year_to_date, tells_age
 from natex.sweep.breaks import (
     LR_CRIT_95,
     Bins,
@@ -46,9 +48,12 @@ from natex.sweep.breaks import (
     tail_p_value,
     untestable,
 )
-from natex.sweep.local import _ar, left_over
+from natex.sweep.local import HeldOut, Placebo, _ar, halves, left_over, summarise_halves
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+
+    from natex.sweep.columns import Variable
     from natex.sweep.did import GroupSeries
 
 SPELL = "spell"
@@ -63,6 +68,7 @@ ROWS_INSIDE = 5  # rows that a period needs to say by itself how uncertain its a
 TOP = 8  # one in so many shocks is drawn along a power law
 HALF, WIDE, MIX, BESIDE = 8, True, "mean", True
 NEAR = 5  # positions on both sides of a spell that its size is measured with at least
+LEAST = 4  # dates, or rows per date, that a spell needs in each half of the data
 PRIOR = 4.0  # rows that the scatter of all periods counts for in that of a single one
 SMOOTH = ("smooth", "jump", "kink", "hump")  # what a series can be without a spell
 # parameters beyond those of the curve. Where a change begins is free for all of them alike
@@ -431,7 +437,8 @@ class SpellScanner:
         self.scanner._inside = None
         y = ((y - y.mean()) / np.ptp(y) * self.scanner.root_w)[:, None]
         look = self._look(y, 0.0, alone)
-        kind = max((k for k in ("spell", "single") if k in look.bic), key=lambda k: -look.best(k)[0])
+        kind = min((k for k in ("spell", "single") if k in look.bic),
+                   key=lambda k: look.best(k)[0])
         r = int(look.bic[kind][:, 0].argmin())
         a, b = self.pairs[int(look.which[kind][r, 0])]
         return int(a), int(b), float(np.sign(self._scores(y, self.models[r]) @ _pair(a, b, y.size)))
@@ -465,7 +472,7 @@ class SpellScanner:
 
 
 def _pair(a: int, b: int, m: int) -> np.ndarray:
-    """Picks the spell from the products with all steps: one from ``a`` on less one from ``b`` on."""
+    """Picks a spell from the products with all steps: that from ``a`` on less that from ``b``."""
     out = np.zeros(m + 1)
     out[a], out[b] = 1.0, -1.0
     return out
@@ -603,7 +610,8 @@ def in_gap(series: GroupSeries, scanner: BreakScanner, made: Scanners, rng: np.r
     return replace(t, p_sharp=max(t.p_value, free.p_value))
 
 
-def exact_ends(t: BreakTest, x: np.ndarray, y: np.ndarray, b: Bins, bins: int = 3) -> BreakTest:
+def exact_ends(t: BreakTest, x: np.ndarray, y: np.ndarray, b: Bins | GroupSeries, bins: int = 3
+               ) -> BreakTest:
     """``t`` with both ends moved from the edges of the bins to the boundaries between rows.
 
     Least squares for one level inside and one outside, among the rows of a few bins around either
@@ -680,6 +688,14 @@ class Course:
     def near(self, width: float) -> Course:
         return self.part(self.distance <= width)
 
+    @classmethod
+    def of(cls, bins: Bins, y: np.ndarray, first: float, end: float,
+           noise: Noise | None = None) -> Course:
+        """The averages of ``y`` in bins that neither end of the spell cuts through."""
+        return cls(bins.center, bins.mean(y), bins.count.astype(float),
+                   (bins.start >= first) & (bins.start < end),
+                   None if noise is None else noise.variance)
+
 
 @dataclass(frozen=True)
 class SpellSize:
@@ -755,7 +771,7 @@ def pick_width(c: Course, rho: float) -> float:
     return min(some if _straight(c.near(some * (1 + 1e-9)), rho) else few, widest) * (1 + 1e-9)
 
 
-def size(c: Course, *, width: float | None = None, rho: float = 0.0) -> SpellSize:
+def spell_size(c: Course, *, width: float | None = None, rho: float = 0.0) -> SpellSize:
     """How much the level differs during the spell from what the time around it implies.
 
     ``rho`` is the autocorrelation that the scan found. It chooses how much of the course is used
@@ -788,3 +804,115 @@ def size(c: Course, *, width: float | None = None, rho: float = 0.0) -> SpellSiz
         (float(beta[0]), float(beta[1])),
         nan if stays is None or est == 0 else float(stays[0][3]) / est,
         (int((~c.inside).sum()), int(c.inside.sum())))
+
+
+def steady(c: Course, rho: float = 0.0) -> tuple[float, float, float]:
+    """Does the course drift apart from the spell, and does it change its direction? (slope, its
+    p-value, the p-value of a bow), from everything before and after the spell."""
+    during = c.inside.astype(float)
+    line = _regress(c, [*_line(c), during], rho)
+    u = _line(c)[1] / max(float(np.ptp(c.at)), 1e-300)
+    bow = _regress(c, [*_line(c), during, u**2], rho)
+    slope, p, course = float("nan"), float("nan"), float("nan")
+    if line is not None and line[2][1] > 0:
+        slope = float(line[0][1])
+        p = float(2 * stats.t.sf(abs(slope) / np.sqrt(line[2][1]), line[3]))
+    if bow is not None and bow[2][3] > 0:
+        course = float(2 * stats.t.sf(abs(bow[0][3]) / np.sqrt(bow[2][3]), bow[3]))
+    return slope, p, course
+
+
+# ---------------------------------------------------------------------------------------
+# would it be found where nothing happened, and is it found again?
+# ---------------------------------------------------------------------------------------
+
+
+def placebo_spells(c: Course, width: float, most: int = 40) -> Placebo:
+    """The same estimate for other stretches of as many periods, as if something had happened then.
+
+    The periods of the spell itself are left out, and no stretch reaches across them."""
+    nan, beside, long = float("nan"), c.part(~c.inside), int(c.inside.sum())
+    seam = int((c.at < c.at[c.inside][0]).sum())
+    first = np.arange(3, beside.y.size - long - 2)
+    first = first[(first + long <= seam) | (first >= seam)]
+    if first.size > most:
+        first = first[np.linspace(0, first.size - 1, most).round().astype(int)]
+    at, effects = [], []
+    for j in first:
+        inside = np.zeros(beside.y.size, dtype=bool)
+        inside[j: j + long] = True
+        e = spell_size(replace(beside, inside=inside), width=width).estimate
+        if np.isfinite(e):
+            at.append(float(beside.at[j]))
+            effects.append(e)
+    at, effects, own = np.array(at), np.array(effects), spell_size(c, width=width).estimate
+    p = share = nan
+    if effects.size >= 5 and np.isfinite(own):
+        p = (1 + int((np.abs(effects) >= abs(own)).sum())) / (effects.size + 1)
+        share = float(np.quantile(np.abs(effects), 0.95)) / abs(own) if own else nan
+    return Placebo(at, effects, float(p), own, share)
+
+
+def parts(
+    x: np.ndarray, inside: np.ndarray, rng: np.random.Generator, *, unit: np.ndarray | None = None,
+    independent: bool = False, splits: int = 5,
+) -> Iterator[tuple[np.ndarray, np.ndarray]] | Iterable:
+    """Random halves of the rows at ``x``, both with something of the spell in them.
+
+    Whole units of a panel, or whole dates, or single rows if they are ``independent``. Nothing
+    if none of that is possible: half of a month tells nothing about the other half when one
+    thing moved all of its rows, and a spell of a few dates cannot be split by dates."""
+    if unit is not None:
+        return halves(x, unit, rng, splits)
+    _, rows = np.unique(x[inside], return_counts=True)
+    if rows.size >= 2 * LEAST:
+        return halves(x, None, rng, splits)
+    if not independent or not rows.size or rows.min() < 2 * LEAST:
+        return ()
+    rank = np.empty(x.size)
+    rank[np.argsort(x, kind="stable")] = np.arange(x.size)
+    return halves(rank, None, rng, splits)
+
+
+def found_again(
+    splits: Iterable[tuple[np.ndarray, np.ndarray]],
+    look: Callable[[np.ndarray], tuple[float, float, float] | None],
+    measure: Callable[[np.ndarray, float, float], SpellSize | None],
+) -> HeldOut:
+    """The spell that ``look`` finds in one half, as ``measure`` sees it in the other half."""
+    seen = []
+    for find, test in splits:
+        found = look(find)
+        size_there = None if found is None else measure(test, found[0], found[1])
+        if size_there is not None:
+            seen.append((found[0], found[2], size_there.estimate, size_there.p_value))
+    return summarise_halves(seen)
+
+
+# ---------------------------------------------------------------------------------------
+# in words
+# ---------------------------------------------------------------------------------------
+
+
+def during(r: Variable, first: float, end: float, whole: bool = False) -> str:
+    """When it was: "in Sep 2005", "from Mar 2020 to May 2020", "from 2020-03-16 to 2020-05-31".
+
+    ``end`` is the first time after it. Until then nothing may be known of it in a table with a
+    row now and then, so the last row before counts, unless the ``whole`` time is meant: a
+    stretch that somebody named, or the steps in which rows are counted."""
+    x = np.unique(r.values[np.isfinite(r.values)])
+    inside = x[(x >= first - 1e-9) & (x < end - 1e-9)]
+    last = float(inside[-1]) if inside.size else first
+    one, two = r.show(first), r.show(last)
+    if r.transform == "date" and (x.size < 2 or whole or np.median(np.diff(x)) < 0.05):
+        a, b = decimal_year_to_date(first), decimal_year_to_date(last)
+        if whole:
+            b = max(a, decimal_year_to_date(end) - pd.Timedelta(days=1))
+            two = f"{b:%b %Y}"
+        if a.day > 1 or (b + pd.Timedelta(days=1)).day > 1:
+            one, two = f"{a:%Y-%m-%d}", f"{b:%Y-%m-%d}"
+    if tells_age(r.key):  # those born in these years are people
+        return f"at {r.key} = {one}" if one == two else f"at {r.key} = {one} to {two}"
+    if one == two:
+        return f"{'on' if one[4:5] == '-' else 'in'} {one}"
+    return f"from {one} to {two}"

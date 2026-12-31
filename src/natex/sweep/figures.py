@@ -54,6 +54,7 @@ from natex.sweep.findings import (
     step_name,
     who,
 )
+from natex.sweep.spells import SPELL
 from natex.words import one_of, tick_text
 
 DPI = 200
@@ -70,6 +71,9 @@ DESIGN_NAMES = {
     ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
     ("feast", "jump"): "A feast whose date moves",
+    ("its", SPELL): "Time series with a temporary change",
+    ("did", SPELL): "Difference-in-differences with a temporary change",
+    ("arrivals", SPELL): "Count series with a temporary change",
 }
 
 
@@ -231,6 +235,8 @@ def lead_figure(
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     draw = _draw_pile if f.test.kind == "pile" else draw
+    if f.test.kind == SPELL:
+        from natex.sweep.spell_figures import draw  # it is drawn with the tools of this module
     with plt.rc_context(STYLE):
         fig = draw(plt, table, f)
         try:
@@ -804,7 +810,7 @@ def support_figure(
     either."""
     t = f.test
     v = table[t.target] if t.target in table else None
-    if t.kind == "jump" and "counts" in f.evidence:  # numbers of rows are compared as ratios
+    if t.kind != "kink" and "counts" in f.evidence:  # numbers of rows are compared as ratios
         v = column("", [], "log10")
     fake = _compared(f, v)[0]
     widths = {m: w for m, w in sorted((f.evidence.get("widths") or {}).items()) if np.isfinite(w)}
@@ -838,6 +844,7 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
         "trial": f"in {n} other draws of the lot", "feast": f"for {n} other calendars",
         "its": f"at {n} other dates", "arrivals": f"at {n} other dates",
     }.get(f.test.design, f"at {n} other cutoffs")
+    where = f"for {n} other stretches of the same length" if f.test.kind == SPELL else where
     raincloud(ax, [fake], labels=[""], colors=[MUTED], orientation="horizontal")
     ax.axvline(real, color=VERMILLION, linewidth=2)
     ax.axvline(0, color=AXIS, linewidth=1)

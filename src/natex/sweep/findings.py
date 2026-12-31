@@ -79,6 +79,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
+from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
 
@@ -237,6 +238,8 @@ def cut_words(r: Variable, t: Test) -> str:
 
 def _where(r: Variable, t: Test) -> str:
     """The cutoff in a headline: "at score = 60", "in 1990", "in Aug 2023", "on 2022-11-30"."""
+    if t.kind == SPELL:
+        return during(r, t.cutoff, t.end, t.counts == "periods" or bool(np.isfinite(t.named)))
     at = cut_words(r, t)
     if r.kind != "time" or tells_age(r.key):  # those born before and after are people
         return f"at {r.key} = {at}"
@@ -302,7 +305,8 @@ def step_name(width: float, r: Variable) -> str:
     if r.transform == "date" or "year" in r.key.lower():
         names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}  # some have 28 days
         short = next((k for w, k in names.items() if abs(w - width) < 0.007), None)
-        return short or _many(width, "years")
+        days = r.transform == "date" and width < 0.95  # half of a stretch that somebody named
+        return short or (_many(round(365.25 * width), "days") if days else _many(width, "years"))
     return _many(width, next((f"{w}s" for w in name_words(r.key) if w in CLOCKS), "periods"))
 
 
@@ -781,16 +785,17 @@ def after_search(t: Test) -> Check:
                  f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
 
 
-def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool) -> Check:
+def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
+               ends: bool = False) -> Check:
     """Do notes, links and sources change at the same place? An event in the world leaves them
     alone, but not a person who begins to fill in the table in another way.
 
     ``p``: one p-value per variable in ``notes``. ``filled``: the outcome itself is that a cell
-    is filled in. Then nothing is left of it."""
+    is filled in. Then nothing is left of it. ``ends``: the change was over after a while."""
     seen = [(q, k) for q, k in zip(p, notes) if np.isfinite(q)]
     changed = [k for q, k in sorted(seen) if q * len(seen) <= 0.05]
     some = ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
-    where = "from then on" if dated else "from there on"
+    where = "at that time" if ends else "from then on" if dated else "from there on"
     return replace(_verdict(
         KEPT, float(len(seen)) if seen else None, not changed,
         f"notes, links and sources do not change there ({len(seen)} looked at: "
@@ -1040,6 +1045,10 @@ def measured_again(f: Finding, v: Variable | None) -> str:
 
 def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool) -> Finding:
     r = table[test.running]
+    if test.kind == SPELL:
+        from natex.sweep.spell_findings import tell  # it is written with the words of this module
+
+        return tell(table, test, r, rng)
     if test.design == "policy":
         return _policy(table, test, r, rng)
     if test.design == "did":
@@ -1228,7 +1237,7 @@ def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: floa
 
 def switches(table: ColumnTable, f: Finding) -> bool:
     """A yes/no column that flips for a large part of the rows: the mark of a rule."""
-    return (f.test.kind == "jump" and f.test.design in ("rd", "within", "its", "did")
+    return (f.test.kind in ("jump", SPELL) and f.test.design in ("rd", "within", "its", "did")
             and f.test.target in table and table[f.test.target].transform in ("flag", "level")
             and abs(f.effect.estimate) >= SWITCH)
 
@@ -1253,8 +1262,22 @@ def one_sided(table: ColumnTable, f: Finding) -> bool:
 def switch_words(table: ColumnTable, f: Finding) -> str:
     v = table[f.test.target]
     whose = "" if f.test.design != "did" else ", compared with the others,"
+    if f.test.kind == SPELL:
+        return (f"That is exactly when {_average(v, table.rows_are)}{whose} is "
+                f"{_level(v, f.effect.right)} instead of {_level(v, f.effect.left)}.")
     return (f"That is exactly where {_average(v, table.rows_are)}{whose} goes from "
             f"{_level(v, f.effect.left)} to {_level(v, f.effect.right)}.")
+
+
+def while_words(table: ColumnTable, t: Test, rule: tuple[str, ...]) -> str:
+    """That a spell is as long as something that a column of the table says."""
+    x, inside = table[t.running].values, []
+    for v in map(table.__getitem__, rule[:3]):
+        y = v.values[(x >= t.cutoff) & (x < t.end) & np.isfinite(v.values)]
+        of = "is different" if v.kind != "binary" else "applies" if y.mean() > 0.5 else (
+            "does not apply")
+        inside.append(f"{v.key} {of}")
+    return f"That is exactly as long as {' and '.join(inside)}."
 
 
 def _jump(e: Effect, told: Told | None = None) -> str:
