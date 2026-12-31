@@ -37,7 +37,7 @@ from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, GuidanceRequest, LoggedBackend
 from natex.rdd.evidence import Design, conclude, examine, place
-from natex.rdd.roles import copies, groupings, not_measured, units, variable
+from natex.rdd.roles import copies, groupings, not_measured, one_measure, units, variable
 from natex.rdd.search import ALPHA, Boundary, Search, corrected, search_across, search_along
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
@@ -597,7 +597,9 @@ class _Discontinuities:
                 known.append(d)
         for treatment, known in rules.items():
             for d in known:
-                rival = next((o.where for o in known if o.running != d.running), None)
+                b = d.boundary
+                rival = next((o.where for o in known if o.running != d.running and not one_measure(
+                    b.position, o.boundary.position, b.position >= b.cutoff)), None)
                 if rival is not None and not older(d.boundary):
                     d.doubt = f"{rival} decides {treatment} just as completely"
                     d.outcomes = []

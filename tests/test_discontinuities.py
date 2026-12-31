@@ -404,6 +404,26 @@ def test_two_variables_that_both_decide_the_treatment_leave_the_question_open(tm
     assert [d["status"] for d in others] == ["null"]
 
 
+@pytest.mark.parametrize("second", ["birth_year", "age_group"])
+def test_one_measure_in_two_columns_is_no_rival_of_itself(tmp_path, second):
+    """Everybody was asked in the course of 2018, so an age tells the year of birth up to one
+    year. "Pension jumps at age = 65, but age may be a result of pension: birth_year = 1953
+    decides pension just as completely" is not a doubt about the age."""
+    rng = np.random.default_rng(0)
+    born, asked = rng.uniform(1935, 1990, 1500), rng.uniform(2018, 2019, 1500)
+    age = np.floor(asked - born)
+    pension = (age >= 65) * 1
+    df = pd.DataFrame({"age": age, "pension": pension,
+                       "birth_year": np.floor(born), "age_group": np.floor(age / 5),
+                       "health": 3 * pension - 0.05 * age + rng.normal(size=1500)})
+    found = look(df[["age", second, "pension", "health"]], tmp_path)
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("pension jumps at age = 65 ")
+    assert 2.5 < found.key_numbers["effect"] < 3.5
+    others = [d for d in found.diagnostics["designs"] if d["running"] == [second]]
+    assert all("is the boundary at age = 65 once more" in d["reason"] for d in others)
+
+
 def test_the_order_of_the_rows_changes_nothing(tmp_path):
     """Whole-number scores tie, and which of them were the 50 nearest rows depended on the file."""
     df = scholarship(1.5, n=500, seed=2)
