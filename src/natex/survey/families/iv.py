@@ -176,7 +176,7 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
     moved = [c for c in pair.related_columns if c not in apart]
     columns = [c for c in moved if c in others][:5]
     # who reports the outcome decides which rows are compared; another column's gaps do not
-    gaps = {f"whether {c} is reported": c for c in others if c not in (t, y)}
+    gaps = {f"whether {c} is reported": c for c in others if c not in (t, y, study.level.column)}
     text = "But "
     if apart:
         ways = " and ".join(f"from one {c} to another" for c in apart)

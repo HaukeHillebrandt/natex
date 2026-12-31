@@ -66,6 +66,8 @@ AS_DECLARED = 3
 # Rows are compared within dates, or within the values of a column, that hold this many on average.
 _ROWS_TO_COMPARE = 5
 _COPY = 0.999  # correlation from which on two columns are the same thing
+# An instrument that goes with who names the group it was drawn for: 70 against 80% is about this.
+_MANY_WITHHELD = 0.1
 _NAN = float("nan")
 
 
@@ -272,11 +274,14 @@ def _unusable(s: pd.Series, level: Assignment, unit: str | None) -> str | None:
     return None
 
 
-def _decide(df: pd.DataFrame, pool: list[str], codes: np.ndarray, flag: np.ndarray) -> bool:
-    """Do the instruments decide, in part, for whom ``flag`` is true?"""
+def _decide(df: pd.DataFrame, pool: list[str], codes: np.ndarray, flag: np.ndarray,
+            least: float = 0.0) -> float | None:
+    """The p-value with which an instrument decides, in part, for whom ``flag`` is true: beyond
+    chance, and with a correlation of ``least``. None if no instrument does."""
     v = flag.astype(float)
     offered = [np.column_stack([*z.values()]) for name in pool if (z := encode(df[name], v))]
-    return any(relate(v, z, codes).p <= ALPHA for z in offered)
+    return min((r.p for r in (relate(v, z, codes) for z in offered)
+                if r.p <= ALPHA and abs(r.r) >= least), default=None)
 
 
 def is_flag(v: np.ndarray) -> bool:
@@ -475,11 +480,15 @@ def study_instruments(
     named = level.codes >= 0
     if time in df.columns and repeats(df[time]) and not any(levels[name].by_date for name in pool):
         dated = df[time].notna().to_numpy()
-        if _decide(df, pool, level.codes, dated):  # only the enrolled have a year of enrolment
+        if _decide(df, pool, level.codes, dated) is not None:  # as a year of enrolment
             undated = time
         else:
             within, dates, named = time, pd.factorize(df[time])[0], named & dated
-    # whoever does not say the state or the year cannot be compared with anybody
+    # Who does not say the state or the year cannot be compared with anybody. How many keep the
+    # state to themselves may differ from state to state, so only a clear difference counts.
+    alone = level.codes.max() + 1 + np.arange(n)
+    withheld = _decide(df, pool, np.where(level.codes < 0, alone, level.codes),
+                       level.codes >= 0, _MANY_WITHHELD)
     first, rows = first[named[first]], rows[named[rows]]
     codes = level.codes[rows]
     if dates is not None:
@@ -524,6 +533,8 @@ def study_instruments(
                          set(known_outcomes))
     for pair in pairs:  # that arm_id goes with arm is no news
         pair.settled = [c for c in pair.settled if not any(same_name(c, z) for z in pool)]
+        if withheld is not None:
+            pair.related_columns[f"whether {level.column} is reported"] = withheld
     return InstrumentStudy(dropped, level, rows, first.size if search else 0, stages, pairs,
                            within, strata, undated)
 
