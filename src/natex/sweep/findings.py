@@ -56,6 +56,7 @@ from natex.sweep.did import (
     two_periods,
 )
 from natex.sweep.local import (
+    Placebo,
     drop_groups,
     held_out_check,
     leave_one_group_out,
@@ -80,6 +81,11 @@ NAMED = {
 }
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
+# A curve bends everywhere a little, and at the top of a smooth hump two to three times as much
+# as on its sides: at 19 in 20 other points the trend may change by this share of a bend at most.
+# Of smooth curves tested at their sharpest point 1 in 35 passes, of bends 3 in 4 (with p_sharp
+# up to 0.1 as the condition it was 1 in 7 and 2 in 3)
+ELSEWHERE = 1 / 3
 
 
 @dataclass(frozen=True)
@@ -434,6 +440,28 @@ def _placebo(p: float, k: int, what: str, best: float) -> Check:
     )
 
 
+def _bends_most(fake: Placebo, what: str) -> Check:
+    """Does the trend change here far more than anywhere else? Otherwise it is a curve."""
+    k, share = fake.effects.size, fake.share
+    much = f"{share:.0%} of this" if share < 1 else "more than this"
+    return replace(_verdict(
+        f"placebo {what}", share, share <= ELSEWHERE,
+        f"at 95% of {k} other {what} the trend changes by less than {share:.0%} of this",
+        f"among {k} other {what} are some where the trend changes by {much}, as it does along "
+        "smooth curves",
+        f"too few other {what} on both sides to see whether the trend changes as much there",
+    ), decisive=True)
+
+
+def _abrupt(t: Test, fake: Placebo, timed: bool) -> list[Check]:
+    """Is this an event at that point, or how the curve runs anyway?"""
+    what = "dates" if timed else "cutoffs"
+    if t.kind == "kink":
+        return [_bends_most(fake, what)]
+    k = fake.effects.size
+    return [_sharp(t, timed), _placebo(fake.p_value, k, what, 1 / (k + 1))]
+
+
 def _held_out(share: float, k: int, effect: float) -> Check:
     hits = int(round(share * k)) if np.isfinite(share) else 0
     return _verdict(
@@ -521,13 +549,16 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
+    if t.kind == "kink" and r.transform == "log10":  # 60% of a wage is a curve on a log scale
+        units, cut = 10.0**sx, 10.0**c
+        wide = local_fit(units, sy, cut, "kink", **series).bandwidth
+        fake = min(fake, placebo_cutoffs(units, sy, cut, "kink", wide, **series),
+                   key=lambda p: p.share if np.isfinite(p.share) else np.inf)
     held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
     checks = [
-        _sharp(t, r.kind == "time"), _window(width.estimates, width.stable),
-        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
-                 1 / (fake.effects.size + 1)),
+        *_abrupt(t, fake, timed), _window(width.estimates, width.stable),
         _held_out(held.confirmed, held.n_halves, held.effect),
     ]
     if not alone:
@@ -796,10 +827,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     checks = [
-        _sharp(t, r.kind == "time"), _window(width.estimates, width.stable),
-        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
-                 1 / (fake.effects.size + 1)),
-        _size(fit.ci),
+        *_abrupt(t, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)
