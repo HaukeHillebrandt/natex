@@ -56,8 +56,10 @@ def find_panels(df: pd.DataFrame, clocks: Mapping[str, np.ndarray]) -> list[Unit
     column is set for whole states and years; the largest units it is set for come first.
     Only without either is it the group with the most units, one pair per clock. Plain
     whole numbers are units if they are seen at four times or more and nothing with a
-    name does the same.
+    name does the same. A clock that begins below 0 counts to and from an event, which every
+    unit has at its own date: the calendar goes first, whatever the order of the columns.
     """
+    clocks = dict(sorted(clocks.items(), key=lambda c: bool(np.nanmin(c[1]) < 0)))
     names = {c: str(c) for c in df.columns if str(c) not in {*clocks, *clock_parts(clocks)}}
     numbers = df[[c for c in names if pd.api.types.is_numeric_dtype(df[c])]].astype(float)
     flags = numbers[[c for c in numbers if set(numbers[c].dropna().unique()) == {0.0, 1.0}]]

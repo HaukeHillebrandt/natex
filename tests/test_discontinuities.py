@@ -559,6 +559,21 @@ def test_a_computed_covariate_cannot_reject_a_design(tmp_path, column):
     assert np.isnan(check["p_value"]) and "determined by the running variable" in check["reason"]
 
 
+@pytest.mark.parametrize("name", ["time_to_treat", "eventtime"])
+def test_the_start_of_a_policy_is_no_cutoff_in_event_time(name, tmp_path):
+    """Each state starts the policy in its own year, so it switches at time_to_treat = 0 by
+    construction. A policy that did nothing was a usable design in 10 of 10 panels."""
+    rng = np.random.default_rng(0)
+    state, year = np.divmod(np.arange(14 * 24), 24)
+    since = year - rng.integers(6, 19, 14)[state]
+    df = pd.DataFrame({name: since, "state": state, "year": 1985 + year, "policy": (since >= 0) * 1,
+                       "deaths": rng.normal(50, 5, 14)[state] + rng.normal(size=336)})
+    for declared in ({}, {"unit": "state", "time": "year"}):
+        found = look(df, tmp_path, **declared)
+        assert found.status == "inconclusive"
+        assert f"policy is a deterministic step in the time column {name}" in found.reason
+
+
 def test_a_date_of_birth_is_a_running_variable(tmp_path):
     """Before and after a day in calendar time are no two groups of comparable rows, so dates
     are left to the search over time, unless the name or a declaration tells that a date is
