@@ -58,8 +58,8 @@ from natex.data.parse import (
 from natex.data.cells import find_cells, total_rows
 from natex.data.records import NOTE, record_columns
 from natex.data.units import PER_CELL, find_panels, started
-from natex.sweep.derived import find_copies, raw
-from natex.sweep.dose import by_shares, only_kinds, unit_of
+from natex.sweep.derived import _base_first, _step, find_copies, raw
+from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
 
@@ -686,7 +686,7 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
     by a point wherever it was. ``numbers``: the columns before laws were read.
     """
     times = [t for t in table.of_kind("time") if table.panel is None or t.source == table.panel.time]
-    grids: dict[str, dict] = {t.key: {} for t in times}
+    grids, found = {t.key: {} for t in times}, []
     for v in numbers:
         left = [o for o in table.variables if o.source == v.source]
         if v.kind != "numeric" or not left or any(o.law and o.level is not None for o in left) or (
@@ -705,8 +705,33 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
                           transform="identity")
             table.variables, v = [own if o is v else o for o in table.variables], own
         table.amounts.append(v)
+        found.append((v, t.values, grids[t.key][unit], unit))
         if ruled and v.key not in keep:
             v.law, v.outcome = True, False
+    for v, *at in found:
+        for o in numbers:
+            if v.source == o.source or o.key in keep or not all(
+                    any(q.source == w.source for q in table.variables) for w in (v, o)):
+                continue
+            why = repeats(raw(o), raw(v), *at)
+            if why is None or any(a.source == o.source for a in table.amounts) and (
+                    _original(o, v) and repeats(raw(v), raw(o), *at) is not None):
+                continue  # a column of its own, or the one that the other was made from
+            table.variables, table.amounts = ([q for q in some if q.source != o.source]
+                                              for some in (table.variables, table.amounts))
+            table.skipped[o.key] = why.format(v.key)
+
+
+def _original(a: Variable, b: Variable) -> bool:
+    """Was ``b`` made from ``a``, and not the other way round? What the wage was a year ago is not
+    known in the first year. A logarithm has many digits. And what was added to the wage since then
+    has fewer different values."""
+    def looks(v: Variable) -> tuple[int, bool, int]:
+        x = raw(v)[np.isfinite(v.values)]
+        return x.size, _step(x) > 1e-6 * np.abs(x).max(), np.unique(x).size
+
+    one, two = looks(a), looks(b)
+    return _base_first(a, b) if one == two else one > two
 
 
 def _find_pairs(df: pd.DataFrame, table: ColumnTable) -> np.ndarray | None:

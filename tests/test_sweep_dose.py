@@ -305,6 +305,101 @@ def test_numbers_that_may_stand_for_kinds_need_a_name_that_counts(name, read):
     assert bool(r.asked) is read and any(n.startswith("nothing to test") for n in r.notes) is not read
 
 
+@pytest.mark.parametrize("name, digits", [
+    *((name, k) for name in ("real_wage", "wage_with_tax", "log_real_wage") for k in (2, 1, None)),
+    ("rank", None), ("percentile", 2)])
+def test_what_follows_from_an_amount_at_every_date_is_no_outcome(name, digits):
+    """Prices rise from year to year, so a real wage moves by itself. But it is the wage."""
+    d = _fine(_wages())
+    late = d["year"].to_numpy() - 1990
+    prices = 1.03 ** late * (1 + 0.02 * np.random.default_rng(0).normal(size=16))[late]
+    rank = d.groupby("year")["minwage"].rank()
+    d[name] = {"real_wage": d["minwage"] / prices, "wage_with_tax": 1.2 * d["minwage"] + 0.3 * late,
+               "log_real_wage": np.log(d["minwage"] / prices), "rank": rank,
+               "percentile": rank**1.2 / 30}[name]
+    if digits is not None:
+        d[name] = d[name].round(digits + 2 * name.startswith("log"))
+    table = build_table(d)
+    assert table.skipped[name] == "follows from minwage, date by date" and name not in table
+    assert _asked(table) == {("minwage", "state"): ("jobs",)}
+    assert name in build_table(d, keep=[name])  # somebody asks for it
+    r = _sweep(d, designs=["dose"], targets=[name], fdr=1)
+    assert not r.findings and (r.asked == 0 or any(
+        "the outcome is computed from the amount itself" in n for n in r.notes)), r.notes
+
+
+@pytest.mark.parametrize("name, stays", [("total_tax", "total_tax"), ("log_index", "minwage")])
+def test_an_amount_with_a_common_part_on_top_is_the_same_amount(name, stays):
+    """The tax of a state, and the same with the federal tax, which rose once for everybody."""
+    d = _fine(_wages())
+    common = 1.0 * (d["year"] >= 1999)
+    d.insert(0, name, d["minwage"] + 2 + common if name == "total_tax" else np.log(
+        d["minwage"]) + 0.1 * common)
+    table = build_table(d)
+    assert [a.key for a in table.amounts] == [stays] and list(_asked(table)) == [(stays, "state")]
+    assert ({name, "minwage"} - {stays}).pop() in table.skipped
+
+
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("name, why", [
+    ("lag", "minwage, 1 period earlier"), ("lag3", "minwage, 3 periods earlier"),
+    ("lead", "minwage, 1 period later"), ("change", "the change in minwage"),
+    ("change_pct", "the relative change in minwage"), ("dlog", "the relative change in minwage"),
+    ("so_far", "minwage, but for what every state began with")])
+def test_what_is_computed_from_an_amount_is_neither_outcome_nor_treatment(name, why, first):
+    """A table made for a regression has the wage of last year as well, and its change."""
+    d = _fine(_wages(movers=20))
+    path = d.groupby("state")["minwage"]
+    made = {"lag": path.shift(1), "lag3": path.shift(3), "lead": path.shift(-1),
+            "change": path.diff(), "change_pct": (100 * path.pct_change()).round(1),
+            "dlog": np.log(d["minwage"]) - np.log(path.shift(1)),
+            "so_far": (d["minwage"] - path.transform("first")).round(2)}[name]
+    d.insert(0 if first else len(d.columns), name, made)
+    table = build_table(d)
+    assert table.skipped[name] == why and [a.key for a in table.amounts] == ["minwage"]
+    assert not [v for v in table.variables if v.source == name]
+    assert _asked(table) == {("minwage", "state"): ("jobs",)}
+    assert name in build_table(d, keep=[name])
+
+
+def test_a_mark_for_high_amounts_is_no_outcome():
+    """People of a state that pays 6 or more. That some of them are marked is the wage itself."""
+    d = _fine(_wages(units=16, movers=8))
+    people = d.loc[d.index.repeat(12)].reset_index(drop=True)
+    people["high"] = np.where(people["minwage"] >= 6, "yes", "no")
+    people["works"] = np.random.default_rng(0).random(len(people)) < 0.6
+    table = build_table(people)
+    assert table["high"].outcome and "high" not in _asked(table)["minwage", "state"]
+    assert "works" in _asked(table)["minwage", "state"]
+
+
+def test_what_follows_a_rule_along_the_amount_is_no_outcome_of_it():
+    """A firm sets its price. The fee of the platform is a tenth of it, up to a cap."""
+    d = _fine(_wages(movers=20)).rename(columns={"state": "firm", "minwage": "price"})
+    d["fee"] = (0.1 * d["price"].clip(upper=6)).round(3)
+    table = build_table(d)
+    assert table["fee"].outcome and "fee" not in table.skipped
+    assert _asked(table)["price", "firm"] == ("jobs",)
+
+
+def test_a_fee_that_moves_with_the_tax_is_an_amount_of_its_own():
+    d = _fine(_wages(movers=20))
+    more = d["minwage"] - d.groupby("state")["minwage"].transform("first")
+    d["fee"] = (30 + 4 * np.sqrt(more) + d["state"].str[1:].astype(int) % 7).round(1)
+    d["began_with"] = d.groupby("state")["minwage"].transform("first")
+    table = build_table(d)
+    assert {a.key for a in table.amounts} == {"minwage", "fee"} and "began_with" in table
+
+
+def test_what_follows_an_amount_closely_is_an_outcome():
+    d = _fine(_wages())
+    d["lowest_pay"] = (1.1 * d["minwage"] + np.random.default_rng(0).normal(0, 0.05, len(d))).round(2)
+    table = build_table(d)
+    assert set(_asked(table)["minwage", "state"]) == {"jobs", "lowest_pay"}
+    f, _ = _told(d, targets=["lowest_pay"])
+    assert abs(f.effect.per_unit.estimate - 1.1) < 0.03 and f.grade == "strong"
+
+
 def test_people_and_firms_can_share_an_amount_that_is_no_law():
     d = _fine(_wages(units=16, movers=8)).rename(columns={"state": "chain", "minwage": "shops"})
     visits = d.loc[d.index.repeat(6)].reset_index(drop=True)

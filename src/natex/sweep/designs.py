@@ -724,7 +724,8 @@ def plan(
         for a in amounts if at is None and asked("dose") else ():
             unit, why_not = unit_of(table, r.values, raw(a), named=groups is not None)
             add("dose", r, [v.key for v in ys if why_not is None and eligible(v, a)
-                            and v.source != unit], unit=unit, group=a.key)
+                            and (a.key, v.key) not in rel.rules and v.source != unit],
+                unit=unit, group=a.key)
         for g in flags:
             if (r.key, g.key) in rel.rules or rel.linked(r.key, g.key):
                 continue  # "after 2010" is a time, not a group
