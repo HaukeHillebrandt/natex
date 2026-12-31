@@ -15,6 +15,10 @@ Nothing is dropped silently: a column that yields no variable is listed in
 ``ColumnTable.skipped`` with the reason. Typing reads values, never the
 relation between columns, so it cannot leak an outcome into the search. The one
 exception is the noise of a series, which decides about logarithms (``even_scales``).
+
+Columns about the table itself are no variables: a standard error, a link, a note
+(:mod:`natex.data.records`). Notes and links are kept in ``ColumnTable.records``. If they
+change where an outcome does, the table was probably filled in differently from there on.
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ from natex.data.parse import (
     yes_no,
 )
 from natex.data.cells import find_cells, total_rows
+from natex.data.records import NOTE, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
 from natex.sweep.season import Cycle, cycles_of, seasonal
@@ -129,6 +134,8 @@ class ColumnTable:
     names: dict[str, np.ndarray] = field(default_factory=dict)  # "firm × city" -> both, per row
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
     combined: list[Variable] = field(default_factory=list)  # groups found to move together
+    about: dict[str, str] = field(default_factory=dict)  # notes and links -> what they are
+    records: list[Variable] = field(default_factory=list)  # their variables: no outcomes
     copies: dict[str, tuple[str, np.ndarray, np.ndarray]] = field(default_factory=dict)
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
@@ -250,7 +257,7 @@ class ColumnTable:
 
     def __getitem__(self, key: str) -> Variable:
         """The variable named ``key``, or the identical variable it was merged into."""
-        for v in (*self.variables, *self.unit_flags, *self.combined):
+        for v in (*self.variables, *self.unit_flags, *self.combined, *self.records):
             if v.key == key or key in v.aliases:
                 return v
         raise KeyError(key)
@@ -260,6 +267,10 @@ class ColumnTable:
 
     def of_kind(self, *kinds: str) -> list[Variable]:
         return [v for v in self.variables if v.kind in kinds]
+
+    def grouping(self) -> list[str]:
+        """The columns whose values can name a group: not those about the table itself."""
+        return [k for k in self.units if k not in self.about]
 
     def labels(self, column: str) -> np.ndarray:
         """The category (or panel unit) of every row, None when missing."""
@@ -625,6 +636,8 @@ def build_table(
     seen: dict[bytes, Variable] = {}
     dates: dict[str, np.ndarray | None] = {}  # 2005, 2008 and "never"
     comma = decimal_comma(df)
+    about = {c: what for c, what in record_columns(df).items() if not any(
+        k == c or k.startswith((f"{c} is reported", f"{c} = ")) for k in keep)}
 
     def add(v: Variable) -> None:
         sig = np.nan_to_num(v.values, nan=-9.87e99).tobytes()
@@ -645,6 +658,9 @@ def build_table(
         name = str(col)
         if col in ignore:
             table.skipped[name] = "ignored on request"
+            continue
+        if name in about and about[name][0] != NOTE:
+            table.skipped[name] = f"{about[name][1]}, so it is no outcome"
             continue
         s = blanks_missing(df[col])
         present = s.notna().to_numpy()
@@ -793,6 +809,7 @@ def build_table(
         table.cells = _find_cells(df, table, words)
         if table.cells:
             df = _read_cells(df, table)
+    _set_records_aside(table, about)
     if table.panel is not None:
         if not table.cells:  # a cross table has a group for every firm and every city
             _add_units(df, table)
@@ -810,9 +827,22 @@ def build_table(
     return table
 
 
+def _set_records_aside(table: ColumnTable, about: dict[str, tuple[str, str]]) -> None:
+    """Notes, links and sources are nobody's outcome, cause or group. The rows of one source still
+    hang together, so ``categories`` and ``units`` keep them for the checks."""
+    named = {*table.cells} | ({table.panel.unit, table.panel.time} if table.panel else set())
+    table.about = {c: what for c, (kind, what) in about.items() if kind == NOTE
+                   and c not in named and any(v.source == c for v in table.variables)}
+    table.records = [v for v in table.variables if v.source in table.about and v.kind != "time"]
+    table.variables = [v for v in table.variables if v.source not in table.about]
+    for name, what in table.about.items():
+        table.skipped[name] = (f"{what}. It is only used to see whether the table was filled in "
+                               "differently from some point on")
+
+
 def _join_categories(table: ColumnTable, most: int = 4) -> None:
     """Searches for drugs in Colorado: what happens may concern one state and one kind only."""
-    size = {k: np.unique(ids[ids >= 0]).size for k, ids in table.units.items()
+    size = {k: np.unique(table.units[k][table.units[k] >= 0]).size for k in table.grouping()
             if k in table.categories}
     columns = sorted((k for k in size if size[k] >= 2), key=lambda k: -size[k])[:most]
     for i, a in enumerate(columns):

@@ -285,7 +285,33 @@ def relations(table: ColumnTable) -> Relations:
             elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
                 rel.same.add((a.key, b.key))
     _whole_classes(table, rel)
+    for when, column in _names_of_periods(table):
+        rel.same |= {(when, v.key) for v in table.variables if v.source == column
+                     and v.transform == "level" and (when, v.key) not in rel.rules}
     return rel
+
+
+def _names_of_periods(table: ColumnTable, least: int = 10) -> list[tuple[str, str]]:
+    """(time, column) for categories that only say when: the largest machine of its day, the
+    version that was new. Their values follow one another, so each of them "jumps" at its turn."""
+    out = []
+    for t in table.of_kind("time"):
+        for column in table.categories:
+            names = table.labels(column)
+            ok = np.isfinite(t.values) & (names != None)  # noqa: E711
+            level, ids, count = np.unique(names[ok].astype(str), return_inverse=True,
+                                          return_counts=True)
+            often = count[ids] >= least
+            if (count >= least).sum() < 3:
+                continue
+            rank, ids = _ranks(t.values[ok][often]), ids[often]
+            if rank.min() == rank.max():
+                continue
+            size = np.bincount(ids, minlength=level.size)
+            mean = np.bincount(ids, rank, minlength=level.size) / np.maximum(size, 1)
+            if np.var(rank - mean[ids]) <= 0.1 * np.var(rank):
+                out.append((t.key, column))
+    return out
 
 
 def _whole_classes(table: ColumnTable, rel: Relations) -> None:
@@ -371,7 +397,8 @@ def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = Fal
     when, period = np.unique(t.values[ok], return_inverse=True)
     if when.size > 200:
         return None
-    for name, ids in table.units.items():
+    for name in table.grouping():
+        ids = table.units[name]
         use = ids[ok] >= 0
         if use.sum() < 40:
             continue
@@ -557,7 +584,7 @@ def plan(
                 add("arrivals", r, [ROWS, *[
                     f"{ROWS}: {g.key}" for g in flags
                     if table.panel is None and g.source != r.source and g.key not in policies
-                    and (r.key, g.key) not in rel.rules]])
+                    and (r.key, g.key) not in rel.rules and not rel.linked(r.key, g.key)]])
         if not timed or one_series:
             continue
         single = None if table.panel is None else table.panel.unit
@@ -567,7 +594,7 @@ def plan(
             return v.kind != "binary" or g.source != single
 
         for g in flags:
-            if (r.key, g.key) in rel.rules:
+            if (r.key, g.key) in rel.rules or rel.linked(r.key, g.key):
                 continue  # "after 2010" is a time, not a group
             keys = [v.key for v in ys if eligible(v, g)]
             if at is None and g.key in policies:
@@ -582,6 +609,9 @@ def plan(
         if groups is None and at is None and r not in short:
             events = table.panel is None and not table.cells and targets is None
             for column in _many(table):
+                if any(rel.linked(r.key, v.key) for v in table.variables if v.source in
+                       column.split(" × ")):
+                    continue
                 add("subset", r, [*[ROWS] * events, *[
                     v.key for v in ys if v.source not in column.split(" × ")
                     and (single is None or v.kind != "binary")]], unit=column)
@@ -594,6 +624,8 @@ def _many(table: ColumnTable) -> list[str]:
         return [table.panel.unit]
     out = []
     for column in (*table.categories, *table.names):
+        if column in table.about:
+            continue
         names = table.labels(column)
         rows = Counter(names[names != None])  # noqa: E711
         if sum(k >= FEWEST_PERIODS for k in rows.values()) >= FEWEST_UNITS:

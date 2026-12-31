@@ -17,6 +17,7 @@ a benefit with a cap, a tax above an allowance. :func:`schedule` says where it b
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
@@ -243,6 +244,23 @@ def _in_order(y: np.ndarray, x: np.ndarray, group: np.ndarray) -> str | None:
     return None
 
 
+_ADDED_UP = re.compile(r"\b(?:cum|cumul|cumulated|cumulative|cumulatively|running total|to date"
+                       r"|so far)\b")
+
+
+def _adds_up(name: str, total: np.ndarray, part: np.ndarray, group: np.ndarray) -> bool:
+    """Is ``total`` the sum of ``part`` up to every row, given that part is its change?
+
+    It begins with the first part. A stock that is known together with its change does not, unless
+    the table begins in the middle and only the name can tell. (rows in time order)"""
+    if _ADDED_UP.search(re.sub(r"[^a-z]+", " ", name.lower())):
+        return True
+    first = np.r_[True, group[1:] != group[:-1]] & np.isfinite(total) & np.isfinite(part)
+    known = np.isfinite(total[np.r_[True, group[1:] != group[:-1]]]).sum()
+    return bool(first.sum() >= max(1, 0.5 * known) and np.mean(
+        np.abs(total[first] - part[first]) <= 1e-6 * (1 + np.abs(total[first]))) >= 0.8)
+
+
 def _base_first(a, b) -> bool:
     """Is ``a`` the original of the two? The name that is part of the other, else the first."""
     x, y = a.source.lower(), b.source.lower()
@@ -459,6 +477,11 @@ def find_copies(
                     drop(y, f"{words} {x.key}")
                     break
                 words = None if order is None else _in_order(sorted_[y.key], sorted_[x.key], who)
+                if words == "the change in {}" and x.kind != "time" and x.key not in keep and (
+                        _adds_up(x.source, sorted_[x.key], sorted_[y.key], who)):
+                    out.base[x.key] = y.key
+                    drop(x, f"the running total of {y.key}")
+                    break
                 if words is not None:
                     out.base[y.key] = x.key
                     drop(y, words.format(x.key))

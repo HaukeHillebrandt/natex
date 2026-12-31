@@ -54,6 +54,8 @@ from natex.sweep.designs import (
 )
 from natex.sweep.did import apart, movers
 from natex.sweep.findings import (
+    CURVED,
+    FILLED_IN,
     GRADES,
     RULE,
     SETTLED,
@@ -61,6 +63,7 @@ from natex.sweep.findings import (
     after_search,
     examine,
     in_step,
+    kept_alike,
     known_rule,
     name_of,
     one_sided,
@@ -327,7 +330,7 @@ def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
     """The groups that moved in this break, if others did not."""
     r, v = table[t.running], table.along(t.running, t.target)
     if t.group is None:
-        columns = [k for k in table.units if k not in (r.source, v.source)]
+        columns = [k for k in table.grouping() if k not in (r.source, v.source)]
     else:
         columns = [k for k in (table[t.group].source,) if k in table.units]
     mine = np.ones(table.n, dtype=bool) if t.group is None else table[t.group].values == 1
@@ -667,6 +670,19 @@ def _keys(table: ColumnTable, names: Sequence[str] | None) -> list[str] | None:
     return list(dict.fromkeys(out))
 
 
+def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
+    """The break of ``t``, looked for in the notes, links and sources at the same place."""
+    design = {"arrivals": "its", "density": "rd"}.get(t.design, t.design)
+    if design not in ("its", "rd", "did", "policy", "waves") or t.kind == "pile":
+        return []
+    group = None if t.group is None else table[t.group].source
+    keys = tuple(v.key for v in table.records if v.source != group)
+    if not keys:
+        return []
+    job = Job(design, t.running, keys, t.group, t.unit, t.cutoff, "notes")
+    return [a for a in run_job(table, job, rng, replicas=199) if a.kind == t.kind]
+
+
 def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked) -> list[Finding]:
     """Examine the best few variables of every event; one finding leads each event.
 
@@ -684,7 +700,10 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
     tasks = [("examine", t, g, bool(_schedules(rel, e)))
              for (e, t), g in zip(picks, rng.spawn(len(picks)))]
-    done = []
+    done, noted = [], {}
+    for (e, t), g in zip(picks, rng.spawn(len(picks)) if table.records else ()):
+        if (id(e), t.kind) not in noted:
+            noted[id(e), t.kind] = _notes_there(table, t, g)
     for (e, t), result in zip(picks, _map(table, tasks, workers)):
         if isinstance(result, str):
             notes.append(f"could not check {t.target} along {t.running}: {result}")
@@ -702,7 +721,15 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
                 rule = replace(rule, passed=False, detail=(
                     "other kinds of rows begin at this value, and nothing says why: that is how "
                     "the table is made up, and no response to anything"))
+            if t.design == "rd" and t.kind == "kink" and why is None:
+                rule = replace(rule, passed=False, detail=CURVED)
             result.add(lucky)
+            filled = t.target in table and table[t.target].transform == "reported"
+            if filled:
+                result.add(FILLED_IN)
+            if seen := noted.get((id(e), t.kind)):
+                result.add(kept_alike([a.target for a in seen], [a.p_value for a in seen], filled,
+                                      table[t.running].kind == "time"))
             if t.design in ("rd", "density"):
                 result.add(rule, first=True)
             firm = min((m for m in e.members if m.target != t.target and m.p_sharp <= SETTLED),

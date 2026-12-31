@@ -78,6 +78,7 @@ from natex.words import MINUS, any_of, capitalized, format_number, value_text
 GRADES = ("strong", "moderate", "weak")
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE = "clear after the search", "known rule"
+KEPT, FILLED = "table kept alike", "the world, not the table"
 # columns whose values are names, which need no "country = " in front of them
 NAMED = {
     "agency", "bank", "brand", "categorization", "category", "city", "company", "continent",
@@ -432,6 +433,37 @@ def after_search(t: Test) -> Check:
                  f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
 
 
+def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool) -> Check:
+    """Do notes, links and sources change at the same place? An event in the world leaves them
+    alone, but not a person who begins to fill in the table in another way.
+
+    ``p``: one p-value per variable in ``notes``. ``filled``: the outcome itself is that a cell
+    is filled in. Then nothing is left of it."""
+    seen = [(q, k) for q, k in zip(p, notes) if np.isfinite(q)]
+    changed = [k for q, k in sorted(seen) if q * len(seen) <= 0.05]
+    some = ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
+    where = "from then on" if dated else "from there on"
+    return replace(_verdict(
+        KEPT, float(len(seen)) if seen else None, not changed,
+        f"notes, links and sources do not change there ({len(seen)} looked at: "
+        f"{', '.join(k for _, k in seen[:4])}{' ...' if len(seen) > 4 else ''})",
+        f"what the table says about its own rows changes there too ({some}): it was probably "
+        f"filled in differently {where}",
+        "too few rows with notes, links or sources to see whether the table was kept alike",
+    ), decisive=filled)
+
+
+FILLED_IN = Check(FILLED, None, "that a cell is filled in can say something about the world, or "
+                  "only about the people who kept the table: look up how they did it", needed=True)
+CURVED = ("nothing in this table says why the trend should change at this value, and most curves "
+          "bend somewhere: look for a law, a limit or a rule there")
+
+
+def refuted(f: Finding) -> bool:
+    """Did a check that decides on its own speak against it?"""
+    return any(c.decisive and c.passed is False for c in f.checks)
+
+
 def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check]:
     """The warning that an outcome with a few values follows from the running variable itself:
     a household of a 65-year-old cannot have fewer than one member of 65 or older."""
@@ -678,7 +710,7 @@ def season_words(every: str | None) -> str:
 def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: float,
               rng: np.random.Generator) -> str:
     """Categories in which nothing happens at the cutoff are a comparison group: name them."""
-    columns = [k for k in table.categories if k not in (r.source, v.source)]
+    columns = [k for k in table.categories if k not in (r.source, v.source, *table.about)]
     best = None
     for k in columns:
         m = movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, serial=False)
