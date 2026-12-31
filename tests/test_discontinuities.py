@@ -170,6 +170,39 @@ def test_ten_rows_of_one_firm_are_one_firm(ids, tmp_path):
         assert look(df, tmp_path).status not in USABLE
 
 
+def test_a_rule_for_firms_with_ten_rows_each_raises_no_doubt(tmp_path):
+    """Ten nearly equal sizes, then a step to the next firm: that is no gap at the cutoff."""
+    usable = 0
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        size = rng.normal(100, 15, 80)
+        usable += look(pd.DataFrame({
+            "firm": np.repeat([f"f{i}" for i in range(80)], 10),
+            "size": np.repeat(size, 10) + rng.normal(0, 0.1, 800),
+            "audited": np.repeat(size >= 105, 10).astype(int),
+            "profit": np.repeat(rng.normal(size=80), 10) + rng.normal(size=800)}),
+            tmp_path).status in USABLE
+    assert usable >= 7
+
+
+@pytest.mark.parametrize("n, draw", [
+    (24, lambda rng: rng.uniform(size=24)), (40, lambda rng: rng.normal(size=40)),
+    (100, lambda rng: -rng.lognormal(0, 0.5, 100)),
+], ids=["tiny", "normal", "skewed"])
+def test_an_effect_that_just_separates_the_arms_is_no_design(n, draw, tmp_path):
+    """The two groups touch, so there was no empty stretch between them, and in every second
+    small trial the result passed for a running variable with a perfect rule."""
+    fooled = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        arm, y = rng.permutation(np.arange(n) % 2), draw(rng)
+        effect = 1.1 * (y[arm == 0].max() - y[arm == 1].min())
+        fooled += look(pd.DataFrame({"arm": arm, "weight": (y + effect * arm).round(3),
+                                     "age": rng.normal(40, 9, n).round(1)}),
+                       tmp_path).status in USABLE
+    assert fooled <= 2
+
+
 # -- real designs are found and named -------------------------------------------------------
 
 
@@ -402,6 +435,26 @@ def test_two_variables_that_both_decide_the_treatment_leave_the_question_open(tm
     assert found.status == "credible" and "gpa is" in found.reason
     others = [d for d in found.diagnostics["designs"] if d["where"].startswith("gpa")]
     assert [d["status"] for d in others] == ["null"]
+
+
+@pytest.mark.parametrize("second", ["birth_year", "age_group"])
+def test_one_measure_in_two_columns_is_no_rival_of_itself(tmp_path, second):
+    """Everybody was asked in the course of 2018, so an age tells the year of birth up to one
+    year. "Pension jumps at age = 65, but age may be a result of pension: birth_year = 1953
+    decides pension just as completely" is not a doubt about the age."""
+    rng = np.random.default_rng(0)
+    born, asked = rng.uniform(1935, 1990, 1500), rng.uniform(2018, 2019, 1500)
+    age = np.floor(asked - born)
+    pension = (age >= 65) * 1
+    df = pd.DataFrame({"age": age, "pension": pension,
+                       "birth_year": np.floor(born), "age_group": np.floor(age / 5),
+                       "health": 3 * pension - 0.05 * age + rng.normal(size=1500)})
+    found = look(df[["age", second, "pension", "health"]], tmp_path)
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("pension jumps at age = 65 ")
+    assert 2.5 < found.key_numbers["effect"] < 3.5
+    others = [d for d in found.diagnostics["designs"] if d["running"] == [second]]
+    assert all("is the boundary at age = 65 once more" in d["reason"] for d in others)
 
 
 def test_the_order_of_the_rows_changes_nothing(tmp_path):
@@ -740,8 +793,9 @@ def test_a_column_for_one_year_is_no_treatment(tmp_path):
     for column, found in (("y96", look(df, tmp_path)),
                           ("y94", look(df, tmp_path, treatment="y94"))):
         assert found.status == "inconclusive" and found.reason == (
-            f"nothing could be tested: {column}: the same for all rows at the same year, so only "
-            "the time decides it; the search over time (natex sweep) covers this")
+            f"nothing could be tested: {column}: the same for all rows at the same year, so "
+            "nothing that differs between them decides it; the search over time (natex sweep) "
+            "covers this")
     df["grant"] = (df["spending"] < 48) * 1
     found = look(df, tmp_path)
     assert found.reason.startswith("grant drops at spending = 48 ")

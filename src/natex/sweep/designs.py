@@ -41,7 +41,7 @@ from natex.sweep.breaks import (
 )
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw, schedule
-from natex.sweep.did import adoption_effect, group_break, two_periods
+from natex.sweep.did import adoption_effect, group_break, independent_rows, two_periods
 from natex.sweep.season import cycles_of, seasonal
 
 KINDS = ("jump", "kink")
@@ -598,8 +598,10 @@ def run_job(
         g = table[job.group].values
         for key in job.targets:
             y = table.along(r.key, key, job.group).values
+            independent = table.dependent(r.key, key) is None and all(
+                independent_rows(x, y, places, g) for places in table.units.values())
             result = group_break(x, y, g, rng, replicas=replicas, at=job.at,
-                                 independent=table.dependent(r.key, key) is None)
+                                 independent=independent)
             for t in result.tests.values():
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
                     s = result.series  # date the group's own rows, common movement removed

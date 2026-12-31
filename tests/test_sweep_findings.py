@@ -57,6 +57,38 @@ def test_a_clean_discontinuity_is_graded_strong_and_described_in_plain_words():
     assert f.assumption.startswith("This is causal if")
 
 
+def test_people_born_before_and_after_a_day_are_compared_with_each_other():
+    """"A drop in health in Jun 1955; there is no comparison group" said that something
+    happened in 1955. The health was measured in 2018, and the day of birth divides people."""
+    rng = np.random.default_rng(0)
+    born = rng.uniform(0, 55, 1500)
+    df = pd.DataFrame({
+        "date_of_birth": (pd.Timestamp("1935-01-01") + pd.to_timedelta(born * 365.25, "D")),
+        "health": 90 - 0.3 * born - 8 * (born >= 20.5) + rng.normal(0, 6, 1500)})
+    _, _, f = _find(df, design="its", target="health", running="date_of_birth")
+    assert f.headline.startswith("A drop in health at date_of_birth = ")
+    assert "just below" in f.sentence and "would otherwise be alike" in f.assumption
+    assert f.grade == "strong" and "sorting" in {c.name for c in f.checks}
+    _, _, f = _find(df.rename(columns={"date_of_birth": "date"}), design="its", target="health",
+                    running="date")
+    assert " in " in f.headline and "no comparison group" in f.assumption and f.grade != "strong"
+
+
+def test_a_school_law_of_one_region_is_told_by_year_of_birth():
+    """The children born from 1958 on stayed longer at school. Nothing happened in 1958."""
+    rng = np.random.default_rng(1)
+    born, region = rng.integers(1940, 1976, 3000), rng.choice(list("ABCDEF"), 3000)
+    df = pd.DataFrame({
+        "birth_year": born, "region": region,
+        "schooling": 9 + 0.05 * (born - 1940) + 1.5 * ((region == "B") & (born >= 1958))
+        + rng.normal(0, 1.5, 3000)})
+    _, _, f = _find(df, design="did", target="schooling", running="birth_year",
+                    group="region = B")
+    assert f.headline == ("A jump in schooling for region = B at birth_year = 1958, but not for "
+                          "the others")
+    assert f.sentence.startswith("From birth_year = 1958 on, the average of schooling")
+
+
 def test_an_effect_that_lives_in_one_group_is_not_strong():
     df = _grants(tau=0.0)
     df["income"] += 24.0 * ((df.score >= 60) & (df.school == "a"))

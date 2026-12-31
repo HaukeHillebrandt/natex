@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from natex.data.parse import are_dates, counts_rows, is_code
 from natex.sweep.columns import ColumnTable, Variable
@@ -59,6 +60,18 @@ def copies(variables: list[Variable]) -> dict[str, str]:
         else:
             out[v.key] = out.get(finer.key, finer.key)
     return out
+
+
+def one_measure(x: np.ndarray, y: np.ndarray, above: np.ndarray) -> bool:
+    """Do two numbers put the rows in the same order on both sides of a cutoff, like an age
+    and a year of birth? A result of the treatment tells the two sides apart and little more."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    alike = []
+    for side in (ok & above, ok & ~above):
+        if side.sum() < 10 or np.ptp(x[side]) == 0 or np.ptp(y[side]) == 0:
+            return False
+        alike.append(float(stats.spearmanr(x[side], y[side])[0]))
+    return min(alike) > 0.9 or max(alike) < -0.9
 
 
 def determined(
