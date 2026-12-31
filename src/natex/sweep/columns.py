@@ -318,9 +318,10 @@ class ColumnTable:
         labels = self.labels(column)
         known = np.isin(labels.astype(str), [*inside, *outside])
         flag = np.where(known, np.isin(labels.astype(str), inside).astype(float), np.nan)
-        for v in self.variables:  # all cells that name Industry are the column "= Industry"
-            if v.source == column and v.transform == "level" and np.array_equal(
-                    v.values[known], flag[known]):
+        # all cells that name Industry are the column "= Industry", and two towns may be the East
+        for v in sorted(self.variables, key=lambda v: v.source != column):
+            if (v.transform == "level" or len(inside) > 1 and v.transform == "flag") and (
+                    v.source not in self.about) and np.array_equal(v.values[known], flag[known]):
                 return v
         return self._made(Variable(named, column, "binary", flag, "level"))
 

@@ -35,6 +35,7 @@ from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import (
+    MORE_CALENDARS,
     NATURAL,
     ROWS,
     Job,
@@ -45,6 +46,7 @@ from natex.sweep.designs import (
     count_tests,
     counts,
     natural,
+    rows_at,
     values_once,
     without_season,
 )
@@ -60,6 +62,7 @@ from natex.sweep.did import (
     movers,
     two_periods,
 )
+from natex.sweep.feasts import FEASTS, Moved, around, calendars, course, days_of
 from natex.sweep.local import (
     LocalFit,
     Placebo,
@@ -76,7 +79,7 @@ from natex.sweep.local import (
     with_control,
 )
 from natex.sweep.trial import Arms, Contrast, compare, without_one
-from natex.words import MINUS, any_of, apart, capitalized, format_number, value_text
+from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
 
 GRADES = ("strong", "moderate", "weak")
 NONE = "none"  # what is printed in place of a grade when the answer is no
@@ -601,7 +604,8 @@ def _despite(t: Test, what: str) -> str:
         return "belongs to this question alone"
     often = f"comes up in about {t.p_value:.0%} of all draws"
     why = {"policy": f"when other units get the switch at random, a change as large {often}",
-           "trial": f"when the lot is drawn again, a difference as large {often}"}.get(
+           "trial": f"when the lot is drawn again, a difference as large {often}",
+           "feast": f"when the feast is moved to other days, a change as large {often}"}.get(
         t.design, "a smooth curve describes the data as well")
     if what == "pile":
         why = "chance, or a habit to round, makes piles as clear as this one"
@@ -1020,6 +1024,8 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
         return _waves(table, test)
     if test.design == "trial":
         return _trial(table, test, rng)
+    if test.design == "feast":
+        return _feast(table, test, r, rng)
     if test.design == "within":
         return _within(table, test, rng, rule)
     if test.kind == "pile":
@@ -1457,6 +1463,97 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                              "widths": width.estimates, "edges": edges, "counts": z,
                              "season": season, "pace": (step * _in_one_step(fit.lines[0][0]), per),
                              "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+
+
+def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+    """The days of a feast against the days beside them and the same days of other years."""
+    feast, day = next(f for f in FEASTS if f.name == t.label), days_of(r)
+    v = table[t.target] if t.target in table else None
+    values, keep = rows_at(table, t.target, t.group)
+    when = calendars(feast, day, rng, MORE_CALENDARS)
+    m = around(day, when, values=values, keep=keep)
+    e = Effect(m.estimate, m.se, (m.estimate - 1.96 * m.se, m.estimate + 1.96 * m.se), m.left,
+               m.right)
+    rows, up, k = table.rows_are, e.estimate > 0, m.elsewhere.size
+    group = t.group if v is not None else None if keep is None else t.target.removeprefix(
+        f"{ROWS}: ")
+
+    checks = [
+        Check(RULE, True, "the moon sets the date: nobody chose it because of anything that this "
+              "table shows", needed=True),
+        _verdict("placebo calendars", m.p_value, m.p_value <= 0.10,
+                 f"larger than on nearly all other days: {k:,} times the feast was moved, and its "
+                 f"dates changed places between the years (p = {m.p_value:.2g})",
+                 f"changes of this size also appear when the feast is moved to other days (p = "
+                 f"{m.p_value:.2g})", "too few rows"),
+        _verdict("same days without it", m.without, abs(m.without) <= abs(m.size) / 2,
+                 "in years in which the feast is elsewhere, these days are much like those beside "
+                 "them", "in years in which the feast is elsewhere, these days are no usual ones "
+                 "either: that much was taken off, but it is a large part",
+                 "too few rows on these days in other years"),
+        _each_year(m),
+    ]
+    calm = None
+    if keep is not None:
+        rest = around(day, when, values=values, keep=table[group].values == 0)
+        calm = not (rest.p_value <= 0.01 and _over(rest.size, m.size) > 0.5)
+        checks.append(_verdict(
+            "others stay calm", rest.p_value, calm,
+            f"among all other {rows} the change is less than half as large, or none",
+            f"among all other {rows} the same happens on these days",
+            f"too few other {rows} on these days"))
+    if v is None:
+        much = _over(m.size, m.capped)
+        checks.append(_verdict(
+            "no single day", much, 1 / 2 <= much <= 2,
+            "about the same if days with very many rows count for less",
+            "the size depends on a few days with very many rows",
+            "no day has more rows than others"))
+    checks.append(_size(e.ci))
+    told, whom = _told(v, e), "" if group is None else f" with {group}"
+    span = f"In the {feast.days} days from {feast.begin} on"
+    if v is None:
+        n = m.n[1]
+        headline = _title(t, f"The number of {rows}{whom} {'rises' if up else 'falls'} "
+                          f"{feast.when}", f"change in the number of {rows}{whom} {feast.when}")
+        seen = (f"{span} there {'is' if n == 1 else 'are'} {n:,} {one_of(rows) if n == 1 else rows}"
+                f"{whom} in all")
+    else:
+        there = f"in {_the(v, rows)}{'' if group is None else f' for {who(table[group])}'}"
+        headline = _title(t, f"A {_jump(e, told)} {there} {feast.when}",
+                          f"change {there} {feast.when}")
+        seen = f"{span}, {_average(v, rows)}{'' if group is None else f' for {group}'} is {told.right}"
+    basis = f"the {2 * feast.beside} days around them and the same days of other years"
+    sentence = _answer(
+        t, e, told, f"{seen} instead of {told.the_left} that {basis} imply{told.both}.",
+        f"{seen}, and {basis} imply {told.left}", "change")
+    years = m.years[m.told]
+    sentence += (f" The feast came {years.size} times with {rows}{whom} around it, from "
+                 f"{years.min()} to {years.max()}.")
+    evidence = {"placebo": m.elsewhere, "feast": (feast, m, course(
+        day, when, values=values, keep=keep))}
+    return Finding(
+        t, e, checks, grade_of(checks, comparison=True), headline, sentence,
+        f"{CAUSAL} nothing else follows the same calendar. These days move through the year with "
+        "the moon, and whole weeks are compared, so neither the season nor the weekday explains "
+        "it.",
+        evidence=evidence if v is not None else {**evidence, "counts": np.array(m.n)})
+
+
+def _each_year(m: Moved) -> Check:
+    """Does it happen again and again, or was it one year?"""
+    change, w = (m.own - m.same)[m.told] * np.sign(m.estimate), m.weight[m.told]
+    if change.size < 3:
+        return Check("year after year", None, "too few years with rows on these days")
+    alone = (np.sum(w * change) - w * change) / np.maximum(w.sum() - w, 1e-12)
+    left = _over(float(alone.min()), float(np.average(change, weights=w)))
+    # a year with two rows on these days says little either way
+    like, unlike = (float(np.sum(w * np.clip(s * change, 0, None))) for s in (1, -1))
+    steady = like >= 3 * unlike
+    return Check("year after year", steady and left > 0.4,
+                 "some years go the other way, and they count for more than a third of the others"
+                 if not steady else "most of the years show it, and it remains without any one of "
+                 "them" if left > 0.4 else f"mostly gone without {m.years[m.told][alone.argmin()]}")
 
 
 COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special

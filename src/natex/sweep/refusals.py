@@ -30,6 +30,8 @@ from natex.sweep.designs import (
     failed_tests,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
+from natex.sweep.feasts import FEASTS
+from natex.sweep.feasts import FEWEST as FEWEST_FEASTS
 from natex.sweep.findings import (
     _is_time,
     _later,
@@ -56,6 +58,7 @@ NEEDS = {
     "policy": "a date and a yes/no column that switches on for some units and not for others",
     "waves": "two periods and a yes/no column that says who is in the group",
     "trial": "a column that somebody set, named with --assigned",
+    "feast": f"a date that knows the day, over {FEWEST_FEASTS} years or more",
 }
 
 
@@ -192,6 +195,8 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
         return "policy reads its dates from the column that switches, so ask without a date"
     if d in ("waves", "trial"):
         return f"{d} compares two settings and knows no place, so ask without one"
+    if d == "feast":
+        return "the moon sets the dates of the feasts, so ask without one"
     if d in COUNTS and (table.series is not None or table.cells):
         what = "step of one series" if table.series is not None else "cell of a cross table"
         return f"every row is one {what}, so there is nothing to count"
@@ -262,6 +267,8 @@ def _question(table: ColumnTable, t: Test, target: str | None, group: str | None
         return f"{what} from {t.running}"
     if t.design == "waves":
         return f"{what}{mine} {_later(r, _is_time(table, r))}"
+    if t.design == "feast":
+        return f"{what}{mine} {next(f.when for f in FEASTS if f.name == t.label)}"
     return f"{what}{mine} along {r.key}"
 
 

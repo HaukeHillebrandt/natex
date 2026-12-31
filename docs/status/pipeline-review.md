@@ -19,15 +19,18 @@ changed at a place, rarely *why*.
 
 ## The idea was narrower than the goal
 
-| Source | Question it answers | What it leaves to the user |
+| Source | Question it answers | What the user has to name |
 |---|---|---|
-| LoRD3 (Herlands et al., KDD 2018) | Where does this treatment jump along these variables? | which column is the treatment, the running variable, the outcome |
-| SuDDDS (Herlands, thesis) | In which part of the panel does this treatment start, and when? | the same, and the unit |
-| DEE (Jakubowski et al., JMLR 2023) | How wrong is a plain comparison, judged by many local jumps? | a treatment with many real jumps |
+| LoRD3 (Herlands et al., KDD 2018) | Where does this treatment jump, along any measured column or several of them together? | the treatment; for an effect also the outcome, and that the outcome influences no other column |
+| SuDDDS (Herlands, thesis, CMU 2020) | In which group does this treatment jump, and when? | the treatment, the time, and the columns that may describe a group; for an effect also the outcome. The method finds the group, the date, the window and the comparison group |
+| DEE (Jakubowski et al., JMLR 2023) | What does a treatment do for everybody, judged by all the places where it jumps? | the treatment, the outcome, and the columns to search |
 | The goal of natex | Where in this table does anything change that has a cause? | nothing |
 
-The three methods search over *places* for one question that a researcher has already asked.
-Version 0.3 wrapped them in a loop over columns. Three things were missing for the goal:
+The three methods search over *places* for one column that a researcher has named. The thesis
+already points further: SuDDDS was used on a plain count, and found an event that the table does
+not record (section 6.4.4). What was missing is to try every column in this way and to count the
+tries. Version 0.3 wrapped the methods in a loop over columns. Three things were missing for the
+goal:
 
 1. **Effects without a treatment column.** Most tables do not record the rule. They show
    deaths that jump at 21, or sales that collapse in one state. Kinks, bunching, breaks in a

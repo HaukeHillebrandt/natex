@@ -246,7 +246,7 @@ def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
 def _one_break_per_series(hits: list[Test], known: list[Test]) -> tuple[list[Test], int]:
     """Keep the clearest break of every series: a jump also looks a bit like a bend nearby."""
     def series(t: Test):
-        return t.running, t.group, t.target
+        return t.running, t.group, t.target, t.label if t.design == "feast" else None
 
     seen, kept, shadows = {series(t) for t in known}, [], 0
     placed = {series(t): t for t in known}
@@ -272,7 +272,9 @@ def _near(a: Test, b: Test) -> bool:
 
 
 def _same_place(a: Test, b: Test) -> bool:
-    return _near(a, b) and (a.design, a.running, a.group) == (b.design, b.running, b.group)
+    """All that happens at a feast is one story, whichever group of rows tells it."""
+    return _near(a, b) and (a.design, a.running) == (b.design, b.running) and (
+        a.group == b.group or a.design == "feast")
 
 
 def _same_break(a: Test, b: Test) -> bool:
@@ -308,6 +310,10 @@ def _events(hits: list[Test], known: Sequence[Event] = ()) -> list[Event]:
         else:
             home.members.append(t)
     return events
+
+
+def _of_all_rows(t: Test) -> bool:
+    return t.group is None and not t.target.startswith(f"{ROWS}: ")
 
 
 def _question(t: Test) -> tuple:
@@ -843,11 +849,13 @@ def sweep(
     signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: t.design if t.design in ("policy", "trial") else "search", level)
+                       lambda t: t.design if t.design in ("policy", "trial") else "search" if
+                       t.design != "feast" else f"feast, {t.target in table}", level)
     if fdr >= 1:  # every answer is wanted, also why there is none
         searched = [explained(table, t) for t in searched]
-    notes += no_answers(table, [*named, *(searched if fdr >= 1 else [])], targets, groups,
-                        designs)
+    notes += no_answers(table, [*named, *(
+        t for t in searched if fdr >= 1 and (designs or t.design != "feast"))], targets, groups,
+        designs)
 
     def held(tests: list[Test]) -> list[Test]:
         off = _elsewhere(tests, searched)
@@ -879,7 +887,8 @@ def sweep(
         events = sorted(events, key=lambda e: e.lead.p_value)[:max_findings]
     quiet = _answers_of_no(
         table, [*ruled, *[t for t in named if t.design != "within" or groups or designs], *signs,
-                *searched], events, max_findings, rng) if fdr >= 1 else []
+                *(t for t in searched if groups or t.design != "feast" or _of_all_rows(t))],
+        events, max_findings, rng) if fdr >= 1 else []
     for e in quiet:
         e.rule = rule_at(e.lead) if any(t is e.lead for t in ruled) else ()
         e.given = e.lead.label if any(t is e.lead for t in named) else ""

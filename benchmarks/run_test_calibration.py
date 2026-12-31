@@ -2,7 +2,9 @@
 
 Experiments (`natex sweep --assigned`), in six kinds of tables that are hard for a plain t-test:
 very few pairs, whole villages with one setting, rare events, very skewed amounts, and sites with
-unequal shares of treated rows. And rules that are in force for a while, in three kinds of panels.
+unequal shares of treated rows. Rules that are in force for a while, in three kinds of panels. The
+search for units that change together, in five (a quarter of the tables: it is slower). And feasts
+whose date moves, in three kinds of dated rows.
 Usage: uv run python benchmarks/run_test_calibration.py [tables per kind, default 2000]
 """
 
@@ -12,12 +14,18 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from natex.sweep.did import adoption_effect
+from natex.sweep.feasts import FEASTS, around, calendars
+from natex.sweep.subset import subset_break
 from natex.sweep.trial import compare
 
 RULES = ("a rule for a while, independent years", "a rule for a while, years that carry on",
          "a rule for a while, outliers")
+TOGETHER = ("units, independent years", "units, years that carry on", "units, random walks",
+            "units, three noisy years", "units, each with a jump at its own date")
+MOONS = ("a feast, one row in two days", "a feast, rows that come in lots",
+         "a feast, ever more rows")
 CASES = ("6 pairs", "15 pairs", "12 villages of 30", "rare events (1%)",
-         "very skewed, 15 of 60", "3 sites, unequal shares", *RULES)
+         "very skewed, 15 of 60", "3 sites, unequal shares", *RULES, *TOGETHER, *MOONS)
 
 
 def for_a_while(case: str, rng: np.random.Generator) -> float:
@@ -38,9 +46,43 @@ def for_a_while(case: str, rng: np.random.Generator) -> float:
                            spells=True).p_value
 
 
+def together(case: str, rng: np.random.Generator) -> float:
+    """16 units over 20 years. Is there a group of them that leaves the others at some date?"""
+    units, periods = 16, 20
+    y = rng.normal(size=(units, periods))
+    if case == TOGETHER[1]:
+        for t in range(1, periods):
+            y[:, t] = 0.8 * y[:, t - 1] + 0.6 * y[:, t]
+    elif case == TOGETHER[2]:
+        y = y.cumsum(axis=1)
+    elif case == TOGETHER[3]:
+        y[:, 10:13] *= 4
+    elif case == TOGETHER[4]:
+        date = rng.integers(3, periods - 3, (units, 1))
+        y += 4 * (np.arange(periods) >= date) * (rng.random((units, 1)) < 0.5)
+    y += rng.normal(0, 3, (units, 1)) + rng.normal(0, 0.5, (1, periods)).cumsum()
+    unit, period = np.indices(y.shape)
+    return subset_break(period.ravel().astype(float), y.ravel(), unit.ravel(), rng).p_value
+
+
+def feast(case: str, rng: np.random.Generator) -> float:
+    """Dated rows over 13 years. Do they get more or fewer at one of four feasts?"""
+    day = np.arange(16071, 20819)  # 2014 to 2026
+    rate = np.linspace(0.2, 0.8, day.size) if case == MOONS[0] else (
+        np.linspace(0.2, 0.8, day.size) if case == MOONS[1] else np.geomspace(0.05, 20, day.size))
+    n = rng.poisson(rate)
+    if case == MOONS[1]:  # three on an average day with rows, and now and then forty
+        n = np.array([rng.geometric(1 / 3, k).sum() for k in n]) + 40 * (
+            rng.random(day.size) < 0.002)
+    rows = np.repeat(day, n).astype(float)
+    when = calendars(FEASTS[int(rng.integers(len(FEASTS)))], rows, rng, 299)
+    return around(rows, when).p_value
+
+
 def p_value(case: str, rng: np.random.Generator) -> float:
-    if case in RULES:
-        return for_a_while(case, rng)
+    for cases, test in ((RULES, for_a_while), (TOGETHER, together), (MOONS, feast)):
+        if case in cases:
+            return test(case, rng)
     block = cluster = None
     if case in ("15 pairs", "6 pairs"):
         k = 15 if case == "15 pairs" else 6
@@ -73,9 +115,11 @@ if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 2000
     got: dict[str, list[float]] = {}
     with ProcessPoolExecutor(2) as pool:
-        for case, p in pool.map(run, [(c, s, n // 4) for c in CASES for s in range(4)]):
+        for case, p in pool.map(run, [(c, s, n // (16 if c in TOGETHER else 4)) for c in CASES
+                                      for s in range(4)]):
             got.setdefault(case, []).extend(p)
-    print("| Tables without an effect | p ≤ .05 | p ≤ .01 |\n|---|---|---|")
+    print("| Tables without an effect | tables | p ≤ .05 | p ≤ .01 |\n|---|---|---|---|")
     for case, p in got.items():  # a question without an answer is no false alarm
         q = np.nan_to_num(np.array(p), nan=1.0)
-        print(f"| {case} | {100 * (q <= 0.05).mean():.1f}% | {100 * (q <= 0.01).mean():.1f}% |")
+        print(f"| {case} | {q.size:,} | {100 * (q <= 0.05).mean():.1f}% | "
+              f"{100 * (q <= 0.01).mean():.1f}% |")

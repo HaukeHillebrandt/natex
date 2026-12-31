@@ -4,7 +4,7 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Six more contain one planted break that the
+every finding there is a false alarm. Eight more contain one planted break that the
 sweep has to find without being told anything.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -170,6 +171,36 @@ def _adopters(rng):
     return _panel(rng, adopt=12, effect=1.2)
 
 
+ALLIES = {"area 3", "area 7", "area 11", "area 14"}
+
+
+def _allies(rng, units=16, periods=20):
+    """Four areas change together in one year. No column says which, or that they belong together."""
+    common = np.cumsum(rng.normal(0, 0.5, periods))
+    rows = []
+    for i in range(units):
+        name = f"area {i + 1}"
+        base = rng.normal(0, 3) + common + rng.normal(size=periods)
+        base[11:] += 3 * (name in ALLIES)
+        rows.append(pd.DataFrame({
+            "area": name, "year": 2000 + np.arange(periods), "rate": np.round(50 + base, 2),
+            "jobs": np.round(100 + rng.normal(0, 5) + 3 * _ar(rng, periods, 0.6), 1)}))
+    return pd.concat(rows, ignore_index=True)
+
+
+NEW_YEARS = ("2012-01-23", "2013-02-10", "2014-01-31", "2015-02-19", "2016-02-08", "2017-01-28",
+             "2018-02-16", "2019-02-05", "2020-01-25")
+
+
+def _holiday(rng):
+    """One of three kinds of sales nearly stops in the week of the Chinese New Year."""
+    df = _records(rng, 4000)
+    since = df["day"].to_numpy()[:, None] - pd.to_datetime(list(NEW_YEARS)).to_numpy()
+    days = since.astype("timedelta64[D]").astype(int)
+    week = ((days >= 0) & (days < 7)).any(axis=1)
+    return df[~(week & (df["kind"] == "B") & (rng.random(len(df)) < 0.85))].reset_index(drop=True)
+
+
 def _tax_notch(rng):
     df = _survey(rng, 2500)
     x = df["income"].to_numpy(float)
@@ -208,11 +239,18 @@ WORLDS = {
     "threshold": World(_tax_notch, "60% of the people just above 40,000 report just below",
                        lambda f, c: f.test.design == "density" and "income" in f.test.running
                        and abs(c / 40_000 - 1) < 0.04),
+    "allies": World(_allies, "4 of 16 areas rise together by 3 SD, no column says which",
+                    lambda f, c: "rate" in f.test.target and abs(c - 2011) <= 1
+                    and set(re.findall(r"area \d+", f.test.group or "")) == ALLIES),
+    "moving holiday": World(
+        _holiday, "4,000 dated sales, one of three kinds stops at the Chinese New Year",
+        lambda f, c: f.test.label == "Chinese New Year" and f.test.target.endswith("kind = B")),
 }
 
 
 # the tables of a world depend on its place here: new worlds go last and leave the others alone
-PLACES = [*sorted(WORLDS.keys() - {"rule for one region"}), "rule for one region"]
+LATER = ("rule for one region", "allies", "moving holiday")
+PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 
 def _cutoff(out: SweepResult, f: Finding) -> float:

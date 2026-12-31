@@ -399,7 +399,7 @@ def sweep(
     ),
     design: list[str] = typer.Option(
         None, "--design", help="only these: rd, within, its, did, policy, waves, density, "
-        "arrivals, trial (repeatable)"
+        "arrivals, trial, feast (repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),
@@ -414,7 +414,8 @@ def sweep(
     kink, interrupted time series), for all rows, inside each group (a rule of one
     region) and for each group against the others (difference-in-differences),
     policy columns that switch on, jumps in
-    the number of rows, and rows that pile up at a round value (bunching).
+    the number of rows, rows that pile up at a round value (bunching), and what
+    happens at feasts whose date moves every year (Easter, Ramadan, Diwali, Chinese New Year).
     Writes OUT/report.html, which opens with the figures.
     """
     known = _parse_known_cutoffs(at)

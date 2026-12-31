@@ -54,7 +54,7 @@ from natex.sweep.findings import (
     step_name,
     who,
 )
-from natex.words import tick_text
+from natex.words import one_of, tick_text
 
 DPI = 200
 DESIGN_NAMES = {
@@ -69,6 +69,7 @@ DESIGN_NAMES = {
     ("density", "jump"): "Jump in the density", ("density", "pile"): "Bunching",
     ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
+    ("feast", "jump"): "A feast whose date moves",
 }
 
 
@@ -227,7 +228,7 @@ def lead_figure(
     """The one picture that shows the effect."""
     plt = mpl()
     draw = {"did": _draw_did, "policy": _draw_policy, "waves": _draw_waves,
-            "trial": _draw_trial, "density": _draw_counts,
+            "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts}.get(f.test.design, _draw_along)
     draw = _draw_pile if f.test.kind == "pile" else draw
     with plt.rc_context(STYLE):
@@ -660,6 +661,62 @@ def _draw_trial(plt, table, f: Finding):
     return fig
 
 
+def _draw_feast(plt, table, f: Finding):
+    """Day by day around a feast, all years together, and every year by itself."""
+    from matplotlib.ticker import MaxNLocator
+
+    t, (feast, m, c) = f.test, f.evidence["feast"]
+    v, rows = table[t.target] if t.target in table else None, table.rows_are
+    n = f"{m.n[1]:,} {one_of(rows) if m.n[1] == 1 else rows}"
+    fig, (ax, side) = canvas(plt, f.headline, f"{_design(f)} · {m.told.sum()} years · {n} on the "
+                             f"days of the feast, {m.n[0]:,} on the days beside them")
+    on = (c.day >= 0) & (c.day < feast.days)
+    ax.axvspan(-0.5, feast.days - 0.5, color=SIDES[1], alpha=0.08, linewidth=0)
+    above_the_plot(ax, feast.days / 2 - 0.5, feast.name)
+    for days, color in ((~on, SIDES[0]), (on, SIDES[1])):
+        if v is None:
+            ax.bar(c.day[days], c.seen[days], width=0.82, color=color, alpha=0.55, linewidth=0)
+        else:
+            dots(ax, c.day[days], c.seen[days], color, 40)
+    ax.plot(c.day, c.usual, color=INK, linewidth=1.8, dashes=(3, 2), zorder=4,
+            label="the same days in years without it")
+    if v is not None:
+        ax.set_ylim(*limits(np.r_[c.seen, c.usual], c.seen, c.usual, share=v.kind == "binary"))
+    ax.set_xticks(np.arange(-feast.beside, feast.days + feast.beside + 1, 7))
+    ax.set_xlim(-feast.beside - 0.7, feast.days + feast.beside - 0.3)
+    ax.set_xlabel(f"days since {feast.begin}")
+    ax.grid(True, axis="y")
+    ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
+              labelcolor=INK)
+    if v is None:  # how many there were each year, and how many the days beside let one expect
+        few = c.seen.max() < 10
+        format_axis(ax.yaxis, None, f"number of {rows} per day, all years together")
+        there = m.own * m.weight
+        each = [(m.weight - there) * m.same / (1 - m.same), there]
+        title = f"Number of {rows}, every year"
+    else:
+        few = False
+        value_axis(ax.yaxis, v, rows)
+        if v.kind != "binary":  # see ``course``
+            ax.set_ylabel(f"{ax.get_ylabel()}\n(every year at the same level)")
+        each = [np.where(np.isfinite(m.own), x, np.nan) for x in (m.same, m.own)]
+        title = "Difference to the days beside"
+    weight = np.ones(m.own.size) if v is None else m.weight
+    raincloud(side, [x[m.told] for x in each], labels=("these days\nwithout it", "at the feast"),
+              marks=[float(np.average(x[m.told], weights=weight[m.told])) for x in each],
+              bounds=(0, np.inf) if v is None else (-np.inf, np.inf))
+    if v is None:
+        format_axis(side.yaxis, None, "")
+    else:
+        side.axhline(0, color=AXIS, linewidth=1)
+        title += change_axis(side.yaxis, v)
+    if few:
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
+    side.set_title(title, loc="left", color=SOFT_INK)
+    side.set_xlabel("one dot per year")
+    return fig
+
+
 def _draw_counts(plt, table, f: Finding):
     t = f.test
     r = table[t.running]
@@ -778,7 +835,7 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
         "did": f"for {n} other groups, same date",
         "policy": f"for {n} random assignments of the policy",
         "waves": f"for {n} other groups, same {'periods' if _timed(f) else 'settings'}",
-        "trial": f"in {n} other draws of the lot",
+        "trial": f"in {n} other draws of the lot", "feast": f"for {n} other calendars",
         "its": f"at {n} other dates", "arrivals": f"at {n} other dates",
     }.get(f.test.design, f"at {n} other cutoffs")
     raincloud(ax, [fake], labels=[""], colors=[MUTED], orientation="horizontal")

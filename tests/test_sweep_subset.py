@@ -125,6 +125,20 @@ def test_the_sweep_names_the_states_that_changed_together():
     assert hits >= 3
 
 
+def test_a_group_that_another_column_names_goes_by_that_name():
+    rng = np.random.default_rng(0)
+    df = by_state(rng, moved=(1, 4, 6, 9), at=11, effect=3.5)
+    four = {STATES[i] for i in (1, 4, 6, 9)}
+    df["part"] = np.where(df.state.isin(four), "coast", "inland")
+    table = build_table(df)
+    group = table.group("state", sorted(four), sorted(set(df.state) - four))
+    assert group.key == "part = coast"
+    three = sorted(four)[:3]
+    assert table.group("state", three, sorted(set(df.state) - set(three))).key.startswith("state = ")
+    r = sweep(df, rng=rng)
+    assert [f.test.group for f in r.findings if f.test.target == "rate"] == ["part = coast"]
+
+
 def test_a_group_is_part_of_the_search_and_pays_for_it():
     rng = np.random.default_rng(0)
     r = sweep(by_state(rng, moved=(1, 4, 6, 9), at=11, effect=3.5), rng=rng)

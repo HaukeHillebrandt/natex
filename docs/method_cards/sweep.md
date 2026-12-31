@@ -1,7 +1,8 @@
 # Method card: the exhaustive search (`natex sweep`)
 
-**Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `season`, `did`, `local`,
-`findings`, `runner`), figures in `natex.sweep.figures`, pages in `natex.sweep.report`.
+**Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `season`, `did`, `subset`,
+`feasts`, `trial`, `local`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`,
+pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
@@ -39,15 +40,54 @@ reason. `designs.plan` then writes down every question:
 | Design | Question | Compared with |
 |---|---|---|
 | `rd` | Does y jump or bend at some value of a measured variable x? | rows on the other side of the value |
+| `within` | Does y jump or bend at some value of a measured variable x in one of the groups of a column (one region, the insured or the uninsured)? | rows of the same group on the other side of the value, then all other rows at the same value |
 | `its` | Does y jump or bend at some date? | the time before |
 | `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
+| `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while? Three periods are enough. | units that never switch or switch later |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
+| `feast` | Does y, or the number of rows, change at Easter, in Ramadan, at Diwali or at the Chinese New Year? For dates that know the day, over three years or more. | the days before and after, and the same days of years in which the feast falls elsewhere |
 | `trial` | Does y differ between two settings of a column that somebody assigned? Only for columns named with `--assigned`. | the same unit under the other setting, or the rows that drew it |
 
-**Experiments.** A randomised column looks like any other column, so a reader has to say that
+**A limit in one group.** A cutoff often holds in one region or school type only, and is diluted
+among all rows. `within` asks one question per running variable, outcome and grouping column: the
+smallest p-value of the K groups that could be searched, times K. Groups come from categories with
+2 to 12 levels and from yes/no columns, with at least 100 rows each (in a panel also 12 units,
+which must stay in their group), 24 groups at most. The break belongs to the group only if its
+difference to all other rows breaks there too, with a p-value multiplied by the number of all
+groups tried. Otherwise it is told once, as a break of all rows. In 40 made-up tables with 3,000
+rows, where a share rises from 15% to 55% in one of five regions, it is reported there in 19 and
+listed as weak in 13 more (within 4 points of the cutoff), and never in a wrong region. Among all
+rows it was reported in 0 of 20. A jump of 0.9 SD in all rows was given to a group in 2 of 100
+tables.
+
+**Units that change together.** Four states of sixteen that change in the same year have to stand
+out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does:
+at which date do which units change in the same direction while the rest does not? The best set is
+found by sorting the units by their change (Neill 2012), so no combination is left out. The p-value
+comes from the same panel with its yearly shocks in random order. A single unit that jumps is no
+group; that is a question of its own (`did`). The group that is found is then tested and checked
+like one that somebody named. It goes by the name of a column that describes it ("region = East"),
+or else by the names of its units. In 500 made-up
+panels each of 16 units over 20 years in which no group moves, p ≤ .05 comes up in 0.6% (independent
+years), 1.4% (years that carry on), 5.8% (random walks), 8.2% (half of the units jump, each at its
+own date) and 11.8% (three years with four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2%
+and 2.6% (`benchmarks/run_test_calibration.py`).
+
+**Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
+New Year follow the moon, so the same day of the year comes with the feast and without it, and
+nobody chose the date. In every table with days in it that is a natural experiment which repeats
+itself every year. The days of the feast (whole weeks, so weekdays count alike) are compared with
+those beside them, and this difference with the one on the same days of other years. The p-value
+comes from moving the calendar: its dates change places between the years and all of them are
+shifted. Rows that come in lots count as few events. natex computes the dates itself, for the
+years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to fall
+into the weeks around the feast. In 2,000 made-up tables each of three kinds without an effect
+p ≤ .05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
+
+**Experiments.** A randomised column looks like any other column, so whoever asks has to say that
 something was assigned: `--assigned treat`, or `--assigned "effort within model"` for models that
 were run at several settings. Then no search is needed, and the plain comparison is the best
 evidence there is. The rows show who has to be compared with whom. Units that were seen equally
@@ -111,6 +151,14 @@ Names such as "after" or "1981" tell which. Where they do not, the columns do: p
 after a reform are alike in most respects, and high and low earners are not. If neither tells,
 no such question is asked, and the reading is written under the finding as an assumption.
 
+**Columns about the table.** A standard error, the upper end of an interval, a survey weight, a
+link to the source, the note of the person who filled in the row: they move when the work on the
+table changes. They are set aside as outcomes, causes, groups and running variables. Names decide,
+together with the names beside them: "score (low)" is the end of a range only next to "score (high)"
+(`natex.data.records`). Notes and links have a use all the same. An event in the world leaves them
+alone; if they change on the day of a finding, a check fails, because the table was probably filled
+in differently from then on.
+
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.
 `derived` recognises copies by their values, to within rounding: logs (also of one plus, or with
@@ -128,7 +176,11 @@ of them jumps in time.
 **Where the cutoff is known.** Some cutoffs are known without looking at an outcome, so nothing
 has to be paid for the search. They are tested as a family of their own:
 
-- *named in advance* with `--at`;
+- *named in advance* with `--at`. A yes is held against all other places of the same series: if one
+  fits clearly better (6 BIC points), headline and sentence name it, and a bend is told with the
+  range in which it may lie. With `--fdr 1` every named question is answered, also with no. The
+  answer then reads "No clear jump …", carries the grade `none`, and says which changes the data
+  still allow;
 - *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
   a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
   where a kink design looks. Along time it must fit to the last digit, because a few lines
@@ -141,8 +193,9 @@ has to be paid for the search. They are tested as a family of their own:
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
 
-Three things the search cannot see. A cutoff that holds only for a subgroup is found only if
-it is still visible among all rows. An instrument is an argument about how something was
+Three things the search cannot see. A cutoff that holds only for a combination of groups (the
+young in the North), or for fewer than 100 rows, is found only if it is still visible in a larger
+group. An instrument is an argument about how something was
 assigned, which no table contains: name it for `natex survey --instrument`. And a randomised
 column looks like any other column: name it with `--assigned`.
 
@@ -193,11 +246,14 @@ after a smooth trend over at least three turns, and is subtracted; for a group, 
 everybody and once for its gap to the others. When a finding is measured, season and break are
 estimated together, because a season estimated alone absorbs a part of the break.
 
+The p-value asks whether a break describes the data better than a smooth curve. The interval that is
+printed with it measures the break, if there is one. When the two disagree, the sentence says why.
+
 Over all questions of the search the Benjamini-Hochberg procedure keeps the expected share of
 false alarms among the reported breaks at 5%. Every design gets an equal part of these 5%
 (weighted Benjamini-Hochberg; Genovese, Roeder and Wasserman 2006), so that thousands of
-questions about groups do not drown the few about dates. Rules, cutoffs named in advance and
-policies are corrected as families of their own.
+questions about groups do not drown the few about dates. Rules, cutoffs named in advance,
+policies and feasts are corrected as families of their own.
 
 ## From a break to a finding
 
@@ -216,20 +272,24 @@ policies are corrected as families of their own.
 
 | Check | Fails when | Applies to |
 |---|---|---|
-| known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `density` |
+| known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `within`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
 | window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
 | placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
 | as round | other values that are as round hold as many rows | piles at one value |
-| others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting | `did` |
-| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did`, `trial` |
-| sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd` |
-| other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `trial` |
+| others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting. At a feast: by half as much or more | `did`, `feast` |
+| only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
+| same days without it | these days are unusual in years without the feast too, by more than half of the effect | `feast` |
+| year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
+| no single day | the size depends on a few days with very many rows | `feast`, numbers of rows |
+| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `within`, `its`, `did`, `trial` |
+| sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
+| other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone | `rd`, `its`, `did`, `policy`, `waves`, `trial` |
-| other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open | `rd`, `its`, `waves` |
-| not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd` |
+| no single group | without one of the groups or units most of the change is gone | `rd`, `within`, `its`, `did`, `policy`, `waves`, `trial` |
+| other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open | `rd`, `within`, `its`, `waves` |
+| not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
 | parallel before | the gap to the others already changed course before; for `policy`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy` |
 | quiet before | an earlier period shows a gap as large as the effect | `policy` |
@@ -278,6 +338,13 @@ dozen values (as Kolesár and Rothe 2018 warn); these miss it in 2 to 8 of 100. 
 the data that located the break, so just above the detection limit they are too large on average.
 `held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
 it.
+
+**In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
+scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`
+says what `n` counts, `test.rows` how many rows were used, and `test.named` which place was named.
+`tests.csv` has one line per question. A question that somebody named and that cannot be tested is
+listed in the report under "no answer", with every condition that fails and what the table has. A
+design that does not fit the axis is replaced ("asked as its instead of rd") or explained.
 
 ## How often it errs
 

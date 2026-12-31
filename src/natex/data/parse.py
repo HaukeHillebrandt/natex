@@ -238,6 +238,15 @@ def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
     return out
 
 
+def day_numbers(x: np.ndarray) -> np.ndarray:
+    """Decimal years -> whole days since 1 January 1970; NaN stays NaN."""
+    known = np.isfinite(x)
+    year = np.where(known, np.floor(x + 1e-9), 1970.0)
+    start, after = ((year - k).astype("datetime64[Y]").astype("datetime64[D]").astype(float)
+                    for k in (1970, 1969))
+    return np.where(known, start + np.round((x - year) * (after - start)), np.nan)
+
+
 def decimal_year_to_date(x: float) -> pd.Timestamp:
     """The nearest day. A twelfth of a year that is no whole day is the first of a month:
     series of months are often written 2005.0, 2005.083, 2005.167."""

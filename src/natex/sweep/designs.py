@@ -11,6 +11,8 @@
 ``density``   the number of rows along a measured variable: a jump, or a pile at a round
               value (bunching, avoidance)
 ``arrivals``  the number of new rows per period, in total and per group
+``feast``     the days of Easter, Ramadan, Diwali and the Chinese New Year against the same days
+              of the years in which these feasts fall elsewhere, for outcomes and numbers of rows
 ``trial``     an experiment: one setting against another, for a column that the caller says
               was assigned (``ColumnTable.arms``)
 
@@ -28,7 +30,7 @@ wherever one of them jumps in time, which says nothing about either.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -48,13 +50,14 @@ from natex.sweep.breaks import (
 from natex.sweep.columns import ColumnTable, Variable, rows_needed
 from natex.sweep.derived import raw, schedule
 from natex.sweep.did import adoption_effect, group_break, independent_rows, two_periods
+from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
 from natex.sweep.trial import compare
 
 KINDS = ("jump", "kink")
 KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",), "subset": ("jump",),
-            "density": ("jump", "pile")}
+            "feast": ("jump",), "density": ("jump", "pile")}
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
@@ -71,6 +74,7 @@ MOST_LEVELS, MOST_GROUPS = 12, 24  # groups of one column, and of all columns to
 # with p <= 0.003
 LOOK_BINS, LOOK_GAIN, LOOKS = 60, 3.0, ((99, 0.03), (499, 0.006))
 SHORT = 3  # periods a policy panel needs
+MORE_CALENDARS = 1999  # a feast is moved so often if a few hundred times leave it clear
 NATURAL = ("zero", "one half")  # thresholds that no data had to show
 # yes/no variables that say what kinds of rows there are: how the table is made up, no response
 KINDS_OF_ROWS = ("level", "reported")
@@ -673,18 +677,27 @@ def plan(
             elif not timed:
                 add("density", r, [ROWS])
             else:
-                add("arrivals", r, [ROWS, *[
-                    f"{ROWS}: {g.key}" for g in flags
-                    if table.panel is None and g.source != r.source and g.key not in policies
-                    and (r.key, g.key) not in rel.rules and not rel.linked(r.key, g.key)]])
-        if not timed or one_series:
-            continue
+                add("arrivals", r, [ROWS, *(f"{ROWS}: {g.key}" for g in _apart_from(rel, r, [
+                    g for g in flags if table.panel is None and g.key not in policies]))])
         single = None if table.panel is None else table.panel.unit
 
         def is_rate(v: Variable, g: Variable) -> bool:
             """One unit's yes/no column switches; that is not a share that jumps."""
             return v.kind != "binary" or g.source != single
 
+        if timed and at is None and r not in short and asked("feast") and days_of(r) is not None:
+            counted = None if one_series or table.cells or single is not None or (
+                targets is not None) else _apart_from(rel, r, [
+                    g for g in flags if g.key not in policies])
+            of = [] if one_series else [
+                g for g in _apart_from(rel, r, [*flags, *(
+                    table.unit_flags if groups is None else ())])
+                if g.key not in policies and not g.law and table.fixed(g)]
+            jobs.extend(_feast_jobs(r, ys, counted, of,
+                                    lambda v, g: eligible(v, g) and is_rate(v, g),
+                                    every=groups is not None or targets is not None))
+        if not timed or one_series:
+            continue
         for g in flags:
             if (r.key, g.key) in rel.rules or rel.linked(r.key, g.key):
                 continue  # "after 2010" is a time, not a group
@@ -708,6 +721,37 @@ def plan(
                     v.key for v in ys if v.source not in column.split(" × ")
                     and (single is None or v.kind != "binary")]], unit=column)
     return jobs
+
+
+def _apart_from(rel: Relations, r: Variable, groups: list[Variable]) -> list[Variable]:
+    """The groups that do not follow from ``r``: "after 2010" is a time, not a group."""
+    return [g for g in groups if g.source != r.source
+            and (r.key, g.key) not in rel.rules and not rel.linked(r.key, g.key)]
+
+
+def _feast_jobs(
+    r: Variable, ys: list[Variable], counted: list[Variable] | None, groups: list[Variable],
+    fits: Callable[[Variable, Variable], bool], every: bool,
+) -> Iterator[Job]:
+    """What is asked about every feast: the number of rows, of all and per group in ``counted``
+    (None: rows are no events), and the outcomes, of all rows and in each of ``groups``. What has
+    too few rows is left out, unless ``every``: whoever names a column gets the reason."""
+    dated = np.isfinite(r.values)
+    rows = {g.key: dated & (g.values == 1) for g in (*(counted or ()), *groups)}
+    known = {v.key: np.isfinite(v.values) for v in ys}
+    for feast in FEASTS:
+        counts = [] if counted is None else [ROWS, *(
+            f"{ROWS}: {g.key}" for g in counted if every or feast.enough(rows[g.key].sum()))]
+        for g in (None, *groups):
+            use = dated if g is None else rows[g.key]
+            if not every and not feast.enough(use.sum()):
+                continue
+            keys = [v.key for v in ys if (g is None or fits(v, g)) and (
+                every or feast.enough((use & known[v.key]).sum()))]
+            if g is None:
+                keys = [*counts, *keys]
+            if keys:
+                yield Job("feast", r.key, tuple(keys), g and g.key, label=feast.name)
 
 
 def _many(table: ColumnTable) -> list[str]:
@@ -867,6 +911,8 @@ def run_job(
         return [_trial_test(table, job, key, rng, replicas) for key in job.targets]
     if job.design == "subset":
         return [_subset_test(table, job, key, rng, replicas) for key in job.targets]
+    if job.design == "feast":
+        return _feast_tests(table, job, rng, replicas)
     if job.design == "within":
         return _within_tests(table, job, rng, replicas)
     if job.design == "did":
@@ -1156,6 +1202,37 @@ def _trial_test(table, job, key, rng, replicas) -> Test:
     return Test("trial", job.running, key, "jump", None, arms.whole, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, c.p_value, c.p_value, nan, 0, sum(c.counts), *c.counts, job.label, c.reason,
                 within=arms.block, rows=sum(c.counts))
+
+
+def rows_at(table: ColumnTable, target: str, group: str | None) -> tuple[
+        np.ndarray | None, np.ndarray | None]:
+    """The values of ``target`` and which rows belong to ``group``; None for the number of rows,
+    and for all rows."""
+    if target not in table:
+        group = None if target == ROWS else target.removeprefix(f"{ROWS}: ")
+    return (table[target].values if target in table else None,
+            None if group is None else table[group].values == 1)
+
+
+def _feast_tests(table, job, rng, replicas) -> list[Test]:
+    """What happens at a feast, for every target. Clear answers are looked at more closely."""
+    r, feast = table[job.running], next(f for f in FEASTS if f.name == job.label)
+    day, nan, more, out = days_of(r), float("nan"), None, []
+    when = calendars(feast, day, rng, replicas)
+    for key in job.targets:
+        values, keep = rows_at(table, key, job.group)
+        use = np.isfinite(day) & (True if keep is None else keep) & (
+            True if values is None else np.isfinite(values))
+        m = unanswered(when) if isinstance(when, str) else around(
+            day, when, values=values, keep=keep)
+        if m.p_value <= REFINE_BELOW and replicas < MORE_CALENDARS:
+            more = more or calendars(feast, day, rng, MORE_CALENDARS)
+            m = around(day, more, values=values, keep=keep)
+        last = nan if m.reason else float(r.values[day >= when.first + when.on[0, -1]].min())
+        out.append(Test("feast", r.key, key, "jump", job.group, None, last, (last, last),
+                        (last, last), nan, m.p_value, m.p_value, nan, 0, sum(m.n), *m.n,
+                        job.label, m.reason, rows=int(use.sum())))
+    return out
 
 
 def _policy_test(table, job, key, rng, replicas) -> Test:
