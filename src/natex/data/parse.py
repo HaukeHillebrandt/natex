@@ -832,6 +832,8 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             continue
         if pd.api.types.is_numeric_dtype(s):
             x = s.to_numpy(dtype=float, na_value=np.nan)
+            if np.isinf(x).any():  # growth from zero
+                out[name] = x = np.where(np.isinf(x), np.nan, x)
         elif (x := parse_numbers(s, comma)) is not None:
             out[name], read_as[str(name)] = x, "number"
         elif s.notna().any():
