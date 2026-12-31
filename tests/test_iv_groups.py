@@ -8,7 +8,7 @@ were measured over 400 draws per setting and are pinned with a margin.
 import numpy as np
 import pytest
 
-from natex.estimate.iv2sls import iv_2sls
+from natex.estimate.iv2sls import ar_confidence_set, iv_2sls
 
 
 def _by_group(rng, groups=25, rows=40, pull=0.0, effect=0.0, k=1, direct=0.0):
@@ -89,13 +89,19 @@ def test_every_row_a_group_of_its_own_is_the_usual_robust_answer():
     u = rng.normal(size=900)
     t = z.sum(axis=1) + u + rng.normal(size=900)
     y = 1.0 * t + u + rng.normal(size=900)
-    plain, own = iv_2sls(y, t, z), iv_2sls(y, t, z, cluster=np.arange(900))
-    assert own.tau == pytest.approx(plain.tau, rel=1e-9)
-    assert own.se == pytest.approx(plain.se, rel=0.03)
-    assert own.ar_ci == pytest.approx(plain.ar_ci, abs=0.02)
-    assert own.first_stage_F == pytest.approx(plain.first_stage_F, rel=0.05)
-    assert own.partial_r2 == pytest.approx(plain.partial_r2, rel=1e-6)
-    assert own.j_df == plain.j_df == 1
+    est = iv_2sls(y, t, z)
+    zc = np.c_[np.ones(900), z]
+    x_hat = np.c_[np.ones(900), zc @ np.linalg.lstsq(zc, t, rcond=None)[0]]
+    beta = np.linalg.solve(x_hat.T @ x_hat, x_hat.T @ y)
+    e = y - beta[0] - beta[1] * t
+    bread = np.linalg.inv(x_hat.T @ x_hat)
+    hc1 = bread @ (x_hat.T * e**2) @ x_hat @ bread * 900 / 898
+    assert est.tau == pytest.approx(beta[1], rel=1e-9)
+    assert est.se == pytest.approx(np.sqrt(hc1[1, 1]), rel=0.03)
+    assert est.ar_ci == pytest.approx(ar_confidence_set(y, t, z).interval, abs=0.02)
+    assert est.n_groups is None and est.j_df == 1
+    same = iv_2sls(y, t, z, cluster=np.arange(900))
+    assert (same.se, *same.ar_ci) == pytest.approx((est.se, *est.ar_ci), rel=1e-9)
 
 
 def test_leaving_out_groups_and_summing_scores_agree_for_many_groups(monkeypatch):

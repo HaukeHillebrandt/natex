@@ -2,7 +2,7 @@
 
 Selection reads only ``(T, pool, controls)`` — the function signature cannot
 even receive an outcome (spec section 5 discovery-honesty analog). Audit
-item 10: first-stage relevance is never assumed — the HC1 Wald F of the
+item 10: first-stage relevance is never assumed — the robust Wald F of the
 POST-Lasso selected block (and its partial R^2 after controls) is always
 computed, with ``weak = F < 10 or NaN``.
 
@@ -63,7 +63,7 @@ class InstrumentSearchResult:
     pi_post: np.ndarray  # (p,) post-Lasso OLS coefs (0.0 off-support)
     lam: float  # penalty actually used
     loadings: np.ndarray  # (p,) final penalty loadings psi_j
-    first_stage_F: float  # HC1 Wald F of selected block (NaN when selected == [])
+    first_stage_F: float  # robust Wald F of selected block (NaN when selected == [])
     partial_r2: float  # NaN when selected == []
     weak: bool  # F < 10.0 or NaN
     n_iter: int  # plug-in iterations performed
