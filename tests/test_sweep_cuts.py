@@ -10,6 +10,7 @@ from natex.sweep.columns import build_table
 from natex.sweep.cuts import (
     Cut,
     FirstLook,
+    both_smooth,
     columns_to_cut,
     condition,
     cut,
@@ -62,6 +63,13 @@ def test_a_group_is_named_after_the_condition_and_keeps_missing_values():
     ("<=", "age is 65 or less", "age up to 65"), ("<", "age is less than 65", "age below 65")])
 def test_the_words_of_a_condition(sign, text, among):
     assert condition(build_table(_people(300))["age"], sign, 65) == (text, among)
+
+
+def test_years_that_are_only_numbers_are_named_once():
+    df = pd.DataFrame({"year": np.repeat(np.arange(72, 86, 2), 60),
+                       "kids": np.random.default_rng(0).normal(3, 1, 420)})
+    g = named_cut(build_table(df), relations(build_table(df)), "year > 82")
+    assert (g.words, g.among) == ("year is later than 82", "year after 82")
 
 
 @pytest.mark.parametrize("below, above, upper, said", [
@@ -345,8 +353,81 @@ def test_a_corner_that_no_column_records_is_found_and_told_once(seed):
     assert " may lie anywhere from " in lead.sentence
     checks = _checks(lead)
     assert checks["known rule"].passed is None and checks["only there"].passed
-    assert checks["the other edge"].passed and "found by a search of its own" in checks[
-        "the other edge"].detail
+    edge = checks["the other edge"]  # the change is gone at once, and both edges name one place
+    assert edge.passed and edge.detail.startswith("it turns back at the other limit: at ")
+    along, other = ("age = 65", "income from 20,000 on") if "income = 20,000" in lead.headline else (
+        "income = 20,000", "age from 65 on")
+    assert f"at {along} among rows with " in edge.detail and "19," not in edge.detail
+    assert other.split(" from ")[0] in edge.detail
+    assert "curves cannot describe both this limit and that of " in checks["sharp"].detail
+
+
+def test_steep_curves_have_to_look_like_both_edges():
+    assert both_smooth(0.05, 0.05) < 0.02 < 0.05 < both_smooth(0.05, 1.0)
+    assert both_smooth(1.0, 1.0) == 1.0 and both_smooth(1e-9, 1.0) < 1e-6
+    rng = np.random.default_rng(0)  # it is a p-value where both are curves
+    assert np.mean([both_smooth(*q) <= 0.05 for q in rng.random((4000, 2))]) == pytest.approx(
+        0.05, abs=0.011)
+
+
+def _corners(out):
+    return [f for f in out.findings if f.test.group and isinstance(out.table[f.test.group], Cut)]
+
+
+def test_all_columns_that_jump_at_one_corner_are_judged_by_both_edges():
+    df = _people(seed=5)
+    rng = np.random.default_rng(50)
+    df["visits"] = 8 + 0.02 * df.age - 3 * ((df.age >= 65) & (df.income <= 20_000)) + rng.normal(
+        0, 3, len(df))
+    out = _sweep(df)
+    (lead,) = _corners(out)
+    assert lead.test.target == "health" and any("visits" in q for q in lead.also)
+    (event,) = [e for e in out.events if e.lead.group and isinstance(out.table[e.lead.group], Cut)]
+    assert {m.target for m in event.members} == {"health", "visits"}
+    back = out.table[lead.test.group].back
+    assert {target for _, target in back} == {"health", "visits"}
+    for m in event.members:  # the chance that curves look like both edges, and not like this one
+        assert back[m.running, m.target].p_value <= 0.05 and m.p_sharp <= 0.02
+
+
+def test_the_column_that_was_cut_is_no_outcome_among_its_own_rows():
+    """Low incomes fall at 65 as well. Who is in the group depends on the income, so that says
+    nothing about them."""
+    df = _people(seed=7)
+    low = (df.income <= 20_000) & (df.age >= 65)
+    df.loc[low, "income"] = np.round(0.8 * df.income[low])
+    out = _sweep(df)
+    assert any(f.test.target == "health" for f in _corners(out))
+    assert not any(out.table[f.test.group].of == f.test.target for f in _corners(out))
+    asked = out.tests[out.tests.group.astype(str).str.startswith("income ")]
+    assert len(asked) and "income" not in set(asked.target)
+
+
+def test_the_abrupt_edge_is_told_where_the_other_one_is_a_curve():
+    """Health gets better from about 60 on, more and more, but only up to an income of 20,000."""
+    df = _people(effect=0.0, seed=6)
+    df["health"] += 9 * (df.income <= 20_000) / (1 + np.exp(-(df.age - 60) / 3))
+    (lead,) = _corners(_sweep(df, targets=["health"]))
+    assert lead.test.running == "income" and lead.grade == "moderate"
+    assert lead.headline.startswith("A drop in health at income = 20,000 among rows with age ")
+    edge = _checks(lead)["the other edge"]  # said of those who have the change, not of the others
+    assert edge.passed is None and edge.detail.startswith(
+        "the change fades out along age instead of stopping at once: at age = 60 among rows with "
+        "income below 20,000 it is ")
+
+
+@pytest.mark.parametrize("seed", [2, 5])
+def test_a_change_that_fades_out_has_no_other_edge(seed):
+    """Everybody's health jumps at 65, by less the higher the income, and not at all from some income
+    on. There is a jump, but no second limit."""
+    df = _people(effect=0.0, seed=seed)
+    df["health"] += 14 * (df.age >= 65) * np.clip(1 - df.income.rank(pct=True) / 0.7, 0, 1)
+    (lead,) = _corners(_sweep(df, targets=["health"]))
+    edge = _checks(lead)["the other edge"]
+    assert lead.test.cutoff == 65 and edge.passed is None
+    assert edge.detail.startswith("the change fades out along income instead of stopping at once: ")
+    assert "nothing happens there. There is no exact limit of income: the change fades out along " \
+        "it." in lead.sentence and "may lie anywhere" not in lead.sentence
 
 
 @pytest.mark.parametrize("seed", range(3))

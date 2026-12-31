@@ -486,7 +486,8 @@ def _whose(
 
 
 def _inside(table: ColumnTable, e: Event, part: ColumnTable, rel: Relations) -> list[Job]:
-    """Every other column at the cutoff of a break in one group, among the rows of that group.
+    """Every other column at the cutoff of a break in one group, among the rows of that group,
+    but not the column that says who is in it.
 
     A column that switches there exactly is a rule. It fixes the cutoff, for the columns
     that were found by the search as well."""
@@ -499,7 +500,8 @@ def _inside(table: ColumnTable, e: Event, part: ColumnTable, rel: Relations) -> 
         x, e.rule, taken = part[t.running].values, points[t.running, c], set()
         t = e.lead = replace(t, cutoff=float(x[x >= c].min()), label=" and ".join(e.rule[:3]))
     return [replace(j, design="within", group=t.group,
-                    targets=tuple(k for k in j.targets if table[k].source not in taken))
+                    targets=tuple(k for k in j.targets if table[k].source not in {
+                        *taken, table[t.group].source}))
             for j in plan(part, rel=rel, designs=["rd"],
                           at=[(t.running, t.cutoff, t.label or t.target)])]
 

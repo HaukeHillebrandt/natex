@@ -1215,7 +1215,7 @@ def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool) -
     f.test = t
     check, rest = only_there(table, t, rng)
     f.add(check)
-    from natex.sweep.edges import limit_words, nothing_like_it, whom
+    from natex.sweep.edges import both_sharp, limit_words, nothing_like_it, whom
 
     g = table[t.group]
     where, share = "", _over(rest.estimate, f.effect.estimate)
@@ -1229,7 +1229,8 @@ def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool) -
     f.sentence = f"{capitalized(whom(g, table.rows_are))}, {f.sentence[0].lower()}{f.sentence[1:]}"
     if isinstance(g, Cut) and where == ", and only there":
         f.sentence += " Among the others nothing happens there."
-    f.sentence += limit_words(table, g)
+    f.sentence += limit_words(table, g, t)
+    both_sharp(g, f)
     return f
 
 

@@ -18,7 +18,7 @@ import numpy as np
 
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.corners import Made, TwoColumns, own_words
-from natex.sweep.cuts import Cut, as_written, cut, meets
+from natex.sweep.cuts import Cut, as_written, halves, meets
 from natex.sweep.designs import Test
 from natex.sweep.findings import Check, Effect, Finding, _change, _verdict, _where
 from natex.sweep.local import LocalFit, measure
@@ -119,71 +119,99 @@ def other_edge(table: ColumnTable, two: Sequence[TwoColumns], e, f: Finding,
             ups.append(np.nanmax(np.where(inside & (r.values >= o.at), d, np.nan)))
             downs.append(np.nanmax(np.where(inside & (r.values < o.at), d, np.nan)))
         way = np.sign(f.effect.estimate) * np.prod([1 if u > w else -1 for u, w in zip(ups, downs)])
-        return _turns_back(table, t, there.running, there.at, there.group, way, 1, f, rng)
+        return _crossed(table, t, there.running, there.at, table[there.group], way, 1, f, rng)[1]
     g = table[t.group]
-    if rule is not None or not isinstance(g, Cut) or table[g.of].kind == "time":
+    if rule is not None or not isinstance(g, Cut):
         return None
-    if g.tried:  # found by a search, which also looked for the jump back
-        return _found_back(table, g)
-    z, best = table[g.of], None
+    if g.tried:
+        return _of_a_search(table, t, g, f, rng)
+    if table[g.of].kind == "time" or not (both := _at_the_limit(table, t, g, f, rng)):
+        return None
+    return next((c for _, c in both if c.passed), replace(
+        min((c for _, c in both), key=lambda c: c.passed is not None), passed=None))
+
+
+def _at_the_limit(table: ColumnTable, t: Test, g: Cut, f: Finding, rng: np.random.Generator,
+                  least: float = 0.0) -> list[tuple[float, Check]]:
+    """The change of ``t`` at the limit of its group: among the rows from the cutoff on, and among
+    those before it. One of them has the change, and nobody has said which."""
+    z = table[g.of]
     x = z.values[np.isfinite(z.values)]
     first = x[meets(_plain(z, x), ">=" if g.sign in (">=", "<") else ">", g.limit) == 1]
     if not first.size:
-        return None
+        return []
     lower = g.sign in ("<=", "<")
-    c = float(as_written(table[t.running])[np.flatnonzero(
-        table[t.running].values >= t.cutoff)].min())
-    for sign, side in ((">=", 1), ("<", -1)):
-        half = cut(table, t.running, sign, c).key
-        way = np.sign(f.effect.estimate) * side * (-1 if lower else 1)
-        check = _turns_back(table, t, z.key, float(first.min()), half, way, 2, f, rng.spawn(1)[0])
-        if best is None or check.passed or best.passed is None:
-            best = check
-        if best.passed:
-            break
-    return best if best.passed else replace(best, passed=None)
+    return [_crossed(table, t, z.key, float(first.min()), half, np.sign(f.effect.estimate) * side * (
+        -1 if lower else 1), 2, f, rng, least) for half, side in zip(halves(table, t), (1, -1))]
+
+
+def _of_a_search(table: ColumnTable, t: Test, g: Cut, f: Finding,
+                 rng: np.random.Generator) -> Check:
+    """The other edge of a corner that nobody named. Where the rows of the group end, half of the
+    change or more has to be gone at once. If it is not, the change fades out along the other
+    column, and the finding says so instead of naming a range for a limit that does not exist. That
+    is nothing against the jump itself, so the check stays open then."""
+    asked = any(running == t.running for running, _ in g.back)
+    both = _at_the_limit(table, t, g, f, rng, 0.5) if asked else []
+    if seen := next((c for _, c in both if c.passed), None):
+        return seen
+    detail = (f"these data do not show whether the change stops abruptly at a value of {g.of} or "
+              "fades out")
+    if both and all(c.passed is False for _, c in both):
+        detail = f"the change {max(both, key=lambda q: q[0])[1].detail}"
+        f.sentence = f.sentence.replace(limit_words(table, g, t), "") + (
+            f" There is no exact limit of {g.of}: the change fades out along it.")
+    return Check("the other edge", None, detail)
 
 
 def _plain(z: Variable, x: np.ndarray) -> np.ndarray:
     return as_written(replace(z, values=x))
 
 
-def _turns_back(table: ColumnTable, t: Test, running: str, at: float, group: str, way: float,
-                tried: int, f: Finding, rng: np.random.Generator) -> Check:
-    """The change of ``t`` at the limit of its group, among the rows of ``group``: ``way`` is the sign
-    that it has to have there, and it is the clearer one of ``tried``."""
-    v, r, inside = table[t.target], table[running], table[group].values == 1
-    fit = measure(r.values, np.where(inside, v.values, np.nan), at, "jump", rng.spawn(1)[0],
-                  unit=table.dependent(running, t.target))
+def _crossed(table: ColumnTable, t: Test, running: str, at: float, group: Variable, way: float,
+             tried: int, f: Finding, rng: np.random.Generator, least: float = 0.0
+             ) -> tuple[float, Check]:
+    """The change of ``t`` along another column, among the rows of ``group``, as a share of that of
+    ``t``. It has to have the sign ``way`` and be ``least`` or more, and is the clearer one of
+    ``tried``."""
+    v, r = table[t.target], table[running]
+    fit = measure(r.values, np.where(group.values == 1, v.values, np.nan), at, "jump",
+                  rng.spawn(1)[0], unit=table.dependent(running, t.target))
     size, interval = _change(v, Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right))
-    place = _where(r, replace(t, running=running, group=group, cutoff=at, label=None,
+    place = _where(r, replace(t, running=running, group=group.key, cutoff=at, label=None,
                               cutoff_ci=(at, at), gap=_gap(r.values, at), named=float("nan")))
-    told = f"{place} {whom(table[group], table.rows_are)} it is {size} (95% interval {interval})"
-    lo, hi = sorted(way * q for q in fit.ci)
-    known = np.isfinite(fit.estimate) and (lo > 0 or hi < abs(f.effect.estimate) / 2)
-    return _verdict("the other edge", fit.estimate if known else None,
-                    lo > 0 and tried * fit.p_value <= 0.05, f"it turns back at the other limit: {told}",
-                    f"it does not turn back at the other limit: {told}",
-                    f"too few {table.rows_are} to see whether the change turns back {place}")
+    told = f"{place} {whom(group, table.rows_are)} it is {size} (95% interval {interval})"
+    full = abs(f.effect.estimate)
+    share, (lo, hi) = way * fit.estimate / full, sorted(way * q for q in fit.ci)
+    turns = lo > 0 and tried * fit.p_value <= 0.05 and share >= least
+    known = np.isfinite(fit.estimate) and (turns or hi < full / 2)
+    return share, _verdict(
+        "the other edge", fit.estimate if known else None, turns,
+        f"it turns back at the other limit: {told}",
+        f"fades out along {running} instead of stopping at once: {told}" if least else
+        f"it does not turn back at the other limit: {told}",
+        f"too few {table.rows_are} to see whether the change turns back {place}")
 
 
-def _found_back(table: ColumnTable, g: Cut) -> Check:
-    """What the search for the limit found along the column that was cut."""
-    back = g.back
-    place = "" if back is None else (f"{_where(table[g.of], back)} "
-                                     f"{whom(table[back.group], table.rows_are)}")
-    return _verdict("the other edge", None if back is None else back.p_value, back is not None,
-                    f"it turns back at the other limit: a jump the other way {place}, found by a "
-                    f"search of its own (p = {back.p_value:.2g})" if back is not None else "", "",
-                    f"these data do not show whether the change stops abruptly at a value of {g.of} "
-                    "or fades out")
+def both_sharp(g: Variable, f: Finding) -> None:
+    """Say so where the check for steep curves is about both edges of a corner."""
+    back = g.back.get((f.test.running, f.test.target)) if isinstance(g, Cut) else None
+    if back is None or not back.p_value <= 0.05:  # there is only one edge to speak of
+        return
+    p = f"(p = {f.test.p_sharp:.2g})"
+    for i, c in enumerate(f.checks):
+        if c.name == "sharp" and c.passed is not None:
+            f.checks[i] = replace(c, detail=(
+                f"abrupt: steep but smooth curves cannot describe both this limit and that of {g.of} "
+                f"{p}" if c.passed else "steep but smooth curves describe the data almost as well, "
+                f"here and at the limit of {g.of} {p}"))
 
 
-def limit_words(table: ColumnTable, g: Variable) -> str:
-    """How exactly the limit of a group is known that was found by a search."""
+def limit_words(table: ColumnTable, g: Variable, t: Test) -> str:
+    """How exactly the limit of the group of ``t`` is known, if a search has found it."""
     if not isinstance(g, Cut) or not g.tried:
         return ""
-    z, (lo, hi) = table[g.of], g.around
+    z, (lo, hi) = table[g.of], g.range_of(t)
     x = as_written(z)
     between = np.isfinite(x) & (x > lo) & (x < hi)
     if between.sum() <= max(1, 0.005 * np.isfinite(x).sum()):
