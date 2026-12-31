@@ -387,7 +387,8 @@ def test_the_line_of_the_others_is_the_one_that_was_compared():
                              np.random.default_rng(0), permutations=19, place=place).trajectories
              for place in (None, state)]
     apart = [np.ptp(p["control"] - p["counterfactual"]) for p in paths]
-    assert apart[0] > 0.1 and apart[1] < 1e-3, apart
+    assert max(apart) < 1e-3, apart
+    assert np.ptp(paths[0]["control"] - paths[1]["counterfactual"]) > 0.1  # the wrong states
 
 
 def test_dates_are_exchanged_inside_a_state_only():

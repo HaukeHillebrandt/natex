@@ -626,24 +626,8 @@ def rows_by_place(place: np.ndarray) -> list[np.ndarray]:
     return [np.flatnonzero(place == g) for g in np.unique(place)]
 
 
-def _gaps(
-    Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray, places=None
-):
-    """Outcome minus its untreated prediction, for every observed cell.
-
-    ``first`` holds one adoption period per unit (inf = never) and may carry
-    leading batch dimensions, which is how hundreds of re-assignments are fitted
-    at once. Unit and period effects come from untreated cells only (alternating
-    projections); cells whose unit or period has none are NaN. With ``places``
-    (:func:`rows_by_place`) every place has period effects of its own.
-    """
-    treated = periods >= first[..., None]
-    if places is not None:
-        gap = np.full(np.broadcast_shapes(seen.shape, treated.shape), np.nan)
-        for i in places:
-            gap[..., i, :] = _gaps(Y[..., i, :], seen[..., i, :], first[..., i], periods)[0]
-        return gap, treated
-    use = seen & ~treated
+def _levels(Y: np.ndarray, use: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Unit and period effects of the cells in ``use`` (alternating projections); NaN without any."""
     fill = np.where(use, Y, 0.0)
     nu, nt = use.sum(axis=-1), use.sum(axis=-2)
     unit_mean = fill.sum(axis=-1) / np.maximum(nu, 1)
@@ -658,9 +642,49 @@ def _gaps(
         b = new
         if moved < scale:
             break
-    a = np.where(nu > 0, a, np.nan)
-    b = np.where(nt > 0, b, np.nan)
+    return np.where(nu > 0, a, np.nan), np.where(nt > 0, b, np.nan)
+
+
+def _gaps(
+    Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray, places=None
+):
+    """Outcome minus its untreated prediction, for every observed cell.
+
+    ``first`` holds one adoption period per unit (inf = never) and may carry
+    leading batch dimensions, which is how hundreds of re-assignments are fitted
+    at once. Unit and period effects come from untreated cells only; cells whose unit or
+    period has none are NaN. With ``places`` (:func:`rows_by_place`) every place has period
+    effects of its own.
+    """
+    treated = periods >= first[..., None]
+    if places is not None:
+        gap = np.full(np.broadcast_shapes(seen.shape, treated.shape), np.nan)
+        for i in places:
+            gap[..., i, :] = _gaps(Y[..., i, :], seen[..., i, :], first[..., i], periods)[0]
+        return gap, treated
+    a, b = _levels(Y, seen & ~treated)
     return np.where(seen, Y - a[..., None] - b[..., None, :], np.nan), treated
+
+
+def whole_gaps(
+    Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray, places=None
+) -> np.ndarray:
+    """The gaps of units that adopt, as large before the date as after it.
+
+    Until they adopt, units have a part in the period effects of :func:`_gaps`, which hides
+    that part of what sets them apart: where three of four adopt, three quarters. So units that
+    start together are compared here with all others that have not adopted yet, as they are
+    afterwards anyway. Each gap counts from the average of the unit's own earlier periods.
+    """
+    gap, treated = _gaps(Y, seen, first, periods, places)
+    for i in [np.arange(len(Y))] if places is None else places:
+        for start in np.unique(first[i][np.isfinite(first[i])]):
+            own, others = i[first[i] == start], i[first[i] != start]
+            _, b = _levels(Y[others], seen[others] & ~treated[others])
+            rest = np.where(seen[own] & ~treated[own], Y[own] - b, np.nan)
+            level = _column_means(rest.T)[:, None]
+            gap[own] = np.where(treated[own], gap[own], rest - level)
+    return gap
 
 
 def _one_in(history: np.ndarray) -> float:
@@ -862,6 +886,7 @@ def adoption_effect(
     if np.isfinite(slope) and slopes.size >= 9:
         pre_p = (1 + int((np.abs(slopes) >= abs(slope)).sum())) / (slopes.size + 1)
 
+    gap = whole_gaps(Y, seen, first, periods, places)
     ks = np.unique(k[treated][np.isfinite(gap[treated])])
     path_k, path_gap, path_n = [], [], []
     for e in ks:
