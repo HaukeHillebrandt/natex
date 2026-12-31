@@ -362,7 +362,9 @@ def _echo_findings(findings: Iterable[tuple[str, str]]) -> None:
 
 
 def _parse_known_cutoffs(items: list[str] | None) -> list[tuple[str, str, str | None]]:
-    """``COL=VALUE`` or ``COL=VALUE=LABEL`` -> (column, value, label)."""
+    """``COL=VALUE`` or ``COL=VALUE=LABEL`` -> (column, value, label).
+
+    The value ``FIRST..LAST`` is a stretch of time (:func:`natex.sweep.spell_events.both_ends`)."""
     out = []
     for item in items or []:
         col, sep, rest = item.partition("=")
@@ -397,7 +399,8 @@ def sweep(
     ),
     at: list[str] = typer.Option(
         None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL; the name of a "
-        "column as LABEL says that this is the treatment (repeatable)"
+        "column as LABEL says that this is the treatment; for something that ended again COL="
+        "FIRST..LAST=LABEL, as in 'date=2020-03-16..2020-05-31=lockdown' (repeatable)"
     ),
     assigned: list[str] = typer.Option(
         None, "--assigned", help="column that somebody set, by lot or on purpose: COL, or 'COL "
@@ -420,6 +423,7 @@ def sweep(
     kink, interrupted time series), for all rows, inside each group (a rule of one
     region), below and above values of another column (help from 65 on for low
     incomes) and for each group against the others (difference-in-differences),
+    changes along dates that last only for a while (a strike, a rush before a deadline),
     dates from which an amount matters more or less (rents of large and small flats),
     policy columns that switch on, amounts that change in steps (a minimum wage, a tax), jumps in
     the number of rows, rows that pile up at a round value (bunching), and what

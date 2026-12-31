@@ -51,6 +51,7 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.local import HeldOut, _wls, halves, left_over, local_fit, summarise_halves
+from natex.sweep.spells import SPELL, Course, Scanners, in_gap, spell_size, steady
 
 MIN_GROUP = 16
 DID_BINS = 60
@@ -88,12 +89,13 @@ class GroupSeries:
     def weights(self) -> np.ndarray:
         return 1.0 / (1.0 / self.n_treated + 1.0 / self.n_control)
 
-    def sides(self, t: np.ndarray, c: float) -> tuple[int, int]:
-        """How many rows at the times ``t`` are compared before ``c``, and from there on."""
+    def sides(self, t: np.ndarray, c: float, end: float = np.inf) -> tuple[int, int]:
+        """How many rows at the times ``t`` are compared before ``c``, and from there on; for a
+        change that ends again at ``end``: beside it, and during it."""
         b = np.searchsorted(self.start, t, side="right") - 1
         used = (b >= 0) & (t <= self.end[b])
-        before = int((used & (t < c)).sum())
-        return before, int(used.sum()) - before
+        beside = int((used & ((t < c) | (t >= end))).sum())
+        return beside, int(used.sum()) - beside
 
 
 @dataclass(frozen=True)
@@ -121,11 +123,16 @@ class GroupBreak:
                           drift=t.df_smooth > 0, own=True)
 
 
-def _both_in(t: np.ndarray, n1: np.ndarray, n0: np.ndarray, after: np.ndarray) -> np.ndarray:
+def _sides(t: np.ndarray, split: float | tuple[float, ...] | None) -> np.ndarray:
+    """On which side of the split every time lies; of two points: before, between, after them."""
+    return np.searchsorted(np.zeros(0) if split is None else np.atleast_1d(split), t, side="right")
+
+
+def _both_in(t: np.ndarray, n1: np.ndarray, n0: np.ndarray, sides: np.ndarray) -> np.ndarray:
     """Which periods still begin a bin when each that lacks a group joins the next ones on its side
     of the split until both are there, or the bin before if that is nearer."""
     begins = np.zeros(n1.size, dtype=bool)
-    for side in (np.flatnonzero(~after), np.flatnonzero(after)):
+    for side in (np.flatnonzero(sides == k) for k in np.unique(sides)):
         start, have, full = 0, np.zeros(2), []
         for k, i in enumerate(side):
             have += n1[i], n0[i]
@@ -140,10 +147,10 @@ def _both_in(t: np.ndarray, n1: np.ndarray, n0: np.ndarray, after: np.ndarray) -
     return begins
 
 
-def _in_company(t: np.ndarray, g: np.ndarray, after: np.ndarray, reach: float) -> np.ndarray:
+def _in_company(t: np.ndarray, g: np.ndarray, sides: np.ndarray, reach: float) -> np.ndarray:
     """Which rows have one of the other group at about the same time, on their side of the split?"""
     use = np.zeros(t.size, dtype=bool)
-    for side in (after, ~after):
+    for side in (sides == k for k in np.unique(sides)):
         for one in (g, ~g):
             mine, others = np.flatnonzero(side & one), np.sort(t[side & ~one])
             if others.size:
@@ -181,11 +188,12 @@ def _at_center(
 
 def group_series(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, max_bins: int = DID_BINS,
-    split: float | None = None, panel: bool = False,
+    split: float | tuple[float, ...] | None = None, panel: bool = False,
 ) -> GroupSeries | None:
     """Bin time so that both groups have rows in every bin; None when that leaves too few.
 
-    With ``split`` no bin mixes times before and after that point. Rows with dates of their own
+    With ``split`` no bin mixes times before and after that point, or those before, during and
+    after a stretch between two points. Rows with dates of their own
     can be put together at will, so a time at which one group has none joins the next. But prices
     of 1985 are no measure for those of 1990: rows far from all of the other group are left out.
     The periods of a ``panel``, with a row for every unit, are what they are: one in which a group
@@ -200,8 +208,7 @@ def group_series(
     if not panel:
         few = g if g.sum() == least else ~g
         bins = np.unique(t[few]).size if periods <= max_bins else min(max_bins, least // 3)
-        use = _in_company(t, g, t >= (np.inf if split is None else split),
-                          REACH * np.ptp(t) / bins)
+        use = _in_company(t, g, _sides(t, split), REACH * np.ptp(t) / bins)
         t, y, g = t[use], y[use], g[use]
     small = g if g.sum() <= (~g).sum() else ~g
     if small.sum() < MIN_GROUP:
@@ -214,8 +221,8 @@ def group_series(
         # the others go where they are near to these
         few = bin_series(t[small], int(min(max_bins, small.sum() // 3)))
         edges = np.r_[t.min(), (few.end[:-1] + few.start[1:]) / 2]
-        if split is not None and edges[0] < split <= t.max():
-            edges = np.unique(np.r_[edges, split])
+        points = np.zeros(0) if split is None else np.atleast_1d(split)
+        edges = np.unique(np.r_[edges, points[(edges[0] < points) & (points <= t.max())]])
 
     def filled(edges: np.ndarray):
         b = np.clip(np.searchsorted(edges, t, side="right") - 1, 0, None)
@@ -223,7 +230,7 @@ def group_series(
 
     b, n1, n0 = filled(edges)
     if not panel and not (n1 * n0).all():
-        edges = edges[_both_in(edges, n1, n0, edges >= (np.inf if split is None else split))]
+        edges = edges[_both_in(edges, n1, n0, _sides(edges, split))]
         b, n1, n0 = filled(edges)
     m, keep = edges.size, (n1 > 0) & (n0 > 0)
     if keep.sum() < 10:
@@ -362,22 +369,31 @@ def held_out_group(
 
 def group_break(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
-    kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499, at: float | None = None,
-    independent: bool = False, panel: bool = False,
+    kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499,
+    at: float | tuple[float, float] | None = None, independent: bool = False, panel: bool = False,
+    split: tuple[float, ...] = (),
 ) -> GroupBreak:
-    """Search every date for a jump or a kink in the gap between group ``g`` and the rest.
+    """Search every date for a jump or a kink in the gap between group ``g`` and the rest, or for
+    a "spell": a gap that is different for a while (:mod:`natex.sweep.spells`).
 
-    ``at`` tests one date fixed in advance instead. ``independent`` rows (new people every
-    year, not the same firms) show inside each period how uncertain its averages are.
+    ``at`` tests one date fixed in advance instead, or both ends of a spell. ``independent`` rows
+    (new people every year, not the same firms) show inside each period how uncertain its
+    averages are. ``split``: further dates at which a period has to end.
     """
     t, y, g = (np.asarray(v, dtype=float) for v in (t, y, g))
-    s = group_series(t, y, g, split=at, panel=panel)
+    s = group_series(t, y, g, split=split or at, panel=panel)
     n = int(np.isfinite(g).sum())
     if s is None:
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
-    tests = _gap_scanner(s, kinds, at, most=2).scan(
-        s.difference, rng, replicas=replicas, noise=s.noise if independent else None)
+    ends = at if isinstance(at, tuple) else None
+    lasting = tuple(k for k in kinds if k != SPELL)
+    scanner = _gap_scanner(s, lasting, None if ends else at, most=2)
+    tests = scanner.scan(s.difference, rng, replicas=replicas,
+                         noise=s.noise if independent else None) if lasting else {}
+    if SPELL in kinds:
+        tests[SPELL] = in_gap(s, scanner, Scanners(ends), rng.spawn(1)[0], replicas=replicas,
+                              independent=independent)
     return GroupBreak(s, {k: with_rows(r, s, t, y, g) for k, r in tests.items()})
 
 
@@ -387,7 +403,7 @@ def with_rows(r: BreakTest, s: GroupSeries, t: np.ndarray, y: np.ndarray,
     x = t[np.isfinite(t) & np.isfinite(y) & np.isfinite(g)]
 
     def counted(r: BreakTest, x: np.ndarray) -> BreakTest:
-        left, right = s.sides(x, r.cutoff)
+        left, right = s.sides(x, r.cutoff, r.end)
         return replace(r, n=left + right, n_left=left, n_right=right)
 
     if r.pair is None:
@@ -398,7 +414,7 @@ def with_rows(r: BreakTest, s: GroupSeries, t: np.ndarray, y: np.ndarray,
 
 def gap_effect(
     s: GroupSeries, c: float, kind: str, *, rho: float = 0.0, drift: bool = True,
-    own: bool = False,
+    own: bool = False, end: float = np.inf,
 ) -> GroupEffect:
     """Size of the break in the gap at a frozen date, with the parallel-trends diagnostics.
 
@@ -407,9 +423,17 @@ def gap_effect(
     had anyway is extended over the whole period; without it the gap is assumed
     flat, the classical parallel-trends model. ``rho`` is the autocorrelation of the scan.
     With ``own`` the size gets one of its own (see ``left_over``), for an honest interval.
+    A spell is over at ``end``: the gap during it is held against its course before and after.
     """
     nan = float("nan")
     d, w = s.difference, s.weights
+    if kind == SPELL:
+        line = Course(s.center, d, w, (s.start >= c) & (s.start < end))
+        e, (slope, pre_p, course_p) = spell_size(line, rho=rho), steady(line, rho)
+        return GroupEffect(
+            kind, e.estimate, e.se, e.ci, e.p_value, float(np.average(d[line.inside], weights=w[
+                line.inside]) - np.average(d[~line.inside], weights=w[~line.inside])),
+            slope, pre_p, course_p, e.line)
     after = s.start >= c
     if after.sum() < 3 or (~after).sum() < 3:
         return GroupEffect(kind, nan, nan, (nan, nan), nan, nan, nan, nan)
@@ -455,7 +479,7 @@ class SpacePlacebo:
 
 def in_space_placebo(
     t: np.ndarray, y: np.ndarray, category: np.ndarray, level: str, c: float, kind: str, *,
-    drift: bool = True, panel: bool = False,
+    drift: bool = True, panel: bool = False, end: float = np.inf,
 ) -> SpacePlacebo:
     """Is this group's break unusual among all groups at the same date?
 
@@ -466,8 +490,9 @@ def in_space_placebo(
     known = np.array([v is not None for v in cat])
 
     def one(lv: str, pool: np.ndarray) -> float:
-        s = group_series(t[pool], y[pool], (cat[pool] == lv).astype(float), split=c, panel=panel)
-        return float("nan") if s is None else gap_effect(s, c, kind, drift=drift).estimate
+        s = group_series(t[pool], y[pool], (cat[pool] == lv).astype(float),
+                         split=(c, end) if kind == SPELL else c, panel=panel)
+        return float("nan") if s is None else gap_effect(s, c, kind, drift=drift, end=end).estimate
 
     own = one(level, known)
     others = {}
@@ -495,6 +520,7 @@ class Movers:
 def movers(
     t: np.ndarray, y: np.ndarray, labels: np.ndarray, c: float, kind: str, width: float,
     rng: np.random.Generator, *, rho: float = 0.0, serial: bool = True, draws: int = 999,
+    end: float = np.inf,
 ) -> Movers | None:
     """Split the categories into those that break at ``c`` and those that do not.
 
@@ -511,13 +537,17 @@ def movers(
         m = ok & (labels.astype(str) == level)
         if np.unique(t[m]).size < 6:
             continue
-        if serial:
+        if kind == SPELL:
+            s = bin_series(t[m], DID_BINS, split=(c, end))
+            f = spell_size(Course.of(s, y[m], c, end), width=width, rho=rho)
+        elif serial:
             s = bin_series(t[m], DID_BINS, split=c)
             f = local_fit(s.center, s.mean(y[m]), c, kind, bandwidth=width, weight=s.count, rho=rho)
         else:
             f = local_fit(t[m], y[m], c, kind, bandwidth=width)
         if np.isfinite(f.se) and f.se > 0:
-            small = stats.t.ppf(0.975, max(f.n_left + f.n_right - 4, 1)) / stats.norm.ppf(0.975)
+            n = sum(f.n) if kind == SPELL else f.n_left + f.n_right
+            small = stats.t.ppf(0.975, max(n - 4, 1)) / stats.norm.ppf(0.975)
             names.append(level)
             est.append(f.estimate)
             err.append(f.se * small)
@@ -553,7 +583,7 @@ def movers(
 
 def apart(
     t: np.ndarray, y: np.ndarray, labels: np.ndarray, c: float, kind: str, *, rho: float = 0.0,
-    panel: bool = False,
+    panel: bool = False, end: float = np.inf,
 ) -> Movers | None:
     """The categories that break at ``c`` against all others, from the whole course of the gap.
 
@@ -574,8 +604,8 @@ def apart(
         """These categories against all others, some of which are left out."""
         side = np.zeros(levels.size)
         side[without], side[inside] = np.nan, 1.0
-        s = group_series(t, y, side[code], split=c, panel=panel)
-        return None if s is None else (s, gap_effect(s, c, kind, rho=rho))
+        s = group_series(t, y, side[code], split=(c, end) if kind == SPELL else c, panel=panel)
+        return None if s is None else (s, gap_effect(s, c, kind, rho=rho, end=end))
 
     rows = np.bincount(code)
     largest = np.argsort(-rows, kind="stable")[:MOST_GROUPS]
@@ -599,7 +629,8 @@ def apart(
     s, e = gap(inside, []) or (None, None)
     if s is None:  # too few rows are left to compare with
         return None
-    others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho)
+    others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho,
+                        end=end)
     still = [lv for lv in range(levels.size) if lv not in inside]
     own, rest = e.estimate + others.estimate, others.estimate
     if abs(rest) > abs(own):  # all others left this one

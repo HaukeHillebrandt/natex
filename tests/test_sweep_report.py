@@ -171,6 +171,23 @@ def test_a_cutoff_known_in_advance_can_be_named_on_the_command_line(tmp_path):
     assert "the point named in advance: the pass mark" in text
 
 
+def test_a_stretch_of_time_can_be_named_on_the_command_line(tmp_path):
+    rng = np.random.default_rng(0)
+    day = pd.Timestamp("2018-01-01") + pd.to_timedelta(rng.integers(0, 1461, 1500), unit="D")
+    on = (day >= "2020-03-16") & (day <= "2020-05-31")
+    pd.DataFrame({"date": day, "minutes": 20 + 4 * rng.gamma(3, 1, day.size) + 9 * on}).to_csv(
+        tmp_path / "s.csv", index=False)
+    r = CliRunner().invoke(app, ["sweep", str(tmp_path / "s.csv"), "--out", str(tmp_path / "o"),
+                                 "--at", "date=2020-03-16..2020-05-31=first lockdown",
+                                 "--replicas", "99", "--rows", "visits"])
+    assert r.exit_code == 0, r.output
+    assert "A temporary rise in minutes from 2020-03-16 to 2020-05-31" in r.output
+    text = (tmp_path / "o" / "report.md").read_text(encoding="utf-8")
+    assert "That is the time named in advance: first lockdown." in text
+    f = json.loads((tmp_path / "o" / "s" / "findings.json").read_text(encoding="utf-8"))
+    assert f["findings"][0]["test"]["end"] == pytest.approx(2020.4153, abs=1e-3)
+
+
 def test_an_outcome_can_be_named_so_that_fewer_questions_are_asked(tmp_path):
     df = _students().rename(columns={"pay <gross>": "pay"})
     df["club"] = np.random.default_rng(1).choice(["chess", "choir", "judo"], len(df))

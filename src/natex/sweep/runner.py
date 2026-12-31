@@ -41,14 +41,18 @@ from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.again import (
     AGAIN,
+    CLEARER,
     ROUNDS,
+    Known,
     beyond,
     clearest,
+    ended_again,
     in_stretches,
     look_again,
-    neighbours,
     other_groups,
+    rows_of,
     series_of,
+    strays,
 )
 from natex.sweep.amounts import told_once as amount_or_switch
 from natex.sweep.breaks import SHARP, bin_series
@@ -111,6 +115,7 @@ from natex.sweep.findings import (
     other_columns,
     switch_words,
     switches,
+    while_words,
 )
 from natex.sweep.local import local_fit, pick_bandwidth
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment
@@ -129,13 +134,24 @@ from natex.sweep.refusals import (
 )
 from natex.sweep.exposed import told_once as amount_or_group
 from natex.sweep.exposure import can_be_amount, not_followed
+from natex.sweep.spell_events import (
+    at_once,
+    both_ends,
+    day_named,
+    named_stretch,
+    place,
+    point_named,
+    same_spell,
+    shape_words,
+    stretches,
+)
+from natex.sweep.spells import SPELL, Course, pick_width
 from natex.sweep.trial import assign, perhaps_assigned
 from natex.words import any_of, capitalized
 
 # targets per unit of work, when not 12: groups get a cheap look first, and what an amount needs is
 # prepared once for all outcomes
 CHUNK = {"within": 40, "corner": 40, "exposure": 40}
-CLEARER = 6.0  # BIC points (20 times as likely) by which a break elsewhere must win
 ALONG = ("rd", "within")  # along a measured variable, where only a rule explains a break
 LATER = ("within", "corner", "dose", "exposure")  # asked last, so that the other answers are the same without them
 
@@ -301,10 +317,10 @@ def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
     return [replace(t, q_value=float(v), level=level) for t, v in zip(tests, q)]
 
 
-def _one_break_per_series(hits: list[Test], known: list[Test]) -> list[Test]:
-    """Keep the clearest break of every series, or its clearest pair: a jump also looks a bit
-    like a bend nearby. Where one is ``known`` it goes first; what else there is turns up when
-    the search looks on both sides of it."""
+def _one_story_per_series(hits: list[Test], known: list[Test]) -> list[Test]:
+    """Keep what describes every series best (``best_story``): a jump also looks a bit like a bend
+    nearby. Where something is ``known`` it goes first; what else there is turns up when the
+    search looks beside it."""
     taken = {series_of(t) for t in known}
     return [t for key, mine in clearest(hits).items() if key not in taken for t in mine]
 
@@ -322,7 +338,8 @@ def _near(a: Test, b: Test) -> bool:
 
 def _same_place(a: Test, b: Test) -> bool:
     """All that happens at a feast is one story, whichever group of rows tells it."""
-    return _near(a, b) and (a.design, a.running) == (b.design, b.running) and (
+    near = same_spell if SPELL in (a.kind, b.kind) else _near
+    return near(a, b) and (a.design, a.running) == (b.design, b.running) and (
         a.group == b.group or a.design == "feast")
 
 
@@ -334,7 +351,8 @@ def _elsewhere(tests: list[Test], searched: list[Test]) -> set[int]:
     """Which tests at a point fixed in advance only feel a clearer break somewhere else?
 
     Next to a jump at 70 no smooth curve fits, so a bend at 50 helps too. The free search among
-    the same rows says where the breaks of that series really are.
+    the same rows says where the breaks of that series really are. Whether a lasting change is one
+    that ended is asked by ``ended_again``.
     """
     free: dict[tuple, list[Test]] = {}
     for t in searched:
@@ -343,10 +361,11 @@ def _elsewhere(tests: list[Test], searched: list[Test]) -> set[int]:
     out = set()
     for i, t in enumerate(tests):
         clearer = [o for o in free.get((t.design, *series_of(t)), ())
-                   if o.gain > t.gain + CLEARER and not beyond(t, o)]
-        alone = [o for o in clearer if o.between == t.between]
+                   if o.gain > t.gain + CLEARER and not beyond(t, o) and (
+                       SPELL not in (t.kind, o.kind) or t.kind == SPELL)]
+        alone = [o for o in clearer if rows_of(o) == rows_of(t)]
         if alone and not _same_place(max(alone, key=lambda o: o.gain), t) and not any(
-                _same_place(o, t) for o in clearer if o.between != t.between):  # one of a pair
+                _same_place(o, t) for o in clearer if rows_of(o) != rows_of(t)):  # one of a pair
             out.add(i)
     return out
 
@@ -406,7 +425,8 @@ def _rule_points(rel: Relations) -> dict[tuple[str, float], tuple[str, ...]]:
 def _ask_at(table: ColumnTable, t: Test, rng, replicas: int = 199, **other) -> Test:
     """``t`` asked once more at one point: of other rows, or for another group."""
     job = Job(**{**dict(design=t.design, running=t.running, targets=(t.target,), group=t.group,
-                        unit=t.unit, at=t.cutoff, label=t.label, between=t.between), **other})
+                        unit=t.unit, label=t.label, between=t.between, outside=t.outside,
+                        **place(t)), **other})
     return next(a for a in run_job(table, job, rng, replicas=replicas) if a.kind == t.kind)
 
 
@@ -623,11 +643,14 @@ def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
         group = table.group(t.unit, sorted(t.moved), sorted(names - {*t.moved, *t.without}))
         what = ("arrivals", t.running, (f"{ROWS}: {group.key}",)) if t.target == ROWS else (
             "did", t.running, (t.target,), group.key)
-        free, fixed = (next(a for a in run_job(table, Job(*what, at=c), rng.spawn(1)[0],
-                                               replicas=199) if a.kind == "jump")
+        free, fixed = (run_job(table, Job(*what, at=c), rng.spawn(1)[0], replicas=199)
                        for c in (None, t.cutoff))
+        brief = next(a for a in free if a.kind == SPELL)
+        free, fixed = (next(a for a in some if a.kind == "jump") for some in (free, fixed))
         near = free.cutoff_ci[0] <= t.cutoff_ci[1] and t.cutoff_ci[0] <= free.cutoff_ci[1]
         found = free if near and free.p_value <= 0.05 else replace(fixed, cutoff_ci=t.cutoff_ci)
+        if brief.p_value <= 0.05 and ended_again([replace(found, p_value=0.0)], [brief]):
+            found = brief  # they changed together, and it ended again
         out.append(_found_by(t, found, without=t.without))
     return out
 
@@ -642,16 +665,17 @@ def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
         columns = [k for k in (table[t.group].source,) if k in table.units]
     mine = np.ones(table.n, dtype=bool) if t.group is None else table[t.group].values == 1
     ok = mine & np.isfinite(r.values) & np.isfinite(v.values)
-    b = bin_series(r.values[ok], split=t.cutoff)
-    width = pick_bandwidth(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count,
-                           rho=t.rho)
+    b, end = bin_series(r.values[ok], split=at_once(t)), t.end if t.kind == SPELL else np.inf
+    width = pick_width(Course.of(b, v.values[ok], t.cutoff, end), t.rho) if t.kind == SPELL else \
+        pick_bandwidth(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count, rho=t.rho)
     found = [(m.p_value, k, m) for k in columns if np.isfinite(width) for m in [
-        movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, rho=t.rho)]
+        movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, rho=t.rho,
+               end=end)]
         if m is not None and m.p_value <= 0.01 / len(columns)]
     if not found and t.group is None:  # too few rows near the date: look at the whole course
         found = [(m.p_value, k, m) for k in columns for m in [
             apart(r.values, v.values, table.labels(k), t.cutoff, t.kind, rho=t.rho,
-                  panel=table.periods(r.key))]
+                  panel=table.periods(r.key), end=end)]
             if m is not None and m.p_value <= 0.05 / len(columns)]
     if not found:
         return None
@@ -668,7 +692,7 @@ def _against_the_rest(
         return []
     named: list[Test] = []
     for m in e.members:
-        again = _ask_at(table, m, rng.spawn(1)[0], design="did", group=group.key, at=t.cutoff)
+        again = _ask_at(table, m, rng.spawn(1)[0], design="did", group=group.key, **place(t))
         if t.group is not None and m is t and not again.gain >= t.gain:
             return []
         if again.p_value <= 0.05:
@@ -745,18 +769,24 @@ def _of_a_group(table: ColumnTable, m: Test, kept: list[Event], rng) -> bool:
 
 
 def _same_time(a: Test, b: Test) -> bool:
+    if SPELL in (a.kind, b.kind):
+        return same_spell(a, b)
     return a.cutoff_ci[0] <= b.cutoff_ci[1] and b.cutoff_ci[0] <= a.cutoff_ci[1]
 
 
 def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
     """Is ``t``, the break of a part of the group of ``e``, told with it? A part has a second
-    break of its own only if it shows among the rows on that side of the first."""
+    break of its own only if it shows among the rows on that side of the first, and without the
+    time of what ended again for the whole group."""
     same = [m for m in e.members if m.target == t.target]
     if not same or any(_same_time(t, m) for m in (e.lead, *same)):
         return bool(same)
-    part = neighbours(t.cutoff, same) if t.design in AGAIN else t.between
-    return t.design in AGAIN and (part is None or not _ask_at(
-        table, t, rng.spawn(1)[0], 99, between=part).p_value <= 0.05)
+    if t.design not in AGAIN:
+        return False
+    theirs = Known.by_series([replace(m, group=t.group) for m in same]).get(series_of(t), Known())
+    part, out = theirs.rows_for(t)
+    return (part, out) == (None, ()) or not _ask_at(
+        table, t, rng.spawn(1)[0], 99, between=part, outside=out).p_value <= 0.05
 
 
 def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
@@ -828,11 +858,16 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
 
 def _cutoffs(
     df: pd.DataFrame | ColumnTable, table: ColumnTable, at
-) -> list[tuple[str, float, str | None]]:
-    """Known cutoffs, translated to the scale each variable is scanned on."""
+) -> list[tuple[str, float | tuple[float, float], str | None]]:
+    """Known cutoffs, translated to the scale each variable is scanned on. A stretch of time is
+    named by its first and its last value."""
     out = []
     for key, value, label in at:
-        label = label or f"{key} = {value}"
+        ends = both_ends(value)
+        label = label or f"{key} = {value if ends is None else ' to '.join(map(str, ends))}"
+        if ends is not None and key in table:
+            out.append((table[key].key, named_stretch(table[key], *ends), label))
+            continue
         if key in table.copies:  # a cutoff in log income is one in income
             c, (original, own, other) = read_value(value), table.copies[key]
             ok = np.isfinite(own) & np.isfinite(other)
@@ -887,7 +922,9 @@ def sweep(
     at : cutoffs known in advance as (column, value, label), e.g.
         ``("published", "2022-11-30", "ChatGPT is released")``. A label that is the name of a
         column, ``("points", 60, "insured")``, says that this is the treatment, and the effect of
-        one unit of it is told as well (:mod:`natex.sweep.per_unit`).
+        one unit of it is told as well (:mod:`natex.sweep.per_unit`). Two values are the first and
+        the last one of something that ended:
+        ``("date", ("2020-03-16", "2020-05-31"), "lockdown")``.
     assigned : columns that somebody set, by lot or on purpose, which no table shows: a drug and
         a placebo, or ``"effort within model"`` for models run at two settings. Their effect on
         every other column is measured (:mod:`natex.sweep.trial`).
@@ -962,6 +999,8 @@ def sweep(
     level = LEVEL if fdr >= 1 else fdr
     points = _rule_points(rel) if search else {}
     steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
+    brief = stretches(table, rel) if search else {}  # columns that are different for a while
+    steps += [(r, (a, b), " and ".join(names[:3])) for (r, a, b), names in brief.items()]
     corners = edges_of(two)
     ruled = _with_q(_run(table, [*(j for j in plan(table, at=steps, **limits)
                                    if j.design in ("rd", "its", "density")),
@@ -989,18 +1028,27 @@ def sweep(
     further: list[Test] = []
 
     def held(tests: list[Test]) -> list[Test]:
-        off = _elsewhere(tests, [*searched, *further])
+        """The clear ones, unless something else describes the same series better."""
+        free = [*searched, *further]
+        off = _elsewhere(tests, free) | ended_again(tests, [*ruled, *named, *free])
         hits = [t for i, t in enumerate(tests) if t.clear and i not in off]
         return [t for t in hits if not _told_by_a_pile(t, hits)]
 
     def rule_at(t: Test) -> tuple[str, ...]:
+        if t.kind == SPELL:
+            return brief[min((k for k in brief if k[0] == t.running),
+                             key=lambda k: abs(k[1] - t.cutoff) + abs(k[2] - t.end))]
         if t.group is not None:
             mine = [k for k in corners if k[:2] == (t.running, t.group)]
             return corners[min(mine, key=lambda k: abs(k[2] - t.cutoff))]
         mine = [k for k in points if k[0] == t.running]
         return points[min(mine, key=lambda k: abs(k[1] - t.cutoff))]
 
-    # is there more than one group that breaks, and more than one break in a series?
+    def opposite(a: Test, b: Test) -> bool:
+        """Did these two go in different directions?"""
+        return np.prod([examine(table, t, rng.spawn(1)[0]).effect.estimate for t in (a, b)]) < 0
+
+    # is there more than one group that changes, and more than one change in a series?
     def ask(jobs: list[Job]) -> list[list[Test]]:
         answers = _ask(table, jobs, rng, replicas, workers)
         flat = iter(_with_q([t for some in answers for t in some], lambda t: "further", level))
@@ -1010,15 +1058,18 @@ def sweep(
     others, asked_again = other_groups(clear, jobs, ask)
     clear = _as_groups(table, clear + others, rng)
     clear = [t for t in clear if not _told_by_a_pile(t, clear)]
+    places = [*ruled, *named, *signs]
     fixed = [t for tests in (ruled, named, signs) for t in held(tests)]
-    hits = _one_break_per_series(clear, fixed)
+    odd = strays([t for t in (*clear, *places) if t.clear], searched)
+    hits = _one_story_per_series([t for t in clear if series_of(t) not in odd], fixed)
     sure = {id(t) for t in fixed}
     now, more, further = look_again(
-        [*fixed, *hits], [t for tests in (ruled, named, signs) for t in tests if id(t) not in sure],
-        ask, ROUNDS if search else 0)
+        [*fixed, *hits], [t for t in places if id(t) not in sure], ask, ROUNDS if search else 0,
+        odd.values(), opposite)
     further += asked_again
-    ruled, named, signs, hits = ([now.get(id(t), t) for t in tests]
-                                 for tests in (ruled, named, signs, hits))
+    ruled, named, signs, hits = (
+        [u for t in tests for u in [now.get(id(t), t)] if u is not None]
+        for tests in (ruled, named, signs, hits))
     ruled, signs = _with_q(ruled, _of_rules, level), _with_q(signs, lambda t: "natural", level)
     named = [explained(table, t) for t in _with_q(named, lambda t: "known", level)]
     hits += more
@@ -1048,8 +1099,17 @@ def sweep(
     if again:
         notes.append(f"{_count(again, 'break', 'breaks')} of a rule that needs two columns, seen "
                      "along one of them: only listed in tests.csv")
-    shadows = [t for t in clear if t.between is None and t.design in AGAIN and not any(
-        series_of(t) == series_of(o) and _same_place(t, o) for o in (*given, *hits))]
+    for e in events:
+        e.given = e.given or day_named(e.lead, named)
+    changes = [*given, *hits]
+    ended = {series_of(o) for o in changes if o.kind == SPELL} | odd.keys()
+    shadows = [t for t in clear if rows_of(t) == (None, ()) and t.design in AGAIN and not any(
+        series_of(t) == series_of(o) and _same_place(t, o) for o in changes)]
+    over = [t for t in shadows if t.kind != SPELL and series_of(t) in ended]
+    shadows = [t for t in shadows if t.kind == SPELL or series_of(t) not in ended]
+    if over:
+        notes.append(f"{_count(len(over), 'lasting change is', 'lasting changes are')} only listed "
+                     "in tests.csv: a change that ended again describes the same numbers better")
     if shadows:
         notes.append(f"{_count(len(shadows), 'further break is', 'further breaks are')} gone once "
                      "the clearer ones of the same series are taken into account: only listed in "
@@ -1068,9 +1128,7 @@ def sweep(
         e.given = e.lead.label if any(t is e.lead for t in named) else ""
 
     # what else changes at a cutoff that was found from one column?
-    breaks: dict[tuple, list[Test]] = {}
-    for t in (*given, *hits):
-        breaks.setdefault(series_of(t), []).append(t)
+    of_series = Known.by_series(changes)
     follow, owner, parts = [], [], {}
     for e in events:
         if e.lead.design == "within" and (targets is not None or not e.rule):
@@ -1090,21 +1148,23 @@ def sweep(
         else:
             taken = {table[t.target].source for t in e.members}
             jobs = [replace(j, targets=tuple(k for k in j.targets if table[k].source not in taken))
-                    for j in plan(table, at=[(e.lead.running, e.lead.cutoff,
+                    for j in plan(table, at=[(e.lead.running, at_once(e.lead),
                                               e.lead.label or e.lead.target)],
                                   **{**limits, "targets": None, "designs": [e.lead.design], **(
                                       {"groups": [e.lead.group]} if e.lead.design == "exposure"
                                       else {})})
                     if j.group == e.lead.group]
-        jobs = [i for j in jobs if j.targets for i in in_stretches(j, breaks)]
+        jobs = [i for j in jobs if j.targets for i in in_stretches(j, of_series)]
         follow += jobs
         owner += [e] * len(jobs)
     answers = _ask(table, follow, rng, replicas, workers)
     linked = _with_q([t for some in answers for t in some], lambda t: "linked", level)
     whose = [e for e, some in zip(owner, answers) for _ in some]
+    better = ended_again(linked, [*searched, *further])
     # what all rows do comes first
-    for t, e in sorted(zip(linked, whose), key=lambda told: told[0].design == "within"):
-        if t.clear:
+    for i in sorted(range(len(linked)), key=lambda i: linked[i].design == "within"):
+        t, e = linked[i], whose[i]
+        if t.clear and i not in better:
             if t.design == "within":
                 if _its_own(table, t, events, 1, rng.spawn(1)[0]) is False:
                     continue
@@ -1178,7 +1238,8 @@ def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
     keys = tuple(v.key for v in rows.records if v.source != group)
     if not keys:
         return []
-    job = Job(design, t.running, keys, t.group, t.unit, t.cutoff, "notes", between=t.between)
+    job = Job(design, t.running, keys, t.group, t.unit, label="notes", between=t.between,
+              outside=t.outside, **place(t))
     return [a for a in run_job(table, job, rng, replicas=199) if a.kind == t.kind]
 
 
@@ -1235,7 +1296,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
                 result.add(FILLED_IN)
             if seen := noted.get((id(e), t.kind)):
                 result.add(kept_alike([a.target for a in seen], [a.p_value for a in seen], filled,
-                                      table[t.running].kind == "time"))
+                                      table[t.running].kind == "time", t.kind == SPELL))
             if t.design in (*ALONG, "density"):
                 result.add(rule, first=True)
             firm = min((m for m in e.members if m.target != t.target and m.p_sharp <= SETTLED),
@@ -1272,7 +1333,9 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if not mine:
             continue
         lead = mine[0]
-        if e.rule:
+        if e.rule and lead.test.kind == SPELL:
+            lead.sentence += f" {while_words(table, e.lead, e.rule)}"
+        elif e.rule:
             why = _why_there(table, rel, e).removesuffix(" exactly there")
             lead.sentence += rule_words(rel.two, e.rule, lead.test) or (
                 f" That is exactly where {why}{cutoffs_of(table[lead.test.running])}.")
@@ -1282,7 +1345,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
                               if lead.test.label == "zero" else f" That is one half of {axis}.")
         elif e.given:
             g = next(g for (owner, _), g in zip(picks, own) if owner is e)
-            title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0])
+            title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0],
+                                      point_named(lead.test, e.given, tests))
             lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
         add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
@@ -1293,25 +1357,26 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
 
 def _named_place(
     table: ColumnTable, t: Test, given: str, rng: np.random.Generator,
+    point: str = "That is the point",
 ) -> tuple[str, str]:
     """How headline and sentence end when somebody named the place.
 
     A test at a fixed point also feels a break nearby, sometimes with the wrong sign. So a yes is
     held against all other places before it reads like a confirmation. Where a trend bends is
     seldom certain, so the range in which it may do so is told."""
-    here, r = f" That is the point named in advance: {given}.", table[t.running]
+    here, r = f" {point} named in advance: {given}.", table[t.running]
     if not t.clear or t.kind == "pile" or t.design not in TWIN:
         return "", here
     free = [o for o in run_job(table, Job(t.design, t.running, (t.target,), t.group,
-                                          between=t.between), rng, replicas=19)
-            if np.isfinite(o.gain)]
+                                          between=t.between, outside=t.outside), rng,
+                               replicas=19) if np.isfinite(o.gain)]
     best = max(free, key=lambda o: o.gain, default=t)
     if best.gain > t.gain and not any(_same_place(o, t) for o in free if o.gain >= best.gain):
-        there = f"a {'jump' if best.kind == 'jump' else 'bend'} {_where(r, best)}"
+        there = f"{shape_words(best)} {_where(r, best)}"
         if best.gain <= t.gain + CLEARER:
             return "", f"{here} {capitalized(there)} fits the data at least as well."
-        return f"; {there} fits better", (f" That is the point named in advance ({given}), but "
-                                          f"{there} describes the same data clearly better.")
+        return f"; {there} fits better", (f" {point} named in advance ({given}), but {there} "
+                                          "describes the same data clearly better.")
     bend = next((o for o in free if t.kind == o.kind == "kink" and _same_place(o, t)), None)
     if bend is None:
         return "", here

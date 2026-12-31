@@ -46,6 +46,7 @@ from natex.sweep.findings import (
     step_name,
     who,
 )
+from natex.sweep.spells import SPELL, during
 from natex.sweep.subset import FEWEST_UNITS
 from natex.sweep.trial import ARM
 from natex.words import any_of, one_of, value_text
@@ -182,14 +183,15 @@ def fitted(table: ColumnTable, jobs: Sequence[Job], designs: Sequence[str] | Non
 
 def not_asked(
     table: ColumnTable, rel: Relations, jobs: Sequence[Job],
-    known: Sequence[tuple[str, float, str | None]], designs: Sequence[str] | None,
+    known: Sequence[tuple[str, float | tuple[float, float], str | None]],
+    designs: Sequence[str] | None,
     targets: Sequence[str] | None, groups: Sequence[str] | None,
 ) -> list[str]:
     """One line per question about a named place for which no test exists, with the reason."""
     out = []
-    for key, c, label in known:
-        r = table[key]
-        mine = [j for j in jobs if (j.running, j.at, j.label) == (r.key, c, label)]
+    for key, place, label in known:
+        r, (c, end) = table[key], place if isinstance(place, tuple) else (place, None)
+        mine = [j for j in jobs if (j.running, j.at, j.end, j.label) == (r.key, c, end, label)]
         for d in designs or [None]:
             some = [j for j in mine if d is None or j.design in (d, TWIN.get(d))]
             alone = d in ("rd", "its", "density")  # these know no groups
@@ -200,8 +202,8 @@ def not_asked(
                             g in (None, j.group, *j.groups) or d in COUNTS) for j in some):
                         continue
                     v = table[k] if k in table else None
-                    t = failed_tests(Job(d or "did", r.key, (k or ROWS,), g, at=c, label=label,
-                                         named=True), "")[0]
+                    t = failed_tests(Job(d or "did", r.key, (k or ROWS,), g, at=c, end=end,
+                                         label=label, named=True), "")[0]
                     why = _no_way(table, rel, r, v, None if g is None else table[g], d)
                     asked = _question(table, t, k, None if d in COUNTS else g)
                     out.append(f"{NO_ANSWER}{asked}: {why}")
@@ -328,6 +330,8 @@ def _question(table: ColumnTable, t: Test, target: str | None, group: str | None
         else f" by {group}"
     if np.isfinite(t.named):
         label = f" ({t.label})" if t.label and not t.label.startswith(f"{r.key} = ") else ""
+        if t.kind == SPELL:
+            return f"{what}{mine} {during(r, t.named, t.end, whole=True)}{label}"
         return f"{what}{mine} at {r.key} = {r.place(t.named)}{label}"
     if t.design == "policy":
         return f"{what} once {' '.join(policy_words(table[t.group]))}"
@@ -367,13 +371,17 @@ def _sides(r: Variable, at: float) -> tuple[str, str]:
 
 
 def _beside(
-    r: Variable, at: float, places: np.ndarray, n: np.ndarray, rows: str, periods: str, *,
+    r: Variable, t: Test, places: np.ndarray, n: np.ndarray, rows: str, periods: str, *,
     least: int,
 ) -> list[str]:
     """What is missing on either side of a named place: rows (``n`` at each of the ``places``), or
-    different places, of which there must be four."""
-    out = []
-    for side, where in zip((places < at, places >= at), _sides(r, at)) if np.isfinite(at) else ():
+    different places, of which there must be four. A stretch of time needs them before and after
+    it, and something in it."""
+    at, end = t.named, t.end if t.kind == SPELL else t.named
+    out, around = [], (_sides(r, at)[0], _sides(r, end)[1])
+    if t.kind == SPELL and np.isfinite(at) and not ((places >= at) & (places < end)).any():
+        out.append(f"no {rows} {during(r, at, end, whole=True)}")
+    for side, where in zip((places < at, places >= end), around) if np.isfinite(at) else ():
         few = _few(int(n[side].sum()), rows, where, least)
         out += few
         if not few or n[side].sum() > side.sum():
@@ -391,7 +399,7 @@ def _curve(table: ColumnTable, t: Test) -> list[str]:
     return [*_few(x.size, f"complete {table.rows_are}", "",
                   20 if alone else ROWS_NEEDED.get(t.design, 20)),
             *_few(np.unique(x).size, f"different values of {r.key}", "", FEWEST),
-            *_beside(r, t.named, *np.unique(x, return_counts=True), table.rows_are,
+            *_beside(r, t, *np.unique(x, return_counts=True), table.rows_are,
                      f"values of {r.key}", least=int(np.clip(0.03 * x.size, 10, 40)))]
 
 
@@ -417,7 +425,8 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     small = np.minimum(own, rest)
     whose = f"{rows} with {g.key}" if (own <= rest).all() else f"other {rows}" if (
         rest <= own).all() else f"{rows} of the smaller side"
-    series = group_series(x, y[ok], g.values[ok], split=t.named if np.isfinite(t.named) else None)
+    series = group_series(x, y[ok], g.values[ok], split=None if not np.isfinite(t.named) else (
+        t.named, t.end) if t.kind == SPELL else t.named)
     if series is not None:
         periods, small = series.start, np.minimum(series.n_treated, series.n_control)
     elif crowded:
@@ -425,7 +434,7 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     periods, small = periods[small > 0], small[small > 0]
     if series is None and not crowded:
         out += _few(periods.size, "periods", f"with {rows} of both sides", 10)
-    return out + _beside(r, t.named, periods, small, whose, "periods",
+    return out + _beside(r, t, periods, small, whose, "periods",
                          least=int(np.clip(0.08 * small.sum(), 6, 25)))
 
 
@@ -448,9 +457,12 @@ def _counted(table: ColumnTable, t: Test) -> list[str]:
         out += _few(int((table[g].values[known] == 1).sum()), rows, f"with {g}", 50)
     if out or t.kind == "pile" or not np.isfinite(t.named):
         return out
-    edges = count_edges(x, r.kind == "time", t.named)
-    after = edges[:-1] >= t.named - 1e-9
-    for n, where in zip(((~after).sum(), after.sum()), _sides(r, t.named)):
+    end = t.end if t.kind == SPELL else None
+    edges = count_edges(x, r.kind == "time", t.named, end)
+    near = 0.01 * (edges[1] - edges[0])
+    before, after = edges[:-1] < t.named - near, edges[:-1] >= (end or t.named) - near
+    for n, where in zip((before.sum(), after.sum()), (_sides(r, t.named)[0],
+                                                      _sides(r, end or t.named)[1])):
         if n < 5:
             out.append(f"{rows} are counted per {step_name(float(edges[1] - edges[0]), r)}, and "
                        f"{f'only {n}' if n else 'none'} of these steps {'lies' if n == 1 else 'lie'}"

@@ -133,6 +133,17 @@ def test_a_state_that_breaks_away_is_found_under_its_number_too(years, name):
     assert k["date"] == str(2000 + years // 2) and k["ci_low"] < 3 < k["ci_high"]
 
 
+def test_a_state_that_breaks_away_and_comes_back_is_told_with_both_years():
+    d = counties(12, 5, 24)
+    d["crime"] += 4 * ((d["state"] == "S13") & d["year"].between(2010, 2012))
+    r = run_family(d, "did")
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["group"], r.key_numbers["date"]) == ("state = S13", "2010 to 2012")
+    pair = r.diagnostics["pairs"][0]
+    assert pair["kind"] == "spell" and pair["ci_low"] < 4 < pair["ci_high"]
+    assert r.reason.startswith("From 2010 to 2012 ")
+
+
 def counties(states: int, per_state: int, years: int = 14, seed: int = 0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     d = pd.DataFrame([(c, 2000 + y) for c in range(states * per_state) for y in range(years)],

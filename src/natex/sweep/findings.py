@@ -44,13 +44,15 @@ from natex.sweep.designs import (
     Job,
     Test,
     _align,
-    bins_between,
+    borders,
     count_grid,
     count_of,
     count_tests,
     counts,
     natural,
     part_of,
+    periods_of,
+    periods_out,
     rows_at,
     values_once,
     without_season,
@@ -85,6 +87,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
+from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
 
@@ -264,6 +267,8 @@ def cut_words(r: Variable, t: Test) -> str:
 
 def _where(r: Variable, t: Test) -> str:
     """The cutoff in a headline: "at score = 60", "in 1990", "in Aug 2023", "on 2022-11-30"."""
+    if t.kind == SPELL:
+        return during(r, t.cutoff, t.end, t.counts == "periods" or bool(np.isfinite(t.named)))
     if isinstance(r, Made) and r.where:
         return r.where
     at = cut_words(r, t)
@@ -329,9 +334,10 @@ def step_name(width: float, r: Variable) -> str:
     if r.kind != "time":
         return _steps(r, width)
     if r.transform == "date" or "year" in r.key.lower():
-        names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}
-        short = next((k for w, k in names.items() if abs(w - width) < 1e-6), None)
-        return short or _many(width, "years")
+        names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}  # some have 28 days
+        short = next((k for w, k in names.items() if abs(w - width) < 0.007), None)
+        days = r.transform == "date" and width < 0.95  # half of a stretch that somebody named
+        return short or (_many(round(365.25 * width), "days") if days else _many(width, "years"))
     return _many(width, next((f"{w}s" for w in name_words(r.key) if w in CLOCKS), "periods"))
 
 
@@ -817,16 +823,17 @@ def after_search(t: Test) -> Check:
                  f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
 
 
-def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool) -> Check:
+def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
+               ends: bool = False) -> Check:
     """Do notes, links and sources change at the same place? An event in the world leaves them
     alone, but not a person who begins to fill in the table in another way.
 
     ``p``: one p-value per variable in ``notes``. ``filled``: the outcome itself is that a cell
-    is filled in. Then nothing is left of it."""
+    is filled in. Then nothing is left of it. ``ends``: the change was over after a while."""
     seen = [(q, k) for q, k in zip(p, notes) if np.isfinite(q)]
     changed = [k for q, k in sorted(seen) if q * len(seen) <= 0.05]
     some = ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
-    where = "from then on" if dated else "from there on"
+    where = "at that time" if ends else "from then on" if dated else "from there on"
     return replace(_verdict(
         KEPT, float(len(seen)) if seen else None, not changed,
         f"notes, links and sources do not change there ({len(seen)} looked at: "
@@ -1003,19 +1010,26 @@ def examine(
 
 
 def _left_aside(table: ColumnTable, t: Test) -> str:
-    """Which rows say nothing about a break, because the same series breaks again."""
+    """Which rows say nothing about a change, because something else happened to this series."""
+    r, rows, said = table[t.running], table.rows_are, ""
+    usual = [q for q in t.outside if t.cutoff < q[0] < t.end]  # between two lockdowns
+    for some, why in ((usual, "the level was as usual then"), (
+            [q for q in t.outside if q not in usual], "what was different then ended again")):
+        if some:
+            what = "The values" if t.target in table else capitalized(rows)
+            when = " and ".join(during(r, *q, t.counts == "periods") for q in some)
+            said += f" {what} {when} are left out: {why}."
     if t.between is None:
-        return ""
-    r, rows = table[t.running], table.rows_are
+        return said
     timed = r.kind == "time" and not tells_age(r.key)
     first, last = ("" if np.isinf(x) else r.show(x) if timed else f"{r.key} = {r.show(x)}"
                    for x in t.between)
     if first and last:
         return (f" Only the {rows} from {first} to {last} count here: the same series breaks "
-                "before and after that as well.")
+                f"before and after that as well.{said}")
     where = f"{'after' if timed else 'above'} {last}" if last else (
         f"{'before' if timed else 'below'} {first}")
-    return f" The {rows} {where} are left aside: the same series breaks there as well."
+    return f" The {rows} {where} are left aside: the same series breaks there as well.{said}"
 
 
 def _on_a_scale(table: ColumnTable, f: Finding) -> Effect:
@@ -1098,6 +1112,10 @@ def measured_again(f: Finding, v: Variable | None) -> str:
 
 def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool) -> Finding:
     r = table[test.running]
+    if test.kind == SPELL:
+        from natex.sweep.spell_findings import tell  # it is written with the words of this module
+
+        return tell(table, test, r, rng)
     if test.design == "policy":
         return _policy(table, test, r, rng)
     if test.design == "dose":
@@ -1137,7 +1155,7 @@ def _along(
     unit = None if alone else table.dependent(r.key, v.key)
     serial = table.serial(r.key)
     if serial:
-        b = bin_series(x[ok], split=c)
+        b = bin_series(x[ok], split=borders(t, c))
         series = dict(weight=b.count, rho=t.rho)
         sx, sy = b.center, b.mean(y[ok])
     else:
@@ -1309,7 +1327,7 @@ def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: floa
 
 def switches(table: ColumnTable, f: Finding) -> bool:
     """A yes/no column that flips for a large part of the rows: the mark of a rule."""
-    return (f.test.kind == "jump" and f.test.design in ("rd", "within", "its", "did")
+    return (f.test.kind in ("jump", SPELL) and f.test.design in ("rd", "within", "its", "did")
             and f.test.target in table and table[f.test.target].transform in ("flag", "level")
             and abs(f.effect.estimate) >= SWITCH)
 
@@ -1334,8 +1352,22 @@ def one_sided(table: ColumnTable, f: Finding) -> bool:
 def switch_words(table: ColumnTable, f: Finding) -> str:
     v = table[f.test.target]
     whose = "" if f.test.design != "did" else ", compared with the others,"
+    if f.test.kind == SPELL:
+        return (f"That is exactly when {_average(v, table.rows_are)}{whose} is "
+                f"{_level(v, f.effect.right)} instead of {_level(v, f.effect.left)}.")
     return (f"That is exactly where {_average(v, table.rows_are)}{whose} goes from "
             f"{_level(v, f.effect.left)} to {_level(v, f.effect.right)}.")
+
+
+def while_words(table: ColumnTable, t: Test, rule: tuple[str, ...]) -> str:
+    """That a spell is as long as something that a column of the table says."""
+    x, inside = table[t.running].values, []
+    for v in map(table.__getitem__, rule[:3]):
+        y = v.values[(x >= t.cutoff) & (x < t.end) & np.isfinite(v.values)]
+        of = "is different" if v.kind != "binary" else "applies" if y.mean() > 0.5 else (
+            "does not apply")
+        inside.append(f"{v.key} {of}")
+    return f"That is exactly as long as {' and '.join(inside)}."
 
 
 def _jump(e: Effect, told: Told | None = None) -> str:
@@ -1363,7 +1395,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     """One group leaves the path of all others."""
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
-    s = group_series(x, y, flag, split=c, panel=panel)
+    s = group_series(x, y, flag, split=borders(t, c), panel=panel)
     if s is None:
         raise ValueError("too few rows of the group or of the others next to the break")
     drift = t.df > 0
@@ -1500,16 +1532,17 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     group = None if t.target == ROWS else t.target.removeprefix(f"{ROWS}: ")
     if group is not None:
         keep = table[group].values[np.isfinite(r.values)] == 1
-    edges = _align(count_grid(x, timed), t.cutoff)
+    edges = _align(count_grid(x, timed), t.cutoff, timed)
     edges = edges[:-1] if timed and edges.size > 12 else edges
-    middle, use = edges[:-1] + np.diff(edges) / 2, bins_between(edges, t.between)
+    middle, use = edges[:-1] + np.diff(edges) / 2, periods_of(edges, t)
     center, ends = middle[use], steps_at(middle, t.between) if t.between else []
     u = edges[:-1] - t.cutoff
     unit = table.repeated(r.key)
     unit = None if unit is None else unit[np.isfinite(r.values)]
     every, season = without_season(
-        r, edges, counts(x, edges, keep, unit), shape=np.stack(
-            [*ends, (u >= -1e-9).astype(float) if t.kind == "jump" else np.clip(u, 0, None)]))
+        r, edges, np.where(periods_out(edges, t), np.nan, counts(x, edges, keep, unit)),
+        shape=np.stack([*ends, (u >= -1e-9).astype(float) if t.kind == "jump" else
+                        np.clip(u, 0, None)]))
     z = every[use]
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
     fit = local_fit(center, z, t.cutoff, t.kind, **series)
@@ -1525,7 +1558,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     calm = None
     if group is not None and timed and t.kind == "jump":  # do the others do the same?
         rest = local_fit(center, without_season(
-            r, edges, counts(x, edges, ~keep, unit),
+            r, edges, np.where(periods_out(edges, t), np.nan, counts(x, edges, ~keep, unit)),
             shape=np.stack([*ends, (u >= -1e-9).astype(float)]))[0][use],
             t.cutoff, t.kind, **series)
         size = _change(None, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))[0]

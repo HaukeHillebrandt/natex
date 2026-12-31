@@ -66,6 +66,7 @@ from natex.sweep.findings import (
     step_name,
     who,
 )
+from natex.sweep.spells import SPELL
 from natex.words import one_of, tick_text
 
 DPI = 200
@@ -85,6 +86,9 @@ DESIGN_NAMES = {
     ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
     ("feast", "jump"): "A feast whose date moves",
+    ("its", SPELL): "Time series with a temporary change",
+    ("did", SPELL): "Difference-in-differences with a temporary change",
+    ("arrivals", SPELL): "Count series with a temporary change",
 }
 
 
@@ -247,7 +251,10 @@ def lead_figure(
     draw = {"did": _draw_did, "policy": _draw_policy, "dose": draw_amount, "waves": _draw_waves,
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts, "exposure": draw_exposure}.get(f.test.design, _draw_along)
-    return _drawn(_draw_pile if f.test.kind == "pile" else draw, table, f, out_dir, stem)
+    draw = _draw_pile if f.test.kind == "pile" else draw
+    if f.test.kind == SPELL:
+        from natex.sweep.spell_figures import draw  # it is drawn with the tools of this module
+    return _drawn(draw, table, f, out_dir, stem)
 
 
 def _drawn(draw, table: ColumnTable, f: Finding, out_dir: str | Path, stem: str) -> FigurePaths:
@@ -281,7 +288,7 @@ def _draw_along(plt, table, f: Finding):
         plt, r, v, cutoff=t.cutoff, width=f.effect.bandwidth, lines=_lines(f),
         title=f.headline, method=_design(f), cut=cut_label(r, cut_words(r, t)),
         rows=table.rows_are, jump=t.kind == "jump", place=cut_place(r, t),
-        others=None if limited else others, between=t.between or EVERYWHERE,
+        others=None if limited else others, between=t.between or EVERYWHERE, outside=t.outside,
         whose=f" with {whole[t.group].among}" if limited else "")
     if t.kind == "kink":
         _placebo_panel(side, f, "slope change", v)
@@ -295,13 +302,15 @@ def _draw_along(plt, table, f: Finding):
 def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
                 method: str, cut: str, rows: str, jump: bool = True, place: float | None = None,
                 others: tuple[str, np.ndarray, np.ndarray] | None = None, whose: str = "",
-                between: tuple[float, float] = EVERYWHERE):
+                between: tuple[float, float] = EVERYWHERE,
+                outside: tuple[tuple[float, float], ...] = ()):
     """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff.
 
     ``cutoff`` is where the lines were fitted, the first row on the right side; ``place`` is
     where the cutoff is drawn, such as at 21 when that row is 21.04 years old. ``others`` are
     the name of the group that is shown, and x and y of the rows that are not in it. ``between``
-    is where the same values break as well: what lies beyond was not used.
+    is where the same values break as well: what lies beyond was not used, and neither was what
+    happened ``outside``.
     """
     x, y, c, h = r.values, v.values, cutoff, width
     ok = np.isfinite(x) & np.isfinite(y)
@@ -309,7 +318,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     binary = v.kind == "binary"
     single = not binary and x.size <= 200  # few enough rows to show each of them
     n = x.size if single else min(60, max(12, x.size // 8))
-    b = bin_series(x, n, split=c)
+    b = bin_series(x, n, split=(c, *(q for stretch in outside for q in stretch)))
     center, mean = b.center, b.mean(y)
     if binary:
         mean = np.clip(mean, 0, 1)  # without its season a share can leave 0 to 1
@@ -337,7 +346,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
                 for line, color in zip(((left_x, left_y), (right_x, right_y)), SIDES))
     theirs = [] if others is None else _draw_others(ax, *others, own, c, binary, rows)
     cut_line(ax, place, cut)
-    other_breaks(ax, between)
+    not_used(ax, between, outside)
     ax.set_ylim(*limits(mean if binary or single else y, mean, left_y, right_y, *theirs,
                         share=binary))
     pad = 0.02 * np.ptp(x)
@@ -367,17 +376,25 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     return fig, (ax, side)
 
 
-def other_breaks(ax, between: tuple[float, float]) -> None:
-    """Thin lines where the same values break as well; what lies beyond them was not used."""
+def not_used(ax, between: tuple[float, float] | None,
+             outside: tuple[tuple[float, float], ...] = ()) -> None:
+    """Thin lines where the same values break as well, and what lies beyond them was not used;
+    grey bands where they were left out, because what was different then ended again."""
     from matplotlib.patheffects import withStroke
 
-    for x, side in zip(between, (-1, 1)):
+    def words(what: str, x: float, side: int) -> None:
+        ax.annotate(what, (x, 1.0), xycoords=("data", "axes fraction"), xytext=(3 * side, -3),
+                    textcoords="offset points", rotation=90, va="top", fontsize=8, zorder=6,
+                    ha={-1: "right", 0: "center", 1: "left"}[side], color=SOFT_INK,
+                    path_effects=[withStroke(linewidth=2.5, foreground="white")])
+
+    for x, side in zip(between or (), (-1, 1)):
         if np.isfinite(x):
             ax.axvline(x, color=MUTED, linewidth=1, dashes=(1, 2), zorder=1)
-            ax.annotate("breaks here too", (x, 1.0), xycoords=("data", "axes fraction"),
-                        xytext=(3 * side, -3), textcoords="offset points", rotation=90,
-                        ha="left" if side > 0 else "right", va="top", fontsize=8, color=SOFT_INK,
-                        zorder=6, path_effects=[withStroke(linewidth=2.5, foreground="white")])
+            words("breaks here too", x, side)
+    for a, b in outside:
+        ax.axvspan(a, b, color=MUTED, alpha=0.18, linewidth=0, zorder=0)
+        words("left out", (a + b) / 2, 0)
 
 
 def _draw_others(ax, group: str, x: np.ndarray, y: np.ndarray, own: tuple, c: float,
@@ -535,7 +552,7 @@ def _draw_did(plt, table, f: Finding):
     ax.plot(s.center[after], expected[after], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
             zorder=4, label=f"{who(g)}, if parallel to the others")
     cut_line(ax, cut_place(r, t), cut_words(r, t))
-    other_breaks(ax, t.between or EVERYWHERE)
+    not_used(ax, t.between, t.outside)
     ax.set_ylim(*limits(np.r_[s.treated, s.control, beyond], expected, actual, share=share))
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
@@ -778,10 +795,10 @@ def _draw_counts(plt, table, f: Finding):
     center, width = edges[:-1] + np.diff(edges) / 2, np.diff(edges)
     h, (first, last) = f.effect.bandwidth, t.between or EVERYWHERE
     step = step_name(float(edges[1] - edges[0]), r)
-    note = f"{_design(f)} · {int(round(n.sum())):,} {table.rows_are}, counted per {step}"
+    note = f"{_design(f)} · {int(round(np.nansum(n))):,} {table.rows_are}, counted per {step}"
     fig, (ax, side) = canvas(plt, f.headline, note)
     after = center >= c
-    used = (np.abs(center - c) < h) & (center >= first) & (center <= last)
+    used = (np.abs(center - c) < h) & (center >= first) & (center <= last) & np.isfinite(n)
     for m, color in ((~used, MUTED), (used & ~after, SIDES[0]), (used & after, SIDES[1])):
         ax.bar(center[m], n[m], width=0.82 * width[m], color=color, alpha=0.55, linewidth=0)
     left_x, right_x = (np.linspace(*q, 50) for q in (
@@ -790,7 +807,7 @@ def _draw_counts(plt, table, f: Finding):
     ax.plot(left_x, _rows_to_count(_on(left, left_x - c)), color=SIDES[0], linewidth=2.4)
     ax.plot(right_x, _rows_to_count(_on(right, right_x - c)), color=SIDES[1], linewidth=2.4)
     cut_line(ax, c, cut_words(r, t))
-    other_breaks(ax, t.between or EVERYWHERE)
+    not_used(ax, t.between, t.outside)
     ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
     format_axis(ax.yaxis, None, _measured(f"number of {table.rows_are} per {step}",
@@ -864,7 +881,7 @@ def support_figure(
 
         return _drawn(draw_slopes, table, f, out_dir, stem)
     v = table[t.target] if t.target in table else None
-    if t.kind == "jump" and "counts" in f.evidence:  # numbers of rows are compared as ratios
+    if t.kind != "kink" and "counts" in f.evidence:  # numbers of rows are compared as ratios
         v = column("", [], "log10")
     fake = _compared(f, v)[0]
     widths = {m: w for m, w in sorted((f.evidence.get("widths") or {}).items()) if np.isfinite(w)}
@@ -914,6 +931,7 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
         "trial": f"in {n} other draws of the lot", "feast": f"for {n} other calendars",
         "its": f"at {n} other dates", "arrivals": f"at {n} other dates",
     }.get(f.test.design, f"at {n} other cutoffs")
+    where = f"for {n} other stretches of the same length" if f.test.kind == SPELL else where
     raincloud(ax, [fake], labels=[""], colors=[MUTED], orientation="horizontal")
     ax.axvline(real, color=VERMILLION, linewidth=2)
     ax.axvline(0, color=AXIS, linewidth=1)
