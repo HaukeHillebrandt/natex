@@ -363,7 +363,11 @@ state or village is searched instead), unless the column is declared as the trea
   unit when one is treated). A history includes how long its unit was seen before and after the
   start: a programme that ran for one year is judged by single years elsewhere, since one year
   moves more than the mean of ten. (With all of their years, every third table without an effect
-  would be "significant" at 5%.) With so few units that chance alone cannot reach 5%, or with
+  would be "significant" at 5%.) A small state also moves more than a large one. If the treated
+  units were clearly more restless than the rest before the start, their own past sets the scale,
+  or, in two waves, how differently they changed. Without that, treated units that move three
+  times as much as the others were "significant" at 5% in .46, .27 and .15 of the tables without
+  an effect (1, 3 and 8 of 26 units); now it is .10, .03 and .05. With so few units that chance alone cannot reach 5%, or with
   only two groups behind the policy, the gap between them has to jump by more than it usually
   moves in other periods (ten periods or more).
 * **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for

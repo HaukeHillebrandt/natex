@@ -713,7 +713,7 @@ def test_a_case_that_could_be_checked_comes_before_one_that_could_not():
     town, year = np.repeat(np.arange(40), 7), np.tile(np.arange(2001, 2008), 40)
     urban = (town % 5 == 0).astype(int)
     d = pd.DataFrame({"town": [f"T{i:02d}" for i in town], "year": year, "urban": urban})
-    for name, start, jump in (("rent", 2002, 12.0), ("fare", 2005, 4.0)):
+    for name, start, jump in (("rent", 2002, 12.0), ("fare", 2005, 2.5)):
         d[name] = (rng.normal(50, 5, 40)[town] + rng.normal(0, 1, 7)[year - 2001]
                    + jump * (urban == 1) * (year >= start) + rng.normal(0, 1, len(d))).round(2)
     r = run_family(d, "did")
