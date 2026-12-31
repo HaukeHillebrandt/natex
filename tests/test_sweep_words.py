@@ -845,10 +845,10 @@ def test_a_run_says_which_named_questions_it_could_not_answer():
     told = [n for n in r.notes if n.startswith("no answer")]
     assert told == ["no answer at year = 1974 (a law): only 18 complete rows (need 20); only 4 "
                     "rows from 1974 on (need 10) (its); only 18 rows (need 50) (arrivals)"]
-    assert r.unanswered == told
+    assert r.remarks == told
     more = sweep(_births().assign(deaths=lambda d: d.births.to_numpy()[::-1]), search=False,
                  at=[("year", 1990, "a law")], replicas=99)
-    assert not more.unanswered  # the number of rows cannot be tested, but nobody asked for it
+    assert not more.remarks  # the number of rows cannot be tested, but nobody asked for it
 
 
 def test_the_command_line_says_what_it_could_not_answer(tmp_path):
@@ -864,6 +864,11 @@ def test_the_command_line_says_what_it_could_not_answer(tmp_path):
     assert done.exit_code == 0, said
     assert ("no answer for births at year = 1974 (a law): only 18 complete rows (need 20); only 4 "
             "rows from 1974 on (need 10)") in said
+    done = CliRunner().invoke(app, ["sweep", str(tmp_path / "births.csv"), "--design", "rd",
+                                    "--out", str(tmp_path / "out")])
+    said = " ".join(done.output.split())
+    assert "nothing to test with rd: it needs a measured variable with at least 10 distinct " \
+           "values. For a jump along year ask for its" in said
 
 
 def test_something_is_missing_exactly_where_a_question_is_refused():
@@ -901,3 +906,90 @@ def test_something_is_missing_exactly_where_a_question_is_refused():
             for after in (2, 4, 6, 12):
                 agree(towns, "did", "year", "rent", _group, 1950.0 + after, "town = A")
     assert min(seen.values()) >= 30
+
+
+# ---------------------------------------------------------------------------------------
+# a design that does not fit, and questions that nobody can ask
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("make, asked, used, axis, options", [
+    (_births, "rd", "its", "year", dict(at=[("year", 1990, "a law")], targets=["births"])),
+    (_entries, "density", "arrivals", "registered", dict(at=[("registered", "2012-05-01", None)])),
+    (_entries, "density", "arrivals", "registered", dict(running=["registered"])),
+    (_people, "its", "rd", "score", dict(at=[("score", 60, None)], targets=["income"])),
+    (_people, "arrivals", "density", "score", dict(at=[("score", 60, None)])),
+])
+def test_the_design_that_fits_the_axis_answers(make, asked, used, axis, options):
+    """Along time a jump is an interrupted series, along a score a discontinuity: whoever asks
+    for one where only the other fits means the same question."""
+    r = sweep(make(), designs=[asked], fdr=1.0, replicas=99, search="at" not in options, **options)
+    assert {f.test.design for f in r.findings} == {used} and set(r.tests["design"]) == {used}
+    kind = "a time" if used in ("its", "arrivals") else "no time"
+    assert f"asked as {used} instead of {asked}: {axis} is {kind}" in r.notes
+    both = sweep(make(), designs=[asked, used], fdr=1.0, replicas=9, search="at" not in options,
+                 **options)
+    assert not [n for n in both.notes if n.startswith("asked as")]
+
+
+def test_an_open_search_for_the_wrong_design_names_the_right_one():
+    r = sweep(_births(), designs=["rd"], replicas=99)
+    assert not r.findings
+    assert r.notes[-1] == ("nothing to test with rd: it needs a measured variable with at least 10 "
+                           "distinct values. For a jump along year ask for its")
+
+
+def test_a_named_question_that_cannot_be_asked_gets_the_reason():
+    def told(df, designs=None, **options):
+        r = sweep(df, designs=designs, search=False, replicas=9, fdr=1.0, **options)
+        return [n for n in r.notes if n.startswith("no answer")]
+
+    law = [("year", 1990, "a law")]
+    births = _births().assign(record=lambda d: 5 + (d.year - 1959) ** 1.5,
+                              reform=lambda d: (d.year >= 1985).astype(int))
+    assert told(births, targets=["record"], at=law) == [
+        "no answer for record at year = 1990 (a law): it rises from every row to the next, like "
+        "another name for year"]
+    assert told(births, targets=["reform"], at=law) == [
+        "no answer for share of rows with reform at year = 1990 (a law): it follows a rule along "
+        "year and switches at 1985, so it is no outcome"]
+    assert told(births, ["arrivals"], at=law) == [
+        "no answer for the number of rows at year = 1990 (a law): every row is one step of one "
+        "series, so there is nothing to count"]
+    assert told(births, ["did"], targets=["births"], at=law) == [
+        "no answer for births at year = 1990 (a law): groups are compared, and every row is one step "
+        "of one series"]
+    shops = _shops()
+    assert told(shops, ["policy"], targets=["shops"], at=[("year", 2006, "a law")]) == [
+        "no answer for shops at year = 2006 (a law): policy reads its dates from the column that "
+        "switches, so ask without a date"]
+    assert told(shops, ["did"], targets=["shops"], groups=["law"], at=[("year", 2006, None)]) == [
+        "no answer for shops for law at year = 2006: town changes from one side of law to the other, "
+        "so it is no fixed group; ask for policy"]
+    assert told(_people(), ["did"], targets=["income"], groups=["passed"],
+                at=[("score", 60, None)]) == [
+        "no answer for income for passed at score = 60: groups are followed over time, and score is "
+        "no time"]
+    town = _rents().query("town == 'Ash'").assign(coin=lambda d: np.arange(len(d)) % 2)
+    assert told(pd.concat([town, _rents().assign(coin=0)]), ["arrivals"], groups=["town = Ash"],
+                at=[("year", 2003, "a law")]) == []
+    long = _shops(periods=20)
+    assert told(long, ["arrivals"], groups=["town = town 03"], at=[("year", 2006, None)]) == [
+        "no answer for the number of rows with town = town 03 at year = 2006: every town has one "
+        "row per period, so there is nothing to count"]
+    assert told(births, ["rkd"], targets=["births"], at=law) == [
+        "no answer for births at year = 1990 (a law): natex has no design 'rkd'"]
+
+
+def test_a_group_must_say_yes_or_no():
+    with pytest.raises(ValueError, match="'rent' is no group: it is neither a yes/no column nor "
+                                         "one value of a column, such as 'town = Ash'"):
+        sweep(_rents(), designs=["did"], groups=["rent"], at=[("year", 2003, None)])
+
+
+def test_a_design_named_with_an_outcome_is_tested_even_if_it_only_counts_rows():
+    ask = dict(at=[("score", 60, "a line")], targets=["income"], search=False, replicas=99,
+               fdr=1.0)
+    both = sweep(_people(), designs=["rd", "density"], **ask)
+    assert set(both.tests["design"]) == {"rd", "density"} and not both.remarks
+    assert set(sweep(_people(), **ask).tests["design"]) == {"rd"}

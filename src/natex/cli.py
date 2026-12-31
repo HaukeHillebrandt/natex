@@ -451,7 +451,7 @@ def sweep(
         typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
                    f"{len(res.found)} findings")
         _echo_findings((f.grade if f.test.clear else "none", f.headline) for f in res.findings)
-        for line in res.unanswered:
+        for line in res.remarks:
             typer.echo(fill(line, 110, initial_indent="  ", subsequent_indent="    "))
     if not results:
         raise typer.Exit(code=2)

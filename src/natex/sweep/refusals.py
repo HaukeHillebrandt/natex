@@ -17,13 +17,35 @@ import pandas as pd
 
 from natex.sweep.breaks import FEWEST
 from natex.sweep.columns import ColumnTable, Variable, rows_of_a_level
-from natex.sweep.designs import ROWS, ROWS_NEEDED, Test, count_edges
+from natex.sweep.designs import (
+    AXIS,
+    ROWS,
+    ROWS_NEEDED,
+    TWIN,
+    Job,
+    Relations,
+    Test,
+    _policy,
+    count_edges,
+    failed_tests,
+)
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
 from natex.sweep.findings import _later, name_of, policy_words, settings, step_name, who
 from natex.sweep.trial import ARM
-from natex.words import one_of, value_text
+from natex.words import any_of, one_of, value_text
 
-NO_ANSWER = "no answer"
+# how the notes begin that whoever asked has to read
+NO_ANSWER, INSTEAD, NOTHING = "no answer", "asked as", "nothing to test"
+COUNTS = ("density", "arrivals")
+_VALUES = f"with at least {AXIS} distinct values"
+NEEDS = {
+    "rd": f"a measured variable {_VALUES}", "density": f"a measured variable {_VALUES}",
+    "its": f"a date {_VALUES}", "arrivals": f"a date {_VALUES}",
+    "did": f"a date {_VALUES} and a column of groups",
+    "policy": "a date and a yes/no column that switches on for some units and not for others",
+    "waves": "two periods and a yes/no column that says who is in the group",
+    "trial": "a column that somebody set, named with --assigned",
+}
 
 
 def unusable(table: ColumnTable, df: pd.DataFrame | None, name: str) -> str:
@@ -69,8 +91,8 @@ def explained(table: ColumnTable, t: Test) -> Test:
     if t.reason == "constant outcome":
         return replace(t, reason=f"{t.target} has the same value in all {t.n:,} {table.rows_are}")
     look = {"rd": _curve, "its": _curve, "did": _group, "density": _counted, "arrivals": _counted,
-            "policy": _units, "waves": _cells, "trial": _arms}[t.design]
-    return replace(t, reason="; ".join(look(table, t)) or t.reason)
+            "policy": _units, "waves": _cells, "trial": _arms}.get(t.design)
+    return t if look is None else replace(t, reason="; ".join(look(table, t)) or t.reason)
 
 
 def no_answers(
@@ -81,38 +103,158 @@ def no_answers(
     design) is no question of its own: something could be said about the place."""
     asked: dict[tuple, list[Test]] = {}
     for t in tests:
+        counted = t.design in COUNTS  # no outcome was named for these, and the group is in it
         key = (None if designs is None else t.design, t.running, t.label,
-               None if targets is None else t.target, None if groups is None else t.group)
+               None if (groups if counted else targets) is None else t.target,
+               None if groups is None or counted else t.group)
         asked.setdefault(key, []).append(t)
     out = []
-    for (_, _, _, target, group), some in asked.items():
+    for (design, _, _, target, group), some in asked.items():
         if any(np.isfinite(t.p_value) for t in some):
             continue
         ways = {d: Counter(t.reason for t in some if t.design == d).most_common(1)[0][0]
                 for d in dict.fromkeys(t.design for t in some)}
         why = next(iter(ways.values())) if len(ways) == 1 else "; ".join(
             f"{w} ({d})" for d, w in ways.items())
+        target = ROWS if target is None and design in COUNTS else target
         out.append(f"{NO_ANSWER}{_question(table, some[0], target, group)}: {why}")
     return out
+
+
+def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
+    """Why a search has no question at all."""
+    if designs is None:
+        return (f"{NOTHING}: a sweep needs a date or a measured variable with at least {AXIS} "
+                "distinct values, and a second column")
+    needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
+             f"natex has no design {d!r}, only {', '.join(NEEDS)}" for d in designs]
+    other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
+             for v in table.of_kind("time" if d in ("rd", "density") else "numeric")
+             if np.unique(v.values[np.isfinite(v.values)]).size >= AXIS]
+    return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
+        f".{other[0]}" if other else "")
+
+
+def fitted(table: ColumnTable, jobs: Sequence[Job], designs: Sequence[str] | None) -> list[str]:
+    """One line per design that did not fit the axis and was replaced by the one that does."""
+    return list(dict.fromkeys(
+        f"{INSTEAD} {j.design} instead of {TWIN[j.design]}: {j.running} is "
+        f"{'a time' if table[j.running].kind == 'time' else 'no time'}"
+        for j in jobs if designs is not None and j.design not in designs))
+
+
+def not_asked(
+    table: ColumnTable, rel: Relations, jobs: Sequence[Job],
+    known: Sequence[tuple[str, float, str | None]], designs: Sequence[str] | None,
+    targets: Sequence[str] | None, groups: Sequence[str] | None,
+) -> list[str]:
+    """One line per question about a named place for which no test exists, with the reason."""
+    out = []
+    for key, c, label in known:
+        r = table[key]
+        mine = [j for j in jobs if (j.running, j.at, j.label) == (r.key, c, label)]
+        for d in designs or [None]:
+            some = [j for j in mine if d is None or j.design in (d, TWIN.get(d))]
+            alone = d in ("rd", "its", "density")  # these know no groups
+            for g in [None] if alone else groups or [None]:
+                for k in [ROWS if g is None else f"{ROWS}: {g}"] if d in COUNTS else (
+                        targets or [None]):
+                    if any((k is None or k in j.targets) and (g in (None, j.group) or d in COUNTS)
+                           for j in some):
+                        continue
+                    v = table[k] if k in table else None
+                    t = failed_tests(Job(d or "did", r.key, (k or ROWS,), g, at=c, label=label,
+                                         named=True), "")[0]
+                    why = _no_way(table, rel, r, v, None if g is None else table[g], d)
+                    asked = _question(table, t, k, None if d in COUNTS else g)
+                    out.append(f"{NO_ANSWER}{asked}: {why}")
+    return list(dict.fromkeys(out))
+
+
+def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
+            g: Variable | None, d: str | None) -> str:
+    """Why there is no test for ``v`` along ``r``, for all rows or for a group."""
+    unit = None if table.panel is None else table.panel.unit
+    if d is not None and d not in NEEDS:
+        return f"natex has no design {d!r}"
+    if d == "policy":
+        return "policy reads its dates from the column that switches, so ask without a date"
+    if d in ("waves", "trial"):
+        return f"{d} compares two settings and knows no place, so ask without one"
+    if d in COUNTS and (table.series is not None or table.cells):
+        what = "step of one series" if table.series is not None else "cell of a cross table"
+        return f"every row is one {what}, so there is nothing to count"
+    if d == "did" or g is not None:
+        if table.series is not None:
+            return "groups are compared, and every row is one step of one series"
+        if r.kind != "time":
+            return f"groups are followed over time, and {r.key} is no time"
+    if v is not None:
+        if v.source == r.source:
+            return "it is the axis itself"
+        if rel.linked(v.key, r.key):
+            return _another_name(r, v)
+        if (r.key, v.key) in rel.rules:
+            places = " and ".join(r.show(c) for c in rel.rules[r.key, v.key][:3])
+            return f"it follows a rule along {r.key} and switches at {places}, so it is no outcome"
+        if table.still(v):
+            return f"it never changes for any {unit}"
+        if v.kind == "binary" and r.kind == "time" and _policy(table, r, v) is not None:
+            return (f"some units{f' ({unit})' if unit else ''} take it up over time and others do "
+                    "not, so it is a policy and no outcome")
+    if g is not None:
+        if g.source == r.source or (r.key, g.key) in rel.rules:
+            return f"{g.key} switches along {r.key} for all rows, so it is a period and no group"
+        if g.law or not table.fixed(g):
+            turns = _policy(table, r, g, named=True) is not None
+            return (f"{unit or 'a unit'} changes from one side of {g.key} to the other, so it is no "
+                    f"fixed group{'; ask for policy' if turns else ''}")
+        if v is not None and (v.source == g.source or rel.linked(v.key, g.key)):
+            return "the group says the same as the outcome"
+        if v is not None and v.kind == "binary" and g.source == unit:
+            return f"one {unit} is either yes or no in a period, and that is no share that can jump"
+        if d == "arrivals" and unit:
+            return f"every {unit} has one row per period, so there is nothing to count"
+    if d == "did":
+        return "no column splits the table into two fixed groups that can be compared"
+    return f"no column can be an outcome along {r.key}"
+
+
+def _another_name(r: Variable, v: Variable) -> str:
+    """Why a column that is linked to the axis is no outcome along it."""
+    ok = np.isfinite(r.values) & np.isfinite(v.values)
+    order = np.lexsort((v.values[ok], r.values[ok]))
+    step = np.diff(v.values[ok][order])
+    if (step >= 0).all() or (step <= 0).all():
+        way = "rises" if step.sum() > 0 else "falls"
+        if (step != 0).all():
+            return f"it {way} from every row to the next, like another name for {r.key}"
+        never = "falls" if way == "rises" else "rises"
+        return f"it never {never} along {r.key}, so it may be {r.key} in other words"
+    return f"it says no more than {r.key} does"
 
 
 def _question(table: ColumnTable, t: Test, target: str | None, group: str | None) -> str:
     """" for births at year = 1974 (a law)"."""
     r = table[t.running]
-    what = "" if target is None else f" for {name_of(table[target], table.rows_are)}" \
-        if target in table else f" for the {target.replace('rows', table.rows_are, 1)}"
+    what = "" if target is None else f" for {_outcome(table, target)}"
+    mine = "" if group is None else f" for {who(table[group])}"
+    if np.isfinite(t.named):
+        label = f" ({t.label})" if t.label and not t.label.startswith(f"{r.key} = ") else ""
+        return f"{what}{mine} at {r.key} = {r.place(t.named)}{label}"
     if t.design == "policy":
         return f"{what} once {' '.join(policy_words(table[t.group]))}"
     if t.design == "trial":
         return f"{what} from {t.running}"
-    mine = "" if group is None else f" for {who(table[group])}"
-    if t.design == "waves":
-        return f"{what}{mine} {_later(r)}"
-    if not np.isfinite(t.named):
-        return f"{what}{mine} along {r.key}"
-    place = f"{r.key} = {r.place(t.named)}"
-    label = f" ({t.label})" if t.label and not t.label.startswith(f"{r.key} = ") else ""
-    return f"{what}{mine} at {place}{label}"
+    return f"{what}{mine} {_later(r) if t.design == 'waves' else f'along {r.key}'}"
+
+
+def _outcome(table: ColumnTable, target: str) -> str:
+    """A column, or the number of rows, perhaps of those in a group."""
+    if target in table:
+        return name_of(table[target], table.rows_are)
+    group = target.removeprefix(f"{ROWS}: ")
+    return f"the number of {table.rows_are}" + ("" if group == target else f" with {group}")
 
 
 def _few(n: int, what: str, more: str, need: int) -> list[str]:
@@ -250,4 +392,5 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["NO_ANSWER", "explained", "no_answers", "unusable"]
+__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "not_asked",
+           "nothing_to_test", "unusable"]

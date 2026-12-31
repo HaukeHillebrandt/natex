@@ -69,7 +69,17 @@ from natex.sweep.findings import (
     switches,
 )
 from natex.sweep.local import pick_bandwidth
-from natex.sweep.refusals import NO_ANSWER, explained, no_answers, unusable
+from natex.sweep.refusals import (
+    INSTEAD,
+    NO_ANSWER,
+    NOTHING,
+    explained,
+    fitted,
+    no_answers,
+    not_asked,
+    nothing_to_test,
+    unusable,
+)
 from natex.sweep.trial import assign, perhaps_assigned
 
 CHUNK = 12  # targets per unit of work
@@ -109,9 +119,10 @@ class SweepResult:
         return [f for f in self.findings if f.test.clear]
 
     @property
-    def unanswered(self) -> list[str]:
-        """The notes on questions named in advance that these data cannot answer."""
-        return [n for n in self.notes if n.startswith(NO_ANSWER)]
+    def remarks(self) -> list[str]:
+        """The notes that whoever asked has to read: what was asked in another way than named,
+        and what these data cannot answer."""
+        return [n for n in self.notes if n.startswith((INSTEAD, NO_ANSWER, NOTHING))]
 
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``."""
@@ -573,8 +584,14 @@ def sweep(
     known = _cutoffs(df, table, at)
     running, targets, groups = (_keys(table, names, None if df is table else df)
                                 for names in (running, targets, groups))
+    for g in groups or ():
+        if table[g].kind != "binary":
+            raise ValueError(f"{g!r} is no group: it is neither a yes/no column nor one value of a "
+                             "column, such as 'town = Ash'")
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
-    jobs = plan(table, running=running, **limits) if search else []
+    jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
+    asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
+        if known else []
     notes = [*([turned] if turned else []), *lots, *table.notes]
     if not assigned:
         notes += [f"if {c} was assigned, by lot or by an experimenter, say so with --assigned "
@@ -584,18 +601,17 @@ def sweep(
         notes.append("every row is one period; if the columns are units of the same kind (states, "
                      "firms), say so with --units, and they are compared with each other")
     if not jobs and not known:
-        notes.append("nothing to test: a sweep needs a date or a measured variable with at least "
-                     "10 distinct values, and a second column")
+        notes.append(nothing_to_test(table, designs))
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
 
     level = LEVEL if fdr >= 1 else fdr
-    along = [d for d in ("rd", "its", "density") if designs is None or d in designs]
     points = _rule_points(rel) if search else {}
     steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
-    ruled = _with_q(_run(table, plan(table, at=steps, **{**limits, "designs": along}),
-                         rng, replicas, workers),
+    ruled = _with_q(_run(table, [j for j in plan(table, at=steps, **limits)
+                                 if j.design in ("rd", "its", "density")], rng, replicas, workers),
                     lambda t: "rows" if t.design == "density" else "rule", level)
-    asked = [replace(j, named=True) for j in plan(table, at=known, **limits)] if known else []
+    notes += fitted(table, [*asked, *jobs], designs)
+    notes += not_asked(table, rel, asked, known, designs, targets, groups)
     named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
     named = [explained(table, t) for t in named]
     natural = [p for p in natural_points(table, rel) if running is None or p[0] in running] \
@@ -650,7 +666,7 @@ def sweep(
             continue
         taken = {table[t.target].source for t in e.members}
         for j in plan(table, at=[(e.lead.running, e.lead.cutoff, e.lead.label or e.lead.target)],
-                      **{**limits, "targets": None}):
+                      fitting=True, **{**limits, "targets": None}):
             if j.design == e.lead.design and j.group == e.lead.group:
                 rest = tuple(k for k in j.targets if table[k].source not in taken)
                 if rest:
@@ -706,6 +722,9 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
 
     ``tests`` are those made at cutoffs that were fixed before. ``asked`` are the only columns
     that may lead (None: all of them); a yes/no column that switches there can be the reason."""
+    def wanted(t: Test) -> bool:  # the number of rows is no column: it was asked for by design
+        return asked is None or t.target in asked or t.target not in table
+
     picks: list[tuple[Event, Test]] = []
     for e in events:
         best: dict[str, Test] = {}
@@ -713,8 +732,8 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             best.setdefault(t.target, t)
         some = list(best.values())
         if asked is not None:
-            some = [t for t in some if t.target in asked][:3] + [
-                t for t in some if t.target not in asked and table[t.target].kind == "binary"][:2]
+            some = [t for t in some if wanted(t)][:3] + [
+                t for t in some if not wanted(t) and table[t.target].kind == "binary"][:2]
         picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
     tasks = [("examine", t, g, bool(_schedules(rel, e)))
              for (e, t), g in zip(picks, rng.spawn(len(picks)))]
@@ -767,7 +786,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
         if switch is not None and moved:  # the outcome is the story, the switch its reason
             mine = [*moved, *(f for f in mine if f is not switch and f.grade == "weak")]
             mine[0].sentence = f"{mine[0].sentence} {switch_words(table, switch)}"
-        mine = [f for f in mine if asked is None or f.test.target in asked]
+        mine = [f for f in mine if wanted(f.test)]
         if not mine:
             continue
         lead = mine[0]

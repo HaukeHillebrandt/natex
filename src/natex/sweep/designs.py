@@ -479,6 +479,10 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
     return list({(a.key, g.key): (a, g) for a, g in out}.values())
 
 
+# the same question along a measured variable and along time
+TWIN = {"rd": "its", "its": "rd", "density": "arrivals", "arrivals": "density"}
+
+
 def plan(
     table: ColumnTable,
     *,
@@ -488,11 +492,13 @@ def plan(
     targets: Iterable[str] | None = None,
     groups: Iterable[str] | None = None,
     at: Sequence[tuple[str, float, str | None]] | None = None,
+    fitting: bool = False,
 ) -> list[Job]:
     """All jobs the table supports; the keyword arguments restrict them.
 
     ``at`` lists (running variable, cutoff, label) known in advance; only those
-    cutoffs are then tested.
+    cutoffs are then tested. With ``fitting`` a design that does not fit the axis stands for
+    the one that does: a discontinuity along a date is an interrupted series.
     """
     rel = relations(table) if rel is None else rel
     wanted = None if designs is None else set(designs)
@@ -519,7 +525,7 @@ def plan(
     jobs: list[Job] = []
 
     def add(design: str, r: Variable, keys: list[str], **kw) -> None:
-        if keys and (wanted is None or design in wanted):
+        if keys and (wanted is None or design in wanted or fitting and TWIN.get(design) in wanted):
             jobs.extend(Job(design, r.key, tuple(keys), at=c, label=lab, **kw)
                         for c, lab in where[r.key])
 
@@ -553,8 +559,9 @@ def plan(
               and (targets is not None or v.outcome and not _tells_time(v))]
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
-            # rows are events, unless there is one per period, or one per unit and period
-            if one_series or table.cells or targets is not None:
+            # rows are events, unless there is one per period, or one per unit and period; who
+            # names an outcome does not ask about the number of rows, unless with --design
+            if one_series or table.cells or targets is not None and wanted is None:
                 pass
             elif not timed:
                 add("density", r, [ROWS])
