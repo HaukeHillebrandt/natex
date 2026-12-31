@@ -586,6 +586,36 @@ def test_an_instrument_with_a_national_part_is_compared_within_the_year():
     assert "as the time column" not in r.reason
 
 
+def test_rows_that_do_not_say_their_year_or_state_are_left_out():
+    """A quarter of the rows lack the year. They were compared with each other across all years,
+    and 0.50 of tables without any effect were credible. Where they lacked the state, every row
+    counted as a draw of its own, and the interval covered the truth in 0.45 of tables."""
+    rng = np.random.default_rng(23)
+    quiet = []
+    for _ in range(10):
+        df = _years(rng, lambda years: rng.normal(0, 0.8, years.size), 18, 40, True, own=1.0,
+                    pull=0.6)
+        df["wage"] += 2 * df.groupby("year").law.transform("mean")  # wet years are good years
+        df.loc[rng.random(len(df)) < 0.25, "year"] = np.nan
+        quiet.append(_run(df, ["law"], **OVER_TIME))
+    assert [r.status for r in quiet].count("credible") <= 1, [r.status for r in quiet]
+    assert quiet[-1].key_numbers["n_estimation"] == df.year.count()
+    share = f"The {df.year.isna().mean():.0%} of the rows that do not report year were left out."
+    assert share in quiet[-1].reason, quiet[-1].reason
+    covers, state = [], np.repeat(np.arange(40), 60)
+    for _ in range(12):
+        law, (own, luck) = rng.permutation(np.arange(40) % 2), rng.normal(0, 0.5, (2, 40))
+        u, told = rng.normal(size=state.size), rng.random(state.size) > 0.3
+        joined = (1.4 * law + own)[state] + u + rng.normal(size=state.size) > 0.5
+        df = pd.DataFrame({"state": pd.Series([f"s{k}" for k in state]).where(told),
+                           "law": law[state], "joined": joined.astype(int),
+                           "score": luck[state] + u + rng.normal(size=state.size)})
+        r = _run(df, ["law"], treatment="joined", outcomes=["score"])
+        assert r.key_numbers["n_groups"] == 40, r.reason
+        covers.append(r.key_numbers["ar_ci_low"] < 0 < r.key_numbers["ar_ci_high"])
+    assert np.mean(covers) >= 0.8 and "do not report state were left out" in r.reason
+
+
 # ---------------------------------------------------------------------------------------
 # what else moves, how large an effect can be, and what cannot be computed
 # ---------------------------------------------------------------------------------------

@@ -327,6 +327,7 @@ def run_iv(
         dropped[declared.treatment] = "is the declared treatment"
     pool = [c for c in declared.instruments if c not in dropped]
     diagnostics: dict = {"caveats": [FAMILIES["iv"].caveat], "pool": pool}
+    left_out = ""  # rows that could not be used
 
     def result(status: str, reason: str, **numbers) -> FamilyResult:
         if dropped:
@@ -334,7 +335,7 @@ def run_iv(
             if "level" in diagnostics:  # the others were used
                 reason += "".join(f" {c} was not used: it {why}." for c, why in dropped.items())
         return FamilyResult(
-            family="iv", status=status, reason=reason, key_numbers=numbers,
+            family="iv", status=status, reason=reason + left_out, key_numbers=numbers,
             diagnostics=diagnostics,
             no_figure_reason=None if artifacts else "no figure: no treatment and outcome to draw")
 
@@ -371,6 +372,11 @@ def run_iv(
         return result("inconclusive",
                       ". ".join(f"{_list(c)} {why}" for why, c in reasons.items()) + ".")
     level = study.level
+    lost = 1 - (study.n_discovery + study.rows.size) / len(df)
+    gaps = [c for c in (level.column, study.within) if c is not None and df[c].isna().any()]
+    if gaps and lost >= 0.1:
+        left_out = (f" The {lost:.0%} of the rows that do not report {' or '.join(gaps)} were left "
+                    "out.")
     numbers = {"n_discovery": study.n_discovery, "n_estimation": study.rows.size,
                "n_groups": level.n_groups, "n_pairs": len(study.pairs)}
     diagnostics["level"] = {"column": level.column, "n_groups": level.n_groups, "how": level.how,
