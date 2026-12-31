@@ -338,10 +338,11 @@ names the column that decided.
 **Compared with whom?** Often every county decides for itself, but most of them have the policy in
 some states and few in others. Whatever else happens to these states then looks like its effect.
 So if some values of a lasting column have the policy more often than chance allows (chi-squared
-test at the 1% level; of several such columns the one with the smallest p-value), a unit is only
-compared with others of the same value, and start dates are only exchanged among them. The same
-holds for eight treated states in one of four regions: a boom in the whole South is not the law of
-some of its states. Values in which all or none of the units have the policy are left out and
+test at the 1% level), a unit is only compared with others of the same value, and start dates are
+only exchanged among them. Of several such columns the one with the smallest p-value counts, or
+the finest one inside it that is uneven as well (states inside a region). The same holds for eight
+treated states in one of four regions: a boom in the whole South is not the law of some of its
+states. Values in which all or none of the units have the policy are left out and
 counted, and those with little to compare count less. Measured on 6 states of 30 counties without
 any effect, where a state's good and bad years move its counties by half of their own noise and a
 state's share of counties with the policy is anything from 0 to 1: p was ≤ .05 in .35 of the

@@ -384,6 +384,12 @@ def _spread(place: np.ndarray, first: pd.Series) -> tuple[float, float]:
     return float(stats.chi2.logsf(chi2, df)), float(chi2 / table.sum())
 
 
+def _inside(fine: np.ndarray, coarse: np.ndarray) -> bool:
+    """Does each group of units lie in a single one of the coarser groups, or is it the same?"""
+    pairs = np.unique(np.c_[fine, coarse][(fine >= 0) & (coarse >= 0)], axis=0)
+    return len(pairs) == np.unique(pairs[:, 0]).size
+
+
 def _oddballs(changed: np.ndarray, clean: np.ndarray) -> bool:
     """Do too many of the units that changed do so in another way than the clean ones?"""
     return not clean.any() or (changed & ~clean).sum() > max(1, (1 - MOSTLY) * changed.sum())
@@ -1055,7 +1061,10 @@ def read_policies(
             out.policies[i] = p if np.isinf(last) else replace(
                 p, until=last, on=np.where(t >= last, np.nan, p.on))
         elif uneven:
-            most = min(uneven, key=lambda c: spread[c][0])
+            place, most = places(p.unit), min(uneven, key=lambda c: spread[c][0])
+            # states inside this region that differ as well: what happens to a state counts, too
+            most = max((c for c in uneven if _inside(place[c], place[most])),
+                       key=lambda c: place[c].max())
             out.policies[i] = replace(p, within=most, on=np.where(groups[most] < 0, np.nan, p.on))
     if not panel:  # what new people answer says who they are, but it may also respond
         busy = {*named, *treated, *(c for c in out.roles if c not in {*fixed, *out.take_up})}

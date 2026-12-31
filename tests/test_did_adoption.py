@@ -603,6 +603,20 @@ def test_how_much_of_it_a_county_got_is_no_place():
     assert (p.unit, p.within, p.follows) == ("county", None, None)
 
 
+def test_of_nested_groups_the_finest_uneven_one_counts():
+    """Most counties follow in the south and few in the north, but states differ as well. Compared
+    inside a region, what else happens to a state would still look like the law."""
+    state, county, year = (x.ravel() for x in np.indices((20, 10, 8)))
+    follow = np.array([1, 3, 2, 1, 3, 2, 4, 3, 2, 4, 8, 6, 7, 8, 6, 9, 7, 8, 9, 7])
+    d = pd.DataFrame({"county": [f"c{s:02d}{c}" for s, c in zip(state, county, strict=True)],
+                      "state": [f"s{s:02d}" for s in state], "region": [f"r{s // 5}" for s in state],
+                      "year": 2000 + year,
+                      "law": ((county < follow[state]) & (year >= 4)).astype(int)})
+    (p,) = read(d, ["law"], units=["region", "state", "county"]).policies
+    assert (p.unit, p.within) == ("county", "state")
+    assert read(d, ["law"], units=["region", "county"]).policies[0].within == "region"
+
+
 def test_counties_are_compared_inside_the_group_that_matters_most():
     """Who has the programme depends on the state and not on the climate. A column that only says
     since when, or how much of it, explains everything and is no group of counties."""
