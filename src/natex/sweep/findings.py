@@ -61,6 +61,7 @@ from natex.sweep.local import (
     held_out_check,
     leave_one_group_out,
     local_fit,
+    measure,
     placebo_cutoffs,
     width_check,
     with_categories,
@@ -545,7 +546,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         sx, sy = b.center, b.mean(y[ok])
     else:
         series, sx, sy = {}, x, y
-    fit = local_fit(sx, sy, c, t.kind, unit=unit, **series)
+    fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho)
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
@@ -585,7 +586,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         # related at any value: only what remains when the calendar is held fixed is more
         dated = worst is not None and table[worst].kind in ("time", "binary")
         checks.append(replace(check, decisive=dated or table.series is not None))
-    checks.append(_size(fit.ci))
+    checks.append(replace(_size(fit.ci), decisive=t.kind == "kink"))
     if t.kind == "jump" and not alone:
         checks += _by_definition(v, x, c, h)
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
@@ -615,7 +616,7 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     return Finding(t, e, checks, grade_of(checks, comparison=alike), headline,
                    " ".join(sentence.split()), assumption, comparison=alike,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
-                             "widths": width.estimates,
+                             "widths": width.estimates | {1.0: e.estimate},
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
                              "season": v.season})

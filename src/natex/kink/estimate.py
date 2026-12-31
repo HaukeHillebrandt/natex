@@ -560,7 +560,7 @@ def _residual_lag1_autocorr(
     }
 
 
-def _fieller(
+def fieller(
     numerator: float,
     denominator: float,
     se_numerator: float,
@@ -568,6 +568,12 @@ def _fieller(
     correlation: float,
     critical_value: float,
 ) -> tuple[str, tuple[float, float] | None, dict]:
+    """Interval for a ratio of two estimates whose errors have this correlation.
+
+    It holds every ratio for which the numerator minus the ratio times the denominator is zero
+    within its error (Fieller 1954). Returns ("interval", (low, high), {}), or another word and
+    None where these ratios are none, all, or two rays.
+    """
     critical_squared = critical_value**2
     numerator_scale = max(abs(numerator), se_numerator)
     denominator_scale = max(abs(denominator), se_denominator)
@@ -937,7 +943,7 @@ def _estimate(
                 se = float(np.divide(combined_se, abs(first_stage)))
             ci = (tau - critical_value * se, tau + critical_value * se)
     if not sharp:
-        fieller_kind, fieller_ci, fieller_extras = _fieller(
+        fieller_kind, fieller_ci, fieller_extras = fieller(
             reduced_form,
             first_stage,
             reduced_form_se,
