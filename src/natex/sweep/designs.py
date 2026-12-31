@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.data.parse import name_words
+from natex.data.parse import even_dates, name_words
 from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
     LR_CRIT_95,
@@ -212,6 +212,8 @@ def relations(table: ColumnTable) -> Relations:
                 continue
             x, y = a.values[ok], b.values[ok]
             levels = np.unique(y).size
+            if levels < 2 or x.min() == x.max():
+                continue
             if a.kind == b.kind == "numeric" and levels <= 0.2 * n and \
                     table.series in (None, a.key) and in_classes(raw(a), raw(b)):
                 rel.same.add((a.key, b.key))
@@ -225,7 +227,10 @@ def relations(table: ColumnTable) -> Relations:
                         table.series in (None, a.key):
                     u, v = raw(a)[ok], raw(b)[ok]
                     exact = a.kind == "time" or table.series is not None
-                    bends = schedule(u, v, exact=exact)
+                    even = even_dates(u) if a.transform == "date" else u
+                    bends = schedule(even, v, exact=exact)
+                    if bends is not None:
+                        bends = np.interp(bends, np.sort(even), np.sort(u)).tolist()
                     if bends is None and u.min() > 0:  # the log of an amount with a cap
                         bends = schedule(np.log(u), v, exact=exact)
                         bends = None if bends is None else [float(np.exp(c)) for c in bends]
@@ -234,7 +239,7 @@ def relations(table: ColumnTable) -> Relations:
                                                      else c for c in bends]
                         rel.schedules.add((a.key, b.key))
                         continue
-            if levels < 2 or levels > 0.2 * n:
+            if levels > 0.2 * n:
                 continue
             steps = _steps(x, y)
             if steps is None:

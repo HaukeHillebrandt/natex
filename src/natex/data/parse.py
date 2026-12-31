@@ -226,6 +226,25 @@ def date_in(x: np.ndarray, date: float) -> float:
     return float(inside[0]) if inside.size else date
 
 
+def even_dates(x: np.ndarray) -> np.ndarray:
+    """Dates without gaps in ``x`` (decimal years) on an even scale, in years as well.
+
+    A fee that rises by 10 every month does not rise evenly along decimal years, because February
+    is short and some years have a day more. Months count if no two dates share one, else days.
+    """
+    seen, at = np.unique(x, return_inverse=True)
+    if seen.size <= 12 * (seen[-1] - seen[0]) + 2:
+        days = [decimal_year_to_date(date) for date in seen]
+        for months in ([12 * day.year + day.month - 1 for day in days],
+                       np.round(12 * seen)):  # 2012.08 is 30 January, and means February
+            if np.all(np.diff(months) > 0):
+                return np.asarray(months)[at] / 12
+    year = np.floor(x).astype(int)
+    first, after = ((year - start).astype("datetime64[Y]").astype("datetime64[D]").astype(float)
+                    for start in (1970, 1969))
+    return (first + (x - year) * (after - first)) / 365.2425
+
+
 def _words(name: str) -> list[str]:
     """The words of a column name in lower case: "timeToTreat" and "timetotreat" are three."""
     words = []

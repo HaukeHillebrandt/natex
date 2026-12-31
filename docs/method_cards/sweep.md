@@ -94,8 +94,9 @@ has to be paid for the search. They are tested as a family of their own:
 - *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
   a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
   where a kink design looks. Along time it must fit to the last digit, because a few lines
-  describe any smooth series, population say, once it is rounded. Four classes of a variable or
-  more (an age by decades, the fifths of all incomes) are the variable itself, not a rule;
+  describe any smooth series, population say, once it is rounded; all months count as equally
+  long there. Four classes of a variable or more (an age by decades, the fifths of all incomes)
+  are the variable itself, not a rule;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
