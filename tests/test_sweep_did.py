@@ -63,6 +63,46 @@ def test_parallel_groups_are_quiet():
     assert hits <= 1
 
 
+def _sales(seed, jump=0.0, shocks=0.0, n=1500):
+    """Dated records of three kinds. Kind B drifts away from the others and jumps at 5.25;
+    with ``shocks`` its months have ups and downs of their own that last."""
+    rng = np.random.default_rng(seed)
+    t = np.sort(rng.uniform(0, 9, n))
+    b = (rng.random(n) < 0.3).astype(float)
+    months = np.zeros(109)
+    for i in range(1, 109):
+        months[i] = 0.7 * months[i - 1] + rng.normal(0, shocks)
+    y = 0.1 * t + 0.15 * b * t + jump * b * (t >= 5.25) + b * months[(12 * t).astype(int)]
+    return t, y + 0.4 * rng.standard_t(5, n), b, rng
+
+
+def test_the_rows_of_a_period_show_how_uncertain_its_averages_are():
+    clear = {True: 0, False: 0}
+    for seed in range(12):
+        t, y, b, _ = _sales(seed, jump=0.65)
+        s = group_series(t, y, b)
+        noise, df = s.noise
+        truth = 0.4**2 * 5 / 3 * (1 / s.n_treated + 1 / s.n_control)
+        assert 0.6 < noise.mean() / truth.mean() < 1.6 and 200 < df < 1500
+        for known in clear:
+            p = group_break(t, y, b, np.random.default_rng(seed), independent=known).tests["jump"]
+            clear[known] += p.p_value <= 0.001
+    assert clear[True] >= 6 and clear[True] >= clear[False] + 2
+
+
+@pytest.mark.parametrize("shocks", [0.0, 0.2])
+def test_independent_rows_do_not_hide_that_a_group_has_shocks_of_its_own(shocks):
+    p = [group_break(t, y, b, rng, independent=True).tests["jump"].p_value
+         for t, y, b, rng in (_sales(seed, shocks=shocks) for seed in range(16))]
+    assert np.mean(np.array(p) <= 0.05) <= 0.2 and min(p) > 0.001
+
+
+def test_a_group_of_one_row_per_period_says_nothing_about_the_noise_inside():
+    t = np.repeat(np.arange(40.0), 6)
+    g = np.tile([1.0, 0, 0, 0, 0, 0], 40)
+    assert group_series(t, np.random.default_rng(0).normal(size=240), g).noise is None
+
+
 def test_steadily_diverging_groups_are_not_a_difference_in_differences():
     hits = 0
     for seed in range(8):
