@@ -16,6 +16,7 @@ from natex.sweep.findings import (
     examine,
     grade_of,
     round_number_in,
+    who,
 )
 from natex.sweep.runner import sweep
 from natex.words import format_number
@@ -412,3 +413,15 @@ def test_a_group_that_only_follows_the_others_less_is_no_finding():
     assert mine and "but not for the others" not in mine[0].headline
     check = next(c for c in mine[0].checks if c.name == "others stay calm")
     assert check.passed is False and "9" in check.detail
+
+
+@pytest.mark.parametrize("column, level, said", [
+    ("Country", "China", "China"),
+    ("Organization categorization", "Industry alone", "Industry alone"),
+    ("sector", "Health, Trade or 3 more", "Health, Trade or 3 more"),
+    ("certainty", "Likely", "certainty = Likely"),  # "for Likely" says nothing
+    ("region", "3", "region = 3"), ("school", "B", "school = B"),
+])
+def test_a_group_is_called_by_its_name_where_that_says_enough(column, level, said):
+    assert who(Variable(f"{column} = {level}", column, "binary", np.ones(3), "level")) == said
+    assert who(Variable("urban", "urban", "binary", np.ones(3), "flag")) == "urban"

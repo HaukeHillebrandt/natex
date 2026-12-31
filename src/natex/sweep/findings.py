@@ -22,6 +22,7 @@ difference, so the finding asks for one.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -69,6 +70,14 @@ from natex.words import MINUS, any_of, capitalized, format_number, value_text
 GRADES = ("strong", "moderate", "weak")
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE = "clear after the search", "known rule"
+# columns whose values are names, which need no "country = " in front of them
+NAMED = {
+    "agency", "bank", "brand", "categorization", "category", "city", "company", "continent",
+    "country", "county", "district", "domain", "field", "firm", "hospital", "industry", "maker",
+    "manufacturer", "nation", "occupation", "organisation", "organization", "owner", "party",
+    "product", "profession", "province", "publisher", "region", "school", "sector", "species",
+    "state", "team", "town", "university", "vendor", "village",
+}
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 
@@ -148,6 +157,13 @@ def name_of(v: Variable, rows: str = "rows") -> str:
     if v.transform == "reported":
         return f"share of {rows} that report {v.source}"
     return f"share of {rows} with {v.key}"
+
+
+def who(g: Variable) -> str:
+    """A group in a headline: "China" says enough, but "certainty = likely" does not."""
+    value = g.key.removeprefix(f"{g.source} = ")
+    named = set(re.findall("[a-z]+", g.source.lower())) & NAMED
+    return value if named and re.search("[A-Za-z]{2}", value) else g.key
 
 
 def _the(v: Variable, rows: str) -> str:
@@ -726,12 +742,12 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                bandwidth=treated.bandwidth)
     size, interval = _change(v, e)
     if t.kind == "jump":
-        headline = f"A {_jump(e)} in {_the(v, rows)} for {g.key} {where}, but not for the others"
+        headline = f"A {_jump(e)} in {_the(v, rows)} for {who(g)} {where}, but not for the others"
         sentence = (f"From {at} on, {_average(v, rows)} for {g.key} is {_level(v, e.right)} "
                     f"instead of the {_level(v, e.left)} that all other {rows} imply ({size}; "
                     f"95% interval {interval}).")
     else:
-        headline = (f"The trend in {_the(v, rows)} for {g.key} bends {_bend(e)} {where}, but not "
+        headline = (f"The trend in {_the(v, rows)} for {who(g)} bends {_bend(e)} {where}, but not "
                     "for the others")
         sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
                     f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
@@ -739,13 +755,13 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     if together:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
-                    f"{g.key} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
+                    f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
     sentence += season_words(v.season)
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
-                   f"This is causal if {g.key} would otherwise have kept {path}.",
+                   f"This is causal if {who(g)} would otherwise have kept {path}.",
                    comparison=not drifting,
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
@@ -953,11 +969,11 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     when = _later(late)
     return Finding(
         t, eff, checks, grade_of(checks, comparison=False),
-        f"A {_jump(eff)} in {_the(v, rows_are)} for {g.key} {when}, compared with the others",
+        f"A {_jump(eff)} in {_the(v, rows_are)} for {who(g)} {when}, compared with the others",
         f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {_level(v, eff.right)} "
         f"instead of the {_level(v, eff.left)} that the change among the others implies ({size}; "
         f"95% interval {interval}).",
-        f"This is causal if {g.key} and the others would otherwise have changed alike, which "
+        f"This is causal if {who(g)} and the others would otherwise have changed alike, which "
         "two periods cannot show." + (
             "" if late.after or late.transform == "ended" or table.of_kind("time") else
             f" {late.key} is taken for the later period."),
