@@ -717,7 +717,10 @@ def _by_both_edges(table: ColumnTable, t, back, rng):
     if back.p_sharp < t.p_sharp:
         t, first = _from_the_other_side(table, t, back), t
         if _moves_itself(table, t, rng.spawn(1)[0]) or not _alone(table, t, rng.spawn(1)[0]):
-            return first
+            # others drop there as well: that is no edge of this corner
+            table[first.group].back[first.running, first.target] = replace(
+                back, p_value=1.0, p_sharp=1.0)
+            return replace(first, p_sharp=max(first.p_value, both_smooth(first.p_sharp, 1.0)))
     return replace(t, p_sharp=max(t.p_value, p))
 
 

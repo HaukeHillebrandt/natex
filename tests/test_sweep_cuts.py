@@ -1,6 +1,8 @@
 """Groups made by cutting a measured column: breaks below or above some value of it, by name and
 found blind."""
 
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -414,6 +416,20 @@ def test_the_abrupt_edge_is_told_where_the_other_one_is_a_curve():
     assert edge.passed is None and edge.detail.startswith(
         "the change fades out along age instead of stopping at once: at age = 60 among rows with "
         "income below 20,000 it is ")
+
+
+def test_an_edge_that_cannot_be_told_says_nothing_about_the_first_one(monkeypatch):
+    """As if the others showed the more abrupt change as well: then it is no edge of a corner."""
+    cuts, seen = sys.modules["natex.sweep.cuts"], []
+    turn, alone = cuts._from_the_other_side, cuts._alone
+    monkeypatch.setattr(cuts, "_from_the_other_side",
+                        lambda *a: seen.append(turn(*a)) or seen[-1])
+    monkeypatch.setattr(cuts, "_alone", lambda table, t, rng: (
+        not any(t is s for s in seen) and alone(table, t, rng)))
+    (lead,) = _corners(_sweep(_people(seed=2), targets=["health"]))
+    assert [s.running for s in seen] == ["age"] and lead.test.running == "income"
+    assert lead.grade == "weak" and _checks(lead)["sharp"].detail.startswith(
+        "a steep but smooth curve describes the data almost as well (p = ")
 
 
 @pytest.mark.parametrize("seed", [2, 5])
