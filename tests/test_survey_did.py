@@ -215,6 +215,35 @@ def test_a_visit_that_was_missed_is_no_later_start():
         assert r.key_numbers["group"].startswith("state = NJ" if "state" in table else "shop = ")
 
 
+def test_the_area_of_two_states_is_no_outcome():
+    """With one average per state and year nothing shows whether a column moves by itself, so the
+    area of the states was tried as well. It changed by 0 with an interval from 0 to 0, which
+    passed for the clearest change of all and was reported instead of the jobs."""
+    rng = np.random.default_rng(0)
+    d = pd.DataFrame({"state": np.tile(["NJ", "PA"], 60), "year": np.repeat([1992, 1993], 60)})
+    d["law"] = ((d["state"] == "NJ") & (d["year"] == 1993)).astype(int)
+    d["area"] = np.where(d["state"] == "NJ", 19.5, 119.3)
+    d["staff"] = 20 + 2.0 * d["law"] + rng.normal(size=len(d))
+    r = run_family(d, "did")
+    assert r.key_numbers["outcome"] == "staff" and "average of staff is" in r.reason
+    assert r.key_numbers["effect"] == pytest.approx(2.0, abs=0.8)
+    assert [p["outcome"] for p in r.diagnostics["pairs"]] == ["staff"]
+    assert "changes nowhere by itself" in r.diagnostics["searched"]["not_compared"]["law"]["area"]
+
+
+def test_a_region_that_leaves_the_table_does_not_stop_the_search():
+    """The states of the South sent no numbers for the last two years. The search for a group that
+    broke away tried these years for the South as well, found nobody there, and crashed."""
+    d = panel(effect=0.0).query("year < 2003")[["state", "year", "wage"]]
+    number = d["state"].str[1:].astype(int) % 4
+    d["region"] = np.where(number == 0, "South", "R" + number.astype(str))
+    r = run_family(d[(number > 0) | (d["year"] < 2001)], "did")
+    assert r.status == "null", r.reason
+    dates = {p["date"] for p in r.diagnostics["pairs"] if p["group"] == "region = South"}
+    others = {p["date"] for p in r.diagnostics["pairs"] if p["group"] == "region = R1"}
+    assert len(dates) == 5 and len(others) == 7
+
+
 @pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("silent, line", [("NJ", "treated"), ("PA", "comparison")])
 def test_a_year_without_any_answer_from_one_state_is_a_gap_in_its_line(silent, line):

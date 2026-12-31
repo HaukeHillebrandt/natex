@@ -918,8 +918,8 @@ def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bo
         seen = np.isfinite(Y.to_numpy())
         if (seen.sum(axis=1) >= 2).sum() >= 2 and seen.sum() >= sum(seen.shape):
             break  # with fewer values, a level per unit and per period fits all of them
-    else:
-        return True  # too little is left to tell
+    else:  # too little is left to tell, but it has to change somewhere
+        return bool(pd.Series(y).groupby(np.where(ids >= 0, ids, np.nan)).nunique().max() > 1)
     rest, _ = _gaps(np.where(seen, Y, 0.0), seen, np.full(len(Y), np.inf), Y.columns.to_numpy())
     return bool(np.nanmax(np.abs(rest)) > 1e-8 * float(np.nanmax(np.abs(Y.to_numpy()))))
 
@@ -1035,15 +1035,15 @@ def _guesses(df: pd.DataFrame, s: Setting, treatment: str | None) -> list[Policy
     unit = max(s.units, key=lambda u: df[u].nunique(), default=None)
     if unit is None or df[unit].nunique() < 6 or periods.size >= LONG:
         return []  # one of five units: chance alone reaches p = 0.1
-    groups = [(c, 1) for c in s.reading.groups]
+    groups, known = [(c, 1) for c in s.reading.groups], df[unit].notna()
     for c in fixed_attributes(df, unit, [c for c in s.units if c != unit]) if not groups else []:
         sizes = df.groupby(c)[unit].nunique().sort_values(kind="stable")
         if sizes.size <= MAX_GROUPS:  # with two groups, either one shows the same gap
             groups += [(c, v) for v in sizes.index[: 1 if sizes.size == 2 else None]]
     return [Policy(f"{group_name(c, [v])} ({show_time(d)})", group_name(c, [v]), unit,
-                   np.where(df[unit].notna(), ((df[c] == v) & (s.t >= d)).astype(float), np.nan),
+                   np.where(known, ((df[c] == v) & (s.t >= d)).astype(float), np.nan),
                    follows=None if c == treatment or names_arms(df[c]) else c, guessed=True)
-            for c, v in groups for d in periods[1:]]
+            for c, v in groups for d in np.intersect1d(periods, s.t[known & (df[c] == v)])[1:]]
 
 
 def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[ColumnTable, list]:
