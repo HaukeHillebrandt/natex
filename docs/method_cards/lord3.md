@@ -49,6 +49,10 @@ or rescaled copies of another running variable; and, unless declared as running 
 ids, record numbers and calendar time (everything before a date is compared with everything
 after it, which is the interrupted time series of `natex sweep`).
 
+Missing values cost only the rows of the step that needs the column: an outcome known for a
+third of the rows is measured on that third. A running variable that is missing in most rows
+is searched alone, not together with others.
+
 Never reported as an effect or used as a placebo: the treatment in other words (another
 coding, another unit, or its amount, which is the same in every untreated row), and columns
 that are computed from the running variable, like its logarithm, an age group or the

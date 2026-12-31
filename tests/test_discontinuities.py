@@ -271,6 +271,16 @@ def test_text_and_gaps_in_other_columns_cost_no_rows(tmp_path):
         assert found.key_numbers["cutoff"] == 70 and found.key_numbers["n_rows"] == 300
 
 
+@pytest.mark.parametrize("declared", [{}, {"outcomes": ["gpa"]}])
+def test_an_outcome_known_for_a_third_of_the_rows_is_measured(declared, tmp_path):
+    """The plan leaves out columns with many gaps. Here they cost nothing but their own rows."""
+    df = scholarship(3, n=900)[["score", "scholarship", "gpa"]]
+    df.loc[np.random.default_rng(1).random(900) < 0.65, "gpa"] = np.nan
+    found = look(df, tmp_path, **declared)
+    assert found.status == "credible" and "gpa is" in found.reason, found.reason
+    assert found.key_numbers["n_rows"] == 900
+
+
 def test_rows_that_the_plan_leaves_out_are_counted(tmp_path):
     """Large tables are analysed on a sample. Whoever reads the row count has to know."""
     df, rng = scholarship(2, n=600), np.random.default_rng(0)

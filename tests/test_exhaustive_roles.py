@@ -9,7 +9,8 @@ import pandas as pd
 import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
-from natex.intake.profiler import mechanical_step_column
+from natex.discover import enumerate_role_configs
+from natex.intake.profiler import mechanical_step_column, profile
 
 
 def test_with_outcome_swaps_the_outcome_column_without_redoing_row_deletion():
@@ -40,3 +41,15 @@ def test_mechanical_step_column_names_the_time_column_of_a_global_step():
     assert mechanical_step_column(df, "post", ["year"]) == "year"
     assert mechanical_step_column(df, "mixed", ["year"]) is None  # not a step in time
     assert mechanical_step_column(df, "post", []) is None  # no time column offered
+
+
+def test_a_mostly_empty_column_is_searched_alone():
+    """Together with the others it would cost them the rows in which it is missing."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({name: rng.normal(size=300) for name in ("a", "b", "c", "rare")})
+    df.loc[rng.random(300) < 0.7, "rare"] = np.nan
+    df["t"] = rng.integers(0, 2, 300)
+    data = Dataset(df, DatasetSpec(treatment="t", outcome=None, forcing=["a"], covariates=["a"]))
+    sets = [c.forcing for c in enumerate_role_configs(data, profile(df), "rdd")[0]]
+    assert ["a", "b", "c"] in sets
+    assert [names for names in sets if "rare" in names] == [["rare"]]

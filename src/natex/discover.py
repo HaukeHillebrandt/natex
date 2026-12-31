@@ -280,7 +280,8 @@ def enumerate_role_configs(
 
     rdd: every treatment (the declared ones, else the bound one and every 0/1 column) x
     every running variable alone, x pairs of the first ``MOST_PAIRED`` of them, x all of
-    them together. did: every treatment x every profiled ``(unit, time)`` panel. The
+    them together. A variable that is missing in most rows is only searched alone: together
+    with others it would cost them these rows. did: every treatment x every profiled ``(unit, time)`` panel. The
     outcome is the bound spec's unless the candidate uses that column in another role.
 
     ``roles`` maps columns to their declared role (a prep plan's ``column_roles``);
@@ -356,10 +357,11 @@ def enumerate_role_configs(
     out: list[DesignCandidate] = []
     for t in treatments if design in ("auto", "rdd") else []:
         singles = [z for z in forcing if z != t]
+        full = [z for z in singles if df[z].notna().mean() > 0.5]
         sets = [[z] for z in singles]
-        sets += [list(pair) for pair in combinations(singles[:MOST_PAIRED], 2)]
-        if len(singles) > 2:
-            sets.append(singles)
+        sets += [list(pair) for pair in combinations(full[:MOST_PAIRED], 2)]
+        if len(full) > 2:
+            sets.append(full)
         out += [DesignCandidate(
             design="rdd", treatment=t, outcome=outcome_for({t, *zs}), forcing=zs,
             rationale=f"exhaustive role enumeration: {t!r} along {', '.join(map(repr, zs))}",
