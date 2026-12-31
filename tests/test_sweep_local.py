@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from natex.sweep.local import (
     held_out_check,
@@ -101,6 +102,31 @@ def test_noise_seldom_jumps_when_few_observations_carry_the_fit(units, rows):
         y = rng.normal(0, 0.6, units)[school] + rng.normal(0, 0.8, school.size)
         jumped.append(local_fit(x, y, 50.0, "jump", unit=school).robust_p <= 0.05)
     assert np.mean(jumped) < 0.09
+
+
+def test_the_smaller_side_tells_how_well_the_error_is_known():
+    """12 rows below a cutoff and 888 above: the error of the jump is that of the 12."""
+    rng = np.random.default_rng(0)
+    x = np.sort(rng.normal(size=900))
+    y, c = rng.normal(size=900), float(x[11:13].mean())
+    fit = local_fit(x, y, c, "jump")
+    assert (fit.ci[1] - fit.estimate) / fit.se == pytest.approx(stats.t.ppf(0.975, 12 - 2))
+    firm = np.r_[np.repeat(np.arange(8), 5), np.repeat(np.arange(8, 100), 5)]
+    x = np.r_[rng.uniform(-1, 0, 8), rng.uniform(0, 1, 92)][firm]
+    fit = local_fit(x, rng.normal(size=500), 0.0, "jump", unit=firm, bandwidth=2.0)
+    assert (fit.ci[1] - fit.estimate) / fit.se == pytest.approx(stats.t.ppf(0.975, 8 - 2))
+
+
+def test_answers_of_a_dozen_people_seldom_look_clear():
+    """All of the few next to the cutoff say yes: that happens. A p-value below 0.005 came up in
+    3% of tables without a jump, and with 15 outcomes a table easily had one."""
+    clear = 0
+    for seed in range(200):
+        rng = np.random.default_rng([seed, 0])
+        x = np.sort(rng.normal(size=900))
+        y = (rng.random(900) < 0.5).astype(float)
+        clear += local_fit(x, y, float(x[11:13].mean()), "jump").robust_p <= 0.005
+    assert clear <= 1
 
 
 def test_a_side_that_rests_on_too_few_units_has_no_error():

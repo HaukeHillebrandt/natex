@@ -9,7 +9,8 @@ from natex.sweep.runner import sweep
 pytest.importorskip("matplotlib", reason="needs natex-discovery[plot]")
 
 from natex.sweep import figures  # noqa: E402
-from natex.sweep.figures import lead_figure, support_figure  # noqa: E402
+from natex.sweep.columns import Variable  # noqa: E402
+from natex.sweep.figures import change_axis, lead_figure, support_figure  # noqa: E402
 
 
 def _table(which: str) -> pd.DataFrame:
@@ -104,3 +105,26 @@ def test_files_are_written_and_the_support_figure_shows_the_placebos(tmp_path):
     assert support.png.exists() and support.png != lead.png
     f.evidence.update(placebo=np.zeros(0), widths={})
     assert support_figure(out.table, f, tmp_path) is None
+
+
+@pytest.mark.parametrize("scale, kind, limits, unit, shown", [
+    ("log10", "numeric", (-1.8, 0.4), ", as a factor", ["×0.03", "×0.1", "×0.3", "×1"]),
+    ("log10", "numeric", (-0.05, 0.3), ", as a factor", ["×1", "×1.2", "×1.4", "×1.6", "×1.8"]),
+    ("flag", "binary", (-0.35, 0.05), ", in points", ["−30", "−20", "−10", "0"]),
+    ("identity", "numeric", (-3, 7), "", ["−2", "0", "2", "4", "6"]),
+])
+def test_differences_are_shown_in_a_unit_that_can_be_read(scale, kind, limits, unit, shown):
+    """Before: a fall to 3% was drawn as a gap of -1.5, the change of the logarithm."""
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    try:
+        ax.set_ylim(*limits)
+        if kind == "binary":
+            ax.set_yticks([-0.3, -0.2, -0.1, 0.0])
+        assert change_axis(ax.yaxis, Variable("y", "y", kind, np.ones(3), scale)) == unit
+        fig.canvas.draw()
+        assert [t.get_text() for t in ax.get_yticklabels() if limits[0] <= t.get_position()[1]
+                <= limits[1]] == shown
+    finally:
+        plt.close(fig)

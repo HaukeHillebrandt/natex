@@ -215,7 +215,8 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 
 ## Testing conventions
 
-- `uv run pytest -q` runs the full offline suite; backtests are deselected via
+- `uv run pytest -q` runs the full offline suite, on all cores with `-n auto --dist loadfile`
+  (about a quarter of the time); backtests are deselected via
   `addopts = -m 'not backtest'` in `pyproject.toml`.
 - `uv run pytest tests/backtests -m backtest -q` runs the real-data backtests
   and requires the `NATEX_DATA` environment variable to point at the local

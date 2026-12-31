@@ -130,8 +130,11 @@ of the best of a hundred positions is the p-value of a best-of-a-hundred. Very s
 extrapolated with an exponential tail that is never thinner than that of a likelihood ratio.
 
 Three designs work on something derived from the data first. For `did` it is the gap between the
-group and all other rows, period by period; where the rows are independent, those inside each
-period show how uncertain the gap is. For `policy` the effect is an average over the
+group and all other rows, period by period. How much it moves by chance is read from the rows
+inside each period only if they are independent: a good year of a state lifts all its people, and
+then only the ups and downs of the gap itself tell. The places decide which it is: if their
+averages scatter more than their rows explain (or less, as when the same people come back), the
+rows are not used. For `policy` the effect is an average over the
 units that switch, each compared with units that had not switched, and the p-value counts how
 often a random assignment of the same dates to units gives an effect as large. For `waves` it is
 the difference of two differences with a Welch test, within units when the same ones are seen
@@ -204,19 +207,32 @@ date is held fixed: above a price of 98,000 often only means "sold later". And a
 group must be larger than the breaks of the other groups at the same date.
 
 Sizes and intervals come from local linear fits next to the cutoff with a triangular kernel
-and robust standard errors (HC3, binomial for shares), for `did` from the gap between the
-groups. Clustering on the values of x, a common remedy where they repeat, gave intervals that
-missed the truth in up to half of all cases with a dozen values (as Kolesár and Rothe 2018
-warn); these miss it in 2 to 8 of 100. They are measured on
-the data that located the break, so just above the detection limit they are too large on
-average. `held_out_effect` in `findings.json` is the size in halves of the data that were not
-used to find it.
+and robust standard errors (HC3, binomial for shares; the side with fewer rows gives the
+degrees of freedom), for `did` from the gap between the groups. Clustering on the values of
+x, a common remedy where they repeat, gave intervals that missed the truth in up to half of
+all cases with a dozen values (as Kolesár and Rothe 2018 warn); these miss it in 2 to 8 of
+100. They are measured on the data that located the break, so just above the detection limit
+they are too large on average. `held_out_effect` in `findings.json` is the size in halves of
+the data that were not used to find it.
 
 ## How often it errs
 
-CALIBRATION_TABLE
+Sixty made-up tables of each kind, searched blind (`benchmarks/run_sweep_calibration.py`). The
+first five kinds have no break, so everything reported there is a false alarm. The others have
+one, planted at a place the search is not told.
 
-SCANNER_TABLE
+| Tables | Contain | Tables | Questions each | With a reported finding | With a strong one | Planted break found | and leads the report |
+|---|---|---|---|---|---|---|---|
+| survey | 1,200 people, curved relations | 60 | 88 | 0% | 0% | – | – |
+| records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 88 | 3% | 0% | – | – |
+| panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 146 | 8% | 0% | – | – |
+| series | 5 monthly series over 8 years, one a random walk | 60 | 10 | 2% | 0% | – | – |
+| growing field | 900 dated rows, exponential growth, values that go missing | 60 | 113 | 0% | 0% | – | – |
+| score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 172 | 93% | 0% | 82% | 82% |
+| new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 100 | 97% | 0% | 97% | 97% |
+| new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
+| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 77% | 93% | 92% |
+| threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
 
 What follows from these numbers:
 

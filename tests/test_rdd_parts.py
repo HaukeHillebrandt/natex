@@ -7,13 +7,13 @@ import pandas as pd
 import pytest
 
 from natex.estimate.local2sls import outcome_jump, ratio_interval
-from natex.rdd.evidence import _rare_between, place
+from natex.rdd.evidence import _apart, place
 from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
 from natex.rdd.search import _surface, corrected, search_across, search_along
 from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
-from natex.validate.density import countable, heaps, row_jump
+from natex.validate.density import heaps, row_jump
 from natex.validate.placebo import covariate_jump, perfect_split
 
 
@@ -196,20 +196,15 @@ def test_too_few_rows_to_count_are_no_pass():
     assert jump.passed is None and jump.high / jump.low > 3  # tested, but anything is possible
 
 
-def test_rows_that_share_the_value_of_their_school_count_once():
+def test_pupils_who_share_the_value_of_their_school_raise_no_doubt():
     """Ten pupils have the poverty of their school, also in a file that does not name schools.
-    Counted one by one they leave wide gaps, so every fifth honest rule looked doubtful."""
-    doubted = 0
-    for rng, x in draws(80):
+    The steps between schools looked like gaps, and every fourth honest rule was doubted."""
+    doubted = accused = 0
+    for rng, x in draws(200):
         pupils = np.repeat(x.round(1), 10)
-        gap = (x[x < 70].max(), x[x >= 70].min())
-        doubted += _rare_between(countable(pupils, 70.0), 70.0, gap)
-        assert countable(pupils, 70.0).size == np.unique(pupils).size
-    assert doubted <= 4
-    age = np.floor(rng.uniform(20, 80, 800))
-    income = np.round(np.exp(rng.normal(10, 0.6, 50_000)))
-    for shared_by_chance in (age, income):
-        assert countable(shared_by_chance, 50.0).size == shared_by_chance.size
+        doubted += _apart(pupils, 70.0)
+        accused += row_jump(pupils, 70.0, rng, replicas=99).passed is False
+    assert doubted <= 3 and accused <= 3
 
 
 def test_the_effect_and_its_interval_are_right():
@@ -235,16 +230,19 @@ def test_a_weak_treatment_jump_gives_no_bounded_ratio():
     assert 0 < low < 0.5 < high < 1
 
 
-def test_an_outcome_that_pushed_the_arms_of_a_trial_apart_is_recognised():
+@pytest.mark.parametrize("outcome, effect", [
+    (lambda rng, n: rng.normal(size=n), 5), (lambda rng, n: rng.gamma(2, 1, n), 14),
+    (lambda rng, n: rng.uniform(0, 1, n), 1.1)], ids=["normal", "skewed", "bounded"])
+def test_an_outcome_that_separates_the_arms_of_a_trial_is_recognised(outcome, effect):
     """Treated and untreated rows of a trial lie apart when the effect is huge; the outcome
-    then looks like a running variable with a perfect rule, but with nobody at the cutoff."""
-    seen = honest = 0
-    for rng, x in draws(300, 40):
-        y = rng.normal(size=300) + 8 * (np.arange(300) % 2)
-        low, high = y[y < 4].max(), y[y >= 4].min()
-        seen += _rare_between(y, high, (low, high))
-        honest += _rare_between(x, 70.0, (x[x < 70].max(), x[x >= 70].min()))
-    assert seen == 40 and honest <= 5
+    then looks like a running variable with a perfect rule, but both groups end there."""
+    seen, honest = [], []
+    for rng, x in draws(200, 40):
+        y = outcome(rng, 200) + effect * (np.arange(200) % 2)
+        if y[1::2].min() > y[::2].max():
+            seen.append(_apart(y, y[1::2].min()))
+        honest.append(_apart(x, 70.0))
+    assert len(seen) >= 15 and np.mean(seen) >= 0.95 and sum(honest) <= 4
 
 
 # -- the search -------------------------------------------------------------------------------

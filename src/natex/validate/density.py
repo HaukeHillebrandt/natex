@@ -15,7 +15,6 @@ from scipy import stats
 
 from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
-from natex.rdd.roles import steady
 from natex.sweep.breaks import BreakScanner, smooth_bases, tail_p_value
 from natex.sweep.designs import _align, count_grid
 from natex.validate.placebo import across
@@ -95,32 +94,7 @@ def heaps(x: np.ndarray) -> float | None:
     return best * step if best > 1 else None
 
 
-def _repeated(x: np.ndarray) -> bool:
-    """Do rows share a value far more often than chance lets them, like pupils who are
-    described by the poverty of their school? People who share an age do not: there are so
-    few ages that independent rows fill them just as well.
-    """
-    values, count = np.unique(x, return_counts=True)
-    if values.size < 2 or np.median(count) < 2:
-        return False
-    edges = np.unique(np.quantile(x, np.linspace(0, 1, 11)))  # as dense inside as between them
-    rows = np.histogram(x, edges)[0]
-    places = np.maximum(np.diff(edges) / np.diff(values).min(), 1.0)
-    by_chance = (places * -np.expm1(-rows / places)).sum()
-    return bool(values.size <= 2 / 3 * by_chance)
-
-
-def countable(x: np.ndarray, c: float, unit: np.ndarray | None = None) -> np.ndarray:
-    """The positions to count around a cutoff: repeated rows of a unit that hardly moves count
-    once, also when nobody names the unit."""
-    still = steady(x, unit)
-    if still is not None:
-        x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
-    x = x[np.isfinite(x)]
-    return _stretches(np.unique(x) if still is None and _repeated(x) else x, c)
-
-
-def _stretches(x: np.ndarray, c: float) -> np.ndarray:
+def stretches(x: np.ndarray, c: float) -> np.ndarray:
     """Guessed values pile up at round numbers. They are counted per stretch between two round
     numbers, from the cutoff on."""
     heap = heaps(x)
@@ -237,11 +211,8 @@ def row_jump(
     counted where they are, because its average hides a year in which it got over the cutoff;
     the counts are divided by the number of rows that make one observation.
     """
-    if unit is None:
-        x = countable(x, c)
-    else:
-        ok = np.isfinite(x) & (unit >= 0)
-        x, unit = _stretches(x[ok], c), unit[ok]
+    ok = np.isfinite(x) & (True if unit is None else unit >= 0)
+    x, unit = stretches(x[ok], c), None if unit is None else unit[ok]
     low, high = np.quantile(x, [0.01, 0.99]) if x.size else (c, c)
     near = np.abs(x - c) <= REACH * min(c - low, high - c)  # a long tail tells nothing about c
     x, unit = x[near], None if unit is None else unit[near]

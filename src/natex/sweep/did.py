@@ -164,6 +164,55 @@ def _gap_noise(
     return total[keep], share**2 / sum(v**2 / df for v, df in parts)  # Satterthwaite
 
 
+def independent_rows(t: np.ndarray, y: np.ndarray, places: np.ndarray, g: np.ndarray) -> bool:
+    """Do the rows inside a period show how uncertain the averages of group ``g`` are?
+
+    Not if the group is a place (a state) or made of places (the south) and a good year of a
+    state lifts all its people: then the averages of places and periods scatter more than the
+    rows inside them explain. Nor if the same people or states come back every year: then they
+    scatter less, since who differs from whom is no noise. Compared after taking out what a
+    period does to the group and to the others, so the effect in question does not count, and
+    the level and pace of every place. ``places`` (an id per row, -1 unknown) say nothing if
+    they lie on both sides or do not come back; then the answer is yes.
+    """
+    ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g) & (places >= 0)
+    if not ok.any():
+        return True
+    t, y, side = t[ok], y[ok], g[ok] == 1
+    who = np.unique(places[ok], return_inverse=True)[1].ravel()
+    b = np.unique(t, return_inverse=True)[1].ravel()
+    if b.max() >= DID_BINS:
+        b = np.searchsorted(np.quantile(t, np.arange(1, DID_BINS) / DID_BINS), t, side="right")
+    n_places, m, size = int(who.max()) + 1, int(b.max()) + 1, np.bincount(who)
+    if n_places < 3 or n_places * m > 1e6:
+        return True
+    ones = np.bincount(who, side)
+    cell = who * m + b
+    n = np.bincount(cell, minlength=n_places * m).astype(float)
+    periods = (n.reshape(n_places, m) > 0).sum(axis=1)
+    if np.mean((ones == 0) | (ones == size)) < 0.95 or size[periods >= 5].sum() < 0.5 * size.sum():
+        return True
+    mean = np.divide(np.bincount(cell, y, n.size), n, out=np.zeros(n.size), where=n > 0)
+    inside, df_inside = float(np.sum((y - mean[cell]) ** 2)), t.size - int((n > 0).sum())
+    if df_inside < INSIDE_DF or not inside > 0:
+        return False
+    n, r = n.reshape(n_places, m), mean.reshape(n_places, m)
+    south = ones > size / 2
+    pace = np.arange(m) - (n @ np.arange(m) / n.sum(axis=1))[:, None]
+    spread = np.maximum((n * pace**2).sum(axis=1), 1e-12)
+    for _ in range(25):
+        for part in (south, ~south):
+            r[part] -= (n[part] * r[part]).sum(axis=0) / np.maximum(n[part].sum(axis=0), 1e-12)
+        r -= ((n * r).sum(axis=1) / n.sum(axis=1))[:, None]
+        r -= ((n * pace * r).sum(axis=1) / spread)[:, None] * pace
+    df = sum(int((n[part] > 0).sum() - (n[part].sum(axis=0) > 0).sum()) - 2 * int(part.sum()) + 2
+             for part in (south, ~south) if part.any())
+    if df < 10:
+        return True
+    ratio = float((n * r**2).sum()) / df / (inside / df_inside)
+    return abs(ratio - 1) <= 2 * np.sqrt(2 / df + 2 / df_inside)
+
+
 def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None) -> BreakScanner:
     small = np.minimum(s.n_treated, s.n_control)
     return BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
@@ -371,10 +420,9 @@ def apart(
     ``movers`` measures every category by itself next to ``c``, which few rows allow. Here the
     gap between one category and the rest may drift at a steady pace, and all periods count. The
     clearest category comes first; others join if they clearly break the same way against those
-    that are left. The p-value is that of the first one times the number of categories. None when the
-    two sides do not differ, when the smaller change is not less than half of the larger one,
-    when the gap changed course before ``c`` already, or when a category that stays has a break of
-    its own that is as large.
+    that are left. The p-value is that of the first one times the number of categories. None when
+    the smaller change is not less than half of the larger one, when the gap changed course
+    before ``c`` already, or when a category that stays has a break of its own that is as large.
     """
     names = [None if v is None else str(v) for v in labels]
     cat = np.array(names, dtype=object)
@@ -392,14 +440,16 @@ def apart(
     lead = min(first, key=lambda lv: first[lv].p_value)
     p, inside = first[lead].p_value * len(first), [lead]
     while len(inside) < len(first) - 1:
-        rest = [lv for lv in first if lv not in inside]
-        tried = {lv: gap([lv], np.isin(cat, rest))[1] for lv in rest}
+        left = [lv for lv in first if lv not in inside]
+        tried = {lv: gap([lv], np.isin(cat, left))[1] for lv in left}
         joins = {lv: e.p_value for lv, e in tried.items() if e is not None
-                 and e.p_value <= 0.05 / len(rest) and e.estimate * first[lead].estimate > 0}
+                 and e.p_value <= 0.05 / len(left) and e.estimate * first[lead].estimate > 0}
         if not joins:
             break
         inside.append(min(joins, key=joins.get))
     s, e = gap(inside, known)
+    if s is None:  # too few rows are left to compare with
+        return None
     others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho)
     still = [lv for lv in levels if lv not in inside]
     own, rest = e.estimate + others.estimate, others.estimate

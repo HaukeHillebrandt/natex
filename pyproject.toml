@@ -30,7 +30,7 @@ gp = ["torch>=2.2", "gpytorch>=1.13", "botorch>=0.12"]
 # in CI: tests/test_llm_api.py injects fake clients (no network, no keys) and its
 # real-SDK smoke tests skip gracefully when this extra is absent.
 llm = ["anthropic>=0.40", "google-genai>=1.0"]
-dev = ["pytest>=8", "ruff>=0.4", "pytest-cov"]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.4", "pytest-cov"]
 
 [project.scripts]
 natex = "natex.cli:app"

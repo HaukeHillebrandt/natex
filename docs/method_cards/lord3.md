@@ -94,12 +94,12 @@ ten rows, and a row that was copied is still one row. The unit is the declared o
 column of names or codes that the treatment follows. Clinics that merely differ in how often
 they treat are respected to the degree to which their patients are alike, wherever a
 neighbourhood would hold a few clinics only; so are larger units around smaller ones, like
-the villages of households. When no column names the units, rows that share a value far more
-often than chance lets them count as one: pupils described by the poverty of their school.
-A rule may be followed row by row by units that cross the cutoff over the years. When rows are
-counted, each stays where it was in its year, because the average of a unit hides the year in
-which it got over the cutoff; the counts are divided by how strongly the rows of a unit stick
-together.
+the villages of households. When no column names the units, rows with the same value of the
+running variable count as one as soon as they are more alike than chance lets them be: pupils
+described by the poverty of their school. A rule may be followed row by row by units that
+cross the cutoff over the years. When rows are counted, each stays where it was in its year,
+because the average of a unit hides the year in which it got over the cutoff; the counts are
+divided by how strongly the rows of a unit stick together.
 
 **Correction.** All places that were tested, in all configurations, enter one correction
 (Benjamini-Hochberg, 5%). The p-value of a place comes from its rank among the drawn tables
@@ -112,7 +112,7 @@ corrected for the search inside one configuration, `p_corrected` for the whole t
 |---|---|---|
 | Is it a cutoff at all? | a smooth curve describes it as well, or the treatment jump is below √10 = 3.2 times its error: `inconclusive` | |
 | Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%: `null` | a doubling would have been missed, or guessed values pile up at a few round numbers |
-| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | hardly a row lies near the cutoff although many lie on both sides, or the number of rows fits such a shift: `inconclusive`, with the advice to declare it | |
+| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 40 rows: `inconclusive`, with the advice to declare it | |
 | Is it a place of its own? | the running variable itself changes at a better place of the same treatment, so it is a result of the treatment or of its rule; or the same boundary was found with fewer variables: `null` | |
 | Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
 
@@ -123,9 +123,10 @@ speak against a design, none can prove it (audit item 6).
 
 The place is frozen before any outcome is read. Each outcome gets a straight line on both
 sides, triangular weights and a window chosen from the data, among all rows with a value.
-The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), which
-keeps them honest in small samples; interval and p-value are corrected for a bend that
-straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
+The errors come from leaving out one observation, or one unit, at a time (HC3, CR3), and the
+side with fewer of them gives the degrees of freedom: with 12 rows below a cutoff and 900
+above, the error is only known from the 12. Interval and p-value are corrected for a bend
+that straight lines miss. Where the treatment only becomes more likely, `effect_per_treated`
 divides the jump of the outcome by that of the treatment, with the Anderson-Rubin interval,
 which stays right when the treatment jump is imprecise (audit item 10). The ratio of plain
 means (Wald) ignores every trend; it is kept as a diagnostic without an error.
@@ -192,10 +193,11 @@ minute.
   the school means is noticed in 22, 59 and 87% of tables with 40, 80 and 160 schools.
 * **Cutoffs that differ between groups** (another threshold in every state) are not found in
   the pooled table. Search each group by itself.
-* **Columns that nobody declared.** An outcome can then be searched as a running variable, and
-  an honest rule is doubted in up to 5% of tables because hardly a row happens to lie at its
-  cutoff. Declaring outcomes, running variables and what was fixed before the treatment
-  settles both.
+* **Columns that nobody declared.** An outcome can then be searched as a running variable. The
+  check for this needs rows: it doubts an honest rule in 1 to 22% of tables with 60 rows, 1 to
+  11% with 100 and at most 3% from 200 on, and a trial whose arms the result just separates
+  passes for a design in 3 to 12% of tables with 40 rows and hardly ever with 60. Declaring
+  outcomes, running variables and what was fixed before the treatment settles both.
 * **The row count check** cannot tell in most tables with fewer than 300 rows, and often not
   where values are guessed. It accuses 22 to 30% of honest tables when the most common value
   lies right beside the cutoff.

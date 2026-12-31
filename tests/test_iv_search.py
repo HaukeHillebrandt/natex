@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from natex.data.synthetic_iv import make_iv_synthetic
-from natex.iv.search import select_instruments
+from natex.iv.search import select_instruments, take_instruments
 
 
 def _standardized_single_column():
@@ -201,3 +201,34 @@ def test_invalid_arguments_raise():
         select_instruments(d, pool, gamma=1.5)
     with pytest.raises(ValueError):
         select_instruments(d, pool, pool_names=["a", "b"])
+
+
+@pytest.mark.parametrize("unit", [1e-10, 1e8, 1e13])
+def test_the_unit_of_a_column_does_not_change_the_selection(unit):
+    # One instrument in large numbers gave F = 0.02 and "weak" instead of F = 139.
+    rng = np.random.default_rng(4)
+    w = rng.normal(size=600)
+    pool = rng.normal(size=(600, 4)) + 0.5 * w[:, None]
+    T = 0.6 * pool[:, 0] + 0.6 * pool[:, 1] + w + rng.normal(size=600)
+
+    def named(t, z, controls):
+        return take_instruments(t, z, ["z1", "z2", "z3", "z4"], controls)
+
+    for find in (select_instruments, named):
+        base = find(T, pool, w)
+        assert {"z1", "z2"} <= set(base.selected) and base.weak is False
+        for res, scale in ((find(T, pool, w * unit), 1.0), (find(T, pool, (w + 300) * unit), 1.0),
+                           (find(T * unit, pool, w), unit), (find(T, pool, np.c_[w, w]), 1.0),
+                           (find(T, pool * [unit, 1, 1, 1], w), [1 / unit, 1, 1, 1])):
+            assert res.selected == base.selected and res.weak is False
+            assert (res.first_stage_F, res.partial_r2) == pytest.approx(
+                (base.first_stage_F, base.partial_r2), rel=1e-6)
+            assert res.pi_post == pytest.approx(base.pi_post * scale, rel=1e-6)
+
+
+def test_a_treatment_that_the_controls_determine_selects_nothing():
+    rng = np.random.default_rng(5)
+    pool, w = rng.normal(size=(300, 3)), rng.normal(size=300)
+    for res in (select_instruments(3.0 * w + 1.0, pool, w),
+                take_instruments(3.0 * w + 1.0, pool, ["a", "b", "c"], w)):
+        assert np.isnan(res.first_stage_F) and np.isnan(res.partial_r2) and res.weak is True

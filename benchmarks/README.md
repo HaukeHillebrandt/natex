@@ -128,7 +128,35 @@ uv run python benchmarks/run_published.py --workers 4     # downloads the tables
 uv run python benchmarks/run_published.py --only drinking injury
 ```
 
-PUBLISHED_TABLE
+| Published effect | Blind | With one hint | Source |
+|---|---|---|---|
+| A party that just wins a Senate seat gets 7.4 points more in the next election | strong: 7.26 [4.95, 9.58] |  | Cattaneo, Frandsen and Titiunik 2015 |
+| 4.5 more deaths in car accidents per 100,000 from the legal drinking age on | moderate: 4.56 [2.82, 6.31] | strong: 4.56 [2.82, 6.31] | Carpenter and Dobkin 2009 |
+| High earners stay away from work 21% longer after Kentucky raised their benefits | moderate, next to another outcome | moderate: 20.7% [6.64, 36.7] | Meyer, Viscusi and Durbin 1995 |
+| A training grant adds about 34 hours of training per employee in its year | strong: 20.8 [15.9, 25.7] |  | Holzer, Block, Cheatham and Knott 1993 |
+| More people die on the roads where the speed limit rises to 70 mph or more | moderate: 19.8% [12.8, 27.1] |  | Farmer, Retting and Lund 1999 |
+| California: more accidents, but fewer deaths per accident, after the seat belt law (month 61) | moderate: 3800 [2640, 4970] |  | McCarthy 1994 |
+| California: more accidents after the speed limit rose (month 65) | moderate: 1010 [660, 1350] |  | McCarthy 1994 |
+| Banks of the 8th Federal Reserve district fail in a panic, December 1930 | moderate: −27.7 [−101, 45.3] |  | Richardson and Troost 2009 |
+| Enterprise zones cut unemployment claims by 17% | not found |  | Papke 1994 |
+| Houses near a new garbage incinerator lose value | not found | not found | Kiel and McClain 1995 |
+| Cigarette sales fall in California after the tax of 1989 | not found | not found | Abadie, Diamond and Hainmueller 2010 |
+| Fewer Californians register as organ donors when they are asked to choose | not found |  | Kessler and Roth 2014 |
+| Families just poor enough for a transfer support the government more | not found |  | Manacorda, Miguel and Vigorito 2011 |
+
+Blind means that natex saw only the table. The hint is what a reader of the paper would name: the
+age of 21, or the outcome. All 150 tables together take 78,454 questions and 13 minutes on two
+cores. In 60 of them nothing is reported, not even as weak:
+
+| Grade | Findings | Tables |
+|---|---|---|
+| strong | 5 | 5 |
+| moderate | 53 | 39 |
+| weak | 359 | 76 |
+
+Most of the strong and moderate breaks outside the list above are real but not effects: a
+definition that changes in one year, one position in baseball that drops fewer balls, two years
+of college that end with a degree.
 
 # The review's cases, before and after
 

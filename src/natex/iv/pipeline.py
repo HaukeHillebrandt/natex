@@ -27,7 +27,7 @@ Exclusion remains untestable either way (audit item 3 lineage): the
 estimation-half Hansen J tests only the overidentifying restrictions given at
 least one valid instrument; ``j_p`` is None when just-identified, never a
 fabricated value. Audit item 10: first-stage strength is re-checked on the
-estimation half by ``iv_2sls`` (HC1 F, ``weak_instrument``) — discovery-half
+estimation half by ``iv_2sls`` (robust F, ``weak_instrument``) — discovery-half
 selection never implies estimation-half relevance.
 
 NaN policy (spec section 5 item 8): an empty selection yields a NaN
