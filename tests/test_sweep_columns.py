@@ -11,6 +11,8 @@ import pandas as pd
 import pytest
 
 from natex.sweep.columns import build_table, even_scales
+from natex.sweep.designs import plan
+from natex.sweep.runner import sweep
 
 
 def _models(n=400, seed=0):
@@ -235,3 +237,80 @@ def test_lists_in_cells_are_also_groups_that_share_no_row():
         "sector = Industry")
     alone = table.group("sector", ["Industry alone"], [*rest, "Academia & Industry"])
     assert alone.key == "sector = Industry alone" and np.nansum(alone.values) == 60
+
+
+# -- totals ------------------------------------------------------------------------------------
+
+
+def _months(n=96, **columns):
+    return pd.DataFrame({"month": pd.date_range("2013-01-01", periods=n, freq="MS"), **columns})
+
+
+def test_what_never_falls_is_read_as_what_comes_on_top():
+    """Users so far: every month carries on from the last one."""
+    rng = np.random.default_rng(0)
+    new = rng.gamma(4, 1, 96).round(1)
+    df = _months(users=(1000 + np.cumsum(new)).round(1), sales=rng.normal(200, 15, 96))
+    table = build_table(df)
+    v = table["users"]
+    assert v.key == "monthly rise of users" and v.source == "users"
+    assert np.isnan(v.values[0]) and np.allclose(v.values[1:], new[1:], atol=1e-6)
+    assert any("users never falls" in n for n in table.notes)
+    assert {j.design for j in plan(table) if v.key in j.targets} == {"its"}
+    assert table["sales"].key == "sales"
+
+
+def test_a_missing_month_is_no_large_one():
+    rng = np.random.default_rng(1)
+    df = _months(users=1000 + np.cumsum(rng.gamma(4, 1, 96)).round(1)).drop(index=[40, 41])
+    v = build_table(df)["users"]
+    assert np.isfinite(v.values).sum() == 92 and np.nanmax(v.values) < 20
+
+
+def test_growth_with_little_noise_stays_a_level():
+    """A level that rises by five a month and is off by one here and there never falls either. No
+    month carries on from the last one: too high now means a small rise next."""
+    rng = np.random.default_rng(2)
+    level = 100 + 5.0 * np.arange(96) + rng.uniform(-1, 1, 96)
+    table = build_table(_months(staff=(level + 20 * (np.arange(96) >= 60)).round(2)))
+    assert table["staff"].key == "staff"
+    assert "staff" in next(j.targets for j in plan(table) if j.design == "its")
+
+
+def test_a_clock_is_no_total():
+    t = np.arange(96)
+    days = (pd.date_range("2013-01-01", periods=96, freq="MS") - pd.Timestamp("2013-01-01")).days
+    df = _months(trend=t + 1, age_in_days=days, squared=(t + 1.0) ** 2, y=np.sin(t * 1.7))
+    table = build_table(df)
+    asked = {k for j in plan(table) for k in j.targets}
+    assert asked == {"y"} and not any("rise" in v.key for v in table.variables)
+
+
+def test_the_monthly_numbers_stay_when_the_table_has_them_next_to_the_total():
+    rng = np.random.default_rng(3)
+    new = rng.gamma(4, 1, 96).round(1)
+    for order in (["sold", "in_total"], ["in_total", "sold"]):
+        table = build_table(_months(sold=new, in_total=np.cumsum(new).round(1))[["month", *order]])
+        assert table["sold"].key == "sold"
+        assert table.skipped == {"in_total": "the running total of sold"}
+
+
+def test_a_rate_that_triples_is_found_in_the_total():
+    rng = np.random.default_rng(5)
+    new = rng.gamma(4, 1, 96) * np.where(np.arange(96) >= 60, 3.0, 1.0)
+    out = sweep(_months(users=(1000 + np.cumsum(new)).round(1), sales=rng.normal(200, 15, 96)),
+                rng=np.random.default_rng(0))
+    (f,) = out.findings
+    assert f.grade == "moderate"
+    assert f.headline == "A jump in monthly rise of users in Jan 2018"
+    assert np.log10(1.8) < f.effect.ci[0] < np.log10(3) < f.effect.ci[1]
+
+
+def test_a_column_that_nobody_asks_about_is_named_with_the_reason():
+    t = np.arange(96)
+    out = sweep(_months(squared=(t + 1.0) ** 2 + 0.3 * t, y=np.sin(t * 1.7)),
+                rng=np.random.default_rng(0))
+    said = [n for n in out.notes if n.startswith("squared")]
+    assert said == ["squared was not examined: it rises from every row to the next, like another "
+                    "name for month"]
+    assert not any(n.startswith(("y ", "month ")) for n in out.notes)

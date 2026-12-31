@@ -47,7 +47,7 @@ from natex.sweep.breaks import (
     row_scanner,
     untestable,
 )
-from natex.sweep.columns import ColumnTable, Variable, rows_needed, steps_at
+from natex.sweep.columns import ColumnTable, Variable, is_clock, rows_needed, steps_at
 from natex.sweep.derived import raw, schedule
 from natex.sweep.did import (
     AdoptionEffect,
@@ -243,6 +243,15 @@ def in_classes(x: np.ndarray, y: np.ndarray) -> bool:
                 np.all(value[1:] >= x[first - 1]) and np.all(value[:-1] <= x[first]))
 
 
+def _grows(table: ColumnTable, clock: Variable, v: Variable) -> bool:
+    """Does a column rise in every period of a series, but not like a clock? A level with little
+    noise around a steep trend does, and it can still jump."""
+    if clock.kind != "time" or v.kind != "numeric":
+        return False
+    y = raw(v)[np.argsort(clock.values, kind="stable")]
+    return not is_clock(np.diff(y[np.isfinite(y)]))
+
+
 def _recurring(table: ColumnTable, v: Variable) -> bool:
     """Does a column switch back and forth along the series? A policy that starts once does so
     at one value of everything else that grows, but is no function of it."""
@@ -299,7 +308,9 @@ def relations(table: ColumnTable) -> Relations:
                 continue
             if b.kind != "binary":
                 xr, yr = (ranks[v.key] if n == table.n else _ranks(v.values[ok]) for v in (a, b))
-                if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999:
+                if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999 and not (
+                        table.series in (a.key, b.key) and _grows(table, *((
+                            a, b) if a.key == table.series else (b, a)))):
                     rel.same.add((a.key, b.key))
                     continue
                 if b.kind == "numeric" and (b.key, a.key) not in rel.rules and \

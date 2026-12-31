@@ -99,6 +99,7 @@ from natex.sweep.refusals import (
     NOTHING,
     explained,
     fitted,
+    left_out,
     no_answers,
     not_asked,
     nothing_to_test,
@@ -851,6 +852,8 @@ def sweep(
     if any(j.design == "within" for j in jobs) and (left := groupings(table, groups)[1]):
         notes.append(f"no break was looked for inside the groups of {', '.join(left)}: more than "
                      f"{MOST_GROUPS} groups in total would take long (choose some with groups=)")
+    if (running, targets, groups, designs) == (None,) * 4:
+        notes += left_out(table, rel, jobs)
     if not jobs and not known:
         notes.append(nothing_to_test(table, designs))
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)

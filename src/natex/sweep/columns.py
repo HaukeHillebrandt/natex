@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+from scipy.ndimage import median_filter
 from scipy.stats import spearmanr
 
 from natex.data.levels import later, split_cells
@@ -486,6 +487,11 @@ def _wants_log(v: np.ndarray) -> bool:
     return bool((hi / lo > 20 and logged < raw) or (hi / lo > 4 and raw > 1 and logged < raw / 2))
 
 
+def _noise_grows(y: np.ndarray) -> float:
+    """How the ups and downs from one row to the next go with the level around them."""
+    return spearmanr(np.abs(np.diff(y, 2)), y[2:] + y[1:-1] + y[:-2]).statistic
+
+
 def even_scales(table: ColumnTable, axis: str) -> ColumnTable:
     """``table`` with amounts in units, not logarithms, if their noise is even along ``axis``.
 
@@ -495,20 +501,68 @@ def even_scales(table: ColumnTable, axis: str) -> ColumnTable:
     """
     x = table[axis].values
     order = np.argsort(x, kind="stable")[: np.isfinite(x).sum()]  # rows without a value come last
-
-    def grows(y: np.ndarray) -> float:
-        """How the ups and downs from one row to the next go with the level around them."""
-        return spearmanr(np.abs(np.diff(y, 2)), y[2:] + y[1:-1] + y[:-2]).statistic
-
     variables = []
     for v in table.variables:
         logs = v.values[order]
         logs = logs[np.isfinite(logs)]
         if v.transform == "log10" and v.key != axis and logs.size >= 20 and (
-                abs(grows(10.0**logs)) < abs(grows(logs)) / 2):
+                abs(_noise_grows(10.0**logs)) < abs(_noise_grows(logs)) / 2):
             v = replace(v, values=raw(v), transform="identity")
         variables.append(v)
     return replace(table, variables=variables, _along={}, _cycles={})
+
+
+PERIODS = {1 / 365.25: "daily", 7 / 365.25: "weekly", 1 / 12: "monthly", 0.25: "quarterly",
+           0.5: "half-yearly", 1.0: "yearly"}
+
+
+def _read_totals(table: ColumnTable) -> None:
+    """In a single series, what never falls adds something up: users, cases so far, capacity.
+
+    Every period carries on from the last one, so chance never cancels out, and a rate that
+    doubles only bends the total. What can change from one period to the next is how much comes
+    on top: that is what the column becomes. What never rises is used up, and becomes how much
+    goes. A clock has no noise at all. A level that grows with little noise falls back after a
+    high value, so its rises alternate; it stays what it is.
+    """
+    axis = table[table.series]
+    if axis.kind != "time":
+        return
+    order = np.argsort(axis.values, kind="stable")[: axis.n]
+    gap = np.diff(axis.values[order])
+    usual = float(np.median(gap))
+    every = next((w for size, w in PERIODS.items() if abs(usual / size - 1) < 0.1), "") if (
+        axis.transform == "date" or "year" in axis.key.lower()) else ""
+    for i, v in enumerate(table.variables):
+        step = np.where(np.abs(gap / usual - 1) < 0.5, np.diff(raw(v)[order]), np.nan)
+        seen = step[np.isfinite(step)]
+        if v.kind != "numeric" or seen.size < 20 or np.mean(seen != 0) < 0.5 or is_clock(seen):
+            continue
+        rises = seen.min() >= 0
+        if not rises and seen.max() > 0:
+            continue
+        size = np.abs(seen)
+        u = size - median_filter(size, 13, mode="reflect")
+        if spearmanr(u[1:], u[:-1]).statistic < -0.27:  # a level has -0.46, a total -0.08
+            continue
+        values = np.full(table.n, np.nan)
+        values[order[1:]] = np.abs(step)
+        logs = _wants_log(size) or size.min() > 0 and (
+            _noise_grows(size) > max(2 / np.sqrt(size.size), 2 * abs(_noise_grows(np.log(size)))))
+        with np.errstate(divide="ignore"):
+            table.variables[i] = Variable(
+                f"{every} {'rise' if rises else 'fall'} of {v.key}".strip(), v.source, "numeric",
+                np.log10(values) if logs else values, "log10" if logs else "identity",
+                aliases=[v.key, *v.aliases])
+        table.notes.append(
+            f"{v.key} never {'falls, so it adds something up' if rises else 'rises, so it is used up'}"
+            f". It is examined by how much {'comes on top' if rises else 'goes'} in every period.")
+
+
+def is_clock(steps: np.ndarray) -> bool:
+    """Do the steps of a column show no chance at all? Then it only counts, or follows a formula."""
+    some = np.abs(steps[steps != 0])
+    return some.size == 0 or bool(np.median(np.abs(np.diff(steps, 2))) < 0.02 * np.median(some))
 
 
 def _one_clock(table: ColumnTable) -> None:
@@ -946,6 +1000,9 @@ def build_table(
         if not table.cells and table.series is None and table.of_kind("time"):
             _join_categories(table)
     _set_copies_aside(table, keep)
+    if table.series is not None:
+        _read_totals(table)
+        table = even_scales(table, table.series)
     return table
 
 

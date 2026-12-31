@@ -162,6 +162,12 @@ together with the names beside them: "score (low)" is the end of a range only ne
 alone; if they change on the day of a finding, a check fails, because the table was probably filled
 in differently from then on.
 
+**Totals.** Users so far, installed capacity and cases to date never fall. Every period carries on
+from the last one, so chance never cancels out, and a rate that doubles only bends the total. Such
+a column of a single series is examined by what comes on top in every period ("monthly rise of
+users"). A clock shows no chance at all and is left out, and a level that grows with little noise
+falls back after a high value, so it stays what it is.
+
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.
 `derived` recognises copies by their values, to within rounding: logs (also of one plus, or with
@@ -169,12 +175,12 @@ the zeros left at zero), squares, lags, changes, products with a yes/no column o
 for months, years or single units. They are set aside with the reason, as are pairs that are the
 same quantity, a group against the column that defines it, a policy as its own effect, and the
 date of a row as the effect of anything. Units and codes are compared with each other but are
-never an outcome: every state has one row per year, whatever happens. Two yes/no columns that
-are never both yes, though chance would make it happen often, are alternatives (a primary and a
-secondary seat belt law, one column per brand): where one begins the other ends by definition.
-A single series (one row per month, or per year of age)
-has one axis, the series itself: prices that rise together "jump" along each other wherever one
-of them jumps in time.
+never an outcome: every state has one row per year, whatever happens. Two yes/no columns that are
+never both yes, though chance would make it happen often, are alternatives (a primary and a
+secondary seat belt law, one column per brand): where one begins the other ends by definition. A
+single series (one row per month, or per year of age) has one axis, the series itself: prices that
+rise together "jump" along each other wherever one of them jumps in time. A column that no
+question is about for another reason is listed in the report together with that reason.
 
 **Where the cutoff is known.** Some cutoffs are known without looking at an outcome, so nothing
 has to be paid for the search. They are tested as a family of their own:

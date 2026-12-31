@@ -185,6 +185,33 @@ def not_asked(
     return list(dict.fromkeys(out))
 
 
+def left_out(table: ColumnTable, rel: Relations, jobs: Sequence[Job]) -> list[str]:
+    """The columns that an open search asks nothing about, with the reason. Without this line
+    somebody would think that nothing was found in them."""
+    seen = {k.removeprefix(f"{ROWS}: ") for j in jobs
+            for k in (j.running, *j.targets, j.group, j.unit, *j.groups) if k is not None}
+    seen = {k for name in seen for k in name.split(" × ")}  # firm × city is about both
+    if table.panel is not None:
+        seen |= {table.panel.unit, table.panel.time}
+    seen |= {*table.cells, *table.arms}
+    used = {v.source for v in table.variables if seen & {v.key, v.source, *v.aliases}}
+    axes = [table[k] for k in dict.fromkeys(j.running for j in jobs)]
+    out = []
+    for v in table.variables if axes else []:
+        if v.source in used or v.source in seen or v.source in table.skipped:
+            continue
+        used.add(v.source)
+        r = next((a for a in axes if rel.linked(a.key, v.key)), None)
+        few = np.unique(v.values[np.isfinite(v.values)]).size
+        why = _no_way(table, rel, r, v, None, None) if r is not None else (
+            f"it has only {few} different dates, and a search along it needs {AXIS}"
+            if v.kind == "time" and few < AXIS else
+            f"it says which {table.rows_are} belong together" if not v.outcome else
+            _no_way(table, rel, axes[0], v, None, None))
+        out.append(f"{v.source} was not examined: {why}")
+    return out
+
+
 def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
             g: Variable | None, d: str | None) -> str:
     """Why there is no test for ``v`` along ``r``, for all rows or for a group."""
