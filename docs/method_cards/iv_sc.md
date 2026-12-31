@@ -100,6 +100,9 @@ rows without a year were compared with each other across all years: with a quart
 missing, rain that is partly national was credible without an effect in 10 of 20 tables (now 1), and
 its interval covered the truth in 0.50 (now 0.95). With 15 to 50% of the states missing every row
 counted as a draw, and the interval of a law by state covered the truth in 0.45 (now 0.94 to 1.00).
+Of two names for the same groups the one with fewer gaps counts. A date is no basis for comparison
+when the instrument decides who has one: only the enrolled have a year of enrolment, and compared
+within it they had nobody to be compared with. All rows are then used, and the reason says why.
 
 **Categories become columns** (`iv.assignment.encode`). A category with fewer than 10 levels (the
 arm of a trial) becomes one yes/no column per level. One with more levels (the judge who got the

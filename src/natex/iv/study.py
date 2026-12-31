@@ -49,6 +49,7 @@ from natex.iv.assignment import (
     OTHER_ROWS,
     Assignment,
     common_level,
+    encode,
     find_assignment,
     same_name,
 )
@@ -171,6 +172,7 @@ class InstrumentStudy:
     pairs: list[Pair]
     within: str | None = None  # the clock, when only rows of the same date are compared
     strata: np.ndarray | None = None  # ... the date of every row used
+    undated: str | None = None  # the clock, when who has a date depends on the instruments
 
 
 def relate(
@@ -268,6 +270,13 @@ def _unusable(s: pd.Series, level: Assignment, unit: str | None) -> str | None:
             what = "rows" if level.by_row else "independent draws"
             return f"differs from {holders.index[0]} in only {others} {what}"
     return None
+
+
+def _decide(df: pd.DataFrame, pool: list[str], codes: np.ndarray, flag: np.ndarray) -> bool:
+    """Do the instruments decide, in part, for whom ``flag`` is true?"""
+    v = flag.astype(float)
+    offered = [np.column_stack([*z.values()]) for name in pool if (z := encode(df[name], v))]
+    return any(relate(v, z, codes).p <= ALPHA for z in offered)
 
 
 def is_flag(v: np.ndarray) -> bool:
@@ -462,11 +471,14 @@ def study_instruments(
     first = rows = np.arange(n)
     if search:
         first, rows = split_groups(level, 0.5, rng)
-    within = dates = strata = None
+    within = undated = dates = strata = None
     named = level.codes >= 0
     if time in df.columns and repeats(df[time]) and not any(levels[name].by_date for name in pool):
-        within, dates = time, pd.factorize(df[time])[0]
-        named &= dates >= 0
+        dated = df[time].notna().to_numpy()
+        if _decide(df, pool, level.codes, dated):  # only the enrolled have a year of enrolment
+            undated = time
+        else:
+            within, dates, named = time, pd.factorize(df[time])[0], named & dated
     # whoever does not say the state or the year cannot be compared with anybody
     first, rows = first[named[first]], rows[named[rows]]
     codes = level.codes[rows]
@@ -513,7 +525,7 @@ def study_instruments(
     for pair in pairs:  # that arm_id goes with arm is no news
         pair.settled = [c for c in pair.settled if not any(same_name(c, z) for z in pool)]
     return InstrumentStudy(dropped, level, rows, first.size if search else 0, stages, pairs,
-                           within, strata)
+                           within, strata, undated)
 
 
 def _checks(
