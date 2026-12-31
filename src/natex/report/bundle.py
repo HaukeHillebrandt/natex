@@ -17,48 +17,51 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from natex.data.spec import Dataset
-from natex.discover import DiscoverReport
+from natex.discover import DiscoverReport, reported_outcome
 from natex.intake.analyst import IntakeReport
 from natex.jsonutil import jsonable
 
 BUNDLE_SCHEMA = 1  # top-level "natex_bundle" marker distinguishes bundle vs raw scan payloads
 
 
+def best_config(results: dict) -> dict | None:
+    """The configuration that the report is about, or None when nothing was scanned."""
+    configs = [c for c in (results.get("configs") or []) if isinstance(c, dict)]
+    i = results.get("best_index")
+    return configs[int(i)] if i is not None and 0 <= int(i) < len(configs) else None
+
+
 def _data_block(dataset: Dataset | None, report: DiscoverReport) -> dict | None:
-    """The ``data`` block: from the bound spec when given, else the best (or
-    first) config's candidate with ``n_rows`` null — never fabricated."""
-    if dataset is not None:
-        spec = dataset.spec
-        return {
-            "n_rows": len(dataset.df),
-            # Issue #1: rows used alone hides listwise deletion — surface the
-            # input size and the top per-column attributable losses.
-            "n_rows_input": dataset.n_rows_input,
-            "row_loss": dataset.top_row_loss(),
-            "treatment": spec.treatment,
-            "outcome": spec.outcome,
-            "forcing": list(spec.forcing),
-            "time": spec.time,
-            "unit": spec.unit,
-            "covariates": list(spec.covariates),
-            "source": None,
-        }
+    """The table as the reported configuration sees it: the best one, else ``dataset``, else the
+    first candidate. A run begins with a guess, and often another treatment wins. What is not
+    known stays null, never fabricated."""
     rec = report.best()
-    if rec is None and report.configs:
+    if rec is None and dataset is None and report.configs:
         rec = report.configs[0]
-    if rec is None:
+    if rec is not None:
+        roles, outcome = rec.candidate, reported_outcome(rec.to_dict())
+        n_rows, n_rows_input, row_loss = rec.n_rows_used, rec.n_rows_input, rec.row_loss
+    elif dataset is not None:
+        roles, outcome = dataset.spec, dataset.spec.outcome
+        n_rows, n_rows_input, row_loss = (
+            len(dataset.df), dataset.n_rows_input, dataset.top_row_loss())
+    else:
         return None
-    c = rec.candidate
+    columns = None if dataset is None else dict.fromkeys(
+        [*dataset.spec.covariates, dataset.spec.treatment, dataset.spec.outcome])
     return {
-        "n_rows": None,
-        "n_rows_input": None,
-        "row_loss": None,
-        "treatment": c.treatment,
-        "outcome": c.outcome,
-        "forcing": list(c.forcing),
-        "time": c.time,
-        "unit": c.unit,
-        "covariates": None,
+        "n_rows": n_rows,
+        # Issue #1: rows used alone hides listwise deletion — surface the
+        # input size and the top per-column attributable losses.
+        "n_rows_input": n_rows_input,
+        "row_loss": row_loss,
+        "treatment": roles.treatment,
+        "outcome": outcome,
+        "forcing": list(roles.forcing),
+        "time": roles.time,
+        "unit": roles.unit,
+        "covariates": None if columns is None else [
+            c for c in columns if c not in (None, roles.treatment, outcome)],
         "source": None,
     }
 
@@ -80,7 +83,7 @@ def _scan_payload_config(payload: dict) -> dict | None:
 
     The non-plan ``natex discover`` payload (rdd: params/scan/discoveries/
     validation/effects; did: the same nested under ``"did"``) becomes a single
-    ``status="scanned"`` config so ``_paper_context``/``_scanned_configs`` —
+    ``status="scanned"`` config so ``_paper_context``/``_reported_configs`` —
     and therefore ``natex paper`` / ``natex brief`` — render the run (F-D1).
     Returns None when the payload has neither shape (nothing is fabricated).
     """
@@ -194,6 +197,8 @@ class ResultsBundle:
             "searched": report.searched,  # coverage verbatim (spec 6b)
             "configs": [rec.to_dict() for rec in report.configs],
             "best_index": report.best_index,
+            "status": report.status,  # the verdict on discontinuities, None when not asked
+            "reason": report.reason,
             "guidance_log_path": guidance_log_path,
             "data": _data_block(dataset, report),
             "intake": _intake_block(intake),
@@ -237,7 +242,7 @@ class ResultsBundle:
         1. ``dir/results.json`` with the ``"natex_bundle"`` key -> bundle as saved;
         2. ``dir/results.json`` WITHOUT the marker -> :meth:`from_scan_payload`;
         3. ``dir/discover_report.json`` -> adapt the DiscoverReport JSON
-           (configs/searched/best_index/guidance_log_path verbatim;
+           (configs/searched/best_index/verdict/guidance_log_path verbatim;
            version/seed/params null);
         4. else FileNotFoundError naming every path it looked for.
         """
@@ -260,6 +265,8 @@ class ResultsBundle:
                 "searched": rep.get("searched"),
                 "configs": rep.get("configs", []),
                 "best_index": rep.get("best_index"),
+                "status": rep.get("status"),
+                "reason": rep.get("reason"),
                 "guidance_log_path": rep.get("guidance_log_path"),
                 "data": None,
                 "intake": None,

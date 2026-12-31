@@ -78,15 +78,19 @@ No configuration was scanned, so no method card applies to this run.
 
 \section{Results}
 
+{% if verdict %}
+Verdict on discontinuities: \textbf{ {{- verdict.status | texesc -}} }: {{ verdict.reason | texesc }}.
+
+{% endif %}
 \subsection{Discovery scan}
 
 \begin{center}
-\begin{tabular}{llllll}
+\begin{tabular}{lllllll}
 \toprule
-configuration & source & status & max LLR & MC p-value & discoveries \\
+configuration & source & status & max LLR & MC p-value & discoveries & verdict \\
 \midrule
 {% for row in discovery_rows %}
-{{ row.label | texesc }} & {{ row.source | texesc }} & {{ row.status | texesc }} & {{ row.llr | texesc }} & {{ row.p_value | texesc }} & {{ row.n_discoveries }} \\
+{{ row.label | texesc }} & {{ row.source | texesc }} & {{ row.status | texesc }} & {{ row.llr | texesc }} & {{ row.p_value | texesc }} & {{ row.n_discoveries }} & {{ row.verdict | texesc }} \\
 {% endfor %}
 \bottomrule
 \end{tabular}
@@ -114,12 +118,12 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 \subsection{Effects}
 
 \begin{center}
-\begin{tabular}{lllll}
+\begin{tabular}{llllll}
 \toprule
-estimator & tau & SE & 95\% CI & flags \\
+estimator & outcome & tau & SE & 95\% CI & flags \\
 \midrule
 {% for row in effects_rows %}
-{{ row.estimator | texesc }} & {{ row.tau | texesc }} & {{ row.se | texesc }} & {{ row.ci | texesc }} & {{ row.flags | texesc }} \\
+{{ row.estimator | texesc }} & {{ row.outcome | texesc }} & {{ row.tau | texesc }} & {{ row.se | texesc }} & {{ row.ci | texesc }} & {{ row.flags | texesc }} \\
 {% endfor %}
 \bottomrule
 \end{tabular}
@@ -130,6 +134,9 @@ The SE compares the changes of single units where the table names them, and of s
 post periods otherwise; the placebo p in the flags column is a two-sided studentized
 +1-rank Monte Carlo p-value over other groups that could have been treated.
 {% endif %}
+{% elif not best or not best.found %}
+
+No design was found, so no effect was estimated.
 {% else %}
 
 No outcome column was available for the best configuration, so no effects were

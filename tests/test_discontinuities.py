@@ -37,6 +37,21 @@ def designs(found):
     return {(d["treatment"], d["where"]): d for d in found.diagnostics["designs"]}
 
 
+@pytest.mark.parametrize("name,least,most,decimals,cut,exceptions", [
+    ("age", 8, 34, 0, 18, 0.0), ("age", 8, 34, 0, 18, 0.15), ("score", 0, 99, 0, 59, 0.0),
+    ("gpa", 1.2, 3.8, 3, 2.345, 0.0)])
+def test_a_rule_is_named_by_the_first_value_that_it_covers(
+        name, least, most, decimals, cut, exceptions, tmp_path):
+    """A benefit from 18 on jumped "at age = 17", one from 2.345 grade points on "at gpa = 2.3"."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(least, most, 1500).round(decimals)
+    benefit = ((x >= cut) ^ (rng.random(1500) < exceptions)).astype(int)
+    found = look(pd.DataFrame({name: x, "benefit": benefit,
+                               "pay": 2.0 * benefit + rng.normal(size=1500)}), tmp_path)
+    assert ("benefit", f"{name} = {cut}") in designs(found), found.reason
+    assert found.key_numbers["cutoff"] == cut
+
+
 def scholarship(effect, n=300, seed=0):
     """A grant from 70 points on; ``effect`` is in standard deviations of the grades."""
     rng = np.random.default_rng(seed)
@@ -165,7 +180,7 @@ def test_a_rank_in_a_sorted_file_is_named_and_asked_about(n, refused, tmp_path):
     support = (rank <= last).astype(int)
     support[rng.choice(last, refused, replace=False)] = 0
     df = pd.DataFrame({"rank": rank, "support": support, "savings": rng.normal(size=n)})
-    where = f"support drops at rank = {last}"
+    where = f"support drops at rank = {last + 1}"
     found = look(df, tmp_path / "asked")
     assert found.status == "inconclusive"
     for words in (where, "it numbers the rows in their order", "natex discover --forcing rank"):
@@ -184,7 +199,7 @@ def test_a_distance_and_a_rank_in_random_order_do_not_number_the_rows(name, firs
     if first > 0:
         df = df.sample(frac=1, random_state=1, ignore_index=True)
     found = look(df, tmp_path)
-    assert found.status == "credible" and f"{name} = {first + 60}" in found.reason, found.reason
+    assert found.status == "credible" and f"{name} = {first + 61}" in found.reason, found.reason
 
 
 def test_a_number_of_the_row_hides_no_other_cutoff(tmp_path):
@@ -656,7 +671,7 @@ def test_a_year_of_birth_hides_no_rule_by_age(tmp_path):
     pension = (born <= 1955).astype(int)
     df = pd.DataFrame({"age": 2020 - born, "birth_year": born, "pension": pension,
                        "health": 3 * pension + rng.normal(size=1500) - 0.1 * (2020 - born)})
-    for frame, where in ((df, "jumps at age = 65"), (df.drop(columns="age"), "drops at birth_year = 1955")):
+    for frame, where in ((df, "jumps at age = 65"), (df.drop(columns="age"), "drops at birth_year = 1956")):
         found = look(frame, tmp_path)
         assert found.status == "credible" and found.reason.startswith(f"pension {where} ")
 
