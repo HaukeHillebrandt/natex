@@ -226,12 +226,21 @@ def test_more_rows_from_one_month_to_another():
 
 
 def test_three_breaks_are_three_findings():
-    df = monthly(np.random.default_rng(1), (30, 4.0), (60, -4.0), (90, 4.0))
+    df = monthly(np.random.default_rng(1), (30, 4.0), (60, -7.0), (90, 5.0))
     out = sweep(df, rng=np.random.default_rng(0))
     found, others = told(out, 2012.5, 2015, 2017.5, near=0.2)
     assert others == 0
     assert "Only the rows from Jul 2012 to Jun 2017 count here: the same series breaks before " \
         "and after that as well." in found[1].sentence
+
+
+def test_what_came_back_to_the_old_level_is_one_story():
+    """Up, down by as much, and up again: something that ended, and later something that did not."""
+    df = monthly(np.random.default_rng(1), (30, 4.0), (60, -4.0), (90, 4.0))
+    out = sweep(df, rng=np.random.default_rng(0))
+    assert sorted(f.headline for f in out.findings) == [
+        "A jump in sales in Jul 2017", "A temporary rise in sales from Jul 2012 to Dec 2014"]
+    assert all(2.5 < f.effect.estimate < 5.5 for f in out.findings)
 
 
 def test_a_rule_does_not_hide_what_happens_at_another_age():

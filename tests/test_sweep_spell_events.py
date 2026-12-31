@@ -226,10 +226,11 @@ def test_no_average_is_made_of_rows_before_and_after_what_was_left_out():
 
 
 def _answer(kind, cutoff, end=np.nan, *, gain=30.0, p=1e-4, target="cost"):
-    """A made-up answer about one series, with a month of doubt about when it began."""
+    """A made-up answer about one series of fortnights, and a month of doubt about when it began."""
     t = failed_tests(Job("its", "date", (target,)), "")[0]
     return replace(t, kind=kind, cutoff=cutoff, end=end, gain=gain, p_value=p, q_value=p,
-                   cutoff_ci=(cutoff - 0.04, cutoff + 0.04), reason=None)
+                   cutoff_ci=(cutoff - 0.04, cutoff + 0.04), gap=(cutoff - 0.04, cutoff),
+                   reason=None)
 
 
 BRIEF = _answer("spell", 2020.2, 2020.4)
@@ -331,6 +332,9 @@ def test_a_temporary_change_that_is_not_clear_must_describe_the_series_better_by
         _, new, asked = _searched([_answer("jump", 2016.0, gain=90)], [jump, odd], [jump])
         assert [t.outside for t in new] == [((2020.2, 2020.28),) if gone else ()]
         assert [t.kind for t in new] == ["jump"]
+    # a longer stretch has two ends, and each of them is a break if it is one
+    long = replace(odd, end=2020.6)
+    assert ended_again([jump], [long]) == set() and strays([jump], [long]) == {}
     # that it is better than a bend is no reason to doubt the jump, which is better than both
     bend = _answer("kink", 2020.4, gain=10)
     assert ended_again([bend, jump], [replace(odd, gain=19)]) == set()

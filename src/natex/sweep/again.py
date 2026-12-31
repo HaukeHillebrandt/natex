@@ -37,6 +37,7 @@ from natex.sweep.spells import SPELL
 AGAIN = ("rd", "within", "its", "did", "density", "arrivals")  # searched along one axis
 ROUNDS = 5  # so often the search goes on between the breaks it has found
 CLEARER = 6.0  # BIC points (20 times as likely) by which another place or shape must win
+APART = 3.5  # periods: two breaks that are nearer are not looked for, as no line fits in between
 Stretch = tuple[float, float]
 Rows = tuple[Stretch | None, tuple[Stretch, ...]]  # which count: ``between`` and ``outside``
 
@@ -104,10 +105,10 @@ def ended_again(tests: Sequence[Test], spells: Iterable[Test]) -> set[int]:
     """Which of the lasting changes among ``tests`` are none as they stand, because one of the
     ``spells`` in the same rows of the same series describes it better?
 
-    A jump and a bend also feel a level that is different only for a while. Where a spell is clear
-    it was better than any lasting change, and where it is not (one odd period) it has to be so
-    by far. A series can hold both: a deadline brings a rush and then a new rule. Whether anything
-    lasts has to be asked without the time of the spell."""
+    A jump and a bend also feel a level that is different only for a while. A clear spell was better
+    than any lasting change, and an odd month is ``_odd`` only if it is. A series can hold both: a
+    deadline brings a rush and then a new rule. Whether anything lasts has to be asked without the
+    time of the spell."""
     def where(t: Test) -> tuple:
         return t.design, series_of(t), rows_of(t)
 
@@ -120,20 +121,26 @@ def ended_again(tests: Sequence[Test], spells: Iterable[Test]) -> set[int]:
         if t.kind != SPELL and np.isfinite(t.gain):
             lasting[where(t)] = max(t.gain, lasting.get(where(t), -np.inf))
     return {i for i, t in enumerate(tests) if t.kind != SPELL and t.clear and any(
-        o.clear or o.gain > lasting.get(where(t), np.inf) + CLEARER
+        o.clear or _odd(o, lasting.get(where(t), np.inf))
         for o in brief.get(where(t), ()))}
 
 
+def _odd(o: Test, lasting: float) -> bool:
+    """Do a few periods stand out by so much that they describe their series better by far than
+    what is ``lasting``, though nobody can say that they are an event? Where only the averages are
+    known, one odd month may be noise. A longer stretch has two ends that are looked for as such."""
+    few = o.end - o.cutoff < APART * (o.gap[1] - o.gap[0])
+    return o.kind == SPELL and not o.clear and few and o.gain > lasting + CLEARER
+
+
 def strays(clear: Iterable[Test], spells: Iterable[Test]) -> dict[tuple, Test]:
-    """The periods that stand out by so much that no change of their series describes it as well,
-    though nobody can say that they are events: where only the averages are known, one odd month
-    may be noise. They say nothing about what lasts, and must not make it look larger."""
+    """The ``_odd`` periods of every series in which something is clear. They say nothing about
+    what lasts, and must not make it look larger."""
     best = {key: max(t.gain for t in mine) for key, mine in _by_series(clear).items()}
     out: dict[tuple, Test] = {}
     for o in spells:
         key = series_of(o)
-        if o.kind == SPELL and not o.clear and o.gain > best.get(key, np.inf) + CLEARER and not (
-                key in out and out[key].gain >= o.gain):
+        if _odd(o, best.get(key, np.inf)) and not (key in out and out[key].gain >= o.gain):
             out[key] = o
     return out
 

@@ -445,7 +445,7 @@ def _amount(table: ColumnTable, t: Test) -> list[str]:
     """An amount that every row or every unit has: enough of them, in enough periods."""
     few, periods, small = missing(table, t.running, t.target, t.group, t.unit, t.named)
     out = [line for n, what, more, need in few for line in _few(n, what, more, need)]
-    return out + _beside(table[t.running], t.named, periods, small, table.rows_are, "periods",
+    return out + _beside(table[t.running], t, periods, small, table.rows_are, "periods",
                          least=int(np.clip(0.08 * small.sum(), 6, 25)))
 
 
