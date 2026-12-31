@@ -42,7 +42,7 @@ with the reason. `designs.plan` then writes down every question:
 | `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date? Three periods are enough. | units that never switch or switch later |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
-| `density` | Does the number of rows jump at some value of x? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
+| `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
 
 **Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
@@ -52,6 +52,18 @@ becomes "minage rises". A yes/no column is a law where the units are places (sta
 countries) and at most one step in seven changes it; people and firms also choose such things
 for themselves. All of these are treatments for the `policy` design and never outcomes, and
 they are no groups for `did`: a group is made of units that belong to it all the time.
+
+**Piles.** Limits are round numbers, so up to 40 round values of every measured variable are
+tried (2,500, 5,000, 7,500 and so on; 1, 2 and 5 times every power of ten when a quantity spans
+orders of magnitude). At each the rows are compared with a smooth curve through the bins next
+to it, and the p-value counts all values tried. A hump of the distribution looks like a wide
+pile, so without a named limit only piles of up to a fifth of a standard deviation count. Where
+one value holds most of the extra rows it is compared with the other values that are as round:
+people round their pay to thousands everywhere. In nine kinds of columns without a pile, 0 to 8
+of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more
+than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
+32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
+described with the [kinks](kink.md#bunching-do-people-pile-up-at-a-threshold).
 
 **Two periods in one column.** A table made for a comparison of two periods often holds the
 answer to "which rows are treated, and when": a column that is the product of two yes/no
@@ -152,11 +164,12 @@ policies are corrected as families of their own.
 
 | Check | Fails when | Applies to |
 |---|---|---|
-| known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap | `rd` |
+| known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap | `rd`, piles |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01) | all |
-| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02) | all but `policy` |
-| window | the size or sign depends on how much data around the break is used | all but `policy` |
-| placebo cutoffs, dates, groups, assignments | the change is common at places, or for groups, where nothing happened | all |
+| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02) | all but `policy` and piles |
+| window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
+| placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened | all |
+| as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting | `did` |
 | held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd` |

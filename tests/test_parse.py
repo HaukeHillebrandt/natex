@@ -166,6 +166,8 @@ _GOALS = np.random.default_rng(3).poisson(np.random.default_rng(4).gamma(1.5, 5,
     ("model year", 70 + _RNG.integers(0, 13, 300)), ("YrSold", _RNG.integers(2006, 2011, 300)),
     ("time (hours)", np.repeat(np.arange(24), 5)), ("year", 1950 + np.round(np.arange(120) / 12, 3)),
     ("weeks", np.tile(np.arange(20), 10)), ("days", np.arange(120)),
+    ("months", np.repeat([0, 6, 12, 36], [100, 90, 70, 40])),
+    ("Years", np.repeat(np.arange(1960, 2020), np.arange(60) // 3 + 1)),  # more and more units
     # numbered periods, places in the calendar, and the visits of a patient
     ("period_id", np.tile(np.arange(1, 9), 9)), ("time_id", np.tile(np.arange(1, 9), 9)),
     ("birth_month", _RNG.integers(1, 13, 200)), ("sales_month", np.tile(np.arange(1, 13), 9)),
@@ -205,12 +207,13 @@ def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     ("dep_time", _RNG.integers(500, 2359, 200)), ("YearsAtCompany", np.arange(200) % 40),
     # flags are answers, not two periods
     ("T", np.arange(200) % 2), ("part_time", np.arange(200) % 2), ("first_year", np.arange(200) % 2),
+    ("season", np.arange(200) % 2), ("in_season", np.arange(200) % 2),
     # the values do not count: scores and money stay measurements under any name
     ("t", _RNG.lognormal(3, 1, 200)), ("weeks_z", _RNG.normal(size=200)),
     ("elo", _RNG.integers(1820, 2090, 200)), ("sqft", _RNG.integers(1800, 2100, 200)),
     # weeks worked in a year and years in a league: some lengths are common, others rare
     ("weeks", np.r_[np.zeros(300), np.full(200, 52), np.arange(53)]),
-    ("years", _RNG.geometric(0.2, 300)),
+    ("years", _RNG.geometric(0.2, 300)), ("years", np.repeat(np.arange(1, 21), np.arange(40, 0, -2))),
     # something measured over a stretch of time, whatever the order of the words
     ("hours_last_week", _HOURS), ("hours_worked_last_week", _HOURS), ("hours_week", _HOURS),
     ("drinks_last_week", _RNG.poisson(3, 400)), ("visits_month", 1 + _RNG.poisson(2, 400)),

@@ -341,7 +341,7 @@ def test_comparable_rows_have_a_counterpart(rule, low, high):
     above = Z[:, 0] > 0.2
     T = {"every row follows the cutoff": above, "7% break it on either side": above ^ (u < 0.07),
          "nobody below the cutoff, 60% above": above & (u < 0.6), "a coin": u < 0.5}[rule]
-    rows = comparable_rows(make_dataset(Z, T.astype(float), u), rng)
+    rows = comparable_rows(Z, T.astype(float), rng)
     assert low <= rows.mean() <= high
     if rule.startswith("nobody"):
         assert np.mean(rows == above) > 0.95
@@ -350,4 +350,4 @@ def test_comparable_rows_have_a_counterpart(rule, low, high):
 def test_no_row_is_comparable_when_all_are_untreated():
     rng = np.random.default_rng(1)
     Z = rng.normal(size=(300, 2))
-    assert not comparable_rows(make_dataset(Z, np.zeros(300), Z[:, 0]), rng).any()
+    assert not comparable_rows(Z, np.zeros(300), rng).any()

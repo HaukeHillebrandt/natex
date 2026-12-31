@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
+from natex.data.files import read_table
 from natex.data.levels import same_category
 from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec, group_columns
@@ -169,7 +170,7 @@ class IntakeReport:
         if frame is None:
             for recorded in (self.source_resolved, self.source):
                 if recorded and recorded != "<dataframe>" and Path(recorded).exists():
-                    frame = pd.read_csv(recorded)
+                    frame = read_table(recorded)
                     break
         if frame is None:
             raise ValueError("no dataframe available; pass df=")
@@ -282,7 +283,7 @@ def study(
         # Absolute replay path (issue #33): resolved NOW, against the study()
         # invocation's cwd, so a saved report replays after any later chdir.
         source_resolved = str(Path(csv_or_df).resolve())
-        df = pd.read_csv(csv_or_df)
+        df = read_table(csv_or_df)
     else:
         source = "<dataframe>"
         source_resolved = None

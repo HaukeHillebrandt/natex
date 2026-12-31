@@ -9,11 +9,11 @@ import numpy as np
 import pandas as pd
 
 from natex.data.levels import same_category
-from natex.discover import DiscoverReport
 from natex.intake.analyst import IntakeReport, outcome_candidates
 from natex.intake.profiler import mechanical_step_column
 from natex.survey.registry import DeclaredInputs
 from natex.validate.placebo import _holm
+from natex.words import format_number
 
 
 ALPHA = 0.05  # verdict gate for scan/kink/bunching p-values
@@ -49,43 +49,15 @@ class FamilyResult:
     error: str | None = None  # verbatim str(exc) when status == "failed"
 
 
-def is_finite(v) -> bool:
-    return v is not None and bool(np.isfinite(v))
-
-
 def first_candidate_index(intake: IntakeReport, design: str) -> int | None:
     ranked = intake.search_plan.ranked()
     return next((i for i, c in enumerate(ranked) if c.design == design), None)
 
 
-def outcome_role_columns(intake: IntakeReport) -> set[str]:
-    """Every known outcome-roled column (understanding guesses + prep roles)."""
-    roles = {col for col, role in intake.prep_plan.column_roles.items() if role == "outcome"}
-    return roles | {g.column for g in intake.understanding.outcomes}
-
-
-def scanless_result(family: str, rep: DiscoverReport, diagnostics: dict) -> FamilyResult:
-    """No scanned config: failed with the first config error verbatim, unless
-    every enumerated config was invalid — then inconclusive (nothing was
-    tested, so there is no null result to report) with a coverage reason."""
-    searched = rep.searched
-    first_error = next(
-        (r.error for r in rep.configs if r.status == "failed" and r.error), None
-    )
-    if first_error is not None:
-        return FamilyResult(
-            family=family, status="failed",
-            reason=f"no {family} configuration scanned — first config error recorded",
-            diagnostics=diagnostics, error=first_error,
-        )
-    reason = (
-        f"no {family} configuration could be scanned "
-        f"({searched['n_invalid']} invalid of {searched['n_total']} enumerated)"
-    )
-    return FamilyResult(
-        family=family, status="inconclusive", reason=reason, diagnostics=diagnostics,
-        no_figure_reason=f"no figure: no {family} configuration scanned",
-    )
+def size_text(x: float, yes_no: bool, unit: str = " percentage points") -> str:
+    """The size of a change in words. A yes/no column changes by percentage points, of which more
+    than two digits say nothing."""
+    return format_number(float(f"{100 * x:.2g}")) + unit if yes_no else format_number(x)
 
 
 def outcome_columns(

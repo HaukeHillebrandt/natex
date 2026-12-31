@@ -10,8 +10,8 @@ Pipeline (each stage consumes the PREVIOUS stage's object -- the VKNN index
 sets are computed once and passed by object, never recomputed downstream,
 fixing the paper repo's silent step-4 row-mismatch truncation, repo risk 4):
 
-    honest_experiments, or voronoi_knn_repair of given discoveries ->
-    [balance_filter] -> experiment_effects (frozen-side 2SLS, HC1) -> drop
+    honest_experiments, places_along a known cutoff, or voronoi_knn_repair of
+    given discoveries -> [balance_filter] -> experiment_effects (frozen-side 2SLS, HC1) -> drop
     non-finite tau/se into diagnostics -> experiment_crossfit_cate (audit 9) ->
     bias_obs = obs - tau -> stage-1 noise (chi-square measurement model,
     dee/noise.py) -> HeteroskedasticGP bias + direct surfaces -> model weights
@@ -21,9 +21,10 @@ Conventions that bind here (docs/math_audit_final.md + phase-4 plan):
 
 - **Sign convention (pinned, Codex #30):** ``bias_u = cate_obs_u - tau_hat_u``;
   ``cate_debiased(x) = cate_raw(x) - bias_gp_mean(x)``.
-- All GP/estimator geometry lives in Z_std space; ``query`` arrives in RAW
-  forcing units and is standardized once via ``Dataset.standardize`` (bitwise
-  consistent with ``Z_std``).
+- The GPs live in Z_std space, and so does the estimator when there is a
+  ``query``, which arrives in RAW forcing units and is standardized once via
+  ``Dataset.standardize`` (bitwise consistent with ``Z_std``). Without one the
+  estimator learns from every covariate (``Dataset.X``).
 - Model A = "debias" (obs - bias-GP; its posterior is the bias posterior
   shifted by ``cate_raw`` -- the observational estimator's own uncertainty is
   not modeled, matching the paper; documented). Model B = "direct"
@@ -178,7 +179,9 @@ def dee_debias(
     query : (m, d) query points in RAW forcing units (standardized internally);
         None for a random sample of at most 500 observed rows with a counterpart
         (:func:`~natex.dee.observational.comparable_rows`), the same rows over
-        which the average effect is taken.
+        which the average effect is taken. The plain comparison is then made among
+        rows alike in every covariate; a query point says nothing about covariates
+        beyond the forcing columns, so with a query only these are used.
     discoveries : experiments from :func:`~natex.dee.vknn.honest_experiments`,
         used as they are, or a ``LoRD3Result`` or any sequence of ``Discovery``
         objects, which are repaired into experiments here. Discoveries that were
@@ -209,6 +212,7 @@ def dee_debias(
         dataset.standardize(query)  # validates (m, d) before the expensive stages
     if factory is None:
         factory = default_factory(rng)
+    X = dataset.X if query is None else dataset.Z_std
 
     # --- discovery-side stages (never read y) --------------------------------
     if isinstance(discoveries, VKNNResult):
@@ -237,7 +241,7 @@ def dee_debias(
     ]
 
     # --- cross-fitted bias observations (audit 9) -----------------------------
-    obs_at_centers = experiment_crossfit_cate(dataset, vknn, factory, rng, n_folds=n_folds)
+    obs_at_centers = experiment_crossfit_cate(dataset, vknn, factory, rng, n_folds=n_folds, X=X)
     bias_obs = obs_at_centers - tau  # pinned sign: bias = obs - tau
     # Issue #23: the bias surface also needs a finite cross-fitted obs CATE at
     # the center; tau/se-usable experiments failing that are dropped from the
@@ -351,7 +355,7 @@ def dee_debias(
         ]
 
     # --- predictions at the query points and on average ---------------------------
-    comparable = np.flatnonzero(comparable_rows(dataset, rng))
+    comparable = np.flatnonzero(comparable_rows(X, dataset.T, rng))
     diagnostics["share_comparable"] = comparable.size / dataset.n
     rows = np.sort(rng.choice(comparable, min(comparable.size, _AVERAGED_ROWS), replace=False))
     if query is None:
@@ -359,11 +363,11 @@ def dee_debias(
         if rows.size == 0:
             diagnostics["reason"] = "the forcing columns settle the treatment of every row"
             return res
-    model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
+    model = factory().fit(X, dataset.T, dataset.y)
     at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows]
-    res.cate_raw = np.asarray(model.predict_cate(at), dtype=float)
+    res.cate_raw = np.asarray(model.predict_cate(X[rows] if query is None else at), dtype=float)
     if rows.size:
-        res.average_raw = float(np.mean(model.predict_cate(rows_std)))
+        res.average_raw = float(np.mean(model.predict_cate(X[rows])))
     direct = res.gp_direct.posterior(at, full_cov=False)
     res.cate_direct = direct.mean
     if both:

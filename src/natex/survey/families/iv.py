@@ -29,6 +29,7 @@ from natex.survey.families.common import (
     FamilyResult,
     declared_outcomes,
     outcome_columns,
+    size_text,
     time_like_columns,
     treatment_columns,
 )
@@ -52,44 +53,55 @@ def _p(p: float) -> str:
     return "p < 0.0001" if p < 0.0001 else f"p = {p:.2g}"
 
 
-def _estimate(est: IVEstimate) -> str:
+def _estimate(pair: Pair, est: IVEstimate) -> str:
     """The estimate with its Anderson-Rubin interval."""
+    tau = size_text(est.tau, pair.y_flag)
     if est.ar_kind != "interval":
-        return f"{format_number(est.tau)} (the data set no limit to it)"
-    low, high = map(format_number, est.ar_ci)
-    return f"{format_number(est.tau)} (95% interval {low} to {high})"
+        return f"{tau} (the data set no limit to it)"
+    low, high = (size_text(end, pair.y_flag, "") for end in est.ar_ci)
+    return f"{tau} (95% interval {low} to {high})"
 
 
-def _instruments(pair: Pair) -> str:
-    """The instruments as the subject of a sentence."""
-    return _list([name.removesuffix(OTHER_ROWS) for name in pair.stage.names])
+def _instruments(names: list[str]) -> tuple[str, str, str]:
+    """The instruments as the subject of a sentence, and the verbs that go with it: moves, was.
+    Several arms of a trial are the one column arm."""
+    names = [name.removesuffix(OTHER_ROWS) for name in names]
+    columns = [name.split(" = ")[0] for name in names]
+    known = [*dict.fromkeys(c if columns.count(c) > 1 else name
+                            for c, name in zip(columns, names, strict=True))]
+    return (_list(known), "moves", "was") if len(known) == 1 else (_list(known), "move", "were")
 
 
 def _step(pair: Pair) -> str:
     """The change in the instruments that effects are quoted for."""
     names = pair.stage.names
+    z, moves, _ = _instruments(names)
     if len(names) > 1:
-        return f"for one standard deviation more of {_instruments(pair)} taken together"
+        return (f"where {z} {'predicts' if moves == 'moves' else 'predict'} one standard deviation "
+                f"more of {pair.treatment}")
     if names[0].endswith(OTHER_ROWS):
-        return (f"where the other rows of the same {_instruments(pair)} have one standard "
-                f"deviation more {pair.treatment}")
-    if is_flag(pair.stage.z):
-        return f"where {names[0]} is 1"
+        return (f"where the {'share with' if pair.t_flag else 'average of'} {pair.treatment} among "
+                f"the other rows of the same {z} is one standard deviation higher")
+    if is_flag(pair.stage.z):  # "arm = letter" is a statement already
+        return f"where {names[0]}{'' if ' = ' in names[0] else ' is 1'}"
     return f"for one standard deviation more of {names[0]}"
 
 
 def _first_stage(pair: Pair, study: InstrumentStudy) -> str:
     size, stage = pair.stage.size, pair.stage
+    way = ("more" if size > 0 else "less") + " common" if pair.t_flag else (
+        "higher" if size > 0 else "lower")
     draws = f"{stage.relation.n:,} rows" if study.level.by_row else (
         f"{stage.relation.n_groups:,} independent draws, because {study.level.how}")
     within = f" in the same {study.within}" if study.within else ""
-    return (f"{pair.treatment} is {format_number(abs(size))} {'higher' if size > 0 else 'lower'} "
-            f"{_step(pair)}{within} (first stage F = {format_number(stage.relation.f)}, {draws}).")
+    return (f"{pair.treatment} is {size_text(abs(size), pair.t_flag)} {way} {_step(pair)}{within} "
+            f"(first stage F = {format_number(stage.relation.f)}, {draws}).")
 
 
 def _limits(pair: Pair, explain: bool) -> str:
     """What was checked, and what no table can show."""
-    z, y, est = _instruments(pair), pair.outcome, pair.estimate
+    z, moves, _ = _instruments(pair.stage.names)
+    y, est = pair.outcome, pair.estimate
     checked, untested = len(pair.checked_columns), pair.untested_columns
     text = (f"None of the {checked} other columns moves with {z}. " if checked > 1
             else f"{pair.checked_columns[0]} does not move with {z}. " if checked
@@ -98,10 +110,11 @@ def _limits(pair: Pair, explain: bool) -> str:
         text += (f"{_list(untested)} cannot be compared (reported in too few rows, or only for one "
                  f"value of {z}). ")
     if est.j_p is not None:
-        text += f"The {len(pair.stage.names)} instruments agree ({_p(est.j_p)}). "
+        who = f"values of {z}" if moves == "moves" else f"{len(pair.stage.names)} instruments"
+        text += f"The {who} agree about the effect ({_p(est.j_p)}). "
     text += f"No table can show that {pair.treatment} is the only way from {z} to {y}"
     if explain:
-        text += (f": a direct effect of {format_number(pair.explains_away)} {_step(pair)} "
+        text += (f": a direct effect of {size_text(pair.explains_away, pair.y_flag)} {_step(pair)} "
                  f"({format_number(pair.explains_away / pair.outcome_sd)} standard deviations of "
                  f"{y}) would be enough to explain the result away")
     return text + "."
@@ -117,8 +130,8 @@ _REFUTED = ("That an instrument works only through the treatment can be refuted,
 
 def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[str]) -> str:
     """What else the instruments move, what remains when it is held fixed, and what to do."""
-    t, y, z = pair.treatment, pair.outcome, _instruments(pair)
-    moves, was = ("moves", "was") if len(pair.stage.names) == 1 else ("move", "were")
+    t, y = pair.treatment, pair.outcome
+    z, moves, was = _instruments(pair.stage.names)
     # Years and villages set rows apart; an income is something that could be moved.
     apart = [c for c in pair.related_columns if c in others and (
         c in times or not pd.api.types.is_numeric_dtype(others[c]))][:3]
@@ -134,14 +147,14 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
             f"If {'that' if len(moved) == 1 else 'any of that'} was settled before, {z} {was} not "
             "handed out blindly. " if columns else
             "The rows that do report it are then no fair comparison. "))
-    text += f"The effect of {t} on {y} that follows, {_estimate(pair.estimate)}, cannot be trusted"
+    text += f"The effect of {t} on {y} that follows, {_estimate(pair, pair.estimate)}, cannot be trusted"
     if apart or columns:
         same = [c for c in (*apart, *columns) if repeats(others[c])]
         line = [c for c in (*apart, *columns) if c not in same]
         how = " and ".join([*([f"among rows with the same {_list(same)}"] if same else []),
                             *([f"after a straight-line adjustment for {_list(line)}"] if line else [])])
         held = hold_fixed(pair, others[[*apart, *columns]], study.strata)
-        text += f"; {how} " + (f"it is {_estimate(held)}" if np.isfinite(held.tau) else
+        text += f"; {how} " + (f"it is {_estimate(pair, held)}" if np.isfinite(held.tau) else
                                f"{z} no longer varies")
     if study.within is None and (clock := next((c for c in apart if c in times), None)):
         text += f". Declare {clock} as the time column to compare only rows of the same {clock}"
@@ -162,16 +175,16 @@ def _judge(
     ``times`` hold dates. The text stays empty where another estimate belongs
     in it (:func:`_doubt`), which only the pair that is reported needs.
     """
-    t, y, z, est = pair.treatment, pair.outcome, _instruments(pair), pair.estimate
-    n_pairs = len(study.pairs)
-    moves, was = ("moves", "was") if len(pair.stage.names) == 1 else ("move", "were")
+    t, y, est, n_pairs = pair.treatment, pair.outcome, pair.estimate, len(study.pairs)
+    z, moves, was = _instruments(pair.stage.names)
     if pair.problem:
         return "inconclusive", f"But {pair.problem}, so nothing follows about the effect of {t}."
     if pair.contradictory:
-        alone = [f"{name} alone gives {format_number(e.tau)}"
+        alone = [f"{name} alone gives {size_text(e.tau, pair.y_flag)}"
                  for name, e in one_by_one(pair).items()]
         return "null", (
-            f"But the instruments contradict each other about the effect of {t} on {y} "
+            f"But {f'the values of {z}' if moves == 'moves' else 'the instruments'} contradict "
+            f"each other about the effect of {t} on {y} "
             f"({_list(alone)}; {_p(est.j_p)}), so at least one of them reaches {y} without {t}. "
             + _REFUTED)
     clocks = [c for c in pair.related_columns if c in times]
@@ -188,19 +201,18 @@ def _judge(
         many = f"none of the {n_pairs} pairs of treatment and outcome shows a clear effect; the " \
                f"closest is {t} on {y} with" if n_pairs > 1 else f"{y} did not clearly move with " \
                f"it: the effect of {t} is"
-        return "design", f"But {many} {_estimate(est)}. {_limits(pair, False)}"
-    flags = [is_flag(others[c].to_numpy(dtype=float)) for c in (t, y)]
+        return "design", f"But {many} {_estimate(pair, est)}. {_limits(pair, False)}"
     open_roles = not given and y not in known
     if open_roles and abs(pair.relation.r) >= abs(pair.stage.relation.r):
         return "inconclusive", (
             f"But {z} {moves} {y} even more than {t}. If {y} is the treatment, declare it; if {t} "
             f"is, there must be a second way from {z} to {y}. {_limits(pair, False)}")
-    if open_roles and flags == [False, True]:
+    if open_roles and pair.y_flag and not pair.t_flag:
         return "inconclusive", (
             f"But {z} {moves} {t} more than the yes/no column {y}, so it is open which of the two "
             f"is the treatment. Declare the treatment. {_limits(pair, False)}")
     if pair.excess:
-        least = format_number(min(map(abs, est.ar_ci)))
+        least = size_text(min(map(abs, est.ar_ci)), pair.y_flag)
         if pair.excess == "impossible":
             low, high = map(format_number, (others[y].min(), others[y].max()))
             return "null", (
@@ -208,14 +220,14 @@ def _judge(
                 f"treatment can do that to a column between {low} and {high}. There must be a "
                 f"second way from {z} to {y}, or {z} keeps some people from {t}. {_REFUTED}")
         return "inconclusive", (
-            f"But the effect of {t} on {y} would have to be {_estimate(est)}, at the very least "
+            f"But the effect of {t} on {y} would have to be {_estimate(pair, est)}, at the very least "
             f"{least}: more than all the variation of {y} (standard deviation "
             f"{format_number(pair.outcome_sd)}). Either there is a second way from {z} to {y}, or "
             f"whatever else leads to {t} pushes {y} the other way, as when the sickest are treated or "
             f"strong demand raises the price. The table cannot tell which. {_limits(pair, False)}")
     tried = f" after correcting for {n_pairs} pairs of columns" if n_pairs > 1 else ""
-    unit = "" if flags[0] else f" per unit of {t}"
-    text = f"{y} moves with it: the effect of {t} is {_estimate(est)}{unit}, {_p(pair.q)}{tried}."
+    unit = "" if pair.t_flag else f" per unit of {t}"
+    text = f"{y} moves with it: the effect of {t} is {_estimate(pair, est)}{unit}, {_p(pair.q)}{tried}."
     if open_roles:
         text += (f" This takes {t} as the treatment and {y} as measured after it; declare both if "
                  "that is wrong.")
@@ -322,8 +334,8 @@ def run_iv(
         return result("inconclusive", f"{text}, so nothing follows about its effects.{hint}",
                       **numbers)
     if not study.pairs:
-        verb = "moves" if len(relevant[0].names) == 1 else "move"
-        return result("inconclusive", f"{_list(relevant[0].names)} {verb} "
+        z, moves, _ = _instruments(relevant[0].names)
+        return result("inconclusive", f"{z} {moves} "
                       f"{relevant[0].treatment}, but the table has no column that could be its "
                       "outcome.", first_stage_F=relevant[0].relation.f, **numbers)
 
@@ -338,7 +350,7 @@ def run_iv(
         order[j[1]] if j[1] != "inconclusive" or j[0].q <= ALPHA else 3,
         -abs(j[0].stage.relation.r), j[0].q, j[0].estimate.ar_p))
     text = text or _doubt(pair, others, study, times)
-    more = [f"{p.outcome} by {_estimate(p.estimate)}" for p, verdict, _ in judged
+    more = [f"{p.outcome} by {_estimate(p, p.estimate)}" for p, verdict, _ in judged
             if verdict == status == "credible" and p is not pair and p.treatment == pair.treatment]
     if more:
         text += f" {pair.treatment} also moves {_list(more)}."
@@ -374,7 +386,7 @@ def _draw(artifacts: dict, pair: Pair, study: InstrumentStudy, others: pd.DataFr
     source = names[0].removesuffix(OTHER_ROWS).split(" = ")[0]
     label = (names[0] if plain and not names[0].endswith(OTHER_ROWS) else
              f"{pair.treatment} in the other rows of the same {source}" if plain else
-             f"{pair.treatment} as predicted by {_instruments(pair)}")
+             f"{pair.treatment} as predicted by {_instruments(names)[0]}")
     named = next((c for c in (study.level.column, source) if c in others
                   and not pd.api.types.is_numeric_dtype(others[c])), None)
     dots = None if named is None else others[named].to_numpy(dtype=object)

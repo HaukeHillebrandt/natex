@@ -4,6 +4,7 @@ Rates quoted in comments are shares of simulated tables, before and after the re
 """
 
 import itertools
+import re
 
 import numpy as np
 import pandas as pd
@@ -46,7 +47,8 @@ def test_a_lottery_with_an_effect_is_credible_and_says_what_it_rests_on():
     k = r.key_numbers
     assert k["ar_ci_low"] < 10 < k["ar_ci_high"] and k["ar_q"] < 0.001 and k["first_stage_F"] > 100
     assert k["n_estimation"] == 1200 and k["n_discovery"] == 0  # nothing had to be picked
-    assert "attended is 0.4" in r.reason and "higher where won_lottery is 1" in r.reason
+    assert ("attended is 40 percentage points more common where won_lottery is 1 (first stage"
+            in r.reason)
     assert "None of the 5 other columns moves with won_lottery" in r.reason
     assert "No table can show that attended is the only way from won_lottery to math" in r.reason
     assert "would be enough to explain the result away" in r.reason
@@ -216,6 +218,28 @@ def test_arms_of_a_trial_are_encoded():
     r = _run(df, ["arm"], treatment="enrolled", outcomes=["saved"])
     assert r.status == "credible", r.reason
     assert len(r.diagnostics["selected"]) == 2 and r.key_numbers["j_p"] is not None
+    # Before: "for one standard deviation more of arm = call and arm = letter taken together".
+    assert "where arm predicts one standard deviation more of enrolled (first stage" in r.reason
+    assert "The values of arm agree about the effect (p = " in r.reason
+    assert "None of" not in r.reason and "to check arm against" in r.reason
+
+
+def test_sentences_about_yes_no_columns_speak_of_percentage_points():
+    """Before: "course is 0.28 lower where arm = nothing is 1 ... the effect of course is 0.3"."""
+    rng = np.random.default_rng(12)
+    letter, will = rng.random(2000) < 0.5, rng.normal(size=2000)
+    course = 1.3 * letter + will + rng.normal(size=2000) > 0.6
+    df = pd.DataFrame({
+        "arm": np.where(letter, "letter", "nothing"), "course": course.astype(int),
+        "hired": (0.9 * course + will + rng.normal(size=2000) > 0.5).astype(int),
+        "age": rng.integers(18, 65, 2000)})
+    r = _run(df, ["arm"], treatment="course", outcomes=["hired"])
+    assert r.status == "credible" and 0.1 < r.key_numbers["tau"] < 0.5, r.reason
+    assert re.search(r"^course is \d\d(\.\d)? percentage points (more|less) common where "
+                     r"arm = (letter|nothing) \(first stage", r.reason)
+    assert re.search(r"the effect of course is \d\d(\.\d)? percentage points "
+                     r"\(95% interval [\d.]+ to [\d.]+\), p", r.reason)
+    assert re.search(r"a direct effect of [\d.]+ percentage points where arm = \w+ \(", r.reason)
 
 
 def test_a_weak_or_outcomeless_instrument_says_nothing_either_way():

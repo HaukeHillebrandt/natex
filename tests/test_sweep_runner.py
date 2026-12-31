@@ -309,6 +309,25 @@ def test_where_a_yes_no_column_switches_the_outcome_leads_and_the_switch_explain
     assert not any(g.test.target == "aid" for g in out.findings)  # told once, not twice
 
 
+def test_rows_that_pile_up_at_the_limit_of_a_grant_are_evidence():
+    """A grant ends at 40,000 and people stay just below it. Without the grant in the table
+    nothing says why, and then the same pile is only worth a look."""
+    rng = np.random.default_rng(2)
+    pay = rng.lognormal(np.log(38_000), 0.45, 3000)
+    go = (pay > 40_000) & (pay < 44_800) & (rng.random(3000) < 0.5)
+    pay[go] = 40_000 - rng.exponential(480, go.sum())
+    df = pd.DataFrame({"pay": pay.round(0), "age": rng.normal(45, 9, 3000).round(1)})
+
+    def pile(d):
+        out = sweep(d, rng=np.random.default_rng(0), replicas=199)
+        return next(f for f in out.findings if f.test.kind == "pile")
+
+    f = pile(df)
+    assert f.headline == "Rows pile up just below pay = 40,000" and f.grade == "moderate"
+    f = pile(df.assign(grant=(df["pay"] <= 40_000).astype(int)))
+    assert f.grade == "strong" and "That is exactly where grant switches." in f.sentence
+
+
 def test_a_switch_without_an_effect_is_reported_as_the_switch_it_is():
     out = sweep(_aid(gain=0.0), rng=np.random.default_rng(1), replicas=199)
     assert [f.test.target for f in out.findings if f.grade != "weak"] == ["aid"]

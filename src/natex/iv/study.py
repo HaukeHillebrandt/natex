@@ -130,6 +130,8 @@ class Pair:
     stage: FirstStage
     estimate: IVEstimate
     relation: Relation  # of the instruments with the outcome
+    t_flag: bool  # is the treatment a yes/no column?
+    y_flag: bool
     problem: str | None = None  # why these rows cannot answer
     q: float = _NAN  # Anderson-Rubin p, corrected for all pairs
     outcome_step: float = _NAN  # what one step of the instruments does to the outcome
@@ -299,14 +301,14 @@ def _pair(stage: FirstStage, outcome: str, t: np.ndarray, y: np.ndarray, group: 
     full[ok] = m
     est = iv_2sls(full[:, 0], full[:, 1], full[:, 3:], cluster=group, absorbed=absorbed)
     pair = Pair(stage.treatment, outcome, full[:, 0], full[:, 1], full[:, 3:], group, absorbed,
-                stage, est, relation)
+                stage, est, relation, is_flag(t), is_flag(y))
     pair.problem = _shortfall(pair, m, within)
     if pair.problem or not np.isfinite(est.tau):
         return pair
     pair.outcome_sd = float(m[:, 0].std())
     if est.ar_ci is not None and est.ar_ci[0] * est.ar_ci[1] > 0:
         least = min(map(abs, est.ar_ci))
-        if is_flag(t) and least > np.ptp(y[ok]):
+        if pair.t_flag and least > np.ptp(y[ok]):
             pair.excess = "impossible"
         elif least * float(m[:, 1].std()) > pair.outcome_sd:
             pair.excess = "unlikely"

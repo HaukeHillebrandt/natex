@@ -120,5 +120,5 @@ def test_a_number_with_few_values_can_carry_a_cutoff():
     assert p.not_scanned["fee"] == (
         "only 2 different numbers, one of them in fewer than 5 rows, used as an outcome")
     assert p.not_scanned["note"] == "names or free text"
-    assert p.not_scanned["topic"] == "no value has 20 rows and leaves as many others"
+    assert p.not_scanned["topic"] == "no value splits the rows into two groups of at least 20"
     assert IntakeProfile.from_dict(json.loads(p.to_json())) == p

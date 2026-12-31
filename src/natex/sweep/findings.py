@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from natex.data.parse import name_words
+from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import (
@@ -36,8 +37,10 @@ from natex.sweep.designs import (
     Test,
     _align,
     count_grid,
+    count_tests,
     counts,
-    run_job,
+    natural,
+    values_once,
     without_season,
 )
 from natex.sweep.did import (
@@ -168,6 +171,8 @@ def cut_words(r: Variable, t: Test) -> str:
     from the estimated position (inside the empty gap, or within 1.5% of the range)."""
     if r.kind == "time":
         return r.show(t.cutoff)
+    if t.kind == "pile":  # one of the round values that were tried, or named
+        return format_number(natural(r, t.cutoff))
     x = r.values[np.isfinite(r.values)]
     near = 0.015 * float(np.subtract(*np.quantile(x, [0.99, 0.01])))
     lo = min(max(t.cutoff_ci[0], t.cutoff - near), t.gap[0])
@@ -463,6 +468,8 @@ def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding
         return _did(table, test, r, rng)
     if test.design == "waves":
         return _waves(table, test)
+    if test.kind == "pile":
+        return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
         return _count(table, test, r)
     return _along(table, test, r, rng)
@@ -622,7 +629,7 @@ def _bend(e: Effect) -> str:
 
 def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Check:
     job = Job("density", r.key, (ROWS,), at=t.cutoff)
-    p = next(k.p_value for k in run_job(table, job, rng, replicas=199) if k.kind == "jump")
+    p = count_tests(table, job, rng, replicas=199)[0].p_value
     return _verdict(
         "sorting", p, p > 0.05,
         f"the number of rows does not jump at the cutoff (p = {p:.2g})",
@@ -791,6 +798,66 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                                          "widths": width.estimates, "edges": edges, "counts": z,
                                          "season": season,
                                          "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+
+
+COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special
+
+
+def pile_words(e: ExcessMass, rows: str = "rows", show=format_number) -> tuple[str, str]:
+    """(what was counted, what it was compared with) in plain words."""
+    first, last = (show(v) for v in e.place)
+    counted = (
+        f"{e.rows:,.0f} {rows} "
+        f"{f'are at {first}' if first == last else f'lie from {first} to {last}'}"
+        f", where a smooth curve through the rest predicts {e.usual:,.0f} ({abs(e.excess):,.0f} "
+        f"{'more' if e.excess >= 0 else 'fewer'}; 95% interval {e.ci[0]:+,.0f} to "
+        f"{e.ci[1]:+,.0f})")
+    if first != last and np.isfinite(e.round_step if e.p_value > 0.05 else e.pile):
+        counted += f", most of the extra ones at exactly {show(e.pile)}"
+    said = []
+    if np.isfinite(e.round_step):
+        said.append(f"{'more' if e.round_p <= 0.05 else 'no more'} than at the {len(e.others)} "
+                    f"other multiples of {format_number(e.round_step)}")
+    if np.isfinite(e.elsewhere):
+        said.append("no other place holds a pile as clear" if e.elsewhere == 0 else
+                    f"{e.elsewhere:.0%} of the other places hold a pile as clear")
+    return counted, "; ".join(said)
+
+
+def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+    """More rows at or next to a value than the rest of the distribution predicts: bunching."""
+    x, at = values_once(table, r.key), natural(r, t.cutoff)
+    e = excess_mass(x, at, rng, widest=None if t.label else widest_pile(x, at))
+    rows = table.rows_are if table.repeated(r.key) is None else f"units ({table.panel.unit})"
+    counted, _ = pile_words(e, rows)
+    checks = [
+        _size(e.ci),
+        _verdict("placebo places", e.elsewhere, e.elsewhere <= COMMON,
+                 "no other place holds a pile as clear" if e.elsewhere == 0 else
+                 f"only {e.elsewhere:.0%} of the other places hold a pile as clear",
+                 f"{e.elsewhere:.0%} of the other places hold a pile as clear",
+                 "too few other places to compare with"),
+    ]
+    if np.isfinite(e.round_step):
+        step = format_number(e.round_step)
+        checks.append(_verdict(
+            "as round", e.round_p, e.round_p <= 0.05,
+            f"more than at the {len(e.others)} other multiples of {step} (p = {e.round_p:.2g})",
+            f"no more than at the {len(e.others)} other multiples of {step} (p = {e.round_p:.2g})",
+            "too few other values that are as round"))
+    where = "at" if np.isclose([e.pile, *e.place], at, rtol=1e-6).tolist() in (
+        [True, True, False], [True, True, True], [False, True, True]) else {
+        "below": "just below", "above": "just above", "both sides": "around"}[e.side]
+    headline = f"{capitalized(rows)} pile up {where} {r.key} = {cut_words(r, t)}"
+    assumption = (
+        f"{capitalized(rows)} pile up at a limit when somebody gains from staying on one side of "
+        "it. They also do where values are rounded or come in standard sizes.")
+    return Finding(
+        t, Effect(e.excess, e.se, e.ci, e.usual, e.rows, bandwidth=(e.window[1] - e.window[0]) / 2),
+        checks, grade_of(checks, comparison=True), headline, f"{counted}. That is {e.share:.1%} "
+        f"of all {rows} more than expected.", assumption,
+        evidence={"pile": dict(column=r.key, threshold=at, edges=e.edges, observed=e.observed,
+                               expected=e.expected, window=e.window)})
 
 
 def _later(late: Variable) -> str:

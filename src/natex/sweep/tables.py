@@ -1,4 +1,4 @@
-"""Finding and reading the tables to sweep: files, folders, or a plan.
+"""Finding the tables to sweep: files, folders, or a plan.
 
 A plan is a JSON list with one entry per table. Only ``file`` is required (a path
 relative to the plan); every other key says something about the table that the
@@ -10,15 +10,12 @@ restrictions ``running``, ``targets``, ``groups`` and ``designs``.
 
 from __future__ import annotations
 
-import csv
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import pandas as pd
-
-SUFFIXES = (".csv", ".tsv", ".csv.gz", ".tsv.gz", ".csv.zip", ".parquet", ".xlsx")
+SUFFIXES = (".csv", ".tsv", ".csv.gz", ".tsv.gz", ".csv.zip", ".parquet", ".xlsx", ".dta")
 PLAN_KEYS = ("about", "rows", "units", "ignore", "at", "running", "targets", "groups", "designs")
 
 
@@ -29,38 +26,6 @@ class TableFile:
     path: Path
     name: str
     options: dict = field(default_factory=dict)  # keyword arguments of ``sweep``
-
-
-def _separator(path: Path, encoding: str) -> str:
-    if path.name.endswith((".tsv", ".tsv.gz")):
-        return "\t"
-    if path.suffix in (".gz", ".zip"):
-        return ","
-    with path.open(encoding=encoding, newline="") as f:
-        head = f.read(20_000)
-    first = head.splitlines()[0] if head.strip() else ""
-    if "," in first and not (";" in first or "\t" in first):
-        return ","
-    try:
-        return csv.Sniffer().sniff(head, delimiters=",;\t|").delimiter
-    except csv.Error:
-        return ","
-
-
-def read_table(path: str | Path) -> pd.DataFrame:
-    """Read a CSV, TSV, Parquet or Excel file; raise ValueError when it is not a table."""
-    path = Path(path)
-    if path.suffix == ".parquet":
-        return pd.read_parquet(path)
-    if path.suffix == ".xlsx":
-        return pd.read_excel(path)
-    for encoding in ("utf-8-sig", "latin-1"):  # latin-1 accepts every byte
-        try:
-            return pd.read_csv(path, sep=_separator(path, encoding), encoding=encoding,
-                               low_memory=False)
-        except UnicodeDecodeError:
-            continue
-    raise ValueError(f"cannot decode {path.name}")
 
 
 def _from_plan(path: Path) -> list[TableFile]:

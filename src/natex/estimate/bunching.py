@@ -15,6 +15,9 @@ excess mass (Saez 2010; Chetty et al. 2011; Kleven and Waseem 2013).
 * The scatter of the other bins, not Poisson theory, says how far a count strays by chance.
 * Rounded data pile up at every round number. When the extra rows share one round value,
   they are compared with the rows at all other values that are as round.
+* A threshold that nobody named can be searched for (:func:`find_pile`). Rules use round
+  numbers, so all of them are tried and the p-value counts them. The hump of a distribution
+  looks like a wide pile, so only a narrow one is believed there.
 """
 
 from __future__ import annotations
@@ -33,6 +36,9 @@ HALF_WIDTHS = (1, 2, 3, 4, 6)  # of the windows tried, in bins
 BESIDE = 5  # bins needed on either side of a window to draw the curve
 SIDES = ("both sides", "below", "above")
 NAN = float("nan")
+MOST_ROUND = 40  # round values tried in an open search
+NARROW = 0.2  # widest pile in an open search, in standard deviations of the whole
+DECADES = 1.3  # from here on a quantity is round in its leading digit
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,7 @@ class ExcessMass:
     round_step: float = NAN  # it was compared with the other multiples of this
     round_p: float = NAN
     others: dict[float, float] = field(default_factory=dict)  # their rows, over the curve
+    tried: int = 1  # thresholds that the p-value counts
     reason: str | None = None  # why nothing could be said
 
 
@@ -70,12 +77,14 @@ def excess_mass(
     rng: np.random.Generator,
     *,
     within: float | None = None,
+    widest: float | None = None,
     kink: float | None = None,
     replicas: int = 499,
 ) -> ExcessMass:
     """Test for and measure the rows that pile up at ``threshold``.
 
-    ``within`` limits everything to values this close to the threshold. ``kink`` is the size of
+    ``within`` limits everything to values this close to the threshold, and ``widest`` the
+    range of values that may count as the pile. ``kink`` is the size of
     the change in incentives there, as the log change of what is kept of one more unit:
     log((1 - t0) / (1 - t1)) for tax rates t0 and t1. It turns the pile into an elasticity.
     """
@@ -87,10 +96,64 @@ def excess_mass(
     grids = _grids(x, t)
     if isinstance(grids, str):
         return _nothing(t, n, grids)
-    tried = [_measure(x, n, t, *grid, rng, replicas) for grid in grids]
+    tried = [_measure(x, n, t, *grid, np.inf if widest is None else widest, rng, replicas)
+             for grid in grids]
     e = min(tried, key=lambda e: np.nan_to_num(e.p_value, nan=2.0))
     p = np.minimum(1.0, e.p_value * sum(o.reason is None for o in tried))
     return replace(e, p_value=float(p), elasticity=e.response / t / kink if kink and t else NAN)
+
+
+def round_values(values: np.ndarray, most: int = MOST_ROUND) -> np.ndarray:
+    """The round numbers inside the bulk of the values: the finest set of at most ``most``.
+
+    Multiples of 1, 2.5 or 5 times a power of ten; 1, 2 and 5 times every power of ten for a
+    quantity that spans orders of magnitude.
+    """
+    x = np.asarray(values, dtype=float)
+    lo, hi = np.quantile(x[np.isfinite(x)], [0.02, 0.98])
+    if lo > 0 and np.log10(hi / lo) > DECADES:
+        powers = np.arange(np.floor(np.log10(lo)), np.ceil(np.log10(hi)) + 1)
+        for leads in ((1, 2, 5), (1, 3), (1,)):
+            out = np.array([float(f"{lead}e{int(k)}") for k in powers for lead in leads])
+            out = out[(out >= lo) & (out <= hi)]
+            if out.size <= most:
+                return out
+        return out[-most:]
+    best = np.empty(0)
+    if hi > lo:
+        top = int(np.floor(np.log10(hi - lo))) + 1
+        for power in range(top, top - 5, -1):
+            for lead in (5.0, 2.5, 1.0):
+                step = lead * 10.0**power
+                some = np.arange(np.ceil(lo / step), np.floor(hi / step) + 1) * step
+                if some.size > most:
+                    return best
+                best = some if some.size else best
+    return best
+
+
+def find_pile(
+    values: np.ndarray, rng: np.random.Generator, *, replicas: int = 199
+) -> ExcessMass:
+    """The clearest narrow pile at any round value; its p-value counts all values tried."""
+    x = np.asarray(values, dtype=float)
+    x = x[np.isfinite(x)]
+    tried = round_values(x) if x.size >= 50 else np.empty(0)
+    found = [e for t in tried
+             if (e := excess_mass(x, t, rng, widest=widest_pile(x, t), replicas=replicas))
+             .reason is None]
+    if not found:
+        return _nothing(NAN, x.size, "too few rows around any round value")
+    best = min(found, key=lambda e: e.p_value)
+    return replace(best, p_value=min(1.0, best.p_value * len(found)), tried=len(found))
+
+
+def widest_pile(x: np.ndarray, threshold: float) -> float:
+    """How wide a pile may be that nobody announced: humps of the distribution are wider."""
+    lo, q1, q3, hi = np.quantile(x, [0.02, 0.25, 0.75, 0.98])
+    if lo > 0 and np.log10(hi / lo) > DECADES:  # a share of the threshold
+        return NARROW * float(np.log(q3 / q1)) / 1.35 * abs(threshold)
+    return NARROW * float(q3 - q1) / 1.35
 
 
 def _nothing(t: float, n: int, reason: str) -> ExcessMass:
@@ -125,7 +188,7 @@ def _grids(x: np.ndarray, t: float) -> list[tuple[np.ndarray, float, int]] | str
 
 def _measure(
     x: np.ndarray, n: int, t: float, all_edges: np.ndarray, step: float, at: int,
-    rng: np.random.Generator, replicas: int,
+    widest: float, rng: np.random.Generator, replicas: int,
 ) -> ExcessMass:
     """The clearest pile at the threshold with bins of one width."""
     width = float(all_edges[1] - all_edges[0])
@@ -134,9 +197,10 @@ def _measure(
     all_z = 2.0 * np.sqrt(all_counts + 3.0 / 8.0)  # chance moves this by about one everywhere
     left, right = min(at, REACH), min(all_z.size - at, REACH)
     windows = [_window(left, right, k) for k in HALF_WIDTHS  # hide a third of a side at most
-               if max(k + BESIDE, 3 * k) <= min(left, right)]
+               if max(k + BESIDE, 3 * k) <= min(left, right) and 2 * k * width <= widest]
     if not windows:
-        return _nothing(t, n, "the threshold is too close to the edge of the data")
+        return _nothing(t, n, "too few rows for bins as narrow as the pile" if 2 * width > widest
+                        else "the threshold is too close to the edge of the data")
     here = slice(at - left, at + right)
     z = all_z[here]
     w = max(windows, key=lambda v: v.search(z[None])[0][0])

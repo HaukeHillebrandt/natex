@@ -210,6 +210,12 @@ def _one_break_per_series(hits: list[Test], known: list[Test]) -> tuple[list[Tes
     return kept, shadows
 
 
+def _told_by_a_pile(t: Test, hits: list[Test]) -> bool:
+    """A pile of rows has an edge, so their number also jumps there."""
+    return (t.design, t.kind) == ("density", "jump") and any(
+        p.kind == "pile" and _same_place(p, t) for p in hits)
+
+
 def _same_place(a: Test, b: Test) -> bool:
     near = (a.cutoff_ci[0] <= b.cutoff <= a.cutoff_ci[1]
             or b.cutoff_ci[0] <= a.cutoff <= b.cutoff_ci[1])
@@ -510,11 +516,12 @@ def sweep(
                      "10 distinct values, and a second column")
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
 
-    along = [d for d in ("rd", "its") if designs is None or d in designs]
+    along = [d for d in ("rd", "its", "density") if designs is None or d in designs]
     points = _rule_points(rel) if search else {}
     steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
     ruled = _with_q(_run(table, plan(table, at=steps, **{**limits, "designs": along}),
-                         rng, replicas, workers), lambda t: "rule")
+                         rng, replicas, workers),
+                    lambda t: "rows" if t.design == "density" else "rule")
     named = _with_q(_run(table, plan(table, at=known, **limits), rng, replicas, workers),
                     lambda t: "known") if known else []
     natural = [p for p in natural_points(table, rel) if running is None or p[0] in running] \
@@ -525,7 +532,8 @@ def sweep(
                        lambda t: "policy" if t.design == "policy" else "search")
     def held(tests: list[Test]) -> list[Test]:
         off = _elsewhere(tests, searched)
-        return [t for i, t in enumerate(tests) if t.q_value <= fdr and i not in off]
+        hits = [t for i, t in enumerate(tests) if t.q_value <= fdr and i not in off]
+        return [t for t in hits if not _told_by_a_pile(t, hits)]
 
     events = _events(held(ruled))
     for e in events:
@@ -536,7 +544,8 @@ def sweep(
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
-    hits, shadows = _one_break_per_series([t for t in searched if t.q_value <= fdr],
+    clear = [t for t in searched if t.q_value <= fdr]
+    hits, shadows = _one_break_per_series([t for t in clear if not _told_by_a_pile(t, clear)],
                                           [t for e in events for t in e.members])
     events += _events(hits)
     if shadows:
@@ -624,7 +633,7 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             notes.append(f"could not check {t.target} along {t.running}: {result}")
         else:
             result.add(after_search(t))
-            if t.design == "rd":
+            if t.design == "rd" or t.kind == "pile":
                 result.add(known_rule(_why_there(table, rel, e)), first=True)
             if t.design == "rd" and table.series is None:
                 there = [o for o in tests if (o.design, o.running) == ("rd", t.running)

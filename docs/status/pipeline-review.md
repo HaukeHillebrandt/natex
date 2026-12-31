@@ -91,8 +91,7 @@ of 21 (4.6 per 100,000; published 4.5). See [benchmarks](../../benchmarks/README
 
 ## Still open
 
-- Candidate cutoffs for bunching are searched as jumps in the number of rows, not yet as
-  piles around a point.
+- A pile of rows at a limit that is no round number is only found once somebody names it.
 - A boundary across two variables is found at one spot; joining the spots would make it
   sharper.
 - Rules that need more than two variables, and changes that take longer than one period, are

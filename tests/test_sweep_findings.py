@@ -202,6 +202,22 @@ def test_rows_that_pile_up_at_one_value_name_that_value():
     assert f.headline == "The number of rows jumps at land = 43,560"
 
 
+def test_a_pile_is_told_in_rows_and_compared_with_other_places():
+    rng = np.random.default_rng(0)
+    pay = rng.lognormal(np.log(38_000), 0.45, 3000)
+    go = (pay > 40_000) & (pay < 44_800) & (rng.random(3000) < 0.5)
+    for where, to in (("just below", 40_000 - rng.exponential(480, go.sum())), ("at", 40_000)):
+        pay[go] = to
+        df = pd.DataFrame({"pay": pay.round(0), "z": rng.normal(size=3000)})
+        table, t, f = _find(df, design="density", target="number of rows", running="pay",
+                            kind="pile", rows="workers")
+        assert f.headline == f"Workers pile up {where} pay = 40,000"
+        assert "where a smooth curve through the rest predicts" in f.sentence
+        assert f.effect.ci[0] > 0 and f.effect.right - f.effect.left == pytest.approx(
+            f.effect.estimate)
+        assert {c.name: c.passed for c in f.checks}["placebo places"] is True
+
+
 def test_rows_can_be_called_by_their_name():
     rng = np.random.default_rng(5)
     x = rng.uniform(0, 10, 3000)

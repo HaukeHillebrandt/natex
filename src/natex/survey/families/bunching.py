@@ -15,6 +15,7 @@ warning for every comparison across that threshold.
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -27,31 +28,8 @@ from natex.survey.families.common import ALPHA, AUDIT18_CAVEAT, FamilyResult
 from natex.survey.families.kink import exact, in_words, named_points, on_scale, typed_table
 from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, format_number
-from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, run_job
-from natex.sweep.findings import Finding, examine
-
-COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special
-
-
-def _pile_words(e: ExcessMass, r: Variable) -> tuple[str, str]:
-    """(what was counted, what it was compared with) in plain words."""
-    first, last = (exact(r, v) if r.kind == "time" else format_number(v) for v in e.place)
-    counted = (
-        f"{e.rows:,.0f} rows {f'are at {first}' if first == last else f'lie from {first} to {last}'}"
-        f", where a smooth curve through the rest predicts {e.usual:,.0f} ({abs(e.excess):,.0f} "
-        f"{'more' if e.excess >= 0 else 'fewer'}; 95% interval {e.ci[0]:+,.0f} to "
-        f"{e.ci[1]:+,.0f})")
-    if first != last and np.isfinite(e.round_step if e.p_value > ALPHA else e.pile):
-        counted += f", most of the extra ones at exactly {exact(r, e.pile)}"
-    said = []
-    if np.isfinite(e.round_step):
-        said.append(f"{'more' if e.round_p <= ALPHA else 'no more'} than at the {len(e.others)} "
-                    f"other multiples of {format_number(e.round_step)}")
-    if np.isfinite(e.elsewhere):
-        said.append("no other place holds a pile as clear" if e.elsewhere == 0 else
-                    f"{e.elsewhere:.0%} of the other places hold a pile as clear")
-    return counted, "; ".join(said)
-
+from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, count_tests
+from natex.sweep.findings import COMMON, Finding, examine, pile_words
 
 def _answer(
     table: ColumnTable, r: Variable, name: str, e: ExcessMass, t: Test, q_pile: float,
@@ -59,7 +37,8 @@ def _answer(
 ) -> tuple[str, str, Finding | None]:
     """(status, reason, the jump if there is one) at one threshold."""
     flat = "; the number of rows does not jump there" if q_jump > ALPHA else ""
-    counted, compared = _pile_words(e, r) if e.reason is None else ("", "")
+    show = partial(exact, r) if r.kind == "time" else format_number
+    counted, compared = pile_words(e, show=show) if e.reason is None else ("", "")
     if max(e.p_value, q_pile) <= ALPHA and not e.elsewhere > COMMON:
         wide = format_number(e.response) + (" years" if r.transform == "date" else "")
         compared = compared or "there is no room elsewhere for a pile like it to compare with"
@@ -112,7 +91,7 @@ def run_bunching(
         job = Job("arrivals" if r.kind == "time" else "density", r.key, (ROWS,),
                   at=on_scale(r, value))
         asked.append((x, table, excess_mass(x, value, fam_rng, within=within),
-                      next(t for t in run_job(table, job, fam_rng) if t.kind == "jump")))
+                      count_tests(table, job, fam_rng)[0]))
     corrected = benjamini_hochberg(
         np.array([p for *_, e, t in asked for p in (e.p_value, t.p_value)])).reshape(-1, 2)
 
