@@ -28,6 +28,7 @@ from natex.survey.families.common import NO_OUTCOME_REASON, SC_ALPHA, FamilyResu
 from natex.survey.families.did import (
     SHOWN,
     Setting,
+    no_outcome_left,
     not_compared,
     outcomes_for,
     read_setting,
@@ -210,7 +211,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
 
 def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tuple[str, str]:
     if best is None or not np.isfinite(best.p_value):
-        why = next((r.reason for r in results if r.reason), "no outcome changes within units")
+        why = next(r.reason for r in results if r.reason)
         return "inconclusive", f"no synthetic control could be judged: {why}"
     n = len(results)
     tried = "1 pair tried" if n == 1 else f"{n} pairs of policy and outcome tried"
@@ -286,6 +287,9 @@ def run_sc(
     diagnostics["caveats"] += caveats
     diagnostics["searched"]["not_compared"] = not_compared(
         s, clean, {(r.policy, r.outcome) for r in results})
+    if not results:
+        return FamilyResult("sc", "inconclusive", no_outcome_left(diagnostics["searched"]),
+                            diagnostics=diagnostics)
     n_policies = _correct_for_policies(results)
     _look_closely(table, s, results)
     results.sort(key=lambda r: (not np.isfinite(r.corrected_p), r.corrected_p))

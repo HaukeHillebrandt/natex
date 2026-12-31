@@ -735,13 +735,20 @@ def not_compared(
     out = {}
     for p in policies:
         same, who = (d.get(p.column, ()) for d in (s.reading.one_of, s.reading.cut_from))
-        left = {y: "another answer to the same question" if y in same else
+        left = {y: "is another answer to the same question" if y in same else
                 "says who belongs to the group" if y in who else
                 "changes nowhere by itself, so there is nothing to compare with"
                 for y in s.outcomes if y != p.column and (p.name, y) not in tried}
         if left:
             out[p.name] = left
     return out
+
+
+def no_outcome_left(searched: dict) -> str:
+    """The reason when no outcome can be compared at all, by the example of the first policy."""
+    policy, outcomes = next(iter(searched["not_compared"].items()))
+    return f"{policy} was taken up, but no outcome can show what it did: " + " ".join(
+        next(iter(outcomes.items())))
 
 
 def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bool:
@@ -993,11 +1000,13 @@ def _about_take_up(s: Setting, scans: list[dict]) -> str:
 
 
 def _verdict(
-    s: Setting, pairs: list[Pair], best: Pair | None, scans: list[dict]
+    s: Setting, pairs: list[Pair], best: Pair | None, searched: dict
 ) -> tuple[str, str]:
-    r = s.reading
+    r, scans = s.reading, searched["take_up_scans"]
     policies = [p for p in pairs if p.policy != UNRECORDED]
     if best is None:
+        if not pairs and searched.get("not_compared"):
+            return "inconclusive", no_outcome_left(searched)
         why = next((p.reason for p in pairs if p.reason), None)
         if not policies and r.everyone:
             c, d = next(iter(r.everyone.items()))
@@ -1099,7 +1108,7 @@ def run_did(
     if pairs:
         _look_closely(table, s, pairs)
     best = _best(pairs)
-    status, reason = _verdict(s, pairs, best, scans)
+    status, reason = _verdict(s, pairs, best, diagnostics["searched"])
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))
     diagnostics["searched"]["n_pairs"] = len(pairs)
     diagnostics["pairs"] = [p.row() for p in pairs[:SHOWN]]
