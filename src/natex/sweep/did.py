@@ -718,6 +718,8 @@ def adoption_effect(
         return _no_adoption("the policy switches off again wherever it was adopted" if back.any()
                             else "no unit switches on with a before-period")
     where = d.groupby("u")["g"].first().loc[Yt.index].to_numpy()
+    begin = pd.Series(np.where(drop, np.inf, first)).groupby(where).transform("min").to_numpy()
+    drop |= ~np.any(seen & (periods >= begin[:, None]), axis=1)  # gone before anybody had it
     if place is not None:  # where all start together, or none, there is nobody to compare with
         starts = pd.Series(first[~drop]).groupby(where[~drop]).nunique()
         drop |= ~np.isin(where, starts.index[starts > 1])

@@ -370,6 +370,28 @@ def test_one_county_without_the_policy_does_not_stand_for_many():
     assert (again.estimate, again.n_treated) == (r.estimate, r.n_treated)
 
 
+@pytest.mark.parametrize("inside", [False, True])
+def test_units_that_left_before_the_policy_started_change_nothing(inside):
+    """They cannot show what happened afterwards. Yet they counted as units without the policy, were
+    given it on paper, which made the standard error half as large again as it should be, and a
+    state in which everybody else had the policy passed for a comparison."""
+    rng = np.random.default_rng(0)
+    unit, year = (x.ravel() for x in np.indices((54, 6)))
+    state = np.repeat([0, 1], (24, 30))[unit]
+    ever = (unit < 6) | (state == 1) & (unit < 48) & inside
+    left = (18 <= unit) & (unit < 24) | (48 <= unit)
+    d = pd.DataFrame({"unit": unit, "year": year, "state": state, "left": left,
+                      "law": (ever & (year >= 3)).astype(int),
+                      "y": rng.normal(size=54)[unit] + rng.normal(size=unit.size)})
+    d = d[~left | (year < 3)]
+    r, without = (adoption_effect(x["unit"], x["year"], x["law"], x["y"], np.random.default_rng(0),
+                                  place=x["state"] if inside else None)
+                  for x in (d, d[~d["left"] & ((d["state"] == 0) | (not inside))]))
+    assert (r.n_treated, r.n_control) == (6, 12 if inside else 36)
+    assert (r.estimate, r.se, r.p_value) == (without.estimate, without.se, without.p_value)
+    assert r.path["event_time"].tolist() == [-3, -2, -1, 0, 1, 2]
+
+
 def test_unbalanced_panels_and_policies_that_switch_off():
     df = _panel()
     keep = np.random.default_rng(3).random(len(df)) < 0.8
