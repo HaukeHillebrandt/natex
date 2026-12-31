@@ -118,6 +118,13 @@ def test_whole_villages_count_as_villages():
     assert clear.p_value >= 2 / 70 - 1e-12
 
 
+def test_the_draws_do_not_decide():
+    df = _lottery(n=445, effect=0.28, seed=3)
+    y, on = df.pay.to_numpy(), df.treat.to_numpy(dtype=float)
+    p = [trial.compare(y, on, np.random.default_rng(s)).p_value for s in range(12)]
+    assert 0.003 < np.median(p) < 0.05 and np.std(p) < 0.15 * np.median(p)
+
+
 def test_what_cannot_be_compared_says_why():
     rng = np.random.default_rng(0)
     on = np.r_[np.zeros(30), np.ones(30)]
@@ -153,6 +160,7 @@ def test_a_lottery_changes_one_column():
     assert f.effect.ci[0] < 0.5 < f.effect.ci[1]
     alike = next(c for c in f.checks if c.name == "other columns")
     assert alike.passed
+    assert "pay was fixed before" in f.assumption  # schooling comes before a course: no effect
     assert not any(t.target == "treat" for t in r.findings and [x.test for x in r.findings])
 
 

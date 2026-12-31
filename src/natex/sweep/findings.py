@@ -1115,7 +1115,8 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
             among += f", always within the same {arms.block}"
         sentence = f"{capitalized(told)}: {among}."
         assumption = (f"This is causal if {arms.column} was drawn by lot, or as good as that: a "
-                      "reader said so, and no table can show it.")
+                      f"reader said so, and no table can show it. If {v.source} was fixed before, "
+                      "it is no effect, but an uneven draw.")
     return Finding(t, eff, checks, grade_of(checks, comparison=True),
                    f"A {way} in {_the(v, rows_are)} from {arms.on.key}{versus}", sentence,
                    assumption,

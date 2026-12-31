@@ -117,7 +117,7 @@ About five seconds per table and CPU. The results are in the
 tables in the default suite.
 
 `run_trial_calibration.py` does the same for experiments (`--assigned`): six kinds of tables
-without an effect that are hard for a plain t-test, ten seconds for 2,000 of each.
+without an effect that are hard for a plain t-test, a minute for 2,000 of each.
 
 # Published effects, searched blind
 

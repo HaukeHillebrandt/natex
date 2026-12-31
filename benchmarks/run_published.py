@@ -133,6 +133,13 @@ PUBLISHED = (
     Published("Government_Transfers_RDD_Data", "Families just poor enough for a transfer support "
               "the government more", "Manacorda, Miguel and Vigorito 2011",
               _is("rd", "Support", near=(-0.002, 0.002))),
+    Published("jtrain2", "Job training drawn by lot raises earnings in 1978 by 1,794 dollars",
+              "LaLonde 1986; Dehejia and Wahba 1999", _is("trial", "re78", sign=1),
+              {"assigned": ["train"], "targets": ["re78"]}),
+    Published("black_politicians", "Legislators answer a letter less often if its sender, by lot, "
+              "lives outside their district", "Broockman 2013",
+              _is("trial", "responded", sign=-1),
+              {"assigned": ["treat_out"], "targets": ["responded"]}),
 )
 WIDE = {"california_prop99": "state"}  # tables with one column per state cannot be read without it
 

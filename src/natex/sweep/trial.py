@@ -36,6 +36,7 @@ ARM = 5  # rows that each setting needs
 EXACT = 12  # units whose signs are all tried, not drawn
 MOST_SETTINGS = 12
 MOST_DRAWN = 20_000  # rows; with more the t-test says the same
+CHEAP = 8_000  # below this many units there are up to ten times as many draws
 MOST = 1400.0  # -2 log p of the smallest number a computer writes
 _LOT = {"treat", "treated", "treatment", "arm", "arms", "assigned", "assignment", "randomized",
         "randomised", "random", "lottery", "placebo", "experimental"}
@@ -96,6 +97,10 @@ def _ids(values: np.ndarray, ok: np.ndarray) -> np.ndarray:
     return np.unique(values[ok], return_inverse=True)[1]
 
 
+def _more(draws: int, units: int) -> int:
+    return int(draws * np.clip(CHEAP / max(units, 1), 1, 10))
+
+
 def _themselves(y, on, b, rng, draws: int) -> Contrast | None:
     """Every unit under both settings; None if there are too few of them."""
     k = int(b.max()) + 1
@@ -124,7 +129,7 @@ def _themselves(y, on, b, rng, draws: int) -> Contrast | None:
     if draws and p <= 0.2:
         exact = k <= EXACT
         sign = 1.0 - 2.0 * ((np.arange(2**k)[:, None] >> np.arange(k)) & 1) if exact else (
-            rng.choice((-1.0, 1.0), size=(draws, k)))
+            rng.choice((-1.0, 1.0), size=(_more(draws, k), k)))
         fake, errors = fit(sign * d)
         seen, real = _surprise(fake, errors, k - 1), float(_surprise(e, se, k - 1))
         p = float((seen >= real - 1e-9).mean()) if exact else tail_p_value(seen, real)
@@ -175,7 +180,7 @@ def _each_other(y, on, s, rng, draws: int, least: int) -> Contrast:
                         counts)
     p, fake = float(2 * stats.t.sf(abs(e / se), df)), np.zeros(0)
     if draws and p <= 0.2 and y.size <= MOST_DRAWN:
-        some, seen = [], []
+        draws, some, seen = _more(draws, y.size), [], []
         for lines in np.array_split(np.arange(draws), int(np.ceil(draws * y.size / 2e6))):
             if lines.size:
                 drawn = on[np.argsort(rng.random((lines.size, y.size)) + s, axis=1)]
@@ -202,8 +207,9 @@ def compare(
 
     ``block`` and ``cluster`` are ids per row (negative: unknown). Units of ``block`` seen under
     both settings are compared with themselves; if they are fewer than six, the rows within
-    them change places. ``cluster`` says which rows got their setting together. ``draws=0``
-    is the t-test alone.
+    them change places. ``cluster`` says which rows got their setting together. The settings are
+    drawn again at least ``draws`` times, more often where that is cheap, so that a p-value
+    near 1% does not depend on the draws; ``draws=0`` is the t-test alone.
     """
     y, on = np.asarray(y, dtype=float), np.asarray(on, dtype=float)
     ok = np.isfinite(y) & np.isfinite(on)

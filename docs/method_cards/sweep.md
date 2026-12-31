@@ -59,8 +59,8 @@ lot itself (Fisher 1935): the settings change places at random, as they could ha
 and the comparison is made again each time; with up to twelve pairs every combination of signs
 is tried. `benchmarks/run_trial_calibration.py` makes six kinds of tables without an effect that
 are hard for a plain t-test (few pairs, whole villages, rare events, very skewed amounts, sites
-with unequal shares), 2,000 of each: 1.7% to 5.6% of the p-values are at most .05, and at most
-0.7% are at most .01. If a column reads like a treatment ("arm", "placebo", "treated") and nobody
+with unequal shares), 2,000 of each: 1.9% to 4.8% of the p-values are at most .05, and at most
+1.0% are at most .01. If a column reads like a treatment ("arm", "placebo", "treated") and nobody
 said so, a note in the report asks.
 
 **Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
