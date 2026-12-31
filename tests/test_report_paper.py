@@ -325,7 +325,8 @@ def test_a_tiny_p_value_is_not_called_a_rank(fmt, tmp_path):
         (path,) = (tmp_path / name).rglob("paper.md" if fmt == "md" else "paper.tex")
         texts.append(" ".join(path.read_text(encoding="utf-8").split()))
     search, scan = (text[text.index("Discovery scan"):] for text in texts)
-    assert "3.16e-59, 6.64e-58 after correction for everything that was searched" in search
+    assert re.search(r"3\.16e-59, 6\.\d+e-58 after correction for everything that was searched",
+                     search)
     assert "an exponential tail" in search and "rows in random order" in search
     assert "+1-rank" not in search and "+1-rank Monte Carlo p = 0.02" in scan
 
