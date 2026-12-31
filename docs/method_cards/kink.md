@@ -301,9 +301,11 @@ curved background. The interval of two straight lines held it in 3 to 65 of 100 
 schedule, an age limit) is the policy itself and never an outcome: in at most ten steps, or along
 at most ten straight lines. Both columns may be rounded, also after the benefit was computed.
 Along time a rule must fit to the last digit, because with one reading per date a few lines
-describe any smooth series, population say, once it is rounded. What an exact rule does at the
+describe any smooth series, population say, once it is rounded. There all months count as equally
+long, so a fee that rises by 10 every month is a straight line. What an exact rule does at the
 cutoff is read off, not estimated. It may change a little beside it, because a limit of 60 can
-mean "above 60". Then the reason says where, because some rows are on the wrong side.
+mean "above 60". Then the reason says where, if rows are on the wrong side. If only recipients
+have an amount, what counts is who has one.
 
 The change of the policy at the cutoff is the first stage. When policy and outcome both bend,
 the effect of one unit of the policy is the bend of the outcome over the bend of the policy, the

@@ -27,7 +27,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import date_in, is_calendar_counter
+from natex.data.parse import date_in, even_dates, is_calendar_counter
 from natex.intake.analyst import IntakeReport
 from natex.kink import regression_kink
 from natex.kink.estimate import fieller
@@ -60,7 +60,14 @@ from natex.sweep.designs import (
     relations,
     run_job,
 )
-from natex.sweep.findings import Effect, Finding, _slope, examine, most_elsewhere
+from natex.sweep.findings import (
+    Effect,
+    Finding,
+    _slope,
+    examine,
+    most_elsewhere,
+    round_number_in,
+)
 from natex.sweep.local import LocalFit, local_fit, measure, placebo_cutoffs, with_control
 from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
@@ -181,7 +188,8 @@ class _Point:
     column: str
     value: float  # as declared
     c: float  # on the scale of the running variable
-    table: ColumnTable  # its running variable is blank beyond the neighbouring named cutoffs
+    axis: Variable  # the running variable of all rows
+    table: ColumnTable  # here it is blank beyond the neighbouring named cutoffs
     close: list[float]  # named cutoffs too near to be told apart from this one
     problem: str | None = None  # why nothing can be said
     sorting: RowJump | None = None  # did rows choose their side? (measured variables only)
@@ -226,6 +234,14 @@ class _Point:
     def where(self) -> str:
         return ("In " if self.running.transform == "date" else "At ") + self.words
 
+    @property
+    def moved(self) -> str:
+        """Why the rows on the two sides cannot be compared, if far more are on one of them."""
+        rows = self.sorting
+        return "" if rows is None or rows.passed is not False else (
+            f"the number of rows jumps there too ({rows.ratio:.2g} just above for each one just "
+            f"below, p = {rows.p_value:.2g}): rows may have chosen their side")
+
     def only(self, *keys: str | None) -> ColumnTable:
         """The table with these columns alone, and with the axis that puts a series in order."""
         keep = {*keys, self.table.series}
@@ -266,7 +282,7 @@ def _point(
     if r.kind != "time" and _read_in_order(x):
         table = replace(table, series=column)  # whatever the column is called
     c = on_scale(r, value)
-    p = _Point(key, column, value, c, table.blank(column, ~((x >= lo) & (x < hi))), close)
+    p = _Point(key, column, value, c, r, table.blank(column, ~((x >= lo) & (x < hi))), close)
     if r.kind == "binary":
         p.problem = f"{column} has only 2 different values"
         return p
@@ -318,14 +334,15 @@ class _Policy:
                 f"{format_number(self.right)}){f' at {self.at}' if self.at else ''}")
 
 
-def _pieces(point: _Point, v: Variable) -> tuple[np.ndarray, list, float] | None:
+def _pieces(point: _Point, v: Variable) -> tuple[np.ndarray, np.ndarray, list, float] | None:
     """The lines that ``v`` follows along the running variable without exception: at most ten
     steps, or at most ten straight lines. None if there are none.
 
-    Returns the values of the running variable, each line as (first value, end, level at zero,
-    slope), and how far rounding may have moved ``v``.
+    Returns the values of the running variable, the same with months of equal length, each line
+    along those as (first value, end, level at zero, slope), and how far rounding may have moved
+    ``v``.
     """
-    x, p = raw(point.running), raw(v)
+    x, p = raw(point.axis), raw(v)
     ok = np.isfinite(x) & np.isfinite(p)
     x, p = x[ok], p[ok]
     if x.size < FEW or np.ptp(p) == 0:
@@ -335,51 +352,61 @@ def _pieces(point: _Point, v: Variable) -> tuple[np.ndarray, list, float] | None
         values, first = np.unique(x, return_index=True)
         ends = [*np.searchsorted(values, steps), values.size]
         flat = [(i, j, float(p[first[i]]), 0.0) for i, j in zip([0, *ends], ends)]
-        return values, flat, 1e-9 * float(np.ptp(p))
-    found = straight_lines(x, p, exact=True) if point.timed or point.serial else (
+        return values, values, flat, 1e-9 * float(np.ptp(p))
+    even = even_dates(x) if point.axis.transform == "date" else x
+    found = straight_lines(even, p, exact=True) if point.timed or point.serial else (
         straight_lines(x, p, exact=False, most=9, short=3))  # a tax may have many brackets
     if found is None:
         return None
     values, lines, off = found
-    lines = [(i, j, a, b if abs(b) * np.ptp(values) > off else 0.0) for i, j, a, b in lines]
+    lines = [(i, j, a, b) if abs(b) * np.ptp(values) > off else
+             (i, j, a + b * float(values[i:j].mean()), 0.0) for i, j, a, b in lines]
     # flat but for a few rows: a rare event
-    return (values, lines, off) if any(b for _, _, _, b in lines) else None
+    return (np.unique(x), values, lines, off) if any(b for _, _, _, b in lines) else None
 
 
 def _rule(point: _Point, v: Variable) -> _Policy | None:
     """What ``v`` does at the point, if it follows the running variable exactly; None if not.
 
-    Then there is nothing to estimate. As for an outcome, a change nearby counts, and so does one
-    within two values of the point: a limit of 60 means "from 60" or "above 60".
+    Then there is nothing to estimate, and all rows tell what the rule is. It changes at the point
+    if some of the rows compared there lie on either side of the change. As for an outcome, a
+    change nearby counts, and so does one within two values: a limit of 60 means "from 60" or
+    "above 60".
     """
     found = _pieces(point, v)
     if found is None:
         return None
-    (values, lines, off), r, c = found, point.running, point.value
-    at = int(np.searchsorted(values, c))  # the first value from the point on
-    if not 0 < at < values.size:  # nobody knows what it does on the other side
+    (named, values, lines, off), r, seen = found, point.axis, point.running.values
+    at = int(np.searchsorted(named, point.value))  # the first value from the point on
+    if not 0 < at < named.size:  # nobody knows what it does on the other side
         return _Policy(v.key, True, None, NAN, NAN, NAN)
-    changes = []
+    rows, changes = raw(point.running), []
+    c, low, high = np.interp([point.value, np.nanmin(rows), np.nanmax(rows)], named, values)
     for (_, end, a1, b1), (start, _, a2, b2) in zip(lines, lines[1:]):
         x, turn = float(values[start]), b2 - b1
         if abs(a2 - a1 + turn * x) > abs(turn) * (x - values[end - 1]) + 4 * off:
-            changes.append((abs(x - c), x, 0.0, "jump", a1 + b1 * c, a2 + b2 * c))
-        elif turn:  # the lines meet; rounding blurs where
+            if not point.timed:  # somewhere between 59.97 and 60.02: at 60
+                x = round_number_in(float(values[start - 1]), x, above=True)
+            change = x, start, start, "jump", a1 + b1 * c, a2 + b2 * c
+        elif turn:  # the lines meet; rounding blurs where, and the values around lie on both
             blur = 4 * off / abs(turn)
             x = round((a1 - a2) / turn, -int(np.floor(np.log10(blur))))
-            changes.append((abs(x - c), x, blur, "kink", b1, b2))
+            change = x, *np.searchsorted(values, [x - blur / 2, x + blur / 2]), "kink", b1, b2
+        else:
+            continue
+        changes.append((not low < x <= high, abs(x - c), *change))
     if not changes:
         return _Policy(v.key, True, None, lines[0][3], lines[0][3], 0.0)
-    away, x, blur, kind, left, right = min(changes)
-    low, high = values[max(at - 2, 0)] - blur, values[min(at + 1, values.size - 1)] + blur
-    place, same = exact(r, x), exact(r, x) == exact(r, c)
-    near = NEAR * (on_scale(r, values[-1]) - on_scale(r, values[0]))
-    if not (low < x <= high or same or abs(on_scale(r, x) - point.c) <= near):
+    beyond, _, x, first, last, kind, left, right = min(changes)
+    x = float(np.interp(x, values, named))
+    place, same = exact(r, x), exact(r, x) == exact(r, point.value)
+    near = abs(on_scale(r, x) - point.c) <= NEAR * (np.nanmax(seen) - np.nanmin(seen))
+    if beyond or not (first - 1 <= at <= last + 1 or same or near):
         return _Policy(v.key, True, None, left, right, 0.0, at=place)
-    rows = raw(r)
-    wrong = np.mean((rows >= min(c, x)) & (rows < max(c, x)))  # rows on the wrong side
+    rows = np.searchsorted(named, rows)
+    wrong = np.mean((rows >= min(at, last)) & (rows < max(at, first)))  # on the wrong side
     return _Policy(v.key, True, kind, left, right, 0.0,
-                   at="" if same or away <= blur or wrong < FEW_WRONG else place)
+                   at="" if same or wrong < FEW_WRONG else place)
 
 
 def _change_in(point: _Point, v: Variable, rng: np.random.Generator) -> _Policy | None:
@@ -399,20 +426,28 @@ def _change_in(point: _Point, v: Variable, rng: np.random.Generator) -> _Policy 
 
 
 def _first_stage(
-    point: _Point, declared: list[str], design: set[str], rng: np.random.Generator
+    point: _Point, treatment: str | None, design: set[str], rng: np.random.Generator
 ) -> _Policy | None:
-    """The policy column that changes at the point: a declared one, else any exact rule.
+    """The policy column that changes at the point: the declared one, else any exact rule.
 
-    Age groups are no policy, in words or as numbers: some group always begins there.
+    Where only recipients have an amount, it counts who has one. Age groups are no policy, in
+    words or as numbers: some group always begins there.
     """
+    def tried(columns: Iterable[Variable]) -> list[_Policy]:  # those that change there first
+        found = [_change_in(point, v, rng) for v in columns]
+        return sorted((q for q in found if q is not None and np.isfinite(q.left)),
+                      key=lambda q: q.kind is None)
+
+    if treatment is not None:
+        own = [v for v in point.table.variables if treatment in (v.source, *v.aliases)]
+        found = tried(v for v in own if v.transform != "reported") or [
+            q for q in tried(v for v in own if v.transform == "reported") if q.exact or q.kind]
+        return found[0] if found else None
     levels = Counter(v.source for v in point.table.variables if v.transform != "reported")
-    columns = [point.table[k] for k in declared] or [
-        v for v in point.table.of_kind("numeric", "binary")
-        if v.key in point.rules and v.source not in design and levels[v.source] <= 2
-        and (point.timed or not in_classes(raw(point.running), raw(v)))]
-    tried = [q for q in (_change_in(point, v, rng) for v in columns)
-             if q is not None and np.isfinite(q.left)]
-    return next((q for q in tried if q.kind is not None), tried[0] if tried and declared else None)
+    found = tried(v for v in point.table.of_kind("numeric", "binary")
+                  if v.key in point.rules and v.source not in design and levels[v.source] <= 2
+                  and (point.timed or not in_classes(raw(point.axis), raw(v))))
+    return found[0] if found and found[0].kind else None
 
 
 # ---------------------------------------------------------------------------------------
@@ -585,11 +620,8 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
         return better
     if f is not None and _echo(point, t, rng):  # two free lines have taken a jump out already
         return "null", f"but it is gone once the clearer change in {t.target} there is taken out"
-    rows = point.sorting
-    if rows is not None and rows.passed is False:
-        return "null", (f"but the number of rows jumps there too ({rows.ratio:.2g} just above for "
-                        f"each one just below, p = {rows.p_value:.2g}): rows may have chosen "
-                        "their side")
+    if point.moved:
+        return "null", f"but {point.moved}"
     date = _happened_in(a, rng)
     if date is not None:
         return "null", (f"but {t.target} changes in {date}, and nothing is left at the named point "
@@ -623,7 +655,9 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
                        f"unless {other} is a result of the policy as well")
     if policy is not None and (policy.kind, t.kind) == ("kink", "jump"):
         against.append(f"{policy.column} only bends there, which cannot make {t.target} jump")
-    said = "against it: " + "; ".join(against) if against else "no check speaks against it"
+    said, rows = "no check speaks against it", point.sorting
+    if against:
+        said = f"against it: {'; '.join(against)}"
     if rows is not None and rows.passed is None:
         said += "; whether rows chose their side cannot be judged: " + (
             rows.note or "too few rows to notice if their number doubled there")
@@ -810,8 +844,7 @@ def _verdict(
     said = "" if head is None or not head.changed else head.sentence + (
         f" No clear change in {any_of(calm)}." if calm else "")
     usable = next((p for p in points if p.problem is None and p.policy is not None
-                   and p.policy.kind is not None
-                   and (p.sorting is None or p.sorting.passed is not False)), None)
+                   and p.policy.kind is not None and not p.moved), None)
     if usable is not None:
         first = f"{usable.where} {usable.policy.words}"
         return "design", (f"{first}. {said}" if said else f"{first}, but {none}.") + tail
@@ -821,7 +854,8 @@ def _verdict(
         where = [p for p in points if p.problem is None]
         if any(v.kind == "binary" for v in where[0].table.variables):
             tail = f" A change in one group only would not show here.{tail}"
-        tail = next((f" {p.where} {p.policy.words}." for p in where if p.policy), "") + tail
+        tail = "".join(f" {p.where} {p.policy.words}" + f", but {p.moved}" * bool(p.moved) + "."
+                       for p in where if p.policy) + tail
         return "null", (f"{where[0].where}{''.join(f', {p.words}' for p in where[1:])} "
                         f"{none}.{tail}")
     return "inconclusive", tail.strip()
@@ -876,7 +910,7 @@ def run_kink(
             p.rules = {v.key: rule for v in p.table.of_kind("numeric", "binary")
                        if v.key != p.running.key for rule in [_rule(p, v)] if rule is not None}
             p.fixed = [k for k in fixed if k not in p.rules]
-            p.policy = _first_stage(p, policy, design, fam_rng)
+            p.policy = _first_stage(p, treatment, design, fam_rng)
             _ask(p, targets, fam_rng)
     asked = [(p, t) for p in points for t in p.tests]
     if not asked and not any(p.problem or p.policy and p.policy.kind for p in points):

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.parse import read_value, typed_frame
+from natex.data.parse import dates_to_decimal_years, read_value, typed_frame
 from natex.intake.analyst import study
 from natex.survey.families.kink import run_kink
 from natex.survey.registry import DeclaredInputs
@@ -280,6 +280,23 @@ def test_rows_that_moved_across_the_cutoff_spoil_the_comparison():
     assert "just above for each one just below" in said[0]
 
 
+def test_a_policy_where_the_rows_moved_is_no_design_and_the_answer_says_why():
+    """It got the verdict null, as if the policy did not change there."""
+    rng = np.random.default_rng(8)
+    score = rng.uniform(0, 100, 3000)
+    crossed = (score >= 55) & (score < 60) & (rng.random(3000) < 0.6)
+    score[crossed] += 5
+    df = table(score=score.round(2), aid=(score >= 60) * 1, pay=rng.normal(30, 5, 3000))
+    res, _ = ask(df, {"score": 60.0})
+    assert res.status == "null", res.reason
+    moved = ("At score = 60 aid follows a rule that steps (level 0 to 1), but the number of rows "
+             "jumps there too (")
+    assert moved in res.reason, res.reason
+    res, _ = ask(df, {"score": (40.0, 60.0)}, treatment="aid")  # both points are told
+    assert res.status == "null", res.reason
+    assert "At score = 40 aid follows a rule that changes at 60, not here. " + moved in res.reason
+
+
 def test_too_few_rows_to_see_whether_they_moved():
     """An objection that cannot be ruled out is named, not passed over."""
     rng = np.random.default_rng(5)
@@ -389,6 +406,23 @@ def test_a_policy_that_does_not_change_there_is_not_the_cause():
     assert "at that point the policy column benefit shows no clear change" in res.reason
 
 
+@pytest.mark.parametrize("aid, name", [
+    (lambda s: (s >= 60) * 1, "aid"), (lambda s: 100.0 * np.maximum(s - 60, 0), "aid"),
+    (lambda s: np.where(s >= 60, 5 * s, np.nan), "whether aid is reported"),
+])
+def test_a_policy_that_starts_at_the_other_named_point_is_not_the_cause(aid, name):
+    """The rows compared at 40 all have a score below 60, so none of them gets aid. That passed
+    for an effect of aid: "What aid does there could not be tested." """
+    rng = np.random.default_rng(0)
+    score = rng.uniform(0, 100, 3000).round(2)
+    df = table(score=score, aid=aid(score), pay=rng.normal(30, 5, 3000) + 4 * (score >= 40))
+    res, _ = ask(df, {"score": (40.0, 60.0)}, treatment="aid")
+    at = res.diagnostics["per_cutoff"]["score=40"]
+    assert at["status"] == "null", at
+    assert at["policy"] == f"{name} follows a rule that changes at 60, not here"
+    assert res.status == "design" and "A jump in pay at score = 40" in res.reason, res.reason
+
+
 def test_bend_in_the_outcome_over_bend_in_the_policy():
     """Claims bend by -0.4 where the benefit bends by -0.5: 0.8 days per unit of benefit."""
     res, _ = ask(claims(np.random.default_rng(8), 0.5), {"wage": 60.0}, treatment="benefit")
@@ -444,8 +478,9 @@ def test_a_tax_with_seven_brackets_is_a_rule():
     (1990, "steps (level 1 to 1.5)", None),
     (1995, None, None),
     (2000, "steps (level 1.5 to 4)", "bends (slope 0 to 10)"),
-    # a year late is close enough, and the answer says so
-    (2001, "steps (level 1.5 to 4) at 2000", "bends (slope 0 to 10) at 2000"),
+    # a year late is close enough, and the answer says so; the allowance is first paid in 2001
+    (2001, "steps (level 1.5 to 4) at 2000", "bends (slope 0 to 10)"),
+    (2002, None, "bends (slope 0 to 10) at 2000"),
     (2005, None, None),
 ])
 def test_what_an_exact_rule_does_at_a_date_is_read_off(year, tax, allowance):
@@ -460,6 +495,20 @@ def test_what_an_exact_rule_does_at_a_date_is_read_off(year, tax, allowance):
         assert res.status == ("null" if says is None else "design"), res.reason
         policy = res.diagnostics["per_cutoff"]["year"]["policy"]
         assert policy == (None if says is None else f"{name} follows a rule that {says}")
+
+
+@pytest.mark.parametrize("every, slope", [("MS", "6"), ("ME", "6"), ("QS", "2"), ("D", "183")])
+@pytest.mark.parametrize("first", [0, 1])
+def test_a_fee_that_rises_every_month_is_a_policy(every, slope, first):
+    """Months are of unequal length: along the date the fee rose in no straight line, so it was
+    an outcome, and its own bend was a credible effect. It may have risen at the date already:
+    then the lines meet one reading earlier, but no reading is on the wrong side."""
+    date, count = pd.date_range("2010-01-01", periods=80, freq=every), np.arange(80)
+    df = table(date=date, fee=20 + 0.5 * np.maximum(count - 40 + first, 0),
+               visits=np.random.default_rng(1).normal(100, 5, 80))
+    res, _ = ask(df, {"date": float(dates_to_decimal_years(pd.Series(date))[40])})
+    assert res.status == "design", res.reason
+    assert f"fee follows a rule that bends (slope 0 to {slope}), but no outcome" in res.reason
 
 
 @pytest.mark.parametrize("rule, says", [
@@ -529,12 +578,12 @@ def test_who_has_declared_the_policy_is_not_asked_to_declare_it():
     assert advice not in res.reason
 
 
-@pytest.mark.parametrize("known", ["one value", "above only", "in eight rows"])
+@pytest.mark.parametrize("known", ["one value", "in eight rows"])
 def test_a_declared_policy_that_cannot_be_tested_is_mentioned(known):
     """Without a word about it, the reader takes the declared policy for the cause."""
     rng = np.random.default_rng(5)
     score = rng.integers(0, 101, 3000).astype(float)
-    aid = {"one value": np.ones(3000), "above only": np.where(score >= 40, score, np.nan),
+    aid = {"one value": np.ones(3000),
            "in eight rows": np.where(np.arange(3000) < 8, score >= 40, np.nan)}[known]
     df = table(score=score, aid=aid, pay=30 + 5 * (score >= 40) + rng.normal(0, 5, 3000))
     res, _ = ask(df, {"score": 40.0}, treatment="aid")
@@ -546,15 +595,18 @@ def test_a_declared_policy_that_cannot_be_tested_is_mentioned(known):
     ("with gaps", "aid"), ("in words", "aid = full"),
     ("as the amounts that were paid", "whether aid is reported"),
 ])
-def test_a_policy_with_gaps_or_in_words_is_a_policy(written, name):
-    """It was no outcome, because it follows the score, but nobody said that it changes there."""
+@pytest.mark.parametrize("treatment", [None, "aid"])
+def test_a_policy_with_gaps_or_in_words_is_a_policy(written, name, treatment):
+    """It was no outcome, because it follows the score, but nobody said that it changes there.
+    Amounts that only recipients have "could not be tested" when they were declared."""
     rng = np.random.default_rng(5)
     score = rng.integers(0, 101, 3000).astype(float)
     aid = {"with gaps": np.where(rng.random(3000) < 0.1, np.nan, score >= 40),
            "in words": np.where(score >= 40, "full", "none"),
            "as the amounts that were paid": np.where(score >= 40, rng.normal(9, 1, 3000), np.nan),
            }[written]
-    res, _ = ask(table(score=score, aid=aid, pay=rng.normal(30, 5, 3000)), {"score": 40.0})
+    res, _ = ask(table(score=score, aid=aid, pay=rng.normal(30, 5, 3000)), {"score": 40.0},
+                 treatment=treatment)
     assert res.status == "design", res.reason
     assert f"At score = 40 {name} follows a rule that steps (level 0 to 1)" in res.reason
 
@@ -565,6 +617,8 @@ def test_an_age_in_decades_is_no_policy_at_the_age_of_sixty():
     tens = np.where(rng.random(2000) < 0.05, np.nan, age // 10 * 10)  # some do not say
     df = table(age=age, age_in_tens=tens, pay=rng.normal(30, 5, 2000))
     res, _ = ask(df, {"age": 60.0})
+    assert res.status == "null" and "age_in_tens" not in res.reason, res.reason
+    res, _ = ask(df[df["age"] >= 40], {"age": (50.0, 60.0, 70.0)})  # only two between two of them
     assert res.status == "null" and "age_in_tens" not in res.reason, res.reason
     res, _ = ask(df, {"age": 60.0}, treatment="age_in_tens")  # unless somebody says so
     assert res.status == "design" and "steps (level 50 to 60)" in res.reason, res.reason
