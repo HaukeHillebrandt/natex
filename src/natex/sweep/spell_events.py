@@ -1,8 +1,9 @@
 """Changes that end again among the events of a sweep (:mod:`natex.sweep.spells`).
 
 What the runner has to know about them: which shape a series has when several are clear, whether
-two of them are the same one, and who fixed both ends in advance. That can be a person, or a
-column of the table that is different for a while and then what it was before.
+two of them are the same one, what else happened in a series once their time is left out, and who
+fixed both ends in advance. That can be a person, or a column of the table that is different for a
+while and then what it was before.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import date_in, dates_to_decimal_years, decimal_year_to_date, read_value
-from natex.sweep.designs import LEVEL, Job
+from natex.sweep.designs import LEVEL, Job, benjamini_hochberg
 from natex.sweep.spells import SPELL
 
 if TYPE_CHECKING:
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from natex.sweep.designs import Relations, Test
 
 CLEARER = 6.0  # BIC points (20 times as likely) by which another shape or place must win
-MOST_STRETCHES = 4  # on and off again so often is a rule of the calendar and no event
+MOST_STRETCHES = 4  # of one series; on and off again more often is a calendar and no event
 _YEAR = re.compile(r"\d{4}(\.0*)?")
 _QUARTER = re.compile(r"\d{4}\s*-?\s*q[1-4]|q[1-4]\s*-?\s*\d{4}", re.I)
 
@@ -71,16 +72,45 @@ def best_shape(hits: list[Test]) -> Test:
     return min(hits, key=lambda t: t.p_value)
 
 
-def once_more(spells: Iterable[Test]) -> list[Job]:
-    """The questions about every series with a clear temporary change, without the time of it.
-    It makes a series scatter so much that nothing else in it is clear: what lasts since another
-    year, or a second lockdown."""
-    out: dict[tuple, Job] = {}
+def aside(spells: Iterable[Test]) -> dict[tuple, tuple[tuple[float, float], ...]]:
+    """The time of everything in a series that ended again: of its clear temporary changes, and
+    what was left out to find them."""
+    found: dict[tuple, set[tuple[float, float]]] = {}
     for t in spells:
         if t.kind == SPELL and t.clear:
-            out.setdefault(series_of(t), Job(t.design, t.running, (t.target,), t.group,
-                                             without=(t.cutoff, t.end)))
-    return list(out.values())
+            found.setdefault(series_of(t), set()).update([(t.cutoff, t.end), *(t.without or ())])
+    return {k: _joined(some) for k, some in found.items()}
+
+
+def _joined(stretches: Iterable[tuple[float, float]]) -> tuple[tuple[float, float], ...]:
+    """Stretches in order; those that touch each other are one."""
+    out: list[tuple[float, float]] = []
+    for a, b in sorted(stretches):
+        if out and a <= out[-1][1] + 1e-9:
+            a, b = out[-1][0], max(b, out.pop()[1])
+        out.append((a, b))
+    return tuple(out)
+
+
+def _asked(k: tuple, without: Iterable[tuple[float, float]], **other) -> Job:
+    """A question about one series without some stretches of time."""
+    design, running, group, target = k
+    return Job(design, running, (target,), group, without=_joined(without), **other)
+
+
+def once_more(spells: Iterable[Test]) -> list[Job]:
+    """The questions about every series with clear temporary changes, without the time of them.
+    They make a series scatter so much that nothing else in it is clear: what lasts since another
+    year, or a smaller lockdown."""
+    return [_asked(k, without) for k, without in aside(spells).items()
+            if len(without) <= MOST_STRETCHES]
+
+
+def _too_near(t: Test, stretches: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The ``stretches`` that are no other event than the spell ``t``: the series was not back in
+    between for as long as the shorter one of both lasted."""
+    return [(a, b) for a, b in stretches if max(t.cutoff - b, a - t.end) < min(
+        b - a, t.end - t.cutoff) - 1e-9]
 
 
 def told_once_more(
@@ -88,7 +118,7 @@ def told_once_more(
 ) -> tuple[list[Test], list[Test]]:
     """The clear ones among the answers to :func:`once_more`, and what they show to be none.
 
-    A second temporary change is one if the series was back in between for as long as the shorter
+    A further temporary change is one if the series was back in between for as long as the shorter
     one lasted. What is nearer is left of the first one: its first days, or a level that takes its
     time to return. But a change that spans the first one and goes in the ``opposite`` direction
     is the event itself. The level between two lockdowns is no drop, it is as usual."""
@@ -96,16 +126,91 @@ def told_once_more(
     for i, t in enumerate(answers):
         if not t.clear or i in over:
             continue
-        (a, b), first = t.without, None
-        if t.kind == SPELL:
-            between = t.cutoff - b if t.cutoff >= b else a - t.end
-            first = replace(t, cutoff=a, end=b, without=None)
-            if between < min(b - a, t.end - t.cutoff) - 1e-9:
-                if not (t.cutoff < a and b < t.end and opposite(t, first)):
-                    continue
-                none.append(first)
+        near = _too_near(t, t.without or ()) if t.kind == SPELL else []
+        if near:
+            first = _spanned(t, near, opposite)
+            if first is None:
+                continue
+            none.append(first)
         told.append(t)
     return told, none
+
+
+def _spanned(t: Test, near: list[tuple[float, float]], opposite: Callable[[Test, Test], bool]
+             ) -> Test | None:
+    """The change that the longer one ``t`` shows to be none, if it does."""
+    (a, b), *others = near
+    first = replace(t, cutoff=a, end=b, without=None)
+    return first if not others and t.cutoff < a and b < t.end and opposite(t, first) else None
+
+
+def together(
+    tests: Iterable[Test], ask: Callable[[list[Job]], list[Test]],
+    opposite: Callable[[Test, Test], bool], level: float = LEVEL,
+) -> list[Test]:
+    """Temporary changes that hide each other, among the series in which no single one is clear.
+
+    Two lockdowns are alike. Each of them is noise to the other one, so neither is clear. Where a
+    temporary change describes a series best and is not clear, the series is asked without it, and
+    then without both, as long as another one describes best what is left. Then each of them is
+    asked for without the others. All have to be clear, so the largest p-value counts for all of
+    them. Every series among the ``tests`` is one question, whether it came so far or not."""
+    first = {series_of(t): t for t in tests
+             if t.kind == SPELL and t.label is None and np.isfinite(t.p_value)}
+    chains = {k: [t] for k, t in first.items() if not t.clear and t.p_value < 1}
+
+    def without(k: tuple, some: Iterable[Test]) -> Job:
+        return _asked(k, [*(first[k].without or ()), *((t.cutoff, t.end) for t in some)],
+                      only=(SPELL,))
+
+    grows = list(chains)
+    for _ in range(MOST_STRETCHES - 1):
+        answers, grows = ask([without(k, chains[k]) for k in grows]), []
+        for k, t in ((series_of(t), t) for t in answers if t.p_value < 1):
+            near = _too_near(t, t.without)
+            if not near:
+                chains[k].append(t)
+                grows.append(k)
+            elif t.p_value <= LEVEL and len(chains[k]) == 1 and _spanned(t, near, opposite):
+                chains[k] = [t]  # what stood out was the usual level between two changes
+    for chain in chains.values():
+        while len(chain) > 1 and not chain[-1].p_value <= LEVEL:
+            chain.pop()
+    chains = {k: chain for k, chain in chains.items() if len(chain) > 1 or chain[0] != first[k]}
+    # the last one was found without the others, and now they are asked for in the same way
+    others = [(k, i) for k, chain in chains.items() for i in range(len(chain) - 1)]
+    for (k, i), t in zip(others, ask([without(k, [*chains[k][:i], *chains[k][i + 1:]])
+                                      for k, i in others])):
+        chains[k][i] = t if same_spell(t, chains[k][i]) else replace(chains[k][i], p_value=1.0)
+    p = [max([t.p_value for t in chains.get(k, ())], default=1.0) for k in first]
+    q = benjamini_hochberg(np.array(p), np.array([k[0] for k in first]))
+    return [replace(t, p_value=float(at), q_value=float(v), level=level)
+            for k, at, v in zip(first, p, q) for t in chains.get(k, ())]
+
+
+def asked_again(
+    found: list[Test], searched: list[Test], ask: Callable[[list[Job]], list[Test]],
+    opposite: Callable[[Test, Test], bool], level: float = LEVEL,
+) -> tuple[list[Test], list[Test], list[Test]]:
+    """All answers about series without the time of what ended in them, those that are told, and the
+    changes that are none after all.
+
+    ``found`` are the clear changes, and ``searched`` is all that was asked without a place that
+    somebody knew. It goes on until no further temporary change turns up."""
+    clear = aside(found)
+    answers, none, done = together(
+        [t for t in searched if series_of(t) not in clear], ask, opposite, level), [], []
+    told = [t for t in answers if t.clear]
+    while jobs := [j for j in once_more([*found, *told]) if j not in done]:
+        new, done = ask(jobs), [*done, *jobs]
+        more, gone = told_once_more(new, opposite)
+        hidden = together(new, ask, opposite, level)
+        answers, none = [*answers, *new, *hidden], [*none, *gone]
+        hidden = [t for t in hidden if t.clear]
+        # what lasts next to these is asked for once more without them
+        still = {series_of(t) for t in hidden}
+        told += [*(t for t in more if t.kind == SPELL or series_of(t) not in still), *hidden]
+    return answers, told, none
 
 
 def ended_again(
@@ -118,22 +223,23 @@ def ended_again(
     it was better than any lasting change, and where it is not (one odd period) it has to be so
     by far. A series can hold both: a deadline brings a rush and then a new rule. So the lasting
     change is asked for ``again`` without the time of the spell. It has to be clear both times."""
-    best: dict[tuple, Test] = {}
+    mine: dict[tuple, list[Test]] = {}
+    for o in spells:
+        if o.kind == SPELL and np.isfinite(o.gain):
+            mine.setdefault(series_of(o), []).append(o)
     lasts: dict[tuple, float] = {}  # how well the better one of a jump and a bend describes it
     for t in tests:
         if t.kind != SPELL and np.isfinite(t.gain):
-            k = (*series_of(t), t.without)
+            k = (series_of(t), t.without)
             lasts[k] = max(t.gain, lasts.get(k, -np.inf))
-    for o in spells:
-        if o.kind == SPELL and np.isfinite(o.gain):
-            k = (*series_of(o), o.without)
-            if k not in best or (o.clear, o.gain) > (best[k].clear, best[k].gain):
-                best[k] = o
     out = {}
     for i, t in enumerate(tests):
-        k = (*series_of(t), t.without)
-        o = best.get(k) if t.kind != SPELL and t.clear else None
-        if o is None or not (o.clear or o.gain > lasts.get(k, np.inf) + CLEARER):
+        some = [] if t.kind == SPELL or not t.clear else [
+            o for o in mine.get(series_of(t), ()) if o.without == t.without or (
+                o.clear and set(t.without or ()) <= set(o.without or ()))]
+        o = max(some, key=lambda o: (o.clear, o.gain), default=None)
+        if o is None or not (o.clear or o.gain > lasts.get(
+                (series_of(t), t.without), np.inf) + CLEARER):
             continue
         left = None if again is None else again(t, o)
         out[i] = None if left is None or not left.p_value <= LEVEL else replace(

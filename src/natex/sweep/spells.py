@@ -49,11 +49,13 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.local import HeldOut, Placebo, _ar, halves, left_over, summarise_halves
+from natex.words import capitalized
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
     from natex.sweep.columns import Variable
+    from natex.sweep.designs import Test
     from natex.sweep.did import GroupSeries
 
 SPELL = "spell"
@@ -961,3 +963,16 @@ def during(r: Variable, first: float, end: float, whole: bool = False) -> str:
     if one == two:
         return f"{'on' if one[4:5] == '-' else 'in'} {one}"
     return f"from {one} to {two}"
+
+
+def left_out_words(r: Variable, t: Test, what: str) -> str:
+    """Which stretches of time an answer leaves out, and why, as the end of its sentence."""
+    out = ""
+    for within, why in ((False, "what was different then ended again."),
+                        (True, "the level was as usual then.")):
+        then = [during(r, a, b, t.counts == "periods") for a, b in t.without or ()
+                if (t.cutoff < a < t.end) == within]
+        if then:
+            out += f" {capitalized(what)} {', '.join(then[:-1]) or then[-1]}" + (
+                f" and {then[-1]}" if len(then) > 1 else "") + f" are left out: {why}"
+    return out

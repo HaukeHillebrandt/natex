@@ -97,20 +97,20 @@ from natex.sweep.refusals import (
 )
 from natex.sweep.spell_events import (
     CLEARER,
+    aside,
+    asked_again,
     at_once,
     best_shape,
     both_ends,
     day_named,
     ended_again,
     named_stretch,
-    once_more,
     place,
     point_named,
     same_spell,
     series_of,
     shape_words,
     stretches,
-    told_once_more,
 )
 from natex.sweep.spells import SPELL, Course, pick_width
 from natex.sweep.trial import assign, perhaps_assigned
@@ -264,10 +264,10 @@ def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
 
 def _one_break_per_series(hits: list[Test], known: list[Test]) -> tuple[list[Test], int]:
     """Keep the break that describes a series best: a jump also looks a bit like a bend nearby.
-    What ended again is another thing than what lasts, and a series can hold both."""
+    What ended again is another thing than what lasts, and a series can hold several of them."""
     def series(t: Test):
         return (t.running, t.group, t.target, t.label if t.design == "feast" else None,
-                t.kind == SPELL, t.without is None)
+                t.kind == SPELL, t.without if t.kind == SPELL else t.without is None)
 
     placed, kept, shadows = {series(t): t for t in known}, [], 0
     found: dict[tuple, list[Test]] = {}
@@ -328,11 +328,13 @@ def _ended(table: ColumnTable, tests: list[Test], spells: list[Test], rng
            ) -> dict[int, Test | None]:
     """Which lasting changes are none, because one that ended describes the series better? And
     what lasts without it, wherever that is: the one that ended may have hidden the place."""
+    times = aside(spells)
+
     def again(t: Test, o: Test) -> Test | None:
         if o.clear and t.label is None:
             return None  # the whole series is asked ``once_more``
         return _ask_at(table, t, rng.spawn(1)[0], at=None if t.label is None else t.cutoff,
-                       without=(o.cutoff, o.end))
+                       without=times[series_of(t)] if o.clear else ((o.cutoff, o.end),))
 
     return ended_again(tests, spells, again)
 
@@ -909,7 +911,13 @@ def sweep(
         t for t in searched if fdr >= 1 and (designs or t.design != "feast"))], targets, groups,
         designs)
 
-    spells = [t for t in (*ruled, *named, *searched) if t.kind == SPELL]
+    clear = _as_groups(table, [t for t in searched if t.clear], rng)
+    again, more, back = asked_again(
+        [*ruled, *named, *clear], searched,
+        lambda jobs: _with_q(_run(table, jobs, rng, replicas, workers), lambda t: "again", level),
+        lambda *both: np.prod([examine(table, t, rng.spawn(1)[0]).effect.estimate
+                               for t in both]) < 0, level)
+    spells = [t for t in (*ruled, *named, *searched, *more) if t.kind == SPELL]
     over: list[Test] = []  # what seemed to last, and ended again
 
     def lasting(tests: list[Test]) -> list[Test]:
@@ -937,14 +945,10 @@ def sweep(
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
-    clear = _as_groups(table, [t for t in searched if t.clear], rng)
-    again = _with_q(_run(table, once_more([*ruled, *named, *clear]), rng, replicas, workers),
-                    lambda t: "again", level)
-    more, back = told_once_more(again, lambda *both: np.prod([
-        examine(table, t, rng.spawn(1)[0]).effect.estimate for t in both]) < 0)
     clear = [t for t in lasting(clear) if not any(
         series_of(t) == series_of(o) and same_spell(t, o) for o in back)] + more
-    over = [t for t in over if series_of(t) not in {series_of(o) for o in clear if o.without}]
+    over = [t for t in over if series_of(t) not in {
+        series_of(o) for o in more if o.kind != SPELL}]
     hits, shadows = _one_break_per_series([t for t in clear if not _told_by_a_pile(t, clear)],
                                           [t for e in events for t in e.members])
     events, common = _whose(table, events + _events(hits), {g for j in jobs for g in j.groups}, rng)

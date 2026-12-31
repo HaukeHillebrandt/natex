@@ -105,14 +105,15 @@ class Job:
     groups: tuple[str, ...] = ()  # the groups that are searched one by one (within)
     named: bool = False  # by a person, not by a rule in the table or the number zero
     end: float | None = None  # with ``at``: a change that ends again, at this first value after it
-    without: tuple[float, float] | None = None  # a stretch of time whose rows do not count
+    without: tuple[tuple[float, float], ...] | None = None  # stretches of time that do not count
+    only: tuple[str, ...] = ()  # of the kinds of changes, if not all of them are asked for
 
     @property
     def kinds(self) -> tuple[str, ...]:
         """What is asked. One place that is fixed in advance stands for a change that lasts, and
         two of them for one that ends."""
-        if self.end is not None:
-            return (SPELL,)
+        if self.end is not None or self.only:
+            return self.only or (SPELL,)
         kinds = KINDS_OF.get(self.design, KINDS)
         return kinds if self.at is None else tuple(k for k in kinds if k != SPELL)
 
@@ -152,7 +153,8 @@ class Test:
     rows: int = 0  # of the table, with all values that the question needs
     named: float = float("nan")  # the place that a person named, on the scale of ``running``
     end: float = float("nan")  # first value after a change that lasts only for a while
-    without: tuple[float, float] | None = None  # the stretch of such a change, left out here
+    # the time of other changes that ended again, left out here: (start, first value after it), ...
+    without: tuple[tuple[float, float], ...] | None = None
     adoption: AdoptionEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
 
@@ -972,20 +974,22 @@ def failed_tests(job: Job, reason: str) -> list[Test]:
 
 
 def left_out(table: ColumnTable, running: str, targets: Iterable[str],
-             without: tuple[float, float] | None) -> ColumnTable:
-    """``table`` without the values that the ``targets`` had during a stretch of time."""
+             without: tuple[tuple[float, float], ...] | None) -> ColumnTable:
+    """``table`` without the values that the ``targets`` had during some stretches of time."""
     x = table[running].values
-    for key in targets if without is not None else ():
-        if key in table:  # not the number of rows
-            table = table.blank(key, (x >= without[0]) & (x < without[1]))
+    for key in targets:
+        for first, end in without or ():
+            if key in table:  # not the number of rows
+                table = table.blank(key, (x >= first) & (x < end))
     return table
 
 
-def periods_out(edges: np.ndarray, without: tuple[float, float] | None) -> np.ndarray:
-    """The periods in which rows are counted that a stretch of time covers, if only in part."""
-    if without is None:
-        return np.zeros(edges.size - 1, dtype=bool)
-    return (edges[1:] > without[0] + 1e-3) & (edges[:-1] < without[1] - 1e-3)
+def periods_out(edges: np.ndarray, without: tuple[tuple[float, float], ...] | None) -> np.ndarray:
+    """The periods in which rows are counted that such stretches cover, if only in part."""
+    out = np.zeros(edges.size - 1, dtype=bool)
+    for first, end in without or ():
+        out |= (edges[1:] > first + 1e-3) & (edges[:-1] < end - 1e-3)
+    return out
 
 
 def run_job(

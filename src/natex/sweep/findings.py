@@ -81,7 +81,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
-from natex.sweep.spells import SPELL, during
+from natex.sweep.spells import SPELL, during, left_out_words
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
 
@@ -964,12 +964,8 @@ def examine(
     """
     table = left_out(table, test.running, (test.target,), test.without)
     found = _by_design(table, test, rng, rule)
-    if test.without is not None:
-        what = capitalized(table.rows_are) if test.target not in table else "The values"
-        then = during(table[test.running], *test.without, test.counts == "periods")
-        found.sentence += f" {what} {then} are left out: " + (
-            "what was different then ended again." if not test.cutoff < test.without[0] < test.end
-            else "the level was as usual then.")
+    found.sentence += left_out_words(
+        table[test.running], test, table.rows_are if test.target not in table else "the values")
     found.effect = _on_a_scale(table, found)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
