@@ -395,7 +395,14 @@ def test_a_named_amount_is_asked_about_and_no_outcome():
 ])
 def test_a_named_number_that_is_no_treatment_says_why(change, why):
     with pytest.raises(ValueError, match=why):
-        _sweep(change(_fine(_wages())), groups=["minwage"])
+        _sweep(change(_fine(_wages())), groups=["minwage"], designs=["dose"])
+
+
+def test_a_number_that_a_state_keeps_may_still_matter_from_some_date_on():
+    """Who names it without a design is asked for the design that knows such numbers."""
+    d = _fine(_wages(units=30, periods=24))
+    r = _sweep(d.assign(minwage=d["state"].str[1:].astype(float) * 1.37), groups=["minwage"])
+    assert set(r.tests.loc[r.tests["group"] == "minwage", "design"]) == {"exposure"}
 
 
 def test_breaks_of_single_states_are_the_same_story():
