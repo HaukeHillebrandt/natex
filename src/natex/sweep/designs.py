@@ -9,7 +9,7 @@
 ``density``   the number of rows along a measured variable: a jump, or a pile at a round
               value (bunching, avoidance)
 ``arrivals``  the number of new rows per period, in total and per group
-``trial``     an experiment: one setting against another, for a column that a reader says
+``trial``     an experiment: one setting against another, for a column that the caller says
               was assigned (``ColumnTable.arms``)
 
 Nobody has to say which column is the treatment. A threshold is searched for in

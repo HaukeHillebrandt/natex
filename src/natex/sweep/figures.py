@@ -45,6 +45,7 @@ from natex.sweep.findings import (
     logs_of,
     name_of,
     policy_words,
+    settings,
     step_name,
     who,
 )
@@ -57,7 +58,7 @@ DESIGN_NAMES = {
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
     ("waves", "jump"): "Difference-in-differences with two periods",
-    ("trial", "jump"): "Experiment",
+    ("trial", "jump"): "Two settings compared",  # whether somebody drew lots is not known here
     ("density", "jump"): "Jump in the density", ("density", "pile"): "Bunching",
     ("arrivals", "jump"): "Interrupted count series",
     ("arrivals", "kink"): "Interrupted count series",
@@ -68,8 +69,14 @@ def _rows_to_count(z: np.ndarray) -> np.ndarray:
     return np.maximum((np.asarray(z, dtype=float) / 2) ** 2 - 3 / 8, 0.0)
 
 
+def _timed(f: Finding) -> bool:
+    """Whether two groups are compared in two periods, and not under two settings."""
+    return f.evidence.get("settings", ("before", "after")) == ("before", "after")
+
+
 def _design(f: Finding) -> str:
-    return DESIGN_NAMES[f.test.design, f.test.kind]
+    name = DESIGN_NAMES[f.test.design, f.test.kind]
+    return name if _timed(f) else name.replace("two periods", "two settings")
 
 
 # ---------------------------------------------------------------------------------------
@@ -492,7 +499,8 @@ def _draw_waves(plt, table, f: Finding):
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     cells = [v.values[(g.values == i) & (late.values == j) & np.isfinite(v.values)]
              for i in (0, 1) for j in (0, 1)]
-    colors, labels = [MUTED, MUTED, SIDES[0], SIDES[1]], ["before", "after"] * 2
+    colors = [MUTED, MUTED, SIDES[0], SIDES[1]]
+    labels = [textwrap.fill(name, 18) for name in f.evidence["settings"]] * 2
     level = e.means.ravel()
     if share:
         error = 1.96 * np.sqrt(level * (1 - level) / n.ravel())
@@ -512,11 +520,12 @@ def _draw_waves(plt, table, f: Finding):
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
     value_axis(ax.yaxis, v, table.rows_are)
-    _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], who(g))
+    _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], who(g),
+                   "from before to after" if _timed(f) else "between the two settings")
     return fig
 
 
-def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
+def _changes_panel(ax, v: Variable, e, errors, group: str, which: str) -> None:
     """How much both groups changed; the effect is the distance between the two."""
     change = e.means[:, 1] - e.means[:, 0]
     error = 1.96 * np.hypot(errors[::2], errors[1::2])
@@ -528,22 +537,21 @@ def _changes_panel(ax, v: Variable, e, errors, group: str) -> None:
     ax.set_xlim(-0.5, 1.5)
     ax.grid(True, axis="y")
     unit = change_axis(ax.yaxis, v)
-    ax.set_title(f"Change from before to after{unit}", loc="left", color=SOFT_INK)
+    ax.set_title(f"Change {which}{unit}", loc="left", color=SOFT_INK)
 
 
 def _draw_trial(plt, table, f: Finding):
     """Every value under both settings; units seen under both are linked and their own
     differences shown."""
     v, c, arms = table[f.test.target], f.evidence["trial"], f.evidence["arms"]
-    other = f"{arms.column} = {arms.other}" if arms.other else f"without {arms.on.key}"
+    no, yes = settings(arms.on, arms.other)
     n = c.counts
     who_is = f"each {arms.block} under both settings ({c.units:,} of them)" if c.paired else (
         f"compared by {arms.whole} ({c.units:,} of them)" if arms.whole else
-        f"{n[1]:,} {table.rows_are} with {arms.on.key}, {n[0]:,} {'' if arms.other else 'without'}"
-        + (f"with {other}" if arms.other else ""))
+        f"{n[1]:,} {table.rows_are} with {yes}, {n[0]:,} with {no}")
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(
         f"{_design(f)} · {who_is}", 120, placeholder=" ..."))
-    names = [textwrap.fill(other, 28), textwrap.fill(arms.on.key, 28)]
+    names = [textwrap.fill(no, 28), textwrap.fill(yes, 28)]
     level = np.array(c.means)
     if v.kind == "binary" and not (c.paired and np.unique(c.differences).size > 5):
         error = 1.96 * np.sqrt(np.clip(level * (1 - level), 0, None) / np.array(n))
@@ -669,7 +677,8 @@ def support_figure(
         return None
     plt = mpl()
     where = {"did": "other groups, same date", "policy": "policy re-assigned at random",
-             "waves": "other groups, same periods", "trial": "other draws of the lot",
+             "waves": f"other groups, same {'periods' if _timed(f) else 'settings'}",
+             "trial": "other draws of the lot",
              "its": "other dates", "arrivals": "other dates"}.get(f.test.design, "other cutoffs")
     with plt.rc_context(STYLE):
         fig, (ax, side) = plt.subplots(1, 2, figsize=(10.4, 2.5), width_ratios=(1.5, 1))

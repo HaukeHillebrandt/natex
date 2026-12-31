@@ -1383,13 +1383,25 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                   "one side": not mostly_there and e.side != "both sides"})
 
 
-def _later(late: Variable) -> str:
-    """The second of two periods in words: "in 1981", "in wave 2", "afterwards"."""
+def _is_time(table: ColumnTable, late: Variable) -> bool:
+    """Do the two values of this column stand for two periods? Its values or its name say so, or
+    the table has dates. A name that is only "after" says which of the two comes second: that may
+    also be the second of two settings."""
+    if late.transform == "ended" or table.of_kind("time"):
+        return True
+    named = name_words(late.source) - {"after", "post", "later"}
+    return bool(late.after) and (late.key != late.source or bool(named))
+
+
+def _later(late: Variable, timed: bool = True) -> str:
+    """The second of two periods in words: "in 1981", "in wave 2", "afterwards". Of two settings:
+    "where after = yes"."""
     level = late.key.partition(" = ")[2]
-    if level[:1].isdigit():
+    if timed and level[:1].isdigit():
         year = name_words(late.source) & {"year", "yr"}
         return f"in {level}" if year else f"in {late.source} {level}"
-    return "afterwards" if late.after or late.transform == "ended" else f"with {late.key}"
+    return "afterwards" if timed and (late.after or late.transform == "ended") else (
+        f"where {settings(late)[1]}")
 
 
 def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
@@ -1438,10 +1450,11 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
              and x.key not in table.products and np.isfinite(x.values[known]).mean() > 0.9]
     same = _held_fixed(y, a, on, known, alike) if alike and table.pairs is None else Check(
         "other variables", None, "no other variables to hold fixed")
-    rows_are = table.rows_are
+    rows_are, timed = table.rows_are, _is_time(table, late)
     checks = [
         Check("parallel before", None, "only two periods: nobody can see whether the groups moved "
-              "in parallel before"),
+              "in parallel before" if timed else "only two settings: nobody can see whether the "
+              "groups would have changed alike"),
         replace(_placebo(p, others.size, "groups", 1 / (others.size + 1)),
                 decisive=e.others.size >= 3),
         _one_group(drop),
@@ -1450,7 +1463,7 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     ]
     m = e.means
     eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))
-    told, when = _told(v, eff), _later(late)
+    told, when = _told(v, eff), _later(late, timed)
     seen = f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {told.right}"
     there = f"in {_the(v, rows_are)} for {who(g)} {when}, compared with the others"
     return Finding(
@@ -1460,11 +1473,12 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
                 f"others implies{told.both}.",
                 f"{seen}, and the change among the others implies {told.left}", "jump"),
         f"{CAUSAL} {who(g)} and the others would otherwise have changed alike, which "
-        "two periods cannot show." + (
+        f"two {'periods' if timed else 'settings'} cannot show." + (
             "" if late.after or late.transform == "ended" or table.of_kind("time") else
             f" {late.key} is taken for the later period."),
         comparison=False,
-        evidence={"placebo": others, "waves": e})
+        evidence={"placebo": others, "waves": e,
+                  "settings": ("before", "after") if timed else settings(late)})
 
 
 def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
@@ -1510,19 +1524,20 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
     rows_are, way = table.rows_are, "rise" if c.estimate > 0 else "fall"
     told = _told(v, eff)
     versus = f" instead of {arms.other}" if arms.other else ""
-    without = f"with {arms.column} = {arms.other}" if arms.other else "without"
-    seen = f"with {arms.on.key}, {_average(v, rows_are)} is {told.right}"
+    no, yes = settings(arms.on, arms.other)
+    seen = f"{_average(v, rows_are)} is {told.right} for {yes}"
     here = f"in {_the(v, rows_are)} from {arms.on.key}{versus}"
+    named = f"{arms.column} was named as assigned by the caller (--assigned)"
     if c.paired:
         d = c.differences * np.sign(c.estimate)
         more = "higher" if c.estimate > 0 else "lower"
         itself = f"Each {arms.block} is compared with itself: {seen}"
         sentence = _answer(
-            t, eff, told, f"{itself} instead of {told.left} {without}{told.both}. It is {more} for "
+            t, eff, told, f"{itself} instead of {told.left} for {no}{told.both}. It is {more} for "
             f"{(d > 0).sum()} of {c.units}.",
-            f"{itself}, and {told.left} {without}", "change")
-        assumption = (f"This is causal if the two differ in nothing but {arms.column}, which a "
-                      "reader said was set on purpose. No table can show that.")
+            f"{itself} and {told.left} for {no}", "change")
+        assumption = (f"This is causal if the two differ in nothing but {arms.column}. No table can "
+                      f"show that: {named}.")
     else:
         among = f"{c.counts[1]:,} {rows_are} against {c.counts[0]:,}"
         if arms.whole:
@@ -1531,12 +1546,12 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         elif arms.block:
             among += f", always within the same {arms.block}"
         sentence = _answer(
-            t, eff, told, f"{capitalized(seen)} instead of {told.left} {without}{told.both}: "
+            t, eff, told, f"{capitalized(seen)} instead of {told.left} for {no}{told.both}: "
             f"{among}.",
-            f"{capitalized(seen)}, and {told.left} {without} ({among})", "change")
-        assumption = (f"{CAUSAL} {arms.column} was drawn by lot, or as good as that: a "
-                      f"reader said so, and no table can show it. If {v.source} was fixed before, "
-                      "it is no effect, but an uneven draw.")
+            f"{capitalized(seen)} and {told.left} for {no} ({among})", "change")
+        assumption = (f"{CAUSAL} {arms.column} was drawn by lot, or as good as that. No table can "
+                      f"show it: {named}. If {v.source} was fixed before, it is no effect, but an "
+                      "uneven draw.")
     return Finding(t, eff, checks, grade_of(checks, comparison=True),
                    _title(t, f"A {way} {here}", f"change {here}"), sentence, assumption,
                    evidence={"placebo": c.placebo, "trial": c, "arms": arms,
@@ -1581,7 +1596,7 @@ def policy_words(v: Variable) -> tuple[str, str]:
 def settings(v: Variable, other: str = "") -> tuple[str, str]:
     """The two settings of a yes/no column: "effort = low" and "effort = high", "treat = no" and
     "treat = yes". ``other`` names the first one, if somebody has chosen it among several."""
-    if v.transform == "level":
+    if v.key.startswith(f"{v.source} = "):
         return f"{v.source} = {other}" if other else f"another {v.source}", v.key
     return f"{v.key} = no", f"{v.key} = yes"
 

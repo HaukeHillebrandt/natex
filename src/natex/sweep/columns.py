@@ -156,7 +156,7 @@ class ColumnTable:
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
     pairs: np.ndarray | None = None  # unit of every row when units are seen twice, -1 unknown
-    arms: dict[str, Arms] = field(default_factory=dict)  # settings that a reader says were assigned
+    arms: dict[str, Arms] = field(default_factory=dict)  # settings that the caller says were assigned
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)

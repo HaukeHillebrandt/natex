@@ -993,3 +993,122 @@ def test_a_design_named_with_an_outcome_is_tested_even_if_it_only_counts_rows():
     both = sweep(_people(), designs=["rd", "density"], **ask)
     assert set(both.tests["design"]) == {"rd", "density"} and not both.remarks
     assert set(sweep(_people(), **ask).tests["design"]) == {"rd"}
+
+
+# ---------------------------------------------------------------------------------------
+# where a comparison comes from
+# ---------------------------------------------------------------------------------------
+
+
+def _drawn(table, f, which="lead"):
+    """A figure of a finding, still open."""
+    plt = pytest.importorskip("matplotlib.pyplot", reason="needs natex-discovery[plot]")
+    from natex.sweep import figures
+
+    kept = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(figures, "store", lambda fig, *a: kept.append(fig))
+        mp.setattr(plt, "close", lambda *a: None)
+        getattr(figures, f"{which}_figure")(table, f, "unused")
+    return kept[0] if kept else None
+
+
+def _texts(fig):
+    """All words on a figure, one string per text."""
+    from matplotlib.text import Text
+
+    fig.canvas.draw()
+    return [" ".join(t.get_text().split()) for t in fig.findobj(Text) if t.get_text().strip()]
+
+
+def _prompts(n=40, seed=2):
+    """Every model answers a test with and without examples in the prompt."""
+    rng = np.random.default_rng(seed)
+    level = np.repeat(rng.normal(60, 8, n), 2)
+    shown = np.tile([0, 1], n)
+    return pd.DataFrame({"model": np.repeat([f"M{i:02d}" for i in range(n)], 2),
+                         "with_examples": shown,
+                         "score": level + 4 * shown + rng.normal(0, 2, 2 * n)})
+
+
+def test_the_two_settings_of_a_yes_no_column_are_called_no_and_yes():
+    r = sweep(_prompts(), assigned=["with_examples within model"], designs=["trial"])
+    f = r.findings[0]
+    assert re.match(r"Each model is compared with itself: the average of score is [\d.]+ for "
+                    r"with_examples = yes instead of [\d.]+ for with_examples = no \(", f.sentence)
+    said = [f.headline, f.sentence, f.assumption, *(c.detail for c in f.checks),
+            *_texts(_drawn(r.table, f))]
+    assert not [s for s in said if "without with_" in s or "with with_" in s]
+    assert {"with_examples = no", "with_examples = yes"} <= set(said)
+    g = sweep(_lottery(9.0), assigned=["treat"], designs=["trial"]).findings[0]
+    assert re.match(r"The average of pay is [\d.]+ for treat = yes instead of [\d.]+ for treat = "
+                    r"no \(.*\): \d+ rows against \d+\.", g.sentence)
+    levels = _lottery(9.0).assign(dose=lambda d: np.where(d.treat == 1, "high", "low"))
+    h = sweep(levels.drop(columns="treat"), assigned=["dose"], designs=["trial"]).findings[0]
+    assert re.match(r"The average of pay is [\d.]+ for dose = high instead of [\d.]+ for dose = "
+                    r"low \(", h.sentence)
+
+
+@pytest.mark.parametrize("df, assigned", [(_prompts(), "with_examples within model"),
+                                          (_lottery(9.0), "treat")])
+def test_who_said_that_something_was_assigned_is_named(df, assigned):
+    """Nobody drew lots just because a column was named with --assigned, and no reader said so."""
+    r = sweep(df, assigned=[assigned], designs=["trial"])
+    f, column = r.findings[0], assigned.split()[0]
+    assert f"{column} was named as assigned by the caller (--assigned)" in f.assumption
+    assert "no table can show" in f.assumption.lower() and "reader" not in f.assumption
+    assert not [s for s in _texts(_drawn(r.table, f)) if "xperiment" in s]
+
+
+def _settings(n=30, seed=1):
+    """Models answer questions of five kinds with little and with much time to think."""
+    rng = np.random.default_rng(seed)
+    rows = [(f"M{i:02d} | {kind}", after, kind,
+             base + 6 * after + 9 * after * (kind == "physics") + rng.normal(0, 3))
+            for i in range(n) for kind in ("facts", "physics", "history", "law", "art")
+            for base in [rng.normal(50, 6)] for after in (0, 1)]
+    return pd.DataFrame(rows, columns=["unit", "after", "kind", "right"])
+
+
+def test_two_settings_are_not_called_two_periods():
+    """The name "after" says which of the two comes second, not that time has passed."""
+    ask = dict(designs=["waves"], targets=["right"], groups=["kind = physics"], fdr=1.0)
+    r = sweep(_settings(), **ask)
+    f = r.findings[0]
+    assert f.headline == ("A jump in right for kind = physics where after = yes, compared with "
+                          "the others")
+    assert f.sentence.startswith("Where after = yes, the average of right for kind = physics is ")
+    said = [f.headline, f.sentence, f.assumption, *(c.detail for c in f.checks),
+            *_texts(_drawn(r.table, f)), *_texts(_drawn(r.table, f, "support"))]
+    assert not [s for s in said if re.search("period|afterwards|before|later", s)], said
+    assert {"after = no", "after = yes", "Change between the two settings"} <= set(said)
+    none = sweep(_settings().assign(right=lambda d: d.right - 9 * d.after * (d.kind == "physics")),
+                 **ask).findings[0]
+    assert none.headline == ("No clear jump in right for kind = physics where after = yes, "
+                             "compared with the others")
+
+
+@pytest.mark.parametrize("name, values, when", [
+    ("year", (1978, 1981), "in 1981"), ("wave", (1, 2), "in wave 2"),
+    ("pre_post", (0, 1), "afterwards"), ("post_reform", (0, 1), "afterwards"),
+    ("follow_up", (0, 1), "afterwards"),
+    ("time", ("before the law", "after the law"), "afterwards")])
+def test_what_is_a_time_is_still_called_one(name, values, when):
+    df = _settings().rename(columns={"after": name})
+    df[name] = np.where(df[name] == 1, values[1], values[0])
+    r = sweep(df, designs=["waves"], targets=["right"], groups=["kind = physics"], fdr=1.0)
+    f = r.findings[0]
+    assert f.headline == f"A jump in right for kind = physics {when}, compared with the others"
+    assert "two periods" in f.assumption
+    assert {"before", "after", "Change from before to after"} <= set(_texts(_drawn(r.table, f)))
+
+
+def test_after_is_a_time_where_the_table_has_dates():
+    df = _settings().assign(physics=lambda d: (d.kind == "physics") * 1)
+    df["after_physics"] = df.after * df.physics
+    day = np.random.default_rng(0).integers(0, 300, len(df)) + 400 * df.after
+    df["day"] = pd.Timestamp("2020-01-01") + pd.to_timedelta(day, "D")
+    ask = dict(designs=["waves"], targets=["right"], groups=["physics"], fdr=1.0)
+    f = sweep(df.drop(columns="kind"), **ask).findings[0]
+    assert f.headline == "A jump in right for physics afterwards, compared with the others"
+    assert "two periods" in f.assumption

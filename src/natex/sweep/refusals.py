@@ -30,7 +30,15 @@ from natex.sweep.designs import (
     failed_tests,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
-from natex.sweep.findings import _later, name_of, policy_words, settings, step_name, who
+from natex.sweep.findings import (
+    _is_time,
+    _later,
+    name_of,
+    policy_words,
+    settings,
+    step_name,
+    who,
+)
 from natex.sweep.trial import ARM
 from natex.words import any_of, one_of, value_text
 
@@ -246,7 +254,9 @@ def _question(table: ColumnTable, t: Test, target: str | None, group: str | None
         return f"{what} once {' '.join(policy_words(table[t.group]))}"
     if t.design == "trial":
         return f"{what} from {t.running}"
-    return f"{what}{mine} {_later(r) if t.design == 'waves' else f'along {r.key}'}"
+    if t.design == "waves":
+        return f"{what}{mine} {_later(r, _is_time(table, r))}"
+    return f"{what}{mine} along {r.key}"
 
 
 def _outcome(table: ColumnTable, target: str) -> str:
@@ -368,9 +378,9 @@ def _cells(table: ColumnTable, t: Test) -> list[str]:
     late, g, rows = table[t.running], table[t.group], table.rows_are
     ok = np.all([np.isfinite(v.values) for v in (late, g, table[t.target])], axis=0)
     ok &= True if table.pairs is None else table.pairs >= 0
-    out = []
-    for a, when in enumerate(("before" if _later(late) == "afterwards" or _later(late)[:3] == "in "
-                              else settings(late)[0], _later(late))):
+    out, timed = [], _is_time(table, late)
+    first = "before" if timed else f"where {settings(late)[0]}"
+    for a, when in enumerate((first, _later(late, timed))):
         for on, what, more in ((1, rows, f"with {g.key} "), (0, f"other {rows}", "")):
             n = int((ok & (late.values == a) & (g.values == on)).sum())
             out += _few(n, what, f"{more}{when}", 8)
