@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime
 import re
 import warnings
+from collections import Counter
 from collections.abc import Callable, Collection
 from numbers import Number
 
@@ -849,6 +850,35 @@ def blanks_missing(s: pd.Series) -> pd.Series:
     return s
 
 
+def same_word(text: object) -> str:
+    """What stays the same if a word is written in capitals or with other blanks. AA, Aa and aa
+    are three genotypes, though."""
+    word = " ".join(str(text).split())
+    return word if re.fullmatch(r"(?:(\w)\1)+", word, re.IGNORECASE) else word.casefold()
+
+
+def one_spelling(s: pd.Series) -> tuple[pd.Series, str]:
+    """Every word in a column of texts as most rows spell it, and what was changed.
+
+    "OHIO" and "Ohio " are Ohio: "text ('OHIO' is Ohio, 'Ohio ' is Ohio)".
+    """
+    codes, texts = pd.factorize(s.astype("string"))
+    count = np.bincount(codes[codes >= 0], minlength=len(texts))
+    rows: Counter[str] = Counter()
+    for t, n in zip(texts, count, strict=True):
+        rows[" ".join(t.split())] += int(n)
+    usual: dict[str, str] = {}
+    for word, _ in rows.most_common():
+        usual.setdefault(same_word(word), word)
+    words = [usual[same_word(t)] for t in texts]
+    if words == list(texts):
+        return s, ""
+    other = sorted((-n, t, w) for t, n, w in zip(texts, count, words, strict=True) if t != w)
+    told = [f"{t!r} is {w}" for _, t, w in other[:3]] + ["..."] * (len(other) > 3)
+    cells = np.array([*words, None], dtype=object)[codes]  # an empty cell has the code -1
+    return pd.Series(cells, index=s.index, name=s.name, dtype=s.dtype), f"text ({', '.join(told)})"
+
+
 def yes_no(s: pd.Series) -> np.ndarray | None:
     """Yes/No, true/false and booleans as 1/0 (missing stays missing); None for anything else."""
     if pd.api.types.is_bool_dtype(s):
@@ -939,8 +969,9 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     The second value maps each converted column to "date" (decimal years), "number", also with
     the words among them ("number (baseline is 0)"), "yes/no" (1/0), or, for a column with two
     other numbers, to what counts as 1 ("5.05 counts as 1, 4.25 as 0"), unless it counts
-    periods or names things. It also says which texts stand for no value ("'..' in gdp" is
-    "missing"). Names, categories and free text stay as they are.
+    periods or names things. It also says which cells stand for no value ("'..' in gdp" is
+    "missing"). Names, categories and free text stay as they are, but a word that is spelled
+    in several ways gets the usual one ("text ('OHIO' is Ohio)").
 
     Columns are added at the end: one clock for a year and a month column ("year + month"), a
     yes/no column for the date at which something starts in each unit ("first.treat = reached",
@@ -978,7 +1009,10 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             out[name] = x
             read_as[str(name)] = f"number ({', '.join(words)})" if words else "number"
         elif s.notna().any():
-            categories[str(name)] = s
+            out[name], spelled = one_spelling(s)
+            categories[str(name)] = out[name]
+            if spelled and out[name].nunique() < s.nunique():
+                read_as[str(name)] = spelled
             continue
         else:
             continue
@@ -1029,10 +1063,10 @@ def read_like(raw: object, s: pd.Series, how: str = "") -> object:
     """A value that somebody names for the column ``s``, as it stands in the table that was read.
 
     ``how`` is what :func:`typed_frame` says about the column. "2010-01-01" is 2010.0 in a
-    column of dates, "Yes" is 1, and where "2 counts as 1, 1 as 0", 2 is 1.
+    column of dates, "Yes" is 1, where "2 counts as 1, 1 as 0", 2 is 1, and OHIO is Ohio.
     """
     if not pd.api.types.is_numeric_dtype(s):
-        return raw
+        return next((v for v in s.dropna().unique() if same_word(v) == same_word(raw)), raw)
     word = str(raw).strip().lower()
     if how == "yes/no" and word in TRUE_WORDS | FALSE_WORDS:
         return float(word in TRUE_WORDS)

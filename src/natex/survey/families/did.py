@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import clock_parts, decimal_year_to_date
+from natex.data.parse import clock_parts, decimal_year_to_date, same_word
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.adoption import (
     Policy,
@@ -199,7 +199,7 @@ def _rows_of_unit(df: pd.DataFrame, units: list[str], name: str) -> dict[str, np
     """The rows of the unit with this name in every column that knows it; 36 is also 36.0."""
     found = {}
     for u in units:
-        same = df[u].astype(str) == str(name)
+        same = df[u].map(same_word) == same_word(name)
         if not same.any() and pd.api.types.is_numeric_dtype(df[u]):
             same = df[u] == pd.to_numeric(name, errors="coerce")
         if same.any():

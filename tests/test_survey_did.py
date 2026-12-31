@@ -56,6 +56,29 @@ def test_the_same_law_is_found_in_every_layout(columns, policy):
     assert k["ci_low"] < 3.0 < k["ci_high"] and k["p_value"] < 0.01
 
 
+@pytest.mark.parametrize("spell", [str.upper, "{} ".format], ids=["capitals", "blank"])
+def test_a_state_that_is_spelled_otherwise_later_stays_one_state(spell):
+    """Two files put together: "s01" until 2003 and "S01" or "s01 " from then on, when the law
+    starts, were two states, and "no column records a policy that some units took up"."""
+    d = panel()
+    later = d["year"] >= 2004
+    d["state"] = d["state"].where(~later, d["state"].map(spell))
+    r = run_family(d[["state", "year", "law", "wage"]], "did")
+    assert (r.status, r.key_numbers["date"]) == ("credible", "2004"), r.reason
+    r = run_family(d[["state", "year", "wage"]], "did", treated_unit=spell("s01"), t0=2004.0)
+    assert r.key_numbers["policy"] == "declared treatment", r.reason
+
+
+@pytest.mark.parametrize("mark", ["n.a.", "..", " "])
+def test_rows_without_the_name_of_their_state_are_no_state(mark):
+    """All rows with "n.a." for the state were one more state, partly under the law."""
+    d = panel()[["state", "year", "law", "wage"]]
+    lost = np.random.default_rng(0).random(len(d)) < 0.08
+    marked, empty = (run_family(d.assign(state=d["state"].mask(lost, cell)), "did")
+                     for cell in (mark, None))
+    assert empty.status == "credible" and marked.reason == empty.reason
+
+
 @pytest.mark.parametrize("clock, first", [
     (lambda year: (year - 1995) / 2, "clock 4.5"), (lambda year: year - 2004.0, "clock 0"),
     (lambda year: (year - 1995) / 20, "clock 0.45"), (lambda year: year + 0.5, "Jul 2004")],

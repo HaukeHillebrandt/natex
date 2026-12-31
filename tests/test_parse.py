@@ -554,6 +554,24 @@ def test_a_home_of_eight_people_is_an_answer():
     assert typed_frame(pd.DataFrame({"persons": people}))[0]["persons"].notna().all()
 
 
+def test_a_word_in_capitals_or_with_a_blank_is_the_same_word():
+    """People spell a state in several ways. Each was a state of its own."""
+    n = np.arange(420)
+    state = pd.Series(np.array(["Ohio", "New York", "Utah", "Iowa"])[n % 4])
+    spelled = state.where(n % 3 > 0, state.str.upper()).where(n % 5 > 0, state + " ")
+    spelled = spelled.where(n % 7 > 0, state.str.replace(" ", "  "))
+    df = pd.DataFrame({"state": spelled, "gene": np.array(["AA", "Aa", "aa"])[n % 3], "y": n / 7})
+    out, read_as = typed_frame(df)
+    assert out["state"].tolist() == state.tolist()
+    assert read_as == {
+        "state": "text ('IOWA' is Iowa, 'NEW YORK' is New York, 'OHIO' is Ohio, ...)"}
+    assert typed_frame(out)[1] == {}
+    levels = {"state = Iowa", "state = New York", "state = Ohio", "state = Utah",
+              "gene = AA", "gene = Aa", "gene = aa"}  # three genotypes
+    assert levels == {c for c in out if " = " in c}
+    assert levels == {v.key for v in build_table(df).variables if " = " in v.key}
+
+
 def test_signs_and_words_that_are_answers_stay():
     n = np.arange(120)
     df = pd.DataFrame({"test": np.where(n % 2, "+", "-"), "stars": np.array(["*", "**", "***"])[n % 3],

@@ -38,6 +38,7 @@ from natex.data.parse import (
     joined_clocks,
     name_words,
     one_is_later,
+    one_spelling,
     parse_dates,
     parse_numbers,
     plain_columns,
@@ -535,7 +536,9 @@ def build_table(
             continue
 
         # ---- text: categories, lists of categories, or free text / names ----
-        text = values.astype(str).str.strip()
+        values, _ = one_spelling(values)
+        df[col] = values.reindex(df.index)
+        text = values.astype(str)
         split = split_cells(text)
         if split is not None:
             _, rows = split
