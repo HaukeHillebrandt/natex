@@ -1,11 +1,11 @@
-"""General k-instrument 2SLS with sandwich errors (HC1, or by group) and Hansen J.
+"""General k-instrument 2SLS with Hansen J and Anderson-Rubin sets, by row or by group.
 
 Audit item 4: 2SLS is the ONLY estimator family — the papers' printed
 group-instrument form (Eq 5.14, W = T - mu) is inconsistent and is never
-implemented. Audit item 10: first-stage relevance is never assumed — the HC1
-Wald F of the instrument block (and the instruments' partial R^2 after
-controls) is always computed and a ``weak_instrument`` flag raised when
-F < 10 (a heuristic convention, not a Stock-Yogo critical value).
+implemented. Audit item 10: first-stage relevance is never assumed — the
+robust Wald F of the instrument block (and the instruments' partial R^2
+after controls) is always computed and a ``weak_instrument`` flag raised
+when F < 10 (a heuristic convention, not a Stock-Yogo critical value).
 
 Exclusion is untestable. The Hansen J statistic tests only the
 OVERIDENTIFYING restrictions given at least one valid instrument; it can
@@ -18,24 +18,29 @@ instruments are collapsed to an orthonormal basis (tau unchanged) with
 instrument block can never buy a structurally guaranteed J pass, an
 F deflated by k/k_eff, or a misparametrized AR set.
 
-Weak-IV-robust inference (audit section 3 adopted): ``ar_confidence_set``
-inverts the Anderson–Rubin test in closed form. With controls-plus-intercept
-partialled out of (y, T, Z) and P the projection onto the partialled
-instruments, the level-alpha set is {tau : r'Ar <= 0} for r = y~ - tau T~,
-A = P - c_k (I - P), c_k = k F_crit(k, n-q-k; 1-alpha)/(n-q-k) — a quadratic
-in tau whose four honest outcomes ("interval", "empty", "disjoint",
-"unbounded") are reported as found, never coerced to a finite interval.
-k = 1 is exactly Fieller; the set is bounded iff the homoskedastic
-first-stage F exceeds F_crit.
+One regression carries everything (:func:`grouped_fit`): the first stage and
+the reduced form are fitted together, their joint uncertainty is measured by
+leaving out one group of rows at a time, and the standard error, the F, the J
+and the Anderson-Rubin test and set all come from that one covariance. Rows
+that share one draw of the instrument (everybody in a county gets the county's
+rainfall) are not independent evidence, so ``iv_2sls(..., cluster=)`` takes the
+group of every row. Without it every row is a group of its own, and may
+scatter more or less than others.
 
-Rows that share one draw of the instrument (everybody in a county gets the
-county's rainfall) are not independent evidence. ``iv_2sls(..., cluster=)``
-takes the group of every row and rests everything on :func:`grouped_fit`: the
-first stage and the reduced form are fitted together, their joint uncertainty
-is measured by leaving out one group at a time, and the F, the J and the
-Anderson-Rubin test and set all come from that one covariance. The set is then
-found by testing effects along the whole line instead of solving the
-quadratic, with the same four outcomes.
+Weak-IV-robust inference (audit section 3 adopted): the Anderson-Rubin set
+holds every effect tau for which the instruments do not move y - tau T. It is
+found by testing effects along the whole line, and its four honest outcomes
+("interval", "empty", "disjoint", "unbounded") are reported as found, never
+coerced to a finite interval.
+
+``ar_confidence_set`` is its closed form when the noise is equal in all rows.
+With controls-plus-intercept partialled out of (y, T, Z) and P the projection
+onto the partialled instruments, the level-alpha set is {tau : r'Ar <= 0} for
+r = y~ - tau T~, A = P - c_k (I - P), c_k = k F_crit(k, n-q-k; 1-alpha)/(n-q-k),
+a quadratic in tau. k = 1 is exactly Fieller; the set is bounded iff the
+homoskedastic first-stage F exceeds F_crit. No estimate rests on it: where a
+fifth of the rows had the instrument and scattered three times as much, it
+held the true effect in 77% of tables instead of 95%.
 
 NaN policy (spec section 5 item 8): every underdetermined or degenerate path
 returns NaN estimates, never 0.0.
@@ -57,7 +62,7 @@ class IVEstimate:
     se: float
     ci: tuple[float, float]
     method: str  # "2sls"
-    first_stage_F: float  # HC1 Wald F of the instrument block in the first stage
+    first_stage_F: float  # robust Wald F of the instrument block in the first stage
     partial_r2: float  # first-stage partial R^2 of instruments after controls
     weak_instrument: bool  # first_stage_F < 10.0 (NaN F -> True)
     j_stat: float | None  # Hansen J; None when just-identified (effective k == 1)
@@ -141,45 +146,25 @@ def _effective_instruments(z_mat: np.ndarray, z_res: np.ndarray) -> tuple[int, n
     return r, u[:, :r]
 
 
+def explained(column: np.ndarray, left: np.ndarray) -> bool:
+    """Is ``left``, what the controls leave of a column, nothing but rounding?"""
+    return _effective_instruments(column[:, None], left[:, None])[0] == 0
+
+
 def _first_stage_diagnostics(
     t_vec: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray, group: np.ndarray | None = None
 ) -> tuple[float, float]:
     """Wald F that the k instrument coefficients are jointly zero in
-    T ~ [1, controls, instruments] (chi^2/k form), plus the instruments'
-    partial R^2 after the controls. HC1 for independent rows, by group
-    (:func:`grouped_fit`) when ``group`` gives the codes 0..G-1."""
-    n = t_vec.size
-    k = z_mat.shape[1]
-    w_mat = np.c_[cfull, z_mat]
-    if group is not None:
-        fit = grouped_fit(w_mat, t_vec[:, None], group, k)
-        f_stat = float("nan") if fit is None else float(fit.f(fit.wald(np.ones(1), False))[0])
-    else:
-        p = w_mat.shape[1]
-        wtw_inv = np.linalg.pinv(w_mat.T @ w_mat)
-        gamma = wtw_inv @ (w_mat.T @ t_vec)
-        u = t_vec - w_mat @ gamma
-        meat = w_mat.T @ (w_mat * (u**2)[:, None])
-        cov = wtw_inv @ meat @ wtw_inv * (n / max(n - p, 1))
-        g = gamma[-k:]
-        f_stat = float(g @ np.linalg.pinv(cov[-k:, -k:]) @ g) / k
-    t_res = _residualize(t_vec, cfull)
-    z_res = _residualize(z_mat, cfull)
-    sst = float(t_res @ t_res)
-    if sst <= 0:
-        return f_stat, float("nan")
-    resid = t_res - z_res @ np.linalg.lstsq(z_res, t_res, rcond=None)[0]
-    return f_stat, float(1.0 - (resid @ resid) / sst)
-
-
-def _hansen_j(e: np.ndarray, z_res: np.ndarray, k: int) -> tuple[float | None, float | None, int]:
-    """Hansen J with df = k - 1 (one endogenous regressor); None when k == 1."""
-    if k < 2:
-        return None, None, 0
-    m = z_res.T @ e
-    s_mat = z_res.T @ (z_res * (e**2)[:, None])
-    j = float(m @ np.linalg.pinv(s_mat) @ m)
-    return j, float(stats.chi2.sf(j, k - 1)), k - 1
+    T ~ [1, controls, instruments], plus the instruments' partial R^2 after
+    the controls. ``group`` is that of :func:`grouped_fit`."""
+    nan = float("nan")
+    left = _residualize(t_vec, cfull)
+    k, axes = _effective_instruments(z_mat, _residualize(z_mat, cfull))
+    if k == 0 or explained(t_vec, left):
+        return nan, nan
+    fit = grouped_fit(np.c_[cfull, axes], t_vec[:, None], group, k)
+    f_stat = nan if fit is None else float(fit.f(fit.wald(np.ones(1), False))[0])
+    return f_stat, float(((axes.T @ left) ** 2).sum() / (left @ left))
 
 
 def _ar_set_partialled(
@@ -242,7 +227,8 @@ def ar_confidence_set(
     controls: np.ndarray | None = None,
     alpha: float = 0.05,
 ) -> ARSet:
-    """Closed-form Anderson–Rubin/Fieller confidence set for the effect of T.
+    """Closed-form Anderson–Rubin/Fieller confidence set for the effect of T,
+    for rows with equal noise. ``iv_2sls`` gives the set without that condition.
 
     Intercept and ``controls`` are partialled out of (y, T, instruments);
     the level-alpha set inverts AR(tau) <= F_crit(k, n-q-k) with k the
@@ -340,13 +326,15 @@ class GroupedFit:
 
 
 def grouped_fit(
-    w_mat: np.ndarray, y_mat: np.ndarray, group: np.ndarray, k: int, absorbed: int = 0
+    w_mat: np.ndarray, y_mat: np.ndarray, group: np.ndarray | None, k: int, absorbed: int = 0
 ) -> GroupedFit | None:
     """OLS of every column of ``y_mat`` on ``w_mat`` when rows of one group move together.
 
     The first column of ``w_mat`` is the intercept, the last ``k`` are the
     instruments, whose coefficients are returned; ``group`` holds the codes
-    0..G-1. None when the coefficients are not determined.
+    0..G-1, or is None when every row is a draw of its own, whose noise may be
+    larger or smaller than that of others. None when the coefficients are not
+    determined.
 
     The covariance is the jackknife over groups: refit without each group in
     turn and see how far the coefficients move. The usual cluster formula (CR1)
@@ -367,6 +355,11 @@ def grouped_fit(
     per date, 8% of noise instruments passed at 5%.
     """
     n, p = w_mat.shape
+    if group is None:  # what the controls take out hardly hangs on one row, so they go first
+        others, group = w_mat[:, : p - k], np.arange(n)
+        w_mat = np.c_[np.ones(n), _residualize(w_mat[:, p - k :], others)]
+        y_mat = _residualize(y_mat, others)
+        p, absorbed = 1 + k, absorbed + p - k - 1
     size = int(group.max()) + 1 if n else 0
     if size <= p or n <= p + absorbed:
         return None
@@ -461,25 +454,31 @@ def _ar_set_grouped(fit: GroupedFit, tau: float, se: float, alpha: float) -> tup
 
 
 def _grouped_2sls(
-    y: np.ndarray, t: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray, group: np.ndarray,
+    y: np.ndarray, t: np.ndarray, cfull: np.ndarray, z_mat: np.ndarray, group: np.ndarray | None,
     absorbed: int, alpha: float, extras: dict,
 ) -> IVEstimate:
-    """2SLS, F, J and Anderson-Rubin from one jointly estimated first stage and reduced form."""
+    """2SLS, F, J and Anderson-Rubin from one jointly estimated first stage and reduced form.
+
+    The instruments ``z_mat`` are orthonormal and free of the controls ``cfull``.
+    """
     k = z_mat.shape[1]
+    t_left = _residualize(t, cfull)
+    for name, column, left in (("treatment", t, t_left), ("outcome", y, _residualize(y, cfull))):
+        if explained(column, left):
+            extras["reason"] = f"the {name} is constant or follows from the controls"
+            return _nan_estimate(k, y.size, extras)
     fit = grouped_fit(np.c_[cfull, z_mat], np.c_[y, t], group, k, absorbed)
     if fit is None:
-        extras["reason"] = "too few groups of rows for this many instruments and controls"
+        extras["reason"] = (f"too few {'rows' if group is None else 'groups of rows'} "
+                            "for this many instruments and controls")
         return _nan_estimate(k, y.size, extras)
-    z_res = _residualize(z_mat, cfull)
     b_y, b_t = fit.b.T
-    pull = z_res.T @ (z_res @ b_t)
-    strength = float(b_t @ pull)
-    t_res = _residualize(t, cfull)
-    if not strength > 0:
+    strength = float(b_t @ b_t)
+    if not strength > (y.size * np.finfo(float).eps) ** 2 * (t_left @ t_left):
         extras["reason"] = "the instruments do not move the treatment at all"
         return _nan_estimate(k, y.size, extras)
-    tau = float(b_y @ pull) / strength
-    se = fit.se(pull, np.array([1.0, -tau])) / strength
+    tau = float(b_y @ b_t) / strength
+    se = fit.se(b_t, np.array([1.0, -tau])) / strength
     reach = float(stats.t.ppf(1.0 - alpha / 2.0, fit.dof)) * se
     ar, smallest = _ar_set_grouped(fit, tau, se, alpha)
     first = float(fit.f(fit.wald(np.array([0.0, 1.0]), careful=False))[0])
@@ -493,7 +492,7 @@ def _grouped_2sls(
         ci=(tau - reach, tau + reach),
         method="2sls",
         first_stage_F=first,
-        partial_r2=strength / float(t_res @ t_res),
+        partial_r2=strength / float(t_left @ t_left),
         weak_instrument=not first >= _WEAK_F_THRESHOLD,
         # J is the smallest value any effect can reach: what the instruments disagree about
         j_stat=smallest if k > 1 else None,
@@ -503,7 +502,7 @@ def _grouped_2sls(
         ar_ci=ar.interval,
         ar_kind=ar.kind,
         ar_p=float(fit.p(fit.wald(np.array([1.0, 0.0])))[0]),
-        n_groups=fit.n_groups,
+        n_groups=None if group is None else fit.n_groups,
         extras=extras,
     )
 
@@ -517,16 +516,16 @@ def iv_2sls(
     cluster: np.ndarray | None = None,
     absorbed: int = 0,
 ) -> IVEstimate:
-    """HC1-sandwich 2SLS of ``y`` on ``T`` with ``instruments`` (n, k), k >= 1.
+    """2SLS of ``y`` on ``T`` with ``instruments`` (n, k), k >= 1.
 
     An intercept is added internally; ``controls`` (n, q) enter both the
-    structural equation and the instrument set. Rows with any non-finite
-    value in (y, T, instruments, controls) are dropped and counted in
-    ``extras["n_dropped"]``. ``cluster`` gives the group of every row; the
-    whole inference then counts groups, not rows (:func:`grouped_fit`), also
-    when every row is a group of its own (``np.arange(n)``), which makes the
-    Anderson-Rubin test robust to unequal variances. ``absorbed`` says how many
-    means were taken out of all columns before (only with ``cluster``).
+    structural equation and the instrument set. Rows with any non-finite value
+    in (y, T, instruments, controls) are dropped and counted in
+    ``extras["n_dropped"]``. ``cluster`` gives the group of every
+    row; the whole inference then counts groups (:func:`grouped_fit`), and rows
+    without it. Either way, some rows may scatter more than others.
+    ``absorbed`` says how many means were taken out of all columns before.
+    Without an estimate, ``extras["reason"]`` says why.
     """
     y = np.asarray(y, dtype=float).ravel()
     t_all = np.asarray(T, dtype=float).ravel()
@@ -550,76 +549,18 @@ def iv_2sls(
     if n_used < p + 3:
         extras["reason"] = "underdetermined: fewer than p + 3 finite rows"
         return _nan_estimate(k, n_used, extras)
-    ym, tm = y[finite], t_all[finite]
     cfull = np.c_[np.ones(n_used), c_all[finite]]
     z_mat = z_all[finite]
-    z_res = _residualize(z_mat, cfull)
-    k_eff, z_basis = _effective_instruments(z_mat, z_res)
+    k_eff, axes = _effective_instruments(z_mat, _residualize(z_mat, cfull))
     if k_eff == 0:
         extras["rank_deficient"] = True
         extras["k_effective"] = 0
         extras["reason"] = "instruments collinear with controls"
         return _nan_estimate(k_eff, n_used, extras)
-    if k_eff < k:
-        # Honest flagged degradation: swap in an orthonormal basis of the
-        # partialled instrument space (identical 2SLS projection, so tau is
-        # unchanged) and use k_eff wherever the nominal k appeared.
+    if k_eff < k:  # flagged; the projection, and hence tau, is that of all k
         extras["rank_deficient"] = True
         extras["k_effective"] = k_eff
-        z_mat = z_basis
-        z_res = z_basis
+    group = None
     if cluster is not None:
         group = np.unique(np.asarray(cluster)[finite], return_inverse=True)[1]
-        return _grouped_2sls(ym, tm, cfull, z_mat, group, absorbed, alpha, extras)
-    zfull = np.c_[cfull, z_mat]
-    x_mat = np.c_[cfull, tm]
-    if np.linalg.matrix_rank(zfull) < zfull.shape[1] or np.linalg.matrix_rank(x_mat) < p:
-        extras["rank_deficient"] = True
-    x_hat = zfull @ np.linalg.lstsq(zfull, x_mat, rcond=None)[0]
-    if np.linalg.matrix_rank(x_hat) < p:
-        # tau's column is in the null space of the projected design: unidentified.
-        extras["rank_deficient"] = True
-        return _nan_estimate(k, n_used, extras)
-    a_inv = np.linalg.pinv(x_hat.T @ x_mat)
-    beta = a_inv @ (x_hat.T @ ym)
-    e = ym - x_mat @ beta
-    meat = x_hat.T @ (x_hat * (e**2)[:, None])
-    cov = a_inv @ meat @ a_inv.T * (n_used / max(n_used - p, 1))
-    tau = float(beta[-1])
-    se = float(np.sqrt(max(cov[-1, -1], 0.0)))
-    zcrit = float(stats.norm.ppf(1.0 - alpha / 2.0))
-    f_stat, partial_r2 = _first_stage_diagnostics(tm, cfull, z_mat)
-    j_stat, j_p, j_df = _hansen_j(e, z_res, k_eff)
-    ar_ci: tuple[float, float] | None = None
-    ar_kind: str | None = None
-    ar_p = float("nan")
-    dof = n_used - cfull.shape[1] - k_eff
-    if dof >= 1:
-        y_t = _residualize(ym, cfull)
-        ar = _ar_set_partialled(y_t, _residualize(tm, cfull), z_res, dof, alpha)
-        moved = float(y_t @ z_res @ np.linalg.lstsq(z_res, y_t, rcond=None)[0])
-        left = float(y_t @ y_t) - moved
-        if left > 0:
-            ar_p = float(stats.f.sf((moved / k_eff) / (left / dof), k_eff, dof))
-        ar_kind = ar.kind
-        ar_ci = ar.interval
-        extras["ar_at_2sls"] = ar.ar_at_2sls
-        if ar.kind == "disjoint":
-            extras["ar_rays"] = ar.rays
-    return IVEstimate(
-        tau=tau,
-        se=se,
-        ci=(tau - zcrit * se, tau + zcrit * se),
-        method="2sls",
-        first_stage_F=f_stat,
-        partial_r2=partial_r2,
-        weak_instrument=bool(f_stat < _WEAK_F_THRESHOLD) if np.isfinite(f_stat) else True,
-        j_stat=j_stat,
-        j_p=j_p,
-        j_df=j_df,
-        n_used=n_used,
-        ar_ci=ar_ci,
-        ar_kind=ar_kind,
-        ar_p=ar_p,
-        extras=extras,
-    )
+    return _grouped_2sls(y[finite], t_all[finite], cfull, axes, group, absorbed, alpha, extras)
