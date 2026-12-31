@@ -46,6 +46,7 @@ _CALENDAR = set("""january february march april may june july august september o
     december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday
     friday saturday sunday mon tue tues wed thu thur thurs fri sat sun""".split())
 _BOOKKEEPING = {"error", "errors", "imputed", "interpolated", "outlier", "outliers"}
+_TREATED = ("treat", "expos", "interven", "reform", "program")
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,7 @@ class Policy:
     left_out: int = 0  # units with it from the start, or going back and forth
     slips: int = 0  # single cells that contradict the periods around them, left out as well
     ended: int = 0  # units in which it lasted only for a while, the time after it left out
-    follows: str | None = None  # a column with only two values that says the same
+    follows: str | None = None  # a column with only two values that decided, or could have
     together: tuple[str, ...] = ()  # other policies that start in the same units on the same dates
     trait: bool = False  # a lasting trait and a common date: nothing says it was for this group
     guessed: bool = False  # nothing in the table says that anything happened to anybody then
@@ -706,8 +707,15 @@ def _one_of_each(
 
 
 def _names_a_treatment(column: str) -> bool:
-    return any(w.startswith(("treat", "expos", "interven", "reform", "program"))
-               or w in ("policy", "law") for w in name_words(column))
+    return any(w.startswith(_TREATED) or w in ("policy", "law") for w in name_words(column))
+
+
+def _names_arms(x: pd.Series) -> bool:
+    """Does a column of two values only say who was treated, unlike New Jersey and Pennsylvania?"""
+    words = name_words(" ".join(map(str, x.dropna().unique())))
+    return _names_a_treatment(x.name) or any(
+        w.startswith((*_TREATED, "control", "placebo", "compar", "untreat", "unexpos"))
+        for w in words)
 
 
 def read_policies(
@@ -832,7 +840,7 @@ def read_policies(
     def add(name: str, column: str, unit: str, on: np.ndarray, left_out: int,
             shared: tuple[str, int] | None = None, trait: bool = False,
             guessed: bool = False) -> bool:
-        pairs = [u for u in units if u != unit and ids[u].max() == 1]
+        pairs = [u for u in units if u != unit and ids[u].max() == 1 and not _names_arms(df[u])]
         wrong, who = slips.get(column, np.zeros(t.size, dtype=bool)), ids[unit]
         on = np.where(wrong, np.nan, on)
         last = -_first(int(who.max()) + 1, who[on == 1], -t[on == 1])[who]

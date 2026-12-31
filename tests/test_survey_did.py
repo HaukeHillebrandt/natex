@@ -131,18 +131,47 @@ def test_a_group_that_a_text_column_names_is_called_by_its_name():
     assert k["ci_low"] < 3 < k["ci_high"]
 
 
+def _shops(rng: np.random.Generator, groups=("NJ", "PA"), waves=2, effect=4.0, shock=0.0):
+    """60 shops visited several times. One group gets a law halfway; ``shock`` is what else moves
+    all shops of a group from visit to visit."""
+    d = pd.DataFrame([(f"shop{i:02d}", groups[i >= 20], w) for i in range(60)
+                      for w in range(1992, 1992 + waves)], columns=["shop", "state", "wave"])
+    first = d["state"] == groups[0]
+    d["law"] = (first & (d["wave"] >= 1992 + waves // 2)).astype(int)
+    common = rng.normal(0, shock, (2, waves))[first.astype(int), d["wave"] - 1992]
+    return d.assign(staff=np.repeat(rng.normal(20, 3, 60), waves) + effect * d["law"] + common
+                    + rng.normal(0, 1.5, len(d)))
+
+
 def test_two_waves_of_shops():
-    """The textbook table: 60 shops, one state raises the minimum wage between two visits."""
-    rng = np.random.default_rng(1)
-    d = pd.DataFrame([(f"shop{i:02d}", "NJ" if i < 20 else "PA", w)
-                      for i in range(60) for w in (1992, 1993)], columns=["shop", "state", "wave"])
-    d["law"] = ((d["state"] == "NJ") & (d["wave"] == 1993)).astype(int)
-    d["staff"] = np.repeat(rng.normal(20, 3, 60), 2) + 4 * d["law"] + rng.normal(0, 1.5, 120)
+    """The textbook table: 60 shops, one state raises the minimum wage between two visits. The
+    number is right, but only two states decided: whatever else happened in one of them would
+    look the same, however many shops were visited."""
+    r = run_family(_shops(np.random.default_rng(1)), "did")
+    k = r.key_numbers
+    assert (r.status, k["policy"], k["group"]) == ("inconclusive", "law", "state = NJ"), r.reason
+    assert k["ci_low"] < 4.0 < k["ci_high"] and np.isnan(k["p_value"])
+    assert r.reason.startswith("Law switches on in state = NJ (1993). From 1993 on, the average of")
+    assert "counting every shop as independent" in r.reason and "only two groups" in r.reason
+
+
+@pytest.mark.parametrize("waves", [2, 6])
+def test_what_else_happens_in_one_of_two_states_is_not_the_law(waves):
+    """Without any effect every third such table was "credible", because the shops were counted
+    and not the states."""
+    for seed in range(6):
+        r = run_family(_shops(np.random.default_rng(seed), waves=waves, effect=0.0, shock=2.0),
+                       "did", seed=seed)
+        assert r.status == "inconclusive" and "two groups" in r.reason, r.reason
+
+
+def test_two_arms_are_not_two_places():
+    """A column that says who got the drug adds nothing to the policy: the patients count."""
+    d = _shops(np.random.default_rng(1), groups=("treatment", "control")).rename(
+        columns={"shop": "patient", "state": "arm", "law": "drug", "staff": "pressure"})
     r = run_family(d, "did")
     assert r.status == "credible", r.reason
-    assert r.key_numbers["ci_low"] < 4.0 < r.key_numbers["ci_high"]
-    # sixty shops, but only two states: that must be said
-    assert any("only two values" in c for c in r.diagnostics["caveats"])
+    assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (20, 40)
 
 
 def test_states_in_two_years_are_enough_for_a_test():

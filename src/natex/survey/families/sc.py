@@ -257,7 +257,9 @@ def run_sc(
         return FamilyResult("sc", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
     r, df = s.reading, df.assign(**s.reading.combined)
-    policies = [p for p in r.policies if not p.trait]  # mothers or not: nothing could be mixed
+    # two states, or mothers and others: nothing could be mixed
+    mixable = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
+    policies = [p for p in mixable if not p.trait] or mixable
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
