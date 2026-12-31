@@ -289,6 +289,20 @@ def test_two_corrected_numbers_are_no_treatment():
     assert [a.key for a in build_table(d, keep=["minwage"]).amounts] == ["minwage"]
 
 
+@pytest.mark.parametrize("name, read", [("stage", False), ("shops", True)])
+def test_numbers_that_may_stand_for_kinds_need_a_name_that_counts(name, read):
+    """Stages 1 to 7, in steps: stage 6 is not twice stage 3. Six shops are twice three."""
+    d = _fine(_wages(movers=0))
+    level = 1 + d["state"].str[1:].astype(int) % 7
+    d[name] = level + (d["year"] >= 1996 + level) * (1 + level % 2) * (level < 6)
+    assert set(d[name]) == set(range(1, 8))
+    table = build_table(d.drop(columns="minwage"))
+    assert bool(table.amounts) is read
+    assert [a.key for a in build_table(d, keep=[name]).amounts] == [name]  # somebody says so
+    r = _sweep(d.drop(columns="minwage"), designs=["dose"])
+    assert bool(r.asked) is read and any(n.startswith("nothing to test") for n in r.notes) is not read
+
+
 def test_people_and_firms_can_share_an_amount_that_is_no_law():
     d = _fine(_wages(units=16, movers=8)).rename(columns={"state": "chain", "minwage": "shops"})
     visits = d.loc[d.index.repeat(6)].reset_index(drop=True)

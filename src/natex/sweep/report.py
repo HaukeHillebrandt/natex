@@ -21,6 +21,7 @@ import numpy as np
 from natex.report.page import write_page
 from natex.sweep.figures import lead_figure, support_figure
 from natex.sweep.findings import GRADES, NONE, Finding, refuted
+from natex.sweep.per_unit import turning
 from natex.sweep.runner import SweepResult
 from natex.words import capitalized
 
@@ -182,7 +183,7 @@ def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
 
 def _account(r: SweepResult) -> list[str]:
     """What happened with one table: rules, notes, unused columns."""
-    out = [f"{c} follows a rule: it switches at {run} = "
+    out = [f"{c} follows a rule: it {turning(r.table, run, c, cuts)} at {run} = "
            f"{', '.join(r.table[run].show(x) for x in cuts)}"
            for (run, c), cuts in r.rules.items()]
     return out + r.notes + [f"{c}: not used, {why}" for c, why in r.table.skipped.items()]

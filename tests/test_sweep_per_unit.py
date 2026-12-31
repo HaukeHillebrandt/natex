@@ -88,6 +88,17 @@ def test_an_amount_behind_a_yes_or_no_column_is_not_lost():
         assert np.allclose(amounts[name].values, np.where(yes == 1, yes_, no)), name
 
 
+@pytest.mark.parametrize("name, values, amount", [
+    ("injtype", range(1, 9), False), ("injtype", range(3, 11), True), ("lessons", range(1, 9), True),
+    ("hours", [0, 1, 2], True), ("hours", [1, 2], True), ("hours", [0, 1], False),
+    ("status", range(4), False)])
+def test_one_more_of_a_kind_means_nothing(name, values, amount):
+    """1 to 8 say what was hurt, unless the name says that they count something."""
+    df = pd.DataFrame({name: np.resize(list(values), 240), "y": np.arange(240.0) ** 1.5})
+    v = next(v for v in build_table(df).variables if v.source == name)
+    assert bool(amounts_of(v)) is amount
+
+
 def test_numbers_for_kinds_are_no_amounts():
     """School tracks 1, 2 and 3 by score: track 3 is not three times track 1."""
     table = build_table(pd.DataFrame({
@@ -366,6 +377,58 @@ def test_an_answer_of_no_has_a_size_per_unit_too():
     assert f.effect.per_unit.interval[0] < 0 < f.effect.per_unit.interval[1]
     assert re.search(r"There grant goes from 0 to 5000, so every 1000 more could change the average of "
                      r"results by \N{MINUS SIGN}\S+ to \S+\.", f.sentence)
+
+
+@pytest.mark.parametrize("df, column, told, no", [
+    (_benefits(), "benefit", "benefit follows a rule: it changes its slope at earnings = 1200",
+     "it follows a rule along earnings and changes its slope at 1200, so it is no outcome"),
+    (_grants(), "grant", "grant = 5000 follows a rule: it switches at points = 60",
+     "it follows a rule along points and switches at 60, so it is no outcome")])
+def test_a_rule_bends_or_switches_in_every_account_of_it(df, column, told, no):
+    from natex.sweep.report import _account
+
+    out = _sweep(df, search=False, targets=[column], at=[(df.columns[0], 50, "a guess")])
+    assert _account(out)[0] == told
+    assert any(n.endswith(no) for n in out.notes), out.notes
+
+
+def _check(f, name):
+    return next(c for c in f.checks if c.name == name)
+
+
+def _aged(df, seed=5):
+    return df.assign(age=np.random.default_rng(seed).uniform(18, 65, len(df)).round())
+
+
+def test_the_treatment_is_not_held_fixed():
+    """Among people with the same benefit nothing is left of what the benefit does."""
+    f = _lead(_sweep(_aged(_benefits()), targets=["weeks"]), "weeks", "earnings")
+    held = _check(f, "other variables")
+    assert held.passed and held.detail == "remains when other variables are held fixed (1 tried)"
+    assert f.grade in ("strong", "moderate")
+
+
+def test_a_treatment_that_is_named_is_not_held_fixed():
+    df = _aged(_grants(n=2500))
+    rng = np.random.default_rng(3)  # not everybody gets the same
+    grant = (df["grant"] * rng.uniform(0.8, 1.2, len(df)) + rng.choice([0, 700], len(df))).round()
+    df = df.assign(grant=grant, results=df["results"] + 0.0008 * (grant - df["grant"]))
+    f = _lead(_sweep(df, at=[("points", 60, "grant")], search=False), "results")
+    held = _check(f, "other variables")
+    assert held.passed and held.detail == "remains when other variables are held fixed (1 tried)"
+
+
+def test_what_the_rule_gives_is_no_group_to_leave_out():
+    """From 60 points on people get one of two things, and nobody gets them below. Without those
+    who get the first one, there is hardly anybody left above."""
+    rng = np.random.default_rng(1)
+    points, sex = rng.uniform(0, 100, 1500).round(2), rng.choice(["f", "m"], 1500)
+    plan = np.select([points < 60, points < 80], ["none", "small"], "large")
+    df = pd.DataFrame({"points": points, "plan": plan, "sex": sex, "results": 20 + 0.05 * points + 4 * (
+        points >= 60) + rng.normal(0, 2.5, 1500)})
+    f = _lead(_sweep(df, targets=["results"]), "results")
+    assert "That is exactly where plan = none and plan = small switch." in f.sentence
+    assert _check(f, "no single group").detail == "remains without any one of 2 groups"  # f, m
 
 
 def test_an_amount_in_unequal_steps_switches_and_does_not_bend():

@@ -59,7 +59,7 @@ from natex.data.cells import find_cells, total_rows
 from natex.data.records import NOTE, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
-from natex.sweep.dose import by_shares, unit_of
+from natex.sweep.dose import by_shares, only_kinds, unit_of
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number
 
@@ -689,8 +689,9 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
     grids: dict[str, dict] = {t.key: {} for t in times}
     for v in numbers:
         left = [o for o in table.variables if o.source == v.source]
-        if v.kind != "numeric" or not left or any(o.law and o.level is not None for o in left):
-            continue  # set aside, or kinds of a rule
+        if v.kind != "numeric" or not left or any(o.law and o.level is not None for o in left) or (
+                v.key not in keep and only_kinds(v.key, raw(v))):
+            continue  # set aside, or kinds of something
         read = [unit_of(table, t.values, raw(v), named=v.key in keep, grids=grids[t.key])
                 for t in times]
         unit, t = next(((u, t) for (u, why), t in zip(read, times, strict=True) if why is None),

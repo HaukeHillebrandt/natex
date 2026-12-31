@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
+from natex.data import parse
 from natex.sweep.breaks import tail_p_value
 from natex.sweep.did import (
     ALONE,
@@ -56,6 +57,7 @@ CHANGE_IT = 3  # units that have to change an amount before anybody asks unpromp
 BATCH = 2e6  # numbers held in memory at once
 COMPUTED = 0.9999  # correlation from which on an outcome is the amount itself in other units
 ALONE_NO = "nobody is left who kept the old amount while others changed it"
+KINDS_ONLY = "its values look like numbers for kinds of something"
 
 
 # ---------------------------------------------------------------------------------------
@@ -85,12 +87,21 @@ class Grid:
                 np.maximum.reduceat(value, at), np.diff(np.r_[at, value.size]))
 
 
-def is_code(x: np.ndarray) -> bool:
+def is_code(x: np.ndarray, most: float = CODES) -> bool:
     """May the values be numbers for kinds of something: 0, 1, 2 or 1, 2, 3? A drinking age of 18,
-    19 or 21 is no such number."""
+    19 or 21 is no such number, and neither are more than ``most`` of them."""
     levels = np.unique(x[np.isfinite(x)])
-    return levels.size <= CODES and np.array_equal(
+    return levels.size <= most and np.array_equal(
         levels, np.arange(levels.size) + float(levels[:1].sum() == 1))
+
+
+def only_kinds(name: str, x: np.ndarray) -> bool:
+    """Do the numbers only tell kinds apart, so that one more of it is no more of anything? 1 to 8
+    for what was hurt, or 0 and 1 for no and yes. A name that says how many, such as hours or
+    lessons, settles it for all but the latter."""
+    levels = set(x[np.isfinite(x)].tolist())
+    return parse.is_code(name, x) or levels <= {0.0, 1.0} or (
+        is_code(x, len(levels)) and not parse._amounts(parse.name_words(name)))
 
 
 def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel: bool = True
@@ -128,7 +139,7 @@ def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel
         if np.unique(low).size < 3:
             return False, "it has two values only: that is a yes or no"
         if is_code(low):
-            return False, "its values look like numbers for kinds of something"
+            return False, KINDS_ONLY
         often = moved.sum() / again.sum()
         if often > RARELY:
             return False, (f"it changes in {often:.0%} of the periods, and an amount that somebody "
