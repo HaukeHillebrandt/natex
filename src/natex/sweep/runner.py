@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import plain_columns, read_value
+from natex.data.parse import date_in, plain_columns, read_value
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.breaks import SHARP, bin_series
@@ -463,8 +463,10 @@ def _cutoffs(df: pd.DataFrame, table: ColumnTable, at) -> list[tuple[str, float,
         if key not in table or table[key].kind == "binary":
             raise ValueError(f"no column to look for a cutoff in: {key!r}")
         v = table[key]
-        c = read_value(value, date=v.transform == "date")
-        out.append((v.key, float(np.log10(c)) if v.transform == "log10" else c, label))
+        dated = v.transform == "date"
+        c = read_value(value, date=dated)
+        c = date_in(v.values, c) if dated else float(np.log10(c)) if v.transform == "log10" else c
+        out.append((v.key, c, label))
     return out
 
 

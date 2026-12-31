@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from natex.data.parse import (
+    date_in,
     one_is_later,
     dates_to_decimal_years,
     decimal_year_to_date,
@@ -266,6 +267,32 @@ def test_a_date_stays_a_clock_once_it_is_a_decimal_year():
     out, _ = typed_frame(df)
     assert is_calendar_counter("Released", out["Released"].to_numpy())
     assert not is_calendar_counter("price", out["price"].to_numpy())
+
+
+@pytest.mark.parametrize("stamps", ["MS", "ME", "15th", "twelfths"])
+def test_a_month_begins_with_its_own_reading(stamps):
+    """July 2012 is 2012.5 to whoever writes it as a number, but 1 July is 2012.4973 in a table.
+
+    Taken literally, the reading of July lay before July. The last day of June does.
+    """
+    firsts = pd.Series(pd.date_range("2011-01-01", periods=24, freq="MS"))
+    exact, twelfths = dates_to_decimal_years(firsts), 2011 + np.arange(24) / 12
+    x = {"MS": exact, "ME": dates_to_decimal_years(firsts + pd.offsets.MonthEnd(1)),
+         "15th": dates_to_decimal_years(firsts + pd.Timedelta(days=14)),
+         "twelfths": twelfths.round(3)}[stamps]
+    ways = [exact, twelfths, twelfths.round(4)] + [twelfths.round(2)] * (stamps == "MS")
+    for named in ways:
+        first = [int((x < date_in(x, date)).sum()) for date in named]
+        assert first == list(range(24))
+
+
+def test_other_dates_are_taken_as_they_are():
+    months = dates_to_decimal_years(pd.Series(pd.date_range("2011-01-01", periods=24, freq="MS")))
+    days = dates_to_decimal_years(pd.Series(pd.date_range("2011-01-01", periods=700)))
+    weeks = days[::7]
+    for x, date in ((months, "2012-07-20"), (days, "2012-07-02"), (weeks, "2012-07-02"),
+                    (np.arange(2000.0, 2020.0), "2012-07-01"), (months[:1], "2012-07-02")):
+        assert date_in(x, read_value(date)) == read_value(date)
 
 
 _MONTHS = pd.Series(pd.date_range("2018-03-01", periods=30, freq="MS").repeat(4))

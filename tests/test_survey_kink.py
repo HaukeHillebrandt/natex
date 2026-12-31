@@ -97,6 +97,19 @@ def test_a_level_shift_at_the_named_date_is_found():
     assert "jump" in res.reason and "month 72" in res.reason
 
 
+def test_a_month_may_be_written_as_a_number():
+    """July 2012 is 2012.5 to many, but 1 July is 2012.4973 in the table. The reading of July
+    then counted as one before July, and a jump of five standard deviations was "no change"."""
+    month = pd.date_range("2010-01-01", periods=60, freq="MS")
+    t = np.arange(60)
+    for s in range(3):
+        y = 5 + 0.1 * t + 5.0 * (t >= 30) + np.random.default_rng(s).normal(size=60)
+        for july in (2012.5, "2012-07-01"):
+            res, _ = ask(table(month=month.strftime("%Y-%m-%d"), y=y), {"month": july}, s)
+            assert res.status == "credible" and "Jul 2012" in res.reason, res.reason
+            assert res.key_numbers["effect"] == pytest.approx(5.0, abs=1.5)
+
+
 def test_three_dates_in_one_series_are_told_apart():
     """Each date used to be tested as if the other two did not exist."""
     month = np.arange(240.0)

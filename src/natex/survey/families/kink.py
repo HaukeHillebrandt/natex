@@ -26,7 +26,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import is_calendar_counter
+from natex.data.parse import date_in, is_calendar_counter
 from natex.intake.analyst import IntakeReport
 from natex.kink import regression_kink
 from natex.kink.estimate import fieller
@@ -123,6 +123,14 @@ def typed_table(
         time = declared.time or (table.panel.time if table.panel is not None else "")
         table.panel = Panel(unit, time, int(table.units[unit].max()) + 1, 0)
     return table
+
+
+def as_dated(
+    table: ColumnTable, named: dict[str, tuple[str, float]]
+) -> dict[str, tuple[str, float]]:
+    """The named points, with dates as they stand in the table."""
+    return {key: (col, date_in(table[col].values, value) if table[col].transform == "date"
+                  else value) for key, (col, value) in named.items()}
 
 
 def on_scale(r: Variable, value: float) -> float:
@@ -754,6 +762,7 @@ def run_kink(
 
     axes = {col for col, _ in named.values()}
     table = typed_table(df, intake, declared, axes)
+    named = as_dated(table, named)
 
     def keys(names) -> list[str]:
         return list(dict.fromkeys(v.key for n in names for v in table.variables

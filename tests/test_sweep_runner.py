@@ -399,6 +399,16 @@ def test_only_a_date_that_somebody_named_is_called_named(seed):
     assert "That is the point named in advance: a law." in named.findings[0].sentence
 
 
+def test_a_date_written_as_a_number_begins_with_the_reading_of_that_month():
+    """July 2012 is 2012.5 to many, but 1 July is 2012.4973 in the table."""
+    month = pd.date_range("2010-01-01", periods=60, freq="MS")
+    y = 5.0 * (np.arange(60) >= 30) + np.random.default_rng(1).normal(size=60)
+    df = pd.DataFrame({"month": month.strftime("%Y-%m-%d"), "y": y})
+    tests = [sweep(df, rng=np.random.default_rng(0), search=False, designs=["its"],
+                   at=[("month", july, "a law")]).tests for july in (2012.5, "2012-07-01")]
+    pd.testing.assert_frame_equal(*tests)
+
+
 def test_a_table_typed_by_the_caller_is_used_as_it_is():
     """Whoever knows that a column is a clock can say so before the sweep."""
     rng = np.random.default_rng(0)

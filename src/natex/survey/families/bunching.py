@@ -25,7 +25,14 @@ from natex.estimate.bunching import ExcessMass, excess_mass
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import ALPHA, AUDIT18_CAVEAT, FamilyResult
-from natex.survey.families.kink import exact, in_words, named_points, on_scale, typed_table
+from natex.survey.families.kink import (
+    as_dated,
+    exact,
+    in_words,
+    named_points,
+    on_scale,
+    typed_table,
+)
 from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, format_number
 from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, count_tests
@@ -84,6 +91,7 @@ def run_bunching(
                             reason=f"no usable declared threshold ({'; '.join(skipped.values())})")
 
     typed, within, asked = typed_table(df, intake, declared, columns), declared.bunching_window, []
+    named = as_dated(typed, named)
     diagnostics["caveats"] += [AUDIT18_CAVEAT.format(col=c) for c in columns
                                if typed[c].kind == "time"]
     for col, value in named.values():

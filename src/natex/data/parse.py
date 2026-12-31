@@ -207,6 +207,22 @@ def decimal_year_to_date(x: float) -> pd.Timestamp:
     return first + pd.Timedelta(days=round(day))
 
 
+def date_in(x: np.ndarray, date: float) -> float:
+    """A date that somebody names, as it stands among the dates ``x`` of a table.
+
+    In a table of months or longer periods a month begins with its own reading. July 2012 is
+    2012.5 to whoever writes it as a number, but 1 July is 2012.4973: taken literally, the
+    reading of July would lie before July. All other dates stay as they are.
+    """
+    day, seen = decimal_year_to_date(date), np.unique(x[np.isfinite(x)])
+    if day.day > 4 or seen.size < 2 or np.median(np.diff(seen)) < 0.05:
+        return date
+    first = float(dates_to_decimal_years(pd.Series([day.replace(day=1)]))[0])
+    start = min(first, day.year + (day.month - 1) / 12) - 5e-4  # February may be 2005.083
+    inside = seen[(seen >= start) & (seen < date)]
+    return float(inside[0]) if inside.size else date
+
+
 def _words(name: str) -> list[str]:
     """The words of a column name in lower case: "timeToTreat" and "timetotreat" are three."""
     words = []
