@@ -87,16 +87,21 @@ def determined(
         rows = np.flatnonzero(ok & (unit >= 0))
         ok = np.zeros(x.size, dtype=bool)
         ok[rows[np.unique(unit[rows], return_index=True)[1]]] = True
-    x, y, n = x[ok], y[ok], int(ok.sum())
-    at = int((x < c).sum()) - 1
+    x, y = x[ok], y[ok]
+    order = np.lexsort((y, x))
+    x, y = x[order], y[order]
+    start = np.flatnonzero(np.diff(x, prepend=-np.inf) > 0)
+    mixed = np.maximum.reduceat(y, start) > np.minimum.reduceat(y, start) if start.size else start
+    repeated = int((np.diff(np.r_[start, x.size]) > 1).sum())
+    # each pair once: a value repeated for every row of a school is no news
+    once = np.r_[True, (np.diff(x) != 0) | (np.diff(y) != 0)] if x.size else order
+    x, y = x[once], y[once]
+    n, at = x.size, int((x < c).sum()) - 1
     if n < 20 or not 0 <= at < n - 1:
         return False
-    order = np.lexsort((y, x))
-    start = np.flatnonzero(np.diff(x[order], prepend=-np.inf) > 0)
-    mixed = np.maximum.reduceat(y[order], start) > np.minimum.reduceat(y[order], start)
-    if mixed.sum() > 0.05 * (np.diff(np.r_[start, n]) > 1).sum():  # more than rounding at an edge
-        order = np.lexsort((np.arange(n) * 0.618034 % 1, x))  # rows with one value show the noise
-    x, y = x[order], y[order]
+    if mixed.sum() > 0.05 * repeated:  # more than rounding at an edge: the ties show the noise
+        order = np.lexsort((np.arange(n) * 0.618034 % 1, x))
+        x, y = x[order], y[order]
     rank = np.unique(y, return_inverse=True)[1].astype(float)
     near, far = (np.abs(rank[k:] - rank[:-k]) for k in (1, 5))
     change, gap = np.abs(np.diff(y)), np.diff(x)

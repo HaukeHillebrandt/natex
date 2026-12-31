@@ -91,7 +91,12 @@ ten rows, and a row that was copied is still one row. The unit is the declared o
 column of names or codes that the treatment follows. Clinics that merely differ in how often
 they treat are respected to the degree to which their patients are alike, wherever a
 neighbourhood would hold a few clinics only; so are larger units around smaller ones, like
-the villages of households.
+the villages of households. When no column names the units, rows that share a value far more
+often than chance lets them count as one: pupils described by the poverty of their school.
+A rule may be followed row by row by units that cross the cutoff over the years. When rows are
+counted, each stays where it was in its year, because the average of a unit hides the year in
+which it got over the cutoff; the counts are divided by how strongly the rows of a unit stick
+together.
 
 **Correction.** All places that were tested, in all configurations, enter one correction
 (Benjamini-Hochberg, 5%). The p-value of a place comes from its rank among the drawn tables
@@ -166,6 +171,9 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | the same column shifted by 0.5 or 1 standard deviation, noticed | 26%, 76% | 78%, 99% |
 | honest rows accused of choosing their side | 2 to 13% | 2 to 7% |
 | half of the rows within a tenth of the range moved across, noticed | 68% | 100% |
+
+In panels of 200 firms over five years, 4 to 11% of the honest tables are accused and 85 to
+100% of those with moved rows are noticed; with 500 firms and more it is 3 to 8% and all.
 
 A table of 600 rows takes about a second, one of 100,000 rows with 48 configurations about a
 minute.
