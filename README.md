@@ -527,7 +527,7 @@ the timing; details are in the linked status files.
 ```bash
 uv sync --extra dev
 uv run ruff check src tests
-uv run pytest -q            # excludes backtests by default
+uv run pytest -q -n auto    # on all cores; excludes backtests by default
 ```
 
 ## License
