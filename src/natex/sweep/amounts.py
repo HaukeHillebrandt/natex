@@ -322,8 +322,11 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
     if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "
                      "change is.")
-    seen = np.unique(ids[known & np.all([np.isfinite(x.values) for x in (r, amount, v)],
-                                        axis=0)]).size
+    there = known & np.all([np.isfinite(x.values) for x in (r, amount, v)], axis=0)
+    seen, last = np.unique(ids[there]).size, e.trajectories["time"][-1]
+    if last < r.values[there].max():
+        sentence += (f" After {r.show(float(last))} no {one.partition(' ')[2]} was left that had kept "
+                     f"its {amount.key}, so what came later is not used.")
     sentence += _left_out(seen - n, seen, many, "no before and after can be compared there")
     return Finding(
         t, eff, checks, grade_of(checks, comparison=True),

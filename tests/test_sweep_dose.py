@@ -469,6 +469,16 @@ def test_an_answer_of_no_says_how_large_it_could_be():
     assert f.grade == "weak" and "As an answer about cause and effect" in f.assumption
 
 
+def test_a_step_that_all_take_together_is_said_to_end_the_comparison():
+    """A federal minimum wage of 2002 binds everybody. Who reads the answer has to know that all it
+    says comes from the years before."""
+    d = _wages(units=40, movers=18, seed=3)
+    d.loc[d["year"] >= 2002, "minwage"] += 1
+    said = "After 2001 no state was left that had kept its minwage, so what came later is not used."
+    assert said in _told(d)[0].sentence
+    assert "was left that had kept" not in _told(_wages(seed=3))[0].sentence
+
+
 def test_a_unit_without_a_name_is_called_a_unit():
     d = _wages().rename(columns={"state": "fcode"})
     f, _ = _told(d, groups=["minwage"])
