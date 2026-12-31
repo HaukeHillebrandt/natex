@@ -352,7 +352,7 @@ def claims(rng, bend_in_benefit, noise=1.0):
 def test_a_policy_that_does_not_change_there_is_not_the_cause():
     res, _ = ask(claims(np.random.default_rng(8), 0.0), {"wage": 60.0}, treatment="benefit")
     assert res.status == "null", res.reason
-    assert "policy column benefit does not change" in res.reason
+    assert "at that point the policy column benefit shows no clear change" in res.reason
 
 
 def test_bend_in_the_outcome_over_bend_in_the_policy():
@@ -406,6 +406,37 @@ def test_the_effect_of_one_unit_of_a_policy_along_skewed_wages():
             assert k["effect_per_unit_of_policy"] == pytest.approx(slope / k["policy_bend"])
             said.append(k["per_unit_ci_low"] < 4 / 1500 < k["per_unit_ci_high"])
     assert len(said) >= 8 and np.mean(said) >= 0.9
+
+
+def test_a_dose_that_rises_and_falls_smoothly_is_no_policy_that_bends():
+    """The top of the hump is where the dose is highest, not where a rule changes. It used to
+    count as one in 6 of these 12 tables."""
+    said, changed = [], []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        score = rng.uniform(0, 100, 1200)
+        dose = np.exp(-((score - 50) / 20) ** 2 / 2) + rng.normal(0, 0.6, 1200)
+        res, _ = ask(table(score=score, dose=dose, y=2 * dose + rng.normal(0, 0.5, 1200)),
+                     {"score": 50.0}, seed, treatment="dose")
+        said.append(res.diagnostics["per_cutoff"]["score"]["policy"])
+        changed += [t["verdict"] for t in res.diagnostics["tests"] if t["changed"]]
+        assert res.status != "credible", res.reason
+    assert sum("bends (slope" in s for s in said) <= 1, said
+    assert sum("hardly more than elsewhere" in s for s in said) >= 4, said
+    assert "inconclusive" in changed  # it may be an effect of the dose, which nobody can tell here
+
+
+def test_a_bend_where_a_policy_bends_needs_less_than_one_that_somebody_points_at():
+    """A cap on the benefit was not put where the curve of an outcome is sharpest. That such a bend
+    had to be three times as large as the changes of the trend elsewhere left 9 in 10 of these
+    tables open. Without the benefit in the table nothing says why it should be at 2,500."""
+    tables = [benefit_rule(np.random.default_rng(seed)).drop(columns="total_paid")
+              for seed in range(12)]
+    verdicts = [ask(df, {"wage": 2500.0}, seed)[0].status for seed, df in enumerate(tables)]
+    assert verdicts.count("credible") >= 6, verdicts
+    alone = [ask(df.drop(columns="benefit"), {"wage": 2500.0}, seed)[0].status
+             for seed, df in enumerate(tables)]
+    assert alone.count("credible") <= 3, alone
 
 
 @pytest.mark.parametrize("declared", [

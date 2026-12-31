@@ -56,6 +56,7 @@ from natex.sweep.did import (
     two_periods,
 )
 from natex.sweep.local import (
+    LocalFit,
     Placebo,
     drop_groups,
     held_out_check,
@@ -82,11 +83,14 @@ NAMED = {
 }
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
-# A curve bends everywhere a little, and at the top of a smooth hump two to three times as much
-# as on its sides: at 19 in 20 other points the trend may change by this share of a bend at most.
-# Of smooth curves tested at their sharpest point 1 in 35 passes, of bends 3 in 4 (with p_sharp
-# up to 0.1 as the condition it was 1 in 7 and 2 in 3)
-ELSEWHERE = 1 / 3
+# A curve bends everywhere a little. At 19 in 20 other points the trend may change by this share
+# of a bend at most, and by less where it turns round, as the top of every smooth hump is its
+# sharpest point. Of smooth curves tested at their sharpest point 1 in 1,000 passes (1 in 35 with
+# one third for all). Clear bends pass in 97 of 100 cases, clear turns in 75
+ELSEWHERE, TURNING = 1 / 3, 1 / 5
+# Where a policy bends nobody picked the place by looking at the outcome. Curves that have nothing
+# to do with it are rarely sharpest there: of these 1 in 60 passes at one half, of bends 2 in 3
+KNOWN = 1 / 2
 
 
 @dataclass(frozen=True)
@@ -441,24 +445,31 @@ def _placebo(p: float, k: int, what: str, best: float) -> Check:
     )
 
 
-def _bends_most(fake: Placebo, what: str) -> Check:
+def most_elsewhere(fit: LocalFit | Effect, rule: bool = False) -> float:
+    """How much the trend may change at other points, as a share of this bend."""
+    flatter = min(abs(fit.left), abs(fit.right))
+    turns = fit.left * fit.right < 0 and flatter > 0.15 * abs(fit.estimate)  # neither side is flat
+    return KNOWN if rule else TURNING if turns else ELSEWHERE
+
+
+def _bends_most(fake: Placebo, what: str, most: float) -> Check:
     """Does the trend change here far more than anywhere else? Otherwise it is a curve."""
     k, share = fake.effects.size, fake.share
     much = f"{share:.0%} of this" if share < 1 else "more than this"
+    where = "around the turn of a smooth curve" if most == TURNING else "along smooth curves"
     return replace(_verdict(
-        f"placebo {what}", share, share <= ELSEWHERE,
+        f"placebo {what}", share, share <= most,
         f"at 95% of {k} other {what} the trend changes by less than {share:.0%} of this",
-        f"among {k} other {what} are some where the trend changes by {much}, as it does along "
-        "smooth curves",
+        f"among {k} other {what} are some where the trend changes by {much}, as it does {where}",
         f"too few other {what} on both sides to see whether the trend changes as much there",
     ), decisive=True)
 
 
-def _abrupt(t: Test, fake: Placebo, timed: bool) -> list[Check]:
+def _abrupt(t: Test, fit: LocalFit, fake: Placebo, timed: bool, rule: bool = False) -> list[Check]:
     """Is this an event at that point, or how the curve runs anyway?"""
     what = "dates" if timed else "cutoffs"
     if t.kind == "kink":
-        return [_bends_most(fake, what)]
+        return [_bends_most(fake, what, most_elsewhere(fit, rule))]
     k = fake.effects.size
     return [_sharp(t, timed), _placebo(fake.p_value, k, what, 1 / (k + 1))]
 
@@ -515,8 +526,14 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
 # ---------------------------------------------------------------------------------------
 
 
-def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding:
-    """Measure, check, grade and describe one test result."""
+def examine(
+    table: ColumnTable, test: Test, rng: np.random.Generator, *, rule: bool = False,
+) -> Finding:
+    """Measure, check, grade and describe one test result.
+
+    ``rule`` says that a policy is known to change at the cutoff, so that nobody had to look at
+    the outcome to find that place. Another outcome that changes there is no such reason.
+    """
     r = table[test.running]
     if test.design == "policy":
         return _policy(table, test, r, rng)
@@ -528,10 +545,12 @@ def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding
         return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
         return _count(table, test, r)
-    return _along(table, test, r, rng)
+    return _along(table, test, r, rng, rule)
 
 
-def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+def _along(
+    table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator, rule: bool,
+) -> Finding:
     """Discontinuity or kink along a measured variable or along time."""
     v = table.along(r.key, t.target, break_at=(t.cutoff, t.kind))
     timed = r.kind == "time" and not tells_age(r.key)  # those born before and after are people
@@ -558,8 +577,9 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
-    checks = [
-        *_abrupt(t, fake, timed), _window(width.estimates, width.stable),
+    checks = [  # a policy that starts at a date is often the answer to a peak
+        *_abrupt(t, fit, fake, timed, rule and not timed),
+        _window(width.estimates, width.stable),
         _held_out(held.confirmed, held.n_halves, held.effect),
     ]
     if not alone:
@@ -828,7 +848,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     checks = [
-        *_abrupt(t, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
+        *_abrupt(t, fit, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)

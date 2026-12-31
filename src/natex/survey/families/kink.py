@@ -42,8 +42,8 @@ from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep.breaks import scan_breaks
 from natex.sweep.columns import ColumnTable, Panel, Variable, build_table, format_number
 from natex.sweep.designs import Job, Test, benjamini_hochberg, relations, run_job
-from natex.sweep.findings import Effect, Finding, examine
-from natex.sweep.local import LocalFit, local_fit, measure, with_control
+from natex.sweep.findings import Effect, Finding, examine, most_elsewhere
+from natex.sweep.local import LocalFit, local_fit, measure, placebo_cutoffs, with_control
 from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
 from natex.words import exact_number
@@ -266,12 +266,15 @@ class _Policy:
     left: float  # level (jump) or slope (kink) on either side
     right: float
     se: float  # of their difference: 0 for an exact rule
+    curve: bool = False  # it bends, but no more than a smooth curve might
 
     @property
     def words(self) -> str:
         rule = " follows a rule that" if self.exact else ""
+        if self.curve:
+            return f"{self.column} bends hardly more than elsewhere, as smooth curves do"
         if self.kind is None:
-            return f"{self.column}{rule} does not change"
+            return f"{self.column}{rule} {'does not change' if self.exact else 'shows no clear change'}"
         what, of = ("steps", "level") if self.kind == "jump" else ("bends", "slope")
         return (f"{self.column}{rule} {what} ({of} {format_number(self.left)} to "
                 f"{format_number(self.right)})")
@@ -323,13 +326,17 @@ def _change_in(point: _Point, v: Variable, rng: np.random.Generator) -> _Policy 
     else:
         bend = local_fit(x, p, c, "kink")
         kind = "kink" if abs(bend.estimate) * bend.bandwidth > slack else None
+    curve, dust = False, 0.0
     if slack is None:
-        fit, dust = measure(x, p, c, kind or "kink", rng, unit=point.together(v.key)), 0.0
+        fit = measure(x, p, c, kind or "kink", rng, unit=point.together(v.key))
+        if kind == "kink":
+            share = placebo_cutoffs(x, p, c, "kink", fit.bandwidth).share
+            curve = not share <= most_elsewhere(fit)
     else:
         fit = replace(local_fit(x, p, c, kind or "kink"), se=0.0)
         dust = slack / (1.0 if kind == "jump" else fit.bandwidth)
     left, right = (0.0 if abs(e) <= dust else e for e in (fit.left, fit.right))
-    return _Policy(v.key, slack is not None, kind, left, right, fit.se)
+    return _Policy(v.key, slack is not None, None if curve else kind, left, right, fit.se, curve)
 
 
 def _first_stage(
@@ -501,7 +508,9 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
     """(verdict, reason) for a change that is there: does it belong to the named point?"""
     point, t, f, width, policy = a.point, a.test, a.finding, a.size.bandwidth, a.point.policy
     if policy is not None and policy.kind is None:
-        return "null", f"but the policy column {policy.words} there, so this is not its effect"
+        return "inconclusive" if policy.curve else "null", (
+            f"but at that point the policy column {policy.words}, so "
+            f"{'this is not' if policy.exact else 'nothing says that this is'} its effect")
     better = None if t.design == "did" else _elsewhere(point, t, rng)
     if better is not None:
         return "null", f"but {better}"
@@ -676,7 +685,8 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
                 f"but only the {MOST} clearest changes at a point are examined", changed=True)
     if clearer < MOST:
         try:
-            f = examine(point.fair(t), t, rng)
+            f = examine(point.fair(t), t, rng,
+                        rule=point.policy is not None and point.policy.kind == "kink")
             if np.isfinite(f.effect.estimate):
                 a.finding, a.size = f, f.effect
                 a.verdict, a.why = _judge(a, rng)
