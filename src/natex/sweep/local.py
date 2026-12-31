@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy import stats
 
-from natex.sweep.breaks import bin_series, row_scanner, spline_basis
+from natex.sweep.breaks import autocorrelation, bin_series, row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10  # rows
@@ -124,6 +124,11 @@ def leave_one_out(
     With 14 rows on one side of a cutoff and 600 on the other, the error of a jump is that of
     the 14. So the side with fewer observations gives the degrees of freedom. ``least`` holds
     the errors that averages have at least (see ``_at_least``).
+
+    Without ``u`` the rows are the periods of a series. If its noise hardly changes from one to
+    the next, the period of a break decides nearly alone how large the break is. Then its own
+    residual is next to zero, which is no sign of certainty. So the more a period decides alone,
+    the more its error is at least that of all the others.
     """
     n, p = X.shape
     Xw = X * w[:, None]
@@ -147,7 +152,9 @@ def leave_one_out(
             return leave_one_out(
                 X[first], X[first] @ beta + mean, w[first] * size, u[first], least=least)
     pull = Xw @ inverse
-    own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 0.05, None)[:, None]
+    alone = np.clip(np.einsum("ij,ij->i", pull, X), 0.0, 1.0)[:, None]  # 1: nobody else decides
+    own = np.maximum(1.0 - alone, 0.05)  # an average can be met exactly: ``least`` is its error
+    usual = np.sqrt((rest**2).sum(axis=0) / (n - p))
     if shares:
         share = X @ beta
         for side in sides:
@@ -156,6 +163,8 @@ def leave_one_out(
             share[side] = np.clip(share[side], edge, 1.0 - edge)
         rest = np.sqrt(share * (1.0 - share) * own)
     rest = rest * np.sqrt(larger) / own
+    if u is None:
+        rest = np.where(rest < 0, -1.0, 1.0) * np.maximum(np.abs(rest), alone * usual)
     if least is not None:
         for side in sides:
             rest[side] = _at_least(rest[side], least[side], w[side])
@@ -224,6 +233,17 @@ def _ar(v: np.ndarray, rho: float) -> np.ndarray:
     out[1:] -= rho * v[:-1]
     out[0] *= np.sqrt(1.0 - rho**2)
     return out
+
+
+def left_over(X: np.ndarray, y: np.ndarray, weight: np.ndarray) -> float:
+    """Autocorrelation of what the model of a size leaves over, for the error of that size.
+
+    The scan picks its value together with a curve, and what one period shares with the next
+    can be taken for either. So the pick is often too low, and an interval too narrow with it.
+    """
+    r = np.sqrt(weight / weight.mean())
+    A, v = X * r[:, None], y * r
+    return autocorrelation(v - A @ np.linalg.lstsq(A, v, rcond=None)[0], X.shape[1])
 
 
 def _estimate(x, y, c, kind, h, degree, unit=None, weight=None, rho=0.0):
@@ -337,7 +357,14 @@ def measure(
     ok = np.isfinite(x) & np.isfinite(y)
     if serial:
         b = bin_series(x[ok], split=c)
-        fit = local_fit(b.center, b.mean(y[ok]), c, kind, weight=b.count, rho=rho)
+        ybar = b.mean(y[ok])
+        fit = local_fit(b.center, ybar, c, kind, weight=b.count, rho=rho)
+        if kind == "jump" and np.isfinite(fit.estimate):  # the same window, an honest error
+            u = (b.center - c) / fit.bandwidth
+            m = np.abs(u) < 1
+            own = left_over(_design(u[m], kind, 1)[0], ybar[m], b.count[m])
+            fit = local_fit(b.center, ybar, c, kind, bandwidth=fit.bandwidth, weight=b.count,
+                            rho=own)
     else:
         fit = local_fit(x, y, c, kind, unit=unit)
     if kind == "jump" or not np.isfinite(fit.estimate):
@@ -510,14 +537,18 @@ def width_check(
 @dataclass(frozen=True)
 class LeaveOut:
     smallest: float  # effect closest to zero (or of the wrong sign) after dropping one group
-    worst: tuple[str, str] | None
+    worst: tuple[str, str] | None  # NaN in ``smallest``: without it nothing is left to compare
     stable: bool
     n_checked: int
 
 
+ITSELF = "(the group itself)"  # among the groups that it is compared with
+QUICK = 1.5e6  # rows × groups left out: about half a second
+
+
 def leave_one_group_out(
     x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float,
-    categories: dict[str, np.ndarray], *, max_groups: int = 8,
+    categories: dict[str, np.ndarray],
 ) -> LeaveOut:
     """Drop each large category in turn: does one group carry the whole effect?"""
 
@@ -526,30 +557,42 @@ def leave_one_group_out(
         return float("nan") if fit is None else float(fit[0])
 
     near = np.isfinite(x) & np.isfinite(y) & (np.abs(x - c) < h)
-    return drop_groups(effect, near, categories, max_groups=max_groups)
+    return drop_groups(effect, near, categories)
 
 
-def drop_groups(
-    effect, near: np.ndarray, categories: dict[str, np.ndarray], *, max_groups: int = 8
-) -> LeaveOut:
-    """Re-estimate ``effect(row mask)`` without each category that is common among ``near``."""
+def drop_groups(effect, near: np.ndarray, categories: dict[str, np.ndarray]) -> LeaveOut:
+    """Re-estimate ``effect(row mask)`` without each category with five rows or more in ``near``,
+    the largest ones first. In a very large table only eight per column are tried.
+
+    Without some categories there is no estimate at all. Most of them are one side of the
+    comparison under another name, which says nothing. But one of several groups that a group is
+    compared with (their column has the label ``ITSELF``) then makes the whole comparison.
+    """
+    nan = float("nan")
     ref = effect(np.ones(near.size, dtype=bool))
     if not np.isfinite(ref) or ref == 0:
-        return LeaveOut(float("nan"), None, False, 0)
-    worst, small, checked = None, ref, 0
+        return LeaveOut(nan, None, False, 0)
+    worst, small, checked, alone = None, ref, 0, None
     for name, cat in categories.items():
         text = np.array([str(v) for v in cat])
         levels, counts = np.unique(text[near], return_counts=True)
-        big = [(k, lv) for k, lv in zip(counts, levels) if k >= max(5, 0.03 * near.sum())]
         if levels.size < 2:
             continue
-        for _, lv in sorted(big, reverse=True)[:max_groups]:
+        big = sorted(((k, lv) for k, lv in zip(counts, levels) if k >= 5), reverse=True)
+        for _, lv in big[:int(np.clip(QUICK / near.size, 8, 200))]:
+            if lv == ITSELF:
+                continue
             without = effect(text != lv)
             if not np.isfinite(without):
+                alone = (name, str(lv)) if ITSELF in levels else alone
+                if ITSELF in levels and levels.size > 2:
+                    return LeaveOut(nan, alone, False, checked + 1)
                 continue
             checked += 1
             if without / ref < small / ref:
                 small, worst = without, (name, str(lv))
+    if not checked:
+        return LeaveOut(nan, alone, False, 0)
     return LeaveOut(small, worst, bool(small / ref > 0.4), checked)
 
 

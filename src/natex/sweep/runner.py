@@ -161,7 +161,7 @@ class SweepResult:
         return {
             "headline": f.headline, "clear": f.test.clear, "grade": f.grade,
             "sentence": f.sentence,
-            "assumption": f.assumption, "also": f.also, "test": asdict(f.test),
+            "assumption": f.assumption, "also": f.also, "test": f.test.row(),
             "effect": asdict(f.effect), "checks": [asdict(c) for c in f.checks],
         }
 
@@ -575,7 +575,8 @@ def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
         if m is not None and m.p_value <= 0.01 / len(columns)]
     if not found and t.group is None:  # too few rows near the date: look at the whole course
         found = [(m.p_value, k, m) for k in columns for m in [
-            apart(r.values, v.values, table.labels(k), t.cutoff, t.kind, rho=t.rho)]
+            apart(r.values, v.values, table.labels(k), t.cutoff, t.kind, rho=t.rho,
+                  panel=table.periods(r.key))]
             if m is not None and m.p_value <= 0.05 / len(columns)]
     if not found:
         return None
@@ -945,7 +946,7 @@ def sweep(
     events += quiet
     findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
                                max_findings, notes, targets)
-    tests = pd.DataFrame([{**asdict(t), "stage": stage} for stage, group in
+    tests = pd.DataFrame([{**t.row(), "stage": stage} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
                            ("search", searched),
                            ("linked", linked))

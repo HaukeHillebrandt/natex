@@ -232,9 +232,19 @@ inside each period only if they are independent: a good year of a state lifts al
 then only the ups and downs of the gap itself tell. The places decide which it is: if their
 averages scatter more than their rows explain (or less, as when the same people come back), the
 rows are not used. None of 19 is no proof where one or two are expected, so a share is given at
-least the variance of the share that the group would have, had it moved like the others. For `policy` the effect is an average over the
-units that switch, each compared with units that had not switched, and the p-value counts how
-often a random assignment of the same dates to units gives an effect as large. For `waves` it is
+least the variance of the share that the group would have, had it moved like the others.
+Both groups have to be there at the same time. In a panel, periods without one of them are left out.
+Rows with dates of their own can be put together, so a time at which one group has none joins the
+nearest one, never across a date that was asked for, and rows with nobody of the other group at
+about the same time are left out. Where all things grow, rows of 2019 and of 2021 differ for that
+reason alone: what everybody gained or lost within a period is taken off first. The finding says
+how many rows were left out if they are more than 3%.
+
+For `policy` the effect is an average over the units that switch, each compared with units that had
+not switched, and the p-value counts how often a random assignment of the same dates to units gives
+an effect as large. The policy is handed only to units that were observed before it and while it
+was in force. If there are few ways to do so, all are gone through once, and the check says how
+small p can get. Otherwise 299 are drawn, and up to 2,990 where p is below 0.15. For `waves` it is
 the difference of two differences with a Welch test, within units when the same ones are seen
 twice. Shops of one town share its good and bad years, so where a group is made of towns, or is
 one town, towns are compared with towns and not rows with rows.
@@ -287,12 +297,12 @@ policies and feasts are corrected as families of their own.
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone | `rd`, `within`, `its`, `did`, `policy`, `waves`, `trial` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. For a policy every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `policy`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open | `rd`, `within`, `its`, `waves` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
 | parallel before | the gap to the others already changed course before; for `policy`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy` |
-| quiet before | an earlier period shows a gap as large as the effect | `policy` |
+| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet | `policy` |
 | gone afterwards | half of the change or more is still there after the rule has ended | `policy`, rules that end |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
@@ -336,6 +346,11 @@ settings, 76 in the worst (shares on a curved background). Clustering on the val
 remedy where they repeat, gave intervals that missed the truth in up to half of all cases with a
 dozen values (as Kolesár and Rothe 2018 warn); these miss it in 2 to 8 of 100. They are measured on
 the data that located the break, so just above the detection limit they are too large on average.
+For a step in a series and for the gap between groups, how much periods hang together is taken from
+what the model of the size leaves over, corrected for bias, and a period that decides nearly alone
+gets at least the error of the others. In 3,200 made-up tables each, the intervals held the truth
+in 94 of 100 cases for a step in a series and in 91 for a step or bend of the gap; for a step where
+the gap itself was curved, in 79.
 `held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
 it.
 

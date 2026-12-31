@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +51,7 @@ from natex.sweep.columns import (
 )
 from natex.sweep.derived import FEW, raw, straight_lines
 from natex.sweep.designs import (
+    COLUMNS,
     MAX_STEPS,
     Job,
     Test,
@@ -471,9 +472,8 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
     if ask:
         res = sweep(point.table, at=[(r.key, point.value, point.words)], search=False,
                     designs=("rd", "its"), targets=ask, rng=rng)
-        names = [f.name for f in fields(Test)]
-        point.tests = [Test(**{n: row[n] for n in names}) for row in res.tests.to_dict("records")
-                       if row["target"] in ask]
+        point.tests = [Test(**{n: row[n] for n in COLUMNS})
+                       for row in res.tests.to_dict("records") if row["target"] in ask]
         point.found = {(t.target, t.kind): t for e in res.events for t in e.members
                        if t.target in ask}
         point.left_out |= {k: "a policy that units adopt one after the other, not an outcome"

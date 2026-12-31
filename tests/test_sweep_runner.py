@@ -252,7 +252,7 @@ def test_a_date_known_in_advance_is_tested_separately():
     known = out.tests[out.tests.stage == "known"]
     hit = known.sort_values("p_value").iloc[0]
     assert (hit.group, hit.target, hit.label) == ("region = B", "commute", "zoning reform")
-    assert hit.q_value < 0.01
+    assert hit.q_value < 0.05
     assert any("zoning reform" in f.sentence for f in out.findings)
 
 

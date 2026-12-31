@@ -671,8 +671,7 @@ def test_two_slopes_that_differ_do_not_look_the_same():
 def test_a_test_says_what_it_counts():
     """The number of rows that an answer rests on, whatever its ``n`` counts."""
     rows = {name: len(QUESTIONS[name][0]()) for name in QUESTIONS}
-    counts = {"rd": "rows", "its": "rows", "waves": "rows", "trial": "rows",
-              "did": "rows of the smaller side of every period",
+    counts = {"rd": "rows", "its": "rows", "did": "rows", "waves": "rows", "trial": "rows",
               "policy": "rows (n), units without and with it (n_left, n_right)",
               "arrivals": "periods"}
     for name, what in counts.items():
@@ -691,7 +690,7 @@ def test_a_test_says_what_it_counts():
 def test_rows_that_cannot_be_compared_are_mentioned():
     """Ash has rows in years without any other town: they are left out, and the answer says so."""
     df = _rents()
-    early = pd.DataFrame({"town": "Ash", "year": np.repeat(np.arange(1985, 1990), 3),
+    early = pd.DataFrame({"town": "Ash", "year": np.repeat(np.arange(1980, 1985), 3),
                           "rent": np.random.default_rng(3).normal(10, 2, 15)})
     f = sweep(pd.concat([df, early], ignore_index=True), designs=["did"], targets=["rent"],
               groups=["town = Ash"], at=[("year", 2003, "a law")], search=False, fdr=1.0,
@@ -1229,8 +1228,7 @@ def test_a_first_row_long_after_the_named_day_is_mentioned():
     quarter["launched"] = quarter.launched.dt.to_period("Q").dt.start_time
     _, f = _on_the_day(quarter, "did", targets=["weight"], groups=["maker = A"])
     assert f"on {LAW}" in f.headline
-    assert (f" The first period since {LAW} with rows of both sides begins in Jan 2018."
-            in f.sentence), f.sentence
+    assert f" The first row with maker = A since {LAW} is from Jan 2018." in f.sentence, f.sentence
     _, f = _on_the_day(_births().query("not 1990 <= year < 1993"), "its", ("year", 1990, "a law"),
                        targets=["births"])
     assert "in 1990" in f.headline and " The first row since 1990 is from 1993." in f.sentence
@@ -1351,8 +1349,8 @@ def _late_rise(per_year=140.0, seed=1, log=False):
 def test_a_panel_with_nothing_to_show_is_left_out():
     """A policy has no window of rows whose width could be another one."""
     r = _ask("policy", effect=5.0)
-    assert _panels(_drawn(r.table, r.findings[0], "support")) == [
-        "Same estimate for 299 random assignments of the policy"]
+    (title,) = _panels(_drawn(r.table, r.findings[0], "support"))
+    assert re.fullmatch(r"Same estimate for [0-9,]+ random assignments of the policy", title)
     r = _ask("its", effect=20.0)
     f = r.findings[0]
     assert _panels(_drawn(r.table, f, "support")) == [

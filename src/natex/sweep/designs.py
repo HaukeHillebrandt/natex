@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 
@@ -49,7 +49,14 @@ from natex.sweep.breaks import (
 )
 from natex.sweep.columns import ColumnTable, Variable, rows_needed
 from natex.sweep.derived import raw, schedule
-from natex.sweep.did import adoption_effect, group_break, independent_rows, two_periods
+from natex.sweep.did import (
+    AdoptionEffect,
+    adoption_effect,
+    group_break,
+    independent_rows,
+    two_periods,
+    with_rows,
+)
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
@@ -124,11 +131,20 @@ class Test:
     counts: str = "rows"  # what n, n_left and n_right are a number of
     rows: int = 0  # of the table, with all values that the question needs
     named: float = float("nan")  # the place that a person named, on the scale of ``running``
+    adoption: AdoptionEffect | None = field(default=None, repr=False, compare=False)
+    # what a policy did, with the assignments behind the p-value: the checks use the same ones
 
     @property
     def clear(self) -> bool:
         """Is the answer yes? Else chance does as much too often, given all that was asked."""
         return bool((self.q_value if np.isfinite(self.q_value) else self.p_value) <= self.level)
+
+    def row(self) -> dict:
+        """The line that a table of tests has for it."""
+        return {k: getattr(self, k) for k in COLUMNS}
+
+
+COLUMNS = tuple(f.name for f in fields(Test) if f.name != "adoption")
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -875,7 +891,9 @@ def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
 
 
 def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
-            rows: float | None = None) -> Test:
+            rows: float | None = None, timed: bool = False) -> Test:
+    if timed and job.at is not None and t.gap[0] < job.at <= t.gap[1]:
+        t = replace(t, cutoff=job.at)  # the date in question, not that of the first row after it
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason, counts=counts,
@@ -897,7 +915,7 @@ def run_job(
 ) -> list[Test]:
     """Run one job: one running variable (and group) against all of its targets."""
     r = table[job.running]
-    x = r.values
+    x, timed = r.values, r.kind == "time"
     if job.design == "arrivals":
         return count_tests(table, job, rng, replicas=replicas)
     if job.design == "density":
@@ -923,7 +941,7 @@ def run_job(
             independent = table.dependent(r.key, key) is None and all(
                 independent_rows(x, y, places, g) for places in table.units.values())
             result = group_break(x, y, g, rng, replicas=replicas, at=job.at,
-                                 independent=independent)
+                                 independent=independent, panel=table.periods(r.key))
             s = result.series
             used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
                 s.n_treated + s.n_control)
@@ -931,11 +949,11 @@ def run_job(
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
                     # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
-                    t = refined(t, x, own, s.start, s.end)
-                out.append(_record(job, key, t, "rows of the smaller side of every period",
-                                   used.sum()))
+                    t = with_rows(refined(t, x, own, s.start, s.end), s, x, y, g)
+                out.append(_record(job, key, t, rows=used.sum(), timed=timed))
         return out
-    return [_record(job, key, t) for key, tests in _break_tests(table, job, rng, replicas).items()
+    return [_record(job, key, t, timed=timed)
+            for key, tests in _break_tests(table, job, rng, replicas).items()
             for t in tests.values()]
 
 
@@ -1247,4 +1265,4 @@ def _policy_test(table, job, key, rng, replicas) -> Test:
                 (first, last), (first, last), nan, e.p_value, e.p_value, nan, 0,
                 int(use.sum()), e.n_control, e.n_treated, job.label, e.reason,
                 counts="rows (n), units without and with it (n_left, n_right)",
-                rows=int(np.all(np.isfinite(columns), axis=0).sum()))
+                rows=int(np.all(np.isfinite(columns), axis=0).sum()), adoption=e)

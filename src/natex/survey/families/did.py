@@ -19,9 +19,8 @@ outcome that moved.
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Collection
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -66,8 +65,8 @@ from natex.survey.families.common import (
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep import findings
 from natex.sweep.columns import ColumnTable, Variable, any_of, build_table
-from natex.sweep.designs import Job, Test, benjamini_hochberg, run_job
-from natex.sweep.did import AdoptionEffect, _gaps, adoption_effect
+from natex.sweep.designs import COLUMNS, Job, Test, benjamini_hochberg, run_job
+from natex.sweep.did import AdoptionEffect, _gaps, adoption_effect, whole_gaps
 from natex.sweep.findings import (
     Check,
     Effect,
@@ -676,9 +675,9 @@ def _pairs(
     for v in outcomes:
         child = rng.spawn(1)[0]
         view = table.blank(p.name, late_entrants(ids, s.t, p.on, v.values))
-        e = adoption_effect(ids[known], s.t[known], view[p.name].values[known], v.values[known],
-                            copy.deepcopy(child), permutations=draws,
-                            place=None if place is None else place[known])
+        e = shuffled = adoption_effect(
+            ids[known], s.t[known], view[p.name].values[known], v.values[known], child,
+            permutations=draws, place=None if place is None else place[known])
         nan = fit = float("nan")
         estimate, ci, reach = e.estimate, e.ci, floor
         if e.reason is not None:  # no p-value, but the size of the change can still be told
@@ -696,7 +695,8 @@ def _pairs(
         span_t = (float(when[0]), float(when[-1]))
         test = Test("policy", s.time, v.key, "jump", own.key, p.unit, float(np.median(when)),
                     span_t, span_t, nan, e.p_value, e.p_value, nan, 0, int(np.isfinite(p.on).sum()),
-                    e.n_control, e.n_treated, None, e.reason, within=p.within)
+                    e.n_control, e.n_treated, None, e.reason, within=p.within,
+                    adoption=shuffled)
         told = None
         if e.reason is not None and (np.isfinite(e.estimate) or first.size < 5):
             told = _at_face_value(table, s, p, test, base, e)
@@ -709,12 +709,6 @@ def _pairs(
                         reachable_p=reach, fit=fit, test=test, rng=child, table=view,
                         finding=told))
     return out
-
-
-def _whole_gap(e: AdoptionEffect) -> np.ndarray:
-    """The gap by time since the start, for units that all start at once. Before that both sides
-    set the common path, which hides part of it."""
-    return e.path["gap"] * np.where(e.path["event_time"] < 0, 1 + e.n_treated / e.n_control, 1.0)
 
 
 def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
@@ -730,7 +724,7 @@ def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
     df, before = k.size - 2, k < 0
     if df < 2 or not e.n_control:
         return replace(e, p_value=nan, placebo=np.zeros(0), reason="only two groups are compared")
-    gap = _whole_gap(e)
+    gap = e.path["gap"]
     sides = gap[before], gap[~before]
     spread = sum(((x - x.mean()) ** 2).sum() for x in sides) / df
     se = float(np.sqrt(spread * sum(1 / x.size for x in sides)))
@@ -848,7 +842,7 @@ def _from_rows(v: Variable, s: Setting, p: Policy, ids: np.ndarray) -> AdoptionE
     se = float(np.sqrt((weight[seen] ** 2 * noise).sum()))
     ci = (estimate - 1.96 * se, estimate + 1.96 * se)
 
-    gap, _ = _gaps(np.where(seen, Y, 0.0), seen, first, periods)
+    gap = whole_gaps(np.where(seen, Y, 0.0), seen, first, periods)
     since = np.arange(periods.size) - np.searchsorted(periods, first[treated])[:, None]
     path = pd.DataFrame({"k": since.ravel(), "gap": gap[treated].ravel()}).dropna().groupby("k")["gap"]
     own, other = (mean[side].mean().to_numpy() for side in (treated, ~treated))
@@ -982,7 +976,7 @@ def _break_or_drift(f: Finding, date: str) -> Check:
     to the last has a date that looks most like one as well. The step has to be better by the
     factor that BIC asks for one more number, as its date was looked for."""
     e = f.evidence["adoption"]
-    k, n, gap = e.path["event_time"], e.path["n"].astype(float), _whole_gap(e)
+    k, n, gap = e.path["event_time"], e.path["n"].astype(float), e.path["gap"]
     if (k < 0).sum() < 2:
         return Check("drift continued", None, "too few earlier periods to extend their trend")
     line = np.polyval(np.polyfit(k, gap, 1, w=np.sqrt(n)), k)
@@ -1085,7 +1079,7 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
             continue
         n1, n0 = (who[g.values == side].nunique() for side in (1, 0))
         f = done.get((t.group, t.target, t.kind))
-        test = f.test if f is not None else Test(**{k.name: getattr(t, k.name) for k in fields(Test)})
+        test = f.test if f is not None else Test(**{k: getattr(t, k) for k in COLUMNS})
         size = _size(s, v, test, f.effect) if f is not None else {}
         pairs.append(Pair(
             policy=UNRECORDED, group=t.group, unit=g.source, outcome=v.source,
