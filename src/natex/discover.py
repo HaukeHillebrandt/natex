@@ -740,7 +740,8 @@ def _effects(d: Design) -> dict:
         out[o.outcome] = {"error": o.reason} if o.reason is not None else {
             "jump": {"estimate": o.estimate, "se": o.se, "ci": [o.low, o.high], "p": o.p_value,
                      "p_corrected": o.p_corrected, "below": o.below, "above": o.above,
-                     "moved": o.moved, **({"note": o.note} if o.note else {})},
+                     "moved": o.moved, **({"note": o.note} if o.note else {}),
+                     **({"held_constant": list(o.held)} if o.held else {})},
             "2sls": {"tau": o.per_treated, "se": o.per_treated_se,
                      "ci": [o.per_treated_low, o.per_treated_high],
                      "first_stage_t": b.first_stage_t, "weak_instrument": False},

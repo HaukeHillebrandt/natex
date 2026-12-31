@@ -25,9 +25,10 @@ columns) and makes the reported first-stage jump nonnegative; relevance
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
+import pandas as pd
 from scipy import stats
 
 from natex.data.spec import Dataset
@@ -35,7 +36,15 @@ from natex.estimate.iv2sls import iv_2sls
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import determined
 from natex.sweep.local import LocalFit, _design, leave_one_out, local_fit, spread
-from natex.validate.placebo import DETERMINED, hc1_ols, perfect_split, signed_distance
+from natex.validate.placebo import (
+    DETERMINED,
+    MOST_LEVELS,
+    hc1_ols,
+    perfect_split,
+    signed_distance,
+)
+
+ROWS_EACH = 10  # around the cutoff, for every number that is held constant; fewer hold nothing
 
 
 @dataclass(frozen=True)
@@ -61,6 +70,8 @@ class OutcomeJump:
     reason: str | None = None  # why it could not be measured
     note: str | None = None  # what the interval had to allow for
     p_corrected: float = float("nan")  # over all outcomes and designs, set by the caller
+    held: tuple[str, ...] = ()  # columns fixed before the treatment that were held constant
+    taken_out: np.ndarray | None = field(default=None, repr=False)  # what they say, per row
 
     @property
     def moved(self) -> bool:
@@ -74,6 +85,54 @@ def unmeasured(name: str, reason: str, fit: LocalFit | None = None) -> OutcomeJu
     window = (nan, 0) if fit is None else (fit.bandwidth, fit.n_left + fit.n_right)
     lines = ((nan, nan), (nan, nan)) if fit is None else fit.lines
     return OutcomeJump(name, *[nan] * 7, *window, *[nan] * 5, lines, reason)
+
+
+def as_numbers(columns: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
+    """Columns to hold constant, as numbers, and the column that each number came from.
+
+    A text becomes one yes/no number for each of its common values but the first, and a gap counts
+    as the average, with a yes/no number of its own. Names that hardly repeat tell nothing.
+    """
+    numbers: list[np.ndarray] = []
+    source: list[str] = []
+    for name, s in columns.items():
+        if pd.api.types.is_numeric_dtype(s):
+            v = s.to_numpy(dtype=float, na_value=np.nan)
+            gap = ~np.isfinite(v)
+            new = [] if gap.all() else [np.where(gap, v[~gap].mean(), v)]
+        else:
+            gap = s.isna().to_numpy()
+            top = s.value_counts().index[1:MOST_LEVELS]
+            new = [] if s.nunique() > 0.5 * (~gap).sum() else [
+                (s == level).to_numpy(dtype=float, na_value=0.0) for level in top]
+        new += [gap.astype(float)] if new and gap.any() else []
+        numbers += new
+        source += [str(name)] * len(new)
+    return np.stack(numbers, axis=1) if numbers else np.empty((len(columns), 0)), source
+
+
+def _held(W: np.ndarray, rows: np.ndarray) -> np.ndarray | None:
+    """``W`` in standard deviations around its mean among ``rows``, or None when these are too
+    few for so many numbers: they would follow single rows."""
+    W = W[:, np.ptp(W[rows], axis=0) > 0] if rows.any() else W[:, :0]
+    if W.shape[1] == 0 or rows.sum() < ROWS_EACH * W.shape[1]:
+        return None
+    return (W - W[rows].mean(axis=0)) / W[rows].std(axis=0)
+
+
+def _explained(
+    Y: np.ndarray, W: np.ndarray, x: np.ndarray, c: float, h: float
+) -> np.ndarray | None:
+    """What ``W`` says about the columns of ``Y`` beside two lines around the cutoff ``c``. ``W``
+    was fixed before the treatment and does not jump there, so the jump is not part of it."""
+    u = (x - c) / h
+    near = np.isfinite(Y).all(axis=1) & (np.abs(u) < 1)
+    W = _held(W, near)
+    if W is None:
+        return None
+    X, weight = _design(u[near], "jump", 1)[0], np.sqrt(1.0 - np.abs(u[near]))[:, None]
+    both = np.c_[X, W[near]] * weight
+    return W @ np.linalg.lstsq(both, Y[near] * weight, rcond=1e-9)[0][X.shape[1]:]
 
 
 def jumps(
@@ -155,11 +214,14 @@ def _at_worst(fit: LocalFit, over: float, under: float) -> LocalFit | None:
 
 def outcome_jump(
     name: str, x: np.ndarray, y: np.ndarray, t: np.ndarray, c: float,
-    unit: np.ndarray | None = None,
+    unit: np.ndarray | None = None, held: tuple[np.ndarray, list[str]] | None = None,
 ) -> OutcomeJump:
     """Jump of outcome ``y`` at the frozen cutoff ``c`` of treatment ``t``.
 
-    Never raises for data reasons: what cannot be computed is NaN, with the reason.
+    ``held`` are columns that were fixed before the treatment (:func:`as_numbers`). They are
+    held constant for the outcome and for the treatment, which narrows the interval as far as
+    they explain the outcome (Calonico et al. 2019). Never raises for data reasons: what cannot
+    be computed is NaN, with the reason.
     """
     nan = float("nan")
     x = np.where(np.isfinite(t), x, np.nan)
@@ -177,6 +239,13 @@ def outcome_jump(
         reason = "too few distinct values around the cutoff to correct for a bend"
     if reason is not None:
         return unmeasured(name, reason, fit)
+    raw, constant, part = (y, t), (), None
+    if held is not None and split is None:
+        both = _explained(np.c_[y, t], held[0], x, c, fit.bandwidth)
+        better = None if both is None else local_fit(x, y - both[:, 0], c, "jump", unit=unit)
+        if better is not None and better.reason is None and np.isfinite(better.robust_p):
+            part, fit, constant = both[:, 0], better, tuple(dict.fromkeys(held[1]))
+            y, t = y - part, t - both[:, 1]
     over, under, known = _unknown(x, y, c, unit, fit) or (0.0, 0.0, None)
     note = known and f"{known}; the interval allows for the worst case"
     if known is not None:
@@ -194,6 +263,7 @@ def outcome_jump(
         ends = [ratio_interval(bent[0] + np.array([shift, 0.0]), *bent[1:])
                 for shift in (-over, under)]
         low, high = min(e[0] for e in ends), max(e[1] for e in ends)
+        y, t = raw
         near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
         up = near & (x >= c)
         down = near & (x < c)
@@ -202,7 +272,7 @@ def outcome_jump(
     return OutcomeJump(
         name, fit.estimate, fit.se, *fit.robust_ci, fit.robust_p, fit.left, fit.right,
         fit.bandwidth, fit.n_left + fit.n_right, per, per_se, low, high, wald, fit.lines,
-        note=note)
+        note=note, held=constant, taken_out=part)
 
 
 @dataclass
@@ -218,6 +288,7 @@ class EffectEstimate:
     ar_ci: tuple[float, float] | None = None  # weak-IV-robust AR/Fieller interval (2SLS only)
     ar_kind: str | None = None  # "interval" | "empty" | "disjoint" | "unbounded"
     reason: str | None = None  # why there is no estimate, where that is known
+    held: tuple[str, ...] = ()  # columns that were held constant beside the distance
 
 
 ONE_VALUE = (
@@ -334,7 +405,9 @@ def _fallback_first_stage(T_all: np.ndarray, s_all: np.ndarray, group1: np.ndarr
     return _first_stage(Tt, np.c_[np.ones(Tt.size), st, st * gf], gf)
 
 
-def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
+def local_2sls(dataset: Dataset, d: Discovery, held: Sequence[str] = ()) -> EffectEstimate:
+    """2SLS inside one neighbourhood. The distance to the cutoff is held constant, and so are the
+    columns ``held``, which must have been fixed before the treatment; the paper holds all."""
     if dataset.y is None:
         raise ValueError("dataset has no outcome column")
     m = d.members
@@ -354,7 +427,11 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     if min(np.unique(far[side]).size for side in (g, ~g)) < 2:
         return _nan_estimate("2sls", float("nan"), float("nan"), n_used, ONE_VALUE)
     gf = g.astype(float)
-    controls = np.c_[np.ones(n_used), s, s * gf]
+    W, source = as_numbers(dataset.df[list(held)].iloc[m][keep])
+    W = _held(W, np.ones(n_used, dtype=bool))
+    if W is None:
+        W, source = np.empty((n_used, 0)), []
+    controls = np.c_[np.ones(n_used), s, s * gf, W]
     Zmat = np.c_[controls, gf]
     Xmat = np.c_[controls, Tm]
     n, p = Xmat.shape
@@ -368,8 +445,8 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     # oriented side indicator as the instrument and [1, s, s*g] as the controls, on the same
     # finite-y rows. Either side may be the noisier one. With two distances on both sides the
     # controls do not say it all about the instrument, so the set is always defined here.
-    robust = iv_2sls(ym, Tm, gf, controls=np.c_[s, s * gf])
-    return _package(
+    robust = iv_2sls(ym, Tm, gf, controls=controls[:, 1:])
+    return replace(_package(
         beta[-1],
         np.sqrt(max(cov[-1, -1], 0.0)),
         "2sls",
@@ -378,7 +455,7 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
         n_used,
         ar_ci=robust.ar_ci,
         ar_kind=robust.ar_kind,
-    )
+    ), held=tuple(dict.fromkeys(source)))
 
 
 def wald_estimate(dataset: Dataset, d: Discovery) -> EffectEstimate:

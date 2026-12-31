@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 from natex.data.parse import decimal_year_to_date
 from natex.discover import reported_outcome
 from natex.report.bundle import best_config
-from natex.words import MINUS, capitalized, exact_number, format_number, is_short
+from natex.words import MINUS, all_of, capitalized, exact_number, format_number, is_short
 
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
@@ -445,6 +445,12 @@ def _effects_rows(cfg: dict | None) -> list[dict]:
             for row in _effect_rows(cand.get("design"), effects[outcome])]
 
 
+def _held(block: dict) -> str:
+    """Which columns, fixed before the treatment, were held constant for this effect."""
+    held = block.get("held_constant")
+    return f"{all_of(held, 4)} held constant" if held else ""
+
+
 def _effect_rows(design: str | None, effects) -> list[dict]:
     """Effects table rows of one outcome: estimator | tau | SE | 95% CI | flags (all strings).
 
@@ -468,7 +474,7 @@ def _effect_rows(design: str | None, effects) -> list[dict]:
                 "estimator": "jump at the cutoff", "tau": _fmt(jump.get("estimate")),
                 "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
                 "flags": f"p = {_fmt(jump.get('p'))} ({_fmt(jump.get('p_corrected'))} "
-                         "corrected for all outcomes)"})
+                         "corrected for all outcomes)" + ("; " + _held(jump)).rstrip("; ")})
         mean = effects.get("average")
         if isinstance(mean, dict):
             ci, m = mean.get("ci") or [None, None], mean.get("n_places")
@@ -485,6 +491,7 @@ def _effect_rows(design: str | None, effects) -> list[dict]:
             ci = block.get("ci") or [None, None]
             flags = ["the best place alone"] if isinstance(mean, dict) else []
             flags += ["ignores the trends on both sides"] if block is wald else []
+            flags += [_held(block)] if _held(block) else []
             if block.get("reason"):
                 flags.append(str(block["reason"]))
             elif block.get("weak_instrument"):

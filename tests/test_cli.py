@@ -525,6 +525,28 @@ def test_lord3_says_when_no_place_stands_out(tmp_path):
         assert found["discoveries"] and set(found["effects"]) == {"2sls", "wald"}
 
 
+def test_lord3_holds_only_named_columns_constant(tmp_path):
+    """The paper holds every column constant, but one that the user did not name may be a result."""
+    rng = np.random.default_rng(3)
+    z, income = rng.random(400), rng.normal(size=400)
+    helped = (rng.random(400) < np.where(z > 0.5, 0.9, 0.1)) * 1
+    y = helped + 3.0 * income + rng.normal(size=400)
+    pd.DataFrame({"z": z, "helped": helped, "income": income, "y": y}).to_csv(
+        tmp_path / "d.csv", index=False)
+    errors = []
+    for named in ([], ["--covariates", "income"]):
+        result = CliRunner().invoke(app, [
+            "discover", str(tmp_path / "d.csv"), "--design", "lord3", "--treatment", "helped",
+            "--outcome", "y", "--forcing", "z", "--k", "100", "--q", "1", "--out", str(tmp_path),
+            *named])
+        assert result.exit_code == 0, result.output
+        effect = json.loads((tmp_path / "results.json").read_text())["effects"]["2sls"]
+        assert effect.get("held_constant") == (["income"] if named else None)
+        assert ("with income held constant" in result.output) == bool(named)
+        errors.append(effect["se"])
+    assert errors[1] < 0.6 * errors[0]
+
+
 def test_a_scan_outlives_an_error_in_its_effects(tmp_path, monkeypatch):
     def broken(ds, d):
         raise RuntimeError("no effect today")

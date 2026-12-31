@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from scipy.special import expit
 
-from natex.estimate.local2sls import outcome_jump, ratio_interval
+from natex.estimate.local2sls import as_numbers, outcome_jump, ratio_interval
 from natex.rdd.evidence import STRONG, _apart, _maybe_a_result, place
 from natex.rdd.roles import (
     copies,
@@ -274,6 +274,21 @@ def test_the_effect_and_its_interval_are_right():
         plain.append(o.wald)
     assert inside >= 52 and ratio >= 52 and moved >= 35
     assert np.median(plain) > 1.5
+
+
+def test_columns_fixed_before_the_treatment_narrow_the_interval():
+    """Income explains 90% of the outcome. Held constant, it no longer hides the effect."""
+    inside, narrower, moved = 0, [], np.zeros(2)
+    for rng, x in draws(600, 30):
+        t = (rng.random(600) < np.where(x >= 70, 0.8, 0.2)).astype(float)
+        fixed = pd.DataFrame({"income": rng.normal(size=600), "region": rng.choice(["n", "s"], 600)})
+        y = 0.03 * x + t + 3.0 * fixed["income"].to_numpy() + rng.normal(size=600)
+        alone, held = (outcome_jump("y", x, y, t, 70.0, held=h) for h in (None, as_numbers(fixed)))
+        assert (alone.held, held.held) == ((), ("income", "region"))
+        inside += held.low <= 0.6 <= held.high and held.per_treated_low <= 1 <= held.per_treated_high
+        narrower.append((held.high - held.low) / (alone.high - alone.low))
+        moved += [alone.p_value <= 0.05, held.p_value <= 0.05]
+    assert inside >= 25 and np.median(narrower) < 0.45 and moved[1] > moved[0] + 5
 
 
 def with_a_job(seed, raise_by):

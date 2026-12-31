@@ -680,6 +680,23 @@ def test_only_a_declared_covariate_can_reject_a_design(tmp_path):
     assert "family_income, fixed before the treatment, jumps there, too" in declared.reason
 
 
+@pytest.mark.parametrize("role", ["covariate", "ignore"])
+def test_a_declared_covariate_is_held_constant(role, tmp_path):
+    """Talent explains nearly all of the grades and hid an effect of one standard deviation."""
+    df = scholarship(1.0, n=1000).drop(columns="graduated")
+    df["talent"] = np.random.default_rng(1).normal(size=1000)
+    df["gpa"] += 4.0 * df["talent"]
+    drawn = {}
+    found = look(df, tmp_path, roles={"talent": role}, artifacts=drawn)
+    said = "with talent held constant" in found.reason
+    assert said == (role == "covariate") == (found.status == "credible"), found.reason
+    held = designs(found)["scholarship", "score = 70"]["outcomes"][0]["held"]
+    assert list(held) == ["talent"] * said
+    shown = {o["name"]: o["values"] for o in drawn["designs"][0]["outcomes"]}
+    # the figure shows what was measured
+    assert (np.std(shown["gpa" + " (talent held constant)" * said]) < 1.0) == said
+
+
 def income_limit(effect, seed, n=500):
     """A subsidy below an income of 45, with the columns that people compute from incomes."""
     rng = np.random.default_rng(seed)

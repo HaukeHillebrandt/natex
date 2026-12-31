@@ -577,6 +577,7 @@ def _spread_ties(ds: Dataset, rng: np.random.Generator) -> Dataset:
 def _effect_block(est: EffectEstimate) -> dict:
     return {"tau": est.tau, "se": est.se, "ci": list(est.ci),
             "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
+            **({"held_constant": list(est.held)} if est.held else {}),
             **({"reason": est.reason} if est.reason else {})}
 
 
@@ -901,6 +902,8 @@ def discover(
         found = {0: "no place stands out", 1: "1 place stands out"}.get(
             len(places), f"{len(places)} places stand out, no two of which share a row")
         typer.echo(f"{found} (95% of {q} tables drawn without a cutoff score at most {bar:.2f})")
+    # Only columns that the user names: another one may be a result of the treatment.
+    held = [c for c in ds.spec.covariates if c not in ds.spec.forcing] if covariates else []
     measured = []
     for i, (d, (placebo, dens)) in enumerate(zip(shown, checks)):
         name = f"place {i + 1}" if len(shown) > 1 else "top center"
@@ -914,7 +917,7 @@ def discover(
         typer.echo(f"placebo passed: {placebo_txt}   density p: {dens.p_value:.3f}")
         effect = None
         if ds.y is not None:
-            slopes, wald = local_2sls(ds, d), wald_estimate(ds, d)
+            slopes, wald = local_2sls(ds, d, held), wald_estimate(ds, d)
             effects = _clean({est.method: _effect_block(est) for est in (slopes, wald)})
             if i == 0:
                 payload["effects"] = effects
@@ -922,8 +925,9 @@ def discover(
             if slopes.reason:
                 typer.echo(f"2SLS: {slopes.reason}")
                 name, effect = "Wald", wald
+            same = f" with {all_of(list(effect.held))} held constant" if effect.held else ""
             typer.echo(f"{name} tau={effect.tau:.3f} CI=({effect.ci[0]:.3f},{effect.ci[1]:.3f}) "
-                       f"weak_iv={effect.weak_instrument}")
+                       f"weak_iv={effect.weak_instrument}{same}")
         why = _speaks_against(placebo, dens, effect)
         if why is not None:
             typer.echo(f"this place does not count: {why}")
