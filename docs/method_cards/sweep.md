@@ -80,6 +80,18 @@ panels without an effect 3.3% of the p-values are at most .05 and 0.4% at most .
 An outcome that never moves by itself where no policy is in force cannot show an effect either:
 executions per head are zero wherever nobody is executed, so they "rise once executions rise".
 
+**Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
+week, firm and city, and a number in it. That there are more rows from June on then means that
+somebody added cities, and nothing happened to anyone. `natex.data.cells` recognises such a table
+by a coincidence that is missing: in a list of 1,000 events some share the same week, firm and
+city by chance, as people share birthdays. If ten pairs or more should and hardly any do, the rows
+are cells (at most five names, and more pairs where they were chosen from many columns). Their
+names are no outcomes then, and nobody counts the rows. Each firm in each city becomes a unit of a
+panel, and rows that are the total of the others ("All firms") are left out: a name says so, or the
+sum does in nine of ten cells. Where units join late, each is followed from then on: its own level
+is taken out by a two-way fit, so a small new city does not lower the average. In any panel, what
+never changes within a unit (the continent of a country) is no outcome over time.
+
 **Piles.** Limits are round numbers, so up to 40 round values of every measured variable are
 tried (2,500, 5,000, 7,500 and so on; 1, 2 and 5 times every power of ten when a quantity spans
 orders of magnitude). At each the rows are compared with a smooth curve through the bins next
@@ -122,7 +134,9 @@ has to be paid for the search. They are tested as a family of their own:
   where a kink design looks. Along time it must fit to the last digit, because a few lines
   describe any smooth series, population say, once it is rounded; all months count as equally
   long there. Four classes of a variable or more (an age by decades, the fifths of all incomes)
-  are the variable itself, not a rule;
+  are the variable itself, not a rule. A name is no rule either: forty copies of one machine have
+  one efficiency, and "machine = X" only says which rows lie there. Classes follow a rule all
+  together (micro, small and large firms by size) or not at all;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
@@ -164,7 +178,8 @@ group and all other rows, period by period. How much it moves by chance is read 
 inside each period only if they are independent: a good year of a state lifts all its people, and
 then only the ups and downs of the gap itself tell. The places decide which it is: if their
 averages scatter more than their rows explain (or less, as when the same people come back), the
-rows are not used. For `policy` the effect is an average over the
+rows are not used. None of 19 is no proof where one or two are expected, so a share is given at
+least the variance of the share that the group would have, had it moved like the others. For `policy` the effect is an average over the
 units that switch, each compared with units that had not switched, and the p-value counts how
 often a random assignment of the same dates to units gives an effect as large. For `waves` it is
 the difference of two differences with a Welch test, within units when the same ones are seen
@@ -201,7 +216,7 @@ policies are corrected as families of their own.
 
 | Check | Fails when | Applies to |
 |---|---|---|
-| known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit | `rd`, `density` |
+| known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
 | window | the size or sign depends on how much data around the break is used | all but `policy` and piles |

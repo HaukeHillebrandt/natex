@@ -150,17 +150,31 @@ def _gap_noise(
 
     A few rows say little about their own variance, so that of the whole group counts as
     much as ``prior`` more of them. ``groups``: (period and value of every row, rows per period).
+
+    None of 19 is no proof where one or two are expected: the variance of a share is at least that
+    of the share the group would have, had it moved like the others.
     """
     total, parts = np.zeros(keep.size), []
-    for b, y, n in groups:
+    shares = all(np.isin(y, (0.0, 1.0)).all() for _, y, _ in groups)
+    if shares:
+        course = [(np.bincount(b, y, keep.size) + prior * y.mean()) / (n + prior)
+                  for b, y, n in groups]
+    for k, (b, y, n) in enumerate(groups):
         with np.errstate(invalid="ignore", divide="ignore"):
             mean = np.bincount(b, y, keep.size) / n
         inside = np.bincount(b, (y - mean[b]) ** 2, keep.size)
         df = float(np.clip(n[keep] - 1, 0, None).sum())
         pooled = float(inside[keep].sum()) / max(df, 1.0)
+        part = (inside + prior * pooled) / (np.clip(n - 1, 0, None) + prior) / np.maximum(n, 1)
+        if shares:
+            other = groups[1 - k][1]
+            as_others = np.clip(y.mean() + course[1 - k] - other.mean(), 0, 1)
+            expected = as_others * (1 - as_others) / np.maximum(n, 1)
+            own, least = float(part[keep].sum()), float(expected[keep].sum())
+            part = part * max(1.0, least / own) if own > 0 else expected
+            pooled = max(pooled, float(expected[keep].max()))
         if df < INSIDE_DF or not pooled > 0:
             return None
-        part = (inside + prior * pooled) / (np.clip(n - 1, 0, None) + prior) / np.maximum(n, 1)
         total += part
         parts.append((float(part[keep].mean()), df))
     share = sum(v for v, _ in parts)

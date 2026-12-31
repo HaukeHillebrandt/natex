@@ -474,4 +474,5 @@ def test_two_columns_that_break_at_once_need_not_have_moved_for_the_same_rows():
     size = found["size is reported"]
     assert size.test.design == "did" and size.test.group.startswith("sector = Industry")
     assert -0.6 < size.effect.estimate < -0.25  # all with a company in them, or those alone
-    assert size.headline.endswith("in Dec 2022, but not for the others")
+    assert size.test.cutoff_ci[0] <= 2022.917 <= size.test.cutoff_ci[1]
+    assert size.headline.endswith("2022, but not for the others")

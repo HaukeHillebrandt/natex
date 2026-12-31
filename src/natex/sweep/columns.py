@@ -50,6 +50,7 @@ from natex.data.parse import (
     with_columns,
     yes_no,
 )
+from natex.data.cells import find_cells, total_rows
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import find_copies, raw
 from natex.sweep.season import Cycle, cycles_of, seasonal
@@ -121,6 +122,7 @@ class ColumnTable:
     skipped: dict[str, str]
     notes: list[str]
     panel: Panel | None = None
+    cells: tuple[str, ...] = ()  # what names a row, where the rows are cells of a cross table
     series: str | None = None  # the axis (time, age), when every row is one step of one series
     categories: dict[str, np.ndarray] = field(default_factory=dict)
     units: dict[str, np.ndarray] = field(default_factory=dict)  # column -> level id (-1 missing)
@@ -142,6 +144,9 @@ class ColumnTable:
         With ``group`` the season of the gap between that group and the others is taken out
         too. ``break_at`` (cutoff, "jump" or "kink") is a break found by now that must not
         be mistaken for a part of the season.
+
+        In a panel in which units come and go they are followed one by one: a cheap new city
+        lowers the average rent, but no rent fell.
         """
         r, v = self[running], self[target]
         if r.kind != "time" or r.key == v.key:
@@ -158,6 +163,9 @@ class ColumnTable:
                 shape = np.where(np.isfinite(u), (u >= 0) if break_at[1] == "jump"
                                  else np.clip(u, 0, None), np.nan)
             flag = None if group is None else self[group].values
+            if self.panel is not None and self.panel.time == r.source and (
+                    v.source not in (self.panel.unit, *self.cells)):
+                v = _follow(v, self.units[self.panel.unit], r.values, flag)
             s = seasonal(v.values, self._cycles[r.key], flag, shape)
             self._along[asked] = v if s is None else replace(
                 v, values=v.values - s.values, season=s.every)
@@ -198,6 +206,21 @@ class ColumnTable:
         ok = (ids >= 0) & np.isfinite(v.values)
         size, ones = np.bincount(ids[ok]), np.bincount(ids[ok], v.values[ok])
         return bool(np.mean(((ones == 0) | (ones == size))[size > 0]) >= 0.95)
+
+    def still(self, v: Variable) -> bool:
+        """Does no unit of the panel ever change its value? Then the average moves only because
+        units come and go: the continent of a country responds to nothing."""
+        if self.panel is None or v.source == self.panel.unit:
+            return False
+        ids = self.units[self.panel.unit]
+        ok = (ids >= 0) & np.isfinite(v.values)
+        if not ok.any():
+            return False
+        low, high = np.full(ids.max() + 1, np.inf), np.full(ids.max() + 1, -np.inf)
+        np.minimum.at(low, ids[ok], v.values[ok])
+        np.maximum.at(high, ids[ok], v.values[ok])
+        again = np.bincount(ids[ok], minlength=low.size) > 1
+        return bool(again.any() and (low[again] == high[again]).all())
 
     def made_of(self, group: Variable, late: Variable) -> np.ndarray | None:
         """What a group of rows is made of: the towns with a law, or one town among many.
@@ -242,6 +265,9 @@ class ColumnTable:
         if column in self.categories:
             return self.categories[column]
         out = np.full(self.n, None, dtype=object)
+        if self.cells and column in self.units:  # one name per series
+            ids = self.units[column]
+            out[ids >= 0] = ids[ids >= 0].astype(str)
         for v in self.unit_flags:
             if v.source == column:
                 out[v.values == 1] = v.level
@@ -284,6 +310,36 @@ class ColumnTable:
         new = replace(old, values=np.where(rows, np.nan, old.values))
         return replace(self, variables=[new if v is old else v for v in self.variables],
                        _along={}, _cycles={})  # both are read off the axis
+
+
+def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | None) -> Variable:
+    """``v`` without what is fixed about the units, if some of them are not always there.
+
+    Level of the unit plus course of its group, by alternating projections. The average of every
+    group over all its rows stays what it is, and nothing changes in a balanced panel.
+    """
+    side = np.zeros(t.size) if flag is None else flag
+    ok = (unit >= 0) & np.isfinite(v.values) & np.isfinite(t) & np.isfinite(side)
+    if not ok.any():
+        return v
+    y, side = v.values[ok], side[ok].astype(int)
+    u, period = (np.unique(x[ok], return_inverse=True)[1].ravel() for x in (unit, t))
+    cell = side * (period.max() + 1) + period
+    size, n = np.bincount(u), np.bincount(cell)
+    seen = np.unique(u * n.size + cell).size
+    if seen >= 0.995 * size.size * (period.max() + 1):
+        return v
+    level, scale = np.zeros(size.size), float(y.std())
+    for _ in range(200):
+        course = np.bincount(cell, y - level[u]) / np.maximum(n, 1)
+        new = np.bincount(u, y - course[cell]) / size
+        moved, level = float(np.abs(new - level).max()), new
+        if moved <= 1e-6 * scale:
+            break
+    usual = np.bincount(side, level[u]) / np.maximum(np.bincount(side), 1)
+    values = v.values.copy()
+    values[ok] = y - level[u] + usual[side]
+    return replace(v, values=values)
 
 
 def _skew(v: np.ndarray) -> float:
@@ -351,6 +407,99 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
         if p.per_cell <= PER_CELL:
             return Panel(p.unit, p.time, p.n_units, p.n_times)
     return None
+
+
+def _find_cells(df: pd.DataFrame, table: ColumnTable, words: set[str]) -> tuple[str, ...]:
+    """The columns that name a row, for a table with one row per week, firm and city. ``words``:
+    the columns that were no numbers."""
+    names: dict[str, np.ndarray] = {}
+    for col in df.columns:
+        if "ignored" in table.skipped.get(str(col), "") or str(col) in {
+                v.source for v in table.of_kind("time")}:
+            continue
+        s = df[col]
+        if pd.api.types.is_float_dtype(s) and np.any(s.dropna() % 1):
+            continue
+        ids = pd.factorize(s.astype(object).where(s.notna(), None), use_na_sentinel=False)[0]
+        if 2 * (ids.max() + 1) <= len(df):
+            names[str(col)] = ids
+    text = {str(c) for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])}  # and codes
+    size = {k: int(v.max()) for k, v in names.items()}
+    order = sorted(names, key=lambda k: (k in text, -size[k]))  # a count names nothing: it goes first
+    times = {v.source: np.unique(np.nan_to_num(v.values, nan=-1.0), return_inverse=True)[1].ravel()
+             for v in table.of_kind("time")}
+    keys = find_cells({**{k: names[k] for k in order}, **times})
+    timed = [k for k in keys if k in times]
+    if not timed:  # district 4 of Ohio and the spring term of student 7 are things, not cells
+        return keys if words.issuperset(keys) else ()
+    if len(timed) > 1 or len(keys) < 3:
+        return ()
+    unit = np.unique(np.column_stack([names[k] for k in keys if k not in times]), axis=0,
+                     return_inverse=True)[1].ravel()
+    when = times[timed[0]]
+    often = np.median(np.bincount(unit)) >= 2 and np.mean(np.bincount(when)[when] >= 2) >= 0.5
+    return keys if often else ()  # else a list of runs, each by its own model, team and minute
+
+
+def _read_cells(df: pd.DataFrame, table: ColumnTable) -> pd.DataFrame:
+    """Rows that are cells: their names are no outcomes, and the series they form are the units."""
+    clock = next((v for v in table.of_kind("time") if v.source in table.cells), None)
+    keys = [k for k in table.cells if clock is None or k != clock.source]
+    label = {k: next(c for c in df.columns if str(c) == k) for k in table.cells}
+    listed = ", ".join(table.cells[:-1]) + f" and {table.cells[-1]}"
+    table.notes.append(f"This table has one row for every {listed} that it covers. Its rows are "
+                       "cells and no events, so their number and their mix are not examined.")
+    total = np.zeros(table.n, dtype=bool)
+    measures = [raw(v) for v in table.of_kind("numeric") if v.source not in table.cells][:6]
+    for k in keys:
+        if pd.api.types.is_numeric_dtype(df[label[k]]):
+            continue
+        for _ in range(3):
+            rest = [pd.factorize(df[label[o]].astype(str))[0] for o in table.cells if o != k]
+            others = np.unique(np.column_stack(rest), axis=0, return_inverse=True)[1].ravel()
+            here = df[label[k]].astype(object).where(df[label[k]].notna(), "")
+            found = total_rows(here[~total], np.unique(others[~total], return_inverse=True)[1].ravel(),
+                               [m[~total] for m in measures])
+            if found is None:
+                break
+            name, rows = found
+            total[np.flatnonzero(~total)[rows]] = True
+            whose = f"'{name}'" if name else "the empty name"
+            table.notes.append(f"{k}: the rows of {whose} are the total of the others and are left "
+                               "out.")
+    if clock is not None:
+        unit = " × ".join(keys)
+        parts = [df[label[k]].astype(object).where(df[label[k]].notna(), "?").astype(str)
+                 for k in keys]
+        df = df.assign(**{unit: [" · ".join(p) for p in zip(*parts, strict=True)]})
+        ids, when = pd.factorize(df[unit])[0], clock.values
+        table.units[unit] = np.where(total, -1, ids)
+        table.panel = Panel(unit, clock.source, int(np.unique(ids[~total]).size),
+                            int(np.unique(when[np.isfinite(when)]).size))
+    if total.any():
+        for v in table.variables:
+            v.values = np.where(total, np.nan, v.values)
+        for name, cat in table.categories.items():
+            table.categories[name] = np.where(total, None, cat)
+            table.units[name] = np.where(total, -1, table.units[name])
+        table.variables = [v for v in table.variables
+                           if np.unique(v.values[np.isfinite(v.values)]).size > 1]
+    for v in table.variables:  # which week, which firm, and what goes with the firm
+        if v.kind == "binary" and v.transform in ("level", "flag") and (
+                v.source in table.cells or v.transform == "level" and _goes_with(table, v, keys)):
+            v.outcome = False
+    return df
+
+
+def _goes_with(table: ColumnTable, v: Variable, keys: list[str]) -> bool:
+    """Is a yes/no column the same in all rows of a firm, or of whatever names the rows?"""
+    for ids in (table.units[k] for k in keys if k in table.units):
+        ok = (ids >= 0) & np.isfinite(v.values)
+        if ok.any():
+            size, ones = np.bincount(ids[ok]), np.bincount(ids[ok], v.values[ok])
+            if np.mean(((ones == 0) | (ones == size))[size > 0]) >= 0.98:
+                return True
+    return False
 
 
 def _read_laws(table: ColumnTable, keep) -> None:
@@ -468,6 +617,7 @@ def build_table(
     unknown = [c for c in ignore if c not in df.columns]
     if unknown:
         raise ValueError(f"ignored columns not in the table: {unknown}")
+    words = {str(c) for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])}
     n = len(df)
     support = max(12, int(np.ceil(0.01 * n))) if min_level_rows is None else int(min_level_rows)
     table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
@@ -638,12 +788,18 @@ def build_table(
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():
         table.units[name] = _level_ids(cat)
+    if table.panel is None:
+        table.cells = _find_cells(df, table, words)
+        if table.cells:
+            df = _read_cells(df, table)
     if table.panel is not None:
-        _add_units(df, table)
-        _drop_unit_numbers(table, keep)
+        if not table.cells:  # a cross table has a group for every firm and every city
+            _add_units(df, table)
+            _drop_unit_numbers(table, keep)
         _read_laws(table, keep)
     else:
-        table.series = _find_series(table)
+        if not table.cells:
+            table.series = _find_series(table)
         if table.series is not None:
             table = even_scales(table, table.series)
         table.pairs = _find_pairs(df, table)

@@ -151,6 +151,22 @@ def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
     return None if tied.any() or change.size > most else xs[change]
 
 
+def _names_a_value(x: np.ndarray, y: np.ndarray, distinct: int) -> bool:
+    """Is y 1 (or 0) in rows that share one value of x, or two, and hardly anywhere else?
+
+    Forty copies of one machine have one efficiency. Their name says which rows lie at that value
+    and is no rule about it: a rule holds from some value on. ``distinct``: number of values that
+    x has in the whole table, since years of school are few for everybody.
+    """
+    if distinct <= 30:
+        return False
+    for side in (y == 0, y == 1):
+        count = np.sort(np.unique(x[side], return_counts=True)[1])
+        if count[-1] >= 5 and count[-2:].sum() > 0.8 * side.sum():
+            return True
+    return False
+
+
 def in_classes(x: np.ndarray, y: np.ndarray) -> bool:
     """Is y the variable x itself, cut into four classes or more?
 
@@ -254,11 +270,28 @@ def relations(table: ColumnTable) -> Relations:
             if steps.size <= MAX_STEPS and b.kind != "time":
                 if b.transform == "level" and not (b.outcome or b.law):
                     continue  # where the schools of district 82010 lie is no rule
+                if a.kind == "numeric" and b.kind == "binary" and (
+                        _names_a_value(x, y, _distinct(a))):
+                    rel.same.add((a.key, b.key))
+                    continue
                 if table.series in (None, a.key) or _recurring(table, b):
                     rel.rules[(a.key, b.key)] = [float(s) for s in steps]
             elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
                 rel.same.add((a.key, b.key))
+    _whole_classes(table, rel)
     return rel
+
+
+def _whole_classes(table: ColumnTable, rel: Relations) -> None:
+    """A rule that hands out classes hands out all of them: micro, small and large firms by size.
+    That the rows with one of many tasks all lie above some value is a finding, not a rule."""
+    for a, column in {(a, table[b].source) for a, b in rel.rules if table[b].transform == "level"}:
+        levels = [v for v in table.variables if v.source == column and v.transform == "level"]
+        ordered = np.any([v.values == 1 for v in levels if (a, v.key) in rel.rules], axis=0)
+        known = np.any([v.values == 1 for v in levels], axis=0) & np.isfinite(table[a].values)
+        if ordered[known].mean() < 0.8:
+            for v in levels:
+                rel.rules.pop((a, v.key), None)
 
 
 def _ranks(x: np.ndarray) -> np.ndarray:
@@ -505,11 +538,12 @@ def plan(
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
               and v.key not in policies and v.key not in declared
+              and not (timed and table.still(v))
               and (targets is not None or v.outcome and not _tells_time(v))]
         if r not in short:
             add("its" if timed else "rd", r, [v.key for v in ys])
             # rows are events, unless there is one per period, or one per unit and period
-            if one_series or targets is not None:
+            if one_series or table.cells or targets is not None:
                 pass
             elif not timed:
                 add("density", r, [ROWS])

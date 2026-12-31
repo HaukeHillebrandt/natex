@@ -675,6 +675,11 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
                     rule, passed=False, detail="values are rounded, and zero is also written for "
                     "none and for no change: without a law, a limit or a rule there this is no "
                     "response to anything")
+            if t.design == "rd" and rule.passed is None and why is None and (
+                    table.series is None and table[t.target].transform in ("level", "reported")):
+                rule = replace(rule, passed=False, detail=(
+                    "other kinds of rows begin at this value, and nothing says why: that is how "
+                    "the table is made up, and no response to anything"))
             result.add(lucky)
             if t.design in ("rd", "density"):
                 result.add(rule, first=True)
@@ -734,10 +739,12 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False)
 
     An outcome may change where a margin changes its sign, but that explains no ``pile``."""
     t = e.lead
-    if e.rule:
+    # that a cell is filled in from here on explains a jump of an amount, but attracts nobody
+    rule = [k for k in e.rule if not (pile and table[k].transform == "reported")]
+    if rule:
         bends = len(_schedules(rel, e)) == len(e.rule)
-        one = len(e.rule) == 1
-        return " and ".join(e.rule[:3]) + (
+        one = len(rule) == 1
+        return " and ".join(rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
             (" switches" if one else " switch")) + " exactly there"
     if t.label == "zero" and not pile:

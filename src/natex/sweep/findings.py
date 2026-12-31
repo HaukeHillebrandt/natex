@@ -743,6 +743,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c = r.values, v.values, g.values, t.cutoff
     s = group_series(x, y, flag, split=c)
+    if s is None:
+        raise ValueError("too few rows of the group or of the others next to the break")
     drift = t.df > 0
     gap = gap_effect(s, c, t.kind, rho=t.rho, drift=drift)
     reach = float(max(c - s.center[0], s.center[-1] - c))
