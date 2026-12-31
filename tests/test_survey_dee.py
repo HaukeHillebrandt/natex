@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from natex.data.parse import typed_frame
+from natex.data.parse import dates_to_decimal_years, typed_frame
 from natex.data.spec import Dataset, DatasetSpec
 from natex.intake.analyst import study
 from natex.survey import survey
@@ -267,6 +267,9 @@ def _repeated(kind, rng):
         "whole numbers": (dict(score=whole), t, 2000),
         "their names": (dict(score=whole, label=[f"s{v:.0f}" for v in whole]), t, 2000),
         "bands of them": (dict(score=x, band=pd.qcut(x, 12).astype(str)), t, 2000),
+        "days of birth": (dict(score=dates_to_decimal_years(
+            pd.Timestamp("1980-01-01") + pd.to_timedelta(pd.Series(np.round(200 * x)), unit="D"))),
+            t, 2000),
         "a third at zero": (dict(score=np.where(x < -0.5, 0, x)), t, 2000),
         "people": (dict(score=fixed, person=[f"p{i}" for i in person]), t, 400),
         "people without a name": (dict(score=fixed), t, 400),
@@ -276,8 +279,8 @@ def _repeated(kind, rng):
 
 
 @pytest.mark.parametrize("kind", ["whole numbers", "their names", "bands of them",
-                                  "a third at zero", "people", "people without a name",
-                                  "people with whole numbers"])
+                                  "days of birth", "a third at zero", "people",
+                                  "people without a name", "people with whole numbers"])
 def test_what_counts_as_one_observation(kind):
     rng = np.random.default_rng(24)
     columns, t, n = _repeated(kind, rng)

@@ -669,6 +669,24 @@ def test_take_up_is_searched_among_states_and_not_among_ages(numbers):
     assert k["effect_per_dose"] == pytest.approx(4, abs=1.2)
 
 
+def test_a_case_that_could_be_checked_comes_before_one_that_could_not():
+    """Two things happened in the towns: rents jumped in the second year, by far, and fares in
+    the fifth. Only for the fares are there years enough to see that the towns were not
+    drifting away before, so they are the find, although the rents have the smaller p-value."""
+    rng = np.random.default_rng(6)
+    town, year = np.repeat(np.arange(40), 7), np.tile(np.arange(2001, 2008), 40)
+    urban = (town % 5 == 0).astype(int)
+    d = pd.DataFrame({"town": [f"T{i:02d}" for i in town], "year": year, "urban": urban})
+    for name, start, jump in (("rent", 2002, 12.0), ("fare", 2005, 4.0)):
+        d[name] = (rng.normal(50, 5, 40)[town] + rng.normal(0, 1, 7)[year - 2001]
+                   + jump * (urban == 1) * (year >= start) + rng.normal(0, 1, len(d))).round(2)
+    r = run_family(d, "did")
+    p = {(x["outcome"], x["date"]): x["p_value"] for x in r.diagnostics["pairs"]}
+    assert p["rent", "2002"] < p["fare", "2005"]
+    assert (r.status, r.key_numbers["outcome"], r.key_numbers["date"]) == (
+        "credible", "fare", "2005"), r.reason
+
+
 def test_many_columns_of_take_up_get_the_repetitions_their_correction_needs():
     """Six yes/no columns that go on and off, one of them because of an unrecorded law."""
     rng = np.random.default_rng(3)

@@ -199,7 +199,8 @@ def discover_instruments(
     if level is None:
         level = Assignment(np.arange(len(df)), len(df))
         if pool:
-            level, misfits = common_level({name: find_assignment(df, name) for name in pool})
+            level, misfits = common_level({
+                name: find_assignment(df, name, after=[treatment, outcome]) for name in pool})
             if misfits:
                 raise ValueError("; ".join(f"{name} {why}" for name, why in misfits.items()))
     c_full = df[list(controls)].to_numpy(dtype=float) if controls else None

@@ -625,8 +625,8 @@ def search_across(
     gains = [g[:, 0] for g in _gains(sizes, (ts - fitted)[:, None], floor)]
     best = max(float(g.max()) for g in gains if g.size)
     curve = np.clip(fitted, 0.005, 0.995) if yes_no else fitted
-    sup = null(curve, min(99, replicas))
-    for enough, total in ((0.15, replicas), (0.02, 4 * replicas)):
+    sup = null(curve, min(19, replicas))  # most questions are settled by a first look
+    for enough, total in ((0.3, min(99, replicas)), (0.15, replicas)):
         if (1 + int((sup >= best).sum())) / (sup.size + 1) > enough or total <= sup.size:
             break
         sup = np.r_[sup, null(curve, total - sup.size)]
