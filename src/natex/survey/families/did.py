@@ -520,6 +520,15 @@ class Pair:
     def moved(self) -> bool:
         return bool(self.corrected_p <= ALPHA)
 
+    @property
+    def rank(self) -> tuple[bool, bool, bool, float]:
+        """Which pair to show first: one that moved, against which nothing speaks, and whose
+        years before could be checked at all; then the smallest p-value."""
+        unknown = self.moved and self.finding is not None and any(
+            c.name == "parallel before" and c.passed is None for c in self.finding.checks)
+        return (not self.moved, bool(self.failed), unknown,
+                float(np.nan_to_num(self.p_value, nan=1.0)))
+
     def row(self) -> dict:
         hidden = ("test", "table", "rng", "finding", "source", "reachable_p")
         return {k: v for k, v in vars(self).items() if k not in hidden}
@@ -919,7 +928,7 @@ def _best(pairs: list[Pair]) -> Pair | None:
     shown = [p for p in pairs if p.finding is not None]
     tested = [p for p in shown if np.isfinite(p.p_value)]
     if tested or not shown:
-        return min(tested, key=lambda p: (not p.moved, bool(p.failed), p.p_value), default=None)
+        return min(tested, key=lambda p: p.rank, default=None)
     return max(shown, key=lambda p: abs(p.finding.effect.estimate) / p.finding.effect.se)
 
 
@@ -1070,8 +1079,7 @@ def run_did(
     diagnostics["checks"] = {c.name: {"passed": c.passed, "detail": c.detail}
                              for c in best.finding.checks}
     shown = sorted((p for p in pairs if p.finding is not None),
-                   key=lambda p: (p is not best, not p.moved, bool(p.failed),
-                                  np.nan_to_num(p.p_value, nan=1.0)))[:EXAMINED]
+                   key=lambda p: (p is not best, *p.rank))[:EXAMINED]
     artifacts.update(leads=[_figure_data(table, df, s, p) for p in shown],
                      pairs=diagnostics["pairs"])
     return FamilyResult("did", status, reason, key_numbers=_key_numbers(best, len(pairs)),
