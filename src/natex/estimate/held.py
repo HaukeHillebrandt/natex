@@ -7,19 +7,68 @@ natex only holds those constant that somebody declared as older than the treatme
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
+from sklearn.neighbors import NearestNeighbors
 
 from natex.validate.placebo import MOST_LEVELS
 
 ROWS_EACH = 10  # rows, or units, for every number that is held constant; with fewer, none is
+OWN = 0.1  # how much neighbours must differ in a column, as a share of what any two rows do
 
 
-def as_numbers(columns: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
-    """Columns to hold constant, as numbers, and the column that each number came from.
+@dataclass(frozen=True)
+class Held:
+    """Columns to hold constant, as numbers."""
 
-    A text becomes one yes/no number for each of its common values but the first, and a gap counts
-    as the average, with a yes/no number of its own. Names that hardly repeat tell nothing.
+    values: np.ndarray
+    source: tuple[str, ...]  # the column that each number came from
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(self.source))
+
+    def among(self, rows: np.ndarray, z: np.ndarray, unit: np.ndarray | None = None) -> Held | None:
+        """What can be held constant among ``rows``, in standard deviations around its mean there.
+
+        A column that is only another name for the running variables ``z`` is left out: an age
+        group changes exactly where a rule for an age starts, and would take its jump away.
+        Neighbours in ``z`` then agree in it. None when nothing is left, or when the rows (or
+        units) are too few for so many numbers: they would follow single ones.
+        """
+        W, one = self.values, np.flatnonzero(rows)
+        if unit is not None:
+            one = one[np.unique(unit[one], return_index=True)[1]]
+        if one.size < 3:
+            return None
+        use = np.ptp(W[one], axis=0) > 0
+        for along in [z, *(z.T[:, :, None] if z.shape[1] > 1 else ())]:  # together, and each alone
+            near = NearestNeighbors().fit(along[one]).kneighbors(
+                along[one], 2, return_distance=False)
+            near = one[np.where(near[:, 0] == np.arange(one.size), near[:, 1], near[:, 0])]
+            use &= ((W[one] - W[near]) ** 2).mean(axis=0) > OWN * 2.0 * W[one].var(axis=0)
+        if not use.any() or one.size < ROWS_EACH * use.sum():
+            return None
+        W = W[:, use]
+        return Held((W - W[rows].mean(axis=0)) / W[rows].std(axis=0),
+                    tuple(name for name, u in zip(self.source, use, strict=True) if u))
+
+    def say(
+        self, Y: np.ndarray, X: np.ndarray, rows: np.ndarray, weight: np.ndarray | float = 1.0
+    ) -> np.ndarray:
+        """What these columns say about ``Y`` beside ``X``, which has one row for each of
+        ``rows``. The slopes come from ``rows``, the answer is for the whole table."""
+        root = np.sqrt(weight * np.ones(rows.sum()))
+        both = np.c_[X, self.values[rows]] * root[:, None]
+        slopes = np.linalg.lstsq(both, (Y[rows].T * root).T, rcond=1e-9)[0]
+        return self.values @ slopes[X.shape[1]:]
+
+
+def as_numbers(columns: pd.DataFrame) -> Held:
+    """A text becomes one yes/no number for each of its common values but the first, and a gap
+    counts as the average, with a yes/no number of its own. Names that hardly repeat tell nothing.
     """
     numbers: list[np.ndarray] = []
     source: list[str] = []
@@ -36,31 +85,5 @@ def as_numbers(columns: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
         new += [gap.astype(float)] if new and gap.any() else []
         numbers += new
         source += [str(name)] * len(new)
-    return np.stack(numbers, axis=1) if numbers else np.empty((len(columns), 0)), source
-
-
-def in_deviations(
-    W: np.ndarray, rows: np.ndarray, unit: np.ndarray | None = None
-) -> np.ndarray | None:
-    """``W`` in standard deviations around its mean among ``rows``, or None when these are too
-    few for so many numbers: they would follow single rows, or single units."""
-    W = W[:, np.ptp(W[rows], axis=0) > 0] if rows.any() else W[:, :0]
-    n = rows.sum() if unit is None else np.unique(unit[rows]).size
-    if W.shape[1] == 0 or n < ROWS_EACH * W.shape[1]:
-        return None
-    return (W - W[rows].mean(axis=0)) / W[rows].std(axis=0)
-
-
-def explained(
-    Y: np.ndarray, W: np.ndarray, X: np.ndarray, rows: np.ndarray,
-    unit: np.ndarray | None = None, weight: np.ndarray | float = 1.0,
-) -> np.ndarray | None:
-    """What ``W`` says about ``Y`` beside ``X``, which has one row for each of ``rows``. The slopes
-    come from ``rows``, the answer is for the whole table; None when ``rows`` are too few."""
-    W = in_deviations(W, rows, unit)
-    if W is None:
-        return None
-    root = np.sqrt(weight * np.ones(rows.sum()))
-    both = np.c_[X, W[rows]] * root[:, None]
-    slopes = np.linalg.lstsq(both, (Y[rows].T * root).T, rcond=1e-9)[0]
-    return W @ slopes[X.shape[1]:]
+    return Held(np.stack(numbers, axis=1) if numbers else np.empty((len(columns), 0)),
+                tuple(source))

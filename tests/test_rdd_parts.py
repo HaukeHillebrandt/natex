@@ -292,6 +292,26 @@ def test_columns_fixed_before_the_treatment_narrow_the_interval():
     assert inside >= 25 and np.median(narrower) < 0.45 and moved[1] > moved[0] + 5
 
 
+@pytest.mark.parametrize("groups", [[-1, 70, 101], [-1, 20, 40, 70, 101]])
+def test_an_age_group_does_not_take_the_jump_at_an_age_limit_away(groups):
+    """It is only another name for the age, and changes exactly where the rule starts. Held
+    constant, it doubled one jump and hid the next one from the search."""
+    rng = np.random.default_rng(0)
+    age, own = rng.uniform(0, 100, 900), rng.normal(size=900)
+    t = (rng.random(900) < np.where(age >= 70, 0.8, 0.2)).astype(float)
+    y = 0.03 * age + t + own + rng.normal(size=900)
+    group = pd.cut(age, groups, labels=False)
+    fixed = pd.DataFrame({"group": group, "name": group.astype(str), "own": own})
+    found = search_along(numeric("age", age), t, None, rng, 99, held=as_numbers(fixed))
+    best = min(found.tests, key=lambda b: max(b.p_value, b.p_sharp))
+    assert found.held == ("own",) and max(best.p_value, best.p_sharp) < 0.01
+    assert best.cutoff == pytest.approx(70, abs=1.5)
+    alone, both = (outcome_jump("y", age, y, t, 70.0, held=as_numbers(fixed[names]))
+                   for names in (["own"], ["group", "name", "own"]))
+    assert alone.held == both.held == ("own",)
+    assert (both.estimate, both.per_treated) == (alone.estimate, alone.per_treated)
+
+
 def with_a_job(seed, raise_by):
     """A training for all scores from 70 on. One in three gets a job by it, mostly people who
     earn less, and every wage rises by ``raise_by`` (3 is about one standard deviation)."""
@@ -380,9 +400,9 @@ def test_a_column_older_than_the_treatment_no_longer_hides_a_cutoff(columns, jum
         t = older + jump * (z.sum(axis=1) >= columns / 2) + 0.5 * rng.normal(size=700)
         vs = [numeric(f"z{j}", v) for j, v in enumerate(z.T)]
         search = search_along if columns == 1 else search_across
-        for i, held in enumerate((None, older[:, None])):
+        for i, held in enumerate((None, as_numbers(pd.DataFrame({"older": older})))):
             found = search(*(vs if columns == 1 else [vs]), t, None, rng, 99, held=held)
-            assert found.freed == (held is not None)
+            assert found.held == (("older",) if held else ())
             best = min(found.tests, key=lambda b: max(b.p_value, b.p_sharp), default=None)
             if best is not None and max(best.p_value, best.p_sharp) <= 0.05:
                 clear[i] += 1
@@ -395,10 +415,11 @@ def test_a_column_older_than_the_treatment_no_longer_hides_a_cutoff(columns, jum
 
 def test_a_rule_and_a_small_table_are_searched_as_they_are():
     rng = np.random.default_rng(0)
-    x, older = rng.uniform(0, 100, 300), rng.normal(size=(300, 40))
-    rule = search_along(numeric("x", x), (x >= 60) * 1.0, None, rng, held=older[:, :1])
-    assert not rule.freed and rule.tests[0].rule and rule.tests[0].above == 1.0
-    assert not search_along(numeric("x", x), older[:, 0] + (x >= 60), None, rng, held=older).freed
+    x, older = rng.uniform(0, 100, 300), pd.DataFrame(rng.normal(size=(300, 40)))
+    rule = search_along(numeric("x", x), (x >= 60) * 1.0, None, rng, held=as_numbers(older[[0]]))
+    assert rule.held == () and rule.tests[0].rule and rule.tests[0].above == 1.0
+    t = older[0].to_numpy() + (x >= 60)
+    assert search_along(numeric("x", x), t, None, rng, held=as_numbers(older)).held == ()
 
 
 def test_a_fuzzy_cutoff_is_found_where_it_is():

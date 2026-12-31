@@ -31,7 +31,7 @@ import numpy as np
 from scipy import stats
 
 from natex.data.spec import Dataset
-from natex.estimate.held import as_numbers, explained, in_deviations
+from natex.estimate.held import Held, as_numbers
 from natex.estimate.iv2sls import iv_2sls
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import determined
@@ -158,7 +158,7 @@ def _at_worst(fit: LocalFit, over: float, under: float) -> LocalFit | None:
 
 def outcome_jump(
     name: str, x: np.ndarray, y: np.ndarray, t: np.ndarray, c: float,
-    unit: np.ndarray | None = None, held: tuple[np.ndarray, list[str]] | None = None,
+    unit: np.ndarray | None = None, held: Held | None = None,
 ) -> OutcomeJump:
     """Jump of outcome ``y`` at the frozen cutoff ``c`` of treatment ``t``.
 
@@ -187,11 +187,12 @@ def outcome_jump(
     if held is not None and split is None:
         u = (x - c) / fit.bandwidth
         near = np.isfinite(y) & (np.abs(u) < 1)
-        both = explained(np.c_[y, t], held[0], _design(u[near], "jump", 1)[0], near, unit,
-                         1.0 - np.abs(u[near]))
-        better = None if both is None else local_fit(x, y - both[:, 0], c, "jump", unit=unit)
-        if better is not None and better.reason is None and np.isfinite(better.robust_p):
-            part, fit, constant = both[:, 0], better, tuple(dict.fromkeys(held[1]))
+        held = held.among(near, x[:, None], unit)
+    if held is not None and split is None:
+        both = held.say(np.c_[y, t], _design(u[near], "jump", 1)[0], near, 1.0 - np.abs(u[near]))
+        better = local_fit(x, y - both[:, 0], c, "jump", unit=unit)
+        if better.reason is None and np.isfinite(better.robust_p):
+            part, fit, constant = both[:, 0], better, held.names
             y, t = y - part, t - both[:, 1]
     over, under, known = _unknown(x, y, c, unit, fit) or (0.0, 0.0, None)
     note = known and f"{known}; the interval allows for the worst case"
@@ -374,11 +375,11 @@ def local_2sls(dataset: Dataset, d: Discovery, held: Sequence[str] = ()) -> Effe
     if min(np.unique(far[side]).size for side in (g, ~g)) < 2:
         return _nan_estimate("2sls", float("nan"), float("nan"), n_used, ONE_VALUE)
     gf = g.astype(float)
-    W, source = as_numbers(dataset.df[list(held)].iloc[m][keep])
-    W = in_deviations(W, np.ones(n_used, dtype=bool))
-    if W is None:
-        W, source = np.empty((n_used, 0)), []
-    controls = np.c_[np.ones(n_used), s, s * gf, W]
+    fixed = as_numbers(dataset.df[list(held)].iloc[m][keep]).among(
+        np.ones(n_used, dtype=bool), s[:, None]) if held else None
+    controls = np.c_[np.ones(n_used), s, s * gf]
+    if fixed is not None:
+        controls = np.c_[controls, fixed.values]
     Zmat = np.c_[controls, gf]
     Xmat = np.c_[controls, Tm]
     n, p = Xmat.shape
@@ -402,7 +403,7 @@ def local_2sls(dataset: Dataset, d: Discovery, held: Sequence[str] = ()) -> Effe
         n_used,
         ar_ci=robust.ar_ci,
         ar_kind=robust.ar_kind,
-    ), held=tuple(dict.fromkeys(source)))
+    ), held=() if fixed is None else fixed.names)
 
 
 def wald_estimate(dataset: Dataset, d: Discovery) -> EffectEstimate:

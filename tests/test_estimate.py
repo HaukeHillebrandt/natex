@@ -61,11 +61,12 @@ def test_columns_fixed_before_the_treatment_are_held_constant(n, held):
     T = (rng.random(n) < np.where(z >= 0, 0.9, 0.1)).astype(float)
     y = T + 0.3 * income + 2.0 * (region == "north") + rng.normal(size=n)
     df = pd.DataFrame({"z": z, "T": T, "y": y, "income": income, "region": region,
-                       "name": [f"person {i}" for i in range(n)]})
+                       "name": [f"person {i}" for i in range(n)], "over": z >= 0})
     df.loc[3, "income"] = np.nan  # a gap costs no row
     ds = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["z"], covariates=["z"]))
     d = Discovery(0, n, 0.0, np.array([1.0]), np.arange(n), ds.df["z"].to_numpy() >= 0)
-    alone, together = local_2sls(ds, d), local_2sls(ds, d, ["income", "region", "name"])
+    alone, together = (local_2sls(ds, d, names)  # "over" is only another name for z
+                       for names in ([], ["income", "region", "name", "over"]))
     assert (alone.held, together.held) == ((), held) and alone.n_used == together.n_used == n
     if held:
         assert together.se < 0.4 * alone.se and abs(together.tau - 1.0) < 2 * together.se

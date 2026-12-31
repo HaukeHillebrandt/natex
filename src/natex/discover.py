@@ -643,7 +643,7 @@ class _Discontinuities:
         t, unit = self._column(treatment), self._unit(treatment, forcing)
         vs = [self._variable(z) for z in forcing]
         fixed = self._fixed(treatment, *forcing)
-        held = as_numbers(self.frame[fixed])[0] if fixed else None
+        held = as_numbers(self.frame[fixed]) if fixed else None
         if len(vs) == 1:
             return search_along(vs[0], t, unit, self.rng, self.replicas, held)
         known = {z: [b.cutoff for b in self.search(treatment, [z]).tests if b.p_value <= ALPHA]
@@ -664,17 +664,17 @@ class _Discontinuities:
     def notes(self) -> list[str]:
         """Which treatments were not searched in all rows, or not as they are in the table."""
         rows: dict[str, tuple[int, int]] = {}
-        freed: dict[str, None] = {}
+        held: dict[str, dict[str, None]] = {}
         for (treatment, _), s in self.searches.items():
             if s.looked is not None:
                 rows[treatment] = max(rows.get(treatment, (0, 0)), (s.n_rows, s.looked))
-            freed |= {treatment: None} if s.freed else {}
-        out = [f"{treatment}: the searches over several running variables together looked at "
-               f"{looked:,} of {n:,} rows, drawn at random, so a small jump may have been missed"
-               for treatment, (n, looked) in rows.items()]
-        return out + ([f"cutoffs of {all_of(list(freed))} were searched with "
-                       f"{all_of(self._fixed())} held constant, because these columns are declared "
-                       "as fixed before the treatment"] if freed else [])
+            if s.held:
+                held.setdefault(treatment, {}).update(dict.fromkeys(s.held))
+        return [f"{treatment}: the searches over several running variables together looked at "
+                f"{looked:,} of {n:,} rows, drawn at random, so a small jump may have been missed"
+                for treatment, (n, looked) in rows.items()] + [
+            f"cutoffs of {treatment} were searched with {all_of(list(names))} held constant: "
+            "declared as fixed before the treatment" for treatment, names in held.items()]
 
     def examine(self) -> list[Design]:
         """Pass 2: correct over every place tested, then examine the places that survive.

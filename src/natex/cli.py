@@ -681,7 +681,9 @@ def discover(
     covariates: str = typer.Option(
         None, "--covariates", "--dims",
         help="comma-separated columns to use besides treatment and outcome: where to look for "
-             "cutoffs (rdd, lord3), which groups to compare (did); default: every one that fits",
+             "cutoffs (rdd, lord3), which groups to compare (did); default: every one that fits. "
+             "The effect of lord3 is measured with those that are not in --forcing held constant, "
+             "so name none that the treatment may have changed",
     ),
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
