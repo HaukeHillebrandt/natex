@@ -51,6 +51,7 @@ RARELY = 0.15  # an amount that somebody sets changes in this share of the perio
 UNDONE = 0.25  # share of the steps that the next period may take back: accidents come and go
 CODES = 6  # values that may be numbers for kinds of something: 0 none, 1 primary, 2 secondary
 FEWEST_PERIODS, MOST_PERIODS, FEWEST_UNITS, FEWEST_ROWS = 3, 200, 5, 40
+CHANGE_IT = 3  # units that have to change an amount before anybody asks unprompted what it does
 BATCH = 2e6  # numbers held in memory at once
 COMPUTED = 0.9999  # correlation from which on an outcome is the amount itself in other units
 ALONE_NO = "nobody is left who kept the old amount while others changed it"
@@ -120,6 +121,9 @@ def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel
     if not moved.any():
         return False, f"it never changes within a unit ({unit})"
     if not named:
+        turn = np.unique(who[1:][moved]).size
+        if turn < CHANGE_IT:
+            return False, f"only {turn} units ({unit}) ever change it (need {CHANGE_IT})"
         if np.unique(low).size < 3:
             return False, "it has two values only: that is a yes or no"
         if is_code(low):
@@ -142,7 +146,7 @@ def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel
 
 def unit_of(table, time: np.ndarray, x: np.ndarray, *, named: bool = False,
             grids: dict | None = None) -> tuple[str | None, str | None]:
-    """(the column of units that set the amount ``x``, None), or (None, why nothing can be asked).
+    """(the column of units that set the amount ``x`` or None, why nothing can be asked or None).
 
     Where all counties of a state share one wage, the state sets it: of all columns whose units
     have one value per period, the one with the fewest units counts.
@@ -155,7 +159,7 @@ def unit_of(table, time: np.ndarray, x: np.ndarray, *, named: bool = False,
             grids[name] = Grid(table.units[name], time)
         fits, reason = stepping(x, grids[name], name, named=named, panel=table.panel is not None)
         if fits is not None:
-            return (name, None) if fits else (None, reason)
+            return name, reason
         why = reason
     return None, why or "no column says which unit a row belongs to"
 

@@ -718,8 +718,8 @@ def plan(
         if not timed or one_series:
             continue
         for a in amounts if at is None and asked("dose") else ():
-            unit = unit_of(table, r.values, raw(a), named=groups is not None)[0]
-            add("dose", r, [v.key for v in ys if unit is not None and eligible(v, a)
+            unit, why_not = unit_of(table, r.values, raw(a), named=groups is not None)
+            add("dose", r, [v.key for v in ys if why_not is None and eligible(v, a)
                             and v.source != unit], unit=unit, group=a.key)
         for g in flags:
             if (r.key, g.key) in rel.rules or rel.linked(r.key, g.key):

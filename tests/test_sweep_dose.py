@@ -10,7 +10,7 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan
-from natex.sweep.dose import dose_effect
+from natex.sweep.dose import dose_effect, unit_of
 
 
 def _wages(effect=-2.0, units=30, movers=14, periods=16, seed=0, noise=1.0, sizes=(0.5, 1.0, 2.0),
@@ -251,13 +251,29 @@ def test_who_sets_the_amount_is_the_unit():
     assert table.panel.unit == "county" and list(_asked(table)) == [("minwage", "state")]
 
 
-def test_steps_that_all_units_take_together_are_told_and_not_asked():
-    d = _wages(movers=0)
-    d["minwage"] = 4.25 + d["state"].str[1:].astype(int) % 5 * 0.5 * (d["year"] >= 1997) + (
-        d["year"] >= 1997) * 0.4
+def test_what_all_units_change_together_is_no_treatment():
+    """Every state gets its new number in 1997, as from a census: nobody is left to compare with."""
+    d = _fine(_wages(movers=0))
+    d["minwage"] += (d["year"] >= 1997) * (0.4 + d["state"].str[1:].astype(int) % 5 * 0.5)
     table = build_table(d)
-    assert not _asked(table)
-    assert any(n.startswith("minwage changes in steps, but") for n in table.notes)
+    assert not table.amounts and table["minwage"].outcome
+    time, x = table["year"].values, table["minwage"].values
+    unit, why = unit_of(table, time, x, named=True)
+    assert unit == "state" and why.startswith("all units (state) change it in the same period")
+
+
+def test_two_corrected_numbers_are_no_treatment():
+    d = _fine(_wages(movers=2))
+    table = build_table(d)
+    assert not table.amounts and table["minwage"].outcome
+    assert [a.key for a in build_table(d, keep=["minwage"]).amounts] == ["minwage"]
+
+
+def test_people_and_firms_can_share_an_amount_that_is_no_law():
+    d = _fine(_wages(units=16, movers=8)).rename(columns={"state": "chain", "minwage": "shops"})
+    visits = d.loc[d.index.repeat(6)].reset_index(drop=True)
+    table = build_table(visits)
+    assert [a.key for a in table.amounts] == ["shops"] and table["shops"].outcome
 
 
 def test_whoever_names_an_amount_decides():

@@ -679,10 +679,10 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
     """Numbers that units change in steps: a minimum wage, a tax rate, a price, a drinking age.
 
     They are treatments, next to the yes/no column "minage rises" that some of them became. Where
-    places set them, or many rows share one, they are laws and no outcomes. A firm sets its price
-    itself, so that stays an outcome too. ``numbers``: the columns before laws were read.
+    places set them they are laws, and laws are no outcomes. A firm sets its price itself, so that
+    stays an outcome too. ``numbers``: the columns before laws were read.
     """
-    times = [v for v in table.of_kind("time") if table.panel is None or v.source == table.panel.time]
+    times = [t for t in table.of_kind("time") if table.panel is None or t.source == table.panel.time]
     grids: dict[str, dict] = {t.key: {} for t in times}
     for v in numbers:
         left = [o for o in table.variables if o.source == v.source]
@@ -690,17 +690,12 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
             continue  # set aside, or kinds of a rule
         read = [unit_of(table, t.values, raw(v), named=v.key in keep, grids=grids[t.key])
                 for t in times]
-        unit = next((u for u, _ in read if u is not None), None)
-        alone = next((why for _, why in read if why is not None and "nobody is left" in why), None)
-        if unit is None and alone is None:
+        unit = next((u for u, why in read if why is None), None)
+        if unit is None:
             continue
-        set_by_places = table.panel is None or name_words(unit or table.panel.unit) & PLACES
-        if v.key not in keep and (v not in left or set_by_places):
+        table.amounts.append(v)
+        if v.key not in keep and (v not in left or name_words(unit) & PLACES):
             v.law, v.outcome = True, False
-        if unit is not None:
-            table.amounts.append(v)
-        elif v.key not in keep:
-            table.notes.append(f"{v.key} changes in steps, but {alone}")
 
 
 def _find_pairs(df: pd.DataFrame, table: ColumnTable) -> np.ndarray | None:
