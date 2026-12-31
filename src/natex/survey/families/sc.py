@@ -31,6 +31,7 @@ from natex.survey.families.did import (
     no_outcome_left,
     not_compared,
     outcomes_for,
+    place_of_units,
     read_setting,
     separated,
     setting_table,
@@ -41,7 +42,15 @@ from natex.survey.families.did import (
 from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, any_of, format_number
 from natex.sweep.designs import benjamini_hochberg
-from natex.sweep.findings import Effect, _average, _change, _the, capitalized, policy_words
+from natex.sweep.findings import (
+    Effect,
+    _average,
+    _change,
+    _the,
+    capitalized,
+    policy_words,
+    same_place,
+)
 
 MAX_TREATED = 30  # of more treated units a random sample; difference-in-differences uses all
 EXAMINED = 6  # results that get all checks and a figure
@@ -77,6 +86,7 @@ class Result:
     flag: Variable | None = None
     controls: SyntheticControls | None = None
     names: np.ndarray | None = None
+    within: str | None = None  # "in the same state", if units are only mixed with those
     lead: dict | None = None  # arrays for the figure, once examined
 
     @property
@@ -91,7 +101,8 @@ class Result:
         return bool(self.corrected_p <= SC_ALPHA)
 
     def row(self) -> dict:
-        hidden = ("n_started", "reachable_p", "variable", "flag", "controls", "names", "lead")
+        hidden = ("n_started", "reachable_p", "variable", "flag", "controls", "names", "within",
+                  "lead")
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
@@ -132,27 +143,34 @@ def _results(
              for k in outcomes}
     first = dates.to_numpy(dtype=float)
     long, n = _long_enough(grids, first, periods), int(np.isfinite(first).sum())
+    place, alone = place_of_units(table, p, dates), ""
+    if place is not None:
+        long &= np.bincount(place[np.isinf(first)], minlength=place.max() + 1)[place] > 1
+        alone = (f", or fewer than two {p.unit} values without it "
+                 f"{same_place(p.within, df[p.within].nunique())}")
     if 0 < long.sum() < n:
         caveats.append(f"{p.name}: no synthetic control for {n - long.sum()} of its {n} treated "
                        f"units, with fewer than {MIN_BEFORE} periods before the start or none "
-                       "after it")
+                       f"after it{alone}")
     if long.sum() > MAX_TREATED:
         out_of = rng.permutation(np.flatnonzero(long))[MAX_TREATED:]
         first, dates = np.delete(first, out_of), dates.drop(dates.index[out_of])
+        place = place_of_units(table, p, dates)
         grids = {k: np.delete(g, out_of, axis=0) for k, g in grids.items()}
         caveats.append(f"{p.name}: a synthetic control was made for {MAX_TREATED} of the "
                        f"{'other ' if long.sum() < n else ''}{long.sum()}, drawn at random")
-    controls = SyntheticControls(grids, first, periods, rng)
+    controls = SyntheticControls(grids, first, periods, rng, place=place)
     names, out = unit_names(df, p.unit)[dates.index], []
     for k, v in outcomes.items():
         e = controls.effects[k]
-        least = max(smallest_p(dates), 1.0 / (e.n_placebos + 1))
+        least = max(smallest_p(dates, place), 1.0 / (e.n_placebos + 1))
         out.append(Result(
             **base | dict(n_treated=e.n_treated), n_started=n, outcome=v.source,
             n_donors=e.n_donors, n_placebos=e.n_placebos, **show_change(v, e.effect, e.ci),
             misfit_before=show_change(v, e.misfit, e.ci)["effect"], p_value=e.p_value,
             corrected_p=e.p_corrected, reason=e.reason, reachable_p=least, variable=v,
-            flag=table[p.name], controls=controls, names=names))
+            flag=table[p.name], controls=controls, names=names,
+            within=None if p.within is None else same_place(p.within, df[p.within].nunique())))
     return out, caveats
 
 
@@ -183,6 +201,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
         spread = f" ({LEVEL:.0%} interval {interval})" if np.isfinite(e.ci[0]) else ""
         known = np.isfinite(d["unit_effects"])
         main = np.argsort(-d["weights"], kind="stable")[: int((d["weights"] > 0.01).sum())]
+        others = f"{r.unit} values" if r.within is None else f"{r.unit} values {r.within}"
         r.lead = {
             "row": r.row(), "outcome": v.source, "outcome_scale": v.transform, "time": s.time,
             "unit": r.unit, "effect": e.effect, "ci": e.ci, "checks": d["checks"],
@@ -191,7 +210,7 @@ def _look_closely(table: ColumnTable, s: Setting, results: list[Result]) -> None
                         f"{what} {turns}",
             "sentence": f"{capitalized(what)} {turns} in {r.group} ({r.date}). Afterwards "
                         f"{_average(v, table.rows_are)} is {size} there than in the mix of other "
-                        f"{r.unit} values that moved alike before{spread}.",
+                        f"{others} that moved alike before{spread}.",
             "times": d["times"], "treated": d["treated"], "expected": d["synthetic"],
             "comparison": d["comparison"], "dates": d["dates"], "event_time": d["event_time"],
             "gap": d["gap"], "gap_n": d["gap_n"], "placebo_gaps": d["placebo_gaps"],
@@ -215,12 +234,12 @@ def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tup
         return "inconclusive", f"no synthetic control could be judged: {why}"
     n = len(results)
     tried = "1 pair tried" if n == 1 else f"{n} pairs of policy and outcome tried"
-    p = f"corrected p = {best.corrected_p:.2g}, {tried}"
+    p = f"corrected p = {best.corrected_p:.2g}"
     if best.moved and not best.failed:
-        return "credible", f"{best.lead['sentence']} ({p})"
+        return "credible", f"{best.lead['sentence']} ({p}, {tried})"
     if best.moved:
         return "null", (f"{best.outcome} left the path of its synthetic control once {best.policy} "
-                        f"started in {best.group} ({p}), but {best.failed[0][2]}")
+                        f"started in {best.group} ({p}, {tried}), but {best.failed[0][2]}")
     lead = (f"{best.policy} starts in {best.n_started} of {best.n_started + best.n_control} units "
             f"({best.unit}, {best.date})")
     them = "them" if best.n_treated == best.n_started else f"{best.n_treated} of them"
@@ -232,7 +251,7 @@ def _verdict(results: list[Result], best: Result | None, n_policies: int) -> tup
     if best.failed:
         return "null", f"{lead}, but no mix of other units follows them: {best.failed[0][2]}"
     return "design", (f"{lead} and a mix of other units follows {them} before, but no outcome "
-                      f"clearly left that path ({p} at best)")
+                      f"clearly left that path ({p} at best, {tried})")
 
 
 def _key_numbers(r: Result, n_pairs: int) -> dict:
@@ -258,9 +277,8 @@ def run_sc(
         return FamilyResult("sc", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
     r, df = s.reading, df.assign(**s.reading.combined)
-    # two states, or mothers and others: nothing could be mixed
-    mixable = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
-    policies = [p for p in mixable if not p.trait] or mixable
+    # two states, or mothers and others: whatever happens to one of them, no mix can show it
+    policies = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
     diagnostics["caveats"] += r.notes
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
@@ -274,8 +292,8 @@ def run_sc(
             "build a comparison from"), diagnostics=diagnostics)
     if not policies and r.policies:
         return FamilyResult("sc", "inconclusive", (
-            f"{any_of([p.name for p in r.policies])} compares two groups only, and a mix needs "
-            "several without the policy"), diagnostics=diagnostics)
+            f"{any_of([p.name for p in r.policies])} divides the table in two groups, and a mix "
+            "needs several without the policy"), diagnostics=diagnostics)
     if not policies:
         missing = [words for words, known in (
             ("a treated unit (treated_unit)", declared.treated_unit), ("the date (t0)", declared.t0))
@@ -283,7 +301,7 @@ def run_sc(
         return FamilyResult("sc", "needs_input", "; ".join((
             "no column records which units took something up and when", *r.notes,
             *([f"name {' and '.join(missing)}"] if missing else []))), diagnostics=diagnostics)
-    clean, caveats = separated(policies, df, s.t)
+    clean, caveats = separated(policies, df, s)
     table, results = setting_table(df, s, clean), []
     for p in clean:
         found, more = _results(table, df, s, p, fam_rng.spawn(1)[0])

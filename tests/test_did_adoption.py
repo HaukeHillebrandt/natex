@@ -569,20 +569,73 @@ def test_a_law_for_the_young_only_is_still_decided_by_states(marked):
         assert set(d.loc[d["part of fips"] == "rest of 1", "young"]) == {0}
 
 
-@pytest.mark.parametrize("groups, treated, unit, shared", [
-    (20, [0, 1, 2, 10, 11, 12], "part of state", None),  # the law of two states of twenty
-    (20, [0, 1, 2], "part of state", None),
-    (4, [0, 1, 2, 3, 4, 5], "county", ("state", 1)),  # four are too few for a test
-    (20, [0, 11, 22, 33, 44, 55], "county", None),  # scattered as if each decided for itself
+@pytest.mark.parametrize("groups, treated, within, follows", [
+    (20, [0, 1, 2, 10, 11, 12], "state", None),  # in two states of twenty
+    (20, [0, 1, 2], "state", None),
+    (20, [*range(0, 200, 7), *range(60)], "state", None),  # in all, but in some much more often
+    (4, [0, 1, 2, 3, 4, 5], "state", None),
+    (2, [*range(6)], "state", None),  # half of one of two
+    (2, [*range(11)], None, "state"),  # nearly all of one and none of the other
+    (20, [0, 11, 22, 33, 44, 55], None, None),  # scattered as if each decided for itself
 ])
-def test_treated_counties_that_crowd_in_few_states_were_not_treated_one_by_one(
-        groups, treated, unit, shared):
+def test_counties_that_follow_their_state_are_compared_inside_it(groups, treated, within, follows):
+    """Whatever else happens to a state looks like the law if most of its counties have it, and
+    those of other states do not."""
     d = pd.DataFrame([(f"c{s:02d}{c}", f"S{s:02d}", y) for s in range(groups)
                       for c in range(10 if groups == 20 else 12)
                       for y in range(2000, 2010)], columns=["county", "state", "year"])
     d["law"] = (np.isin(pd.factorize(d["county"])[0], treated) & (d["year"] >= 2005)).astype(int)
     (p,) = read(d, ["law"], units=["state", "county"]).policies
-    assert (p.unit, p.shared) == (unit, shared)
+    assert (p.unit, p.within, p.follows) == ("county", within, follows)
+    if groups == 2:  # "northern", yes or no, instead of two names
+        d["northern"] = (d["state"] == "S00").astype(int)
+        (p,) = read(d, ["law", "northern"], units=["county"]).policies
+        assert (p.within, p.follows) == (within and "northern", follows and "northern")
+
+
+def test_how_much_of_it_a_county_got_is_no_place():
+    """The number of new schools, 0 where the programme never came, was taken for five groups
+    that decided, one of them without it: too few for any test."""
+    d = pd.DataFrame([(f"c{i:02d}", y, i % 5) for i in range(40) for y in range(2000, 2008)],
+                     columns=["county", "year", "schools"])
+    d["programme"] = ((d["schools"] > 0) & (d["year"] >= 2004)).astype(int)
+    (p,) = read(d, ["programme"], units=["county"], levels=["schools"]).policies
+    assert (p.unit, p.within, p.follows) == ("county", None, None)
+
+
+def test_of_nested_groups_the_finest_one_with_differences_of_its_own_counts():
+    """Most counties follow in the south and few in the north, but states of a region differ, too.
+    Compared inside a region, what else happens to a state would still look like the law. The
+    districts of a state do not differ, so nothing is gained by looking at each on its own."""
+    state, county, year = (x.ravel() for x in np.indices((20, 12, 8)))
+    follow = np.array([1, 6, 1, 1, 4, 1, 6, 1, 1, 5, 11, 6, 11, 11, 8, 11, 7, 11, 11, 8])
+    d = pd.DataFrame({"county": [f"c{s:02d}{c:02d}" for s, c in zip(state, county, strict=True)],
+                      "district": [f"d{s:02d}{c % 4}" for s, c in zip(state, county, strict=True)],
+                      "state": [f"s{s:02d}" for s in state], "region": [f"r{s // 5}" for s in state],
+                      "year": 2000 + year,
+                      "law": ((county < follow[state]) & (year >= 4)).astype(int)})
+    places = ["region", "state", "district", "county"]
+    (p,) = read(d, ["law"], units=places).policies
+    assert (p.unit, p.within) == ("county", "state")
+    for missing, then in (("state", "region"), ("region", "state")):
+        units = [c for c in places if c != missing]
+        assert read(d, ["law"], units=units).policies[0].within == then
+
+
+def test_counties_are_compared_inside_the_group_that_matters_most():
+    """Who has the programme depends on the state and not on the climate. A column that only says
+    since when, or how much of it, explains everything and is no group of counties."""
+    rng, (county, year) = np.random.default_rng(1), (x.ravel() for x in np.indices((240, 10)))
+    ever = rng.random(240) < np.tile([0.1, 0.3, 0.7, 0.9], 60)
+    d = pd.DataFrame({"county": [f"c{i:03d}" for i in county], "year": 2000 + year,
+                      "state": np.array(["AL", "GA", "OH", "PA"])[county % 4],
+                      "climate": np.array(["wet", "dry", "mild"])[rng.integers(0, 3, 240)][county],
+                      "since": np.where(ever, 2005, 0)[county],
+                      "percent": np.where(ever, rng.integers(5, 25, 240), 0)[county]})
+    d["programme"] = (ever[county] & (d["year"] >= 2005)).astype(int)
+    (p,) = read(d, ["programme"], units=["climate", "state", "county"],
+                levels=["since", "percent"]).policies
+    assert (p.unit, p.within, p.follows) == ("county", "state", None)
 
 
 def test_what_nobody_has_at_first_is_no_fixed_group():

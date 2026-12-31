@@ -606,15 +606,28 @@ def _no_adoption(reason: str) -> AdoptionEffect:
     return AdoptionEffect(nan, nan, (nan, nan), nan, nan, nan, 0, 0, 0, reason=reason)
 
 
-def _gaps(Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray):
+def rows_by_place(place: np.ndarray) -> list[np.ndarray]:
+    """The units of every place, as a list of row numbers per place."""
+    return [np.flatnonzero(place == g) for g in np.unique(place)]
+
+
+def _gaps(
+    Y: np.ndarray, seen: np.ndarray, first: np.ndarray, periods: np.ndarray, places=None
+):
     """Outcome minus its untreated prediction, for every observed cell.
 
     ``first`` holds one adoption period per unit (inf = never) and may carry
     leading batch dimensions, which is how hundreds of re-assignments are fitted
     at once. Unit and period effects come from untreated cells only (alternating
-    projections); cells whose unit or period has none are NaN.
+    projections); cells whose unit or period has none are NaN. With ``places``
+    (:func:`rows_by_place`) every place has period effects of its own.
     """
     treated = periods >= first[..., None]
+    if places is not None:
+        gap = np.full(np.broadcast_shapes(seen.shape, treated.shape), np.nan)
+        for i in places:
+            gap[..., i, :] = _gaps(Y[i], seen[..., i, :], first[..., i], periods)[0]
+        return gap, treated
     use = seen & ~treated
     fill = np.where(use, Y, 0.0)
     nu, nt = use.sum(axis=-1), use.sum(axis=-2)
@@ -641,10 +654,10 @@ def _one_in(first: np.ndarray) -> float:
     return float(np.exp(gammaln(same + 1).sum() - gammaln(first.size + 1)))
 
 
-def _column_means(v: np.ndarray) -> np.ndarray:
-    n = np.isfinite(v).sum(axis=0)
+def _column_means(v: np.ndarray, weight: np.ndarray | float = 1.0) -> np.ndarray:
+    n = (np.isfinite(v) * weight).sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(n > 0, np.nansum(v, axis=0) / n, np.nan)
+        return np.where(n > 0, np.nansum(v * weight, axis=0) / n, np.nan)
 
 
 def _stray(filled, before, after, who) -> np.ndarray:
@@ -674,11 +687,17 @@ def _stray(filled, before, after, who) -> np.ndarray:
 
 
 def adoption_effect(
-    unit, time, policy, outcome, rng: np.random.Generator, *, permutations: int = 299
+    unit, time, policy, outcome, rng: np.random.Generator, *, permutations: int = 299, place=None
 ) -> AdoptionEffect:
-    """Average effect of a policy that switches on for some units of a panel."""
+    """Average effect of a policy that switches on for some units of a panel.
+
+    With ``place``, a coarser group such as the state of every county, units are compared with
+    others of the same place only, and adoption dates are only exchanged there. Whatever else
+    happens to a state then moves both sides alike.
+    """
     d = pd.DataFrame({"u": np.asarray(unit), "t": np.asarray(time, dtype=float),
-                      "p": np.asarray(policy, dtype=float), "y": np.asarray(outcome, dtype=float)})
+                      "p": np.asarray(policy, dtype=float), "y": np.asarray(outcome, dtype=float),
+                      "g": 0 if place is None else np.asarray(place)})
     d = d.dropna()
     if d.empty:
         return _no_adoption("no complete rows")
@@ -695,13 +714,24 @@ def adoption_effect(
     has_pre = np.array([np.any(seen[i] & (periods < first[i])) for i in range(Y.shape[0])])
     # no before-period to compare with (always treated), or an on-off history of its own
     drop = (np.isfinite(first) & ~has_pre) | back
-    if back.any() and not np.isfinite(first[~drop]).any():
-        return _no_adoption("the policy switches off again wherever it was adopted")
+    if not np.isfinite(first[~drop]).any():
+        return _no_adoption("the policy switches off again wherever it was adopted" if back.any()
+                            else "no unit that takes up the policy has an outcome both before "
+                                 "and after")
+    where = d.groupby("u")["g"].first().loc[Yt.index].to_numpy()
+    begin = pd.Series(np.where(drop, np.inf, first)).groupby(where).transform("min").to_numpy()
+    drop |= ~np.any(seen & (periods >= begin[:, None]), axis=1)  # gone before anybody had it
+    if place is not None:  # where all start together, or none, there is nobody to compare with
+        starts = pd.Series(first[~drop]).groupby(where[~drop]).nunique()
+        drop |= ~np.isin(where, starts.index[starts > 1])
     Y, seen, first, names = Y[~drop], seen[~drop], first[~drop], Yt.index.to_numpy()[~drop]
+    where, weight = np.unique(where[~drop], return_inverse=True)[1], np.ones(Y.shape)
+    places = None if place is None else rows_by_place(where)
+    for i in places or []:  # one county without the policy cannot stand for 29 with it
+        n, there = (x.sum(axis=0) for x in (seen[i] & (periods >= first[i, None]), seen[i]))
+        weight[i] = (n * (there - n) / np.maximum(there, 1)).sum() / max(n.sum(), 1)
     treated = np.isfinite(first)
     n1, n0 = int(treated.sum()), int((~treated).sum())
-    if n1 == 0:
-        return _no_adoption("no unit that takes up the policy has an outcome both before and after")
     if n1 + n0 < 5 or (n0 < 2 and np.unique(first[treated]).size < 2):
         return _no_adoption("too few comparison units")
 
@@ -710,21 +740,20 @@ def adoption_effect(
     def summarise(Y: np.ndarray, first: np.ndarray, seen: np.ndarray):
         """ATT, pre-adoption drift of the gap and how far chance alone moves both; vectorised
         over leading dimensions."""
-        gap, on = _gaps(Y, seen, first, periods)
+        gap, on = _gaps(Y, seen, first, periods, places)
         who = np.isfinite(first)
         start = np.searchsorted(periods, np.where(who, first, periods[0]))
         k = index - start[..., None]
         ok = np.isfinite(gap)
         filled = np.where(ok, gap, 0.0)
-        cells = on & ok
-        pre = who[..., None] & ~on & ok
+        cells, pre = (weight * (c & ok) for c in (on, who[..., None] & ~on))
         n_cells, n_pre = cells.sum(axis=(-2, -1)), pre.sum(axis=(-2, -1))
         with np.errstate(invalid="ignore", divide="ignore"):
             att = np.where(n_cells > 0, (filled * cells).sum(axis=(-2, -1)) / n_cells, np.nan)
-            x = (k - ((k * pre).sum(axis=(-2, -1)) / n_pre)[..., None, None]) * pre
-            sxx = (x**2).sum(axis=(-2, -1))
-            slope = np.where(sxx > 0, (x * filled).sum(axis=(-2, -1)) / sxx, np.nan)
-        return att, slope, _stray(filled, ok & ~on, cells, who), gap, k, who
+            x = k - ((k * pre).sum(axis=(-2, -1)) / n_pre)[..., None, None]
+            sxx = (x**2 * pre).sum(axis=(-2, -1))
+            slope = np.where(sxx > 0, (x * filled * pre).sum(axis=(-2, -1)) / sxx, np.nan)
+        return att, slope, _stray(filled, ok & ~on, on & ok, who), gap, k, who
 
     att, slope, stray, gap, k, who = summarise(Y, first, seen)
     att, slope = float(att), float(slope)
@@ -734,7 +763,7 @@ def adoption_effect(
     effect = np.zeros_like(Y)  # estimated effect by time since adoption, for the CI
     for e in np.unique(k[on & np.isfinite(gap)]):
         m = on & (k == e) & np.isfinite(gap)
-        effect[m] = gap[m].mean()
+        effect[m] = np.average(gap[m], weights=weight[m])
 
     # Re-assign whole adoption histories; with one treated unit this enumerates every unit.
     here = np.arange(first.size)
@@ -743,6 +772,9 @@ def adoption_effect(
         given = np.array([np.roll(here, j - i) for j in here if j != i])
     else:
         given = np.array([rng.permutation(here) for _ in range(permutations)])
+        if places is not None:  # the same draws, sorted into their places
+            into = np.argsort(where[given], axis=1, kind="stable")
+            given[:, np.concatenate(places)] = np.take_along_axis(given, into, axis=1)
     entry, last = (np.where(treated, [periods[row][k] for row in seen], away)
                    for k, away in ((0, -np.inf), (-1, np.inf)))  # each was seen at least once
 
@@ -776,7 +808,7 @@ def adoption_effect(
     else:
         scale = float(np.mean(placebo**2))
         p = tail_p_value(placebo**2 / scale, att**2 / scale) if scale > 0 else float("nan")
-        p = max(p, _one_in(first))
+        p = max(p, float(np.prod([_one_in(first[i]) for i in places or [here]])))
     pre_p = float("nan")
     slopes = slopes[np.isfinite(slopes)]
     if np.isfinite(slope) and slopes.size >= 9:
@@ -785,13 +817,16 @@ def adoption_effect(
     ks = np.unique(k[who][np.isfinite(gap[who])])
     path_k, path_gap, path_n = [], [], []
     for e in ks:
-        m = (k == e) & who[:, None] & np.isfinite(gap)
+        m = (k == e) & who[:, None] & np.isfinite(gap) & (weight > 0)
         if m.sum() >= max(1, 0.3 * n1):
             path_k.append(e)
-            path_gap.append(float(np.mean(gap[m])))
+            path_gap.append(float(np.average(gap[m], weights=weight[m])))
             path_n.append(int(m.sum()))
-    observed = np.where(seen, Y, np.nan)
-    actual, missing, others = (_column_means(v) for v in (observed[who], gap[who], observed[~who]))
+    observed, share = np.where(seen, Y, np.nan), weight.copy()
+    for i in places or []:  # in the picture every place counts as much on both sides
+        share[i[~who[i]]] *= who[i].sum() / max((~who[i]).sum(), 1)
+    actual, others = (_column_means(observed[side], share[side]) for side in (who, ~who))
+    missing = _column_means(gap[who], weight[who])
     return AdoptionEffect(
         estimate=att, se=se, ci=(att - 1.96 * se, att + 1.96 * se), p_value=float(p),
         pretrend_slope=slope, pretrend_p=pre_p, n_treated=n1, n_control=n0,

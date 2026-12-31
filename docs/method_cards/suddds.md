@@ -327,18 +327,27 @@ in `diagnostics["columns"]` what it took it for. It understands
 read at the coarsest level at which units start together. A law that all counties, age groups or
 interviewed people of a state get at once was decided by the state, even if the state is only
 given by a number (`fips = 7, 22`). That column must be known for nearly all rows, some of its
-values must hold several treated units, and it must not just repeat the start date. In a panel it
-must also be constant within the units that are followed; in interviews with new people every
-year any whole number may have decided, an age as well as a state. If the law covers only the
-young of each state, "state and young" is the unit. If no column says who is covered, those with
-the law are "part of state" and the others "rest of" it. The same holds if all treated units crowd
-in few states, far fewer than chance would pick (1% level), although all of them start in one year.
-Fifteen counties in three of twenty states counted as fifteen before: .33 of the tables without an
-effect had p ≤ .05 when a state's good years moved its counties as much as their own; now .02.
+values must hold several treated units, and it must not just repeat the policy: the start date, or
+how much of it there was (0 where it never came). In a panel it must also be constant within the
+units that are followed; in interviews with new people every year any whole number may have
+decided, an age as well as a state. If the law covers only the young of each state, from that
+state's own year on, "state and young" is the unit. If no column says who is covered, those with
+the law are "part of state" and the others "rest of" it. A declared unit is kept, and a caveat
+names the column that decided.
 
-Two exceptions keep the unit and name the column in a caveat: a declared unit, and groups that are
-too few for any test, such as eight treated states in one of four regions. There the effect must
-also stand against the other states of the same region (`same group` below).
+**Compared with whom?** Often every county decides for itself, but most of them have the policy in
+some states and few in others. Whatever else happens to these states then looks like its effect.
+So if some values of a lasting column have the policy more often than chance allows (chi-squared
+test at the 1% level), a unit is only compared with others of the same value, and start dates are
+only exchanged among them. Of several such columns the one with the smallest p-value counts, and
+then a finer one if its groups differ inside those as well (states of the same region). The same
+holds for eight treated states in one of four regions: a boom in the whole South is not the law of
+some of its states. Values in which all or none of the units have the policy are left out and
+counted, and those with little to compare count less. Measured on 6 states of 30 counties without
+any effect, where a state's good and bad years move its counties by half of their own noise and a
+state's share of counties with the policy is anything from 0 to 1: p was ≤ .05 in .35 of the
+tables, now in none of 30. The price is precision, a standard error about a quarter larger when
+states have no years of their own.
 
 **Interviews with new people every year.** Nobody is followed, so a yes/no answer ("mother",
 "has work") can be three things, and all three are tried: a group for the date of a change for
@@ -377,7 +386,8 @@ state or village is searched instead), unless the column is declared as the trea
   times as much as the others were "significant" at 5% in .46, .27 and .15 of the tables without
   an effect (1, 3 and 8 of 26 units); now it is .10, .03 and .05. With so few units that chance
   alone cannot reach 5%, or with only two groups behind the policy, the gap between them has to
-  jump by more than it usually moves in other periods (ten periods or more).
+  jump by more than it usually moves in other periods (from ten periods on by a search over the
+  whole curve, and for two groups from four periods on by a t-test).
 * **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for
   everybody turns every trait into a candidate ("women since the reform", "the married since the
   reform"). Those are corrected on their own, or a policy that the table records would be lost
@@ -395,36 +405,63 @@ state or village is searched instead), unless the column is declared as the trea
 ### 3. Checks and verdict
 
 Parallel before (drift of the gap), placebo assignments, no single unit behind it, quiet before,
-and whether the drift before, continued, would explain half of the effect. If the treated units
-crowd in few values of a coarser column, half of the effect must also be left beside units with the
-same value (`same group`): a boom in the whole South is not the law of some of its states. Three
-answers each: passed, failed, not computable.
+and whether the drift before, continued, would explain half of the effect. Three answers each:
+passed, failed, not computable.
 
 | Verdict | When |
 |---|---|
-| credible | a policy (or a group that left the path of the others) and an outcome that moved, corrected p ≤ .05, neither drifting before nor explained by a continued drift or by what happened to the whole region |
+| credible | a policy (or a group that left the path of the others) and an outcome that moved, corrected p ≤ .05, neither drifting before nor explained by a continued drift |
 | design | the comparison works, but no outcome clearly moved |
 | null | tested, and a check speaks against it, or a finished search without a find |
-| inconclusive | too few units for any p-value below .05, only two groups, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
+| inconclusive | too few units or periods for any p-value below .05, only two groups in two or three periods, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
 
-Two groups in fewer than ten periods (houses near an incinerator, injury benefits, shops in New
-Jersey and Pennsylvania) give the textbook number with the interval that single rows or shops
-imply, and "inconclusive": whatever else happened to one of two groups looks the same, however many
-shops there are. Counting the shops made .23 of the tables without an effect credible when a state
-moved from visit to visit by .3 of what a single shop does, and .43 at .6. A column that only says
-who was treated ("drug", "placebo") names no places: then every patient counts.
+**Two groups.** Sixty shops in New Jersey and Pennsylvania are two decisions, not sixty: whatever
+else happened to one of two states moved all of its shops. It does not matter whether the state is
+written as text or as a yes/no column (`nj`, `urban`). In two or three periods the family gives the
+textbook number with the interval that single shops or rows imply, and "inconclusive". From four
+periods on, the gap between the two groups is judged by how much it moves from period to period,
+before and after (a t-test with two degrees of freedom fewer than periods; Donald and Lang 2007),
+and the exchange of single shops has to agree. Counting the shops made .23 of the tables without an
+effect credible when a state moved from visit to visit by .3 of what a single shop does, and .43 at
+.6. Now p is ≤ .05 in 0 to .03 of the tables with four visits and in .03 to .07 with eight (40
+each). An effect of 1.5 times a shop's own noise is found in 18 and 36 of 40 tables if the states
+move by .3, one of 1.0 in 27 and 37 of 40 if they do not. If the second state gets the law as well,
+only the time before that is compared, and a caveat says so. A few shops that differ from their
+state change nothing. A column that only says who was treated (`treated`, or up to five values such
+as "drug", "high dose" and "placebo", or the declared treatment) names no places: then every patient
+counts, and patients are compared across the arms of the trial.
 
 ### 4. Without any recorded policy
 
 A column that only changes for everybody (a recession, one column per year) does not count as one.
-Tables with ten or more periods get the sweep's search for a group that left the path of the
-others; in shorter ones every group is tried from every date on. Groups are the values of every
-category, given by a name or by a number (`statefips = 36`), up to 60 per column, and the single
-units if there are at most 200 of them. What happened there is for the reader to find out, and the
-reason says so. A find needs a check of the trend before. If all others
+Tables with ten or more periods get the sweep's search for a group that left the path of the others;
+in shorter ones every group is tried from every date on. A group that broke away in 2004 looks
+different from 2003 on as well, so of its dates only the one counts at which a step explains most of
+the gap; the correction still counts all of them. And the step has to describe the gap clearly
+better than a straight line from the first period to the last does (by the factor that BIC asks for
+one more number, the date), or every group that drifts along would get a date.
+
+Groups are the values of every category, given by a name or by a number (`statefips = 36`), up to 60
+per column, and the single units if there are at most 200 of them. What happened there is for the
+reader to find out, and the reason says so. A find needs a check of the trend before. If all others
 moved at the same moment as well, it is not credible: a state may just feel more, or less, of what
-hit everybody. The search has **low power**: a jump of four standard deviations in one of 24
-states over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
+hit everybody. The search has **low power**: a jump of four standard deviations in one of 24 states
+over 17 years is found in 10 to 18% of tables, one of eight in 33 of 40.
+
+In short tables a region counts as one group, however many states it has, because they share its
+good and bad years. The gap to the others has to jump by more than it moves from period to period
+anyway (a t-test, as for two groups above). Only for a column that says who was treated do the
+single states count. If even a jump of ten standard errors would stay above 5% after the
+correction, as with four periods, the answer is "inconclusive" and not that nothing happened.
+
+Measured with eight periods and 48 states, eight of them in the region that breaks away or ten with
+the same trait (40 tables each): two standard deviations of what a single state does were called
+credible in 67 of 80 tables, always with the right year, and one standard deviation in 23, once with
+a wrong year. When every date and every state counted on its own, 16 of 80 finds had a wrong year.
+Without a break none of 80 tables was credible, and 1 of 80 if a region has good and bad years of
+its own (half as large as those of a state) instead of 31. A drift of .3 standard deviations a year
+passed as a break in 9 of 80 tables instead of 42. The price is that a change which takes three
+years to unfold is called credible in fewer than half of the tables, mostly dated in its middle.
 
 ### 5. How well does it work?
 
@@ -446,9 +483,11 @@ in .88 and .86 of the tables.
 
 `artifacts["leads"]` holds one entry per examined pair, the reported one first: `row`, `headline`,
 `sentence`, `outcome`, `outcome_scale`, `time`, `unit`, `effect`, `ci`, `checks`; the paths
-`times`, `treated`, `expected` (without the policy) and `comparison`; `dates`; the gap by time
-since the start (`event_time`, `gap`, `gap_n`); `reassigned_effects`; and `unit_effects` with the
-change of every single unit, treated or not. `artifacts["pairs"]` and `diagnostics["pairs"]` list
+`times`, `treated`, `expected` (without the policy) and `comparison` (weighted as it was compared,
+so that it runs parallel to `expected`); `dates`; the gap by time since the start (`event_time`,
+`gap`, `gap_n`); `reassigned_effects` (for two groups how far their gap is from its average in
+each period, empty where it takes more periods to tell); and `unit_effects` with the change of
+every single unit, treated or not. `artifacts["pairs"]` and `diagnostics["pairs"]` list
 the pairs, smallest p-value first (at most 200; `n_pairs` counts all).
 
 What was **not** tested is listed too, in `diagnostics["searched"]`: laws that

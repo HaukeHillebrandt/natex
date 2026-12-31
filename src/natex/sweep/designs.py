@@ -90,6 +90,7 @@ class Test:
     label: str | None
     reason: str | None
     q_value: float = float("nan")
+    within: str | None = None  # units are only compared with others of the same value of it
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:

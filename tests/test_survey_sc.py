@@ -56,12 +56,14 @@ def test_every_treated_state_gets_its_own_mix_and_date():
 def test_a_group_and_a_date_are_a_policy():
     """The layout of most textbooks: who was treated in one column, and since when in another."""
     d = _table(starts=(2000, 2000), noise=0.2)
-    d["east"] = d["state"].isin(["s00", "s01"]).astype(int)
+    d["treated"] = d["east"] = d["state"].isin(["s00", "s01"]).astype(int)
     d["after"] = (d["year"] >= 2000).astype(int)
-    r = run_family(d[["state", "year", "east", "after", "sales"]], "sc")
+    r = run_family(d[["state", "year", "treated", "after", "sales"]], "sc")
     assert r.status == "credible", r.reason
-    assert (r.key_numbers["policy"], r.key_numbers["n_treated"]) == ("east (2000)", 2)
+    assert (r.key_numbers["policy"], r.key_numbers["n_treated"]) == ("treated (2000)", 2)
     assert r.key_numbers["effect"] == pytest.approx(5.0, abs=0.6)
+    r = run_family(d[["state", "year", "east", "after", "sales"]], "sc")  # east and west: two
+    assert r.status == "inconclusive" and "divides the table in two groups" in r.reason, r.reason
 
 
 def test_sixty_shops_in_two_states_are_two_groups():
@@ -74,7 +76,26 @@ def test_sixty_shops_in_two_states_are_two_groups():
                       "staff": rng.normal(20, 3, 40)[shop] + rng.normal(0, 2, (2, 12))[1 * first, t]
                       + rng.normal(size=480)})
     r = run_family(d, "sc")
-    assert r.status == "inconclusive" and "compares two groups only" in r.reason, r.reason
+    assert r.status == "inconclusive" and "divides the table in two groups" in r.reason, r.reason
+
+
+@pytest.mark.parametrize("effect, boom", [(2.0, 0.0), (0.0, 2.0)])
+def test_a_boom_in_the_south_is_not_the_law_of_its_states(effect, boom):
+    """Eight of the twelve states of one region pass a law, and one of two in the far north. A mix
+    of states from everywhere would take a boom of the whole South for the effect of the law."""
+    rng, (state, year) = np.random.default_rng(3), (x.ravel() for x in np.indices((38, 16)))
+    law, south = ((state < 8) | (state == 36)) & (year >= 8), (state < 12) & (year >= 8)
+    d = pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": 1990 + year,
+                      "region": np.array(["south", "north", "east", "far north"])[state // 12],
+                      "law": law.astype(int), "wage": rng.normal(20, 2, 38)[state] + effect * law
+                      + boom * south + rng.normal(size=state.size)})
+    r = run_family(d, "sc")
+    k, caveats = r.key_numbers, " ".join(r.diagnostics["caveats"])
+    assert "every state is only compared with others in the same region." in caveats
+    assert "no synthetic control for 1 of its 9 treated units" in caveats, caveats
+    assert (k["n_treated"], k["n_donors"]) == (8, 4) and k["ci_low"] < effect < k["ci_high"]
+    assert r.status == ("credible" if effect else "design"), r.reason
+    assert not effect or "in the mix of other state values in the same region" in r.reason
 
 
 def test_two_kinds_of_people_cannot_be_mixed():
@@ -87,7 +108,7 @@ def test_two_kinds_of_people_cannot_be_mixed():
     assert r.diagnostics["searched"]["policies"] == ["law"]
     r = run_family(d.drop(columns="law"), "sc")
     assert r.status == "inconclusive"
-    assert r.reason.startswith("mother (1996) compares two groups only")
+    assert r.reason.startswith("mother (1996) divides the table in two groups")
 
 
 def test_a_law_without_consequence_is_a_design_without_effect():
@@ -97,6 +118,7 @@ def test_a_law_without_consequence_is_a_design_without_effect():
     assert status.count("design") >= 25
     r = found[status.index("design")]
     assert r.key_numbers["p_value"] > 0.10 and "no outcome clearly left that path" in r.reason
+    assert r.reason.endswith(f"(corrected p = {r.key_numbers['p_value']:.2g} at best, 1 pair tried)")
 
 
 def test_states_seen_too_briefly_before_the_law_are_left_out_and_counted():

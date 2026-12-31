@@ -1050,19 +1050,26 @@ def policy_words(v: Variable) -> tuple[str, str]:
     return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
 
 
+def same_place(column: str, n: int) -> str:
+    """"in the same state", but for a trait with two values "with the same value of urban"."""
+    return f"in the same {column}" if n > 2 else f"with the same value of {column}"
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
-    ids = table.units[t.unit]
-    use = ids >= 0
-    args = (ids[use], r.values[use], policy.values[use], v.values[use])
-    e: AdoptionEffect = adoption_effect(*args, rng)
+    ids, place = table.units[t.unit], None if t.within is None else table.units[t.within]
+
+    def effect(rows: np.ndarray, **options) -> AdoptionEffect:
+        return adoption_effect(*(x[rows] for x in (ids, r.values, policy.values, v.values)), rng,
+                               place=None if place is None else place[rows], **options)
+
+    e = effect(ids >= 0)
     treated = e.trajectories["treated_units"]
     without = {}
     if treated.size > 1:
         for u in treated[:12]:
-            m = args[0] != u
-            again = adoption_effect(*(a[m] for a in args), rng, permutations=19)
+            again = effect((ids >= 0) & (ids != u), permutations=19)
             without[u] = _over(again.estimate, e.estimate)
     kept = [q for q in without.values() if np.isfinite(q)]
     path_k, path_gap = e.path["event_time"], e.path["gap"]
@@ -1092,10 +1099,12 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     first = r.show(float(e.trajectories["adoption"][0]))
     rows = table.rows_are
     what, turns = policy_words(policy)
+    others = "it" if t.within is None else (
+        f"it {same_place(t.within, np.unique(place[place >= 0]).size)}")
     headline = f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {what} {turns}"
     sentence = (f"{capitalized(what)} {turns} in {e.n_treated} of {n} units ({t.unit}), first in "
                 f"{first}. Afterwards {_average(v, rows)} is {size} there than the units without "
-                f"it imply (95% interval {interval}).")
+                f"{others} imply (95% interval {interval}).")
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    "This is causal if the adopting units would otherwise have moved in parallel "
                    "with the others.",
