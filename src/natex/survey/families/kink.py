@@ -8,7 +8,8 @@ change counts as credible only when
 * it sits at the named point, not at a clearer break somewhere else,
 * rows do not pile up on one side of the point, where they could have chosen their side,
 * no column that is not an outcome changes there too and explains it, and no date does,
-* a bend along time is abrupt: a smooth curve must not describe it just as well.
+* a bend is by far the sharpest along the whole curve: smooth curves bend everywhere, too, and
+  a hump most of all at its top.
 
 A column that follows the running variable exactly (a benefit schedule, an age limit) is the
 policy itself and never an outcome. Its own change at the point is the first stage, and the
@@ -46,7 +47,6 @@ from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
 
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
-ABRUPT = 0.10  # a steep but smooth curve must fit worse than a bend, at this level, along time
 SURE = 3.0  # two slopes differ for sure when they are this many standard errors apart
 FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
 STRICT = 0.01  # under a corrected p of 0.05 in up to 10% of tables: then it takes this
@@ -523,10 +523,11 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
             f"corrected for all questions {a.q:.2g}), so nothing ties the change to that "
             f"{'date' if point.timed else 'value'}")
     failed = {c.name: c.detail for c in f.checks if c.passed is False}
-    spot = "date" if point.timed else "value"
-    if point.serial and t.design != "did" and t.kind == "kink" and t.p_sharp > ABRUPT:
-        return "inconclusive", ("but a steep but smooth curve describes the data almost as well "
-                                f"(p = {t.p_sharp:.2g}), so nothing ties the bend to that {spot}")
+    curve = next((c for c in f.checks if t.kind == "kink" and c.decisive
+                  and c.name.startswith("placebo") and not c.passed), None)
+    if curve is not None and t.design != "did":
+        return "inconclusive", (f"but {curve.detail}, so nothing ties the bend to that "
+                                f"{'date' if point.timed else 'value'}")
     if f.grade == "weak":
         return "null", f"but {'; '.join(failed.values())}"
     against = list(failed.values())

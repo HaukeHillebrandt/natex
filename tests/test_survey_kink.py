@@ -136,13 +136,24 @@ def test_the_season_is_taken_out_at_every_named_date():
 @pytest.mark.parametrize("curve, sd, at", [
     (lambda u: u**2, 0.1, 0.5), (lambda u: np.sin(2 * np.pi * u), 1.0, 0.25),
     (lambda u: 1 / (1 + np.exp(-(u - 0.4) * 8)), 0.1, 0.5),
+    (lambda u: np.exp(-(u - 0.5) ** 2 / 0.03), 0.5, 0.5),
 ])
 def test_a_curve_is_not_a_bend(curve, sd, at):
-    """Straight lines on both sides of a point in a curve always meet at an angle."""
+    """Straight lines on both sides of a point in a curve always meet at an angle, and at the
+    top of a hump they meet at a sharp one."""
     def make(rng):
         x = rng.uniform(0, 1, 1000)
         return table(x=x, y=curve(x) + rng.normal(0, sd, 1000))
     assert credible(make, {"x": at}, range(12)) <= 1
+
+
+def test_a_wave_that_peaks_at_the_named_date_does_not_say_what_ended_it():
+    def make(rng):
+        week = np.arange(150.0)
+        return table(week=week, cases=4 / np.cosh((week - 60) / 14) ** 2 + rng.normal(size=150))
+    assert credible(make, {"week": 60.0}, range(12)) <= 1
+    res, _ = ask(make(np.random.default_rng(0)), {"week": 60.0})
+    assert res.status == "inconclusive" and "smooth curve" in res.reason, res.reason
 
 
 def test_smooth_growth_over_time_has_no_break_at_a_named_month():

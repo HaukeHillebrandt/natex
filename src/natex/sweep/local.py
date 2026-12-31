@@ -301,6 +301,7 @@ class Placebo:
     effects: np.ndarray
     p_value: float  # rank of the real effect among the placebos (NaN with fewer than 5)
     own: float  # the real effect, measured with the placebos' window
+    share: float  # 19 in 20 placebos are below this share of it (NaN without some on both sides)
 
 
 def placebo_cutoffs(
@@ -311,7 +312,9 @@ def placebo_cutoffs(
 
     Like is compared with like: every placebo keeps at least 60% of the window on
     both of its sides, which takes a narrower window than ``h`` when the data end
-    soon, and the real effect is measured again with that window.
+    soon, and the real effect is measured again with that window. For a bend it must leave
+    room for placebos on both sides: a skewed hump curves at one end only, and seen from the
+    other end its top would look like an event.
     """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, weight = x[ok], y[ok], _take(weight, ok)
@@ -319,9 +322,10 @@ def placebo_cutoffs(
     nan = float("nan")
     before, after = np.sort(c - x[x < c]), np.sort(x[x >= c] - c)
     if min(before.size, after.size) < least or not h > 0:
-        return Placebo(np.zeros(0), np.zeros(0), nan, nan)
+        return Placebo(np.zeros(0), np.zeros(0), nan, nan, nan)
     enough = float(max(before[least - 1], after[least - 1])) * (1 + 1e-9)
-    h = max(min(h, float(max(before[-1], after[-1])) / 3), enough)
+    short, long = sorted((float(before[-1]), float(after[-1])))
+    h = max(min(h, *((short / 1.5, long / 2) if kind == "kink" else (long / 3,))), enough)
     real = _estimate(x, y, c, kind, h, 1, None, weight, rho)
     own = nan if real is None else float(real[0])
     at, eff = [], []
@@ -337,11 +341,13 @@ def placebo_cutoffs(
             if fit is not None and min(fit[5], fit[6]) >= least and np.isfinite(fit[0]):
                 at.append(float(q))
                 eff.append(float(fit[0]))
-    effects = np.array(eff)
-    p = nan
+    at, effects = np.array(at), np.array(eff)
+    p = share = nan
     if effects.size >= 5 and np.isfinite(own):
         p = (1 + int((np.abs(effects) >= abs(own)).sum())) / (effects.size + 1)
-    return Placebo(np.array(at), effects, float(p), own)
+        if own != 0 and at.min() < c <= at.max():
+            share = float(np.quantile(np.abs(effects), 0.95)) / abs(own)
+    return Placebo(at, effects, float(p), own, share)
 
 
 @dataclass(frozen=True)
