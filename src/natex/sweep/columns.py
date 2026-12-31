@@ -245,6 +245,10 @@ class ColumnTable:
         labels = self.labels(column)
         known = np.isin(labels.astype(str), [*inside, *outside])
         flag = np.where(known, np.isin(labels.astype(str), inside).astype(float), np.nan)
+        for v in self.variables:  # all cells that name Industry are the column "= Industry"
+            if v.source == column and v.transform == "level" and np.array_equal(
+                    v.values[known], flag[known]):
+                return v
         for v in self.combined:
             if v.key == named and np.array_equal(v.values, flag, equal_nan=True):
                 return v
@@ -558,10 +562,9 @@ def build_table(
             ind[where] = (text == after).astype(float)
             add(Variable(f"{name} = {after}", name, "binary", ind, "flag", after=True))
             continue
-        if split is None:
-            cat = np.full(n, None, dtype=object)
-            cat[where] = text.to_numpy()
-            table.categories[name] = cat
+        cat = np.full(n, None, dtype=object)
+        cat[where] = text.to_numpy() if split is None else _whole_cells(rows, support)
+        table.categories[name] = cat
         for level, _ in usable:
             ind = np.full(n, np.nan)
             ind[where] = [float(level in row) for row in rows]
@@ -591,6 +594,18 @@ def build_table(
         table.pairs = _find_pairs(df, table)
     _set_copies_aside(table, keep)
     return table
+
+
+def _whole_cells(rows: list[list[str]], support: int) -> list[str | None]:
+    """Cells with several names as groups that share no row: "Academia & Industry", "Industry
+    alone". The yes/no columns of the single names overlap, so they are no comparison for each
+    other. None for combinations with fewer than ``support`` rows."""
+    cells = [tuple(sorted(set(row))) for row in rows]
+    counts = Counter(cells)
+    joint = {t for cell, c in counts.items() if len(cell) > 1 and c >= support for t in cell}
+    return [None if counts[cell] < support else
+            f"{cell[0]} alone" if len(cell) == 1 and cell[0] in joint else " & ".join(cell)
+            for cell in cells]
 
 
 def _set_copies_aside(table: ColumnTable, keep) -> None:
