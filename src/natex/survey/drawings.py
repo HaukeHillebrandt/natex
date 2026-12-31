@@ -33,8 +33,16 @@ from natex.report.style import (
     dots,
     mpl,
 )
-from natex.sweep.figures import among_others, canvas, column, format_axis, limits, store
-from natex.words import number_or_dash, tick_text
+from natex.sweep.figures import (
+    among_others,
+    canvas,
+    column,
+    format_axis,
+    limits,
+    pile_axes,
+    store,
+)
+from natex.words import number_or_dash
 
 LEGEND = dict(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
@@ -121,32 +129,8 @@ def gap_figure(lead: dict, folder: Path, stem: str, title: str) -> FigurePaths:
 def pile_figure(item: dict, folder: Path, stem: str, title: str) -> FigurePaths:
     """Rows per bin around the threshold and the curve through the bins away from it."""
     plt = mpl()
-    edges, seen, usual = (np.asarray(item[k], dtype=float)
-                          for k in ("edges", "observed", "expected"))
-    center, width = (edges[:-1] + edges[1:]) / 2, np.diff(edges)
-    lo, hi = item["window"]
-    near = (center > lo) & (center < hi)
-    below = center < item["threshold"]
-    note = f"Bunching · {int(seen.sum()):,} rows, {tick_text(float(width[0]))} per bin"
     with plt.rc_context(STYLE):
-        fig, (ax, side) = canvas(plt, title, note)
-        for m, color, name in ((~near, MUTED, "other bins"), (near & below, SIDES[0], "just below"),
-                               (near & ~below, SIDES[1], "at or just above")):
-            ax.bar(center[m], seen[m], width=0.84 * width[m], color=color, alpha=0.6, linewidth=0,
-                   label=name)
-        ax.plot(center, usual, color=INK, linewidth=1.8, dashes=(3, 2), zorder=4,
-                label="expected from the other bins")
-        cut_line(ax, item["threshold"], number_or_dash(item["threshold"]))
-        ax.grid(axis="y")
-        ax.legend(**LEGEND)
-        format_axis(ax.xaxis, None, item["column"])
-        format_axis(ax.yaxis, None, "number of rows")
-        more = seen - usual
-        raincloud(side, [more[~near], more[near & below], more[near & ~below]],
-                  labels=("other\nbins", "just\nbelow", "at or\nabove"), colors=[MUTED, *SIDES])
-        side.axhline(0, color=AXIS, linewidth=1)
-        side.set_title("Rows more than expected, per bin", loc="left", color=SOFT_INK)
-        format_axis(side.yaxis, None, "")
+        fig = pile_axes(plt, title, item, number_or_dash(item["threshold"]))
         return _saved(plt, fig, folder, stem)
 
 

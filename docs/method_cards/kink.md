@@ -370,6 +370,10 @@ which is a little more than the 5% they aim for. When the number of rows drops f
 verdict is `design` in 91% and `credible` in 9%. Measured with a planted pile of 2 to 10% of
 the rows (60 columns of 200 to 5,000 rows each): 83 to 100% `credible`.
 
+Nobody has to name the threshold: `find_pile(values, rng)` tries all round values, corrects
+for their number, and calls only narrow piles a pile. `natex sweep` asks it of every measured
+column ([how often it errs](sweep.md)).
+
 Limits: each row must be one person or firm, not a count of them. A pile that is wider than
 about a third of the data on one side of the threshold looks like the shape of the
 distribution and is missed. A pile says that people respond to the threshold, not why.

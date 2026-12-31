@@ -6,7 +6,8 @@
 ``policy``    a yes/no column that switches on or off for some units: difference-in-differences
 ``waves``     two groups before and after, for tables with two periods or a column
               ``treated × after``: the textbook difference-in-differences
-``density``   the number of rows along a measured variable: bunching, avoidance
+``density``   the number of rows along a measured variable: a jump, or a pile at a round
+              value (bunching, avoidance)
 ``arrivals``  the number of new rows per period, in total and per group
 
 Nobody has to say which column is the treatment. A threshold is searched for in
@@ -28,6 +29,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from natex.data.parse import name_words
+from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
     LR_CRIT_95,
     MAX_BINS,
@@ -43,6 +45,7 @@ from natex.sweep.did import adoption_effect, group_break, two_periods
 from natex.sweep.season import cycles_of, seasonal
 
 KINDS = ("jump", "kink")
+KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "density": ("jump", "pile")}
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
@@ -568,8 +571,8 @@ def _record(job: Job, target: str, t: BreakTest) -> Test:
 
 def failed_tests(job: Job, reason: str) -> list[Test]:
     """The job's questions, marked as not answered."""
-    kinds = ("jump",) if job.design in ("policy", "density", "waves") else KINDS
-    return [_record(job, key, untestable(k, reason, 0)) for key in job.targets for k in kinds]
+    return [_record(job, key, untestable(k, reason, 0)) for key in job.targets
+            for k in KINDS_OF.get(job.design, KINDS)]
 
 
 def run_job(
@@ -579,8 +582,11 @@ def run_job(
     r = table[job.running]
     x = r.values
     timed = r.kind == "time"
-    if job.design in ("density", "arrivals"):
-        return _count_tests(table, job, x[np.isfinite(x)], timed, rng, replicas)
+    if job.design == "arrivals":
+        return count_tests(table, job, rng, replicas=replicas)
+    if job.design == "density":
+        return [*count_tests(table, job, rng, replicas=replicas),
+                _pile_test(table, job, rng, replicas)]
     if job.design == "policy":
         return [_policy_test(table, job, key, rng, replicas) for key in job.targets]
     if job.design == "waves":
@@ -626,9 +632,13 @@ def run_job(
     return out
 
 
-def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
+def count_tests(
+    table: ColumnTable, job: Job, rng: np.random.Generator, *, replicas: int = 499
+) -> list[Test]:
     """Rows per period or per bin. Any bell-shaped density bends, so along a measured
     variable only jumps are searched; along time a bend is a change of pace."""
+    x, timed = table[job.running].values, table[job.running].kind == "time"
+    x = x[np.isfinite(x)]
     kinds = KINDS if timed else ("jump",)
     if x.size < 50 or np.unique(x).size < 15:
         why = "fewer than 50 rows or 15 distinct values"
@@ -661,6 +671,43 @@ def _count_tests(table, job, x, timed, rng, replicas) -> list[Test]:
             tests["jump"] = _refine_density(tests["jump"], x, float(edges[1] - edges[0]))
         out += [_record(job, key, t) for t in tests.values()]
     return out
+
+
+def values_once(table: ColumnTable, key: str) -> np.ndarray:
+    """A measured variable in the units of the file, with the latest value of every unit of a
+    panel: a firm that has 49 workers for ten years is one firm."""
+    x, unit = raw(table[key]), table.repeated(key)
+    if unit is None:
+        return x[np.isfinite(x)]
+    when = table[table.panel.time].values
+    rows = np.flatnonzero(np.isfinite(x) & (unit >= 0) & np.isfinite(when))
+    rows = rows[np.argsort(-when[rows], kind="stable")]
+    return x[rows[np.unique(unit[rows], return_index=True)[1]]]
+
+
+def natural(v: Variable, at: float) -> float:
+    """A place on the scale of a variable, in the units of the file: 40,000 and not 39,999.99."""
+    return float(f"{10.0**at:.12g}") if v.transform == "log10" else float(at)
+
+
+def _pile_test(table, job, rng, replicas) -> Test:
+    """Rows that pile up at the threshold of the job; without one, at any round value."""
+    r = table[job.running]
+    x = values_once(table, r.key)
+    e = find_pile(x, rng, replicas=min(replicas, 199)) if job.at is None else excess_mass(
+        x, natural(r, job.at), rng, replicas=replicas)
+    if e.reason is not None:
+        return _record(job, ROWS, untestable("pile", e.reason, x.size))
+    below, above = x[x < e.threshold], x[x >= e.threshold]
+    place = e.place[0], max(e.place[1], e.threshold)
+    if r.transform == "log10":
+        place, gap = np.log10(place), np.log10((below.max(), above.min()))
+    else:
+        gap = below.max(), above.min()
+    return Test(job.design, r.key, ROWS, "pile", None, None,
+                float(np.log10(e.threshold)) if r.transform == "log10" else e.threshold,
+                (float(place[0]), float(place[1])), (float(gap[0]), float(gap[1])), float("nan"),
+                e.p_value, e.p_value, 0.0, 2, e.n, below.size, above.size, job.label, None)
 
 
 def _waves_test(table, job, key) -> Test:

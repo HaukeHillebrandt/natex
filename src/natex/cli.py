@@ -408,8 +408,9 @@ def sweep(
     Needs no treatment, outcome or cutoff. Searches jumps and bends at unknown
     points along dates and measured variables (regression discontinuity and
     kink, interrupted time series), for all rows and for each group against the
-    others (difference-in-differences), policy columns that switch on, and jumps
-    in the number of rows. Writes OUT/report.html, which opens with the figures.
+    others (difference-in-differences), policy columns that switch on, jumps in
+    the number of rows, and rows that pile up at a round value (bunching).
+    Writes OUT/report.html, which opens with the figures.
     """
     known = _parse_known_cutoffs(at)
     try:

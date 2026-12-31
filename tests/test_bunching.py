@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from natex.estimate.bunching import excess_mass
+from natex.estimate.bunching import excess_mass, find_pile, round_values
 
 THRESHOLD = 50.0
 
@@ -169,3 +169,64 @@ def test_the_same_generator_gives_the_same_answer():
     x = np.random.default_rng(1).normal(size=800)
     a, b = (excess_mass(x, 0.5, np.random.default_rng(7)) for _ in range(2))
     assert a.p_value == b.p_value and a.excess == b.excess
+
+
+def test_the_round_values_tried_are_few_and_cover_the_bulk():
+    rng = np.random.default_rng(0)
+    pay = rng.lognormal(np.log(38_000), 0.45, 3000)
+    tried = round_values(pay)
+    assert 15 <= tried.size <= 40 and {20_000.0, 40_000.0, 62_500.0} <= set(tried)
+    assert np.quantile(pay, 0.02) <= tried.min() and tried.max() <= np.quantile(pay, 0.98)
+    # over many orders of magnitude the leading digit is what is round
+    size = 10 ** rng.uniform(18, 26, 500)
+    assert {1e20, 2e23, 5e24, 1e25} <= set(round_values(size)) and round_values(size).size <= 40
+    assert round_values(np.full(200, 3.0)).size == 0
+
+
+QUIET = {
+    "income": lambda r, n: r.lognormal(np.log(38_000), 0.45, n).round(0),
+    "height": lambda r, n: r.normal(170, 8, n).round(1),
+    "two humps": lambda r, n: np.where(r.random(n) < 0.4, r.normal(60, 5, n), r.normal(80, 7, n)),
+    "rounded income": lambda r, n: _rounded(r, n),
+    "over many orders": lambda r, n: 10 ** r.normal(23, 1.5, n),
+}
+
+
+def _rounded(rng, n):
+    """Incomes of which every third is told in thousands and every seventh in five thousands."""
+    x, luck = rng.lognormal(np.log(38_000), 0.45, n).round(0), rng.random(n)
+    return np.where(luck < 0.3, x.round(-3), np.where(luck < 0.45, 5000 * (x / 5000).round(), x))
+
+
+@pytest.mark.parametrize("name", QUIET)
+def test_a_search_over_all_round_values_stays_quiet(name):
+    """The more places are tried, the more often one looks like a pile. The p-value counts all
+    of them, and a hump of the distribution is wider than what an open search may call a pile."""
+    p = [find_pile(QUIET[name](np.random.default_rng([s, 7]), n), np.random.default_rng(s)).p_value
+         for s in range(10) for n in (800, 3000)]
+    assert np.isfinite(p).all() and np.sum(np.array(p) <= 0.05) <= 3 and np.min(p) > 0.001
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_a_pile_is_found_although_nobody_named_the_threshold(exact):
+    """Half of those who would earn up to 12% more than 40,000 stay at or just below it."""
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        x = rng.lognormal(np.log(38_000), 0.45, 3000)
+        go = (x > 40_000) & (x < 44_800) & (rng.random(x.size) < 0.5)
+        x[go] = 40_000 if exact else 40_000 - rng.exponential(480, go.sum())
+        e = find_pile(x.round(0), rng)
+        assert e.p_value < 0.01 and e.threshold == 40_000 and e.tried > 15
+        assert e.side == ("above" if exact else "below") and e.ci[0] < 1.1 * go.sum()
+        named = excess_mass(x.round(0), 40_000, np.random.default_rng(seed))
+        assert named.tried == 1 and named.p_value < 0.01
+
+
+def test_a_pile_is_found_in_sizes_over_many_orders_of_magnitude():
+    """Models trained with just under 1e25 operations, to stay below a duty to report."""
+    rng = np.random.default_rng(3)
+    x = 10 ** rng.uniform(20, 27, 1500)
+    go = (x > 1e25) & (x < 3e25) & (rng.random(x.size) < 0.7)
+    x[go] = 1e25 * (1 - rng.exponential(0.03, go.sum()))
+    e = find_pile(x, rng)
+    assert e.p_value < 0.01 and e.threshold == 1e25 and e.side == "below"

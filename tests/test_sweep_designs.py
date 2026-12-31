@@ -14,6 +14,7 @@ from natex.sweep.designs import (
     plan,
     relations,
     run_job,
+    values_once,
 )
 
 
@@ -165,7 +166,8 @@ def test_the_density_is_searched_for_jumps_not_for_bends():
     df = pd.DataFrame({"staff": np.random.default_rng(0).poisson(30, 2000), "z": np.random.default_rng(1).normal(size=2000)})
     table = build_table(df)
     job = next(j for j in plan(table, designs=["density"]) if j.running == "staff")
-    assert {t.kind for t in run_job(table, job, np.random.default_rng(1), replicas=99)} == {"jump"}
+    kinds = {t.kind for t in run_job(table, job, np.random.default_rng(1), replicas=99)}
+    assert kinds == {"jump", "pile"}
 
 
 def test_a_few_extreme_values_do_not_blur_the_counting():
@@ -183,6 +185,44 @@ def test_a_few_extreme_values_do_not_blur_the_counting():
         assert (middle[1] - middle[0]) / (edges[1] - edges[0]) >= 4
         false += run_job(table, job, rng, replicas=199)[0].p_value <= 0.05
     assert false <= 2
+
+
+def _pay(rng, share, n=3000):
+    """Pay just above a limit of 40,000 is pushed to just below it."""
+    x = rng.lognormal(np.log(38_000), 0.45, n)
+    go = (x > 40_000) & (x < 44_800) & (rng.random(n) < share)
+    x[go] = 40_000 - rng.exponential(480, go.sum())
+    return x.round(0)
+
+
+def test_a_pile_is_found_where_the_number_of_rows_hardly_jumps():
+    """Rows that pile up are more and then fewer again. As a jump this was missed in most
+    tables, although the same rows are a clear pile once somebody names the limit."""
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        table = build_table(pd.DataFrame({"pay": _pay(rng, 0.4), "z": rng.normal(size=3000)}))
+        assert table["pay"].transform == "log10"
+        t = _best(_run(table, [Job("density", "pay", (ROWS,))]), kind="pile")
+        assert t.p_value < 0.01 and 10**t.cutoff == pytest.approx(40_000)
+        assert t.cutoff_ci[0] < t.gap[0] < t.cutoff <= t.gap[1]
+        named = _best(_run(table, [Job("density", "pay", (ROWS,), at=np.log10(4e4))]), kind="pile")
+        assert named.p_value < 0.01 and named.cutoff == t.cutoff
+
+
+def test_a_firm_that_stays_where_it_is_counts_once():
+    """Every firm keeps its size over four years. That makes four rows, but not four firms
+    that chose the same size, so a few large groups by chance are no pile."""
+    p = []
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        df = pd.DataFrame({
+            "firm": np.repeat(np.arange(1500), 4), "year": np.tile(np.arange(4), 1500),
+            "workers": np.repeat(rng.gamma(9, 6, 1500).round(1), 4),
+            "sales": rng.normal(size=6000)})
+        table = build_table(df)
+        assert table.panel is not None and values_once(table, "workers").size == 1500
+        p.append(_best(_run(table, [Job("density", "workers", (ROWS,))]), kind="pile").p_value)
+    assert np.sum(np.array(p) <= 0.05) <= 2
 
 
 def test_the_date_of_a_row_is_never_an_outcome():
