@@ -5,13 +5,15 @@ Calibration evidence for stochastic assertions is recorded inline per test
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import stats
 
+from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic import make_synthetic
 from natex.estimate.iv2sls import ar_confidence_set, iv_2sls
 from natex.estimate.local2sls import local_2sls, wald_estimate
-from natex.rdd.lord3 import lord3_scan
+from natex.rdd.lord3 import Discovery, lord3_scan
 
 
 def _endog_dgp(n, rng, tau=1.0, endog=0.6, strength=0.8):
@@ -218,6 +220,33 @@ def test_local_2sls_fills_finite_ar_ci_overlapping_wald():
     assert np.isfinite(lo) and np.isfinite(hi) and lo < hi
     # overlaps the 2SLS Wald CI
     assert max(lo, est.ci[0]) <= min(hi, est.ci[1])
+
+
+def test_unequal_noise_on_the_two_sides_leaves_the_interval_at_95_percent():
+    """A fifth of the rows lies below the cutoff, with four times the noise. Errors that are
+    taken to be equal everywhere covered the true effect in 70% of such tables."""
+    covered, n, up = 0, 200, np.arange(200) >= 40
+    for seed in range(300):
+        rng = np.random.default_rng([77, seed])
+        x = np.where(up, rng.uniform(0, 1, n), rng.uniform(-1, 0, n))
+        treated = (rng.random(n) < np.where(up, 0.9, 0.1)).astype(float)
+        y = 2.0 * treated + x + rng.normal(size=n) * np.where(up, 1.0, 4.0)
+        ds = Dataset(pd.DataFrame({"x": x, "t": treated, "y": y}),
+                     DatasetSpec(treatment="t", outcome="y", forcing=["x"], covariates=["x"]))
+        first = int(np.argmin(np.where(up, x, 9)))
+        est = local_2sls(ds, Discovery(first, n, 1.0, np.array([1.0]), np.arange(n), up))
+        covered += est.ar_ci[0] <= 2.0 <= est.ar_ci[1]
+    assert covered / 300 >= 0.92
+
+
+def test_a_treatment_that_hardly_jumps_has_no_bounded_interval():
+    rng = np.random.default_rng(5)
+    x, n = np.sort(rng.uniform(-1, 1, 200)), 200
+    df = pd.DataFrame({"x": x, "t": rng.integers(0, 2, n), "y": rng.normal(size=n)})
+    ds = Dataset(df, DatasetSpec(treatment="t", outcome="y", forcing=["x"], covariates=["x"]))
+    first = int(np.argmax(x >= 0))
+    est = local_2sls(ds, Discovery(first, n, 1.0, np.array([1.0]), np.arange(n), x >= 0))
+    assert est.ar_ci is None and est.ar_kind == "unbounded" and est.weak_instrument
 
 
 def test_wald_estimate_leaves_ar_defaults():
