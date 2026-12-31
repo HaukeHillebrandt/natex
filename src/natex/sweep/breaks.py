@@ -543,14 +543,17 @@ class BreakScanner:
         best = self._ic(broken[kind], total, 1, "bic")[use].min(axis=0)
         return self._ic(smooth, total, 0, "bic")[use].min(axis=0) - best
 
-    def gains(self, shares: np.ndarray, kind: str) -> np.ndarray:
-        """The gain that the last ``scan`` of a yes/no column would report for every column of
-        binned ``shares``: to compare a break with null data that the caller draws from a model
-        of its own."""
-        z, n, more = self._inside, self.count[:, None], 0.0
+    def gains(self, rows: np.ndarray, kind: str) -> np.ndarray:
+        """The gain that the last ``scan`` would report for every column of raw ``rows``: to
+        compare a break with null data that the caller draws from a model of its own."""
+        at = self.index if self.cluster is None else self.cluster[0]
+        total = np.stack([np.bincount(at, y, self.m) for y in rows.T], axis=1)
+        mean = total / self.count[:, None]
+        z, more = self._inside, 0.0
         if z is not None:
-            more = z.weight * (n * shares * (1 - shares)).sum(axis=0) / z.df / n.mean()
-        y = (shares - shares.mean(axis=0)) * self.root_w[:, None]
+            scatter = np.maximum((rows**2).sum(axis=0) - (total * mean).sum(axis=0), 0.0)
+            more = z.weight * scatter / z.df / self.count.mean()
+        y = (mean - mean.mean(axis=0)) * self.root_w[:, None]
         return self._gain(y, kind, self._easy, more)
 
     def _null_gain(self, y, kind: str, i: int, rng, b: int, use: np.ndarray, **null):

@@ -70,8 +70,9 @@ every cutoff that leaves 3% of the rows (10 to 40) and 4 different values on bot
 with all rows and a smooth background as flexible as the data ask for. Rows with equal
 values stay together, so whole-number scores work. The best cutoff is compared with the
 best cutoffs of at least 199 tables drawn from the background, each searched in the same
-way. A yes/no treatment must also beat the steepest smooth selection: an S-shaped curve from
-0 to 100%, and a climb from one level to another within a fifth of the range. The p-value of
+way. It must also beat the steepest smooth selection: an S-shaped curve from 0 to 100% (for
+a dose, from its smallest to its largest value), and a climb from one level to another within
+a fifth of the range. The p-value of
 this comparison (`p_sharp`) is multiplied by the number of columns tried for the treatment,
 because the share of the sick can climb steeply along each of twenty blood values. Then the
 rows on both sides of a cutoff are searched again; when nothing is found in all rows, each

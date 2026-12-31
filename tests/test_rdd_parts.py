@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from natex.estimate.local2sls import outcome_jump, ratio_interval
-from natex.rdd.evidence import _apart, _maybe_a_result, place
+from natex.rdd.evidence import STRONG, _apart, _maybe_a_result, place
 from natex.rdd.roles import (
     copies,
     determined,
@@ -121,7 +121,7 @@ def test_drawn_shares_are_measured_like_the_data_they_are_compared_with():
     passed = rng.binomial(1, 0.3 + 0.3 * (score >= 20)).astype(float)
     scanner, bins = row_scanner(score, kinds=("jump",))
     found = scanner.scan(bins.mean(passed), rng, replicas=99, rows=passed)["jump"]
-    assert scanner.gains(bins.mean(passed)[:, None], "jump")[0] == pytest.approx(found.gain)
+    assert scanner.gains(passed[:, None], "jump")[0] == pytest.approx(found.gain)
 
 
 # -- checks at a frozen cutoff ----------------------------------------------------------------
@@ -337,6 +337,27 @@ def test_a_steep_climb_between_two_levels_is_no_cutoff():
         corrected({("t", frozenset("z")): found}, benjamini_hochberg)
         taken += any(b.significant and b.p_sharp_corrected <= 0.05 for b in found.tests)
     assert taken <= 8
+
+
+@pytest.mark.parametrize("kind, most", [("schools", 6), ("dose", 2)])
+def test_a_steep_climb_of_shares_and_doses_is_no_cutoff(kind, most):
+    """The share of pupils who get help climbs with the poverty of their school, and a dose with
+    the weight: from 10% to 90% over a fifth of the range. Both were only compared with wavy
+    curves, and passed for jumps in 12 and 17 of 60 tables."""
+    taken = 0
+    for seed in range(60):
+        rng = np.random.default_rng(seed)
+        n, per = (100, 10) if kind == "schools" else (1000, 1)
+        x = rng.uniform(0, 100, n)
+        chance = 1 / (1 + np.exp(-0.22 * (x - 50)))
+        unit = np.repeat(np.arange(n), per)
+        t = (rng.random(n * per) < chance[unit]).astype(float) if per > 1 else (
+            100 * chance + rng.normal(0, 3, n))
+        found = search_along(numeric("x", x[unit]), t, unit if per > 1 else None, rng)
+        corrected({("t", frozenset("x")): found}, benjamini_hochberg)
+        taken += any(b.significant and b.p_sharp_corrected <= 0.05 and b.first_stage_t >= STRONG
+                     for b in found.tests)
+    assert taken <= most
 
 
 def clinics(seed, noise=0.0):

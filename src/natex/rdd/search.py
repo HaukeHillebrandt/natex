@@ -162,20 +162,33 @@ def _describe(x, t, c, unit) -> tuple[float, float, float]:
     return float(np.clip(fit.left, bottom, top)), float(np.clip(fit.right, bottom, top)), strength
 
 
+def _yes_no(t: np.ndarray) -> bool:
+    return set(np.unique(t)) <= {0.0, 1.0}
+
+
 def _s_curve(
     z: np.ndarray, t: np.ndarray, steps: np.ndarray | None = None,
 ) -> np.ndarray | None:
-    """Chance of a yes/no treatment along the S-shaped curve (or surface) that fits it best.
+    """The treatment along the S-shaped curve (or surface) that fits it best: the chance of a
+    yes/no treatment, the expected value of a share or an amount.
 
     A logistic model with bends of low order, chosen by AICc. Selection can be steep: when
     everybody above 60 is likely and everybody below 50 unlikely to be treated, a straight
     or wavy background leaves a gap that looks like a cutoff, but this curve does not. It may
     also climb between two levels, from 20% to 80% say, as steeply as within ``RAMP``.
-    None when the curve sorts every row correctly: chance would have made exceptions, so
-    this is a rule.
+    None when the curve sorts every row of a yes/no treatment correctly: chance would have
+    made exceptions, so this is a rule.
     """
     n, d = z.shape
     steps = np.zeros((n, 0)) if steps is None else steps
+    yes_no, least, most = _yes_no(t), float(t.min()), float(t.max())
+    t = (t - least) / (most - least)
+
+    def misfit(curve: np.ndarray) -> np.ndarray:
+        if yes_no:
+            return -2 * np.log(np.where(t[:, None] > 0.5, curve, 1 - curve)).sum(axis=0)
+        return n * np.log(np.maximum(((t[:, None] - curve) ** 2).mean(axis=0), 1e-12))
+
     best, odds, line = np.inf, np.zeros(n), np.zeros(n)
     for df in BENDS:
         for mixed in (False, True)[: 1 + (d > 1)]:
@@ -184,12 +197,12 @@ def _s_curve(
             if k > n / 5:
                 continue
             loss, fitted = _logistic(X, t)
-            loss += _penalty(k, n)
+            loss = (loss if yes_no else float(misfit(expit(fitted)[:, None])[0])) + _penalty(k, n)
             if (df, mixed) == (1, False):
                 line = fitted
             if loss < best:
                 best, odds = loss, fitted
-    if not ((odds > 0) != (t > 0.5)).any():
+    if yes_no and not ((odds > 0) != (t > 0.5)).any():
         return None
     share = expit(odds)
     low, high = np.quantile(line, [0.01, 0.99])
@@ -198,12 +211,11 @@ def _s_curve(
         rise -= rise.mean(axis=0)
         height = t @ rise / np.maximum((rise**2).sum(axis=0), 1e-300)
         curve = np.clip(t.mean() + rise * height, 0.005, 0.995)
-        loss = -2 * np.log(np.where(t[:, None] > 0.5, curve, 1 - curve)).sum(axis=0)
-        loss += _penalty(3 + d, n)
+        loss = misfit(curve) + _penalty(3 + d, n)
         i = int(loss.argmin())
         if loss[i] < best:
             best, share = loss[i], curve[:, i]
-    return share
+    return least + (most - least) * share
 
 
 def _penalty(k: int, n: int) -> float:
@@ -248,9 +260,16 @@ def _luck(levels: Levels, members: int, rng: np.random.Generator, b: int) -> np.
     return shared if alike == 1 else np.where(rng.random(own.shape) < np.sqrt(alike), shared, own)
 
 
-def _draws(share: np.ndarray, levels: Levels, rng: np.random.Generator, b: int) -> np.ndarray:
-    """``b`` yes/no treatments with the given chances."""
-    return (_luck(levels, share.size, rng, b) < share[:, None]).astype(float)
+def _draws(t: np.ndarray, curve: np.ndarray, unit: np.ndarray | None, levels: Levels,
+           rng: np.random.Generator, b: int) -> np.ndarray:
+    """``b`` treatments that follow the smooth ``curve``, whole units at a time. A yes/no
+    treatment is drawn with these chances; any other keeps its distances from the curve, but
+    chance decides whether above or below it."""
+    if _yes_no(t):
+        return (_luck(levels, t.size, rng, b) < curve[:, None]).astype(float)
+    ids = np.arange(t.size) if unit is None else np.unique(unit, return_inverse=True)[1]
+    signs = rng.integers(0, 2, (ids.max() + 1, b))[ids] * 2.0 - 1.0
+    return curve[:, None] + (t - curve)[:, None] * signs
 
 
 def _alike(ids: np.ndarray, t: np.ndarray, smooth: np.ndarray) -> float:
@@ -311,11 +330,9 @@ def _scan(
     if not test.p_value <= ALPHA:
         return test
     if test.p_sharp <= ALPHA:
-        steep = test.p_value
-        share = _s_curve(x[:, None], t) if set(np.unique(t)) <= {0.0, 1.0} else None
-        if share is not None:
-            drawn = _draws(share, _level(unit, t, share), rng, replicas)
-            null = np.stack([bins.mean(y) for y in drawn.T], axis=1)
+        steep, curve = test.p_value, _s_curve(x[:, None], t)
+        if curve is not None:
+            null = _draws(t, curve, unit, _level(unit, t, curve), rng, replicas)
             steep = max(steep, tail_p_value(scanner.gains(null, "jump"), test.gain))
         test = replace(test, p_sharp=steep)
     return refined(test, x, t, bins.start, bins.end)
@@ -581,7 +598,7 @@ def search_across(
         rows, ts = rows[some], ts[some]
     m, zs = rows.size, z[rows]
     group = None if unit is None or not alone else unit[rows]
-    yes_no = set(np.unique(ts)) <= {0.0, 1.0}
+    yes_no = _yes_no(ts)
 
     def boundary(near, centre, normal, llr, p, decides=False) -> Boundary | None:
         return _boundary(vs, z, near, t, unit, centre, normal, llr, p, middle, sd, decides)
@@ -629,12 +646,7 @@ def search_across(
 
     def null(share: np.ndarray, b: int) -> np.ndarray:
         """Largest gain in ``b`` treatments drawn from the background, whole units at a time."""
-        if yes_no:
-            y = _draws(share, levels, rng, b)
-        else:
-            whole = [] if group is None else [(np.unique(group, return_inverse=True)[1], 1.0)]
-            signs = _draws(np.full(m, 0.5), whole, rng, b) * 2 - 1
-            y = share[:, None] + (ts - share)[:, None] * signs
+        y = _draws(ts, share, group, levels, rng, b)
         return np.max([g.max(axis=0) for g in _gains(sizes, y - q @ (q.T @ y), floor)
                        if g.size], axis=0)
 
@@ -646,7 +658,7 @@ def search_across(
         if (1 + int((sup >= best).sum())) / (sup.size + 1) > enough or total <= sup.size:
             break
         sup = np.r_[sup, null(curve, total - sup.size)]
-    share = _s_curve(zs, ts, steps) if yes_no and tail_p_value(sup, best) <= ALPHA else None
+    share = _s_curve(zs, ts, steps) if tail_p_value(sup, best) <= ALPHA else None
     steep = sup if share is None else null(share, replicas)
     out: list[Boundary] = []
     seen = np.zeros(m, dtype=bool)
