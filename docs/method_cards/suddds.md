@@ -140,7 +140,8 @@ unit. With `degree = 1` six of nine simulated designs named the wrong group.
   units. Periods of one unit resemble each other; counting them as separate evidence gave
   "95%" intervals that covered the truth in .22 to .82 of simulated tables. Now it is .91 to .99.
 * A dose, or a yes/no policy that only part of the group followed, gives the effect per unit of
-  dose (audit item 19): the same contrast applied to `theta` divides the result.
+  dose (audit item 19): the same contrast applied to `theta` divides the result. Where a policy
+  ends the dose is −1, so the effect is that of having it, with or without a stray cell.
 
 ### Printed-equation typos absorbed (audit typo list)
 

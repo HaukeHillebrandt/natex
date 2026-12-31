@@ -219,12 +219,13 @@ def did_effect(
     ``extras["n_skipped_nan"]``); all cells NaN gives ``tau = NaN``, never 0.
 
     Dose normalization (audit item 19): with ``dose_normalize=True`` — or
-    ``"auto"`` for a dose and for a yes/no policy that only part of the group
-    followed — the raw contrast
+    ``"auto"``, unless the whole group switched a yes/no policy on — the raw contrast
     (which estimates ``zeta * tau`` for a continuous treatment) is divided by
     ``delta_hat``, the same DD contrast applied to ``theta`` under the same
-    fitted control structure, so a partly followed policy is reported per
-    treated record and not per record of the group; ``se`` is scaled by ``1/|delta_hat|`` alongside
+    fitted control structure. So a partly followed policy is reported per
+    treated record and not per record of the group, and where a policy ends
+    (``delta_hat = -1``) ``tau`` is still the effect of having it; ``se`` is
+    scaled by ``1/|delta_hat|`` alongside
     (delta-method with ``delta_hat`` treated as fixed), so the studentized
     ``tau/se`` is invariant to normalization. ``|delta_hat| < 1e-10`` gives
     ``tau = se = NaN`` with the near-zero dose still reported.
@@ -248,7 +249,7 @@ def did_effect(
         delta = _dose_contrast(panel, discovery, ctrl)
     apply_dose = bool(dose_normalize)
     if dose_normalize == "auto" and theta_is_binary(panel.theta):
-        apply_dose = _DOSE_TOL < abs(delta) < 1.0 - 1e-9  # only partly followed
+        apply_dose = abs(delta) > _DOSE_TOL and abs(delta - 1.0) > 1e-9
     extras = {
         "tau_rf": tau_rf,
         "se_rf": se_rf,

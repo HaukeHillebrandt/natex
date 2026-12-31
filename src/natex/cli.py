@@ -1658,6 +1658,9 @@ def _discover_did(
             f"(synthetic tau={effects['synthetic']['tau']:.3f}, "
             f"gess tau={effects['gess']['tau']:.3f})"
         )
+        if e["dose"] is not None:
+            typer.echo(f"tau is the effect per unit of {treatment}, which changed by "
+                       f"{e['dose']:.3g} in this subset")
     typer.echo(f"results: {out / 'results.json'}")
 
 
