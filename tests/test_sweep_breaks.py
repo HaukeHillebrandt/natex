@@ -274,3 +274,18 @@ def test_the_exact_threshold_is_recovered_between_two_rows():
         assert abs(c - 60) < 0.6
         hits += ci[0] <= 60 <= ci[1]
     assert hits >= 17  # nominal 95%
+
+
+def test_a_wave_describes_a_wave_and_no_jump():
+    """The search allows a gap between groups to turn twice. A wave turns more often."""
+    u = np.arange(60) / 59
+    scanner = BreakScanner(u, u, np.full(60, 20.0), serial=True, max_df=2, kinds=("jump",))
+    better = 0
+    for seed in range(12):
+        noise = np.random.default_rng(seed).normal(0, 0.3, 60)
+        assert scanner.against_waves(np.sin(9 * u) + noise, "jump")[1] < 0
+        gain, over = scanner.against_waves(1.0 * (u >= 0.6) + noise, "jump")
+        better += over > min(gain / 2, 10)
+        assert gain > 10 and over > 5
+    assert better >= 10
+    assert np.isnan(scanner.against_waves(np.ones(60), "jump")).all()

@@ -53,7 +53,8 @@ def test_every_pair_is_planned_and_nothing_is_tested_against_itself():
     did = {(j.group, t) for j in jobs if j.design == "did" for t in j.targets}
     assert ("region = north", "income") in did
     assert not any(table[g].source == table[t].source for g, t in did)
-    assert {j.design for j in jobs} == {"rd", "within", "its", "did", "density", "arrivals", "feast"}
+    assert {j.design for j in jobs} == {"rd", "within", "its", "did", "exposure", "density",
+                                        "arrivals", "feast"}
 
 
 def test_the_calendar_year_of_a_date_is_not_a_finding():
@@ -142,7 +143,7 @@ def test_a_known_cutoff_runs_every_design_there():
     tests = _run(table, jobs)
     assert _best(tests, target="income", kind="jump").p_value < 1e-4
     dated = plan(table, at=[("joined", 2018.0, "reform")])
-    assert {j.design for j in dated} == {"its", "did", "arrivals"}
+    assert {j.design for j in dated} == {"its", "did", "exposure", "arrivals"}
 
 
 def test_few_questions_of_one_kind_are_not_drowned_by_many_of_another():

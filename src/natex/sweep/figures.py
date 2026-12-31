@@ -75,6 +75,8 @@ DESIGN_NAMES = {
     ("within", "kink"): "Regression kink in one group",
     ("its", "jump"): "Interrupted time series", ("its", "kink"): "Interrupted time series",
     ("did", "jump"): "Difference-in-differences", ("did", "kink"): "Difference-in-differences",
+    ("exposure", "jump"): "Difference-in-differences with an amount",
+    ("exposure", "kink"): "Difference-in-differences with an amount",
     ("policy", "jump"): "Difference-in-differences with a policy switch",
     ("dose", "jump"): "Difference-in-differences with an amount",
     ("waves", "jump"): "Difference-in-differences with two periods",
@@ -239,13 +241,17 @@ def lead_figure(
     table: ColumnTable, f: Finding, out_dir: str | Path, stem: str = "lead"
 ) -> FigurePaths:
     """The one picture that shows the effect."""
-    from natex.sweep.amounts import draw_amount  # it needs this module
+    from natex.sweep.amounts import draw_amount  # these need the axes of this file
+    from natex.sweep.exposed import draw_exposure
 
-    plt = mpl()
     draw = {"did": _draw_did, "policy": _draw_policy, "dose": draw_amount, "waves": _draw_waves,
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
-            "arrivals": _draw_counts}.get(f.test.design, _draw_along)
-    draw = _draw_pile if f.test.kind == "pile" else draw
+            "arrivals": _draw_counts, "exposure": draw_exposure}.get(f.test.design, _draw_along)
+    return _drawn(_draw_pile if f.test.kind == "pile" else draw, table, f, out_dir, stem)
+
+
+def _drawn(draw, table: ColumnTable, f: Finding, out_dir: str | Path, stem: str) -> FigurePaths:
+    plt = mpl()
     with plt.rc_context(STYLE):
         fig = draw(plt, table, f)
         try:
@@ -853,6 +859,10 @@ def support_figure(
     from natex.sweep.per_unit import draw_treatment  # it needs this module
 
     t = f.test
+    if t.design == "exposure":
+        from natex.sweep.exposed import draw_slopes  # it needs the axes of this file
+
+        return _drawn(draw_slopes, table, f, out_dir, stem)
     v = table[t.target] if t.target in table else None
     if t.kind == "jump" and "counts" in f.evidence:  # numbers of rows are compared as ratios
         v = column("", [], "log10")
@@ -897,6 +907,7 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
     n = f"{fake.size:,}"
     where = {
         "did": f"for {n} other groups, same date",
+        "exposure": f"for {n} shuffles of the amounts",
         "policy": f"for {n} random assignments of the policy",
         "dose": f"for {n} random assignments of the steps",
         "waves": f"for {n} other groups, same {'periods' if _timed(f) else 'settings'}",

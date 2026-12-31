@@ -404,8 +404,8 @@ def sweep(
         "within UNIT' for units seen under several settings (repeatable)"
     ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, within, corner, its, did, policy, dose, waves, density, "
-        "arrivals, trial, feast (repeatable)"
+        None, "--design", help="only these: rd, within, corner, its, did, exposure, policy, dose, "
+        "waves, density, arrivals, trial, feast (repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),
@@ -420,6 +420,7 @@ def sweep(
     kink, interrupted time series), for all rows, inside each group (a rule of one
     region), below and above values of another column (help from 65 on for low
     incomes) and for each group against the others (difference-in-differences),
+    dates from which an amount matters more or less (rents of large and small flats),
     policy columns that switch on, amounts that change in steps (a minimum wage, a tax), jumps in
     the number of rows, rows that pile up at a round value (bunching), and what
     happens at feasts whose date moves every year (Easter, Ramadan, Diwali, Chinese New Year).

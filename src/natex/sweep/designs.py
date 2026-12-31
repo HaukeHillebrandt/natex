@@ -8,6 +8,8 @@
 ``its``       any variable against time: interrupted time series
 ``did``       one group against all others, date unknown: difference-in-differences
 ``subset``    several units against the others, units and date unknown: the scan of SuDDDS
+``exposure``  any variable against an amount, date unknown: from when on it matters more or less
+              (difference-in-differences with an amount in place of a group)
 ``policy``    a yes/no column that switches on or off for some units: difference-in-differences
 ``dose``      an amount that units change in steps, such as a minimum wage or a tax rate: what
               happens for every unit of it, against the units that kept theirs
@@ -64,6 +66,7 @@ from natex.sweep.did import (
     with_rows,
 )
 from natex.sweep.dose import DoseEffect, dose_effect, unit_of
+from natex.sweep.exposure import exposure_break, exposures, held, outcome_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
@@ -652,13 +655,12 @@ def plan(
     goal = [v for v in table.of_kind("numeric", "binary")] if targets is None else [
         table[k] for k in targets
     ]
-    flags, amounts = [v for v in table.of_kind("binary") if v.transform in ("level", "flag")], \
-        table.amounts
-    treated: list[Variable] = []  # whoever names an amount does not ask what changes it
-    if groups is not None:
-        flags, amounts = ([v for v in map(table.__getitem__, groups) if v.kind == kind]
-                          for kind in ("binary", "numeric"))
-        treated = amounts
+    flags = [v for v in table.of_kind("binary") if v.transform in ("level", "flag")]
+    amounts, chosen = table.amounts, None
+    if groups is not None:  # an amount takes the place of a group, or of a policy
+        flags, chosen = ([v for v in map(table.__getitem__, groups) if v.kind == kind]
+                         for kind in ("binary", "numeric"))
+        amounts = chosen
     where = {v.key: [(None, None)] for v in (*axes, *short)}
     if at is not None:
         where = {v.key: [(c, lab) for k, c, lab in at if table[k] is v] for v in axes}
@@ -711,7 +713,7 @@ def plan(
         # a column that follows a rule along r, or that units adopt, is a treatment: its own
         # introduction is no effect of anything
         ys = [v for v in goal if eligible(v, r) and (r.key, v.key) not in rel.rules
-              and v.key not in policies and v.key not in declared and v not in treated
+              and v.key not in policies and v.key not in declared and v not in (chosen or ())
               and not (timed and table.still(v))
               and (targets is not None or v.outcome and not _tells_time(v))]
         if r not in short:
@@ -772,6 +774,11 @@ def plan(
                     group=policy)
             elif r not in short and not g.law and table.fixed(g):
                 add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
+        if r not in short and asked("exposure") and (chosen is None or chosen):
+            compared = {j.group for j in jobs if (j.design, j.running) == ("did", r.key)}
+            for a, keys in exposures(table, rel, r, ys, chosen=chosen, named=targets is not None,
+                                     asked=compared, every=(wanted, chosen) != (None, None)):
+                add("exposure", r, keys, group=a.key, unit=a.unit)
         for g in table.unit_flags:
             if groups is None and r not in short:
                 add("did", r, [v.key for v in ys if eligible(v, g) and is_rate(v, g)], group=g.key)
@@ -1010,6 +1017,8 @@ def run_job(
         return _within_tests(table, job, rng, replicas)
     if job.design == "corner":
         return corner_tests(table, job, rng, replicas)
+    if job.design == "exposure":
+        return _exposure_tests(table, job, rng, replicas)
     if job.design == "did":
         out: list[Test] = []
         g = table[job.group].values
@@ -1299,6 +1308,21 @@ def _subset_test(table, job, key, rng, replicas) -> Test:
                   int((x[ok] >= s.cutoff).sum()), s.reason)
     return replace(_record(job, key, t), moved=tuple(str(m) for m in levels[s.moved]),
                    without=job.without)
+
+
+def _exposure_tests(table, job, rng, replicas) -> list[Test]:
+    """Does an outcome depend on the amount ``job.group`` in another way from some date on?"""
+    x, a = table[job.running].values, held(table, job.running, job.group, job.unit)
+    ids, out, known = None if job.unit is None else table.units[job.unit], [], {}
+    for key in job.targets:
+        v = outcome_of(table, job.running, key, a, ids)
+        found = exposure_break(
+            x, v.values, a, rng, unit=ids, replicas=replicas, at=job.at, known=known,
+            independent=table.dependent(job.running, key) is None,
+            places=[who for name, who in table.units.items() if name != v.source])
+        rows = np.isfinite(x) & np.isfinite(v.values) & np.isfinite(a)
+        out += [_record(job, key, t, rows=rows.sum(), timed=True) for t in found.tests.values()]
+    return out
 
 
 def _trial_test(table, job, key, rng, replicas) -> Test:

@@ -4,7 +4,7 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Thirteen more contain one planted break that the
+every finding there is a false alarm. Fifteen more contain one planted break that the
 sweep has to find without being told anything.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
@@ -258,6 +258,27 @@ def _capped_benefit(rng, n=2500):
     return df
 
 
+def _wage_floor(rng, units=40, years=24):
+    """A minimum wage for the whole country raises pay where many earn little."""
+    low, common = rng.gamma(4, 5, units), np.cumsum(rng.normal(0, 0.15, years))
+    bite, t, rows = (low - low.mean()) / low.std(), np.arange(years), []
+    for i in range(units):
+        pay = rng.normal(0, 1) - 0.4 * bite[i] + rng.normal(0, 0.02) * t + common + (
+            _ar(rng, years, 0.6)) + bite[i] * (t >= 12)
+        rows.append(pd.DataFrame({
+            "county": f"county {i + 1}", "year": 1990 + t, "low paid": np.round(low[i], 1),
+            "pay": np.round(15 + 0.3 * t + pay, 2), "rain": np.round(rng.gamma(9, 80, years)),
+            "jobs": np.round(100 + rng.normal(0, 5) + 3 * _ar(rng, years, 0.6), 1)}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def _dear_space(rng):
+    """From one day on what is twice as large costs twice as much. Before, the size was free."""
+    df = _records(rng)
+    df.loc[df["day"] >= "2017-04-01", "price"] *= df["size"] / df["size"].median()
+    return df.round({"price": 2})
+
+
 def _tax_notch(rng):
     df = _survey(rng, 2500)
     x = df["income"].to_numpy(float)
@@ -326,12 +347,21 @@ WORLDS = {
         _capped_benefit, "a benefit of 40% of earlier pay stops rising at 2,400; +0.7 SD per 100",
         lambda f, c: f.test.running == "earned" and f.test.target == "weeks"
         and f.test.kind == "kink" and abs(c - 2400) < 50 and f.effect.per_unit is not None),
+    "wage floor": World(
+        _wage_floor, "40 counties over 24 years, from 2002 on pay rises by 1 SD more where 1 SD "
+        "more people earn little", lambda f, c: f.test.design == "exposure" and abs(c - 2002) <= 1
+        and (f.test.group, f.test.target) == ("low paid", "pay")),
+    "dear space": World(
+        _dear_space, "1,500 dated sales, from one day on twice the size costs twice as much",
+        lambda f, c: f.test.design == "exposure" and abs(c - 2017.247) <= 2 / 12
+        and {f.test.group, f.test.target} == {"size", "price"}),
 }
 
 
 # the tables of a world depend on its place here: new worlds go last and leave the others alone
 LATER = ("rule for one region", "allies", "moving holiday", "cutoff of each school",
-         "two conditions", "two conditions, unrecorded", "tax in steps", "capped benefit")
+         "two conditions", "two conditions, unrecorded", "tax in steps", "capped benefit",
+         "wage floor", "dear space")
 PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 
