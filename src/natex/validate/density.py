@@ -43,8 +43,13 @@ class RowJump:
 
     @property
     def passed(self) -> bool | None:
-        """False: rows sorted themselves. None: a sizeable jump would have been missed."""
-        if self.p_value <= ALPHA and not (1 / MATERIAL < self.low and self.high < MATERIAL):
+        """False: rows sorted themselves. None: a sizeable jump would have been missed.
+
+        The interval comes from a more flexible curve than the p-value. It has to rule out
+        equal numbers, too, or else the bend of a lopsided distribution looks like a jump.
+        """
+        small = 1 / MATERIAL < self.low and self.high < MATERIAL
+        if self.p_value <= ALPHA and not small and not self.low <= 1 <= self.high:
             return False
         seen = np.isfinite(self.p_value) and 1 / SIZEABLE < self.low and self.high < SIZEABLE
         return True if seen else None

@@ -128,7 +128,7 @@ table.
 | Question | Speaks against the design | Cannot tell |
 |---|---|---|
 | Is it a cutoff at all? | a smooth curve describes it as well, or the treatment jump is below √10 = 3.2 times its error: `inconclusive` | |
-| Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%: `null` | a doubling would have been missed, or guessed values pile up at a few round numbers |
+| Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%, and the interval of the ratio leaves out 1: `null` | a doubling would have been missed, or guessed values pile up at a few round numbers |
 | Is the running variable a result of the treatment? Asked only when nobody declared it as older. | it numbers the rows in their order; or nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 60 rows; or, for a rule in several columns, two bell-shaped groups with the same averages and spreads in all columns that were searched together could be sorted without exception, too (in more than 5% of 99 drawn tables): `inconclusive`, with the advice to declare it | |
 | Is it a place of its own? | the running variable itself changes at a better place of the same treatment, so it is a result of the treatment or of its rule; or the same boundary was found with fewer variables: `null` | |
 | Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
@@ -196,7 +196,7 @@ deviation noticed in 5 of 15 tables with 150 rows, 9 of 15 with 200 and 13 of 15
 | 95% interval covers the truth | 94 to 96% | 94 to 96% |
 | column fixed before the treatment, wrongly accused | 3% | 4% |
 | the same column shifted by 0.5 or 1 standard deviation, noticed | 26%, 76% | 78%, 99% |
-| honest rows accused of choosing their side | 3 to 10% | 4 to 9% |
+| honest rows accused of choosing their side | 1 to 9% | 1 to 12% |
 | half of the rows within a fifth of a standard deviation moved across, noticed | 59% | 100% |
 
 In panels of 200 firms over five years, 4 to 11% of the honest tables are accused and 85 to
@@ -228,8 +228,8 @@ minute.
   Declaring outcomes, running variables and what was fixed before the treatment settles all
   of this.
 * **The row count check** cannot tell in most tables with fewer than 300 rows, and often not
-  where values are guessed. It accuses 22 to 30% of honest tables when the most common value
-  lies right beside the cutoff.
+  where values are guessed. If the numbers of rows climb to a sharp point right beside the
+  cutoff, it accuses 15% of the honest tables with 300 rows, 26% with 1000 and 39% with 3000.
 * **An outcome that itself climbs very steeply** at the cutoff (four standard deviations within
   an eighth of one of the running variable) looks like a jump in 7 to 12% of small tables.
 * **Many outcomes.** The correction lets about one in twenty of the outcomes listed as moved be

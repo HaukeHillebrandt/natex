@@ -165,6 +165,21 @@ def test_moved_rows_are_noticed_and_honest_rows_seldom_accused(whole):
     assert accused <= 4 and noticed >= 26
 
 
+def test_a_lopsided_distribution_is_no_sorting():
+    """Incomes and waiting times are most common just below their middle and thin out slowly. No
+    smooth curve of a few pieces follows that exactly, so honest rows were accused in 46 of 300
+    tables (12 now). A check that accuses has to show an interval without equal numbers, too."""
+    middle = float(np.exp(3))
+    accused = noticed = 0
+    for seed in range(80):
+        rng = np.random.default_rng(seed)
+        x = rng.lognormal(3, 0.8, 1000)
+        accused += row_jump(x, middle, rng, replicas=99).passed is False
+        x[(x >= middle - 3) & (x < middle) & (rng.random(1000) < 0.5)] += 3
+        noticed += row_jump(x, middle, rng, replicas=99).passed is False
+    assert accused <= 6 and noticed >= 70
+
+
 @pytest.mark.parametrize("firms, years, growth", [(500, 4, 0.05), (1000, 2, 0.25), (200, 5, 0.05)])
 def test_firms_that_get_over_the_cutoff_in_some_years_are_noticed(firms, years, growth):
     """Firms just below a threshold report a little more in every second case. A firm hardly
