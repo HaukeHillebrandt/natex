@@ -564,6 +564,7 @@ class _Discontinuities:
         fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
         outcomes, others, repeats, said = [], [], {}, {}
         apart = other_values(self.frame, treatment)
+        category = made_from(treatment, self.frame.columns)
         for name in self.frame.columns:
             if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
                 continue
@@ -582,7 +583,7 @@ class _Discontinuities:
                 others += [name] if not words else []
                 continue
             y = self._column(name)
-            if not_measured(name, y):
+            if name == category or not_measured(name, y):
                 continue
             if words:
                 repeats[name] = words[0]

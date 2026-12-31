@@ -264,6 +264,18 @@ def test_the_treatment_in_other_words_is_no_effect(tmp_path):
                    "grant_amount": "it is the amount of grant: 0 in every row without it"}
 
 
+def test_a_category_in_numbers_is_no_outcome_of_its_own_value(tmp_path):
+    """Group 2 was listed as "the amount of group = 2: 2 in every row with it"."""
+    rng = np.random.default_rng(2)
+    points = rng.uniform(0, 100, 600).round(1)
+    found = look(pd.DataFrame({
+        "points": points, "gain": rng.normal(size=600),
+        "group": np.where(points >= 60, 2, rng.choice([1, 3], 600))}), tmp_path)
+    assert found.status == "design"
+    design = designs(found)["group = 2", "points = 60"]
+    assert [o["outcome"] for o in design["outcomes"]] == ["gain", "group = 1", "group = 3"]
+
+
 def test_the_other_values_of_a_treatment_are_no_effect(tmp_path):
     """A published table has one yes/no column per region. Where one region ended along a
     number, the next one began, and that was reported as a credible effect of the region."""

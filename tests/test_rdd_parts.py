@@ -35,10 +35,12 @@ def test_labels_and_record_numbers_measure_nothing():
     rng = np.random.default_rng(0)
     count, mixed = np.arange(200.0), rng.permutation(200).astype(float)
     assert "identifier" in not_measured("student_id", mixed)
-    assert "identifier" in not_measured("zip", rng.integers(100, 200, 200).astype(float))
+    for name in ("zip", "distid", "zipcode", "statefips", "county"):  # from published tables
+        assert "identifier" in not_measured(name, rng.integers(100, 200, 200).astype(float))
     assert "record number" in not_measured("x", count)
     for name, values in (("points", mixed), ("age", rng.integers(18, 80, 200).astype(float)),
-                         ("income", np.sort(rng.normal(size=200)))):
+                         ("income", np.sort(rng.normal(size=200))),
+                         ("pop", np.round(1000 * 1.01 ** count))):  # a town that grows
         assert not_measured(name, values) is None
 
 
