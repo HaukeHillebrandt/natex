@@ -123,7 +123,8 @@ def test_a_total_next_to_its_parts_is_held_fixed_like_any_other_column():
     r = _run(df, ["won"], treatment="attended", outcomes=["score"])
     assert r.status == "inconclusive" and "no longer varies" not in r.reason, r.reason
     low, high = map(float, re.search(
-        r"straight-line adjustment for .* it is .* \(95% interval (\S+) to (\S+)\);?", r.reason).groups())
+        r"straight-line adjustment for .* it is .* \(95% interval (\S+) to (\S+)\);?",
+        r.reason).groups())
     assert low < 1 < high < 2
 
 
@@ -633,6 +634,30 @@ def test_rows_that_do_not_say_their_year_or_state_are_left_out():
         assert r.key_numbers["n_groups"] == 40, r.reason
         covers.append(r.key_numbers["ar_ci_low"] < 0 < r.key_numbers["ar_ci_high"])
     assert np.mean(covers) >= 0.8 and "do not report state were left out" in r.reason
+
+
+def test_a_year_that_only_some_people_have_is_no_basis_for_comparing_within_it():
+    """Only the enrolled have a year of enrolment. Compared within the same year they had nobody
+    to be compared with: inconclusive in 8 of 8 tables. Where the winners had a year as well, all
+    losers with one were enrolled: the effect was 5.0 instead of 1.5, and credible in 8 of 8."""
+    rng = np.random.default_rng(31)
+    n = 2000
+    u, won = rng.normal(size=n), rng.integers(0, 2, n)
+    enrolled = (1.2 * won + 0.5 * u + rng.normal(size=n) > 0.8).astype(int)
+    df = pd.DataFrame({"won": won, "enrolled": enrolled, "age": rng.integers(20, 60, n),
+                       "pay": 20 + 1.5 * enrolled + 2 * u + rng.normal(size=n)})
+    year = rng.integers(2010, 2020, n).astype(float)
+    answers = [_run(df.assign(year=np.where(who, year, np.nan)), ["won"], treatment="enrolled",
+                    outcomes=["pay"], time="year") for who in (enrolled == 1, won + enrolled > 0)]
+    for r in answers:
+        k = r.key_numbers
+        assert k["n_estimation"] == n and k["ar_ci_low"] < 1.5 < k["ar_ci_high"], r.reason
+        assert "Rows were not compared within the same year: who has one depends on won" in r.reason
+    assert [r.status for r in answers] == ["credible", "inconclusive"], r.reason
+    # All rows are compared, so it is not the comparison that suffers.
+    assert "won also moves whether year is reported. If that was settled before" in r.reason
+    assert "If year is a consequence of enrolled, declare it as an outcome" in r.reason
+    assert "no fair comparison" not in r.reason and "Declare year as the time" not in r.reason
 
 
 # ---------------------------------------------------------------------------------------

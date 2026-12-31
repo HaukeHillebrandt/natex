@@ -211,9 +211,11 @@ def find_assignment(
     if dated is not None or not found:
         return replace(dated or Assignment(np.arange(n), n), labels=frozenset(labels))
 
-    def preference(a: Assignment) -> tuple:  # fewest groups, then a name, whatever the column order
+    def preference(a: Assignment) -> tuple:
+        """Fewest groups, fewest gaps, then a name, whatever the order of the columns."""
         named = a.column is not None and not pd.api.types.is_numeric_dtype(df[a.column])
-        return a.n_groups, not named, a.column is None, str(a.column)
+        gaps = np.count_nonzero(known & (a.codes < 0))
+        return a.n_groups, gaps, not named, a.column is None, str(a.column)
 
     return replace(min(found, key=preference), labels=frozenset(labels))
 

@@ -64,6 +64,18 @@ def test_a_state_names_the_draws_although_some_rows_lack_it():
     assert find_assignment(df, "won").by_row
 
 
+def test_of_two_names_for_the_same_groups_the_one_without_gaps_counts():
+    """A third of the rows was left out although the number of the state stood next to its name."""
+    rng = np.random.default_rng(2)
+    state = rng.integers(0, 40, 2400)
+    name = pd.Series([f"s{k}" for k in state]).where(rng.random(2400) > 0.33)
+    df = pd.DataFrame({"state": name, "fips": state, "policy": (state < 16).astype(int),
+                       "rain": rng.normal(size=40)[state]})
+    assert find_assignment(df, "policy").column == "fips"
+    rain = find_assignment(df.drop(columns="fips"), "rain")  # 40 figures stand for 40 states
+    assert rain.n_groups == 40 and (rain.codes >= 0).all()
+
+
 def test_one_state_with_a_policy_is_still_a_state_policy():
     rng = np.random.default_rng(2)
     df = _people(rng)
