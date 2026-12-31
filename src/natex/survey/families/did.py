@@ -515,6 +515,8 @@ def _searched_policies(
         scans.append({"column": column, "group": where, "date": b["t0"],
                       "p_value": best.p_value, "composition": b["composition_passed"],
                       "quiet_before": b["anticipation_passed"]})
+        if b["side_passed"] is False:
+            caveats.append(f"{column} in {where}: {b['check_notes']['side']}")
         inside = np.ones(len(df), dtype=bool)
         for k, vs in b["subset_values"].items():
             inside &= df[k].isin(vs).to_numpy()

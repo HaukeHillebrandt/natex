@@ -53,6 +53,7 @@ from natex.validate.panel import (
     anticipation_test,
     composition_test,
     panel_randomization_test,
+    side_test,
 )
 
 # report_top_m (issue #36): length of the per-discovery localization table in
@@ -777,7 +778,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
                                     scan_kwargs={"bins": bins, "degree": degree})
     top = res.discoveries[0]
     comp = composition_test(panel, top)
-    antic = anticipation_test(panel, top)
+    antic, side = anticipation_test(panel, top), side_test(panel, top)
     summary = {
         "design": "did",
         "subset_values": top.subset_values,
@@ -803,9 +804,10 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         for d in res.top(int(budget["report_top_m"]))
     ]
     summary["degree"] = degree
+    summary["side_passed"] = side.passed
     # what a check says beyond passed / failed / None (not computable)
-    summary["check_notes"] = {name: check.note for name, check in
-                              (("composition", comp), ("anticipation", antic)) if check.note}
+    summary["check_notes"] = {name: check.note for name, check in (
+        ("composition", comp), ("anticipation", antic), ("side", side)) if check.note}
     effects: dict = {}
     if ds.y is not None:
         # gess control precomputed ONCE: review_control_group slots between

@@ -1334,6 +1334,17 @@ def test_what_became_of_a_declared_treatment_is_said(moved, words):
     assert ("moved there before" in r.reason) == moved
 
 
+def test_bad_years_for_everybody_leave_open_whose_take_up_changed():
+    """Vouchers rise by half in six states, on top of ups and downs of that size everywhere."""
+    d, rng = panel(effect=0.0), np.random.default_rng(1)
+    for size in (0.0, 0.5):
+        d["voucher"] = (0.5 * d["law"] + rng.normal(0, 0.05, len(d))
+                        + size * rng.normal(size=16)[d["year"] - 1995])
+        r = run_family(d[["state", "year", "voucher", "wage"]], "did", treatment="voucher", q=19)
+        doubts = [c for c in r.diagnostics["caveats"] if "it may be the others that changed" in c]
+        assert len(doubts) == (size > 0) and all(c.startswith("voucher in state = ") for c in doubts)
+
+
 @pytest.mark.parametrize("seed", [234, 151, 55, 94])
 def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
     """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own

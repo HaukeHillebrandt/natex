@@ -628,6 +628,29 @@ def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
         assert "Monte Carlo p =" not in text and "MC p-value =" not in text
 
 
+@pytest.mark.parametrize("shared", [0.0, 2.0])
+def test_discover_did_says_when_it_is_not_clear_who_changed(shared, tmp_path):
+    """A dose jumps by 3 in four of 16 states. With good and bad years of that size for everybody
+    it looks the same as a fall in the twelve others, and one of the two was simply named."""
+    pytest.importorskip("jinja2")
+    rng, csv, out = np.random.default_rng(0), tmp_path / "doses.csv", tmp_path / "out"
+    state, year = np.repeat(np.arange(16), 20), np.tile(np.arange(2000, 2020), 16)
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year, "dose": (
+        rng.normal(0, 3, 16)[state] + shared * rng.normal(size=20)[year - 2000]
+        + 3.0 * ((state < 4) & (year >= 2010)) + rng.normal(size=320))}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "dose", "--time", "year",
+        "--unit", "state", "--q", "9", "--seed", "0", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    checks = json.loads((out / "results.json").read_text())["did"]["validation"]
+    assert checks["side_passed"] is (shared == 0) and ("side" in checks["check_notes"]) == bool(shared)
+    assert ("not clear who changed: the treatment moved by" in result.output) == bool(shared)
+    for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+        assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
+        text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+        assert ("or all the others the other way round (not clear)" in text) == bool(shared)
+
+
 def test_a_did_check_without_a_p_value_says_why(tmp_path):
     """One year before the law: no earlier jump can be looked for. The command said "None" and
     the paper showed a dash."""

@@ -896,7 +896,7 @@ def test_did_names_the_adopters_and_their_effect_under_the_default_budget():
     rec = discover(ds, design="did", rng=np.random.default_rng(0)).best()
     assert rec.summary["subset_values"] == {"state": [f"s{i:02d}" for i in range(6)]}
     assert rec.summary["t0"] == 10.0 and rec.summary["null_kind"] == "order"
-    assert rec.summary["composition_passed"] and rec.summary["anticipation_passed"]
+    assert all(rec.summary[f"{check}_passed"] for check in ("composition", "anticipation", "side"))
     for control in ("dd", "synthetic"):
         effect = rec.summary["effects"][control]
         assert effect["tau"] == pytest.approx(4.0, abs=0.7) and effect["p"] <= 0.01

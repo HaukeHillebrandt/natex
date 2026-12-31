@@ -1,6 +1,6 @@
 """Panel validation battery for SuDDDS discoveries (audit items 1, 2, 18).
 
-Three checks, all replacing or repairing the thesis validation stage:
+Four checks, the first three replacing or repairing the thesis validation stage:
 
 * :func:`panel_randomization_test` — Monte Carlo calibration of the max-LLR
   scan statistic. The replicas are built from the data themselves and are not
@@ -15,6 +15,8 @@ Three checks, all replacing or repairing the thesis validation stage:
   already in the last 1, 2, 3 or 5 periods before ``T0``? Holm-corrected across
   these shifts, from records with ``t < T0`` only (issue #12: a full-panel fit
   lets the real jump leak in).
+* :func:`side_test` — is it clear that this group changed, and not all the
+  others the other way round? The scan statistic is the same for both.
 
 Null replica kinds (audit item 18 — preserve unit/time dependence):
 
@@ -51,7 +53,7 @@ from natex.data.spec import Dataset
 from natex.did.background import fit_did_background
 from natex.did.controls import theta_is_binary, unit_by_period
 from natex.did.panel import CategoricalPanel, build_panel
-from natex.did.suddds import DiDDiscovery, SuDDDSResult, suddds_scan
+from natex.did.suddds import DiDDiscovery, Sides, SuDDDSResult, suddds_scan
 from natex.sweep.did import _gaps as untreated_gaps
 
 _NULL_KINDS = ("auto", "shifted", "iid", "bernoulli")
@@ -459,3 +461,58 @@ def anticipation_test(
         passed=bool(np.all(p_holm[usable] > alpha)) if usable.any() else None,
         note="" if usable.any() else "too few periods and units before the date to judge a move",
     )
+
+
+# ---------------------------------------------------------------------------
+# side test: this group, or all the others the other way round?
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SideReport:
+    moved: float  # how far the treatment moved by itself in the group
+    others_moved: float
+    chance: float  # how far shared ups and downs move both sides, exceeded once in ten times
+    passed: bool | None  # False: it may be the others whose treatment changed
+    note: str = ""
+
+
+def side_test(panel: CategoricalPanel, discovery: DiDDiscovery) -> SideReport:
+    """Was it this group whose treatment changed, or all the others, the other way round?
+
+    A group that rises above the others looks the same to the scan as others that fall below
+    the group. The one named is the side that moved more by itself
+    (:class:`natex.did.suddds.Sides`), and that is no proof when all units share ups and
+    downs: a bad year for everybody hides the rise and makes the others fall. How far such
+    years move both sides is read off the average path of all units, from what a line and a
+    step at the date leave of it. With fewer than four periods nothing is left to read, and
+    the answer has to be the same with and without the drift that was taken out.
+    """
+    t0, W = float(discovery.t0), float(discovery.window)
+    inside = np.asarray(discovery.mask, dtype=bool)
+    pid = np.unique(2 * panel.unit + inside, return_inverse=True)[1].reshape(-1)
+    sides = Sides(panel, pid, np.ones(panel.n))
+    rows = sides.at(t0, W)
+    (moved,), (others,) = sides.moves(
+        rows[np.unique(pid[inside])].sum(axis=0)[None], rows.sum(axis=0))
+    if not np.isfinite(moved + others):
+        return SideReport(float(moved), float(others), float("nan"), None,
+                          "nobody was seen before and after the date on one of the two sides")
+    periods, at = np.unique(panel.t - t0, return_inverse=True)
+    before, after = (periods >= -W) & (periods < 0), (periods >= 0) & (periods < W)
+    step = after / after.sum() - before / before.sum()
+    if sides.drift is not None:
+        chance = abs(sides.drift * float(step @ periods))
+    else:
+        own = panel.theta - (np.bincount(panel.unit, panel.theta) / np.bincount(panel.unit))[
+            panel.unit]
+        path = np.bincount(at, own) / np.bincount(at)
+        X = np.column_stack([np.ones(periods.size), periods, periods >= 0])
+        fit, free = np.linalg.pinv(X), periods.size - 3
+        left, step = path - X @ (fit @ path), step - (step @ periods) * fit[1]
+        chance = float(stats.t.ppf(0.9, free) * np.sqrt(left @ left / free * (step @ step)))
+    sure = bool(moved - others > 2.0 * chance)
+    return SideReport(float(moved), float(others), chance, sure, "" if sure else (
+        f"the treatment moved by {moved:.3g} in this group and by {others:.3g} in the others, and "
+        "ups and downs that all units share can make that difference: it may be the others that "
+        "changed, the other way round"))

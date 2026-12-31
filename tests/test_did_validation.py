@@ -21,6 +21,7 @@ from natex.validate.panel import (
     anticipation_test,
     composition_test,
     panel_randomization_test,
+    side_test,
     switches_once_p,
 )
 
@@ -752,3 +753,63 @@ def test_one_adopter_is_not_judged_by_gaussian_noise():
     assert res.discoveries[0].subset_values == {"unit": [0]} and res.discoveries[0].t0 == 8.0
     rep = panel_randomization_test(ds, res, Q=9, rng=np.random.default_rng(1))
     assert rep.null_kind == "order" and rep.p_value == pytest.approx(2 / 12870)
+
+
+# ---------------------------------------------------------------------------
+# side_test: did this group change, or all the others, the other way round?
+# ---------------------------------------------------------------------------
+
+
+def shared_panel(shared, treated=4, noise=1.0, seed=0, since=10, seen=None):
+    """16 units whose doses follow one ``shared`` path; some jump by 3 in period ``since``."""
+    rng = np.random.default_rng(seed)
+    u, t = np.indices((16, len(shared)))
+    x = np.asarray(shared) + rng.normal(0, 3, (16, 1)) + rng.normal(0, noise, u.shape)
+    x = x + 3.0 * ((u < treated) & (t >= since))
+    df = pd.DataFrame({"unit": u.ravel(), "t": t.ravel(), "dose": x.ravel()})
+    df = df if seen is None else df[seen(df)]
+    panel = build_panel(Dataset(df, DatasetSpec(treatment="dose", outcome=None, forcing=[],
+                                                covariates=[], time="t", unit="unit")))
+    return panel, panel.unit_values[panel.unit] < treated
+
+
+@pytest.mark.parametrize("treated", [1, 4, 12])
+@pytest.mark.parametrize("slope", [-0.3, 0.0, 0.3])
+def test_it_is_clear_who_changed_when_nothing_else_moves(slope, treated):
+    panel, group = shared_panel(slope * np.arange(20), treated=treated, noise=0.5)
+    rep = side_test(panel, make_discovery(panel.n, 10.0, 5.0, mask=group))
+    assert rep.passed is True and rep.note == "" and rep.moved > 2 * rep.others_moved
+    assert side_test(panel, make_discovery(panel.n, 10.0, 5.0, mask=~group)).passed is False
+
+
+def test_bad_years_for_everybody_leave_open_who_changed():
+    """A fall of .3 a year and good and bad years in all units: the group's jump of 3 can look
+    like a fall of all the others. Then the answer has to be: not clear."""
+    turned, said, clear = 0, 0, 0
+    for seed in range(60):
+        rng = np.random.default_rng(100 + seed)
+        for size in (2.0, 0.25):
+            panel, group = shared_panel(rng.normal(0, size, 20) - 0.3 * np.arange(20), seed=seed)
+            rep = side_test(panel, make_discovery(panel.n, 10.0, 5.0, mask=group))
+            if size == 0.25:
+                clear += rep.passed
+            elif rep.moved < rep.others_moved:  # the scan would have named the others
+                turned += 1
+                said += not side_test(panel, make_discovery(panel.n, 10.0, 5.0, mask=~group)).passed
+    assert turned >= 8 and said >= 0.9 * turned  # 13 and 13
+    assert clear >= 57  # 60
+
+
+@pytest.mark.parametrize(("fall", "clear"), [(0.0, True), (0.5, True), (2.0, False)])
+def test_with_few_periods_the_answer_must_not_hang_on_the_drift(fall, clear):
+    """Three periods: without the fall of all units the group moved by 3 - 1.5 * fall."""
+    panel, group = shared_panel(-fall * np.arange(3), since=1, noise=0.1)
+    rep = side_test(panel, make_discovery(panel.n, 1.0, 2.0, mask=group))
+    assert rep.moved > rep.others_moved and rep.passed is clear
+    assert ("may be the others" in rep.note) is not clear
+
+
+def test_a_side_that_nobody_saw_before_and_after():
+    panel, group = shared_panel(np.zeros(8), since=4, seen=lambda d: (d.unit < 4) | (d.t >= 4))
+    rep = side_test(panel, make_discovery(panel.n, 4.0, 4.0, mask=group))
+    assert rep.passed is None and np.isnan(rep.others_moved) and "nobody was seen" in rep.note

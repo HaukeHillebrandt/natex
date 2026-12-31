@@ -19,7 +19,8 @@ times per window width W. Audit repairs (docs/math_audit_final.md):
   (:func:`natex.did.statistics.split_llr`), so a change that all units share
   is no discovery and a group without a comparison group cannot win. Group and
   complement score the same; the reported group is the one whose policy moved
-  more (:func:`_own_moves`).
+  more by itself (:class:`Sides`). Whether that is clear is another question
+  (:func:`natex.validate.panel.side_test`).
 * **How a group may be named** — by attributes that never change (region =
   north) or unit by unit. Both are searched; a group pays the logarithm of the
   number of groups of its size (``llr`` is net of it), so naming ten units
@@ -64,7 +65,6 @@ from natex.did.statistics import (
     bernoulli_window_llr_masks,
     double_beta_llr_masks,
     double_beta_q,
-    single_delta_stats,
     split_llr,
     window_stats,
     working_residuals,
@@ -340,18 +340,75 @@ def _levels(panel: CategoricalPanel) -> list[CategoricalPanel]:
     return [panel.select(dims) for dims in (shared, *([j] for j in names), [unit]) if dims]
 
 
-def _own_policy(panel: CategoricalPanel) -> np.ndarray:
-    """The policy without the drift it has everywhere (the typical step per time unit).
-
-    A jump is one step among many, so the median step does not see it, whatever
-    share of the units has one. A fitted trend would absorb part of the jump.
-    """
+def typical_step(panel: CategoricalPanel) -> float:
+    """The median step of the policy per time unit, over all units and periods."""
     order = np.lexsort((panel.t, panel.unit))
     dt = np.diff(panel.t[order])
     ok = (np.diff(panel.unit[order]) == 0) & (dt > 0)
-    if not ok.any():
-        return panel.theta
-    return panel.theta - float(np.median(np.diff(panel.theta[order])[ok] / dt[ok])) * panel.t
+    return float(np.median(np.diff(panel.theta[order])[ok] / dt[ok])) if ok.any() else 0.0
+
+
+class Sides:
+    """Which side of a split is the group whose policy changed, and which the rest?
+
+    The scan statistic is the same for both. The group is the side that moved more by itself
+    within ``W`` of the date, apart from the drift that both sides have in common: the smaller
+    of their slopes beside a step at the date, seen over all periods. A side that rises alone,
+    because its units started at different dates, keeps its slope. With fewer than four periods
+    no slope can be told from a step, and the typical step of all units stands for it.
+    ``pid`` numbers the profiles: rows that share a level of their own.
+    """
+
+    def __init__(self, panel: CategoricalPanel, pid: np.ndarray, sigma2: np.ndarray) -> None:
+        order = np.argsort(panel.t, kind="stable")
+        t, theta, w = panel.t[order], panel.theta[order], 1.0 / sigma2[order]
+        self.t, self.pid, self.size = t, pid[order], int(pid.max()) + 1
+        self.drift = typical_step(panel) if np.unique(t).size < 4 else None
+        self.rows = [w, w * (t - t[0]), w * theta]
+        n, st, sy = self.sums = self._add(slice(None))
+        self.fixed = [self._bin(self.rows[1] * (t - t[0])) - st * st / n,
+                      self._bin(self.rows[1] * theta) - st * sy / n]
+
+    def _bin(self, x: np.ndarray, part: slice = slice(None)) -> np.ndarray:
+        return np.bincount(self.pid[part], x[part], self.size)
+
+    def _add(self, part: slice) -> np.ndarray:
+        """Weight, time and policy summed over some of the rows of every profile."""
+        return np.array([self._bin(x, part) for x in self.rows])
+
+    @staticmethod
+    def _beside(after: np.ndarray, every: np.ndarray) -> list[np.ndarray]:
+        """The step at the date times itself, time and policy, around the average of each profile."""
+        n, t, y = after
+        share = n / np.where(every[0] > 0.0, every[0], 1.0)
+        return [n - share * n, t - share * every[1], y - share * every[2]]
+
+    def at(self, T0: float, W: float) -> np.ndarray:
+        """What every profile adds to the moves at a date: any group is a sum of these rows."""
+        first, cut, last = np.searchsorted(self.t, [T0 - W, T0, T0 + W])
+        near = self._add(slice(cut, last))
+        out = self._beside(near, near + self._add(slice(first, cut)))
+        if self.drift is None:
+            out += [*self._beside(self._add(slice(cut, None)), self.sums), *self.fixed]
+        return np.column_stack(out)
+
+    def moves(self, part: np.ndarray, total: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """How far the policy moved by itself in each group and in its rest (NaN: nobody seen).
+
+        ``part`` holds the sum of the rows of ``at`` over each group, ``total`` over everybody.
+        """
+        sides = (part, total - part)
+        shared: np.ndarray | float = 0.0 if self.drift is None else self.drift
+        with np.errstate(divide="ignore", invalid="ignore"):
+            if self.drift is None:
+                slope = []
+                for hh, th, hy, tt, ty in (side[:, 3:].T for side in sides):
+                    det = tt * hh - th * th
+                    slope.append(np.where(det > 1e-9 * tt * hh, (ty * hh - th * hy) / det, 0.0))
+                shared = np.where(slope[0] * slope[1] > 0.0,
+                                  np.sign(slope[0]) * np.minimum(*np.abs(slope)), 0.0)
+            own, rest = (np.abs((side[:, 2] - shared * side[:, 1]) / side[:, 0]) for side in sides)
+        return own, rest
 
 
 @dataclass
@@ -379,8 +436,8 @@ class _Groups:
 
 
 def _exact_search(
-    panel: CategoricalPanel, factory: MakeEvaluator, own: np.ndarray, sigma2: np.ndarray,
-    W: float, min_side: int, groups: _Groups | None,
+    panel: CategoricalPanel, factory: MakeEvaluator, sides: Sides, W: float, min_side: int,
+    groups: _Groups | None,
 ) -> list[tuple[float, SubsetState, float]]:
     """The best group at every date: ``(net llr, state, t0)``, no random restarts.
 
@@ -396,24 +453,22 @@ def _exact_search(
         seen = np.flatnonzero(B > 0.0)
         if seen.size < 2:
             continue
-        move = single_delta_stats(window_stats(panel.t, own, sigma2, T0, W), pid, C.size)[0]
-        rows = [np.bincount(pid[g], minlength=C.size) for g in (ws.g0, ws.g1)]
+        rows = np.column_stack([C, B, *(np.bincount(pid[g], minlength=C.size)
+                                        for g in (ws.g0, ws.g1)), sides.at(T0, W)])
         if groups is None:
             order = seen[np.argsort(C[seen] / B[seen], kind="stable")]
-            total = [x[order].sum() for x in (C, B, move, *rows)]
-            c, b, mv, n0, n1 = (np.cumsum(x[order])[:-1] for x in (C, B, move, *rows))
+            part = np.cumsum(rows[order], axis=0)[:-1]
         else:
-            total = [x[seen].sum() for x in (C, B, move, *rows)]
-            c, b, mv, n0, n1 = (groups.member[:, seen] @ x[seen] for x in (C, B, move, *rows))
-            cost = groups.cost
+            part, cost = groups.member[:, seen].astype(float) @ rows[seen], groups.cost
+        total = rows[seen].sum(axis=0)
+        c, b, n0, n1 = part[:, :4].T
         llr = split_llr(c, b, total[0], total[1])
-        with np.errstate(divide="ignore", invalid="ignore"):
-            moved, rest = np.abs(mv / b), np.abs((total[2] - mv) / (total[1] - b))
+        moved, rest = sides.moves(part[:, 4:], total[4:])
         fits = (np.minimum(n0, n1) >= min_side) & (llr > 0.0)
         if groups is None:  # either end of the order may be the treated one
             flip = rest > moved
             fits = (llr > 0.0) & np.where(
-                flip, np.minimum(total[3] - n0, total[4] - n1) >= min_side, fits)
+                flip, np.minimum(total[2] - n0, total[3] - n1) >= min_side, fits)
             size = np.arange(1, order.size)  # units not seen on both sides belong to neither end
             cost = _log_choose(panel.dim_sizes[0], np.where(flip, order.size - size, size))
         else:
@@ -430,19 +485,6 @@ def _exact_search(
             state = SubsetState(included=groups.included[best])
         out.append((float(llr[best] - cost[best]), state, float(T0)))
     return out
-
-
-def _own_moves(
-    panel: CategoricalPanel, own: np.ndarray, mask: np.ndarray, T0: float, W: float
-) -> tuple[float, float]:
-    """How far the policy moved at ``T0`` in the group and in everybody else."""
-    out = []
-    for side in (mask, ~mask):
-        pre = side & (panel.t >= T0 - W) & (panel.t < T0)
-        post = side & (panel.t >= T0) & (panel.t < T0 + W)
-        both = pre.any() and post.any()
-        out.append(abs(float(own[post].mean() - own[pre].mean())) if both else float("nan"))
-    return out[0], out[1]
 
 
 def suddds_scan(
@@ -525,19 +567,19 @@ def suddds_scan(
         if not np.isfinite(W) or W <= 0.0:
             raise ValueError(f"every window must be a finite positive width, got {W}")
 
-    own = _own_policy(panel)
     sigma2 = background.sigma2 if background.sigma2 is not None else np.ones(panel.n)
     # (net llr, mask, state, level, t0, W, extras) of every optimum (audit item 11)
     records: list[tuple[float, np.ndarray, SubsetState, CategoricalPanel, float, float, dict]] = []
     for level in _levels(panel):
         groups = _Groups.enumerate(level) if method == "single_delta" and level.m > 1 else None
         exact = method == "single_delta" and (level.m == 1 or groups is not None)
+        sides = Sides(level, level.profile_id, sigma2)
         for W in windows:
             factory = _evaluator_factory(level, background, resolved_model, method, W)
             found: list[tuple[float, SubsetState, float, dict]] = []
             if exact:
                 found = [(llr, state, t0, {}) for llr, state, t0 in _exact_search(
-                    level, factory, own, sigma2, W, min_side, groups)]
+                    level, factory, sides, W, min_side, groups)]
             for restart in range(0 if exact else restarts):
                 state = (
                     SubsetState(included=[np.ones(k, dtype=bool) for k in level.dim_sizes])
@@ -549,7 +591,8 @@ def suddds_scan(
                 if local is None:
                     continue  # no qualifying cutoff in this restart (audit 12)
                 state, t0, llr = local
-                moved, rest = _own_moves(level, own, state.mask(level), t0, W)
+                rows, inside = sides.at(t0, W), np.unique(level.profile_id[state.mask(level)])
+                (moved,), (rest,) = sides.moves(rows[inside].sum(axis=0)[None], rows.sum(axis=0))
                 if moved >= rest and llr > 0.0:  # False without a comparison group (NaN)
                     cost = _naming_cost(state.included)
                     found.append((llr - cost, state, t0, {"restart": restart}))
@@ -558,11 +601,12 @@ def suddds_scan(
                 extras |= _discovery_extras(factory, method, resolved_model, mask, t0)
                 records.append((llr, mask, state, level, t0, W, extras))
 
-    # Dedup identical (mask bytes, t0) keeping the max LLR, then rank.
+    # Dedup identical (mask bytes, t0) keeping the max LLR, then rank. The same group under
+    # two names scores the same up to rounding: the first way to name it stays.
     best_by_key: dict[tuple[bytes, float], tuple] = {}
     for rec in records:
         key = (rec[1].tobytes(), rec[4])
-        if key not in best_by_key or rec[0] > best_by_key[key][0]:
+        if key not in best_by_key or rec[0] > best_by_key[key][0] + 1e-9 * abs(rec[0]):
             best_by_key[key] = rec
     ranked = sorted(best_by_key.values(), key=lambda rec: (-rec[0], rec[4], rec[1].tobytes()))
     discoveries = [

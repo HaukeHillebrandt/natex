@@ -352,6 +352,8 @@ def _side_unknown(summ: dict) -> bool:
 def _subset_label(summ: dict) -> str:
     if _side_unknown(summ):
         return "Group found, or the side that did not change (old results file)"
+    if summ.get("side_passed") is False:
+        return "Group whose treatment changed, or all the others the other way round (not clear)"
     return "Group whose treatment changed"
 
 

@@ -52,6 +52,7 @@ from natex.validate.panel import (
     anticipation_test,
     composition_test,
     panel_randomization_test,
+    side_test,
 )
 from natex.validate.placebo import placebo_tests
 from natex.validate.randomization import randomization_test
@@ -1557,7 +1558,7 @@ def _discover_did(
 
     Runs :func:`natex.did.suddds.suddds_scan`, calibrates the max-LLR with
     :func:`natex.validate.panel.panel_randomization_test` (Q=``--q``), runs
-    the composition and anticipation checks on the top discovery, and — when
+    the composition, anticipation and side checks on the top discovery, and — when
     an outcome column is given — :func:`natex.did.effects.did_effect` plus the
     studentized :func:`natex.did.effects.tau_randomization_test` for each of
     the dd/synthetic/gess controls. The results bundle always reports what was
@@ -1596,10 +1597,11 @@ def _discover_did(
     )
     top = res.discoveries[0]
     comp = composition_test(panel, top)
-    antic = anticipation_test(panel, top)
+    antic, side = anticipation_test(panel, top), side_test(panel, top)
     checks = {"composition_passed": comp.passed, "anticipation_passed": antic.passed,
-              "check_notes": {name: check.note for name, check in
-                              (("composition", comp), ("anticipation", antic)) if check.note}}
+              "side_passed": side.passed,
+              "check_notes": {name: check.note for name, check in (
+                  ("composition", comp), ("anticipation", antic), ("side", side)) if check.note}}
     effects = {}
     if ds.y is not None:
         for control in ("dd", "synthetic", "gess"):
@@ -1663,6 +1665,8 @@ def _discover_did(
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
     typer.echo("; ".join(f"{name} check {did_check(checks, name)}"
                          for name in ("composition", "anticipation")))
+    if side.passed is False:
+        typer.echo(f"not clear who changed: {side.note}")
     if effects:
         e = effects["dd"]
         # Issue #37: a bare 'p=nan' hid the randomization-test refusal; name

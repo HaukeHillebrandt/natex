@@ -11,8 +11,9 @@ import pandas as pd
 import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
+from natex.did.panel import build_panel
 from natex.did.statistics import double_beta_llr_masks, window_stats
-from natex.did.suddds import default_windows, optimize_t0, suddds_scan
+from natex.did.suddds import Sides, default_windows, optimize_t0, suddds_scan
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -417,6 +418,51 @@ def test_a_dose_that_jumps_on_top_of_a_common_trend(n_treated):
     top = scan(ds).discoveries[0]
     assert top.subset_values == {"unit": list(range(n_treated))} and top.t0 == 2009.0
     assert top.extras["delta_hat"] == pytest.approx(3.0, abs=0.1)
+
+
+@pytest.mark.parametrize("n_treated", [4, 13, 19])
+@pytest.mark.parametrize("phase", range(5))
+def test_ups_and_downs_that_everybody_shares_do_not_turn_the_group_around(phase, n_treated):
+    """A fee creeps up by .5 a year and falls back every fifth year, in all units alike. That
+    typical step was taken for a drift of 4 in eight years, and the units without the jump of 3
+    were named: they had "moved" more."""
+    ds = unit_panel(lambda u, y, rng: 0.5 * ((y + phase) % 5) + 3 * ((u < n_treated) & (y >= 2008))
+                    + rng.normal(0, 0.3, u.size))
+    top = scan(ds).discoveries[0]
+    assert top.subset_values == {"unit": list(range(n_treated))} and top.t0 == 2008.0
+
+
+@pytest.mark.parametrize("n_treated", [4, 13, 22])
+@pytest.mark.parametrize("drift", [-0.3, 0.0])
+def test_only_what_both_sides_share_is_a_drift(drift, n_treated):
+    """The units start between 2006 and 2010, so their average rises: most of the table rises
+    with them, and yet the others did not. A fall that all units share is another matter."""
+    ds = unit_panel(lambda u, y, rng: drift * (y - 2000) + 3 * ((u < n_treated) & (y >= 2006 + u % 5))
+                    + rng.normal(0, 0.3, u.size))
+    top = scan(ds).discoveries[0]
+    assert top.subset_values == {"unit": list(range(n_treated))}
+
+
+def test_how_far_each_side_moved_by_itself():
+    """Against least squares with a level per unit, in a table with holes: the slopes come from
+    all periods, the moves from the years around the date, and only the shared slope is taken out."""
+    full = unit_panel(lambda u, y, rng: (0.4 + 0.2 * (u < 3)) * (y - 2000)
+                      + 2 * ((u < 3) & (y >= 2006)) + rng.normal(0, 1, u.size), 4, 9, 12)
+    panel = build_panel(Dataset(full.df[np.random.default_rng(1).random(full.n) > 0.2], full.spec))
+    t, after, near = panel.t, (panel.t >= 2006) * 1.0, np.abs(panel.t - 2005.5) < 4
+
+    def beside(rows, v, *columns):
+        X = np.column_stack([*columns, *(panel.unit == k for k in range(9))])
+        return np.linalg.lstsq(X[rows], v[rows], rcond=None)[0][0]
+
+    both = [panel.unit < 3, panel.unit >= 3]
+    shared = min(beside(side, panel.theta, t, after) for side in both)
+    want = [abs(beside(side & near, panel.theta, after) - shared * beside(side & near, t, after))
+            for side in both]
+    sides = Sides(panel, panel.unit, np.ones(panel.n))
+    rows = sides.at(2006.0, 4.0)
+    moved, others = sides.moves(rows[:3].sum(axis=0)[None], rows.sum(axis=0))
+    assert shared > 0 and (moved[0], others[0]) == pytest.approx(want)
 
 
 def test_a_change_everybody_got_is_no_discovery():

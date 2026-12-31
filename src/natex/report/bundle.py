@@ -114,6 +114,7 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "null_kind": scan.get("null_kind"),
             "composition_passed": validation.get("composition_passed"),
             "anticipation_passed": anticipation,
+            "side_passed": validation.get("side_passed"),
             "check_notes": validation.get("check_notes") or {},
             "effects": did.get("effects") or {},
         }
