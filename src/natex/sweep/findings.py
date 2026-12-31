@@ -69,6 +69,7 @@ from natex.words import MINUS, any_of, capitalized, format_number, value_text
 GRADES = ("strong", "moderate", "weak")
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE = "clear after the search", "known rule"
+SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 
 
@@ -305,6 +306,16 @@ def _sharp(t: Test, timed: bool) -> Check:
         "too few points to compare with a steep smooth curve",
     )
     return replace(check, decisive=not timed and (t.label is None or t.label in NATURAL))
+
+
+def in_step(f: Finding, other: str) -> None:
+    """``other`` breaks at the same place, and no smooth curve describes that. A steep curve in
+    this column would have to be centred there by coincidence: an open question, not a fault."""
+    for i, c in enumerate(f.checks):
+        if c.name == "sharp" and c.passed is False:
+            f.checks[i] = replace(c, passed=None, decisive=False, needed=True, detail=(
+                f"{c.detail}, but {other} jumps at the same place, which no curve describes"))
+    f.grade = grade_of(f.checks, f.comparison)
 
 
 def _window(estimates: dict[float, float], stable: bool) -> Check:

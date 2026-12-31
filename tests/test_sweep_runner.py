@@ -309,6 +309,24 @@ def test_where_a_yes_no_column_switches_the_outcome_leads_and_the_switch_explain
     assert not any(g.test.target == "aid" for g in out.findings)  # told once, not twice
 
 
+@pytest.mark.parametrize("seed", [4, 14, 25])
+def test_a_grant_that_starts_there_settles_the_place_for_its_effect(seed):
+    """A steep curve would describe pay about as well as a jump. But the grant jumps at the
+    same score, which no curve describes, and the curve of pay would have to be centred
+    there by coincidence. The effect was hidden behind the grant in a quarter of tables."""
+    rng = np.random.default_rng(seed)
+    n = 1200
+    score = rng.integers(20, 100, n)
+    grant = rng.random(n) < np.where(score >= 60, 0.85, 0.05)
+    pay = np.exp(3.2 + 0.006 * score + 0.4 * grant + rng.normal(0, 0.45, n)).round(1)
+    out = sweep(pd.DataFrame({"score": score, "grant": grant, "pay": pay}),
+                rng=np.random.default_rng(0), replicas=199)
+    f = out.findings[0]
+    assert f.headline == "A jump in pay at score = 60" and f.grade == "moderate"
+    sharp = next(c for c in f.checks if c.name == "sharp")
+    assert sharp.passed or "but grant jumps at the same place" in sharp.detail
+
+
 def test_rows_that_pile_up_at_the_limit_of_a_grant_are_evidence():
     """A grant ends at 40,000 and people stay just below it. Without the grant in the table
     nothing says why, and then the same pile is only worth a look."""
