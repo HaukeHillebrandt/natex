@@ -113,6 +113,17 @@ def _rare_between(x: np.ndarray, c: float, gap: tuple[float, float]) -> bool:
     return False
 
 
+def _counted(b: Boundary) -> tuple[np.ndarray, float, tuple[float, float]]:
+    """(positions, cutoff, gap) for counting rows.
+
+    A value where both kinds of rows meet stays in, because nobody has to know their side.
+    """
+    x, c, gap = b.position, b.cutoff, b.gap
+    if b.mixed is not None:
+        x, gap = np.where(b.mixed, c, x), (gap[0], c)
+    return x, c, gap
+
+
 def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
@@ -123,8 +134,8 @@ def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str 
     by (1 - a) / (1 - b) or a / b. Only a number of rows that clearly does neither, or a
     rule without exceptions, shows that the variable came first.
     """
-    x = countable(b.position, b.cutoff, unit)
-    if _rare_between(x, b.cutoff, b.gap):
+    x, c, gap = _counted(b)
+    if _rare_between(countable(x, c, unit), c, gap):
         return "hardly any row lies near the cutoff although many lie on both sides of it"
     if b.rule:
         return None  # a result would overlap between treated and untreated rows
@@ -153,7 +164,7 @@ def examine(
     x, c = b.position, b.cutoff
     t = pd.to_numeric(frame[treatment], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     where, cutoff, interval = place(b)
-    sorting = row_jump(x, c, rng, unit)
+    sorting = row_jump(*_counted(b)[:2], rng, unit)
     complete = np.isfinite(t) & np.all([np.isfinite(v.values) for v in b.running], axis=0)
     design = Design(
         treatment, b, where, cutoff, interval, set(np.unique(t[np.isfinite(t)])) <= {0.0, 1.0},
@@ -240,9 +251,10 @@ def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
         near = 0.015 * float(np.subtract(*np.nanquantile(v.values, [0.99, 0.01])))
         lo = min(max(b.interval[0], b.cutoff - near), b.gap[0])
         hi = max(min(b.interval[1], b.cutoff + near), b.gap[1])
-        ends = np.array([lo, hi, *b.interval])
-        lo, hi, low, high = 10.0**ends if v.transform == "log10" else ends
-        c = round_number_in(float(lo + 1e-12 * abs(lo)), float(hi))
+        ends = np.array([lo, hi, *b.interval, b.cutoff])
+        lo, hi, low, high, c = 10.0**ends if v.transform == "log10" else ends
+        c = (float(f"{c:.12g}") if b.mixed is not None
+             else round_number_in(float(lo + 1e-12 * abs(lo)), float(hi)))
         return f"{v.key} = {format_number(c)}", c, (float(low), float(high))
     nan = float("nan")
     main = int(np.abs(b.normal).argmax())

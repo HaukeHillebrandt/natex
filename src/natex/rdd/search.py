@@ -76,6 +76,7 @@ class Boundary:
     scale: np.ndarray  # the standard deviations
     center: np.ndarray  # a point on it, one value per running variable
     decides: bool = False  # a rule for the whole table: no other place can add to it
+    mixed: np.ndarray | None = None  # rows at the cutoff itself, treated and not: no side
     p_corrected: float = float("nan")  # over all configurations, set by the caller
 
     @property
@@ -110,17 +111,35 @@ def _spread(x: np.ndarray) -> bool:
     return count.size >= MIN_VALUES and count.max() <= 2 / 3 * x.size
 
 
-def _rule_steps(x: np.ndarray, t: np.ndarray, unit: np.ndarray | None) -> np.ndarray:
-    """Cutoffs of a treatment that follows a rule in ``x`` without exception, else none.
-    Between two of them there must be ``MIN_SIDE`` different units, not only as many rows."""
-    steps = _steps(x, t)
+def _rule_steps(
+    x: np.ndarray, t: np.ndarray, unit: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(cutoffs of a treatment that follows a rule in ``x`` without exception, those among them
+    where both kinds of rows meet). Both are empty when there is no such rule.
+
+    A score that was rounded after the rule had been applied has treated and untreated rows at
+    one value, and that value is the cutoff. Nobody can tell their side, so they are left out;
+    they must be fewer than the rows on either side. Between two cutoffs there must be
+    ``MIN_SIDE`` different units, not only as many rows.
+    """
+    order = np.lexsort((t, x))
+    xs, ts = x[order], t[order]
+    mixed = np.unique(xs[1:][(xs[1:] == xs[:-1]) & (ts[1:] != ts[:-1])])
+    order = order[~np.isin(xs, mixed)]
+    steps = _steps(x[order], t[order])
     if steps is None or not 1 <= steps.size <= MAX_STEPS:
-        return np.zeros(0)
-    order = np.argsort(x, kind="stable")
-    parts = np.split(order, np.searchsorted(x[order], steps))
-    enough = all(_enough(x[part]) and (unit is None or np.unique(unit[part]).size >= MIN_SIDE)
-                 for part in parts)
-    return steps if enough else np.zeros(0)
+        return np.zeros(0), np.zeros(0)
+    at = np.searchsorted(x[order], steps)
+    parts = np.split(order, at)
+    size = np.array([p.size if unit is None else np.unique(unit[p]).size for p in parts])
+    value, step = np.nonzero((mixed[:, None] > x[order][at - 1]) & (mixed[:, None] < steps))
+    if (min(size) < MIN_SIDE or not all(_enough(x[p]) for p in parts) or value.size < mixed.size
+            or np.unique(step).size < step.size
+            or any((x == mixed[i]).sum() >= min(parts[j].size, parts[j + 1].size)
+                   for i, j in zip(value, step, strict=True))):
+        return np.zeros(0), np.zeros(0)
+    steps[step] = mixed[value]
+    return steps, mixed
 
 
 def _describe(x, t, c, unit) -> tuple[float, float, float]:
@@ -309,14 +328,14 @@ def search_along(
     """
     ok = np.isfinite(v.values) & np.isfinite(t) & (True if unit is None else unit >= 0)
     n, group = int(ok.sum()), None if unit is None else unit[ok]
-    steps = _rule_steps(v.values[ok], t[ok], group)
+    steps, mixed = _rule_steps(v.values[ok], t[ok], group)
     still = None if steps.size else steady(v.values, unit)
     x = v.values if still is None else still
     xs, ts = x[ok], t[ok]
     if still is not None:
         _, first, ids = np.unique(group, return_index=True, return_inverse=True)
         xs, ts, group = xs[first], np.bincount(ids, ts) / np.bincount(ids), None
-        steps = _rule_steps(xs, ts, None)
+        steps, mixed = _rule_steps(xs, ts, None)
     if xs.size < 2 * MIN_SIDE:
         return Search([], n, f"only {xs.size} complete {'rows' if still is None else 'units'} "
                              f"(need {2 * MIN_SIDE})")
@@ -327,10 +346,13 @@ def search_along(
     share = np.unique(ts, return_counts=True)[1] / xs.size
     weight = xs.size if group is None else np.unique(group).size
     edges = np.r_[-np.inf, steps, np.inf]
+    left_out = ok & np.isin(x, mixed)
     for lo, c, hi in zip(edges, steps, edges[2:], strict=False):
-        beside = np.where((xs >= lo) & (xs < hi), xs, np.nan)
-        gap = (float(xs[xs < c].max()), float(c))
+        beside = np.where((xs >= lo) & (xs < hi) & ~np.isin(xs, mixed), xs, np.nan)
+        gap = (float(np.nanmax(beside[xs < c])), float(np.nanmin(beside[xs >= c])))
         p = perfect_split(beside, ts, c, group)[2]
+        if c in mixed:  # any value could have been the one that is left out
+            p = min(1.0, p * np.unique(xs).size)
         found.append((float(c), gap, gap, float(-weight * (share * np.log(share)).sum()), p, p,
                       True))
     todo = [] if steps.size else [np.ones(xs.size, dtype=bool)]
@@ -355,11 +377,14 @@ def search_along(
     out = []
     for c, interval, gap, llr, p, p_sharp, rule in found:
         lo, hi = cuts[cuts < c], cuts[cuts > c]
-        part = ok & (x >= (lo[-1] if lo.size else -np.inf)) & (x < (hi[0] if hi.size else np.inf))
+        part = (ok & ~left_out & (x >= (lo[-1] if lo.size else -np.inf))
+                & (x < (hi[0] if hi.size else np.inf)))
+        here = left_out & (x == c)
         place = np.where(part, x, np.nan)
         below, above, strength = _describe(place, t, c, unit)
         out.append(Boundary(place, c, interval, gap, llr, p, p_sharp, rule, below, above,
-                            strength, (v,), np.ones(1), np.ones(1), np.array([c]), rule))
+                            strength, (v,), np.ones(1), np.ones(1), np.array([c]), rule,
+                            mixed=here if here.any() else None))
     return Search(out, n, None if out else reason, unit=unit)
 
 

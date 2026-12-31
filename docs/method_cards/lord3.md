@@ -84,7 +84,10 @@ variables together.
 **A rule without exception** needs no background: the cutoff, or the straight boundary, is
 read off, and p is the chance that treated and untreated rows in random order separate that
 cleanly. Such a rule decides every row, so all other places of the same treatment are
-explained by it.
+explained by it. When a score was rounded after the rule had been applied, the rows at the
+cutoff itself are a mixture (69.6 and 70.4 points are both 70 in the file); they are left out,
+which the caveats say. When two variables decide the treatment equally well, one may be a
+result of it: both are `inconclusive` until one is declared as running variable.
 
 **What counts as one observation.** Ten rows of a firm with one treatment are one firm, not
 ten rows, and a row that was copied is still one row. The unit is the declared one, else the
