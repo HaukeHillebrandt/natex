@@ -24,15 +24,16 @@ import pandas as pd
 from scipy import stats
 
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
-from natex.rdd.roles import one_measure
+from natex.rdd.roles import one_measure, steady
 from natex.rdd.search import ALPHA, Boundary
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
 from natex.sweep.findings import round_number_in
-from natex.validate.density import RowJump, countable, heaps, lattice_step, row_jump
+from natex.validate.density import RowJump, heaps, lattice_step, row_jump, stretches
 from natex.validate.placebo import _holm, covariate_jump
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
+TELLING = 40  # fewer rows cannot tell a running variable from a result that separates two groups
 RANK = {"credible": 0, "design": 1, "inconclusive": 2, "null": 3}
 
 
@@ -90,74 +91,76 @@ class Design:
 # ---------------------------------------------------------------------------------------
 
 
-def _rare_between(x: np.ndarray, c: float, gap: tuple[float, float]) -> bool:
-    """Are rows rare around the cutoff although they are common on both sides of it?"""
+def _apart(x: np.ndarray, c: float) -> bool:
+    """Could these be two groups of rows that only touch at the cutoff?
+
+    That is how an outcome looks that separates the treated from the untreated rows: the ends
+    of both groups lie there, so rows are rarer than at the most common value of either group.
+    A running variable has to show that they are at least half as common, which it can with
+    about 100 rows. An empty stretch far longer than the steps next to it says the same.
+    """
     values = np.unique(x)
     i = int(np.searchsorted(values, c))
-    for k in (5, 10, 20):  # is the empty stretch longer than the steps between k neighbours?
+    for k in (5, 10, 20):
         if k < min(i, values.size - i):
             reach = max(values[i - 1] - values[i - 1 - k], values[i + k] - values[i])
-            if (reach / (reach + values[i] - values[i - 1])) ** k <= 0.01:
+            if (reach / (reach + values[i] - values[i - 1])) ** k <= 0.003:
                 return True
-    span = float(np.subtract(*np.quantile(x, [0.99, 0.01])))
-    step = lattice_step(x)
-    for part in (64, 32, 16, 8, 4):
-        width = span / part
-        if step is not None:  # as many measurable values in each of the three stretches
-            width = 2 * step * max(1, round(width / (2 * step)))
-        edges = (gap[0] + gap[1]) / 2 + width * np.array([-1.5, -0.5, 0.5, 1.5])
-        left, middle, right = np.histogram(x, edges)[0]
-        distinct = np.histogram(values, edges)[0]
-        if min(distinct[0], distinct[2]) >= 5 and max(
-            stats.binom.cdf(middle, middle + left, 0.5),
-            stats.binom.cdf(middle, middle + right, 0.5),
-        ) <= 0.01:
-            return True
-    return False
+    sides = x[x < c], x[x >= c]
+    spread = [min(v.std(ddof=1), np.subtract(*np.quantile(v, [0.75, 0.25])) / 1.349 or np.inf)
+              for v in sides]
+    width = 1.35 * np.sqrt(np.average(np.square(spread), weights=[v.size for v in sides]))
+    width = max(width * x.size**-0.2, (lattice_step(x) or 0) / 2)
+    common = stats.gaussian_kde(x, width / x.std(ddof=1))
+    here = common([(values[i - 1] + values[i]) / 2])[0]
+    at = np.quantile(x, np.linspace(0, 1, 201))
+    most = min(max(here, common(at[part]).max()) for part in (at < c, at >= c))
+    error = np.sqrt((1 / here + 1 / most) / (2 * np.sqrt(np.pi) * x.size * width))
+    return bool(np.log(here / most) - stats.norm.ppf(0.9) * error < np.log(0.5))
 
 
-def _rare_along_the_line(b: Boundary, unit: np.ndarray | None) -> bool:
-    """The same for a boundary in several variables, continued through the whole table: the
+def _along_the_line(b: Boundary) -> np.ndarray:
+    """Positions across a boundary in several variables, continued through the whole table: the
     neighbourhood in which it was found is too narrow to show two separate clouds."""
     z = np.stack([v.values for v in b.running], axis=1)
-    x = countable(((z - b.center) / np.where(b.scale > 0, b.scale, 1.0)) @ b.normal + b.cutoff,
-                  b.cutoff, unit)
-    below, above = x[x < b.cutoff], x[x >= b.cutoff]
-    return (min(below.size, above.size) > 0
-            and _rare_between(x, b.cutoff, (float(below.max()), float(above.min()))))
+    return ((z - b.center) / np.where(b.scale > 0, b.scale, 1.0)) @ b.normal + b.cutoff
 
 
-def _counted(b: Boundary) -> tuple[np.ndarray, float, tuple[float, float]]:
-    """(positions, cutoff, gap) for counting rows.
+def _counted(b: Boundary) -> tuple[np.ndarray, float]:
+    """(positions, cutoff) for counting rows.
 
     A value where both kinds of rows meet stays in, because nobody has to know their side.
     Amounts that are often given in round numbers are counted on the scale on which these
     numbers are round, not on a logarithmic one.
     """
-    x, c, gap = b.position, b.cutoff, b.gap
-    if b.mixed is not None:
-        x, gap = np.where(b.mixed, c, x), (gap[0], c)
+    x, c = b.position if b.mixed is None else np.where(b.mixed, b.cutoff, b.position), b.cutoff
     if len(b.running) == 1 and b.running[0].transform == "log10":
         amounts = 10.0**x
         if heaps(amounts[np.isfinite(amounts)]) is not None:
-            return amounts, 10.0**c, (10.0 ** gap[0], 10.0 ** gap[1])
-    return x, c, gap
+            return amounts, 10.0**c
+    return x, c
 
 
 def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
-    Two signs. Treated and untreated rows are pushed apart, so that hardly any row is left
-    near the cutoff. Or the number of rows jumps: if the running variable were a result of
-    a treatment given at random, a treated share that jumps from a to b could only come
-    from one of the two groups starting or ending there, which changes the number of rows
-    by (1 - a) / (1 - b) or a / b. Only a number of rows that clearly does neither, or a
-    rule without exceptions, shows that the variable came first.
+    Two signs. Treated and untreated rows are pushed apart, so that few rows are left near
+    the cutoff. Or the number of rows jumps: if the running variable were a result of a
+    treatment given at random, a treated share that jumps from a to b could only come from
+    one of the two groups starting or ending there, which changes the number of rows by
+    (1 - a) / (1 - b) or a / b. Only a number of rows that clearly does neither, or a rule
+    without exceptions, shows that the variable came first.
     """
-    x, c, gap = _counted(b)
-    if _rare_between(countable(x, c, unit), c, gap) or (
-            len(b.running) > 1 and _rare_along_the_line(b, unit)):
-        return "hardly any row lies near the cutoff although many lie on both sides of it"
+    x, c = _counted(b)
+    for x in [x] if len(b.running) == 1 else [x, _along_the_line(b)]:
+        still = steady(x, unit)
+        if still is not None:  # ten rows of a firm that hardly moves are one row
+            x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
+        x = stretches(x[np.isfinite(x)], c)
+        if x.size < TELLING:
+            return f"{x.size} rows are too few to tell which came first"
+        if _apart(x, c):
+            return "rows seem to be rarer at the cutoff than on both sides of it"
     if b.rule:
         return None  # a result would overlap between treated and untreated rows
     if not np.isfinite(jump.low):
@@ -185,7 +188,7 @@ def examine(
     x, c = b.position, b.cutoff
     t = pd.to_numeric(frame[treatment], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     where, cutoff, interval = place(b)
-    sorting = row_jump(*_counted(b)[:2], rng, unit)
+    sorting = row_jump(*_counted(b), rng, unit)
     complete = np.isfinite(t) & np.all([np.isfinite(v.values) for v in b.running], axis=0)
     design = Design(
         treatment, b, where, cutoff, interval, set(np.unique(t[np.isfinite(t)])) <= {0.0, 1.0},
