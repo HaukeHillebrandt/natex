@@ -126,8 +126,8 @@ def _results(
     ok = np.isfinite(p.on) & np.isfinite(s.t) & (ids >= 0)
     periods = np.unique(s.t[ok])
     outcomes = {v.key: v for v in outcomes_for(table, s, p)}
-    rows = pd.DataFrame({"unit": ids, "time": s.t} | {k: v.values for k, v in outcomes.items()})
-    cells = rows[ok].groupby(["unit", "time"])[list(outcomes)].mean()
+    rows = pd.DataFrame({k: v.values for k, v in outcomes.items()})
+    cells = rows[ok].groupby([ids[ok], s.t[ok]]).mean()
     grids = {k: cells[k].unstack().reindex(index=dates.index, columns=periods).to_numpy()
              for k in outcomes}
     first = dates.to_numpy(dtype=float)
