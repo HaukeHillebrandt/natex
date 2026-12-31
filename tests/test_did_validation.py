@@ -248,7 +248,8 @@ def units_that_step(steps: list[tuple], seed: int = 0, n_units: int = 14, T: int
 @pytest.mark.parametrize("steps, why", [
     ([([0], 4, 8.0)], "only one unit changed"),
     ([([0], 7, 8.0, 12)], "only one unit changed"),  # and changed back
-    ([(range(4), 5, 4.0), (range(4, 8), 12, 4.0)], "few units changed, or not all at the same date"),
+    ([(range(4), 5, 4.0), (range(4, 8), 12, 4.0)],
+     "few units changed, or not all at the same date"),
     ([([0, 1, 2], 9, 8.0)], ""),
     ([], "")])
 def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):

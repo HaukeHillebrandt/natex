@@ -516,8 +516,9 @@ def test_lord3_says_when_no_place_stands_out(tmp_path):
     rng = np.random.default_rng(3)
     df = pd.DataFrame({"z": rng.random(400), "t": rng.integers(0, 2, 400), "y": rng.random(400)})
     df.to_csv(tmp_path / "d.csv", index=False)
-    for q, said in (("19", "no place stands out (95% of 19 tables drawn without a cutoff score at "),
-                    ("9", "9 drawn tables are too few to call any place significant at 5%")):
+    for q, said in (
+            ("19", "no place stands out (95% of 19 tables drawn without a cutoff score at "),
+            ("9", "9 drawn tables are too few to call any place significant at 5%")):
         result = CliRunner().invoke(app, [
             "discover", str(tmp_path / "d.csv"), "--design", "lord3", "--treatment", "t",
             "--outcome", "y", "--k", "50", "--q", q, "--out", str(tmp_path)])
@@ -749,7 +750,8 @@ def test_discover_did_says_when_it_is_not_clear_who_changed(shared, tmp_path):
         "--unit", "state", "--q", "9", "--seed", "0", "--out", str(out)])
     assert result.exit_code == 0, result.output
     checks = json.loads((out / "results.json").read_text())["did"]["validation"]
-    assert checks["side_passed"] is (shared == 0) and ("side" in checks["check_notes"]) == bool(shared)
+    assert checks["side_passed"] is (shared == 0)
+    assert ("side" in checks["check_notes"]) == bool(shared)
     assert ("not clear who changed: the treatment moved by" in result.output) == bool(shared)
     for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
         assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
@@ -820,7 +822,8 @@ def test_discover_did_says_when_it_could_not_try_every_group(tmp_path):
         table.to_csv(csv, index=False)
         result = CliRunner().invoke(app, [
             "discover", str(csv), "--design", "did", "--treatment", "dose", "--time", "year",
-            "--unit", "shop", "--covariates", columns, "--q", "4", "--seed", "0", "--out", str(out)])
+            "--unit", "shop", "--covariates", columns, "--q", "4", "--seed", "0",
+            "--out", str(out)])
         assert result.exit_code == 0, result.output
         searched = json.loads((out / "results.json").read_text())["did"]["searched"]
         assert searched["complete"] is few and len(searched["notes"]) == (not few)

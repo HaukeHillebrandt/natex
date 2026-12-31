@@ -425,7 +425,7 @@ class Sides:
 
     @staticmethod
     def _beside(after: np.ndarray, every: np.ndarray) -> list[np.ndarray]:
-        """The step at the date times itself, time and policy, around the average of each profile."""
+        """The step at the date times itself, time and policy, around the mean of each profile."""
         n, t, y = after
         share = n / np.where(every[0] > 0.0, every[0], 1.0)
         return [n - share * n, t - share * every[1], y - share * every[2]]

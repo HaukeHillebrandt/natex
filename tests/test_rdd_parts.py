@@ -282,11 +282,13 @@ def test_columns_fixed_before_the_treatment_narrow_the_interval():
     inside, narrower, moved = 0, [], np.zeros(2)
     for rng, x in draws(600, 30):
         t = (rng.random(600) < np.where(x >= 70, 0.8, 0.2)).astype(float)
-        fixed = pd.DataFrame({"income": rng.normal(size=600), "region": rng.choice(["n", "s"], 600)})
+        fixed = pd.DataFrame({"income": rng.normal(size=600),
+                              "region": rng.choice(["n", "s"], 600)})
         y = 0.03 * x + t + 3.0 * fixed["income"].to_numpy() + rng.normal(size=600)
         alone, held = (outcome_jump("y", x, y, t, 70.0, held=h) for h in (None, as_numbers(fixed)))
         assert (alone.held, held.held) == ((), ("income", "region"))
-        inside += held.low <= 0.6 <= held.high and held.per_treated_low <= 1 <= held.per_treated_high
+        inside += (held.low <= 0.6 <= held.high
+                   and held.per_treated_low <= 1 <= held.per_treated_high)
         narrower.append((held.high - held.low) / (alone.high - alone.low))
         moved += [alone.p_value <= 0.05, held.p_value <= 0.05]
     assert inside >= 25 and np.median(narrower) < 0.45 and moved[1] > moved[0] + 5

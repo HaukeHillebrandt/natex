@@ -711,6 +711,21 @@ def test_an_older_column_enters_the_background_of_the_search(role, tmp_path):
     assert found.diagnostics["designs"][0]["where"].startswith("size = 60") or not said
 
 
+def test_an_age_group_is_not_held_constant_along_the_age(tmp_path):
+    """It changes exactly where the pension starts and would take its jump away."""
+    rng = np.random.default_rng(0)
+    age, own = rng.uniform(0, 100, 900).round(1), rng.normal(size=900)
+    df = pd.DataFrame({"age": age, "own": own, "group": np.digitize(age, [20, 40, 70])})
+    df["pension"] = (rng.random(900) < np.where(age >= 70, 0.8, 0.2)).astype(int)
+    df["spending"] = 0.03 * age + 2 * df["pension"] + own + rng.normal(size=900)
+    found = look(df, tmp_path, roles={"age": "forcing", "own": "covariate", "group": "covariate"},
+                 treatment="pension", outcomes=("spending",))
+    assert found.status == "credible" and "with own held constant" in found.reason, found.reason
+    assert ("cutoffs of pension were searched with group, own held constant: declared as fixed "
+            "before the treatment (but not group along age, beside which it says nothing)"
+            ) in found.diagnostics["caveats"]
+
+
 def income_limit(effect, seed, n=500):
     """A subsidy below an income of 45, with the columns that people compute from incomes."""
     rng = np.random.default_rng(seed)

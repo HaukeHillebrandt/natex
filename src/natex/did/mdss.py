@@ -324,7 +324,7 @@ def mdss_optimize(
     for _sweep in range(max_sweeps):
         improved = False
         order = rng.permutation(m)
-        if priority == "single_delta":  # what adds most first, before chance patterns fill in for it
+        if priority == "single_delta":  # what adds most first, before chance fills in for it
             order = order[np.argsort([-step(int(j))[0] for j in order], kind="stable")]
         for j in order:
             llr, values, price = step(int(j))

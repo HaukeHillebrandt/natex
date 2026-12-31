@@ -1342,7 +1342,8 @@ def test_bad_years_for_everybody_leave_open_whose_take_up_changed():
                         + size * rng.normal(size=16)[d["year"] - 1995])
         r = run_family(d[["state", "year", "voucher", "wage"]], "did", treatment="voucher", q=19)
         doubts = [c for c in r.diagnostics["caveats"] if "it may be the others that changed" in c]
-        assert len(doubts) == (size > 0) and all(c.startswith("voucher in state = ") for c in doubts)
+        assert len(doubts) == (size > 0)
+        assert all(c.startswith("voucher in state = ") for c in doubts)
 
 
 def test_a_single_state_that_took_up_more_is_named_not_tested():

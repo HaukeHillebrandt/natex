@@ -894,7 +894,8 @@ def discover(
     if coarse_block is not None:
         typer.echo(
             f"coarse-to-fine: scanned {coarse_block['frac_centers_scanned']:.1%} of centers "
-            f"(n_coarse={n_coarse}, top_m={coarse_block['top_m']}); the others may hold more cutoffs"
+            f"(n_coarse={n_coarse}, top_m={coarse_block['top_m']}); "
+            "the others may hold more cutoffs"
         )
     if np.isnan(bar):
         typer.echo(f"{q} drawn tables are too few to call any place significant at 5%; --q 19 is "

@@ -439,15 +439,16 @@ def test_ups_and_downs_that_everybody_shares_do_not_turn_the_group_around(phase,
 def test_only_what_both_sides_share_is_a_drift(drift, n_treated):
     """The units start between 2006 and 2010, so their average rises: most of the table rises
     with them, and yet the others did not. A fall that all units share is another matter."""
-    ds = unit_panel(lambda u, y, rng: drift * (y - 2000) + 3 * ((u < n_treated) & (y >= 2006 + u % 5))
-                    + rng.normal(0, 0.3, u.size))
+    ds = unit_panel(lambda u, y, rng: drift * (y - 2000) + rng.normal(0, 0.3, u.size)
+                    + 3 * ((u < n_treated) & (y >= 2006 + u % 5)))
     top = scan(ds).discoveries[0]
     assert top.subset_values == {"unit": list(range(n_treated))}
 
 
 def test_how_far_each_side_moved_by_itself():
     """Against least squares with a level per unit, in a table with holes: the slopes come from
-    all periods, the moves from the years around the date, and only the shared slope is taken out."""
+    all periods, the moves from the years around the date, and only the slope that both sides
+    share is taken out."""
     full = unit_panel(lambda u, y, rng: (0.4 + 0.2 * (u < 3)) * (y - 2000)
                       + 2 * ((u < 3) & (y >= 2006)) + rng.normal(0, 1, u.size), 4, 9, 12)
     panel = build_panel(Dataset(full.df[np.random.default_rng(1).random(full.n) > 0.2], full.spec))
@@ -534,11 +535,13 @@ def table_of(sizes, hit, seed: int = 0, jump: float = 12.0, n: int | None = None
     if n is None:
         codes = np.indices(sizes).reshape(len(sizes), -1)
     else:
-        codes = np.random.default_rng(seed + 100).integers(0, np.array(sizes)[:, None], (len(sizes), n))
+        codes = np.random.default_rng(seed + 100).integers(
+            0, np.array(sizes)[:, None], (len(sizes), n))
     names = {c: np.char.add(c, v.astype(str)) for c, v in zip("abcdefghijklmnop", codes)}
     treated = hit(*codes)
-    return unit_panel(lambda u, y, rng: rng.normal(0, 1, u.size) + jump * (treated[u] & (y >= 2013)),
-                      seed, codes.shape[1], 24, **names)
+    return unit_panel(
+        lambda u, y, rng: rng.normal(0, 1, u.size) + jump * (treated[u] & (y >= 2013)),
+        seed, codes.shape[1], 24, **names)
 
 
 @pytest.mark.parametrize("sizes", [(9, 4), (9, 5), (12, 4), (30, 9), (50, 4)])
@@ -583,8 +586,9 @@ def test_the_result_says_which_columns_could_not_describe_the_group():
     basis = np.random.default_rng(1).choice(["consent", "warrant"], ds.n)
     many = {f"count_{i:02d}": np.random.default_rng(i).normal(size=ds.n) for i in range(14)}
     df = ds.df.assign(search_basis=basis, **many)
+    first = ", ".join(list(many)[:11])
     for more, names in (([], "search_basis"),
-                        (list(many), "search_basis, " + ", ".join(list(many)[:11]) + " and 3 more")):
+                        (list(many), f"search_basis, {first} and 3 more")):
         found = scan(Dataset(df, ds.spec.model_copy(
             update={"covariates": ["region", "search_basis", *more]})))
         assert found.discoveries[0].subset_values == {"region": ["north"]} and found.complete

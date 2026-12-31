@@ -665,16 +665,24 @@ class _Discontinuities:
         """Which treatments were not searched in all rows, or not as they are in the table."""
         rows: dict[str, tuple[int, int]] = {}
         held: dict[str, dict[str, None]] = {}
-        for (treatment, _), s in self.searches.items():
+        silent: dict[str, list[str]] = {}  # an age group along the age
+        for (treatment, along), s in self.searches.items():
             if s.looked is not None:
                 rows[treatment] = max(rows.get(treatment, (0, 0)), (s.n_rows, s.looked))
             if s.held:
                 held.setdefault(treatment, {}).update(dict.fromkeys(s.held))
+                rest = [c for c in self._fixed(treatment, *along) if c not in s.held]
+                if rest and len(along) == 1:
+                    silent.setdefault(treatment, []).append(
+                        f"not {all_of(rest)} along {', '.join(along)}, beside which "
+                        f"{'it says' if len(rest) == 1 else 'they say'} nothing")
         return [f"{treatment}: the searches over several running variables together looked at "
                 f"{looked:,} of {n:,} rows, drawn at random, so a small jump may have been missed"
                 for treatment, (n, looked) in rows.items()] + [
             f"cutoffs of {treatment} were searched with {all_of(list(names))} held constant: "
-            "declared as fixed before the treatment" for treatment, names in held.items()]
+            "declared as fixed before the treatment"
+            + (f" (but {'; '.join(silent[treatment])})" if treatment in silent else "")
+            for treatment, names in held.items()]
 
     def examine(self) -> list[Design]:
         """Pass 2: correct over every place tested, then examine the places that survive.
@@ -1083,10 +1091,11 @@ def discover(
         guesses |= {r.candidate.outcome for r in records if r.candidate.outcome is not None}
 
     # -- pass 1: search, within budget -----------------------------------------
+    joint = {(r.candidate.treatment, frozenset(r.candidate.forcing))
+             for r in records if len(r.candidate.forcing) > 1}
     rdd = _Discontinuities(frame, eff_budget, rng, roles, first, declared, guesses,
                            next((c for c, role in roles.items() if role == "unit"), spec.unit),
-                           shared, joint=len({(r.candidate.treatment, frozenset(r.candidate.forcing))
-                                              for r in records if len(r.candidate.forcing) > 1}))
+                           shared, joint=len(joint))
     all_outcomes = {r.candidate.outcome for r in records} | {spec.outcome} | declared
     max_configs = eff_budget["max_configs"]
     datasets: dict[int, Dataset] = {}
