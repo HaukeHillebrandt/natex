@@ -80,7 +80,7 @@ from natex.words import MINUS, any_of, capitalized, format_number, value_text
 GRADES = ("strong", "moderate", "weak")
 NONE = "none"  # what is printed in place of a grade when the answer is no
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
-SEARCHED, RULE = "clear after the search", "known rule"
+SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
 # columns whose values are names, which need no "country = " in front of them
@@ -303,6 +303,7 @@ class Told:
     low: str  # the two ends of the interval on their own: "1.1 lower"
     high: str
     beside: str = ""  # is that much? told with numbers that can be checked in the table
+    of: str = "difference"  # what the interval belongs to
 
 
 def _amount(v: Variable | None, e: Effect, d: float) -> str:
@@ -335,8 +336,10 @@ def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
 
 def _told(v: Variable | None, e: Effect) -> Told:
     """A jump in words."""
-    low, high = (_amount(v, e, q).replace("percentage points", "points") for q in e.ci)
-    return Told(_level(v, e.left), _level(v, e.right), *_change(v, e), low, high, _beside(v, e))
+    size, low, high = (_amount(v, e, q) for q in (e.estimate, *e.ci))
+    return Told(_level(v, e.left), _level(v, e.right), size, _interval(v, e),
+                *(q.replace("percentage points", "points") for q in (low, high)), _beside(v, e),
+                of="change" if v is None or v.transform == "log10" else "difference")
 
 
 def _beside(v: Variable | None, e: Effect) -> str:
@@ -377,12 +380,37 @@ def _luck(t: Test) -> str:
 
 def _answer(t: Test, e: Effect, told: Told, yes: str, no: str, what: str) -> str:
     """The sentences with the numbers. ``yes`` holds the size and its interval. ``no`` only names
-    both levels: what is worth knowing then is how large a change the data still allow."""
+    both levels: what is worth knowing then is how large a change the data still allow.
+
+    The p-value and the interval answer different questions. Where one of them says yes and the
+    other no, one more sentence tells why."""
+    (lo, hi), known = e.ci, np.isfinite(e.ci).all()
     if t.clear:
-        return yes
-    allowed = f"The data allow anything from {told.low} to {told.high}{told.beside or '.'}" \
-        if np.isfinite(e.ci).all() else "The data are too few to say how large a change could be."
+        sure = {"jump": "something changes there", "bend": "the trend changes there",
+                "pile": "there are more of them"}.get(what, "something changes")
+        size = "how many" if what == "pile" else "how much"
+        return f"{yes} That {sure} is clear, {size} is not." if known and lo <= 0 <= hi else yes
+    if not known:
+        allowed = "The data are too few to say how large a change could be."
+    elif lo <= 0 <= hi:
+        allowed = f"The data allow anything from {told.low} to {told.high}{told.beside or '.'}"
+    else:
+        allowed = f"The 95% interval of the {told.of}, {told.interval}, {_despite(t, what)}."
     return f"{no}: no clear {what} ({_luck(t)}). {allowed}"
+
+
+def _despite(t: Test, what: str) -> str:
+    """Why an interval leaves out zero although the answer is no."""
+    if t.p_value <= t.level:
+        return "belongs to this question alone"
+    often = f"comes up in about {t.p_value:.0%} of all draws"
+    why = {"policy": f"when other units get the switch at random, a change as large {often}",
+           "trial": f"when the lot is drawn again, a difference as large {often}"}.get(
+        t.design, "a smooth curve describes the data as well")
+    if what == "pile":
+        why = "chance, or a habit to round, makes piles as clear as this one"
+    return (f"takes it for granted that there is {'an effect' if what == 'change' else f'a {what}'}"
+            f"; {why}")
 
 
 def _pace(r: Variable, window: float = np.inf) -> tuple[float, str]:
@@ -425,7 +453,7 @@ def _told_bend(v: Variable | None, r: Variable, e: Effect, window: float = np.in
         e.left, e.right, e.left + e.ci[0], e.left + e.ci[1]))
     then = "afterwards" if r.kind == "time" else "above it"
     return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}",
-                f"{low} to {high}", low, f"{high} {per} {then}")
+                f"{low} to {high}", low, f"{high} {per} {then}", of="second slope")
 
 
 # ---------------------------------------------------------------------------------------
@@ -475,7 +503,7 @@ def _window(estimates: dict[float, float], stable: bool) -> Check:
 def _size(ci: tuple[float, float]) -> Check:
     """The search looks at the whole curve; close to the cutoff alone the change can be unclear."""
     return _verdict(
-        "clear size", ci[0], ci[0] > 0 or ci[1] < 0,
+        SIZE, ci[0], ci[0] > 0 or ci[1] < 0,
         "its 95% interval excludes zero", "its 95% interval includes zero",
         "too few points for an interval",
     )
@@ -662,6 +690,8 @@ def examine(
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
+        found.checks = [replace(c, passed=None, detail=f"{c.detail}, if there is a change at all")
+                        if c.name == SIZE and c.passed else c for c in found.checks]
     return found
 
 
@@ -759,7 +789,8 @@ def _along(
         headline = _title(t, f"The trend in {the} bends {_bend(e)} {where}",
                           f"bend in the trend of {the} {where}")
         sentence = _answer(
-            t, e, told, f"The slope of {the} changes from {told.left} to {told.right}.",
+            t, e, told, f"The slope of {the} changes from {told.left} to {told.right} (95% "
+            f"interval {told.interval}).",
             f"The slope of {the} is {told.left} {first} and {told.right} {second}", "bend")
     if not alone and t.clear:
         sentence += _for_whom(table, t, r, v, h, rng)
@@ -947,7 +978,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                           "for the others", f"bend in the trend of {the} for {not_here}")
         sentence = _answer(
             t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
-            f"{rows} imply.",
+            f"{rows} imply (95% interval {told.interval}).",
             f"{slope} is {told.right}, and all other {rows} imply {told.left}", "bend")
     if together and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
@@ -1015,15 +1046,15 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                           f"jump in the number of {who} {where}")
         seen = (f"There are {told.left} {who} {unit} just {'before' if timed else 'below'} and "
                 f"{told.right} just {'after' if timed else 'above'}")
-        sentence = _answer(t, e, told, f"{seen} ({told.size}).", seen, "jump")
+        sentence = _answer(t, e, told, f"{seen} ({told.size}; 95% interval {told.interval}).",
+                           seen, "jump")
     else:
         told = _told_bend(None, r, _in_rows(e, fit.lines[0][0]))
         headline = _title(t, f"The number of {who} starts to {'rise' if up else 'fall'} faster "
                           f"{where}", f"bend in the number of {who} {where}")
-        sentence = _answer(
-            t, e, told, f"The trend in the number of {who} {unit} turns {'up' if up else 'down'} "
-            f"{where}.", f"The number of {who} {unit} changes by {told.left} before and by "
-            f"{told.right} after", "bend")
+        seen = (f"The number of {who} {unit} changes by {told.left} before and by {told.right} "
+                "after")
+        sentence = _answer(t, e, told, f"{seen} (95% interval {told.interval}).", seen, "bend")
     sentence += season_words(season)
     assumption = (
         f"{CAUSAL} nothing else changed at that moment; there is no comparison group."
@@ -1105,9 +1136,10 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                       f"pile of {rows} at {r.key} = {cut_words(r, t)}")
     eff = Effect(e.excess, e.se, e.ci, e.usual, e.rows, bandwidth=(e.window[1] - e.window[0]) / 2)
     low, high = map(_more_rows, e.ci)
+    told = Told("", "", "", f"{e.ci[0]:+,.0f} to {e.ci[1]:+,.0f}", low, high)
     sentence = _answer(
-        t, eff, Told("", "", "", "", low, high), f"{counted}. That is {e.share:.1%} of all {rows} "
-        "more than expected.", _rows_there(e, rows), "pile")
+        t, eff, told, f"{counted}. That is {e.share:.1%} of all {rows} more than expected.",
+        _rows_there(e, rows), "pile")
     assumption = (
         f"{capitalized(rows)} pile up at a limit when somebody gains from staying on one side of "
         "it. They also do where values are rounded or come in standard sizes.")

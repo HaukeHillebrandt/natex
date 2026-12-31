@@ -5,6 +5,7 @@ With ``fdr=1`` a sweep lists all of its answers, also those that say no.
 """
 
 import re
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -111,6 +112,13 @@ def _ask(name, effect=0.0, **options):
                  search="at" not in how, replicas=99, **{"fdr": 1.0, **how, **options})
 
 
+def _with_p(name, effect, p, **changes):
+    """The same data, described as if the test had come out with this p-value."""
+    found = _ask(name, effect=effect)
+    test = replace(found.findings[0].test, p_value=p, q_value=float("nan"), **changes)
+    return examine(found.table, test, np.random.default_rng(0))
+
+
 def _first(text):
     """The first sentence: up to a full stop that no digit follows."""
     return re.split(r"\.(?=\s|$)", text)[0]
@@ -184,6 +192,15 @@ def test_no_pile_at_a_value():
     assert pile.p_value > 0.05 and f.headline == "No clear pile of rows at score = 60"
     assert "no clear pile" in _first(f.sentence) and "That is" not in f.sentence
     assert re.search(r"The data allow anything from \d+ fewer to \d+ more", f.sentence)
+    yes = examine(table, replace(pile, p_value=0.001), np.random.default_rng(0))
+    assert "That there are more of them is clear, how many is not." in yes.sentence
+    # sixty people have exactly the pass mark, but that many also share the other round values
+    many = _people()
+    many.loc[:60, "score"] = 60.0
+    table = build_table(many)
+    test = replace(pile, p_value=0.3, cutoff=60.0)
+    no = examine(table, test, np.random.default_rng(0))
+    assert "a pile; chance, or a habit to round, makes piles as clear as this one" in no.sentence
 
 
 def test_what_a_null_rules_out_can_be_checked_in_the_table():
@@ -243,3 +260,69 @@ def test_the_command_line_prints_an_answer_of_no(tmp_path):
     assert done.exit_code == 0, done.output
     assert "[none] No clear" in done.output and "in births in " in done.output
     assert "questions, 0 findings" in done.output
+
+
+# ---------------------------------------------------------------------------------------
+# p-value and interval answer different questions
+# ---------------------------------------------------------------------------------------
+
+UNSURE = "is clear, how much is not."
+
+
+@pytest.mark.parametrize("name", [q for q in QUESTIONS if q != "waves"])  # one formula for both
+def test_an_interval_without_zero_beside_a_no_is_explained_once(name):
+    f = _with_p(name, QUESTIONS[name][3], 0.3)
+    assert not f.effect.ci[0] <= 0 <= f.effect.ci[1]
+    assert f.headline.startswith("No clear ") and "no clear" in _first(f.sentence)
+    assert "The data allow" not in f.sentence  # "from 9 to 14 higher" would be a yes
+    assert f.sentence.count("takes it for granted that there is a") == 1, f.sentence
+    why = {"policy": "at random, a change as large comes up in about 30% of all draws",
+           "trial": "drawn again, a difference as large comes up in about 30% of all draws"}
+    assert why.get(name, "a smooth curve describes the data as well") in f.sentence
+    size = next(c for c in f.checks if c.name == "clear size")
+    assert size.passed is None and "granted" not in size.detail  # said once, and no plus
+
+
+@pytest.mark.parametrize("name", QUESTIONS)
+def test_an_interval_with_zero_beside_a_yes_is_explained_once(name):
+    f = _with_p(name, 0.0, 0.001)
+    assert f.effect.ci[0] <= 0 <= f.effect.ci[1]
+    assert "clear" not in f.headline and "95% interval" in f.sentence
+    assert f.sentence.count(UNSURE) == 1 and "maybe no change" not in f.sentence, f.sentence
+
+
+@pytest.mark.parametrize("name", QUESTIONS)
+def test_nothing_is_explained_where_both_agree(name):
+    for effect, p in ((0.0, 0.3), (QUESTIONS[name][3], 0.001)):
+        f = _with_p(name, effect, p)
+        assert UNSURE not in f.sentence and "for granted" not in f.sentence
+
+
+def test_one_of_many_questions_has_an_interval_of_its_own():
+    """Clear when it is asked alone, but one of fifty questions comes out like that by chance."""
+    found = _ask("its", effect=20.0)
+    test = replace(found.findings[0].test, p_value=0.01, q_value=0.4)
+    f = examine(found.table, test, np.random.default_rng(0))
+    assert "p = 0.01 for this question alone, 0.4 when all that were asked count" in f.sentence
+    assert "belongs to this question alone" in f.sentence and "for granted" not in f.sentence
+
+
+def test_a_bend_is_told_with_its_interval():
+    year = np.arange(1960, 2011)
+    noise = np.random.default_rng(1).normal(0, 1, year.size)
+    df = pd.DataFrame({"year": year, "births": 100 + 2.0 * np.clip(year - 1985, 0, None) + noise})
+    table = build_table(df)
+    bend = next(t for t in run_job(table, Job("its", "year", ("births",), at=1985.0),
+                                   np.random.default_rng(0), replicas=99) if t.kind == "kink")
+    f = examine(table, bend, np.random.default_rng(0))
+    slopes = r"changes from (\S+) per year to (\S+) per year \(95% interval (\S+) to (\S+)\)"
+    left, right, low, high = (float(q.replace("\u2212", "-")) for q in
+                              re.search(slopes, f.sentence).groups())
+    assert abs(left) < 0.3 and low < right < high and 1.7 < right < 2.3
+    # where p and interval disagree the reason is about bends
+    low, high = f.effect.ci
+    no = examine(table, replace(bend, p_value=0.3), np.random.default_rng(0))
+    assert "95% interval of the second slope" in no.sentence and "there is a bend" in no.sentence
+    straight = build_table(df.assign(births=100 + noise))
+    yes = examine(straight, replace(bend, p_value=0.001), np.random.default_rng(0))
+    assert "That the trend changes there is clear, how much is not." in yes.sentence
