@@ -91,7 +91,8 @@ def test_an_amount_behind_a_yes_or_no_column_is_not_lost():
 @pytest.mark.parametrize("name, values, amount", [
     ("injtype", range(1, 9), False), ("injtype", range(3, 11), True), ("lessons", range(1, 9), True),
     ("hours", [0, 1, 2], True), ("hours", [1, 2], True), ("hours", [0, 1], False),
-    ("status", range(4), False)])
+    ("status", range(4), False), ("tax", range(1, 9), True), ("copay_eur", range(1, 9), True),
+    ("tax", [-1, 0, 1], False), ("Q2_8", [-1, 1, 2, 3, 4], False), ("Q2_8", [-2, 1, 4], True)])
 def test_one_more_of_a_kind_means_nothing(name, values, amount):
     """1 to 8 say what was hurt, unless the name says that they count something."""
     df = pd.DataFrame({name: np.resize(list(values), 240), "y": np.arange(240.0) ** 1.5})

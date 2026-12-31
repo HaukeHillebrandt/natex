@@ -25,6 +25,7 @@ What only an amount can show is whether larger steps do more (:attr:`DoseEffect.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Hashable
 from dataclasses import dataclass, field
 
@@ -55,6 +56,10 @@ CODES = 6  # values that may be numbers for kinds of something: 0 none, 1 primar
 FEWEST_PERIODS, MOST_PERIODS, FEWEST_UNITS, FEWEST_ROWS = 3, 200, 5, 40
 CHANGE_IT = 3  # units that have to change an amount before anybody asks unprompted what it does
 BATCH = 2e6  # numbers held in memory at once
+# Words for what somebody sets, such as a tax. Also as the end of a longer one: beertax, minwage
+HOW_MUCH = re.compile(r".*(?:tax|wage|price|dose|dosage|limit|tariff|subsidy|benefit|premium|quota)|"
+                      r"fee|toll|duty|fine|pay|rent|grant|bonus|cap|copay|deductible|"
+                      r"mg|ml|kg|mph|kmh|eur|euro|usd|dollar|ct|cent")
 COMPUTED = 0.9999  # correlation from which on an outcome is the amount itself in other units
 ALONE_NO = "nobody is left who kept the old amount while others changed it"
 KINDS_ONLY = "its values look like numbers for kinds of something"
@@ -97,11 +102,12 @@ def is_code(x: np.ndarray, most: float = CODES) -> bool:
 
 def only_kinds(name: str, x: np.ndarray) -> bool:
     """Do the numbers only tell kinds apart, so that one more of it is no more of anything? 1 to 8
-    for what was hurt, or 0 and 1 for no and yes. A name that says how many, such as hours or
-    lessons, settles it for all but the latter."""
-    levels = set(x[np.isfinite(x)].tolist())
-    return parse.is_code(name, x) or levels <= {0.0, 1.0} or (
-        is_code(x, len(levels)) and not parse._amounts(parse.name_words(name)))
+    for what was hurt, or 0 and 1 for no and yes, also with a -1 for no answer. A name that says how
+    many or how much, such as lessons or tax, settles it for all but the latter."""
+    x, words = x[np.isfinite(x) & (x != -1)], parse.name_words(name)
+    levels = np.unique(x).size
+    return parse.is_code(name, x) or set(x.tolist()) <= {0.0, 1.0} or is_code(x, levels) and not (
+        parse._amounts(words) or any(HOW_MUCH.fullmatch(w) for w in words))
 
 
 def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel: bool = True

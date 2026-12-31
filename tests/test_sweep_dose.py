@@ -289,9 +289,11 @@ def test_two_corrected_numbers_are_no_treatment():
     assert [a.key for a in build_table(d, keep=["minwage"]).amounts] == ["minwage"]
 
 
-@pytest.mark.parametrize("name, read", [("stage", False), ("shops", True)])
+@pytest.mark.parametrize("name, read", [
+    ("stage", False), ("shops", True), ("beertax", True), ("dose_mg", True), ("limit", True)])
 def test_numbers_that_may_stand_for_kinds_need_a_name_that_counts(name, read):
-    """Stages 1 to 7, in steps: stage 6 is not twice stage 3. Six shops are twice three."""
+    """Stages 1 to 7, in steps: stage 6 is not twice stage 3. But six shops are twice three, and a
+    tax of six cents is twice one of three."""
     d = _fine(_wages(movers=0))
     level = 1 + d["state"].str[1:].astype(int) % 7
     d[name] = level + (d["year"] >= 1996 + level) * (1 + level % 2) * (level < 6)

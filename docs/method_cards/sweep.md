@@ -125,16 +125,17 @@ executions per head are zero wherever nobody is executed, so they "rise once exe
 **Amounts.** A minimum wage is no yes or no. `dose` asks what happens for every dollar of it. A
 column of a panel counts as an amount if it stays as it is in at least 85% of the periods, moves in
 three units or more, and has more than two values that do not look like numbers for kinds of
-something (0, 1, 2). An income that changes every year is none, unless somebody names it
-(`--group income`). The amount belongs to the units that set it: where all shops of a state share
-one wage, states are compared. Set by places it is a law, and so no outcome. A firm sets its price
-itself, so its price can also respond to something. If higher values take larger steps, as prices
-do, the effect is told for every doubling or every 10%, and otherwise for every unit: a tax goes up
-by a point wherever it was before. A unit that has taken a step serves as a comparison no more. So
-a step that all take together, such as a federal minimum wage, ends the comparison, and the
-sentence says after when. Both "minage rises" and the amount are asked about, and every outcome is
-told once: per unit if larger steps did more, as a mere switch if they did not, and in the clearer
-version if the data cannot tell.
+something (0, 1, 2, or 1 to 8 where the name does not say how much, as "tax" and "hours" do). An
+income that changes every year is none, unless somebody names it (`--group income`). The amount
+belongs to the units that set it: where all shops of a state share one wage, states are compared.
+Set by places it is a law, and so no outcome. A firm sets its price itself, so its price can also
+respond to something. If higher values take larger steps, as prices do, the effect is told for
+every doubling or every 10%, and otherwise for every unit: a tax goes up by a point wherever it was
+before. A unit that has taken a step serves as a comparison no more. So a step that all take
+together, such as a federal minimum wage, ends the comparison, and the sentence says after when.
+Both "minage rises" and the amount are asked about, and every outcome is told once: per unit if
+larger steps did more, as a mere switch if they did not, and in the clearer version if the data
+cannot tell.
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
