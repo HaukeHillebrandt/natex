@@ -82,8 +82,8 @@ LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR stati
 class BreakTest:
     """Best break of one kind in one series, with its search-adjusted p-value."""
 
-    kind: str  # "jump" | "kink"
-    cutoff: float  # first x value on the right-hand side
+    kind: str  # "jump" | "kink" | "spell"
+    cutoff: float  # first x value on the right-hand side, or of the spell
     cutoff_ci: tuple[float, float]
     gap: tuple[float, float]  # (last x before, first x after)
     gain: float  # BIC gain over the best smooth curve
@@ -92,9 +92,10 @@ class BreakTest:
     df_smooth: int  # background flexibility of the best break model
     rho: float  # residual autocorrelation of the best break model
     n: int
-    n_left: int
-    n_right: int
+    n_left: int  # of a spell: before and after it
+    n_right: int  # of a spell: during it
     reason: str | None = None
+    end: float = float("inf")  # first x value after a spell; a jump and a bend last
 
 
 @dataclass(frozen=True)
@@ -786,6 +787,7 @@ def untestable(kind: str, reason: str, n: int) -> BreakTest:
     return BreakTest(
         kind=kind, cutoff=nan, cutoff_ci=(nan, nan), gap=(nan, nan), gain=nan, p_value=nan,
         p_sharp=nan, df_smooth=0, rho=nan, n=n, n_left=0, n_right=0, reason=reason,
+        end=nan if kind == "spell" else float("inf"),
     )
 
 
