@@ -178,7 +178,9 @@ def dee_debias(
     query : (m, d) query points in RAW forcing units (standardized internally);
         None for a random sample of at most 500 observed rows with a counterpart
         (:func:`~natex.dee.observational.comparable_rows`), the same rows over
-        which the average effect is taken.
+        which the average effect is taken. The plain comparison is then made among
+        rows alike in every covariate; a query point says nothing about covariates
+        beyond the forcing columns, so with a query only these are used.
     discoveries : experiments from :func:`~natex.dee.vknn.honest_experiments`,
         used as they are, or a ``LoRD3Result`` or any sequence of ``Discovery``
         objects, which are repaired into experiments here. Discoveries that were
@@ -209,6 +211,7 @@ def dee_debias(
         dataset.standardize(query)  # validates (m, d) before the expensive stages
     if factory is None:
         factory = default_factory(rng)
+    X = dataset.X if query is None else dataset.Z_std
 
     # --- discovery-side stages (never read y) --------------------------------
     if isinstance(discoveries, VKNNResult):
@@ -237,7 +240,7 @@ def dee_debias(
     ]
 
     # --- cross-fitted bias observations (audit 9) -----------------------------
-    obs_at_centers = experiment_crossfit_cate(dataset, vknn, factory, rng, n_folds=n_folds)
+    obs_at_centers = experiment_crossfit_cate(dataset, vknn, factory, rng, n_folds=n_folds, X=X)
     bias_obs = obs_at_centers - tau  # pinned sign: bias = obs - tau
     # Issue #23: the bias surface also needs a finite cross-fitted obs CATE at
     # the center; tau/se-usable experiments failing that are dropped from the
@@ -351,7 +354,7 @@ def dee_debias(
         ]
 
     # --- predictions at the query points and on average ---------------------------
-    comparable = np.flatnonzero(comparable_rows(dataset, rng))
+    comparable = np.flatnonzero(comparable_rows(X, dataset.T, rng))
     diagnostics["share_comparable"] = comparable.size / dataset.n
     rows = np.sort(rng.choice(comparable, min(comparable.size, _AVERAGED_ROWS), replace=False))
     if query is None:
@@ -359,11 +362,11 @@ def dee_debias(
         if rows.size == 0:
             diagnostics["reason"] = "the forcing columns settle the treatment of every row"
             return res
-    model = factory().fit(dataset.Z_std, dataset.T, dataset.y)
+    model = factory().fit(X, dataset.T, dataset.y)
     at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows]
-    res.cate_raw = np.asarray(model.predict_cate(at), dtype=float)
+    res.cate_raw = np.asarray(model.predict_cate(X[rows] if query is None else at), dtype=float)
     if rows.size:
-        res.average_raw = float(np.mean(model.predict_cate(rows_std)))
+        res.average_raw = float(np.mean(model.predict_cate(X[rows])))
     direct = res.gp_direct.posterior(at, full_cov=False)
     res.cate_direct = direct.mean
     if both:
