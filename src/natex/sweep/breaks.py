@@ -168,7 +168,7 @@ def tail_p_value(null: np.ndarray, stat: float, stretch: float = 1.0) -> float:
     """
     b = null.size
     exceed = int((null >= stat).sum())
-    if exceed > 10:
+    if exceed > min(10, b // 4):
         return (1 + exceed) / (b + 1)
     m = int(np.clip(b // 10, 20, 60))
     top = np.sort(null)[-m:]
