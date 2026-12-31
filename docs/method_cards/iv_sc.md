@@ -190,7 +190,7 @@ moves more than the treatment, the verdict asks for the treatment instead of gue
 declared outcomes exactly one other column may move; with two, the verdict asks which of them were
 measured after the treatment. The order of the columns never matters. Of many columns one moves with
 any lottery by chance: in tables with 20, 50, 100 and 300 columns that have nothing to do with it, one
-reached F = 10 in 2, 7, 16 and 39% of 1,000 tables, and was then called the way in which the lottery
+reached F = 10 in 2, 7, 16 and 39% of the tables, and was then called the way in which the lottery
 raised the outcome. Corrected for all columns that were tried it is 1% everywhere. A treatment that is
 declared is the only one that is tried, and needs no correction.
 
