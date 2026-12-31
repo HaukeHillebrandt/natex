@@ -413,7 +413,7 @@ passed, failed, not computable.
 | credible | a policy (or a group that left the path of the others) and an outcome that moved, corrected p ≤ .05, neither drifting before nor explained by a continued drift |
 | design | the comparison works, but no outcome clearly moved |
 | null | tested, and a check speaks against it, or a finished search without a find |
-| inconclusive | too few units for any p-value below .05, only two groups, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
+| inconclusive | too few units or periods for any p-value below .05, only two groups in two or three periods, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
 
 **Two groups.** Sixty shops in New Jersey and Pennsylvania are two decisions, not sixty: whatever
 else happened to one of two states moved all of its shops. It does not matter whether the state is
