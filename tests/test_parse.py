@@ -174,6 +174,8 @@ _GOALS = np.random.default_rng(3).poisson(np.random.default_rng(4).gamma(1.5, 5,
     ("last_year", _RNG.integers(1990, 2011, 200)), ("births_year", _RNG.integers(1990, 2011, 200)),
     ("visit", np.tile(np.arange(1, 7), 20)), ("visit_number", np.tile(np.arange(1, 7), 20)),
     ("survey_round", _RNG.integers(5, 10, 300)), ("interview wave", _RNG.integers(3, 9, 300)),
+    # professors asked in 1992, 1995 and 1999, written with two digits
+    ("year", np.tile([92, 95, 99], 50)), ("birth_year", _RNG.choice([55, 58, 71, 74], 200)),
     # two waves of a survey under any name
     ("interview", np.tile([1992, 1993], 50)), ("sample", np.tile([1990, 2000, 2010], 50)),
 ])

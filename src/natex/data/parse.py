@@ -538,6 +538,8 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
             else u[0] >= 1800 and u[-1] <= 2100)
     if said in ("year", "stamp", "part") and u[0] >= 1000 and u[-1] <= 2300:
         return whole or said != "part"
+    if said == "year" and whole and u[0] >= 50 and u[-1] <= 99:  # 92, 95 and 99
+        return True
     if said in ("since", "stamp") and whole:
         return True
     if said == "several" and not _evenly(v):  # weeks worked, years in office: lengths of time
