@@ -68,6 +68,21 @@ def test_two_groups_with_the_policy_count_as_two():
     assert np.mean(moved) <= 0.05
 
 
+def test_a_few_large_counties_are_not_taken_for_many():
+    # Thirty counties, some twenty times as large as others. Adding up squared scores (the usual
+    # cluster formula), 0.10 of useless instruments moved the outcome at the 5% level; refitting
+    # without each county in turn, 0.03.
+    rng = np.random.default_rng(8)
+    moved = []
+    for _ in range(400):
+        size = 0.1 + rng.pareto(1.5, 30)
+        g = np.repeat(np.arange(30), np.maximum(1200 * size / size.sum(), 3).astype(int))
+        z, shock = rng.normal(size=(2, 30))[:, g]
+        y, t = 0.5 * shock + rng.normal(size=g.size), z + rng.normal(size=g.size)
+        moved.append(iv_2sls(y, t, z, cluster=g).ar_p <= 0.05)
+    assert np.mean(moved) <= 0.06
+
+
 def test_every_row_a_group_of_its_own_is_the_usual_robust_answer():
     rng = np.random.default_rng(3)
     z = rng.normal(size=(900, 2))

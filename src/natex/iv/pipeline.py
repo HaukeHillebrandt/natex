@@ -123,7 +123,8 @@ def choose_instruments(
     lam: float | str = "plugin", rng: np.random.Generator | None = None,
     strata: np.ndarray | None = None,
 ) -> tuple[InstrumentSearchResult, dict[str, np.ndarray]]:
-    """The instruments that move ``treatment``, judged by the rows ``first``, as columns over ``rows``.
+    """The instruments that move ``treatment``, judged by the rows ``first``, as columns over
+    ``rows``.
 
     With ``search`` a Lasso picks them from the pool (within the values of
     ``strata``, if given), otherwise all are taken as they are. Each set of
