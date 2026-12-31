@@ -18,6 +18,7 @@ bend in an outcome over the bend in the policy is the effect of one unit of the 
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -26,7 +27,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import is_calendar_counter
+from natex.data.parse import date_in, even_dates, is_calendar_counter
 from natex.intake.analyst import IntakeReport
 from natex.kink import regression_kink
 from natex.kink.estimate import fieller
@@ -40,19 +41,46 @@ from natex.survey.families.common import (
 )
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep.breaks import scan_breaks
-from natex.sweep.columns import ColumnTable, Panel, Variable, build_table, format_number
-from natex.sweep.designs import Job, Test, benjamini_hochberg, relations, run_job
-from natex.sweep.findings import Effect, Finding, examine, most_elsewhere
+from natex.sweep.columns import (
+    ColumnTable,
+    Panel,
+    Variable,
+    build_table,
+    even_scales,
+    format_number,
+)
+from natex.sweep.derived import FEW, raw, straight_lines
+from natex.sweep.designs import (
+    MAX_STEPS,
+    Job,
+    Test,
+    _steps,
+    benjamini_hochberg,
+    in_classes,
+    relations,
+    run_job,
+)
+from natex.sweep.findings import (
+    Effect,
+    Finding,
+    _slope,
+    examine,
+    most_elsewhere,
+    round_number_in,
+)
 from natex.sweep.local import LocalFit, local_fit, measure, placebo_cutoffs, with_control
 from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
-from natex.words import exact_number
+from natex.words import any_of, exact_number
 
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
+CLEARLY = 6.0  # by this much in BIC does a break elsewhere describe an outcome clearly better:
+# where the named point is right, the best one elsewhere gets that far ahead in up to 5% of tables
 SURE = 3.0  # two slopes differ for sure when they are this many standard errors apart
 FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
 STRICT = 0.01  # under a corrected p of 0.05 in up to 10% of tables: then it takes this
 ENOUGH_UNITS = 20  # with fewer repeatedly observed units their differences look like changes
+FEW_WRONG = 0.002  # so small a share of rows on the wrong side of a cutoff is not worth a word
 MOST = 12  # changes examined per point, clearest first
 NAN = float("nan")
 
@@ -125,6 +153,14 @@ def typed_table(
     return table
 
 
+def as_dated(
+    table: ColumnTable, named: dict[str, tuple[str, float]]
+) -> dict[str, tuple[str, float]]:
+    """The named points, with dates as they stand in the table."""
+    return {key: (col, date_in(table[col].values, value) if table[col].transform == "date"
+                  else value) for key, (col, value) in named.items()}
+
+
 def on_scale(r: Variable, value: float) -> float:
     """A named value on the scale of its column: on a log scale nothing lies below zero."""
     if r.transform != "log10":
@@ -152,11 +188,13 @@ class _Point:
     column: str
     value: float  # as declared
     c: float  # on the scale of the running variable
-    table: ColumnTable  # its running variable is blank beyond the neighbouring named cutoffs
+    axis: Variable  # the running variable of all rows
+    table: ColumnTable  # here it is blank beyond the neighbouring named cutoffs
     close: list[float]  # named cutoffs too near to be told apart from this one
     problem: str | None = None  # why nothing can be said
     sorting: RowJump | None = None  # did rows choose their side? (measured variables only)
-    rules: set[str] = field(default_factory=set)  # columns that follow the running variable
+    rules: dict[str, _Policy] = field(default_factory=dict)  # columns that follow the running
+    # variable exactly, and what they do at the point
     fixed: list[str] = field(default_factory=list)  # columns that are neither outcome nor policy
     policy: _Policy | None = None  # the first stage
     tests: list[Test] = field(default_factory=list)
@@ -189,8 +227,20 @@ class _Point:
         return in_words(self.running, self.value)
 
     @property
+    def sort(self) -> str:
+        return "date" if self.timed else "value"
+
+    @property
     def where(self) -> str:
         return ("In " if self.running.transform == "date" else "At ") + self.words
+
+    @property
+    def moved(self) -> str:
+        """Why the rows on the two sides cannot be compared, if far more are on one of them."""
+        rows = self.sorting
+        return "" if rows is None or rows.passed is not False else (
+            f"the number of rows jumps there too ({rows.ratio:.2g} just above for each one just "
+            f"below, p = {rows.p_value:.2g}): rows may have chosen their side")
 
     def only(self, *keys: str | None) -> ColumnTable:
         """The table with these columns alone, and with the axis that puts a series in order."""
@@ -219,20 +269,20 @@ def _point(
     rng: np.random.Generator,
 ) -> _Point:
     """The rows between the neighbouring named cutoffs: their changes are not this one's."""
-    r = table[column]
-    raw, lo, hi, close = _raw(r), -np.inf, np.inf, []
+    table, r = even_scales(table, column), table[column]
+    x, lo, hi, close = raw(r), -np.inf, np.inf, []
     for o in others:
-        between = (raw >= min(o, value)) & (raw < max(o, value))
-        if between.sum() < 10 or np.unique(raw[between]).size < 5:
+        between = (x >= min(o, value)) & (x < max(o, value))
+        if between.sum() < 10 or np.unique(x[between]).size < 5:
             close.append(o)
         elif o < value:
             lo = max(lo, o)
         else:
             hi = min(hi, o)
-    if r.kind != "time" and _read_in_order(raw):
+    if r.kind != "time" and _read_in_order(x):
         table = replace(table, series=column)  # whatever the column is called
     c = on_scale(r, value)
-    p = _Point(key, column, value, c, table.blank(column, ~((raw >= lo) & (raw < hi))), close)
+    p = _Point(key, column, value, c, r, table.blank(column, ~((x >= lo) & (x < hi))), close)
     if r.kind == "binary":
         p.problem = f"{column} has only 2 different values"
         return p
@@ -267,92 +317,137 @@ class _Policy:
     right: float
     se: float  # of their difference: 0 for an exact rule
     curve: bool = False  # it bends, but no more than a smooth curve might
+    at: str = ""  # where the rule changes, if that is not the named point
 
     @property
     def words(self) -> str:
+        name = f"whether {self.column}" if self.column.endswith(" is reported") else self.column
         rule = " follows a rule that" if self.exact else ""
         if self.curve:
-            return f"{self.column} bends hardly more than elsewhere, as smooth curves do"
+            return f"{name} bends hardly more than elsewhere, as smooth curves do"
         if self.kind is None:
-            return f"{self.column}{rule} {'does not change' if self.exact else 'shows no clear change'}"
+            return (f"{name}{rule} changes at {self.at}, not here" if self.at else
+                    f"{name}{rule} does not change" if self.exact else
+                    f"{name} shows no clear change")
         what, of = ("steps", "level") if self.kind == "jump" else ("bends", "slope")
-        return (f"{self.column}{rule} {what} ({of} {format_number(self.left)} to "
-                f"{format_number(self.right)})")
+        return (f"{name}{rule} {what} ({of} {format_number(self.left)} to "
+                f"{format_number(self.right)}){f' at {self.at}' if self.at else ''}")
 
 
-def _raw(v: Variable) -> np.ndarray:
-    return 10.0**v.values if v.transform == "log10" else v.values
+def _pieces(point: _Point, v: Variable) -> tuple[np.ndarray, np.ndarray, list, float] | None:
+    """The lines that ``v`` follows along the running variable without exception: at most ten
+    steps, or at most ten straight lines. None if there are none.
 
-
-def _follows(x: np.ndarray, p: np.ndarray) -> float | None:
-    """The rounding step of ``p`` when it follows ``x`` exactly, along at most ten straight pieces."""
+    Returns the values of the running variable, the same with months of equal length, each line
+    along those as (first value, end, level at zero, slope), and how far rounding may have moved
+    ``v``.
+    """
+    x, p = raw(point.axis), raw(v)
     ok = np.isfinite(x) & np.isfinite(p)
     x, p = x[ok], p[ok]
-    values, first, where = np.unique(x, return_index=True, return_inverse=True)
-    levels = np.unique(p)
-    if values.size < 10 or levels.size < 2:
+    if x.size < FEW or np.ptp(p) == 0:
         return None
-    size, step = levels[-1] - levels[0], np.diff(levels).min()
-    place = (levels - levels[0]) / step
-    rounded = step <= size / 20 and np.allclose(place, np.round(place), atol=1e-3)
-    slack = float(step if rounded else 1e-9 * size)
-    y = p[first]
-    if np.abs(p - y[where]).max() > slack:
+    steps = _steps(x, p)
+    if steps is not None and steps.size <= MAX_STEPS:
+        values, first = np.unique(x, return_index=True)
+        ends = [*np.searchsorted(values, steps), values.size]
+        flat = [(i, j, float(p[first[i]]), 0.0) for i, j in zip([0, *ends], ends)]
+        return values, values, flat, 1e-9 * float(np.ptp(p))
+    even = even_dates(x) if point.axis.transform == "date" else x
+    found = straight_lines(even, p, exact=True) if point.timed or point.serial else (
+        straight_lines(x, p, exact=False, most=9, short=3))  # a tax may have many brackets
+    if found is None:
         return None
-    start, pieces, low, high = 0, 1, -np.inf, np.inf
-    for i in range(1, values.size):  # slopes that a line from the start of this piece may have
-        run = values[i] - values[start]
-        low = max(low, (y[i] - slack - y[start]) / run)
-        high = min(high, (y[i] + slack - y[start]) / run)
-        if low > high:
-            if i - start < 3 or pieces == 10:
-                return None
-            start, pieces, low, high = i, pieces + 1, -np.inf, np.inf
-    return slack if values.size - start >= 3 else None
+    values, lines, off = found
+    lines = [(i, j, a, b) if abs(b) * np.ptp(values) > off else
+             (i, j, a + b * float(values[i:j].mean()), 0.0) for i, j, a, b in lines]
+    # flat but for a few rows: a rare event
+    return (np.unique(x), values, lines, off) if any(b for _, _, _, b in lines) else None
+
+
+def _rule(point: _Point, v: Variable) -> _Policy | None:
+    """What ``v`` does at the point, if it follows the running variable exactly; None if not.
+
+    Then there is nothing to estimate, and all rows tell what the rule is. It changes at the point
+    if some of the rows compared there lie on either side of the change. As for an outcome, a
+    change nearby counts, and so does one within two values: a limit of 60 means "from 60" or
+    "above 60".
+    """
+    found = _pieces(point, v)
+    if found is None:
+        return None
+    (named, values, lines, off), r, seen = found, point.axis, point.running.values
+    at = int(np.searchsorted(named, point.value))  # the first value from the point on
+    if not 0 < at < named.size:  # nobody knows what it does on the other side
+        return _Policy(v.key, True, None, NAN, NAN, NAN)
+    rows, changes = raw(point.running), []
+    c, low, high = np.interp([point.value, np.nanmin(rows), np.nanmax(rows)], named, values)
+    for (_, end, a1, b1), (start, _, a2, b2) in zip(lines, lines[1:]):
+        x, turn = float(values[start]), b2 - b1
+        if abs(a2 - a1 + turn * x) > abs(turn) * (x - values[end - 1]) + 4 * off:
+            if not point.timed:  # somewhere between 59.97 and 60.02: at 60
+                x = round_number_in(float(values[start - 1]), x, above=True)
+            change = x, start, start, "jump", a1 + b1 * c, a2 + b2 * c
+        elif turn:  # the lines meet; rounding blurs where, and the values around lie on both
+            blur = 4 * off / abs(turn)
+            x = round((a1 - a2) / turn, -int(np.floor(np.log10(blur))))
+            change = x, *np.searchsorted(values, [x - blur / 2, x + blur / 2]), "kink", b1, b2
+        else:
+            continue
+        changes.append((not low < x <= high, abs(x - c), *change))
+    if not changes:
+        return _Policy(v.key, True, None, lines[0][3], lines[0][3], 0.0)
+    beyond, _, x, first, last, kind, left, right = min(changes)
+    x = float(np.interp(x, values, named))
+    place, same = exact(r, x), exact(r, x) == exact(r, point.value)
+    near = abs(on_scale(r, x) - point.c) <= NEAR * (np.nanmax(seen) - np.nanmin(seen))
+    if beyond or not (first - 1 <= at <= last + 1 or same or near):
+        return _Policy(v.key, True, None, left, right, 0.0, at=place)
+    rows = np.searchsorted(named, rows)
+    wrong = np.mean((rows >= min(at, last)) & (rows < max(at, first)))  # on the wrong side
+    return _Policy(v.key, True, kind, left, right, 0.0,
+                   at="" if same or wrong < FEW_WRONG else place)
 
 
 def _change_in(point: _Point, v: Variable, rng: np.random.Generator) -> _Policy | None:
     """Does the policy column ``v`` change at the point? None when that cannot be tested."""
-    x, p, c = _raw(point.running), _raw(v), point.value
-    slack, kind = _follows(x, p), None
-    if slack is None:
-        best = min(run_job(point.table, point.job(v.key), rng),
-                   key=lambda t: t.p_value if np.isfinite(t.p_value) else 2.0)
-        if not np.isfinite(best.p_value):
-            return None
-        kind = best.kind if 2 * best.p_value <= ALPHA else None
-    elif abs(local_fit(x, p, c, "jump").estimate) > slack:
-        kind = "jump"
-    else:
-        bend = local_fit(x, p, c, "kink")
-        kind = "kink" if abs(bend.estimate) * bend.bandwidth > slack else None
-    curve, dust = False, 0.0
-    if slack is None:
-        fit = measure(x, p, c, kind or "kink", rng, unit=point.together(v.key))
-        if kind == "kink":
-            share = placebo_cutoffs(x, p, c, "kink", fit.bandwidth).share
-            curve = not share <= most_elsewhere(fit)
-    else:
-        fit = replace(local_fit(x, p, c, kind or "kink"), se=0.0)
-        dust = slack / (1.0 if kind == "jump" else fit.bandwidth)
-    left, right = (0.0 if abs(e) <= dust else e for e in (fit.left, fit.right))
-    return _Policy(v.key, slack is not None, None if curve else kind, left, right, fit.se, curve)
+    if v.key in point.rules:
+        return point.rules[v.key]
+    best = min(run_job(point.table, point.job(v.key), rng),
+               key=lambda t: t.p_value if np.isfinite(t.p_value) else 2.0)
+    if not np.isfinite(best.p_value):
+        return None
+    x, p, c = raw(point.running), raw(v), point.value
+    kind = best.kind if 2 * best.p_value <= ALPHA else None
+    fit = measure(x, p, c, kind or "kink", rng, unit=point.together(v.key))
+    curve = kind == "kink" and not (
+        placebo_cutoffs(x, p, c, "kink", fit.bandwidth).share <= most_elsewhere(fit))
+    return _Policy(v.key, False, None if curve else kind, fit.left, fit.right, fit.se, curve)
 
 
 def _first_stage(
-    point: _Point, declared: list[str], design: set[str], rng: np.random.Generator
+    point: _Point, treatment: str | None, design: set[str], rng: np.random.Generator
 ) -> _Policy | None:
-    """The policy column that changes at the point: a declared one, else any exact rule.
+    """The policy column that changes at the point: the declared one, else any exact rule.
 
-    One level of a text column with several (an age band) is no policy: some band always
-    begins there.
+    Where only recipients have an amount, it counts who has one. Age groups are no policy, in
+    words or as numbers: some group always begins there.
     """
-    sources = [v.source for v in point.table.variables]
-    columns = [point.table[k] for k in declared] or [
-        v for v in point.table.of_kind("numeric", "binary") if v.key in point.rules
-        and v.source not in design and (v.kind == "numeric" or sources.count(v.source) == 1)]
-    tried = [q for q in (_change_in(point, v, rng) for v in columns) if q is not None]
-    return next((q for q in tried if q.kind is not None), tried[0] if tried and declared else None)
+    def tried(columns: Iterable[Variable]) -> list[_Policy]:  # those that change there first
+        found = [_change_in(point, v, rng) for v in columns]
+        return sorted((q for q in found if q is not None and np.isfinite(q.left)),
+                      key=lambda q: q.kind is None)
+
+    if treatment is not None:
+        own = [v for v in point.table.variables if treatment in (v.source, *v.aliases)]
+        found = tried(v for v in own if v.transform != "reported") or [
+            q for q in tried(v for v in own if v.transform == "reported") if q.exact or q.kind]
+        return found[0] if found else None
+    levels = Counter(v.source for v in point.table.variables if v.transform != "reported")
+    found = tried(v for v in point.table.of_kind("numeric", "binary")
+                  if v.key in point.rules and v.source not in design and levels[v.source] <= 2
+                  and (point.timed or not in_classes(raw(point.axis), raw(v))))
+    return found[0] if found and found[0].kind else None
 
 
 # ---------------------------------------------------------------------------------------
@@ -395,13 +490,14 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
         point.problem = point.tests[0].reason
 
 
-def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> str | None:
-    """Says where the outcome breaks more clearly than at the named point, if that explains the
-    change.
+def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> tuple[str, str] | None:
+    """(verdict, reason) when the outcome breaks more clearly at another place than at the named
+    point, and that explains the change.
 
     A level that shifts a year before a date also bends the trend at the date. So the position
     is left free once; when the best one is elsewhere, the named point is tested again, with
-    only the rows on its own side of the better break.
+    only the rows on its own side of the better break. With few readings the best place is
+    uncertain itself. If it is hardly better than the named point, nobody can tell which it was.
     """
     x, y = point.running.values, point.values(t.target)
     known = dict(serial=point.serial, unit=point.together(t.target))
@@ -418,9 +514,14 @@ def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> str | None:
         return None
     side = (x >= best.cutoff) == (t.cutoff >= best.cutoff)
     again = scan_breaks(np.where(side, x, np.nan), y, rng, at=point.c, **known)[t.kind]
-    return None if again.p_value <= ALPHA else (
-        f"the clearer break in {t.target} is at {point.running.show(best.cutoff)}, not at the "
-        "named point")
+    if again.p_value <= ALPHA:
+        return None
+    there = point.running.show(best.cutoff)
+    if best.gain - t.gain > CLEARLY:
+        return "null", (f"but the clearer break in {t.target} is at {there}, not at the named "
+                        "point")
+    return "inconclusive", (f"but a break at {there} describes {t.target} about as well, so "
+                            f"nothing ties the change to that {point.sort}")
 
 
 def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
@@ -486,22 +587,25 @@ def _happened_in(a: _Answer, rng: np.random.Generator) -> str | None:
     return None
 
 
-def _trend_differs(point: _Point, t: Test) -> bool:
-    """Is the trend not the same on both sides, although the test of a bend does not pass?
+def _trends(point: _Point, t: Test) -> SimpleNamespace | None:
+    """Two straight lines through all rows, one on each side, when their slopes surely differ.
 
-    Then "nothing changes" would be wrong. A bend at the point describes the rows better than
-    every smooth curve (``gain``) and far better than one straight line. But a curve without a
-    bend looks like that too (``p_value`` says how often): with few rows nobody can tell the two
-    apart. When it does so more often than not, the curve is explanation enough.
+    Then "nothing changes" would be wrong, also when the test of a bend does not pass: one line
+    describes the rows far worse. A smooth curve may do so as well, and ``p_value`` says how
+    often it looks like a bend.
     """
-    if t.kind != "kink" or not t.gain > 0 or t.p_value > 0.5:
-        return False
+    if t.kind != "kink":
+        return None
     x, y = point.running.values, point.values(t.target)
-    two = regression_kink(y, x, policy_kink=1.0, cutoff=point.c,
-                          clusters=point.together(t.target),
-                          bandwidth=1.01 * float(np.nanmax(np.abs(x - point.c))))
+    width = 1.01 * float(np.nanmax(np.abs(x - point.c)))
+    two = regression_kink(y, x, policy_kink=1.0, cutoff=point.c, bandwidth=width,
+                          clusters=point.together(t.target))
     fresh = (1 - t.rho) / (1 + t.rho) if np.isfinite(t.rho) else 1.0  # what a reading adds
-    return bool(abs(two.tau) * np.sqrt(fresh) >= SURE * two.se)
+    if not abs(two.tau) * np.sqrt(fresh) >= SURE * two.se:
+        return None
+    lines = local_fit(x, y, point.c, "jump", bandwidth=width).lines  # the same two, with levels
+    return SimpleNamespace(estimate=two.tau, se=two.se, left=lines[0][1], right=lines[1][1],
+                           bandwidth=width, lines=lines)
 
 
 def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
@@ -513,14 +617,11 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
             f"{'this is not' if policy.exact else 'nothing says that this is'} its effect")
     better = None if t.design == "did" else _elsewhere(point, t, rng)
     if better is not None:
-        return "null", f"but {better}"
+        return better
     if f is not None and _echo(point, t, rng):  # two free lines have taken a jump out already
         return "null", f"but it is gone once the clearer change in {t.target} there is taken out"
-    rows = point.sorting
-    if rows is not None and rows.passed is False:
-        return "null", (f"but the number of rows jumps there too ({rows.ratio:.2g} just above for "
-                        f"each one just below, p = {rows.p_value:.2g}): rows may have chosen "
-                        "their side")
+    if point.moved:
+        return "null", f"but {point.moved}"
     date = _happened_in(a, rng)
     if date is not None:
         return "null", (f"but {t.target} changes in {date}, and nothing is left at the named point "
@@ -536,13 +637,12 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
         return "inconclusive", (
             f"but a smooth curve without a bend looks like that in {t.p_value:.0%} of cases (p "
             f"corrected for all questions {a.q:.2g}), so nothing ties the change to that "
-            f"{'date' if point.timed else 'value'}")
+            f"{point.sort}")
     failed = {c.name: c.detail for c in f.checks if c.passed is False}
     if t.kind == "kink" and t.design != "did":
         curve = failed.get("placebo dates") or failed.get("placebo cutoffs")
         if curve:
-            return "inconclusive", (f"but {curve}, so nothing ties the bend to that "
-                                    f"{'date' if point.timed else 'value'}")
+            return "inconclusive", f"but {curve}, so nothing ties the bend to that {point.sort}"
         if "clear size" in failed:
             return "inconclusive", f"but {failed['clear size']}"
     if f.grade == "weak":
@@ -555,7 +655,9 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
                        f"unless {other} is a result of the policy as well")
     if policy is not None and (policy.kind, t.kind) == ("kink", "jump"):
         against.append(f"{policy.column} only bends there, which cannot make {t.target} jump")
-    said = "against it: " + "; ".join(against) if against else "no check speaks against it"
+    said, rows = "no check speaks against it", point.sorting
+    if against:
+        said = f"against it: {'; '.join(against)}"
     if rows is not None and rows.passed is None:
         said += "; whether rows chose their side cannot be judged: " + (
             rows.note or "too few rows to notice if their number doubled there")
@@ -579,6 +681,7 @@ class _Answer:
     why: str = "no clear change"
     finding: Finding | None = None
     changed: bool = False
+    trends: SimpleNamespace | None = None  # two straight lines, when only they show the change
 
     @property
     def tested(self) -> bool:
@@ -600,8 +703,10 @@ class _Answer:
     @property
     def sentence(self) -> str:
         if self.finding is None:
-            sizes = f" ({self.size.left:+.2g} and {self.size.right:+.2g} {self.row()['effect_in']})"
-            return f"{self.headline}{sizes if self.test.kind == 'kink' else ''}, {self.why}."
+            seen, v = self.trends or self.size, self.point.table[self.test.target]
+            left, right = (_slope(v, self.point.running, s) for s in (seen.left, seen.right))
+            slopes = f" ({left} and {right})" if self.test.kind == "kink" else ""
+            return f"{self.headline}{slopes}, {self.why}."
         return (f"{self.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
                 f"corrected for all questions {self.q:.2g}; {self.why}.")
 
@@ -611,8 +716,9 @@ class _Answer:
         unit = f"log10 of {v.key}" if v.transform == "log10" else (
             f"share with {v.key}" if v.kind == "binary" else v.key)
         if t.kind == "kink":
-            unit += " per " + (f"tenfold increase in {r.key}" if r.transform == "log10" else
-                               "year" if r.transform == "date" else f"unit of {r.key}")
+            unit += " per " + ("year" if r.transform == "date" else r.key if r.kind == "time" else
+                               f"{'tenfold increase in' if r.transform == 'log10' else 'unit of'} "
+                               f"{r.key}")
         return {
             "point": self.point.key, "column": self.point.column, "cutoff": self.point.value,
             "outcome": t.target, "kind": t.kind, "group": t.group, "effect": e.estimate,
@@ -635,7 +741,7 @@ class _Answer:
         if policy.exact:
             ci = sorted(v / units / bend for v in e.ci)
         else:  # both bends are estimated, from the same rows: how do their errors move together?
-            rest = measure(_raw(p.running), p.values(t.target) - ratio * _raw(
+            rest = measure(raw(p.running), p.values(t.target) - ratio * raw(
                 p.table[policy.column]), p.value, "kink", rng, unit=p.together(t.target)).se
             same = (own_se**2 + (ratio * policy.se)**2 - rest**2) / (2 * ratio * own_se * policy.se)
             ci = fieller(own, bend, own_se, policy.se, float(np.clip(same, -1, 1)), 1.96)[1]
@@ -645,14 +751,15 @@ class _Answer:
 
     def drawing(self) -> dict:
         """What a figure needs: the series, the named point, the fitted lines, the finding."""
-        p, t, f, size = self.point, self.test, self.finding, self.size
+        p, t, f, size = self.point, self.test, self.finding, self.trends or self.size
         lines = getattr(size, "lines", None) or tuple(
             f.evidence.get("lines", {}).values() if f is not None else ())
         bend = SimpleNamespace(tau=size.estimate, se=size.se) if t.kind == "kink" else None
         return {"key": p.key, "headline": self.headline, "column": p.column, "outcome": t.target,
                 "kind": t.kind, "running": p.running.values, "outcome_values": p.values(t.target),
-                "cutoff": p.c, "bandwidth": size.bandwidth, "lines": lines, "estimate": bend,
-                "verdict": self.verdict, "corrected_p": self.q, "table": p.table, "finding": f}
+                "cutoff": p.c, "at": exact(p.running, p.value), "bandwidth": size.bandwidth,
+                "lines": lines, "estimate": bend, "verdict": self.verdict, "corrected_p": self.q,
+                "table": p.table, "finding": f}
 
 
 def _measure(point: _Point, t: Test, rng: np.random.Generator) -> LocalFit:
@@ -668,9 +775,13 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
                        f"could not be tested: {t.reason}")
     if (t.target, t.kind) not in point.found or q > ALPHA:
         a = _Answer(point, t, q, _measure(point, t, rng))
-        if q > ALPHA and _trend_differs(point, t):
-            a.verdict, a.why = _judge(a, rng)
+        a.trends = _trends(point, t) if q > ALPHA else None
+        if a.trends is not None:
             a.changed = True
+            if t.gain > 0 and t.p_value <= 0.5:  # a bend describes it better than any curve
+                a.verdict, a.why = _judge(a, rng)
+            else:
+                a.why = "but a smooth curve without a bend looks like that, too"
         return a
     x = point.running.values[np.isfinite(point.values(t.target))]
     rows, values = np.isfinite(x).sum(), np.unique(x[np.isfinite(x)]).size
@@ -698,7 +809,9 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
     return a
 
 
-def _verdict(points: list[_Point], answers: list[_Answer]) -> tuple[str, str]:
+def _verdict(
+    points: list[_Point], answers: list[_Answer], treatment: str | None,
+) -> tuple[str, str]:
     """The family's status and its reason in words; ``answers`` come clearest first."""
     done = [a for a in answers if a.tested]
     head = done[0] if done else None
@@ -707,27 +820,42 @@ def _verdict(points: list[_Point], answers: list[_Answer]) -> tuple[str, str]:
         more = [a.finding.headline for a in done[1:] if a.verdict == "credible"]
         if more:
             tail = f" Also: {'; '.join(more[:4])}.{tail}"
-        if head.point.policy is None and not head.point.timed:
-            tail = f" No column shows which policy changes there.{tail}"
+        policy = head.point.policy
+        if policy is None and treatment is not None:
+            tail = f" What {treatment} does there could not be tested.{tail}"
+        elif policy is None and not head.point.timed:
+            tail = (" If one of the columns is the policy that changes there, declare it as the "
+                    f"treatment.{tail}")
+        elif policy is not None and policy.at:
+            tail = (f" {policy.column} changes at {policy.at}, not at the named point: name that "
+                    f"value to compare the right rows.{tail}")
         return "credible", head.sentence + tail
-    names = list(dict.fromkeys(a.test.target for a in done))
+
+    def name(a: _Answer) -> str:
+        k = a.test.target
+        return k + " on a log scale" * (a.point.table[k].transform == "log10")
+
+    names = list(dict.fromkeys(name(a) for a in done))
     none = "there is no outcome to test" if not done else (
         f"no outcome clearly changes ({', '.join(names[:5])}"
         f"{f' and {len(names) - 5} more' if len(names) > 5 else ''}: tested for a jump and for a "
         f"bend, smallest corrected p = {min(a.q for a in done):.2g})")
+    calm = [n for n in names if n not in {name(a) for a in done if a.changed}]
+    said = "" if head is None or not head.changed else head.sentence + (
+        f" No clear change in {any_of(calm)}." if calm else "")
     usable = next((p for p in points if p.problem is None and p.policy is not None
-                   and p.policy.kind is not None
-                   and (p.sorting is None or p.sorting.passed is not False)), None)
+                   and p.policy.kind is not None and not p.moved), None)
     if usable is not None:
         first = f"{usable.where} {usable.policy.words}"
-        return "design", (f"{first}. {head.sentence}" if head is not None and head.changed
-                          else f"{first}, but {none}.") + tail
-    if head is not None and head.changed:
-        return head.verdict, head.sentence + tail
+        return "design", (f"{first}. {said}" if said else f"{first}, but {none}.") + tail
+    if said:
+        return head.verdict, said + tail
     if done:
         where = [p for p in points if p.problem is None]
         if any(v.kind == "binary" for v in where[0].table.variables):
             tail = f" A change in one group only would not show here.{tail}"
+        tail = "".join(f" {p.where} {p.policy.words}" + f", but {p.moved}" * bool(p.moved) + "."
+                       for p in where if p.policy) + tail
         return "null", (f"{where[0].where}{''.join(f', {p.words}' for p in where[1:])} "
                         f"{none}.{tail}")
     return "inconclusive", tail.strip()
@@ -754,12 +882,14 @@ def run_kink(
 
     axes = {col for col, _ in named.values()}
     table = typed_table(df, intake, declared, axes)
+    named = as_dated(table, named)
 
     def keys(names) -> list[str]:
         return list(dict.fromkeys(v.key for n in names for v in table.variables
                                   if n in (v.source, *v.aliases) and v.transform != "reported"))
 
-    policy = keys({declared.treatment} - {None, *axes})
+    treatment = None if declared.treatment in axes else declared.treatment
+    policy = keys({treatment} - {None})
     outcomes = outcome_columns(intake, df, declared, exclude=axes)
     targets = [k for k in keys(outcomes) if k not in {*policy, *axes}]
     design = {*axes, declared.unit, table.panel and table.panel.unit}
@@ -777,11 +907,10 @@ def run_kink(
               for key, (col, value) in named.items()]
     for p in points:
         if p.problem is None:
-            x = _raw(p.running)
-            p.rules = {v.key for v in p.table.of_kind("numeric", "binary")
-                       if v.key != p.running.key and _follows(x, _raw(v)) is not None}
+            p.rules = {v.key: rule for v in p.table.of_kind("numeric", "binary")
+                       if v.key != p.running.key for rule in [_rule(p, v)] if rule is not None}
             p.fixed = [k for k in fixed if k not in p.rules]
-            p.policy = _first_stage(p, policy, design, fam_rng)
+            p.policy = _first_stage(p, treatment, design, fam_rng)
             _ask(p, targets, fam_rng)
     asked = [(p, t) for p in points for t in p.tests]
     if not asked and not any(p.problem or p.policy and p.policy.kind for p in points):
@@ -795,7 +924,7 @@ def run_kink(
     answers = sorted((_answer(p, t, float(q), fam_rng) for (p, t), q in zip(asked, pooled)),
                      key=lambda a: (not a.tested, not a.changed, order.index(a.verdict),
                                     a.test.p_value if a.tested else 2.0))
-    status, reason = _verdict(points, answers)
+    status, reason = _verdict(points, answers, treatment)
     if skipped:
         reason += f" Not tested: {'; '.join(skipped.values())}."
 

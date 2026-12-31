@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from natex.data.parse import clock_parts, decimal_year_to_date
+from natex.data.parse import clock_parts, date_in, decimal_year_to_date
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.adoption import (
     Policy,
@@ -274,6 +274,8 @@ def read_setting(
             best = Setting(time, t, units, places, Reading(), [])
     if best is None:
         return None
+    if best.dated and declared.t0 is not None:  # July 2012 may be written as 2012.5
+        declared = replace(declared, t0=date_in(best.t, declared.t0))
     taken = {best.time, *best.units} - set(flags) | set(declared.outcomes) | {best.time}
     levels = {c.name: c.made_from for c in intake.profile.columns if c.made_from}
     taken |= {c for c, source in levels.items() if source in taken}  # "village = v07": a unit

@@ -119,27 +119,39 @@ def function_of(y: np.ndarray, x: np.ndarray) -> str | None:
     return None
 
 
-def schedule(x: np.ndarray, y: np.ndarray, most: int = 4) -> list[float] | None:
-    """Where y, if it is made of a few straight lines along x, changes its slope or its level.
+def straight_lines(
+    x: np.ndarray, y: np.ndarray, *, exact: bool, most: int = 4, short: int = 5,
+) -> tuple[np.ndarray, list[tuple[int, int, float, float]], float] | None:
+    """The straight lines that y is made of along x, with at most ``most`` bends and steps.
 
-    None when y is no such function of x, or a single line (then it is only a copy).
+    Returns the values of x, each line as (first value, end, level at zero, slope), and how far
+    rounding may have moved y. None when y is no such function of x. Every line must hold at
+    ``short`` values or more. Amounts may be off as far as rounding explains, also when x was
+    rounded after y had been computed from it. Not when ``exact``: with one reading per date,
+    a few lines describe every smooth series, population say, within a rounding step.
     """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
-    if x.size < FEW or np.unique(y).size < 5:
+    if x.size < FEW:
+        return None
+    # most columns already fail on 300 rows: they turn round more often than lines and steps can
+    spread, few = float(np.ptp(y)), np.linspace(0, x.size - 1, min(x.size, 300)).astype(int)
+    move = np.diff(y[few[np.argsort(x[few])]])
+    move = move[np.abs(move) > 0.04 * spread]  # by more than rounding explains
+    if np.count_nonzero(np.sign(move[1:]) != np.sign(move[:-1])) > 2 * most:
         return None
     order = np.argsort(x, kind="stable")
     ux, first = np.unique(x[order], return_index=True)
     low, high = (f.reduceat(y[order], first) for f in (np.minimum, np.maximum))
-    round_x, round_y, spread = _step(x), _step(y), float(np.ptp(y))
+    round_x, round_y = _step(x), _step(y)
     uy, m = (low + high) / 2, ux.size
-    if m < 15 or np.abs(high - low).max() > 0.01 * spread:
+    if m < 3 * short or np.abs(high - low).max() > 0.01 * spread:
         return None
-    if round_y > 0.01 * spread:  # whole years since a reform: exact or not at all
+    if exact or round_y > 0.01 * spread:  # whole years since a reform: exact or not at all
         round_x = round_y = 0.0
 
-    def line(i: int, j: int) -> tuple[float, float] | None:
-        """(level at zero, slope) when points i to j - 1 lie on one line, but for rounding."""
+    def line(i: int, j: int) -> tuple[float, float, float] | None:
+        """(level at zero, slope, tolerance) when points i to j - 1 lie on one line."""
         u, v = ux[i:j], uy[i:j]
         d = u - u.mean()
         b = float(d @ v / (d @ d)) if j - i > 1 else 0.0
@@ -147,9 +159,9 @@ def schedule(x: np.ndarray, y: np.ndarray, most: int = 4) -> list[float] | None:
         blur = abs(b) * round_x  # whole years are exact, amounts in cents were rounded
         allowed = 1.1 * (round_y + (blur if blur < 0.005 * spread else 0.0)) + 1e-9 * np.abs(v).max()
         fits = max(np.abs(v - a - b * u).max(), ((high - low)[i:j] / 2).max()) <= allowed
-        return (a, b) if fits else None
+        return (a, b, allowed) if fits else None
 
-    pieces, i = [], 0
+    lines, i = [], 0
     while i < m:
         good, bad = min(i + 2, m), m + 1  # the longest line from here, by bisection
         if line(i, m) is not None:
@@ -157,18 +169,31 @@ def schedule(x: np.ndarray, y: np.ndarray, most: int = 4) -> list[float] | None:
         while bad - good > 1:
             j = (good + bad) // 2
             good, bad = (j, bad) if line(i, j) is not None else (good, j)
-        pieces.append((i, good, line(i, good)))
+        lines.append((i, good, line(i, good)))
         i = good
-        if len(pieces) > most + 1:
+        if len(lines) > most + 1:
             return None
     # a point or two between two lines belong to the corner
-    pieces = [p for p in pieces if p[1] - p[0] >= 5]
-    if len(pieces) < 2 or sum(j - i for i, j, _ in pieces) < 0.95 * m:
+    lines = [p for p in lines if p[1] - p[0] >= short]
+    if sum(j - i for i, j, _ in lines) < 0.95 * m:
         return None
+    return ux, [(i, j, a, b) for i, j, (a, b, _) in lines], max(p[2][2] for p in lines)
+
+
+def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False) -> list[float] | None:
+    """Where y, if it is made of a few straight lines along x, changes its slope or its level.
+
+    None when y is no such function of x, or a single line (then it is only a copy).
+    """
+    found = straight_lines(x, y, exact=exact)
+    if found is None or len(found[1]) < 2 or \
+            np.unique(y[np.isfinite(x) & np.isfinite(y)]).size < 5:
+        return None
+    ux, lines, _ = found
     out = []
-    for (_, end, (a1, b1)), (start, _, (a2, b2)) in zip(pieces, pieces[1:]):
+    for (_, end, a1, b1), (start, _, a2, b2) in zip(lines, lines[1:]):
         corner = (a1 - a2) / (b2 - b1) if b1 != b2 else np.nan
-        near = ux[max(end - 2, 0)] <= corner <= ux[min(start + 1, m - 1)]
+        near = ux[max(end - 2, 0)] <= corner <= ux[min(start + 1, ux.size - 1)]
         out.append(float(corner if near else ux[start]))
     return out
 

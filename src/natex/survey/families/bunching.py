@@ -25,7 +25,14 @@ from natex.estimate.bunching import ExcessMass, excess_mass
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import ALPHA, AUDIT18_CAVEAT, FamilyResult
-from natex.survey.families.kink import exact, in_words, named_points, on_scale, typed_table
+from natex.survey.families.kink import (
+    as_dated,
+    exact,
+    in_words,
+    named_points,
+    on_scale,
+    typed_table,
+)
 from natex.survey.registry import FAMILIES, DeclaredInputs
 from natex.sweep.columns import ColumnTable, Variable, format_number
 from natex.sweep.designs import ROWS, Job, Test, benjamini_hochberg, count_tests
@@ -60,8 +67,9 @@ def _answer(
     if e.reason is not None:
         return ("null" if flat else "inconclusive",
                 f"{name} could not be tested for a pile: {e.reason}{flat}.", None)
-    return "null", (f"No clear pile at {name}: {counted}; p = {e.p_value:.2g}, corrected "
-                    f"{q_pile:.2g}{'; ' + compared if compared else ''}{flat}."), None
+    return "null", (f"No clear pile at {name}: {counted}. Where no rows pile up, some range around "
+                    f"it is as clear as that with p = {e.p_value:.2g}, corrected {q_pile:.2g}"
+                    f"{'; ' + compared if compared else ''}{flat}."), None
 
 
 def run_bunching(
@@ -84,6 +92,7 @@ def run_bunching(
                             reason=f"no usable declared threshold ({'; '.join(skipped.values())})")
 
     typed, within, asked = typed_table(df, intake, declared, columns), declared.bunching_window, []
+    named = as_dated(typed, named)
     diagnostics["caveats"] += [AUDIT18_CAVEAT.format(col=c) for c in columns
                                if typed[c].kind == "time"]
     for col, value in named.values():

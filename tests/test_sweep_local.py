@@ -85,6 +85,17 @@ def test_a_bend_that_cannot_be_measured_has_no_size():
     assert np.isnan([f.estimate, f.se, *f.ci]).all() and f.reason
 
 
+def test_a_side_without_a_trend_has_a_slope_of_zero():
+    """Rounding errors were reported as "from +8.1e-15 per 10 units"."""
+    flat = []
+    for s in range(12):
+        rng = np.random.default_rng(s)
+        x = rng.uniform(0, 100, 1000)
+        f = measure(x, np.maximum(x - 60, 0) + rng.normal(size=1000), 60.0, "kink", rng)
+        flat += [f.left] * (abs(f.left) < 1e-9)
+    assert flat and set(flat) == {0.0}
+
+
 def test_bandwidth_is_wide_for_straight_lines_and_narrow_for_curves():
     x, y = _rd(n=3000)
     xc, yc = _rd(n=3000, curve=40.0)

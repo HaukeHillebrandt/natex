@@ -34,6 +34,32 @@ def test_a_piecewise_linear_function_gives_its_bends_and_steps():
     assert schedule(year, np.round(800 * 1.03 ** (year - 1950), 1)) is None  # growth
 
 
+def test_a_smooth_series_with_few_digits_is_no_schedule_of_the_calendar():
+    """Population in millions with two decimals, whose growth ends in 2000: two lines describe it
+    within a rounding step. So it was a policy that bends then, and was never tested."""
+    year = np.arange(1980, 2021)
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        people = 5.12 + np.cumsum(0.06 - 0.08 * (year >= 2000) + rng.normal(0, 0.003, 41))
+        df = pd.DataFrame({"year": year, "population": people.round(2),
+                           "allowance": 10 * np.maximum(year - 2000, 0), "gdp": rng.normal(size=41)})
+        rel = relations(build_table(df))
+        assert set(rel.rules) == {("year", "allowance")} and not rel.linked("year", "population")
+
+
+@pytest.mark.parametrize("every", ["MS", "ME", "QS", "D"])
+def test_a_fee_that_rises_every_month_is_a_rule_of_the_date(every):
+    """Months are of unequal length, so along the date it does not rise in a straight line."""
+    date, count = pd.date_range("2011-03-01", periods=80, freq=every), np.arange(80)
+    df = pd.DataFrame({"date": date, "fee": 20 + 2.5 * np.maximum(count - 33, 0),
+                       "visits": np.random.default_rng(0).normal(100, 5, 80)})
+    table = build_table(df)
+    rel, x = relations(table), table["date"].values
+    assert set(rel.rules) == {("date", "fee")}
+    (bend,) = rel.rules[("date", "fee")]
+    assert x[32] < bend <= x[33] + 1e-9
+
+
 def test_the_cap_of_a_logarithm_is_a_rule_too():
     """log(min(deaths, 250)) bends at 250 along deaths, because somebody computed it so."""
     rng = np.random.default_rng(1)

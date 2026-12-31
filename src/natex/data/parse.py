@@ -207,6 +207,44 @@ def decimal_year_to_date(x: float) -> pd.Timestamp:
     return first + pd.Timedelta(days=round(day))
 
 
+def date_in(x: np.ndarray, date: float) -> float:
+    """A date that somebody names, as it stands among the dates ``x`` of a table.
+
+    In a table of months or longer periods a month begins with its own reading. July 2012 is
+    2012.5 to whoever writes it as a number, but 1 July is 2012.4973: taken literally, the
+    reading of July would lie before July. All other dates stay as they are.
+    """
+    seen = np.unique(x[np.isfinite(x)])
+    if seen.size < 2 or np.median(np.diff(seen)) < 0.05 or not seen[0] < date < seen[-1] + 0.02:
+        return date
+    day = decimal_year_to_date(date)
+    if day.day > 4:
+        return date
+    first = float(dates_to_decimal_years(pd.Series([day.replace(day=1)]))[0])
+    start = min(first, day.year + (day.month - 1) / 12) - 5e-4  # February may be 2005.083
+    inside = seen[(seen >= start) & (seen < date)]
+    return float(inside[0]) if inside.size else date
+
+
+def even_dates(x: np.ndarray) -> np.ndarray:
+    """Dates without gaps in ``x`` (decimal years) on an even scale, in years as well.
+
+    A fee that rises by 10 every month does not rise evenly along decimal years, because February
+    is short and some years have a day more. Months count if no two dates share one, else days.
+    """
+    seen, at = np.unique(x, return_inverse=True)
+    if seen.size <= 12 * (seen[-1] - seen[0]) + 2:
+        days = [decimal_year_to_date(date) for date in seen]
+        for months in ([12 * day.year + day.month - 1 for day in days],
+                       np.round(12 * seen)):  # 2012.08 is 30 January, and means February
+            if np.all(np.diff(months) > 0):
+                return np.asarray(months)[at] / 12
+    year = np.floor(x).astype(int)
+    first, after = ((year - start).astype("datetime64[Y]").astype("datetime64[D]").astype(float)
+                    for start in (1970, 1969))
+    return (first + (x - year) * (after - first)) / 365.2425
+
+
 def _words(name: str) -> list[str]:
     """The words of a column name in lower case: "timeToTreat" and "timetotreat" are three."""
     words = []

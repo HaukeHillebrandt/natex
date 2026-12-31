@@ -136,12 +136,22 @@ def test_thresholds_enable_bunching():
 
 def test_min_rows_gate():
     # did: ten units seen twice, five of them treated, can be re-assigned in 252 ways
-    floors = {"rdd": 100, "did": 20, "kink": 60, "iv": 80, "sc": 40, "bunching": 60, "dee": 200}
+    floors = {"rdd": 100, "did": 20, "kink": 20, "iv": 80, "sc": 40, "bunching": 60, "dee": 200}
     verdicts = heuristic_applicability(profile(_cross_section(n=16)), None, DeclaredInputs())
     for family, floor in floors.items():
         assert verdicts[family].status == "inapplicable", family
         assert f"at least {floor} rows" in verdicts[family].reason, family
         assert "min_rows" in verdicts[family].unmet, family
+
+
+def test_a_reform_in_forty_years_of_one_country_is_tested():
+    """One row per year is a short table, but nothing else is wrong with it: a level that shifts
+    by five standard deviations in the year of the reform was "skipped: needs 60 rows"."""
+    year = np.arange(1980, 2020)
+    df = pd.DataFrame({"year": year, "deaths": 20 - 0.1 * (year - 1980) - 5.0 * (year >= 2000)
+                       + np.random.default_rng(3).normal(size=40)})
+    verdict = heuristic_applicability(profile(df), None, DeclaredInputs(cutoffs={"year": 2000}))
+    assert verdict["kink"].status == "applicable", verdict["kink"].reason
 
 
 def test_dee_needs_an_outcome_and_no_extra_package():

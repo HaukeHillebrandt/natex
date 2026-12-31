@@ -83,14 +83,10 @@ NAMED = {
 }
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
-# A curve bends everywhere a little. At 19 in 20 other points the trend may change by this share
-# of a bend at most, and by less where it turns round, as the top of every smooth hump is its
-# sharpest point. Of smooth curves tested at their sharpest point 1 in 1,000 passes (1 in 35 with
-# one third for all). Clear bends pass in 97 of 100 cases, clear turns in 75
-ELSEWHERE, TURNING = 1 / 3, 1 / 5
-# Where a policy bends nobody picked the place by looking at the outcome. Curves that have nothing
-# to do with it are rarely sharpest there: of these 1 in 60 passes at one half, of bends 2 in 3
-KNOWN = 1 / 2
+# A curve bends everywhere a little. At 19 in 20 other points the trend may change by half of a
+# bend at most, and by a fifth where a rise turns into a fall or the reverse: the top of every
+# smooth hump is its sharpest point. Of 3,900 smooth curves tested at their sharpest point 11 pass
+ELSEWHERE, TURNING = 1 / 2, 1 / 5
 
 
 @dataclass(frozen=True)
@@ -460,10 +456,13 @@ def _placebo(p: float, k: int, what: str, best: float) -> Check:
 
 
 def most_elsewhere(fit: LocalFit | Effect, rule: bool = False) -> float:
-    """How much the trend may change at other points, as a share of this bend."""
+    """How much the trend may change at other points, as a share of this bend.
+
+    Where a ``rule`` bends nobody chose the place because an outcome has its top there.
+    """
     flatter = min(abs(fit.left), abs(fit.right))
     turns = fit.left * fit.right < 0 and flatter > 0.15 * abs(fit.estimate)  # neither side is flat
-    return KNOWN if rule else TURNING if turns else ELSEWHERE
+    return TURNING if turns and not rule else ELSEWHERE
 
 
 def _bends_most(fake: Placebo, what: str, most: float) -> Check:

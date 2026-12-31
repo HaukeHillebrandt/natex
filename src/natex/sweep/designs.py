@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.data.parse import name_words
+from natex.data.parse import even_dates, name_words
 from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
     LR_CRIT_95,
@@ -132,12 +132,39 @@ class Relations:
 
 
 def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
-    """Positions where y changes along x, when y is a step function of x."""
+    """Positions where y changes along x, when y is a step function of x.
+
+    Three deaths among a thousand incomes are none: sorted by income they come and go six times,
+    as in any other order. Steps change y less than half as often as rows in any order would.
+    """
     order = np.lexsort((y, x))
     xs, ys = x[order], y[order]
     change = np.flatnonzero(ys[1:] != ys[:-1]) + 1
     tied = xs[change] == xs[change - 1]
-    return None if tied.any() or change.size > 0.2 * x.size else xs[change]
+    count = np.unique(y, return_counts=True)[1]
+    in_any_order = x.size - float(count @ count) / max(x.size, 1)
+    most = min(0.2 * x.size, max(1.0, 0.5 * in_any_order))
+    return None if tied.any() or change.size > most else xs[change]
+
+
+def in_classes(x: np.ndarray, y: np.ndarray) -> bool:
+    """Is y the variable x itself, cut into four classes or more?
+
+    An age by decades, the fifth of all incomes, the lower limits of brackets. The steps between
+    classes are all of one size, or every value lies within its own class.
+    """
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    steps = _steps(x, y)
+    if steps is None or steps.size < 3:
+        return False
+    order = np.argsort(x)
+    x, y = x[order], y[order]
+    first = np.searchsorted(x, steps)  # the first row of every class but the lowest
+    value = y[np.r_[0, first]]
+    size = np.diff(value)
+    return bool(np.allclose(size, size[0]) or
+                np.all(value[1:] >= x[first - 1]) and np.all(value[:-1] <= x[first]))
 
 
 def _recurring(table: ColumnTable, v: Variable) -> bool:
@@ -176,6 +203,8 @@ def relations(table: ColumnTable) -> Relations:
     """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
     rel = Relations(apart=_alternatives(table))
     axes = table.of_kind("time", "numeric")
+    ranks = {v.key: _ranks(v.values) for v in table.variables
+             if v.kind != "binary" and np.isfinite(v.values).all()}
     for a in axes:
         for b in table.variables:
             if a is b or a.source == b.source:
@@ -185,25 +214,35 @@ def relations(table: ColumnTable) -> Relations:
             if n < 20:
                 continue
             x, y = a.values[ok], b.values[ok]
+            levels = np.unique(y).size
+            if levels < 2 or x.min() == x.max():
+                continue
+            if a.kind == b.kind == "numeric" and levels <= 0.2 * n and \
+                    table.series in (None, a.key) and in_classes(raw(a), raw(b)):
+                rel.same.add((a.key, b.key))
+                continue
             if b.kind != "binary":
-                xr, yr = _ranks(x), _ranks(y)
+                xr, yr = (ranks[v.key] if n == table.n else _ranks(v.values[ok]) for v in (a, b))
                 if np.corrcoef(xr, yr)[0, 1] ** 2 > 0.99999:
                     rel.same.add((a.key, b.key))
                     continue
                 if b.kind == "numeric" and (b.key, a.key) not in rel.rules and \
                         table.series in (None, a.key):
                     u, v = raw(a)[ok], raw(b)[ok]
-                    bends = schedule(u, v)
+                    exact = a.kind == "time" or table.series is not None
+                    even = even_dates(u) if a.transform == "date" else u
+                    bends = schedule(even, v, exact=exact)
+                    if bends is not None:
+                        bends = np.interp(bends, np.sort(even), np.sort(u)).tolist()
                     if bends is None and u.min() > 0:  # the log of an amount with a cap
-                        bends = schedule(np.log(u), v)
+                        bends = schedule(np.log(u), v, exact=exact)
                         bends = None if bends is None else [float(np.exp(c)) for c in bends]
                     if bends is not None:
                         rel.rules[(a.key, b.key)] = [float(np.log10(c)) if a.transform == "log10"
                                                      else c for c in bends]
                         rel.schedules.add((a.key, b.key))
                         continue
-            levels = np.unique(y).size
-            if levels < 2 or levels > 0.2 * n:
+            if levels > 0.2 * n:
                 continue
             steps = _steps(x, y)
             if steps is None:

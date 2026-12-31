@@ -157,6 +157,18 @@ def test_a_trend_that_changes_at_one_point_is_a_bend():
     assert "at 95% of" in found[0].checks[0].detail
 
 
+@pytest.mark.parametrize("timed, curve, noise", [
+    (False, lambda u: 2 * u + 6 * np.clip(u - 0.5, 0, None), 1.0),
+    (True, lambda u: 6 * u - 5 * np.clip(u - 0.5, 0, None), 0.3),
+], ids=["steeper", "slower"])
+def test_a_bend_that_keeps_its_direction_need_not_be_glaring(timed, curve, noise):
+    """Every smooth hump is sharpest at its top, but few curves that only rise have one such
+    point. As long as all of them had to be three times as sharp there as elsewhere, 8 in 10 of
+    these bends stayed open."""
+    found = list(_bends(curve, noise, timed=timed))
+    assert sum(f.checks[0].passed is True for f in found) >= 5
+
+
 @pytest.mark.parametrize("halves", [False, True])
 def test_outcomes_that_share_a_hump_do_not_bend_at_its_top(halves):
     """A trend that turns round needs more than one that only gets steeper. As long as it did not,
@@ -176,13 +188,13 @@ def test_outcomes_that_share_a_hump_do_not_bend_at_its_top(halves):
     assert passed <= 1
 
 
-def test_only_a_rule_at_that_point_makes_it_easier_for_a_bend_to_count():
+def test_only_a_rule_at_that_point_makes_it_easier_for_a_turn_to_count():
     """Another outcome that bends there is none: the humps of two outcomes often share a top."""
     asked = []
     for seed in range(12):
         rng = np.random.default_rng(seed)
         x = rng.uniform(0, 100, 1000)
-        df = pd.DataFrame({"x": x, "y": 0.1 * np.maximum(x - 60, 0) + rng.normal(0, 1.5, 1000),
+        df = pd.DataFrame({"x": x, "y": 0.05 * np.abs(x - 60) + rng.normal(0, 1.5, 1000),
                            "other": rng.normal(size=1000)})
         t, test, _ = _find(df, design="rd", target="y", kind="kink", running="x", seed=seed)
         asked.append([examine(t, replace(test, label=label), np.random.default_rng(0), rule=rule)

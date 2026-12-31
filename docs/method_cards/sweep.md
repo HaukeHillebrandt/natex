@@ -25,15 +25,16 @@ smaller effect becomes visible. All other columns are still tested at the place 
 ## What is asked
 
 `columns` turns every column into variables that can be compared: dates into decimal years,
-"$1,200" into numbers, skewed positive numbers into logarithms, categories and lists in cells
-into one yes/no variable per frequent level, and gaps into "is reported". Dates are read as
-spreadsheets and statistics packages write them (2023Q2, 2010/11, May-23, 196407, days since
-1960), in one column or in several (`year`, `month`). Numbers that only name things, such as a
-district code or a brand number, become categories. A comma means the same in every column: next
-to a price of 0,072 a sugar content of 2,000 is two grams, not two thousand. A table with one
-column per year is turned into one row per year first; with `--units state` so is a table with
-one column per state. Columns that cannot be used (free text, constants, row numbers) are listed
-with the reason. `designs.plan` then writes down every question:
+"$1,200" into numbers, skewed positive numbers into logarithms (in a single series only if it
+scatters more where it is higher), categories and lists in cells into one yes/no variable per
+frequent level, and gaps into "is reported". Dates are read as spreadsheets and statistics
+packages write them (2023Q2, 2010/11, May-23, 196407, days since 1960), in one column or in
+several (`year`, `month`). Numbers that only name things, such as a district code or a brand
+number, become categories. A comma means the same in every column: next to a price of 0,072 a
+sugar content of 2,000 is two grams, not two thousand. A table with one column per year is
+turned into one row per year first; with `--units state` so is a table with one column per
+state. Columns that cannot be used (free text, constants, row numbers) are listed with the
+reason. `designs.plan` then writes down every question:
 
 | Design | Question | Compared with |
 |---|---|---|
@@ -92,7 +93,10 @@ has to be paid for the search. They are tested as a family of their own:
 - *named in advance* with `--at`;
 - *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
   a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
-  where a kink design looks;
+  where a kink design looks. Along time it must fit to the last digit, because a few lines
+  describe any smooth series, population say, once it is rounded; all months count as equally
+  long there. Four classes of a variable or more (an age by decades, the fifths of all incomes)
+  are the variable itself, not a rule;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
@@ -175,7 +179,7 @@ policies are corrected as families of their own.
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
 | window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
-| placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over a third of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough | all |
+| placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting | `did` |
 | held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did` |
@@ -209,26 +213,28 @@ And a break in one group must be larger than the breaks of the other groups at t
 
 What the comparison of a bend with the other points achieves was measured where it matters most,
 with the point at the sharpest place of a smooth curve: 156 settings with humps, waves, growth and
-saturation, in 1,000 rows or 120 months. Of 3,900 tables 4 pass, at most 1 in 25 in any setting.
-Bends pass when they are clear. If a straight line misses them with a t-value of 40, 95 to 100 in
-100 pass, with 20 it is 52 to 71, and with 10 there are 4 to 17. Turns, where a rise becomes a
-fall, need more: 67 to 85 in 100 pass at 40, and 11 to 21 at 20. Close to an end of the data there
-is little to compare with on one side: in the outer fifth of 1,000 rows 68 to 93 in 100 bends pass
-at 40, but only 3 to 17 at 20.
+saturation, in 1,000 rows or 120 months. Of 3,900 tables 11 pass, 5 of them among 25 with
+exponential growth over the months; of 2,880 more tables of such growth, tested at late points, 12
+pass. The start of an S-curve is the hardest case when the data end before it levels off: 8 to 18
+in 100 pass. Bends pass when they are clear. If a straight line misses them with a t-value of 40,
+97 to 100 in 100 pass, with 20 it is 79 to 89, and with 10 there are 29 to 44. Turns, where a rise
+becomes a fall, need more: 67 to 85 in 100 pass at 40, and 11 to 21 at 20. Close to an end of the
+data there is little to compare with on one side: in the outer sixth of 1,000 rows nearly all
+bends pass at 40, but only 35 to 47 in 100 at 20.
 
 Sizes and intervals of jumps come from local linear fits next to the cutoff with a triangular kernel
 and robust standard errors (HC3, binomial for shares; the side with fewer rows gives the degrees of
-freedom), for `did` from the gap between the groups.
-Two straight lines measure a bend badly: a curve too weak to notice moves their slopes by more than
-their own error, and where the background was curved their interval held the true bend in 3 to 65 of
-100 cases. The size of a bend comes from the smooth curve with a bend that describes the data best,
-and its interval holds every size that leaves an ordinary smooth curve once it is taken out. It held
-the truth in 96 of 100 cases over 24 settings, 76 in the worst (shares on a curved background).
-Clustering on the values of x, a common remedy where they repeat, gave intervals that missed the
-truth in up to half of all cases with a dozen values (as Kolesár and Rothe 2018 warn); these miss it
-in 2 to 8 of 100. They are measured on the data that located the break, so just above the detection
-limit they are too large on average. `held_out_effect` in `findings.json` is the size in halves of
-the data that were not used to find it.
+freedom), for `did` from the gap between the groups. Two straight lines measure a bend badly: a
+curve too weak to notice moves their slopes by more than their own error, and where the background
+was curved their interval held the true bend in 3 to 65 of 100 cases. The size of a bend comes from
+the smooth curve with a bend that describes the data best, and its interval holds every size that
+leaves an ordinary smooth curve once it is taken out. It held the truth in 96 of 100 cases over 24
+settings, 76 in the worst (shares on a curved background). Clustering on the values of x, a common
+remedy where they repeat, gave intervals that missed the truth in up to half of all cases with a
+dozen values (as Kolesár and Rothe 2018 warn); these miss it in 2 to 8 of 100. They are measured on
+the data that located the break, so just above the detection limit they are too large on average.
+`held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
+it.
 
 ## How often it errs
 
@@ -239,14 +245,14 @@ one, planted at a place the search is not told.
 | Tables | Contain | Tables | Questions each | With a reported finding | With a strong one | Planted break found | and leads the report |
 |---|---|---|---|---|---|---|---|
 | survey | 1,200 people, curved relations | 60 | 88 | 0% | 0% | – | – |
-| records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 88 | 3% | 0% | – | – |
+| records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 88 | 2% | 0% | – | – |
 | panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 146 | 8% | 0% | – | – |
 | series | 5 monthly series over 8 years, one a random walk | 60 | 10 | 2% | 0% | – | – |
 | growing field | 900 dated rows, exponential growth, values that go missing | 60 | 113 | 0% | 0% | – | – |
 | score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 172 | 93% | 0% | 82% | 82% |
 | new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 100 | 97% | 0% | 97% | 97% |
 | new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
-| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 77% | 93% | 92% |
+| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 78% | 93% | 92% |
 | threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
 
 What follows from these numbers:

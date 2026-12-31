@@ -284,16 +284,16 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "you name for a jump in its level and for a bend in its trend, allows for a curved "
             "background, and corrects for all these tests. A change is credible only if it sits "
             "at the named point and not at a clearer break elsewhere, if rows do not pile up on "
-            "one side, if no column that is not an outcome changes there too, and if a bend along "
-            "time is abrupt and not part of a smooth curve. It tests points you know; natex sweep "
-            "searches for unknown ones."
+            "one side, if no column that is not an outcome changes there too, and if a bend stands "
+            "out from the rest of the curve. It tests points you know; natex sweep searches for "
+            "unknown ones."
         ),
         caveat=(
             "Anything else that changes at the same point looks the same. Along time this is a "
             "comparison of before and after: other events at that date cannot be told apart from "
             "the policy."
         ),
-        requirements=(_req_min_rows(60), _REQ_NUMERIC_FORCING, _REQ_DECLARED_CUTOFF),
+        requirements=(_req_min_rows(20), _REQ_NUMERIC_FORCING, _REQ_DECLARED_CUTOFF),
     ),
     MethodFamily(
         name="iv",
@@ -344,8 +344,8 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "round. It also tests whether the number of rows jumps there, higher all along on one "
             "side than on the other. A credible verdict means that more rows sit at the threshold "
             "than these comparisons explain, after a correction for all thresholds. It tests "
-            "thresholds you know; natex sweep searches all positions for jumps in the number of "
-            "rows."
+            "thresholds you know; natex sweep tries all round values and looks for jumps in the "
+            "number of rows everywhere."
         ),
         caveat=(
             "Bunching shows that people respond to the threshold. It measures no effect on "
