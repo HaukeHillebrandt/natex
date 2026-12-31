@@ -19,7 +19,10 @@ _WHOLE = np.repeat(np.arange(1001.0, 1301.0, 3), 4)
     "firm_id", "id_person", "PatientID", "state", "County", "zip code", "industry_code",
     "home_zip", "store", "judge", "participant 1", "permno", "studyid", "distid", "hhid", "pid",
     "countyfips", "statefip", "personnr", "bcode", "puma", "geoid", "birth_state", "sales_region",
-    "traffic_zone", "area_code", "occupation", "industry", "race", "blood_type", "age_group"])
+    "traffic_zone", "area_code", "occupation", "industry", "race", "blood_type", "age_group",
+    "iso3n", "iso_num", "isonum", "gwno", "commune", "canton", "parish", "airline", "carrier",
+    "hotel", "metarea", "icpsr", "upc", "npi", "seqn", "psu", "strata", "block", "diagnosis",
+    "village_no", "store_nr", "subj"])
 def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
     assert is_code(name, _WHOLE)
 
@@ -32,7 +35,8 @@ def test_whole_numbers_under_the_name_of_a_thing_are_codes(name):
     # the thing comes last, and a measurement first
     "income_household", "distance_school", "population_city", "size_firm", "employees_firm",
     "age_patient", "beds_hospital", "score_team", "mean wage worker", "n_school", "votes_district",
-    "num_firm", "n_group", "number_store"])
+    "num_firm", "n_group", "number_store", "size_farm", "block_size", "hotel_price", "airports",
+    "isolation", "no_schools", "employees_no"])
 def test_measurements_are_not_codes(name):
     assert not is_code(name, _WHOLE)
     assert not is_code("firm_id", _WHOLE + 0.5)

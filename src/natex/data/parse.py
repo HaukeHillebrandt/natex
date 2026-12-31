@@ -68,23 +68,27 @@ _ONE_WORD = {"weekday", "weekdays", "weekend", "weekends", "daytime", "today", "
 _SPELLED = {"mon": "month", "mo": "month", "wk": "week", "count": "number"}  # inside such words
 ID_WORDS = {"id", "ids", "uuid", "index", "idx", "key", "url", "link", "links", "doi", "unnamed"}
 # Whole numbers under these words tell things apart: person_id, zip code, state.
-_ID = {"id", "ids", "uuid"}
+_ID = {"id", "ids", "uuid", "iso"}  # and iso3n, the number of a country
 _CODE = {
     "code", "codes", "url", "link", "links", "doi", "isbn", "fips", "zip", "zipcode", "postcode",
     "msa", "sic", "naics", "permno", "gvkey", "cusip", "puma", "cbsa", "geoid", "cik", "isin",
+    "isonum", "gwno", "icpsr", "npi", "upc", "seqn", "psu",
 }
 _THING = {
     "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
     "village", "zone", "station", "tract", "precinct", "firm", "company", "store", "shop", "plant",
     "school", "hospital", "clinic", "bank", "branch", "site", "household", "person", "individual",
-    "patient", "participant", "respondent", "subject", "student", "pupil", "teacher", "judge",
+    "patient", "participant", "respondent", "subject", "subj", "student", "pupil", "teacher", "judge",
+    "commune", "canton", "prefecture", "parish", "borough", "metarea", "farm", "hotel", "restaurant",
+    "airport", "airline", "carrier", "provider", "establishment", "facility",
     "officer", "user", "customer", "client", "worker", "employee", "player", "team", "product",
     "brand", "sku", "unit", "entity",
 }
 _KIND = {
     "group", "category", "cat", "type", "kind", "race", "ethnicity", "religion", "nationality",
     "occupation", "occ", "industry", "ind", "sector", "department", "dept", "ward", "division",
-    "classroom", "neighborhood", "neighbourhood", "cluster", "stratum",
+    "classroom", "neighborhood", "neighbourhood", "cluster", "stratum", "strata", "block",
+    "diagnosis",
 }
 # What is measured stays a number when a thing or a time follows: income household, age month.
 _HOW_MANY = {"n", "num", "number", "count"}
@@ -717,6 +721,8 @@ def is_code(name: str, x: np.ndarray) -> bool:
         return False
     if _time_words(name) is not None and is_calendar_counter(name, v):
         return False
+    if len(words) > 1 and words[-1] in {"no", "nr"} and words[-2] in _THING:  # village_no
+        return True
     if _ID & set(words) or words[-1] in _CODE | _KIND:
         return True
     if words[-1] in _THING:
