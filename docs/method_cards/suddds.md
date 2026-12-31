@@ -425,8 +425,9 @@ to visit by .3 of what a single shop does, and .43 at .6. Now p is ≤ .05 in no
 with four visits and in .03 to .07 with eight (40 each). An effect of 1.5 times a shop's own noise
 is found in 14 of 30 and 36 of 40. If the second state gets the law as well, only the time before
 that is compared, and a caveat says so. A few shops that differ from their state change nothing. A
-column that only says who was treated (`treated`, "drug", "placebo", or the declared treatment)
-names no places: then every patient counts.
+column that only says who was treated (`treated`, or up to five values such as "drug", "high dose"
+and "placebo", or the declared treatment) names no places: then every patient counts, and patients
+are compared across the arms of the trial.
 
 ### 4. Without any recorded policy
 

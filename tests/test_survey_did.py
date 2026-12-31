@@ -233,6 +233,22 @@ def test_two_arms_are_not_two_places():
     assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (20, 40)
 
 
+def test_the_arms_of_a_trial_are_compared_with_each_other():
+    """One patient in ten does not do what the arm says. Compared inside each arm, the few who
+    refused would stand for the control group."""
+    rng, (patient, week) = np.random.default_rng(2), (x.ravel() for x in np.indices((120, 8)))
+    arm = np.array(["control", "leaflet", "phone call"])[patient % 3]
+    other = (rng.random(120) < 0.1)[patient]
+    d = pd.DataFrame({"patient": [f"p{i:03d}" for i in patient], "week": 1 + week, "arm": arm,
+                      "exercises": (((arm != "control") != other) & (week >= 4)).astype(int)})
+    d["pressure"] = 130 - 3.0 * d["exercises"] + rng.normal(0, 8, 120)[patient] + rng.normal(
+        0, 2, len(d))
+    r = run_family(d, "did")
+    k = r.key_numbers
+    assert r.status == "credible" and k["ci_low"] < -3.0 < k["ci_high"], r.reason
+    assert k["n_treated"] + k["n_control"] == 120 and "same arm" not in str(r.diagnostics["caveats"])
+
+
 def test_states_in_two_years_are_enough_for_a_test():
     """24 states before and after a law are 48 rows: the re-assignments decide, not the rows."""
     d = panel()[["state", "year", "law", "wage"]]

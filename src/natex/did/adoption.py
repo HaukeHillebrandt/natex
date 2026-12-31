@@ -760,11 +760,11 @@ def _names_a_treatment(column: str) -> bool:
 
 
 def _names_arms(x: pd.Series) -> bool:
-    """Does a column of two values only say who was treated, unlike New Jersey and Pennsylvania?"""
-    words = name_words(" ".join(map(str, x.dropna().unique())))
-    return _names_a_treatment(x.name) or any(
+    """Do the few values of a column only say who was treated, unlike New Jersey and Pennsylvania?"""
+    values = x.dropna().unique()
+    return len(values) <= 5 and (_names_a_treatment(x.name) or any(
         w.startswith((*_TREATED, "control", "placebo", "compar", "untreat", "unexpos"))
-        for w in words)
+        for w in name_words(" ".join(map(str, values)))))
 
 
 def read_policies(
@@ -1024,7 +1024,7 @@ def read_policies(
                              guessed=two_waves and c not in treated) and s in dates:
                 out.roles[s] = f"gives the date for {c}"
     # whatever else happens to a state looks like a law that most of its counties have
-    groups = {u: ids[u] for u in order if ids[u].max() > 1 or not _names_arms(df[u])}
+    groups = {u: ids[u] for u in order if not _names_arms(df[u])}
     groups |= {c: np.nan_to_num(x, nan=-1).astype(int) for c, x in fixed.items()
                if c not in treated}
 
