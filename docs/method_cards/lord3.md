@@ -116,7 +116,7 @@ corrected for the search inside one configuration, `p_corrected` for the whole t
 |---|---|---|
 | Is it a cutoff at all? | a smooth curve describes it as well, or the treatment jump is below √10 = 3.2 times its error: `inconclusive` | |
 | Did rows choose their side? (`row_jump`) | the number of rows changes at the cutoff for good, or rows next to it moved across, by possibly more than 25%: `null` | a doubling would have been missed, or guessed values pile up at a few round numbers |
-| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 60 rows; or, for a rule in several columns, two bell-shaped groups with the same averages and spreads could be sorted without exception, too (in more than 5% of 99 drawn tables): `inconclusive`, with the advice to declare it | |
+| Is the running variable a result of the treatment? Asked only when nobody declared it as older. | nothing shows that rows are at least half as common at the cutoff as on both sides of it, so that these may be two groups pushed apart; or the number of rows fits such a shift; or there are fewer than 60 rows; or, for a rule in several columns, two bell-shaped groups with the same averages and spreads in all columns that were searched together could be sorted without exception, too (in more than 5% of 99 drawn tables): `inconclusive`, with the advice to declare it | |
 | Are the two sides alike otherwise? | a column declared as fixed before the treatment jumps (Holm-corrected; the shares of a text column are tested together): `null` | nothing declared, or nothing testable |
 
 "Cannot tell" neither helps nor harms; it is listed under the caveats. All of these can
@@ -153,7 +153,7 @@ Simulated tables with fixed seeds; "usable" is `credible` or `design`.
 | Tables of 600 rows without any cutoff | Called usable |
 |---|---|
 | coin flips and unrelated numbers (also with 150 rows) | 1 of 180 |
-| treatment and illness that become likelier with age, trends in all other columns | 11 of 200 |
+| treatment and illness that become likelier with age, trends in all other columns | 5 of 120 |
 | guessed ages, rounded incomes | 2 of 120 |
 | patients of 40 clinics that differ in how often they treat, or treated by whole clinics | 1 of 120 |
 | every row two or three times; households in villages and pupils in schools, with and without their names | 4 of 360 |

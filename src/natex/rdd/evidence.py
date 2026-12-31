@@ -311,20 +311,22 @@ def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
              else round_number_in(float(lo + 1e-12 * abs(lo)), float(hi)))
         return f"{v.key} = {format_number(c)}", c, (float(low), float(high))
     nan = float("nan")
-    main = int(np.abs(b.normal).argmax())
-    at = [f"{v.key} = {v.show(z)}" for v, z in zip(b.running, b.center, strict=True)]
-    rest = [i for i in range(len(at)) if i != main]
-    if abs(b.normal[main]) > 0.97:
-        return f"{at[main]}, near {_list([at[i] for i in rest])}", nan, (nan, nan)
-    names = [f"log10({v.key})" if v.transform == "log10" else v.key for v in b.running]
-    weight = b.normal / b.scale / (b.normal[main] / b.scale[main])
-    size = [format_number(abs(w)) for w in weight]
-    line = names[main] + "".join(
-        f" {'+' if weight[i] > 0 else '-'} {'' if size[i] == '1' else size[i] + ' x '}{names[i]}"
-        for i in rest if abs(b.normal[i]) > 0.1)
-    total = format_number(float(sum(weight[i] * b.center[i] for i in (main, *rest)
-                                    if i == main or abs(b.normal[i]) > 0.1)))
-    return f"{line} = {total}, near {_list(at)}", nan, (nan, nan)
+    order = np.argsort(-np.abs(b.normal), kind="stable")  # what matters most comes first
+    at = [f"{b.running[i].key} = {b.running[i].show(b.center[i])}" for i in order]
+    if abs(b.normal[order[0]]) > 0.97:
+        return f"{at[0]}, near {_list(at[1:])}", nan, (nan, nan)
+    weight = b.normal / b.scale / (b.normal / b.scale)[order[0]]
+    terms = order[np.abs(b.normal[order]) > 0.1]
+    shown = terms if terms.size <= 4 else terms[:3]
+    line = ""
+    for i in shown:
+        v, size = b.running[i], format_number(abs(weight[i]))
+        line += (f" {'+' if weight[i] > 0 else '-'} {'' if size == '1' else size + ' x '}"
+                 + (f"log10({v.key})" if v.transform == "log10" else v.key))
+    if shown.size < terms.size:
+        line += f" and {terms.size - shown.size} smaller terms"
+    total = format_number(float((weight * b.center)[terms].sum()))
+    return f"{line.removeprefix(' + ')} = {total}, near {_list(at)}", nan, (nan, nan)
 
 
 def _level(d: Design, value: float) -> str:

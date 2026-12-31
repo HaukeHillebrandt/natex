@@ -1,5 +1,6 @@
 """The parts of the discontinuity search, each on data whose truth is known."""
 
+import re
 from math import comb
 
 import numpy as np
@@ -270,6 +271,20 @@ def test_an_oblique_boundary_needs_the_search_over_pairs():
         assert np.abs(best.normal).min() > 0.5  # it crosses both variables
         where, cutoff, _ = place(best)
         assert np.isnan(cutoff) and where.startswith(("a + ", "b + "))
+
+
+def test_a_boundary_in_many_columns_is_told_in_a_short_sentence():
+    """It listed every term, and the values of the first columns of the file instead of those
+    that matter most."""
+    rng = np.random.default_rng(0)
+    z = rng.uniform(0, 100, (600, 8))
+    t = (z @ np.arange(8, 0, -1) >= 1800).astype(float)
+    columns = [numeric(name, values) for name, values in zip("hgfedcba", z.T[::-1], strict=True)]
+    where, _, _ = place(search_across(columns, t, None, rng).tests[0])
+    assert re.fullmatch(r"a \+ [\d.]+ x b \+ [\d.]+ x c and [45] smaller terms = [\d.]+, "
+                        r"near a = [\d.]+, b = [\d.]+, c = [\d.]+ and 5 more", where), where
+    total, start = (float(re.search(p, where)[1]) for p in (r"terms = ([\d.]+)", r"near a = ([\d.]+)"))
+    assert abs(total - 225) < 25 and 0 < start < 100  # 1800 divided by the weight of a
 
 
 def test_a_steep_climb_between_two_levels_is_no_cutoff():
