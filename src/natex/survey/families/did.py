@@ -361,9 +361,9 @@ def separated(
             column, n = p.shared
             own = int(np.isfinite(p.dates(pd.factorize(df[p.unit])[0], t)).sum())
             caveats.append(
-                f"{p.name} starts at the same time in all treated {p.unit} values that share a "
-                f"value of {column}. These are {n} decisions, not {own}, and p-values that count "
-                f"every {p.unit} by itself may be too small")
+                f"{p.name}: the {own} treated {p.unit} values share {n} value{'s' * (n > 1)} of "
+                f"{column}. Whatever else happened there would look the same, and p-values that "
+                f"count every {p.unit} by itself may be too small")
         if p.left_out:
             caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
                            "from the start, or on and off)")
@@ -520,7 +520,7 @@ class Pair:
         bad = [c for c in self.finding.checks if c.passed is False]
         if not self.moved:  # nothing to explain away: only the comparison itself matters
             return [c for c in bad if c.name == "parallel before"]
-        names = ("parallel before", "drift continued", "placebo groups")
+        names = ("parallel before", "drift continued", "placebo groups", "same group")
         if self.policy == UNRECORDED:  # it may just feel more, or less, of what hit everybody
             names += ("others stay calm",)
         serious = [c for c in bad if c.name in names]
@@ -813,6 +813,27 @@ def _drift(f: Finding) -> Check:
                  f"{min(share, 9.99):.0%} of it")
 
 
+def _same_group(table: ColumnTable, df: pd.DataFrame, s: Setting, p: Pair) -> Check:
+    """Few regions hold all treated states: does the change stand against the other states of
+    the same regions? Whatever else happened to a region moved those as well."""
+    column, _ = p.source.shared
+    ids, place = table.units[p.unit], pd.factorize(df[column])[0]
+    on, y = table[p.source.name].values, table[p.test.target].values
+    changes, treated, who = _changes(ids, s.t, on, y)
+    whole, near = [np.zeros(0)], [np.zeros(0)]
+    for g in np.unique(place[(on == 1) & (place >= 0)]):
+        inside, start, _ = _changes(np.where(place == g, ids, -1), s.t, on, y)
+        if not start.all():
+            near.append(inside[start])
+            whole.append(changes[treated & np.isin(who, ids[place == g])])
+    share = _mean(np.concatenate(near)) / _mean(np.concatenate(whole))
+    if not np.isfinite(share):
+        return Check("same group", None, f"no {p.unit} without the policy has the same {column}")
+    left = "nothing" if share <= 0 else f"{'only ' * (share < 0.5)}{share:.0%}"
+    return Check("same group", share >= 0.5, f"against the other {p.unit} values with the same "
+                                             f"{column}, {left} of it is left")
+
+
 def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
     """The change in the words of its outcome; a change of slope counts per unit of time."""
     size = show_change(v, e.estimate, e.ci)
@@ -821,7 +842,7 @@ def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
     return size
 
 
-def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
+def _look_closely(table: ColumnTable, df: pd.DataFrame, s: Setting, pairs: list[Pair]) -> None:
     """All checks for the pairs that moved; if none did, for the closest with a usable comparison."""
     tested = sorted((p for p in pairs if np.isfinite(p.p_value)), key=lambda p: p.p_value)
     moved = [p for p in tested if p.moved][:EXAMINED]
@@ -833,6 +854,8 @@ def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
                 if p.policy == UNRECORDED:
                     p.finding.headline, p.finding.sentence = _told_by_date(
                         table, table[p.test.target], p.finding.effect, p.group, p.date)
+            if p.source is not None and p.source.shared is not None:
+                p.finding.checks.append(_same_group(p.table or table, df, s, p))
         if not np.isfinite(p.effect):
             for k, v in _size(s, table[p.test.target], p.test, p.finding.effect).items():
                 setattr(p, k, v)
@@ -1107,7 +1130,7 @@ def run_did(
     else:
         table, pairs = _breaks(df, s, fam_rng)
     if pairs:
-        _look_closely(table, s, pairs)
+        _look_closely(table, df, s, pairs)
     best = _best(pairs)
     status, reason = _verdict(s, pairs, best, diagnostics["searched"])
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))

@@ -533,7 +533,8 @@ def test_a_month_of_the_year_is_no_unit():
 def test_a_declared_unit_gets_a_warning_when_states_decided():
     r = run_family(numbered(followed=True), "did", unit="cell", outcomes=("wage",))
     assert r.key_numbers["n_treated"] == 60
-    assert any("fips" in c and "6 decisions, not 60" in c for c in r.diagnostics["caveats"])
+    assert any("the 60 treated cell values share 6 values of fips" in c
+               for c in r.diagnostics["caveats"])
 
 
 def test_firms_that_enter_late_do_not_make_the_panel_untestable():
@@ -829,6 +830,50 @@ def test_a_policy_without_an_outcome_to_judge_it_by_is_still_named(family):
     assert r.status == "inconclusive" and r.diagnostics["searched"]["policies"] == ["law"]
     assert r.reason == ("law was taken up, but no outcome can show what it did: days changes "
                         "nowhere by itself, so there is nothing to compare with")
+
+
+def _counties(seed: int, effect: float, shock: float = 1.0) -> pd.DataFrame:
+    """20 states with 10 counties each. Half of the counties in three states get a law in the
+    same year; every state has good and bad years of its own."""
+    rng = np.random.default_rng(seed)
+    state, county, year = (x.ravel() for x in np.indices((20, 10, 12)))
+    law = (np.isin(state, rng.permutation(20)[:3]) & (county < 5) & (year >= 6)).astype(int)
+    wage = (rng.normal(20, 2, (20, 10))[state, county] + rng.normal(0, shock, (20, 12))[state, year]
+            + effect * law + rng.normal(size=law.size))
+    return pd.DataFrame({"county": [f"c{s:02d}{c}" for s, c in zip(state, county, strict=True)],
+                         "state": [f"S{s:02d}" for s in state], "year": 2000 + year, "law": law,
+                         "wage": wage})
+
+
+def test_what_happens_to_a_whole_state_is_not_the_law_of_its_counties():
+    """15 counties, but three states: good years are shared by a state. Counting counties, one
+    in eight of these tables was "credible" without any effect."""
+    for seed in (102, 105, 106, 109):
+        r = run_family(_counties(seed, 0.0), "did", seed=seed)
+        assert r.status == "design" and r.key_numbers["n_treated"] == 3, r.reason
+    r = run_family(_counties(4, 1.5), "did")
+    assert r.status == "credible" and r.key_numbers["n_control"] == 20, r.reason
+    assert r.key_numbers["group"] == "part of state = S00, S08 or S13"
+    assert r.key_numbers["ci_low"] < 1.5 < r.key_numbers["ci_high"]
+
+
+@pytest.mark.parametrize("effect, boom", [(1.5, 0.0), (0.0, 1.5)])
+def test_a_boom_in_the_south_is_not_the_law_of_its_states(effect, boom):
+    """Eight of the twelve states of one region pass a law. Four regions are too few to be the
+    units of any test, but if the whole region booms, so do its other four states."""
+    rng, (state, year) = np.random.default_rng(3), (x.ravel() for x in np.indices((48, 16)))
+    law, south = (state < 8) & (year >= 8), (state < 12) & (year >= 8)
+    d = pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": 1990 + year,
+                      "region": np.array(["south", "north", "east", "west"])[state // 12],
+                      "law": law.astype(int), "wage": rng.normal(20, 2, 48)[state] + effect * law
+                      + boom * south + rng.normal(size=state.size)})
+    r = run_family(d, "did")
+    assert "8 treated state values share 1 value of region" in r.diagnostics["caveats"][1]
+    assert r.key_numbers["p_value"] < 0.001
+    if effect:
+        assert r.status == "credible" and r.diagnostics["checks"]["same group"]["passed"], r.reason
+    else:
+        assert r.status == "null" and "with the same region" in r.reason, r.reason
 
 
 def test_a_change_for_everybody_has_nobody_to_compare_with():
