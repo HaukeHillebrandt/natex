@@ -154,8 +154,8 @@ def _of_a_group(plt, table: ColumnTable, f: Finding):
 def _of_counts(plt, table: ColumnTable, f: Finding):
     t, c, s = f.test, f.evidence["course"], f.evidence["size"]
     r, edges = table[t.running], f.evidence["edges"]
-    n, width, step = _rows_to_count(c.y), np.diff(edges), step_name(
-        float(edges[1] - edges[0]), r)
+    width = np.diff(edges)[np.isfinite(f.evidence["counts"])]  # of the periods in the course
+    n, step = _rows_to_count(c.y), step_name(float(edges[1] - edges[0]), r)
     fig, (ax, side) = canvas(plt, f.headline, f"{_design(f)} · {int(round(n.sum())):,} "
                              f"{table.rows_are}, counted per {step}")
     _shaded(ax, r, f, c)

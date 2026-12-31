@@ -967,7 +967,9 @@ def examine(
     if test.without is not None:
         what = capitalized(table.rows_are) if test.target not in table else "The values"
         then = during(table[test.running], *test.without, test.counts == "periods")
-        found.sentence += f" {what} {then} are left out: what was different then ended again."
+        found.sentence += f" {what} {then} are left out: " + (
+            "what was different then ended again." if not test.cutoff < test.without[0] < test.end
+            else "the level was as usual then.")
     found.effect = _on_a_scale(table, found)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"

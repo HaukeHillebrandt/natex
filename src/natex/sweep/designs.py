@@ -166,7 +166,7 @@ class Test:
         return {k: getattr(self, k) for k in COLUMNS}
 
 
-COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "without"))
+COLUMNS = tuple(f.name for f in fields(Test) if f.name != "adoption")
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:

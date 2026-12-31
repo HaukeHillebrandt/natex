@@ -17,7 +17,9 @@ from natex.sweep.spell_events import (
     both_ends,
     ended_again,
     named_stretch,
+    once_more,
     same_spell,
+    told_once_more,
 )
 
 LOCKDOWN = ("2020-03-16", "2020-05-31")
@@ -112,8 +114,48 @@ def test_a_change_that_lasts_next_to_one_that_ended():
     assert last.effect.ci[0] < size < last.effect.ci[1] and last.test.without is not None
     assert last.sentence.endswith("The values from 2020-03-15 to 2020-05-30 are left out: what was "
                                   "different then ended again.")
-    described = out.describe(last)["test"]
-    assert described["without"] == last.test.without and "without" not in out.tests
+    assert out.describe(last)["test"]["without"] == last.test.without
+
+
+def test_a_change_that_ended_does_not_hide_one_that_lasts():
+    """With the lockdown in it the series scatters so much that nothing else in it is clear."""
+    out = _swept(_visits(rush=1.6, wait=9.0, later=6.0), "its")
+    first = out.tests[(out.tests.stage == "search") & (out.tests.kind == "jump")]
+    assert first.q_value.min() > 0.05
+    brief, last = sorted(_told(out), key=lambda f: f.test.kind, reverse=True)
+    assert last.test.kind == "jump" and last.headline.endswith("in Jan 2019")
+    assert last.test.without == (brief.test.cutoff, brief.test.end)
+    assert {m.target for m in next(e for e in out.events if e.lead.kind == "jump").members} == {
+        "cost", "minutes"}
+    asked = out.tests[out.tests.stage == "again"]
+    assert set(asked.without) == {last.test.without} or len(set(asked.without)) == 2
+    assert not any("ended again" in n for n in out.notes)
+
+
+def _twice(seed, one, two):
+    """Two lockdowns, the second one in January 2021."""
+    first = _visits(seed=seed, wait=one)
+    second = _visits(seed=seed + 1, wait=two, during=("2021-01-10", "2021-03-10"))
+    return pd.concat([first[first.date < "2020-09-01"], second[second.date >= "2020-09-01"]])
+
+
+def test_a_second_lockdown():
+    a, b = sorted(_told(_swept(_twice(5, 9, 5), "its")), key=lambda f: f.test.cutoff)
+    assert " from 2020-03-" in a.headline and " from 2021-01-" in b.headline
+    later = a if a.test.without else b  # found once the other one was set aside
+    assert later.sentence.endswith("are left out: what was different then ended again.")
+    for f, minutes in ((a, 9), (b, 5)):
+        size = minutes * {"minutes": 1, "cost": 3}[f.test.target]
+        assert f.effect.ci[0] < size < f.effect.ci[1]
+
+
+def test_two_lockdowns_that_are_alike():
+    """Of all single stretches the time between them stood out most: a drop, as it seemed."""
+    out = _swept(_twice(3, 9, 9), "its")
+    f, = _told(out)
+    assert f.headline.startswith("A temporary rise in ")
+    assert abs(f.test.cutoff - 2020.205) < 0.03 and abs(f.test.end - 2021.19) < 0.03
+    assert f.sentence.endswith("are left out: the level was as usual then.")
 
 
 def test_one_month_that_stands_out_does_not_hide_what_lasts():
@@ -182,6 +224,40 @@ def test_what_lasts_is_asked_for_without_the_time_of_what_ended():
     assert (left.cutoff, left.without) == (2019.0, (2020.2, 2020.4))
     assert left.p_value == left.q_value == 0.002 and left.clear  # the less certain one of both
     assert ended_again([left], [_answer("spell", 2020.2, 2020.4)], again) == {}  # asked once
+
+
+def test_every_series_with_a_clear_temporary_change_is_asked_once_more():
+    a, b = _answer("spell", 2020.2, 2020.4), _answer("spell", 2020.2, 2020.4, target="minutes")
+    odd = _answer("spell", 2020.2, 2020.3, target="age", p=0.6)
+    jobs = once_more([a, replace(a, cutoff=2018.0), b, odd, _answer("jump", 2020.2)])
+    assert [(j.targets, j.without) for j in jobs] == [
+        (("cost",), (2020.2, 2020.4)), (("minutes",), (2020.2, 2020.4))]
+    assert jobs[0].kinds == ("jump", "kink", "spell")
+
+
+def test_what_is_left_of_a_temporary_change_is_no_second_one():
+    """Its first days, or a level that takes a month to come back."""
+    def answer(first, end, **more):
+        return replace(_answer("spell", first, end, **more), without=(2020.2, 2020.4))
+
+    alone, flank, both, near = (answer(2021.0, 2021.1), answer(2020.4, 2020.5),
+                                answer(2020.1, 2020.5), answer(2020.0, 2020.15))
+    for t, told in ((alone, [alone]), (flank, []), (both, []), (near, [])):
+        assert told_once_more([t], lambda *_: False) == (told, [])
+    # and what seems to last then can be that second one, or what is left of the first
+    jump = replace(_answer("jump", 2021.0, gain=20), without=(2020.2, 2020.4))
+    assert told_once_more([jump, alone], lambda *_: False)[0] == [alone]
+    assert told_once_more([jump, flank], lambda *_: False)[0] == []
+    assert told_once_more([jump, replace(alone, p_value=0.3, q_value=0.3, gain=1.0)],
+                          lambda *_: False)[0] == [jump]
+
+
+def test_the_time_between_two_lockdowns_is_no_drop():
+    long = replace(_answer("spell", 2020.2, 2021.2), without=(2020.4, 2021.0))
+    asked = []
+    told, none = told_once_more([long], lambda *both: asked.append(both) or True)
+    assert told == [long] and [(t.cutoff, t.end, t.without) for t in none] == [(2020.4, 2021.0, None)]
+    assert asked == [(long, none[0])]
 
 
 def test_a_temporary_change_that_is_not_clear_must_describe_the_series_better_by_far():

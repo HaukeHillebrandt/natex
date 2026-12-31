@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import date_in, dates_to_decimal_years, decimal_year_to_date, read_value
-from natex.sweep.designs import LEVEL
+from natex.sweep.designs import LEVEL, Job
 from natex.sweep.spells import SPELL
 
 if TYPE_CHECKING:
@@ -71,6 +71,43 @@ def best_shape(hits: list[Test]) -> Test:
     return min(hits, key=lambda t: t.p_value)
 
 
+def once_more(spells: Iterable[Test]) -> list[Job]:
+    """The questions about every series with a clear temporary change, without the time of it.
+    It makes a series scatter so much that nothing else in it is clear: what lasts since another
+    year, or a second lockdown."""
+    out: dict[tuple, Job] = {}
+    for t in spells:
+        if t.kind == SPELL and t.clear:
+            out.setdefault(series_of(t), Job(t.design, t.running, (t.target,), t.group,
+                                             without=(t.cutoff, t.end)))
+    return list(out.values())
+
+
+def told_once_more(
+    answers: list[Test], opposite: Callable[[Test, Test], bool]
+) -> tuple[list[Test], list[Test]]:
+    """The clear ones among the answers to :func:`once_more`, and what they show to be none.
+
+    A second temporary change is one if the series was back in between for as long as the shorter
+    one lasted. What is nearer is left of the first one: its first days, or a level that takes its
+    time to return. But a change that spans the first one and goes in the ``opposite`` direction
+    is the event itself. The level between two lockdowns is no drop, it is as usual."""
+    over, told, none = ended_again(answers, answers), [], []
+    for i, t in enumerate(answers):
+        if not t.clear or i in over:
+            continue
+        (a, b), first = t.without, None
+        if t.kind == SPELL:
+            between = t.cutoff - b if t.cutoff >= b else a - t.end
+            first = replace(t, cutoff=a, end=b, without=None)
+            if between < min(b - a, t.end - t.cutoff) - 1e-9:
+                if not (t.cutoff < a and b < t.end and opposite(t, first)):
+                    continue
+                none.append(first)
+        told.append(t)
+    return told, none
+
+
 def ended_again(
     tests: list[Test], spells: Iterable[Test], again: Callable[[Test, Test], Test] | None = None,
 ) -> dict[int, Test | None]:
@@ -84,12 +121,12 @@ def ended_again(
     best: dict[tuple, Test] = {}
     for o in spells:
         if o.kind == SPELL and np.isfinite(o.gain):
-            k = series_of(o)
+            k = (*series_of(o), o.without)
             if k not in best or (o.clear, o.gain) > (best[k].clear, best[k].gain):
                 best[k] = o
     out = {}
     for i, t in enumerate(tests):
-        o = best.get(series_of(t)) if t.kind != SPELL and t.clear and t.without is None else None
+        o = best.get((*series_of(t), t.without)) if t.kind != SPELL and t.clear else None
         if o is None or not (o.clear or o.gain > t.gain + CLEARER):
             continue
         left = None if again is None else again(t, o)
@@ -203,5 +240,5 @@ def named_stretch(v: Variable, first: object, last: object) -> tuple[float, floa
 
 
 __all__ = ["CLEARER", "at_once", "best_shape", "both_ends", "day_named", "ended_again",
-           "named_stretch", "place", "point_named", "same_spell", "series_of", "shape_words",
-           "stretches"]
+           "named_stretch", "once_more", "place", "point_named", "same_spell", "series_of",
+           "shape_words", "stretches", "told_once_more"]

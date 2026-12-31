@@ -18,7 +18,7 @@ import numpy as np
 from natex.data.parse import name_words
 from natex.sweep.breaks import bin_series, row_scanner
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.designs import ROWS, Test, count_edges, counts, without_season
+from natex.sweep.designs import ROWS, Test, count_edges, counts, periods_out, without_season
 from natex.sweep.did import (
     GroupSeries,
     _gap_scanner,
@@ -402,13 +402,15 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     mine = None if group is None else table[group].values[known] == 1
     edges = count_edges(x, True, t.cutoff, t.end)
     inside = (edges[:-1] >= t.cutoff - 1e-9) & (edges[:-1] < t.end - 1e-9)
+    there = ~periods_out(edges, t.without)
 
-    def course(keep: np.ndarray | None) -> tuple[Course, str | None]:
-        z, season = without_season(r, edges, counts(x, edges, keep), shape=inside.astype(float))
+    def course(keep: np.ndarray | None) -> tuple[Course, np.ndarray, str | None]:
+        z, season = without_season(r, edges, np.where(there, counts(x, edges, keep), np.nan),
+                                   shape=inside.astype(float))
         return Course(edges[:-1] + np.diff(edges) / 2, z, np.ones(z.size), inside,
-                      counted(z.size).variance), season
+                      counted(z.size).variance).part(there), z, season
 
-    c, season = course(mine)
+    c, every, season = course(mine)
     seen = _seen(c, r, t)
     s = seen.size
     if not np.isfinite(s.estimate):
@@ -445,7 +447,7 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
         f"{CAUSAL} nothing else was different at that time; there is no comparison group.",
         comparison=False,
         evidence=seen.evidence | {
-            "edges": edges, "counts": c.y, "season": season,
+            "edges": edges, "counts": every, "season": season,
             "placebo": scaled * seen.evidence["placebo"],
             "placebo_own": scaled * seen.evidence["placebo_own"],
             "widths": {m: scaled * w for m, w in seen.evidence["widths"].items()}})

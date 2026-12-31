@@ -103,11 +103,14 @@ from natex.sweep.spell_events import (
     day_named,
     ended_again,
     named_stretch,
+    once_more,
     place,
     point_named,
     same_spell,
+    series_of,
     shape_words,
     stretches,
+    told_once_more,
 )
 from natex.sweep.spells import SPELL, Course, pick_width
 from natex.sweep.trial import assign, perhaps_assigned
@@ -177,8 +180,7 @@ class SweepResult:
         return {
             "headline": f.headline, "clear": f.test.clear, "grade": f.grade,
             "sentence": f.sentence,
-            "assumption": f.assumption, "also": f.also,
-            "test": f.test.row() | ({} if f.test.without is None else {"without": f.test.without}),
+            "assumption": f.assumption, "also": f.also, "test": f.test.row(),
             "effect": asdict(f.effect), "checks": [asdict(c) for c in f.checks],
         }
 
@@ -265,7 +267,7 @@ def _one_break_per_series(hits: list[Test], known: list[Test]) -> tuple[list[Tes
     What ended again is another thing than what lasts, and a series can hold both."""
     def series(t: Test):
         return (t.running, t.group, t.target, t.label if t.design == "feast" else None,
-                t.kind == SPELL)
+                t.kind == SPELL, t.without is None)
 
     placed, kept, shadows = {series(t): t for t in known}, [], 0
     found: dict[tuple, list[Test]] = {}
@@ -326,9 +328,13 @@ def _ended(table: ColumnTable, tests: list[Test], spells: list[Test], rng
            ) -> dict[int, Test | None]:
     """Which lasting changes are none, because one that ended describes the series better? And
     what lasts without it, wherever that is: the one that ended may have hidden the place."""
-    return ended_again(tests, spells, lambda t, o: _ask_at(
-        table, t, rng.spawn(1)[0], at=None if t.label is None else t.cutoff,
-        without=(o.cutoff, o.end)))
+    def again(t: Test, o: Test) -> Test | None:
+        if o.clear and t.label is None:
+            return None  # the whole series is asked ``once_more``
+        return _ask_at(table, t, rng.spawn(1)[0], at=None if t.label is None else t.cutoff,
+                       without=(o.cutoff, o.end))
+
+    return ended_again(tests, spells, again)
 
 
 def _events(hits: list[Test], known: Sequence[Event] = ()) -> list[Event]:
@@ -931,7 +937,14 @@ def sweep(
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
-    clear = lasting(_as_groups(table, [t for t in searched if t.clear], rng))
+    clear = _as_groups(table, [t for t in searched if t.clear], rng)
+    again = _with_q(_run(table, once_more([*ruled, *named, *clear]), rng, replicas, workers),
+                    lambda t: "again", level)
+    more, back = told_once_more(again, lambda *both: np.prod([
+        examine(table, t, rng.spawn(1)[0]).effect.estimate for t in both]) < 0)
+    clear = [t for t in lasting(clear) if not any(
+        series_of(t) == series_of(o) and same_spell(t, o) for o in back)] + more
+    over = [t for t in over if series_of(t) not in {series_of(o) for o in clear if o.without}]
     hits, shadows = _one_break_per_series([t for t in clear if not _told_by_a_pile(t, clear)],
                                           [t for e in events for t in e.members])
     events, common = _whose(table, events + _events(hits), {g for j in jobs for g in j.groups}, rng)
@@ -976,16 +989,16 @@ def sweep(
                                               e.lead.label or e.lead.target)],
                                   **{**limits, "targets": None, "designs": [e.lead.design]})
                     if j.group == e.lead.group]
-        jobs = [j for j in jobs if j.targets]
+        jobs = [replace(j, without=e.lead.without) for j in jobs if j.targets]
         follow += jobs
         owner += [e] * len(jobs)
     linked = _with_q(_run(table, follow, rng, replicas, workers), lambda t: "linked", level)
-    by_place = {(j.design, j.running, j.group, j.label, j.end is not None): e
+    by_place = {(j.design, j.running, j.group, j.label, j.end is not None, j.without): e
                 for j, e in zip(follow, owner)}
     # what all rows do comes first
     for t in sorted(lasting(linked), key=lambda t: t.design == "within"):
         if t.clear:
-            e = by_place[(t.design, t.running, t.group, t.label, t.kind == SPELL)]
+            e = by_place[(t.design, t.running, t.group, t.label, t.kind == SPELL, t.without)]
             if t.design == "within":
                 if _its_own(table, t, events, 1, rng.spawn(1)[0]) is False:
                     continue
@@ -1011,7 +1024,7 @@ def sweep(
                                max_findings, notes, targets)
     tests = pd.DataFrame([{**t.row(), "stage": stage} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
-                           ("search", searched),
+                           ("search", searched), ("again", again),
                            ("linked", linked))
                           for t in group])
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about)
