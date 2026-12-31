@@ -110,6 +110,24 @@ def test_a_month_may_be_written_as_a_number():
             assert res.key_numbers["effect"] == pytest.approx(5.0, abs=1.5)
 
 
+@pytest.mark.parametrize("along", ["time", "a measured variable"])
+def test_a_rise_that_begins_near_zero_is_found(along):
+    """From 3 to 33 with the same noise all along: compared as logarithms, whose noise is large
+    where the level is low, a glaring bend was "no change" or "clearer two years earlier"."""
+    def make(rng):
+        if along == "time":
+            at, x = 60, np.arange(120)
+            rising = {"date": pd.date_range("2010-01-01", periods=120, freq="MS")}
+        else:
+            at, x = 60, rng.uniform(0, 100, 600)
+            rising = {"dose": x}
+        level = 3 + 0.5 * np.maximum(x - at, 0) * (1 if along == "time" else 2)
+        return table(**rising, y=np.maximum(level + rng.normal(size=x.size), 0.05))
+
+    point = {"date": "2015-01-01"} if along == "time" else {"dose": 60.0}
+    assert credible(make, point, range(8)) >= 7
+
+
 def test_three_dates_in_one_series_are_told_apart():
     """Each date used to be tested as if the other two did not exist."""
     month = np.arange(240.0)
@@ -562,6 +580,16 @@ def earnings(rng, n=1500):
     income = np.exp(10 + 0.004 * score + 0.3 * (score >= 60) + rng.normal(0, 0.4, n)).round()
     hours = 20 + 3 * np.log(income / 22_000) + 2.0 * (income >= 25_000) + rng.normal(size=n)
     return table(score=score, income=income, log_income=np.log(income), hours=hours.round(1))
+
+
+def test_a_null_says_which_outcomes_it_compared_on_a_log_scale():
+    """No change in shares of an amount is not the same as no change in units."""
+    rng = np.random.default_rng(3)
+    df = table(x=rng.uniform(0, 100, 800), paid=np.exp(rng.normal(5, 1, 800)),
+               score=rng.normal(size=800))
+    res, _ = ask(df, {"x": 50.0})
+    assert res.status == "null" and set(res.reason.split("(")[1].split(":")[0].split(", ")) == {
+        "paid on a log scale", "score"}, res.reason
 
 
 @pytest.mark.parametrize("name, copy, effect", [

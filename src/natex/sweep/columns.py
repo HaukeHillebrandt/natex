@@ -13,7 +13,8 @@ column once and turns it into one or more :class:`Variable` objects:
 
 Nothing is dropped silently: a column that yields no variable is listed in
 ``ColumnTable.skipped`` with the reason. Typing reads values, never the
-relation between columns, so it cannot leak an outcome into the search.
+relation between columns, so it cannot leak an outcome into the search. The one
+exception is the noise of a series, which decides about logarithms (``even_scales``).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
+from scipy.stats import spearmanr
 
 from natex.data.levels import later, split_cells
 from natex.data.parse import (
@@ -288,6 +290,30 @@ def _wants_log(v: np.ndarray) -> bool:
     lo, hi = np.quantile(v, [0.02, 0.98])
     raw, logged = abs(_skew(v)), abs(_skew(np.log10(v)))
     return bool((hi / lo > 20 and logged < raw) or (hi / lo > 4 and raw > 1 and logged < raw / 2))
+
+
+def even_scales(table: ColumnTable, axis: str) -> ColumnTable:
+    """``table`` with amounts in units, not logarithms, if their noise is even along ``axis``.
+
+    A logarithm fits amounts that vary by shares: the higher they are, the more they scatter. A
+    level that rises from 3 to 30 and scatters by one unit all along is no such amount. Its
+    logarithm scatters most where it is low, which hides where the rise begins.
+    """
+    order = np.argsort(table[axis].values, kind="stable")
+
+    def grows(y: np.ndarray) -> float:
+        """How the ups and downs from one row to the next go with the level around them."""
+        return spearmanr(np.abs(np.diff(y, 2)), y[2:] + y[1:-1] + y[:-2]).statistic
+
+    variables = []
+    for v in table.variables:
+        logs = v.values[order]
+        logs = logs[np.isfinite(logs)]
+        if v.transform == "log10" and v.key != axis and logs.size >= 20 and (
+                abs(grows(10.0**logs)) < abs(grows(logs)) / 2):
+            v = replace(v, values=raw(v), transform="identity")
+        variables.append(v)
+    return replace(table, variables=variables, _along={}, _cycles={})
 
 
 def _one_clock(table: ColumnTable) -> None:
@@ -591,6 +617,8 @@ def build_table(
         _read_laws(table, keep)
     else:
         table.series = _find_series(table)
+        if table.series is not None:
+            table = even_scales(table, table.series)
         table.pairs = _find_pairs(df, table)
     _set_copies_aside(table, keep)
     return table

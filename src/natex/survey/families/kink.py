@@ -40,7 +40,15 @@ from natex.survey.families.common import (
 )
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
 from natex.sweep.breaks import scan_breaks
-from natex.sweep.columns import ColumnTable, Panel, Variable, build_table, format_number
+from natex.sweep.columns import (
+    ColumnTable,
+    Panel,
+    Variable,
+    build_table,
+    even_scales,
+    format_number,
+)
+from natex.sweep.derived import raw
 from natex.sweep.designs import Job, Test, benjamini_hochberg, relations, run_job
 from natex.sweep.findings import Effect, Finding, examine, most_elsewhere
 from natex.sweep.local import LocalFit, local_fit, measure, placebo_cutoffs, with_control
@@ -227,20 +235,20 @@ def _point(
     rng: np.random.Generator,
 ) -> _Point:
     """The rows between the neighbouring named cutoffs: their changes are not this one's."""
-    r = table[column]
-    raw, lo, hi, close = _raw(r), -np.inf, np.inf, []
+    table, r = even_scales(table, column), table[column]
+    x, lo, hi, close = raw(r), -np.inf, np.inf, []
     for o in others:
-        between = (raw >= min(o, value)) & (raw < max(o, value))
-        if between.sum() < 10 or np.unique(raw[between]).size < 5:
+        between = (x >= min(o, value)) & (x < max(o, value))
+        if between.sum() < 10 or np.unique(x[between]).size < 5:
             close.append(o)
         elif o < value:
             lo = max(lo, o)
         else:
             hi = min(hi, o)
-    if r.kind != "time" and _read_in_order(raw):
+    if r.kind != "time" and _read_in_order(x):
         table = replace(table, series=column)  # whatever the column is called
     c = on_scale(r, value)
-    p = _Point(key, column, value, c, table.blank(column, ~((raw >= lo) & (raw < hi))), close)
+    p = _Point(key, column, value, c, table.blank(column, ~((x >= lo) & (x < hi))), close)
     if r.kind == "binary":
         p.problem = f"{column} has only 2 different values"
         return p
@@ -288,10 +296,6 @@ class _Policy:
                 f"{format_number(self.right)})")
 
 
-def _raw(v: Variable) -> np.ndarray:
-    return 10.0**v.values if v.transform == "log10" else v.values
-
-
 def _follows(x: np.ndarray, p: np.ndarray) -> float | None:
     """The rounding step of ``p`` when it follows ``x`` exactly, along at most ten straight pieces."""
     ok = np.isfinite(x) & np.isfinite(p)
@@ -321,7 +325,7 @@ def _follows(x: np.ndarray, p: np.ndarray) -> float | None:
 
 def _change_in(point: _Point, v: Variable, rng: np.random.Generator) -> _Policy | None:
     """Does the policy column ``v`` change at the point? None when that cannot be tested."""
-    x, p, c = _raw(point.running), _raw(v), point.value
+    x, p, c = raw(point.running), raw(v), point.value
     slack, kind = _follows(x, p), None
     if slack is None:
         best = min(run_job(point.table, point.job(v.key), rng),
@@ -643,7 +647,7 @@ class _Answer:
         if policy.exact:
             ci = sorted(v / units / bend for v in e.ci)
         else:  # both bends are estimated, from the same rows: how do their errors move together?
-            rest = measure(_raw(p.running), p.values(t.target) - ratio * _raw(
+            rest = measure(raw(p.running), p.values(t.target) - ratio * raw(
                 p.table[policy.column]), p.value, "kink", rng, unit=p.together(t.target)).se
             same = (own_se**2 + (ratio * policy.se)**2 - rest**2) / (2 * ratio * own_se * policy.se)
             ci = fieller(own, bend, own_se, policy.se, float(np.clip(same, -1, 1)), 1.96)[1]
@@ -718,7 +722,9 @@ def _verdict(points: list[_Point], answers: list[_Answer]) -> tuple[str, str]:
         if head.point.policy is None and not head.point.timed:
             tail = f" No column shows which policy changes there.{tail}"
         return "credible", head.sentence + tail
-    names = list(dict.fromkeys(a.test.target for a in done))
+    names = list(dict.fromkeys(
+        k + " on a log scale" * (a.point.table[k].transform == "log10")
+        for a in done for k in [a.test.target]))
     none = "there is no outcome to test" if not done else (
         f"no outcome clearly changes ({', '.join(names[:5])}"
         f"{f' and {len(names) - 5} more' if len(names) > 5 else ''}: tested for a jump and for a "
@@ -786,9 +792,9 @@ def run_kink(
               for key, (col, value) in named.items()]
     for p in points:
         if p.problem is None:
-            x = _raw(p.running)
+            x = raw(p.running)
             p.rules = {v.key for v in p.table.of_kind("numeric", "binary")
-                       if v.key != p.running.key and _follows(x, _raw(v)) is not None}
+                       if v.key != p.running.key and _follows(x, raw(v)) is not None}
             p.fixed = [k for k in fixed if k not in p.rules]
             p.policy = _first_stage(p, policy, design, fam_rng)
             _ask(p, targets, fam_rng)

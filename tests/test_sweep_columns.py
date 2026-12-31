@@ -109,6 +109,24 @@ def test_skewed_positive_columns_are_scanned_on_a_log_scale_and_others_are_not()
     assert {t[c].transform for c in ("age", "score", "balance")} == {"identity"}
 
 
+def test_a_series_is_compared_in_units_when_its_noise_is_the_same_at_every_level():
+    """A level of 2 that rises to 30 spans enough for a logarithm. But that blows up the noise
+    at 2, and hides where the rise begins. Shares are for amounts that scatter more when high."""
+    units = shares = counts = 0
+    for s in range(10):
+        rng = np.random.default_rng(s)
+        t, e = np.arange(120), rng.normal(size=120)
+        level = 2 + 0.5 * np.maximum(t - 60, 0)
+        table = build_table(pd.DataFrame({
+            "month": pd.date_range("2010-01-01", periods=120, freq="MS"),
+            "even": np.maximum(level + e, 0.1), "growing": level * np.exp(0.2 * e[::-1]),
+            "cases": 1 + rng.poisson(level**2)}))
+        units += table["even"].transform == "identity"
+        shares += table["growing"].transform == "log10"
+        counts += table["cases"].transform == "log10"
+    assert (units, shares, counts) == (10, 10, 10)
+
+
 def test_every_column_is_used_or_explained():
     df = _models()
     t = build_table(df)
