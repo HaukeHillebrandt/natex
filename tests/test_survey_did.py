@@ -72,6 +72,20 @@ def test_time_is_told_in_its_own_units(clock, first):
     assert r.key_numbers["policy"] == f"treated ({first})"
 
 
+@pytest.mark.parametrize("who", ["a group", "a unit"])
+def test_july_may_be_written_as_a_half_year(who):
+    """1 July 2004 is 2004.4973. With 2004.5 the law began in August, a month too late."""
+    month = np.tile(pd.date_range("2003-01-01", periods=36, freq="MS"), 12)
+    d = pd.DataFrame({"state": np.repeat(STATES[:12], 36), "month": month})
+    d["north"] = d["state"].isin(STATES[:4] if who == "a group" else STATES[:1]).astype(int)
+    rng = np.random.default_rng(0)
+    d["wage"] = (np.repeat(rng.normal(20, 2, 12), 36) + rng.normal(size=432)
+                 + 3 * d["north"] * (d["month"] >= "2004-07-01"))
+    named = {"treatment": "north"} if who == "a group" else {"treated_unit": STATES[0]}
+    r = run_family(d if who == "a group" else d.drop(columns="north"), "did", t0=2004.5, **named)
+    assert r.key_numbers["date"] == "Jul 2004", r.reason
+
+
 @pytest.mark.parametrize("name", [int, "S{}".format], ids=["numbers", "text"])
 @pytest.mark.parametrize("years", [6, 14])
 def test_a_state_that_breaks_away_is_found_under_its_number_too(years, name):
