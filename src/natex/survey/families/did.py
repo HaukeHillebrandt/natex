@@ -719,7 +719,8 @@ def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
 
     Whatever else happens to one of two states moves all of its shops, so the number of shops says
     little. It takes four periods, and a group that never gets the policy; else there is no p-value.
-    ``placebo`` then holds how far the gap of each period is from the average of its side.
+    The change must pass both yardsticks, this one and the exchange of single shops. ``placebo``
+    then holds how far the gap of each period is from the average of its side.
     """
     k, nan = e.path["event_time"], float("nan")
     df, before = k.size - 2, k < 0
@@ -728,11 +729,11 @@ def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
     gap = _whole_gap(e)
     sides = gap[before], gap[~before]
     spread = sum(((x - x.mean()) ** 2).sum() for x in sides) / df
-    se = max(e.se, float(np.sqrt(spread * sum(1 / x.size for x in sides))))
-    half = stats.t.ppf(0.975, df) * se
+    se = float(np.sqrt(spread * sum(1 / x.size for x in sides)))
+    half = max((e.ci[1] - e.ci[0]) / 2, float(stats.t.ppf(0.975, df)) * se)
     p = 2 * stats.t.sf(abs(e.estimate) / se, df) if se > 0 else 0.0
     drift = stats.linregress(k[before], sides[0]).pvalue if before.sum() > 2 else nan
-    return replace(e, se=se, ci=(e.estimate - half, e.estimate + half),
+    return replace(e, se=max(e.se, se), ci=(e.estimate - half, e.estimate + half),
                    placebo=np.concatenate([x - x.mean() for x in sides]),
                    p_value=max(e.p_value, float(p)),
                    pretrend_p=float(np.maximum(e.pretrend_p, drift)))

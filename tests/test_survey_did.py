@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 from survey_helpers import run_family
 
+from natex.survey.families.did import _between_two_groups
 from natex.survey.figures import render_family_figures
+from natex.sweep.did import AdoptionEffect
 from natex.sweep.figures import _draw_policy
 
 STATES = [f"s{i:02d}" for i in range(24)]
@@ -209,6 +213,22 @@ def test_a_visit_that_was_missed_is_no_later_start():
         r = run_family(table, "did")
         assert r.key_numbers["date"] == "1995" and "1997" not in r.reason, r.reason
         assert r.key_numbers["group"].startswith("state = NJ" if "state" in table else "shop = ")
+
+
+def test_the_gap_between_two_states_is_judged_by_its_own_movement():
+    """Two yardsticks, and the change has to pass both: exchanging shops (p = .001), and how much
+    the gap between the states moves from year to year. The second one took the noise of the shops
+    for that of the gap whenever it was larger, and found half of what it could."""
+    gap = np.array([0.0, 0.1, -0.1, 0.0, 2.0, 2.1, 1.9, 2.0])
+    e = AdoptionEffect(2.0, 0.5, (1.02, 2.98), 0.001, 0.0, 0.9, 20, 10**6, 8,
+                       path={"event_time": np.arange(-4.0, 4.0), "gap": gap, "n": np.full(8, 20)})
+    two = _between_two_groups(e)
+    assert two.p_value == 0.001 and two.ci == pytest.approx((1.02, 2.98))
+    wild = _between_two_groups(replace(e, path=e.path | {"gap": gap + np.tile([1.0, -1.0], 4)}))
+    k = np.arange(8) >= 4
+    assert wild.p_value == pytest.approx(stats.ttest_ind(
+        (gap + np.tile([1.0, -1.0], 4))[k], (gap + np.tile([1.0, -1.0], 4))[~k]).pvalue, rel=1e-3)
+    assert wild.ci[0] < 0.2 and wild.ci[1] > 3.8
 
 
 def test_two_states_are_shown_beside_what_their_gap_does_anyway():

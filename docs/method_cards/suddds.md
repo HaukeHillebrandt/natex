@@ -420,15 +420,16 @@ else happened to one of two states moved all of its shops. It does not matter wh
 written as text or as a yes/no column (`nj`, `urban`). In two or three periods the family gives the
 textbook number with the interval that single shops or rows imply, and "inconclusive". From four
 periods on, the gap between the two groups is judged by how much it moves from period to period,
-before and after (a t-test with two degrees of freedom fewer than periods; Donald and Lang 2007).
-Counting the shops made .23 of the tables without an effect credible when a state moved from visit
-to visit by .3 of what a single shop does, and .43 at .6. Now p is ≤ .05 in none of 90 such tables
-with four visits and in .03 to .07 with eight (40 each). An effect of 1.5 times a shop's own noise
-is found in 14 of 30 and 36 of 40. If the second state gets the law as well, only the time before
-that is compared, and a caveat says so. A few shops that differ from their state change nothing. A
-column that only says who was treated (`treated`, or up to five values such as "drug", "high dose"
-and "placebo", or the declared treatment) names no places: then every patient counts, and patients
-are compared across the arms of the trial.
+before and after (a t-test with two degrees of freedom fewer than periods; Donald and Lang 2007),
+and the exchange of single shops has to agree. Counting the shops made .23 of the tables without an
+effect credible when a state moved from visit to visit by .3 of what a single shop does, and .43 at
+.6. Now p is ≤ .05 in 0 to .03 of the tables with four visits and in .03 to .07 with eight (40
+each). An effect of 1.5 times a shop's own noise is found in 18 and 36 of 40 tables if the states
+move by .3, one of 1.0 in 27 and 37 of 40 if they do not. If the second state gets the law as well,
+only the time before that is compared, and a caveat says so. A few shops that differ from their
+state change nothing. A column that only says who was treated (`treated`, or up to five values such
+as "drug", "high dose" and "placebo", or the declared treatment) names no places: then every patient
+counts, and patients are compared across the arms of the trial.
 
 ### 4. Without any recorded policy
 
@@ -455,12 +456,12 @@ correction, as with four periods, the answer is "inconclusive" and not that noth
 
 Measured with eight periods and 48 states, eight of them in the region that breaks away or ten with
 the same trait (40 tables each): two standard deviations of what a single state does were called
-credible in 65 of 80 tables, always with the right year, and one standard deviation in 15, once with
+credible in 67 of 80 tables, always with the right year, and one standard deviation in 23, once with
 a wrong year. When every date and every state counted on its own, 16 of 80 finds had a wrong year.
 Without a break none of 80 tables was credible, and 1 of 80 if a region has good and bad years of
 its own (half as large as those of a state) instead of 31. A drift of .3 standard deviations a year
-passed as a break in 6 of 80 tables instead of 42. The price is that a change which takes three
-years to unfold is called credible in 35 of 80 tables only, mostly dated in its middle.
+passed as a break in 9 of 80 tables instead of 42. The price is that a change which takes three
+years to unfold is called credible in fewer than half of the tables, mostly dated in its middle.
 
 ### 5. How well does it work?
 
