@@ -548,3 +548,16 @@ def test_a_finding_says_how_many_rows_of_a_panel_it_leaves_out():
     f = examine(table, t, np.random.default_rng(0))
     assert "21 of 157 rows are left out" in f.sentence
     assert "left out" not in examine(build_table(d), t, np.random.default_rng(0)).sentence
+
+
+def test_the_rows_on_both_sides_of_a_date_that_was_found_are_those_of_both_groups():
+    """The exact day is looked for in the rows of the group alone, but all are compared."""
+    when, y, g = _releases(400, step=2.0)
+    when = when + np.random.default_rng(1).random(400) / 12
+    d = _dated(when, y, g)
+    res = sweep(d, targets=["size"], groups=["maker"], designs=("did",), replicas=199,
+                rng=np.random.default_rng(0))
+    t = res.tests[(res.tests["kind"] == "jump") & (res.tests["design"] == "did")].iloc[0]
+    assert t["p_value"] < 0.05 and abs(t["cutoff"] - 2022.5) < 0.15
+    before = (when < t["cutoff"] - 0.004).sum(), (when < t["cutoff"] + 0.004).sum()
+    assert before[0] <= t["n_left"] <= before[1] and t["n_left"] + t["n_right"] == t["n"] == 400

@@ -49,6 +49,7 @@ from natex.sweep.did import (
     group_break,
     independent_rows,
     two_periods,
+    with_rows,
 )
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.trial import compare
@@ -730,7 +731,7 @@ def run_job(
                 if t.kind == "jump" and t.p_value <= REFINE_BELOW and job.at is None:
                     s = result.series  # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
-                    t = refined(t, x, own, s.start, s.end)
+                    t = with_rows(refined(t, x, own, s.start, s.end), s, x, y, g)
                 out.append(_record(job, key, t, timed))
         return out
     cache: dict[tuple, tuple | str] = {}

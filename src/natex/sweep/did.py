@@ -86,6 +86,13 @@ class GroupSeries:
     def weights(self) -> np.ndarray:
         return 1.0 / (1.0 / self.n_treated + 1.0 / self.n_control)
 
+    def sides(self, t: np.ndarray, c: float) -> tuple[int, int]:
+        """How many rows at the times ``t`` are compared before ``c``, and from there on."""
+        b = np.searchsorted(self.start, t, side="right") - 1
+        used = (b >= 0) & (t <= self.end[b])
+        before = int((used & (t < c)).sum())
+        return before, int(used.sum()) - before
+
 
 @dataclass(frozen=True)
 class GroupEffect:
@@ -309,13 +316,16 @@ def group_break(
     if s is None:
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
-    scanner, rows = _gap_scanner(s, kinds, at), (s.n_treated + s.n_control).astype(int)
-    tests = scanner.scan(s.difference, rng, replicas=replicas,
-                         noise=s.noise if independent else None)
-    for k, r in tests.items():  # the scanner counts those of the rarer group
-        left = int(rows[s.start < r.cutoff].sum()) if np.isfinite(r.cutoff) else 0
-        tests[k] = replace(r, n=int(rows.sum()), n_left=left, n_right=int(rows.sum()) - left)
-    return GroupBreak(s, tests)
+    tests = _gap_scanner(s, kinds, at).scan(s.difference, rng, replicas=replicas,
+                                            noise=s.noise if independent else None)
+    return GroupBreak(s, {k: with_rows(r, s, t, y, g) for k, r in tests.items()})
+
+
+def with_rows(r: BreakTest, s: GroupSeries, t: np.ndarray, y: np.ndarray,
+              g: np.ndarray) -> BreakTest:
+    """The test with the number of rows of both groups. The scanner knows periods only."""
+    left, right = s.sides(t[np.isfinite(t) & np.isfinite(y) & np.isfinite(g)], r.cutoff)
+    return replace(r, n=left + right, n_left=left, n_right=right)
 
 
 def gap_effect(
