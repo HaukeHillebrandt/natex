@@ -322,7 +322,8 @@ def test_issue_14_degenerate_bernoulli_replica_scores_empty_supremum():
         treatment="theta", outcome=None, forcing=[], covariates=["g"], time="time"
     )
     ds = Dataset(df, spec)
-    scan_kw = dict(windows=(3.0,), restarts=2, method="greedy")
+    # g has one value per date here, so that it is used only on request
+    scan_kw = dict(windows=(3.0,), restarts=2, method="greedy", dims=["g"])
     res = suddds_scan(ds, rng=np.random.default_rng(0), **scan_kw)
     assert res.model == "bernoulli" and len(res.discoveries) == 1
     # Seed 2 draws an all-zero replica (seeds 2-4 crashed before the fix).

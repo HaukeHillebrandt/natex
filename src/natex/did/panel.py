@@ -128,6 +128,14 @@ def fixed_attributes(df: pd.DataFrame, unit: str, columns: list[str]) -> list[st
     return [c for c in columns if held[c] and df[c].notna().all()]
 
 
+def only_dates(df: pd.DataFrame, time: str, columns: list[str]) -> list[str]:
+    """The columns with one value per date, such as "post" or "era": they name a period, no group."""
+    if not columns or 2 * df[time].nunique() > len(df):  # hardly a date has two rows to compare
+        return []
+    one = df.groupby(time, sort=False)[columns].nunique().le(1).all()
+    return [c for c in columns if one[c]]
+
+
 def build_panel(
     dataset: Dataset, dims: list[str] | None = None, bins: int = 4
 ) -> CategoricalPanel:
@@ -137,7 +145,7 @@ def build_panel(
     are the covariates that never change within a unit, plus the unit itself:
     the group must be known before the policy, so a column that moves over time
     (sales, profit) is not used, and any set of units can be named. Without a
-    unit column every covariate is a dimension.
+    unit column every covariate is a dimension that differs within a date.
     Non-numeric dims and numeric dims with <= ``bins`` distinct values are coded
     by their sorted unique values (so a binary 0/1 column keeps its two values);
     other numeric dims get ``quantile_bins(bins)`` with bin-midpoint decoded
@@ -151,6 +159,9 @@ def build_panel(
         dims = [c for c in spec.covariates if c not in (spec.time, spec.unit)]
         if spec.unit is not None:
             dims = [*fixed_attributes(dataset.df, spec.unit, dims), spec.unit]
+        else:
+            period = only_dates(dataset.df, spec.time, dims)
+            dims = [c for c in dims if c not in period]
     missing = [c for c in dims if c not in dataset.df.columns]
     if missing:
         raise ValueError(f"panel dims not in dataframe: {missing}")

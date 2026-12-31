@@ -512,6 +512,31 @@ def test_discover_did_names_the_regions_and_not_the_rows(first, unit, tmp_path):
     assert (top["subset_values"], top["t0"]) == ({"region": ["r00", "r01", "r02"]}, 2006)
 
 
+@pytest.mark.parametrize("column", ["post", "era", None])
+@pytest.mark.parametrize("group", ["region", "state"])
+def test_discover_did_is_not_stopped_by_a_column_that_tells_the_period(group, column, tmp_path):
+    """8 of 24 states start a law that adds 3, and "post" or "era" changes in the same year.
+    Without --unit the command ended in "sigma2 must be finite and > 0"."""
+    rng = np.random.default_rng(0)
+    unit, year = np.repeat(np.arange(24), 12), np.tile(np.arange(2000, 2012), 24)
+    late, law = year >= 2006, (unit < 8) & (year >= 2006)
+    size = 4 if group == "region" else 1
+    d = pd.DataFrame({group: [f"g{u // size:02d}" for u in unit], "year": year, "law": law * 1,
+                      "sales": rng.normal(0, 2, 24)[unit] + 3 * law + rng.normal(size=288)})
+    if column is not None:
+        d[column] = late * 1 if column == "post" else np.where(late, "new", "old")
+    d.to_csv(tmp_path / "law.csv", index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "law.csv"), "--design", "did", "--treatment", "law",
+        "--outcome", "sales", "--time", "year", "--q", "9", "--seed", "0",
+        "--out", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    did = json.loads((tmp_path / "out" / "results.json").read_text())["did"]
+    assert did["discoveries"][0]["subset_values"] == {group: sorted(set(d.loc[law, group]))}
+    assert did["discoveries"][0]["t0"] == 2006
+    assert did["effects"]["dd"]["tau"] == pytest.approx(3.0, abs=1.0)
+
+
 @pytest.mark.parametrize("ends", [False, True])
 def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
     """8 of 24 states start, or end, a law that adds 3. The command and the paper reported -3 for

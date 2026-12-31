@@ -105,6 +105,19 @@ def test_the_treated_group_is_named_by_lasting_attributes_or_by_unit():
     assert fixed_attributes(df, "state", ["coast", "sales", "rain"]) == ["coast"]
 
 
+def test_a_column_that_only_tells_the_date_names_no_group():
+    """Without a unit, "post" and "era" split every group at the date of the policy itself."""
+    year = np.repeat([2000, 2001, 2002, 2003], 6)
+    df = pd.DataFrame({"year": year, "region": list("aabbcc") * 4, "post": (year >= 2002) * 1,
+                       "era": np.where(year >= 2002, "new", "old"), "gdp": 1.5 * year,
+                       "T": np.arange(24) % 2})
+    columns = ["region", "post", "era", "gdp"]
+    spec = DatasetSpec(treatment="T", outcome=None, forcing=[], time="year", covariates=columns)
+    assert build_panel(Dataset(df, spec)).dim_names == ["region"]
+    # with one row per date every column has one value per date, and it says nothing
+    assert build_panel(Dataset(df.assign(year=np.arange(24)), spec)).dim_names == columns
+
+
 def test_build_panel_binary_column_not_quantile_split():
     panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
     j = panel.dim_names.index("flag")

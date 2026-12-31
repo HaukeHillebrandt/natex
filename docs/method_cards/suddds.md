@@ -234,7 +234,7 @@ every default below is a natex decision, documented here and in docstrings.
 |-----------|---------|-------|
 | `windows` (W grid) | `default_windows(t)`: `(span/8, span/4, span/2)` snapped up to multiples of the median time step, each `>= 2` steps | Prop 99 backtest pins `(5, 8, 10)` years (plan-fixed). |
 | `restarts` | 8 | Only for searches that are not exhaustive. Restart 0 initializes `s = D` (thesis practice); later restarts draw per-dimension Bernoulli(1/2) value masks. |
-| `dims` | lasting attributes + the unit | Attributes that change within a unit are never used. |
+| `dims` | lasting attributes + the unit | Attributes that change within a unit are never used. Names of single units are searched by themselves, not together with other attributes. Without a unit column: every covariate but those with one value per date (`post`, `era`), which name a period. Covariates that natex chooses itself leave out row numbers and names of single rows. |
 | `bins` | 4 | Quantile bins per numeric covariate; 4 matches the thesis's Prop 99 setup. |
 | `min_side` | 3 | Audit-12 minimum two-sided in-window support per cutoff candidate. |
 | `n_rho` | 10 | WCC rho draws, U(0,1). |
