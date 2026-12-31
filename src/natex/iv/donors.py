@@ -691,7 +691,7 @@ class SyntheticControls:
             if g is not None:
                 s.alone[i] = _overall(g, middle)
         known = np.flatnonzero(np.isfinite(s.alone[:, 0]))
-        s.noise = float(np.median(s.alone[known, 0] ** 2)) if known.size else 0.0
+        s.noise = float(np.median(s.alone[known, 0] ** 2)) if known.size else float("nan")
         real = _overall(gaps, s.start)
         out.effect, out.misfit = float(real[0]), float(np.sqrt(real[1]))
         move = known[np.nanmax(s.Y[known], axis=1) > np.nanmin(s.Y[known], axis=1)]

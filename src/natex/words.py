@@ -30,14 +30,22 @@ def format_number(x: float) -> str:
 
 def exact_number(x: float) -> str:
     """A value as somebody would write it: 2005, 49.99, 50,000, 1e26."""
-    if abs(x) < 1e4:
+    if x < 0:
+        return f"{MINUS}{exact_number(-x)}"
+    if x < 1e4:
         return f"{x:g}"
-    return format_number(x) if abs(x) >= 1e9 else f"{x:,.2f}".removesuffix(".00")
+    return format_number(x) if x >= 1e9 else f"{x:,.2f}".removesuffix(".00")
+
+
+def is_short(x: float) -> bool:
+    """Whether somebody may have written the value: it has two decimals or six digits at most."""
+    return abs(x) >= 1e-4 and bool(
+        np.isclose(x, round(x, 2), rtol=1e-12, atol=0) or float(f"{x:g}") == x) or x == 0
 
 
 def value_text(x: float) -> str:
-    """A value of a column: in full when it has two decimals at most, else rounded."""
-    return exact_number(x) if np.isclose(x, round(x, 2), rtol=1e-12) else format_number(x)
+    """A value of a column: in full when it is short, else rounded."""
+    return exact_number(x) if is_short(x) else format_number(x)
 
 
 def tick_text(x: float) -> str:

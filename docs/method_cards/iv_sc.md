@@ -438,7 +438,12 @@ Here the mix must match the treated unit's *level* as well as its movements, as 
 ## Synthetic controls for a whole table (`natex survey`, family `sc`)
 
 The policies are read as in the [difference-in-differences family](suddds.md): who took up what,
-and when. A user can also declare `treated_unit` and `t0`.
+and when. If no column records one, a fixed group and the date of a change for everybody stand in
+for it (`east` and `after`). The advice of an analyst (`guidance`) can also name a `treated_unit`
+and a date `t0`. Together they are a treatment of their own. One alone chooses among the policies of
+the table: those this unit takes up, or those that start then. A unit without a policy gets its date
+from a column that changes for everybody (`post`), and a date without one its units from a fixed
+group (`treated`). What does not fit the table is left aside, and a caveat says so.
 
 1. **One mix per treated unit.** Averaging several treated states into one series that starts
    with the first of them mixes dates and makes an unusually smooth series. Every treated unit
@@ -483,7 +488,7 @@ and when. A user can also declare `treated_unit` and `t0`.
 | credible | corrected p ≤ .10 and none of the first four checks failed |
 | design | the mix follows the treated units before the start, but no outcome clearly left it |
 | null | an outcome left its path but a check speaks against it, or no mix follows the treated units |
-| inconclusive | too few units for a p-value of .10, fewer than five placebos, or no unit with five periods before its start |
+| inconclusive | too few units for a p-value of .10, fewer than five placebos, no unit with five periods before its start, or only two groups behind the policy (forty shops in two states) |
 
 **How well does it work?** Share of simulated tables without an effect at p ≤ .10 (22 units × 24
 periods, 300 to 600 tables each): .10 for one treated unit, .12 if the units wander, .11 for three

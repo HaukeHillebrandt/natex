@@ -29,6 +29,7 @@ import pandas as pd
 from natex.data.parse import is_calendar_counter
 from natex.intake.analyst import IntakeReport
 from natex.kink import regression_kink
+from natex.kink.estimate import fieller
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
     ALPHA,
@@ -38,11 +39,11 @@ from natex.survey.families.common import (
     outcome_columns,
 )
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
-from natex.sweep.breaks import bin_series, scan_breaks
+from natex.sweep.breaks import scan_breaks
 from natex.sweep.columns import ColumnTable, Panel, Variable, build_table, format_number
 from natex.sweep.designs import Job, Test, benjamini_hochberg, relations, run_job
-from natex.sweep.findings import Effect, Finding, examine
-from natex.sweep.local import LocalFit, local_fit, with_control
+from natex.sweep.findings import Effect, Finding, examine, most_elsewhere
+from natex.sweep.local import LocalFit, local_fit, measure, placebo_cutoffs, with_control
 from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
 from natex.words import exact_number
@@ -56,8 +57,9 @@ MOST = 12  # changes examined per point, clearest first
 NAN = float("nan")
 
 _GROUP_CAVEAT = (
-    "all rows are tested together, which cannot express a group (difference-in-kinks) contrast; "
-    "when the policy applies to one group only, use natex kink --design dik --group COL"
+    "all rows are tested together, so a change in one group is watered down by the others; if the "
+    "policy applies to one group only, compare its bend with that of the others: natex kink "
+    "--design dik --group COL"
 )
 
 
@@ -263,12 +265,16 @@ class _Policy:
     kind: str | None  # what changes there: "jump", "kink" or nothing
     left: float  # level (jump) or slope (kink) on either side
     right: float
+    se: float  # of their difference: 0 for an exact rule
+    curve: bool = False  # it bends, but no more than a smooth curve might
 
     @property
     def words(self) -> str:
         rule = " follows a rule that" if self.exact else ""
+        if self.curve:
+            return f"{self.column} bends hardly more than elsewhere, as smooth curves do"
         if self.kind is None:
-            return f"{self.column}{rule} does not change"
+            return f"{self.column}{rule} {'does not change' if self.exact else 'shows no clear change'}"
         what, of = ("steps", "level") if self.kind == "jump" else ("bends", "slope")
         return (f"{self.column}{rule} {what} ({of} {format_number(self.left)} to "
                 f"{format_number(self.right)})")
@@ -320,10 +326,17 @@ def _change_in(point: _Point, v: Variable, rng: np.random.Generator) -> _Policy 
     else:
         bend = local_fit(x, p, c, "kink")
         kind = "kink" if abs(bend.estimate) * bend.bandwidth > slack else None
-    fit = local_fit(x, p, c, kind or "kink")
-    dust = 0.0 if slack is None else slack / (1.0 if kind == "jump" else fit.bandwidth)
+    curve, dust = False, 0.0
+    if slack is None:
+        fit = measure(x, p, c, kind or "kink", rng, unit=point.together(v.key))
+        if kind == "kink":
+            share = placebo_cutoffs(x, p, c, "kink", fit.bandwidth).share
+            curve = not share <= most_elsewhere(fit)
+    else:
+        fit = replace(local_fit(x, p, c, kind or "kink"), se=0.0)
+        dust = slack / (1.0 if kind == "jump" else fit.bandwidth)
     left, right = (0.0 if abs(e) <= dust else e for e in (fit.left, fit.right))
-    return _Policy(v.key, slack is not None, kind, left, right)
+    return _Policy(v.key, slack is not None, None if curve else kind, left, right, fit.se, curve)
 
 
 def _first_stage(
@@ -420,7 +433,7 @@ def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
     if twin is None or twin.p_value > t.p_value or t.design == "did":
         return False
     x, y = point.running.values, point.values(t.target)
-    (level, slope), (new_level, new_slope) = _measure(point, replace(t, kind="jump")).lines
+    (level, slope), (new_level, new_slope) = _measure(point, replace(t, kind="jump"), rng).lines
     change = new_level - level if other == "jump" else (new_slope - slope) * (x - t.cutoff)
     rest = y - np.where(x >= t.cutoff, change, 0.0)
     return not scan_breaks(x, rest, rng, serial=point.serial, unit=point.together(t.target),
@@ -461,12 +474,13 @@ def _happened_in(a: _Answer, rng: np.random.Generator) -> str | None:
         z = when.values
         found = scan_breaks(z, y, rng, serial=True, replicas=99)
         b = min(found.values(), key=lambda b: b.p_value if np.isfinite(b.p_value) else 2.0)
-        size = local_fit(z, y, b.cutoff, b.kind).estimate if b.p_value <= ALPHA else NAN
+        size = NAN if not b.p_value <= ALPHA else measure(
+            z, y, b.cutoff, b.kind, rng, serial=True, rho=b.rho).estimate
         if not np.isfinite(size):
             continue
         rest = y - size * (np.maximum(z - b.cutoff, 0) if b.kind == "kink" else z >= b.cutoff)
-        left = local_fit(x, rest, t.cutoff, t.kind, bandwidth=a.size.bandwidth, unit=unit).estimate
         still = scan_breaks(x, rest, rng, unit=unit, at=point.c)[t.kind].p_value <= ALPHA
+        left = measure(x, rest, t.cutoff, t.kind, rng, unit=unit).estimate
         if not (still and left / a.size.estimate > 0.4):
             return when.show(b.cutoff)
     return None
@@ -494,7 +508,9 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
     """(verdict, reason) for a change that is there: does it belong to the named point?"""
     point, t, f, width, policy = a.point, a.test, a.finding, a.size.bandwidth, a.point.policy
     if policy is not None and policy.kind is None:
-        return "null", f"but the policy column {policy.words} there, so this is not its effect"
+        return "inconclusive" if policy.curve else "null", (
+            f"but at that point the policy column {policy.words}, so "
+            f"{'this is not' if policy.exact else 'nothing says that this is'} its effect")
     better = None if t.design == "did" else _elsewhere(point, t, rng)
     if better is not None:
         return "null", f"but {better}"
@@ -522,11 +538,13 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
             f"corrected for all questions {a.q:.2g}), so nothing ties the change to that "
             f"{'date' if point.timed else 'value'}")
     failed = {c.name: c.detail for c in f.checks if c.passed is False}
-    curve = next((c for c in f.checks if t.kind == "kink" and c.decisive
-                  and c.name.startswith("placebo") and not c.passed), None)
-    if curve is not None and t.design != "did":
-        return "inconclusive", (f"but {curve.detail}, so nothing ties the bend to that "
-                                f"{'date' if point.timed else 'value'}")
+    if t.kind == "kink" and t.design != "did":
+        curve = failed.get("placebo dates") or failed.get("placebo cutoffs")
+        if curve:
+            return "inconclusive", (f"but {curve}, so nothing ties the bend to that "
+                                    f"{'date' if point.timed else 'value'}")
+        if "clear size" in failed:
+            return "inconclusive", f"but {failed['clear size']}"
     if f.grade == "weak":
         return "null", f"but {'; '.join(failed.values())}"
     against = list(failed.values())
@@ -605,17 +623,24 @@ class _Answer:
             "checks": {c.name: c.passed for c in self.finding.checks} if self.finding else {},
         }
 
-    def per_unit_of_policy(self) -> dict:
+    def per_unit_of_policy(self, rng: np.random.Generator) -> dict:
         """The bend in the outcome over the bend in the policy, when both bend at the point."""
-        p, t = self.point, self.test
-        if p.serial or p.policy is None or (p.policy.kind, t.kind) != ("kink", "kink"):
+        p, t, e, policy = self.point, self.test, self.size, self.point.policy
+        if p.serial or policy is None or (policy.kind, t.kind) != ("kink", "kink"):
             return {}
-        e = regression_kink(p.values(t.target), p.running.values, cutoff=p.c,
-                            treatment=_raw(p.table[p.policy.column]),
-                            clusters=p.together(t.target), bandwidth=self.size.bandwidth)
-        lo, hi = e.fieller_ci or (NAN, NAN)
-        return {"policy": p.policy.column, "policy_bend": e.first_stage,
-                "policy_bend_F": e.first_stage_F, "effect_per_unit_of_policy": e.tau,
+        # a tenfold increase of the running variable, at the point, in units of it
+        units = p.value * np.log(10) if p.running.transform == "log10" else 1.0
+        own, own_se, bend = e.estimate / units, e.se / units, policy.right - policy.left
+        ratio = own / bend
+        if policy.exact:
+            ci = sorted(v / units / bend for v in e.ci)
+        else:  # both bends are estimated, from the same rows: how do their errors move together?
+            rest = measure(_raw(p.running), p.values(t.target) - ratio * _raw(
+                p.table[policy.column]), p.value, "kink", rng, unit=p.together(t.target)).se
+            same = (own_se**2 + (ratio * policy.se)**2 - rest**2) / (2 * ratio * own_se * policy.se)
+            ci = fieller(own, bend, own_se, policy.se, float(np.clip(same, -1, 1)), 1.96)[1]
+        lo, hi = ci or (NAN, NAN)
+        return {"policy": policy.column, "policy_bend": bend, "effect_per_unit_of_policy": ratio,
                 "per_unit_ci_low": lo, "per_unit_ci_high": hi}
 
     def drawing(self) -> dict:
@@ -630,15 +655,11 @@ class _Answer:
                 "verdict": self.verdict, "corrected_p": self.q, "table": p.table, "finding": f}
 
 
-def _measure(point: _Point, t: Test) -> LocalFit:
+def _measure(point: _Point, t: Test, rng: np.random.Generator) -> LocalFit:
     """Size of a change, or of none, with its interval: as the sweep measures its findings."""
-    x, y = point.running.values, point.values(t.target)
-    if not point.serial:
-        return local_fit(x, y, t.cutoff, t.kind, unit=point.together(t.target))
-    ok = np.isfinite(x) & np.isfinite(y)
-    b = bin_series(x[ok], split=t.cutoff)
-    return local_fit(b.center, b.mean(y[ok]), t.cutoff, t.kind, weight=b.count,
-                     rho=t.rho if np.isfinite(t.rho) else 0.0)
+    return measure(point.running.values, point.values(t.target), t.cutoff, t.kind, rng,
+                   serial=point.serial, unit=point.together(t.target),
+                   rho=t.rho if np.isfinite(t.rho) else 0.0)
 
 
 def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answer:
@@ -646,7 +667,7 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
         return _Answer(point, t, q, Effect(NAN, NAN, (NAN, NAN), NAN, NAN), "inconclusive",
                        f"could not be tested: {t.reason}")
     if (t.target, t.kind) not in point.found or q > ALPHA:
-        a = _Answer(point, t, q, _measure(point, t))
+        a = _Answer(point, t, q, _measure(point, t, rng))
         if q > ALPHA and _trend_differs(point, t):
             a.verdict, a.why = _judge(a, rng)
             a.changed = True
@@ -655,16 +676,17 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
     rows, values = np.isfinite(x).sum(), np.unique(x[np.isfinite(x)]).size
     if not point.serial and (rows < FEW_ROWS or values < FEW_VALUES) and q > STRICT:
         few = f"{rows} rows" if rows < FEW_ROWS else f"{values} different values of {point.column}"
-        return _Answer(point, t, q, _measure(point, t), "inconclusive", (
+        return _Answer(point, t, q, _measure(point, t, rng), "inconclusive", (
             f"but with only {few} chance does that too often (corrected p = {q:.2g}, and here it "
             f"takes {STRICT:g})"), changed=True)
     clearer = sum(o.p_value < t.p_value for o in point.found.values())
     t = point.found[t.target, t.kind]
-    a = _Answer(point, t, q, _measure(point, t), "inconclusive",
+    a = _Answer(point, t, q, _measure(point, t, rng), "inconclusive",
                 f"but only the {MOST} clearest changes at a point are examined", changed=True)
     if clearer < MOST:
         try:
-            f = examine(point.fair(t), t, rng)
+            f = examine(point.fair(t), t, rng,
+                        rule=point.policy is not None and point.policy.kind == "kink")
             if np.isfinite(f.effect.estimate):
                 a.finding, a.size = f, f.effect
                 a.verdict, a.why = _judge(a, rng)
@@ -798,5 +820,5 @@ def run_kink(
             "column", "cutoff", "outcome", "kind", "effect", "ci_low", "ci_high", "effect_in",
             "p_value", "corrected_p", "n", "bandwidth")}
         if answers[0].verdict == "credible":
-            numbers |= answers[0].per_unit_of_policy()
+            numbers |= answers[0].per_unit_of_policy(fam_rng)
     return FamilyResult("kink", status, reason, key_numbers=numbers, diagnostics=diagnostics)

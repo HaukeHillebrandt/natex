@@ -125,6 +125,18 @@ def test_a_number_that_only_rises_with_the_date_is_time_again():
     assert running_variables(profile(people)) == ["birth_year", "age"]
 
 
+@pytest.mark.parametrize("name", ["time_to_treat", "eventtime", "rel_year", "years_since_law"])
+def test_the_time_to_a_policy_is_time_but_not_the_time_of_the_panel(name):
+    """Each state starts in its own year. Time counted from there tells before from after, and
+    the states are still compared year by year, whichever column comes first."""
+    state, year = np.divmod(np.arange(400), 20)
+    df = pd.DataFrame({name: year - 5 - state % 9, "state": state, "year": 1990 + year,
+                       "deaths": np.random.default_rng(0).normal(size=400)})
+    for columns in (list(df), list(df)[::-1]):
+        p = profile(df[columns])
+        assert running_variables(p) == ["deaths"] and p.panel_candidates[0] == ("state", "year")
+
+
 @pytest.mark.parametrize("name", ["birth_year", "yob", "Year of birth", "yr_built", "founded"])
 def test_a_rule_can_start_at_a_date_of_birth(name):
     """A year of birth is an age in other words, not the time at which people are observed.

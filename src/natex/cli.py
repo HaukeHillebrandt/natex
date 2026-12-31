@@ -20,7 +20,7 @@ from natex.data.files import read_table
 from natex.data.levels import in_numbers
 from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
-from natex.data.spec import Dataset, DatasetSpec
+from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.vknn import honest_experiments, strong_experiments
 from natex.did.effects import did_effect, tau_randomization_test
@@ -559,6 +559,15 @@ def _dataset(csv: Path, **roles) -> Dataset:
         raise typer.Exit(code=2) from None
 
 
+def _spread_ties(ds: Dataset, rng: np.random.Generator) -> Dataset:
+    """Let the paper's scan cut between rows of the same age or mark, and say so."""
+    ds = ds.spread_ties(rng)
+    if ds.spread:
+        typer.echo(f"values of {', '.join(ds.spread)} that occur more than once were moved apart at "
+                   "random, by less than half a step, so that the scan can cut between the rows")
+    return ds
+
+
 def _discover_rdd(
     csv: Path, *, treatment: str, outcome: str | None, forcing: list[str],
     covariates: list[str], k: int, q: int, seed: int, out: Path,
@@ -773,6 +782,7 @@ def discover(
     )
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
+    ds = _spread_ties(ds, rng)  # once: every step below reads the same values
     coarse_block, geometry, search = None, None, None
     if coarse:
         geometry = build_geometry(ds.Z_std, k)
@@ -797,9 +807,12 @@ def discover(
         # homogeneous neighborhood, so a well-separated dataset can yield an
         # empty scan — exit cleanly (mirrors the did branch) instead of
         # tracebacking inside randomization_test.
+        why = "every size-k neighborhood is treatment-homogeneous"
+        values = {c: ds.df[c].nunique() for c in ds.spec.forcing}
+        if max(values.values()) < FEWEST_VALUES:
+            why = ", ".join(f"{c} has only {n} different values" for c, n in values.items())
         typer.echo(
-            "no scoreable neighborhood: every size-k neighborhood is "
-            "treatment-homogeneous; try a larger --k or check the forcing columns"
+            f"no scoreable neighborhood: {why}; try a larger --k or check the forcing columns"
         )
         raise typer.Exit(code=1)
     rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
@@ -807,20 +820,13 @@ def discover(
     top = res.discoveries[0]
     placebo = placebo_tests(ds, top)
     dens = density_test(ds, top, rng)
-    effects = {}
-    if ds.y is not None:
-        for est in (local_2sls(ds, top), wald_estimate(ds, top)):
-            effects[est.method] = {
-                "tau": est.tau, "se": est.se, "ci": list(est.ci),
-                "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
-            }
     payload = _clean(
         {
             # Issue #29: record the run's roles (the RESOLVED spec forcing, so
             # the default all-numeric list is persisted) — paper/brief read them.
             # Issue #35: covariates likewise records the resolved scan space.
             "params": {"treatment": treatment, "outcome": outcome,
-                       "forcing": list(ds.spec.forcing),
+                       "forcing": list(ds.spec.forcing), "spread": list(ds.spread),
                        "covariates": list(ds.spec.covariates),
                        "k": k, "q": q, "seed": seed, "degree": degree,
                        "coarse": coarse, "n_coarse": n_coarse, "csv": str(csv)},
@@ -828,7 +834,7 @@ def discover(
                      "observed_max_llr": rand.observed_max_llr},
             "discoveries": [
                 {
-                    "center_z": ds.Z[d.center_index].tolist(),
+                    "center_z": ds.recorded.Z[d.center_index].tolist(),
                     "llr": d.llr,
                     "normal": d.normal.tolist(),
                     "forcing_influence": dict(
@@ -844,28 +850,40 @@ def discover(
                 "placebo_note": placebo.note,
                 "density_p": dens.p_value, "density_se": dens.se,
             },
-            "effects": effects,
+            "effects": {},
             **({"coarse": coarse_block} if coarse_block is not None else {}),
         }
     )
     out.mkdir(parents=True, exist_ok=True)
-    (out / "results.json").write_text(json.dumps(payload, indent=1))
+    (out / "results.json").write_text(json.dumps(payload, indent=1))  # whatever the effects do
     typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
     if coarse_block is not None:
         typer.echo(
             f"coarse-to-fine: scanned {coarse_block['frac_centers_scanned']:.1%} of centers "
             f"(n_coarse={n_coarse}, top_m={coarse_block['top_m']})"
         )
-    typer.echo(f"top center (raw z): {ds.Z[top.center_index]}")
+    typer.echo(f"top center (raw z): {ds.recorded.Z[top.center_index]}")
     placebo_txt = (
         "— (no non-forcing covariate was testable; battery vacuous)"
         if placebo.passed is None
         else str(placebo.passed)
     )
     typer.echo(f"placebo passed: {placebo_txt}   density p: {dens.p_value:.3f}")
-    if effects:
-        e = effects["2sls"]
-        typer.echo(f"2SLS tau={e['tau']:.3f} CI=({e['ci'][0]:.3f},{e['ci'][1]:.3f}) weak_iv={e['weak_instrument']}")
+    if ds.y is not None:
+        slopes, wald = local_2sls(ds, top), wald_estimate(ds, top)
+        payload["effects"] = _clean({
+            est.method: {
+                "tau": est.tau, "se": est.se, "ci": list(est.ci),
+                "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
+                **({"reason": est.reason} if est.reason else {}),
+            } for est in (slopes, wald)})
+        (out / "results.json").write_text(json.dumps(payload, indent=1))
+        name, est = "2SLS", slopes
+        if slopes.reason:
+            typer.echo(f"2SLS: {slopes.reason}")
+            name, est = "Wald", wald
+        typer.echo(f"{name} tau={est.tau:.3f} CI=({est.ci[0]:.3f},{est.ci[1]:.3f}) "
+                   f"weak_iv={est.weak_instrument}")
     typer.echo(f"results: {out / 'results.json'}")
 
 
@@ -1175,6 +1193,7 @@ def debias(
     )
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
+    ds = _spread_ties(ds, rng)  # once: every step below reads the same values
     null = None
     if q_null > 0:
         null = randomization_test(
@@ -1188,9 +1207,9 @@ def debias(
     m_prime_used = int(found.accepted.size + found.rejected.size)  # both halves together
     # query lattice: `grid` points per forcing dim spanning the observed range
     query = None
-    if grid ** ds.Z.shape[1] <= 20_000:
-        axes = [np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), grid)
-                for j in range(ds.Z.shape[1])]
+    recorded = ds.recorded.Z
+    if grid ** recorded.shape[1] <= 20_000:
+        axes = [np.linspace(column.min(), column.max(), grid) for column in recorded.T]
         query = np.column_stack([m.ravel() for m in np.meshgrid(*axes, indexing="ij")])
     res = dee_debias(ds, query, found, weighting=weighting, rng=rng)
 
@@ -1203,13 +1222,14 @@ def debias(
         {
             "params": {"k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
                        "m_prime_used": m_prime_used, "k_prime": k_prime, "t_side": t_side,
-                       "grid": grid, "weighting": weighting, "seed": seed, "csv": str(csv)},
+                       "grid": grid, "weighting": weighting, "spread": list(ds.spread),
+                       "seed": seed, "csv": str(csv)},
             "weights": {"w_debias": res.weights.w_debias, "strategy": res.weights.strategy,
                         "detail": res.weights.detail},
             "average": average,
             "experiments": [
                 {
-                    "center_z": ds.Z[e.center_index].tolist(),
+                    "center_z": recorded[e.center_index].tolist(),
                     "llr": e.llr,
                     "n_members": int(len(e.members)),
                     "tau": eff.tau,
@@ -1658,6 +1678,9 @@ def _discover_did(
             f"(synthetic tau={effects['synthetic']['tau']:.3f}, "
             f"gess tau={effects['gess']['tau']:.3f})"
         )
+        if e["dose"] is not None:
+            typer.echo(f"tau is the effect per unit of {treatment}, which changed by "
+                       f"{e['dose']:.3g} in this subset")
     typer.echo(f"results: {out / 'results.json'}")
 
 

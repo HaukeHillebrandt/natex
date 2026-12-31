@@ -15,6 +15,7 @@ from natex.data.levels import in_numbers, in_other_words, made_from, other_value
 from natex.data.parse import code_text, is_calendar_counter, is_code, typed_frame
 
 MOST_VALUES = 10  # of a category among the controls; and at least 20 rows per value
+FEWEST_VALUES = 10  # for the paper's scan; with 6 it took 7 of 40 smooth rises for a jump
 
 
 def group_columns(df: pd.DataFrame, columns: list[str], time: str, unit: str | None) -> list[str]:
@@ -58,6 +59,9 @@ class DatasetSpec(BaseModel):
 
 
 class Dataset:
+    spread: tuple[str, ...] = ()  # running variables whose equal values were moved apart
+    _recorded: Dataset | None = None
+
     def __init__(self, df: pd.DataFrame, spec: DatasetSpec):
         # Every declared role is validated eagerly — outcome included (issue
         # #26: a missing outcome column must fail here, not as a raw KeyError
@@ -199,6 +203,41 @@ class Dataset:
         other = copy.copy(self)
         other.df = self.df.assign(**{self.spec.treatment: values})
         return other
+
+    def spread_ties(self, rng: np.random.Generator) -> Dataset:
+        """The same rows with equal values of a running variable moved apart at random.
+
+        The paper's scan cuts between rows. Twenty rows of age 15 leave it nothing to cut, and
+        the cutoff stays hidden. Every value that occurs more than once moves by a random
+        amount, at most half-way to the next recorded one: 14 stays below 15, and the space
+        between them fills up. A column with fewer than ``FEWEST_VALUES`` values stays as it is,
+        because a smooth rise in few steps looks like a jump.
+
+        Call it once and give the copy to every step; ``recorded`` leads back to the table.
+        Without equal values this is the dataset itself, and no random number is drawn.
+        """
+        moved = {}
+        for c in self.spec.forcing:
+            x = self.df[c].to_numpy(dtype=float)
+            values, at, count = np.unique(x, return_inverse=True, return_counts=True)
+            if values.size < FEWEST_VALUES or count.max() == 1:
+                continue
+            half = np.diff(values) / 2
+            below, above = np.r_[half[0], half][at], np.r_[half, half[-1]][at]
+            u = rng.uniform(-0.999, 0.999, x.size)
+            moved[c] = np.where(count[at] > 1, x + u * np.where(u < 0, below, above), x)
+        if not moved:
+            return self
+        other = copy.copy(self)
+        other.__dict__.pop("X", None)
+        other.df = self.df.assign(**moved)
+        other.spread, other._recorded = tuple(moved), self
+        return other
+
+    @property
+    def recorded(self) -> Dataset:
+        """The dataset before :meth:`spread_ties`: the same rows in the same order."""
+        return self if self._recorded is None else self._recorded
 
     @property
     def n(self) -> int:

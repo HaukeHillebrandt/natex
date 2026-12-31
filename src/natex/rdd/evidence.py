@@ -17,6 +17,7 @@ effect must never make a design less credible.
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
@@ -24,16 +25,17 @@ import pandas as pd
 from scipy import stats
 
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
-from natex.rdd.roles import one_measure, steady
-from natex.rdd.search import ALPHA, Boundary
+from natex.rdd.roles import numbers_rows, one_measure, steady
+from natex.rdd.search import ALPHA, MIN_SIDE, MOST_ROWS, Boundary, plane
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
 from natex.sweep.findings import round_number_in
 from natex.validate.density import RowJump, heaps, lattice_step, row_jump, stretches
 from natex.validate.placebo import _holm, covariate_jump
+from natex.words import value_text
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
-TELLING = 40  # fewer rows cannot tell a running variable from a result that separates two groups
+TELLING = 60  # fewer rows cannot tell a running variable from a result that separates two groups
 RANK = {"credible": 0, "design": 1, "inconclusive": 2, "null": 3}
 
 
@@ -71,7 +73,8 @@ class Design:
             "cutoff": self.cutoff, "cutoff_low": self.interval[0], "cutoff_high": self.interval[1],
             "rule": b.rule, "treated_below": b.below, "treated_above": b.above,
             "first_stage_t": b.first_stage_t, "p_value": b.p_value,
-            "p_corrected": b.p_corrected, "p_sharp": b.p_sharp, "llr": b.llr,
+            "p_corrected": b.p_corrected, "p_sharp": b.p_sharp,
+            "p_sharp_corrected": b.p_sharp_corrected, "llr": b.llr,
             "n_rows": self.n_rows, "n_rows_lost": self.n_rows_lost,
             "status": self.status, "reason": self.reason,
             "checks": {
@@ -96,8 +99,9 @@ def _apart(x: np.ndarray, c: float) -> bool:
 
     That is how an outcome looks that separates the treated from the untreated rows: the ends
     of both groups lie there, so rows are rarer than at the most common value of either group.
-    A running variable has to show that they are at least half as common, which it can with
-    about 100 rows. An empty stretch far longer than the steps next to it says the same.
+    A running variable has to show, with 95% confidence, that they are at least half as common.
+    Evenly spread values can with about 150 rows, bell-shaped ones with fewer. An empty stretch
+    far longer than the steps next to it says the same.
     """
     values = np.unique(x)
     i = int(np.searchsorted(values, c))
@@ -112,18 +116,11 @@ def _apart(x: np.ndarray, c: float) -> bool:
     width = 1.35 * np.sqrt(np.average(np.square(spread), weights=[v.size for v in sides]))
     width = max(width * x.size**-0.2, (lattice_step(x) or 0) / 2)
     common = stats.gaussian_kde(x, width / x.std(ddof=1))
-    here = common([(values[i - 1] + values[i]) / 2])[0]
+    here = max(common([(values[i - 1] + values[i]) / 2])[0], 1e-300)
     at = np.quantile(x, np.linspace(0, 1, 201))
     most = min(max(here, common(at[part]).max()) for part in (at < c, at >= c))
     error = np.sqrt((1 / here + 1 / most) / (2 * np.sqrt(np.pi) * x.size * width))
-    return bool(np.log(here / most) - stats.norm.ppf(0.9) * error < np.log(0.5))
-
-
-def _along_the_line(b: Boundary) -> np.ndarray:
-    """Positions across a boundary in several variables, continued through the whole table: the
-    neighbourhood in which it was found is too narrow to show two separate clouds."""
-    z = np.stack([v.values for v in b.running], axis=1)
-    return ((z - b.center) / np.where(b.scale > 0, b.scale, 1.0)) @ b.normal + b.cutoff
+    return bool(np.log(here / most) - stats.norm.ppf(0.95) * error < np.log(0.5))
 
 
 def _counted(b: Boundary) -> tuple[np.ndarray, float]:
@@ -141,26 +138,61 @@ def _counted(b: Boundary) -> tuple[np.ndarray, float]:
     return x, c
 
 
-def _maybe_a_result(b: Boundary, jump: RowJump, unit: np.ndarray | None) -> str | None:
+def _sorted_anyway(z: np.ndarray, side: np.ndarray, rng: np.random.Generator) -> bool:
+    """Would a straight boundary also sort two bell-shaped groups that have the averages and
+    spreads of the two sides, in more than 5% of draws?
+
+    It would, if the sides are two groups that differ in many columns, like the blood values of
+    sick and healthy people. It hardly ever would, if they are one crowd cut in two by a rule,
+    because bell-shaped groups in their place overlap.
+    """
+    z = z[:, np.ptp(z, axis=0) > 0]
+    part = min(1.0, MOST_ROWS / side.size)  # fewer rows are only easier to sort
+    groups = [(g.mean(axis=0), np.cov(g.T), max(MIN_SIDE, round(part * len(g))))
+              for g in (z[~side], z[side])]
+    above = np.repeat([0.0, 1.0], [size for *_, size in groups])
+    count = 0
+    for _ in range(99):
+        drawn = np.vstack([rng.multivariate_normal(*g, method="eigh") for g in groups])
+        count += plane((drawn - drawn.mean(axis=0)) / drawn.std(axis=0), above) is not None
+        if (1 + count) / 100 > ALPHA:
+            return True
+    return False
+
+
+def _maybe_a_result(
+    b: Boundary, jump: RowJump, unit: np.ndarray | None, rng: np.random.Generator,
+) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
-    Two signs. Treated and untreated rows are pushed apart, so that few rows are left near
+    Three signs. The variable numbers the rows, which a file sorted by treatment does. Treated
+    and untreated rows are pushed apart, so that few rows are left near
     the cutoff. Or the number of rows jumps: if the running variable were a result of a
     treatment given at random, a treated share that jumps from a to b could only come from
     one of the two groups starting or ending there, which changes the number of rows by
     (1 - a) / (1 - b) or a / b. Only a number of rows that clearly does neither, or a rule
     without exceptions, shows that the variable came first.
+
+    A rule in several columns needs another question. Its boundary was drawn where the rows
+    left room for it, which says nothing about how common rows are there.
     """
+    if any(numbers_rows(v.values) for v in b.running):
+        return "it numbers the rows in their order, as in a file that was sorted by the treatment"
     x, c = _counted(b)
-    for x in [x] if len(b.running) == 1 else [x, _along_the_line(b)]:
-        still = steady(x, unit)
-        if still is not None:  # ten rows of a firm that hardly moves are one row
-            x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
-        x = stretches(x[np.isfinite(x)], c)
-        if x.size < TELLING:
-            return f"{x.size} rows are too few to tell which came first"
-        if _apart(x, c):
-            return "rows seem to be rarer at the cutoff than on both sides of it"
+    still = steady(x, unit)
+    rows = np.arange(x.size)
+    if still is not None:  # ten rows of a firm that hardly moves are one row
+        x, rows = still, np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]
+    rows = rows[np.isfinite(x[rows])]
+    if b.rule and len(b.running) > 1:
+        z = np.stack([v.values[rows] for v in b.running], axis=1) / b.scale
+        return ("two groups that merely differ as much in these columns could be sorted without "
+                "exception, too") if _sorted_anyway(z, x[rows] >= c, rng) else None
+    x = stretches(x[rows], c)
+    if x.size < TELLING:
+        return f"{x.size} rows are too few to tell which came first"
+    if _apart(x, c):
+        return "rows seem to be rarer at the cutoff than on both sides of it"
     if b.rule:
         return None  # a result would overlap between treated and untreated rows
     if not np.isfinite(jump.low):
@@ -193,7 +225,7 @@ def examine(
     design = Design(
         treatment, b, where, cutoff, interval, set(np.unique(t[np.isfinite(t)])) <= {0.0, 1.0},
         int(np.isfinite(x).sum()), int(len(frame) - complete.sum()), sorting,
-        None if first else _maybe_a_result(b, sorting, unit), {}, rule, known_first=first)
+        None if first else _maybe_a_result(b, sorting, unit, rng), {}, rule, known_first=first)
     if rule is not None or _no_jump(design):
         return design
     for name in fixed:
@@ -221,9 +253,9 @@ def _no_jump(d: Design) -> str | None:
         return None
     # no exception among a hundred neighbours is no rule: two groups that lie apart, like the
     # treated and the others along a result of the treatment, do that as well
-    if not b.p_sharp <= ALPHA:
+    if not b.p_sharp_corrected <= ALPHA:
         return (f"but a steep smooth curve describes this as well as a cutoff "
-                f"(p = {b.p_sharp:.2g})")
+                f"(p = {b.p_sharp_corrected:.2g})")
     if not b.first_stage_t >= STRONG:
         return "but close to the cutoff the two sides differ too little to compare them"
     return None
@@ -231,7 +263,8 @@ def _no_jump(d: Design) -> str | None:
 
 def _objection(d: Design) -> tuple[str, str] | None:
     """What makes the design unusable: (status, words), or None."""
-    names, many = _list(d.running, most=9), len(d.running) > 1
+    several = len(d.running) > 1
+    names = _list(d.running) if len(d.running) <= 4 else f"these {len(d.running)} columns"
     if d.rule is not None:
         return "null", f"but {d.rule} alone decides {d.treatment}, without any exception"
     no_jump = _no_jump(d)
@@ -239,15 +272,19 @@ def _objection(d: Design) -> tuple[str, str] | None:
         return "inconclusive", no_jump
     if d.follows is not None:
         return "null", f"but {d.follows}"
-    result = f"{names} may be a result of {d.treatment} instead of its cause"
+    result = (f"{names} may be results of {d.treatment} instead of its causes" if several else
+              f"{names} may be a result of {d.treatment} instead of its cause")
     if d.sorting.passed is False:
         why = "rows may have chosen their side" + (f", or {result}" if d.doubt else "")
         return "null", (f"but the number of rows jumps there, too ({d.sorting.ratio:.2g} just "
                         f"above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
     if d.doubt is not None:
-        return "inconclusive", (
-            f"but {result}: {d.doubt}. Declare {names} as running variable{'s' * many} if "
-            f"{'they were' if many else 'it was'} measured before the treatment")
+        declare = f"Declare {'them' if several else names} as running variable{'s' * several}"
+        if len(d.running) <= 4:
+            declare += f" (natex discover --forcing {shlex.quote(','.join(d.running))})"
+        return "inconclusive", (f"but {result}: {d.doubt}. {declare} if "
+                                f"{'they were' if several else 'it was'} measured before the "
+                                "treatment")
     moved = [k for k, v in d.balance.items() if v["p_corrected"] <= ALPHA]
     if moved:
         verb = "jump" if len(moved) > 1 else "jumps"
@@ -284,8 +321,8 @@ def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
         ends = np.array([lo, hi, *b.interval, b.cutoff])
         lo, hi, low, high, c = 10.0**ends if v.transform == "log10" else ends
         c = (float(f"{c:.12g}") if b.mixed is not None
-             else round_number_in(float(lo + 1e-12 * abs(lo)), float(hi)))
-        return f"{v.key} = {format_number(c)}", c, (float(low), float(high))
+             else round_number_in(float(lo), float(hi), above=True))  # lo is still below it
+        return f"{v.key} = {value_text(c)}", c, (float(low), float(high))
     nan = float("nan")
     main = int(np.abs(b.normal).argmax())
     at = [f"{v.key} = {v.show(z)}" for v, z in zip(b.running, b.center, strict=True)]

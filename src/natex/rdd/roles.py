@@ -1,10 +1,10 @@
 """Which column may play which part in a discontinuity search, and which rows belong together.
 
 A cutoff can only be found along something that was measured before the treatment was
-given. Three kinds of columns look like such a running variable and are none: labels
-(ids, codes), the number of the record in the file, and calendar time, where everything
-before a date is compared with everything after it. They are named here, with the reason,
-so that a report can list what was not searched.
+given. Two kinds of columns look like such a running variable and are none: labels (ids,
+codes, record numbers), and calendar time, where everything before a date is compared with
+everything after it. They are named here, with the reason, so that a report can list what was
+not searched.
 """
 
 from __future__ import annotations
@@ -30,9 +30,17 @@ def not_measured(name: str, values: np.ndarray) -> str | None:
     """Why a numeric column only labels its rows, or None when it measures something."""
     if is_code(name, values):
         return "an identifier: it names the rows and measures nothing"
-    if counts_rows(values) and np.unique(values).size == values.size:
-        return "a record number: whole numbers that count the rows of the file"
     return None
+
+
+def numbers_rows(values: np.ndarray) -> bool:
+    """Whether a column may be the number of the row: 1, 2, 3 ... from the first to the last.
+
+    So may the percentiles of a sorted table, and nothing in the numbers tells the two apart.
+    The distance to a cutoff counts as well, but it starts below 0, which no number of a row
+    does.
+    """
+    return bool(counts_rows(values) and values[0] >= 0 and np.unique(values).size == values.size)
 
 
 def variable(table: ColumnTable, frame: pd.DataFrame, name: str) -> Variable:
