@@ -88,6 +88,23 @@ def test_the_plain_comparison_is_corrected_toward_the_truth(corrected):
     assert "of the plain difference has other causes" in r.reason
 
 
+def test_the_answer_is_about_those_who_follow_the_rule():
+    """Half of those above the cutoff decline the grant, and whoever gains most takes it. The
+    jumps then show 1.33, the gain of those who follow the rule; the average over all is 1."""
+    rng = np.random.default_rng(501)
+    x, drive = rng.normal(size=(2500, 2)), rng.normal(size=2500)
+    wish = 0.9 * drive + 0.6 * rng.normal(size=2500)
+    above, below = wish > 0, wish > 1.8  # with and without the offer
+    df = pd.DataFrame(x, columns=["score", "distance"])
+    df["grant"] = np.where(df.score >= 0.2, above, below).astype(int)
+    gain = 1 + 0.6 * drive
+    df["income"] = 0.5 * df.score + gain * df.grant + drive + 0.5 * rng.normal(size=2500)
+    r, _ = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    k, follow = r.key_numbers, gain[above & ~below].mean()
+    assert follow > 1.25 and k["ci_low"] < follow < k["ci_high"] < k["plain"] - 1
+    assert any("the effect for those who follow the rule" in c for c in r.diagnostics["caveats"])
+
+
 def test_the_headline_is_the_estimate_the_model_weights_choose(corrected):
     # Before: the mean of the debiasing model alone, without an interval, whatever its weight.
     k = corrected[0].key_numbers

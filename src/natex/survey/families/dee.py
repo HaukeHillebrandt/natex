@@ -42,9 +42,8 @@ MAX_OUTCOMES = 10  # a check takes a second or two; the intervals allow for ever
 STRAIGHT = 0.7  # part of the widest window without a visible bend that the places use
 ACROSS = "position across the cutoff"
 _CAVEAT = (
-    "The places lie at the cutoff; that their correction also holds for rows far from it is an "
-    "assumption, and the interval does not include the error of the learner that makes the "
-    "plain comparison."
+    "The jumps show the effect for those who follow the rule; for those who break it, it may be "
+    "another. The interval leaves out the error of the learner that makes the plain comparison."
 )
 
 
