@@ -34,8 +34,7 @@ validates each discovery with a falsification battery, and only then estimates e
 No dataset metadata was recorded in this results bundle.
 {% endif %}
 
-Discovery never reads the outcome column: the scan sees only covariates, forcing
-columns, and the treatment; the outcome enters solely at the effect-estimation stage.
+{{ outcome_note }}
 {% if intake %}
 
 Intake understanding: shape = {{ intake.shape }}; unit of observation =
@@ -63,26 +62,30 @@ No configuration was scanned, so no method card applies to this run.
 
 ## Results
 
+{% if verdict %}
+Verdict on discontinuities: **{{ verdict.status }}**: {{ verdict.reason }}.
+
+{% endif %}
 ### Discovery scan
 
-| configuration | source | status | max LLR | MC p-value | discoveries |
-|---|---|---|---|---|---|
+| configuration | source | status | max LLR | p-value | discoveries | verdict |
+|---|---|---|---|---|---|---|
 {% for row in discovery_rows %}
-| {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} |
+| {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} | {{ row.verdict }} |
 {% endfor %}
 
-All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
+{{ p_note }}
 {% if best %}
 
 ### Best configuration — {{ best.label }}
 
-* Max LLR = {{ best.llr }}; MC p-value = {{ best.p_value }}.
+* Max LLR = {{ best.llr }}; p-value = {{ best.p_value }}.
 {% if best.design == "rdd" %}
 * Cutoff center (raw forcing coordinates): {{ best.center }}.
 * Forcing-variable influence (|normal| components): {{ best.forcing_influence }}.
 * Density falsification p (frozen discovered geometry): {{ best.density_p }}.
 {% else %}
-* Treated subset: {{ best.subset }}.
+* Group whose treatment changed: {{ best.subset }}.
 * Intervention time T0 = {{ best.t0 }}; scan window = {{ best.window }}.
 {% endif %}
 {% endif %}
@@ -90,18 +93,20 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 
 ### Effects
 
-| estimator | tau | SE | 95% CI | flags |
-|---|---|---|---|---|
+| estimator | outcome | tau | SE | 95% CI | flags |
+|---|---|---|---|---|---|
 {% for row in effects_rows %}
-| {{ row.estimator }} | {{ row.tau }} | {{ row.se }} | {{ row.ci }} | {{ row.flags }} |
+| {{ row.estimator }} | {{ row.outcome }} | {{ row.tau }} | {{ row.se }} | {{ row.ci }} | {{ row.flags }} |
 {% endfor %}
 {% if best and best.design == "did" %}
 
-SE is the standard deviation of per-post-period mean gaps divided by the square root
-of the number of post periods — a documented simple choice, not a model-based standard
-error; the placebo p in the flags column is a two-sided studentized +1-rank Monte
-Carlo p-value over shape-matched placebo subsets.
+The SE compares the changes of single units where the table names them, and of single
+post periods otherwise; the placebo p in the flags column is a two-sided studentized
++1-rank Monte Carlo p-value over other groups that could have been treated.
 {% endif %}
+{% elif not best or not best.found %}
+
+No design was found, so no effect was estimated.
 {% else %}
 
 No outcome column was available for the best configuration, so no effects were
@@ -121,9 +126,15 @@ estimated (discovery and validation ran outcome-blind).
 
 {% if validation %}
 {% if validation.design == "rdd" %}
+{% if validation.by_rank %}
 The scan max-LLR was calibrated by randomization against fitted-null replicas
 (+1-rank Monte Carlo p = {{ validation.p_value }}; a parametric bootstrap, never an
-exact test — audit item 1). Local intercept-continuity placebo tests over the
+exact test — audit item 1).
+{% else %}
+The best place has p = {{ validation.p_text }}
+(where it comes from is said below the scans; never an exact test — audit item 1).
+{% endif %}
+Local intercept-continuity placebo tests over the
 remaining covariates: {{ validation.placebo }}, Holm-corrected p = {{ validation.placebo_holm }}.
 The density falsification test on the signed distance along the frozen discovered
 normal gives p = {{ validation.density_p }}; it is valid only for the frozen discovered

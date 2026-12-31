@@ -3,7 +3,7 @@
 Three proofs, per the phase plan (task 10):
 
 1. Token grep — no benchmark-dataset-specific token appears anywhere in the
-   survey sources, the survey HTML module, or the survey report template.
+   survey sources (its report included) or the page writer.
 2. Recording-stub run — the FULL :func:`heuristic_applicability` pipeline
    touches only allowed profile *metadata* attributes, never sees a pandas
    object, and no verdict callable even accepts a DataFrame parameter.
@@ -26,10 +26,7 @@ from test_survey_registry import _ALLOWED_PROFILE_ATTRS, _RecordingProfile
 
 ROOT = Path(__file__).resolve().parents[1]
 _SURVEY_DIR = ROOT / "src" / "natex" / "survey"
-_REPORT_FILES = (
-    ROOT / "src" / "natex" / "report" / "survey_html.py",
-    ROOT / "src" / "natex" / "report" / "templates" / "survey.html.j2",
-)
+_REPORT_FILES = (ROOT / "src" / "natex" / "report" / "page.py",)
 
 # Benchmark-dataset tokens assembled from parts at runtime so this test file
 # itself cannot trip the grep (nor any future scan that includes tests/).
@@ -75,8 +72,7 @@ def test_no_dataset_specific_tokens():
     files = _survey_source_files()
     # Sanity: the scan must actually cover the survey modules and the report.
     names = {p.name for p in files}
-    assert {"registry.py", "applicability.py", "runner.py", "survey_html.py"} <= names
-    assert any(p.suffix == ".j2" for p in files)
+    assert {"registry.py", "applicability.py", "runner.py", "report.py", "page.py"} <= names
 
     hits: list[str] = []
     for path in files:

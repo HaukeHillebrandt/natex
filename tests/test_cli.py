@@ -88,6 +88,39 @@ def test_discover_gives_the_verdict_of_the_survey(extra, tmp_path):
     assert bundle["params"]["treatment"] == "grant"
 
 
+@pytest.mark.parametrize("command", [
+    ["discover"], ["discover", "--design", "lord3", "--q", "9"], ["debias", "--grid", "3"]],
+    ids=["discover", "lord3", "debias"])
+def test_a_treatment_in_words_is_read_like_one_in_numbers(command, tmp_path):
+    """discover found "only 0 complete rows" and said nothing; the others stopped with
+    "could not convert string to float: 'granted'"."""
+    numbers = _exam_csv(tmp_path)
+    df = pd.read_csv(numbers).assign(school=np.array(["north", "south", "west"])[np.arange(300) % 3])
+    df.to_csv(numbers, index=False)
+    words = tmp_path / "words.csv"
+    df.assign(grant=df["grant"].map({1: "granted", 0: "refused"})).to_csv(words, index=False)
+
+    def run(path, treatment="grant", forcing="score"):
+        done = CliRunner().invoke(
+            app, [command[0], str(path), *command[1:], "--treatment", treatment, "--outcome",
+                  "gpa", "--forcing", forcing, "--out", str(tmp_path / "out")])
+        return done.exit_code, " ".join(done.output.split()).replace("grant = granted", "grant")
+
+    assert run(words) == run(numbers) and run(words)[0] == 0
+    for wrong, why in ((["school"], "name one, for example 'school = north'"),
+                       (["label"], "label is text, and none of its values is frequent"),
+                       (["empty"], "empty has no value"), (["grant", "label"], "numeric")):
+        code, said = run(words, *wrong)
+        assert code == 2 and why in said, said
+
+
+def test_discover_says_why_nothing_could_be_tested(tmp_path):
+    done = CliRunner().invoke(app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grant",
+                                    "--outcome", "gpa", "--forcing", "empty", "--out", str(tmp_path)])
+    assert done.exit_code == 1 and "only 0 complete rows (need 20)" in done.output
+    assert "discover_report.json" in done.output
+
+
 def test_discover_names_missing_columns(tmp_path):
     result = CliRunner().invoke(
         app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grand",
@@ -282,20 +315,21 @@ def test_issue_29_did_params_record_roles(tmp_path):
 
 
 def test_issue_35_covariates_flag_restricts_rdd_scan_space(tmp_path):
-    """Issue #35: dims default to ALL non-reserved columns, so an extra
-    NaN-bearing metric listwise-deletes rows (here: every row) with no CLI way
-    to exclude it. ``--covariates`` restricts the scan space; the resolved
-    covariates are recorded in params (issue-29 pattern)."""
+    """Issue #35: covariates default to ALL non-reserved columns. An empty extra
+    metric used to delete every row; now it costs none. ``--covariates`` restricts
+    the scan space; the resolved covariates are recorded in params (issue-29 pattern)."""
     ds, _ = make_synthetic(n=300, zeta=4.0, kind="real", rng=np.random.default_rng(0))
     df = ds.df.copy()
     df["label"] = [f"q{i % 4}" for i in range(len(df))]  # string decoy
-    df["extra_metric"] = np.nan  # would listwise-delete EVERY row
+    df["extra_metric"] = np.nan
     csv = tmp_path / "d.csv"
     df.to_csv(csv, index=False)
     args = ["discover", str(csv), "--design", "lord3", "--treatment", "T", "--outcome", "y",
             "--k", "25", "--q", "9", "--seed", "0", "--out", str(tmp_path / "out")]
-    # without the flag the NaN column silently deletes every scan row
-    assert CliRunner().invoke(app, args).exit_code != 0
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    payload = json.loads((tmp_path / "out" / "results.json").read_text())
+    assert payload["params"]["covariates"] == ["x0", "x1", "label", "extra_metric"]
     result = CliRunner().invoke(app, args + ["--covariates", "x0,x1"])
     assert result.exit_code == 0, result.output
     payload = json.loads((tmp_path / "out" / "results.json").read_text())
@@ -401,6 +435,60 @@ def test_issue_28_discover_rdd_homogeneous_neighborhoods_exit_1(tmp_path):
     assert "no scoreable neighborhood" in result.output
 
 
+def _whole_marks(path, n=600, values=30):
+    """Marks in whole points: help is likely from the middle on and raises the outcome by 5."""
+    rng = np.random.default_rng([2026, 0])
+    mark = rng.integers(0, values, n)
+    helped = (rng.random(n) < np.where(mark >= values // 2, 0.95, 0.05)).astype(int)
+    y = 5.0 * helped + 0.05 * mark + rng.normal(size=n)
+    pd.DataFrame({"mark": mark, "helped": helped, "y": y}).to_csv(path, index=False)
+    return ["--treatment", "helped", "--outcome", "y", "--forcing", "mark"]
+
+
+def test_lord3_finds_a_cutoff_in_whole_numbers(tmp_path):
+    """20 rows share every mark, so a neighbourhood of 30 rows had nothing to cut between."""
+    args = _whole_marks(tmp_path / "d.csv")
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "d.csv"), "--design", "lord3", *args, "--k", "30",
+        "--q", "19", "--out", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    found = json.loads((tmp_path / "results.json").read_text())
+    assert found["scan"]["p_value"] == pytest.approx(0.05)
+    assert found["discoveries"][0]["center_z"][0] in (14, 15)  # as recorded
+    assert found["params"]["spread"] == ["mark"]
+    assert found["effects"]["2sls"]["tau"] is None
+    assert "single value" in found["effects"]["2sls"]["reason"]
+    assert found["effects"]["wald"]["tau"] == pytest.approx(5.0, abs=1.5)
+    assert "values of mark that occur more than once were moved apart" in result.output
+    assert "2SLS: one side of the cutoff has a single value" in result.output
+    assert "Wald tau=" in result.output
+
+
+def test_a_scan_outlives_an_error_in_its_effects(tmp_path, monkeypatch):
+    def broken(ds, d):
+        raise RuntimeError("no effect today")
+
+    monkeypatch.setattr("natex.cli.wald_estimate", broken)
+    args = _whole_marks(tmp_path / "d.csv", n=300)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "d.csv"), "--design", "lord3", *args, "--k", "30",
+        "--q", "9", "--out", str(tmp_path)])
+    assert result.exit_code != 0 and "scan p=" in result.output
+    found = json.loads((tmp_path / "results.json").read_text())
+    assert found["discoveries"] and found["effects"] == {}
+
+
+def test_lord3_names_a_running_variable_with_too_few_values(tmp_path):
+    """The reason was "every size-k neighborhood is treatment-homogeneous", which was wrong."""
+    args = _whole_marks(tmp_path / "d.csv", values=4)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "d.csv"), "--design", "lord3", *args, "--k", "30",
+        "--q", "9", "--out", str(tmp_path)])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "no scoreable neighborhood" in result.output
+    assert "mark has only 4 different values" in result.output
+
+
 def test_issue_10_discover_did_binary_treatment_default_model(tmp_path):
     """Issue #10: `discover --design did` on a binary treatment with the
     default --method single_delta and --model auto must not crash — the CLI
@@ -450,6 +538,40 @@ def test_issue_37_did_nan_randomization_p_prints_refusal(tmp_path):
     dd = json.loads((tmp_path / "out" / "results.json").read_text())["did"]["effects"]["dd"]
     assert dd["p"] is None  # NaN -> JSON null (house rule), never a fake number
     assert "only 3 usable placebos" in dd["p_refusal"]
+
+
+@pytest.mark.parametrize("ends", [False, True])
+def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
+    """8 of 24 states start, or end, a law that adds 3. The command and the paper reported -3 for
+    the law that ended, and called the states that lost it treated."""
+    pytest.importorskip("jinja2")
+    rng = np.random.default_rng(0)
+    unit, year = np.repeat(np.arange(24), 12), np.tile(np.arange(2000, 2012), 24)
+    law = (unit < 8) & (year >= 2006)
+    law = ~law if ends else law
+    csv, out = tmp_path / "law.csv", tmp_path / "out"
+    pd.DataFrame({
+        "state": [f"s{u:02d}" for u in unit], "year": year, "law": law * 1,
+        "region": np.where(unit < 8, "east", "west"),
+        "sales": rng.normal(0, 2, 24)[unit] + 0.3 * year + 3 * law + rng.normal(size=288),
+    }).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "law", "--outcome", "sales",
+        "--time", "year", "--unit", "state", "--q", "9", "--seed", "0", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    did = json.loads((out / "results.json").read_text())["did"]
+    assert did["discoveries"][0]["subset_values"] == {"region": ["east"]}
+    for block in did["effects"].values():
+        assert block["tau"] == pytest.approx(3.0, abs=0.6)
+        assert block["dose"] == (pytest.approx(-1.0) if ends else None)
+    assert ("tau is the effect per unit of law, which changed by -1" in result.output) == ends
+    for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+        result = CliRunner().invoke(app, [command, "--bundle", str(out)])
+        assert result.exit_code == 0, result.output
+        text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+        text = text[text.index("## Results" if page else "## Discovered designs"):]
+        assert "Group whose treatment changed: region in {east}" in text
+        assert ("per unit of the treatment, which changed by -1" in text) == ends
 
 
 def test_discover_did_requires_time(tmp_path):
@@ -522,7 +644,41 @@ def test_debias_smoke(tmp_path):
             vals = grid[key][stat]
             assert len(vals) == 25
             assert all(v is not None for v in vals), f"{key}.{stat} not finite"
-    assert payload["params"]["m_prime_used"] == 10
+    assert payload["params"]["m_prime_used"] == 20  # 10 candidates from each half of the rows
+    average = payload["average"]
+    assert average["ci_low"] < average["effect"] < average["ci_high"]
+    assert min(average["debiased"], average["direct"]) <= average["effect"]
+    assert average["effect"] <= max(average["debiased"], average["direct"])
+
+
+def test_debias_measures_places_along_whole_numbers(tmp_path):
+    """Not one place was measured, and the message was "only 0 usable experiments"."""
+    args = _whole_marks(tmp_path / "d.csv", n=1200)
+    result = CliRunner().invoke(app, [
+        "debias", str(tmp_path / "d.csv"), *args, "--k", "20", "--k-prime", "200",
+        "--grid", "4", "--out", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    found = json.loads((tmp_path / "dee_result.json").read_text())
+    beside = [e for e in found["experiments"] if e["center_z"][0] in (14, 15)]
+    assert beside and beside[0]["tau"] == pytest.approx(5.0, abs=1.5)
+    assert found["params"]["spread"] == ["mark"]
+    assert [q[0] for q in found["grid"]["query"]] == pytest.approx([0, 29 / 3, 58 / 3, 29])
+
+
+def test_debias_with_many_forcing_columns_asks_at_the_rows(tmp_path):
+    """25 points in each of 6 directions would be 244 million; the rows are enough."""
+    rng = np.random.default_rng(0)
+    x, trait = rng.normal(size=(600, 6)), rng.normal(size=600)
+    df = pd.DataFrame(x, columns=[f"x{j}" for j in range(6)])
+    df["treated"] = (2.5 * (x[:, 0] > 0) - 1.25 + trait > 0).astype(int)
+    df["y"] = df["treated"] + trait
+    df.to_csv(tmp_path / "wide.csv", index=False)
+    result = CliRunner().invoke(
+        app, ["debias", str(tmp_path / "wide.csv"), "--treatment", "treated", "--outcome", "y",
+              "--k", "40", "--k-prime", "100", "--t-side", "15", "--out", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    grid = json.loads((tmp_path / "out" / "dee_result.json").read_text())["grid"]
+    assert len(grid["query"]) == 500 and len(grid["query"][0]) == 6
 
 
 def test_debias_requires_outcome(tmp_path):

@@ -20,12 +20,18 @@
                      whole adoption histories across units (Fisher's exact test
                      of "no effect on anyone"), which needs no asymptotics, keeps
                      each unit's autocorrelation intact and works with a single
-                     treated unit.
+                     treated unit. A history includes when its unit was seen: a
+                     programme of one year is judged by single years of others.
+                     Changes are measured by how restless their units are: a small
+                     state moves more from year to year than a large one.
+
+``two_periods``      Two groups, before and after: the textbook case. Did one group
+                     change by more than the other?
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -43,6 +49,8 @@ from natex.sweep.local import HeldOut, _wls, halves, local_fit, summarise_halves
 
 MIN_GROUP = 16
 DID_BINS = 60
+MOST_GROUPS = 60  # enough for the states of the US; a table can have thousands of counties
+INSIDE_DF = 30  # rows beyond the averages that a group needs to show how noisy they are
 GAP_DF = 2  # the gap between groups may drift gently; anything wigglier is AR(1) noise
 
 
@@ -57,6 +65,8 @@ class GroupSeries:
     control: np.ndarray
     n_treated: np.ndarray
     n_control: np.ndarray
+    noise: tuple[np.ndarray, float] | None = None  # variance of every gap between the averages,
+    # if the rows are independent, and its degrees of freedom; None: too few rows per period
 
     @property
     def difference(self) -> np.ndarray:
@@ -77,6 +87,7 @@ class GroupEffect:
     parallel: float  # plain difference-in-differences: mean gap after minus before
     pretrend_slope: float  # slope of the gap before the cutoff
     pretrend_p: float
+    course_p: float = float("nan")  # did the gap change course before the cutoff?
     line: tuple[float, float] = (float("nan"), float("nan"))  # gap at the cutoff, its drift
 
 
@@ -127,8 +138,82 @@ def group_series(
     end = np.full(m, -np.inf)
     np.minimum.at(start, b, t)
     np.maximum.at(end, b, t)
+    noise = _gap_noise([(b[one], y[one], n) for one, n in ((g, n1), (~g, n0))], keep)
     return GroupSeries(center[keep], start[keep], end[keep], y1[keep], y0[keep],
-                       n1[keep].astype(float), n0[keep].astype(float))
+                       n1[keep].astype(float), n0[keep].astype(float), noise)
+
+
+def _gap_noise(
+    groups: list[tuple[np.ndarray, np.ndarray, np.ndarray]], keep: np.ndarray, prior: float = 4.0,
+) -> tuple[np.ndarray, float] | None:
+    """Variance of the difference of two averages in every period, from the rows inside.
+
+    A few rows say little about their own variance, so that of the whole group counts as
+    much as ``prior`` more of them. ``groups``: (period and value of every row, rows per period).
+    """
+    total, parts = np.zeros(keep.size), []
+    for b, y, n in groups:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = np.bincount(b, y, keep.size) / n
+        inside = np.bincount(b, (y - mean[b]) ** 2, keep.size)
+        df = float(np.clip(n[keep] - 1, 0, None).sum())
+        pooled = float(inside[keep].sum()) / max(df, 1.0)
+        if df < INSIDE_DF or not pooled > 0:
+            return None
+        part = (inside + prior * pooled) / (np.clip(n - 1, 0, None) + prior) / np.maximum(n, 1)
+        total += part
+        parts.append((float(part[keep].mean()), df))
+    share = sum(v for v, _ in parts)
+    return total[keep], share**2 / sum(v**2 / df for v, df in parts)  # Satterthwaite
+
+
+def independent_rows(t: np.ndarray, y: np.ndarray, places: np.ndarray, g: np.ndarray) -> bool:
+    """Do the rows inside a period show how uncertain the averages of group ``g`` are?
+
+    Not if the group is a place (a state) or made of places (the south) and a good year of a
+    state lifts all its people: then the averages of places and periods scatter more than the
+    rows inside them explain. Nor if the same people or states come back every year: then they
+    scatter less, since who differs from whom is no noise. Compared after taking out what a
+    period does to the group and to the others, so the effect in question does not count, and
+    the level and pace of every place. ``places`` (an id per row, -1 unknown) say nothing if
+    they lie on both sides or do not come back; then the answer is yes.
+    """
+    ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g) & (places >= 0)
+    if not ok.any():
+        return True
+    t, y, side = t[ok], y[ok], g[ok] == 1
+    who = np.unique(places[ok], return_inverse=True)[1].ravel()
+    b = np.unique(t, return_inverse=True)[1].ravel()
+    if b.max() >= DID_BINS:
+        b = np.searchsorted(np.quantile(t, np.arange(1, DID_BINS) / DID_BINS), t, side="right")
+    n_places, m, size = int(who.max()) + 1, int(b.max()) + 1, np.bincount(who)
+    if n_places < 3 or n_places * m > 1e6:
+        return True
+    ones = np.bincount(who, side)
+    cell = who * m + b
+    n = np.bincount(cell, minlength=n_places * m).astype(float)
+    periods = (n.reshape(n_places, m) > 0).sum(axis=1)
+    if np.mean((ones == 0) | (ones == size)) < 0.95 or size[periods >= 5].sum() < 0.5 * size.sum():
+        return True
+    mean = np.divide(np.bincount(cell, y, n.size), n, out=np.zeros(n.size), where=n > 0)
+    inside, df_inside = float(np.sum((y - mean[cell]) ** 2)), t.size - int((n > 0).sum())
+    if df_inside < INSIDE_DF or not inside > 0:
+        return False
+    n, r = n.reshape(n_places, m), mean.reshape(n_places, m)
+    south = ones > size / 2
+    pace = np.arange(m) - (n @ np.arange(m) / n.sum(axis=1))[:, None]
+    spread = np.maximum((n * pace**2).sum(axis=1), 1e-12)
+    for _ in range(25):
+        for part in (south, ~south):
+            r[part] -= (n[part] * r[part]).sum(axis=0) / np.maximum(n[part].sum(axis=0), 1e-12)
+        r -= ((n * r).sum(axis=1) / n.sum(axis=1))[:, None]
+        r -= ((n * pace * r).sum(axis=1) / spread)[:, None] * pace
+    df = sum(int((n[part] > 0).sum() - (n[part].sum(axis=0) > 0).sum()) - 2 * int(part.sum()) + 2
+             for part in (south, ~south) if part.any())
+    if df < 10:
+        return True
+    ratio = float((n * r**2).sum()) / df / (inside / df_inside)
+    return abs(ratio - 1) <= 2 * np.sqrt(2 / df + 2 / df_inside)
 
 
 def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None) -> BreakScanner:
@@ -160,10 +245,12 @@ def held_out_group(
 def group_break(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
     kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499, at: float | None = None,
+    independent: bool = False,
 ) -> GroupBreak:
     """Search every date for a jump or a kink in the gap between group ``g`` and the rest.
 
-    ``at`` tests one date fixed in advance instead.
+    ``at`` tests one date fixed in advance instead. ``independent`` rows (new people every
+    year, not the same firms) show inside each period how uncertain its averages are.
     """
     t, y, g = (np.asarray(v, dtype=float) for v in (t, y, g))
     s = group_series(t, y, g, split=at)
@@ -172,7 +259,8 @@ def group_break(
         why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
     scanner = _gap_scanner(s, kinds, at)
-    return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas))
+    return GroupBreak(s, scanner.scan(s.difference, rng, replicas=replicas,
+                                      noise=s.noise if independent else None))
 
 
 def gap_effect(
@@ -197,8 +285,9 @@ def gap_effect(
     line = (_gls(X, d, w, rho, 0)[0], _gls(X, d, w, rho, 1)[0] if drift else 0.0)
     pre = ~after
     slope, _, pre_p, _ = _gls(np.c_[np.ones(pre.sum()), u[pre]], d[pre], w[pre], rho, 1)
+    course_p = _gls(np.c_[np.ones(pre.sum()), u[pre], u[pre] ** 2], d[pre], w[pre], rho, 2)[2]
     parallel = float(np.average(d[after], weights=w[after]) - np.average(d[pre], weights=w[pre]))
-    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, line)
+    return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, course_p, line)
 
 
 def _gls(X, y, w, rho, j):
@@ -264,6 +353,7 @@ class Movers:
     moved: list[str]
     still: list[str]
     p_value: float  # of "all categories break alike"
+    rest: float = float("nan")  # what the others may still have done, as a share of the break
 
 
 def movers(
@@ -303,16 +393,16 @@ def movers(
         """(largest between-set statistic, order, size of the first set) per row of ``b``."""
         order = np.argsort(-b, axis=1, kind="stable")
         wo = w[order]
-        cw, cwb = np.cumsum(wo, axis=1), np.cumsum(wo * np.take_along_axis(b, order, 1), axis=1)
-        w1, m1 = cw[:, :-1], cwb[:, :-1] / cw[:, :-1]
-        w0 = cw[:, -1:] - w1
-        m0 = (cwb[:, -1:] - cwb[:, :-1]) / w0
+        wb = wo * np.take_along_axis(b, order, 1)
+        w1, m1 = np.cumsum(wo, axis=1)[:, :-1], np.cumsum(wb, axis=1)[:, :-1]
+        w0, m0 = (np.cumsum(v[:, :0:-1], axis=1)[:, ::-1] for v in (wo, wb))  # from the other end
+        m1, m0 = m1 / w1, m0 / w0
         q = (m1 - m0) ** 2 * w1 * w0 / (w1 + w0)
         k = q.argmax(axis=1)
         rows = np.arange(b.shape[0])
-        return q[rows, k], order, k + 1, m1[rows, k], m0[rows, k]
+        return q[rows, k], order, k + 1, m1[rows, k], m0[rows, k], w1[rows, k], w0[rows, k]
 
-    q, order, k, high, low = split(b[None])
+    q, order, k, high, low, w_high, w_low = split(b[None])
     null = split(rng.normal(size=(draws, b.size)) / np.sqrt(w))[0]
     p = float((1 + (null >= q[0]).sum()) / (draws + 1))
     upper = sorted(names[i] for i in order[0, : k[0]])
@@ -320,7 +410,173 @@ def movers(
     big, small = (high[0], low[0]) if abs(high[0]) >= abs(low[0]) else (low[0], high[0])
     if abs(small) >= 0.5 * abs(big):
         return None
-    return Movers(upper, lower, p) if big == high[0] else Movers(lower, upper, p)
+    error = 1.96 / np.sqrt(w_low[0] if big == high[0] else w_high[0])
+    rest = float((abs(small) + error) / abs(big))
+    return Movers(upper, lower, p, rest) if big == high[0] else Movers(lower, upper, p, rest)
+
+
+def apart(
+    t: np.ndarray, y: np.ndarray, labels: np.ndarray, c: float, kind: str, *, rho: float = 0.0,
+) -> Movers | None:
+    """The categories that break at ``c`` against all others, from the whole course of the gap.
+
+    ``movers`` measures every category by itself next to ``c``, which few rows allow. Here the
+    gap between one category and the rest may drift at a steady pace, and all periods count. The
+    clearest category comes first; others join if they clearly break the same way against those
+    that are left. The p-value is that of the first one times the number of categories. None when
+    the smaller change is not less than half of the larger one, when the gap changed course
+    before ``c`` already, or when a category that stays has a break of its own that is as large.
+
+    Only the ``MOST_GROUPS`` largest categories can have moved. All others are compared with.
+    """
+    ok = np.isfinite(t) & np.isfinite(y) & np.array([v is not None for v in labels])
+    t, y = t[ok], y[ok]
+    levels, code = np.unique(labels[ok].astype(str), return_inverse=True)
+
+    def gap(inside: list[int], without: list[int]) -> tuple[GroupSeries, GroupEffect] | None:
+        """These categories against all others, some of which are left out."""
+        side = np.zeros(levels.size)
+        side[without], side[inside] = np.nan, 1.0
+        s = group_series(t, y, side[code], split=c)
+        return None if s is None else (s, gap_effect(s, c, kind, rho=rho))
+
+    rows = np.bincount(code)
+    largest = np.argsort(-rows, kind="stable")[:MOST_GROUPS]
+    first = {lv: g[1] for lv in np.sort(largest[rows[largest] >= MIN_GROUP])
+             for g in [gap([lv], [])] if g is not None and np.isfinite(g[1].p_value)}
+    if len(first) < 2:
+        return None
+    lead = min(first, key=lambda lv: first[lv].p_value)
+    p, inside = first[lead].p_value * len(first), [lead]
+    # the first look compares with others that may have moved, too, which at worst halves a break
+    likely = [lv for lv, e in first.items() if lv != lead and e.p_value <= 0.3
+              and e.estimate * first[lead].estimate > 0]
+    while likely and len(inside) < len(first) - 1:
+        joins = {lv: g[1].p_value for lv in likely for g in [gap([lv], inside)] if g is not None
+                 and g[1].p_value <= 0.05 / (len(first) - len(inside))
+                 and g[1].estimate * first[lead].estimate > 0}
+        if not joins:
+            break
+        inside.append(min(joins, key=joins.get))
+        likely.remove(inside[-1])
+    s, e = gap(inside, []) or (None, None)
+    if s is None:  # too few rows are left to compare with
+        return None
+    others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho)
+    still = [lv for lv in range(levels.size) if lv not in inside]
+    own, rest = e.estimate + others.estimate, others.estimate
+    if abs(rest) > abs(own):  # all others left this one
+        inside, still, own, rest = still, inside, rest, own
+    if not abs(rest) < 0.5 * abs(own) or e.course_p <= 0.05:
+        return None
+    if len(still) >= 3:
+        alone = [gap([lv], inside) for lv in still if lv in first]
+        if any(g is not None and abs(g[1].estimate) >= abs(e.estimate) for g in alone):
+            return None
+    return Movers(sorted(levels[inside].tolist()), sorted(levels[still].tolist()),
+                  float(min(p, 1.0)), abs(rest / own))
+
+
+@dataclass(frozen=True)
+class TwoPeriods:
+    """How much more one group changed than the other."""
+
+    estimate: float
+    se: float
+    ci: tuple[float, float]
+    p_value: float
+    means: np.ndarray  # rows: the others, the group; columns: before, after
+    counts: np.ndarray
+    reason: str | None = None
+    others: np.ndarray = field(default_factory=lambda: np.zeros(0))  # changes of the other towns
+
+
+def _by_cluster(y, after, group, cluster) -> tuple[float, float, float, np.ndarray] | None:
+    """(estimate, se, degrees of freedom, the others) from the changes of whole towns."""
+    ok = np.isfinite(y) & np.isfinite(after) & np.isfinite(group) & (cluster >= 0)
+    if not ok.any():
+        return None
+    k, late = cluster[ok].astype(int), after[ok] == 1
+    n = np.stack([np.bincount(k[late == a], minlength=k.max() + 1) for a in (False, True)])
+    total = np.stack([np.bincount(k[late == a], y[ok][late == a], minlength=k.max() + 1)
+                      for a in (False, True)])
+    both = n.min(axis=0) > 0
+    change = total[1, both] / n[1, both] - total[0, both] / n[0, both]
+    on = (np.bincount(k, group[ok], minlength=k.max() + 1) / np.maximum(n.sum(axis=0), 1))[both]
+    parts = [change[on < 0.5], change[on >= 0.5]]
+    size = np.array([p.size for p in parts])
+    if size.min() < 1 or size.max() < 2:
+        return None
+    var = np.array([p.var(ddof=1) if p.size > 1 else np.nan for p in parts])
+    alone = np.isnan(var)
+    var[alone] = var[~alone]  # a single town varies as the others do
+    share = var / size
+    df = float(size.max() - 1) if alone.any() else float(
+        share.sum() ** 2 / max((share**2 / (size - 1)).sum(), 1e-300))
+    others = parts[0] - parts[0].mean() if size[1] == 1 else np.zeros(0)
+    return float(parts[1].mean() - parts[0].mean()), float(np.sqrt(share.sum())), df, others
+
+
+def two_periods(
+    y: np.ndarray, after: np.ndarray, group: np.ndarray, unit: np.ndarray | None = None,
+    cluster: np.ndarray | None = None, least: int = 8,
+) -> TwoPeriods:
+    """(after - before) in the group minus (after - before) among the others.
+
+    Variances may differ between the four cells (Welch). With ``unit`` (an id per row, -1
+    unknown) of units seen in both periods only their own changes are compared, which
+    removes everything that is fixed about them.
+
+    ``cluster`` numbers what the groups are made of, such as towns when the group is one
+    town or the towns with a law. A town has good and bad years that all of its shops share,
+    so the group is compared with the towns, and the less certain answer of the two counts.
+    """
+    rows = _rows_twice(y, after, group, unit, least)
+    if cluster is None or not np.isfinite(rows.p_value):
+        return rows
+    towns = _by_cluster(*(np.asarray(v, dtype=float) for v in (y, after, group)), cluster)
+    if towns is None or towns[1] <= 0:
+        return rows
+    estimate, se, df, others = towns
+    p, q = float(2 * stats.t.sf(abs(estimate / se), df)), float(stats.t.ppf(0.975, df))
+    if p < rows.p_value:
+        return replace(rows, others=others)
+    return replace(rows, estimate=estimate, se=se, ci=(estimate - q * se, estimate + q * se),
+                   p_value=p, others=others)
+
+
+def _rows_twice(y, after, group, unit, least: int) -> TwoPeriods:
+    nan = float("nan")
+    y, after, group = (np.asarray(v, dtype=float) for v in (y, after, group))
+    ok = np.isfinite(y) & np.isfinite(after) & np.isfinite(group)
+    if unit is not None:
+        ok &= unit >= 0
+    cells = [[y[ok & (group == g) & (after == a)] for a in (0, 1)] for g in (0, 1)]
+    n = np.array([[c.size for c in row] for row in cells])
+    if n.min() < least:
+        why = f"fewer than {least} rows in one group before or after"
+        return TwoPeriods(nan, nan, (nan, nan), nan, np.full((2, 2), nan), n, why)
+    means = np.array([[c.mean() for c in row] for row in cells])
+    parts = [c for row in cells for c in row]
+    estimate = float(means[1, 1] - means[1, 0] - means[0, 1] + means[0, 0])
+    if unit is not None:
+        d = pd.DataFrame({"u": unit[ok], "g": group[ok], "a": after[ok], "y": y[ok]})
+        wide = d.pivot_table(index="u", columns="a", values=["y", "g"], aggfunc="mean").dropna()
+        change = (wide["y"][1.0] - wide["y"][0.0]).to_numpy()
+        same = (wide["g"][1.0] == wide["g"][0.0]).to_numpy()
+        g = wide["g"][0.0].to_numpy()
+        parts = [change[same & (g == k)] for k in (0, 1)]
+        if min(p.size for p in parts) < least:
+            return _rows_twice(y, after, group, None, least)
+        estimate = float(parts[1].mean() - parts[0].mean())
+    share = np.array([p.var(ddof=1) / p.size for p in parts])
+    se = float(np.sqrt(share.sum()))
+    if se <= 0:
+        return TwoPeriods(estimate, nan, (nan, nan), nan, means, n, "the outcome does not vary")
+    df = share.sum() ** 2 / float((share**2 / [p.size - 1 for p in parts]).sum())
+    q = float(stats.t.ppf(0.975, df))
+    return TwoPeriods(estimate, se, (estimate - q * se, estimate + q * se),
+                      float(2 * stats.t.sf(abs(estimate / se), df)), means, n)
 
 
 # ---------------------------------------------------------------------------------------
@@ -391,6 +647,32 @@ def _column_means(v: np.ndarray) -> np.ndarray:
         return np.where(n > 0, np.nansum(v, axis=0) / n, np.nan)
 
 
+def _stray(filled, before, after, who) -> np.ndarray:
+    """How far the mean change of the units with the policy lies from that of the others by
+    chance alone. Vectorised over leading dimensions.
+
+    All units count as equally restless, unless those with the policy were clearly more so
+    before it started (5% level). Then their own past counts, or, if each was seen only once
+    before, how much their changes differ from each other.
+    """
+    def average(x, units):
+        return np.where(units, x, 0.0).sum(axis=-1) / units.sum(axis=-1)
+
+    n_before, n_after = before.sum(axis=-1), after.sum(axis=-1)
+    n1, n0 = who.sum(axis=-1), (~who).sum(axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        own = np.where(before, filled**2, 0.0).sum(axis=-1) / (n_before - 1)
+        usual, mine = (average(own, units & (n_before > 1)) for units in (n_before > 0, who))
+        df = np.where(who, n_before - 1, 0).sum(axis=-1)
+        change = np.where(after, filled, 0.0).sum(axis=-1) / n_after
+        apart = average((change - average(change, who)[..., None]) ** 2, who) * n1 / (n1 - 1)
+        mine = np.where(df > 0, mine, apart / average(1 / n_before + 1 / n_after, who))
+        df = np.maximum(np.where(df > 0, df, n1 - 1), 1)
+        unsure = (stats.t.ppf(0.975, df) / stats.norm.ppf(0.975)) ** 2  # few periods tell little
+        mine = np.where(mine > usual * stats.chi2.ppf(0.95, df) / df, mine * unsure, usual)
+        return np.sqrt(mine / n1 + np.where(n0 > 0, usual / n0, 0.0))
+
+
 def adoption_effect(
     unit, time, policy, outcome, rng: np.random.Generator, *, permutations: int = 299
 ) -> AdoptionEffect:
@@ -404,15 +686,17 @@ def adoption_effect(
     Pt = d.pivot_table(index="u", columns="t", values="p", aggfunc="max")
     Y, P, periods = Yt.to_numpy(), Pt.to_numpy(), Yt.columns.to_numpy(dtype=float)
     seen = np.isfinite(Y)
-    first = np.full(Y.shape[0], np.inf)
+    first, back = np.full(Y.shape[0], np.inf), np.zeros(Y.shape[0], dtype=bool)
     for i in range(Y.shape[0]):
         on = np.flatnonzero(P[i] == 1)
         if on.size:
             first[i] = periods[on[0]]
-            if np.any(P[i, on[0]:] == 0):
-                return _no_adoption("the policy switches off again for some units")
+            back[i] = np.any(P[i, on[0]:] == 0)
     has_pre = np.array([np.any(seen[i] & (periods < first[i])) for i in range(Y.shape[0])])
-    drop = np.isfinite(first) & ~has_pre  # always treated: no before-period to compare with
+    # no before-period to compare with (always treated), or an on-off history of its own
+    drop = (np.isfinite(first) & ~has_pre) | back
+    if back.any() and not np.isfinite(first[~drop]).any():
+        return _no_adoption("the policy switches off again wherever it was adopted")
     Y, seen, first, names = Y[~drop], seen[~drop], first[~drop], Yt.index.to_numpy()[~drop]
     treated = np.isfinite(first)
     n1, n0 = int(treated.sum()), int((~treated).sum())
@@ -423,8 +707,9 @@ def adoption_effect(
 
     index = np.arange(periods.size, dtype=float)
 
-    def summarise(Y: np.ndarray, first: np.ndarray):
-        """ATT and pre-adoption drift of the gap; vectorised over leading dimensions."""
+    def summarise(Y: np.ndarray, first: np.ndarray, seen: np.ndarray):
+        """ATT, pre-adoption drift of the gap and how far chance alone moves both; vectorised
+        over leading dimensions."""
         gap, on = _gaps(Y, seen, first, periods)
         who = np.isfinite(first)
         start = np.searchsorted(periods, np.where(who, first, periods[0]))
@@ -439,9 +724,9 @@ def adoption_effect(
             x = (k - ((k * pre).sum(axis=(-2, -1)) / n_pre)[..., None, None]) * pre
             sxx = (x**2).sum(axis=(-2, -1))
             slope = np.where(sxx > 0, (x * filled).sum(axis=(-2, -1)) / sxx, np.nan)
-        return att, slope, gap, k, who
+        return att, slope, _stray(filled, ok & ~on, cells, who), gap, k, who
 
-    att, slope, gap, k, who = summarise(Y, first)
+    att, slope, stray, gap, k, who = summarise(Y, first, seen)
     att, slope = float(att), float(slope)
     if not np.isfinite(att):
         return _no_adoption("no treated period has an untreated comparison")
@@ -452,19 +737,35 @@ def adoption_effect(
         effect[m] = gap[m].mean()
 
     # Re-assign whole adoption histories; with one treated unit this enumerates every unit.
+    here = np.arange(first.size)
     if n1 == 1:
         i = int(np.flatnonzero(treated)[0])
-        orders = np.array([np.roll(first, j - i) for j in range(first.size) if j != i])
+        given = np.array([np.roll(here, j - i) for j in here if j != i])
     else:
-        orders = np.array([rng.permutation(first) for _ in range(permutations)])
-    began = np.array([periods[row][0] for row in seen])  # every unit was observed at least once
-    orders = orders[np.all((began < orders) | ~np.isfinite(orders), axis=1)]
-    parts = np.array_split(orders, max(1, int(np.ceil(orders.size * periods.size / 2e6))))
-    fits = [(summarise(Y, f)[:2], summarise(Y - effect, f)[0]) for f in parts if f.size]
+        given = np.array([rng.permutation(here) for _ in range(permutations)])
+    entry, last = (np.where(treated, [periods[row][k] for row in seen], away)
+                   for k, away in ((0, -np.inf), (-1, np.inf)))  # each was seen at least once
+
+    def as_restless(others: np.ndarray) -> np.ndarray:
+        """What turns the changes of other units into those of units as restless as ours."""
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where((others > 0) & (stray > 0), stray / others, 1.0)
+
+    fits = []
+    for g in np.array_split(given, max(1, int(np.ceil(given.size * periods.size / 2e6)))):
+        f, use = first[g], seen & (periods <= last[g][..., None])
+        before = periods < f[..., None]
+        short = use & (periods >= entry[g][..., None])
+        use = np.where(np.any(short & before, axis=-1)[..., None], short, use)
+        ok = np.all(np.any(use & before, axis=-1) | ~np.isfinite(f), axis=-1)
+        if ok.any():
+            f, use = f[ok], use[ok]
+            a, b, usual = summarise(Y, f, use)[:3]
+            c, _, clean = summarise(Y - effect, f, use)[:3]
+            fits.append((a * as_restless(usual), b * as_restless(usual), c * as_restless(clean)))
     if not fits:
         return _no_adoption("too few units to re-assign the policy")
-    placebo, slopes = (np.concatenate([f[0][i] for f in fits]) for i in (0, 1))
-    noise = np.concatenate([f[1] for f in fits])
+    placebo, slopes, noise = (np.concatenate(x) for x in zip(*fits, strict=True))
     ok = np.isfinite(placebo) & np.isfinite(noise)
     placebo, noise, slopes = placebo[ok], noise[ok], slopes[ok]
     if placebo.size < 9:

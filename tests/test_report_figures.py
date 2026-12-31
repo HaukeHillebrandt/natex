@@ -8,6 +8,7 @@ function must close its figure (no handle leak) and write PNG (150 dpi) + PDF.
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -17,12 +18,15 @@ matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.text import Text  # noqa: E402
 
 from natex.data.synthetic_kink import make_rkd_synthetic  # noqa: E402
 from natex.did.panel import build_panel  # noqa: E402
 from natex.did.suddds import suddds_scan  # noqa: E402
+from natex.discover import best_dataset  # noqa: E402
 from natex.kink import KinkEstimate, regression_kink  # noqa: E402
 from natex.rdd.lord3 import lord3_scan  # noqa: E402
+from natex.report import figures as report_figures  # noqa: E402
 from natex.report.bundle import ResultsBundle  # noqa: E402
 from natex.report.figures import (  # noqa: E402
     FigurePaths,
@@ -35,7 +39,12 @@ from natex.report.figures import (  # noqa: E402
     pretrend_plot,
     rdd_figures,
 )
-from report_helpers import make_did_bundle, make_rdd_bundle  # noqa: E402
+from natex.sweep import figures as sweep_figures  # noqa: E402
+from report_helpers import (  # noqa: E402
+    make_did_bundle,
+    make_other_winner_bundle,
+    make_rdd_bundle,
+)
 
 
 def _assert_saved(paths: FigurePaths) -> None:
@@ -113,11 +122,7 @@ def test_bunching_hist(tmp_path, monkeypatch):
     orig_save = figmod._save
 
     def spy(fig, out_dir, stem):
-        captured["texts"] = [
-            t.get_text()
-            for ax in fig.axes
-            for t in (ax.title, ax.xaxis.label, ax.yaxis.label, *ax.texts)
-        ]
+        captured["texts"] = [t.get_text() for t in fig.findobj(matplotlib.text.Text)]
         return orig_save(fig, out_dir, stem)
 
     monkeypatch.setattr(figmod, "_save", spy)
@@ -138,6 +143,19 @@ def test_bunching_hist(tmp_path, monkeypatch):
     assert p2 == p
     _assert_saved(p2)
     assert not any("nan" in t.lower() for t in captured["texts"] if t)
+
+
+def test_no_bar_straddles_the_cutoff():
+    """A bar with rows from both sides hides exactly the step the figure is about."""
+    from natex.report.figures import _edges_at
+
+    rng = np.random.default_rng(0)
+    for v, cut in ((rng.normal(size=300), 0.0), (rng.normal(size=300), 0.37),
+                   (rng.uniform(5, 9, 100), 9.5), (np.zeros(0), 2.0)):
+        edges = _edges_at(v, cut, 20)
+        assert np.min(np.abs(edges - cut)) < 1e-9
+        assert np.ptp(np.diff(edges)) < 1e-9
+        assert v.size == 0 or (edges[0] <= v.min() and v.max() <= edges[-1])
 
 
 # ---------------------------------------------------------------------------
@@ -162,18 +180,15 @@ def test_pretrend_plot(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_effect_forest_nan_ci_and_pooled(tmp_path):
+def test_effect_forest_without_an_interval(tmp_path):
     args = (
         ["2sls", "wald", "no-ci"],
         [1.2, 1.0, 0.8],
         [0.8, 0.5, float("nan")],
         [1.6, 1.5, float("nan")],
     )
-    pooled = ("IVW pooled (indicative)", 1.1, 0.9, 1.3)
-    p = effect_forest(*args, pooled=pooled, out_dir=tmp_path)
-    _assert_saved(p)
-    _assert_saved(effect_forest(*args, pooled=pooled, out_dir=tmp_path))  # idempotent
-    _assert_saved(effect_forest(*args, out_dir=tmp_path, stem="forest_nopool"))
+    _assert_saved(effect_forest(*args, out_dir=tmp_path))
+    _assert_saved(effect_forest(*args, out_dir=tmp_path))  # idempotent
 
 
 # ---------------------------------------------------------------------------
@@ -185,11 +200,12 @@ def test_rdd_figures_end_to_end(tmp_path):
     bundle, _report, ds = make_rdd_bundle(tmp_path)
     res = lord3_scan(ds, k=25, rng=np.random.default_rng(0))
     figs = rdd_figures(bundle, ds, res)
-    assert set(figs) == {"discovery_scatter", "density_hist", "effect_forest"}
+    # the jump itself with its raincloud, not a "pooled" estimate from two that share all rows
+    assert set(figs) == {"discovery_scatter", "density_hist", "outcome_jump", "treatment_jump"}
     for paths in figs.values():
         _assert_saved(paths)
     manifest = bundle.results["figures"]
-    assert len(manifest) == 3
+    assert len(manifest) == 4
     for entry in manifest:
         for key in ("png", "pdf"):
             rel = entry[key]
@@ -200,9 +216,57 @@ def test_rdd_figures_end_to_end(tmp_path):
     assert reloaded.results["figures"] == manifest
 
 
+def _words(monkeypatch) -> list[str]:
+    """Everything that the figures say, collected when they are saved."""
+    said: list[str] = []
+    save = report_figures._save
+
+    def listen(fig, *args, **kwargs):
+        said.extend(" ".join(t.get_text().split()) for t in fig.findobj(Text))
+        return save(fig, *args, **kwargs)
+
+    monkeypatch.setattr(report_figures, "_save", listen)
+    monkeypatch.setattr(sweep_figures, "save", listen)
+    return said
+
+
+def test_the_figures_show_the_place_that_the_report_names(tmp_path, monkeypatch):
+    """The run began with a lottery. The p-value of the reported cutoff stood above a histogram
+    of another treatment."""
+    bundle, report, start = make_other_winner_bundle(tmp_path)
+    scan = lord3_scan(start, k=25, rng=np.random.default_rng(0))
+    with pytest.raises(ValueError, match="grant ~ income.*lottery ~ income.*best_dataset"):
+        rdd_figures(bundle, start, scan)
+    assert bundle.results["figures"] == []
+    won, said = best_dataset(start, report), _words(monkeypatch)
+    assert (won.spec.treatment, won.spec.outcome, won.spec.forcing) == (
+        "grant", "savings", ["income"])
+    figs = rdd_figures(bundle, won, lord3_scan(won, k=25, rng=np.random.default_rng(0)))
+    assert set(figs) == {"discovery_scatter", "density_hist", "outcome_jump", "treatment_jump"}
+    assert "How savings changes at income = 41,313.25" in said
+
+
+def test_a_date_and_a_threshold_are_written_in_full(tmp_path, monkeypatch):
+    """April 2026 was "2026" above the line, and a rule at 59.98 was "60"."""
+    said = _words(monkeypatch)
+    months = 2025 + np.arange(24) / 12
+    pretrend_plot(months, np.where(months < 2026.25, 0.0, 1.0), months[15], out_dir=tmp_path)
+    bunching_hist(np.linspace(40, 80, 200), 59.98, out_dir=tmp_path)
+    assert "Apr 2026" in said and "Do rows pile up at 59.98?" in said
+
+
 # ---------------------------------------------------------------------------
 # 5. did_figures glue: pretrend + forest, manifest updated
 # ---------------------------------------------------------------------------
+
+
+def test_did_figures_refuse_another_group_or_date_than_the_reported_one(tmp_path):
+    bundle, _report, ds = make_did_bundle(tmp_path)
+    panel = build_panel(ds)
+    top = suddds_scan(ds, panel=panel, restarts=2, rng=np.random.default_rng(0)).discoveries[0]
+    with pytest.raises(ValueError, match="T0"):
+        did_figures(bundle, panel, replace(top, t0=top.t0 + 1.0))
+    assert bundle.results["figures"] == []
 
 
 def test_did_figures_end_to_end(tmp_path):

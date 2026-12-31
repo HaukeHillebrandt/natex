@@ -9,8 +9,24 @@ import pytest
 
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import _apart, _maybe_a_result, place
-from natex.rdd.roles import copies, determined, groupings, not_measured, steady, units
-from natex.rdd.search import _describe, corrected, plane, search_across, search_along
+from natex.rdd.roles import (
+    copies,
+    determined,
+    groupings,
+    not_measured,
+    numbers_rows,
+    steady,
+    units,
+)
+from natex.rdd.search import (
+    _describe,
+    _surface,
+    corrected,
+    plane,
+    search_across,
+    search_along,
+)
+from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
 from natex.validate.density import NOTHING, heaps, row_jump
@@ -35,10 +51,14 @@ def test_labels_and_record_numbers_measure_nothing():
     rng = np.random.default_rng(0)
     count, mixed = np.arange(200.0), rng.permutation(200).astype(float)
     assert "identifier" in not_measured("student_id", mixed)
-    assert "identifier" in not_measured("zip", rng.integers(100, 200, 200).astype(float))
-    assert "record number" in not_measured("x", count)
+    for name in ("zip", "distid", "zipcode", "statefips", "county"):  # from published tables
+        assert "identifier" in not_measured(name, rng.integers(100, 200, 200).astype(float))
+    assert numbers_rows(count) and numbers_rows(count + 1001)
+    for values in (count - 100, mixed, np.repeat(count, 2), count / 2):
+        assert not numbers_rows(values)
     for name, values in (("points", mixed), ("age", rng.integers(18, 80, 200).astype(float)),
-                         ("income", np.sort(rng.normal(size=200)))):
+                         ("income", np.sort(rng.normal(size=200))),
+                         ("pop", np.round(1000 * 1.01 ** count))):  # a town that grows
         assert not_measured(name, values) is None
 
 
@@ -74,6 +94,14 @@ def test_columns_computed_from_the_running_variable_are_recognised(compute):
         assert determined(np.round(x), compute(np.round(x)), 70.0)
 
 
+def test_a_tax_that_half_of_the_people_do_not_pay_still_tells_their_income_group():
+    """Rows at tax = 0 have many incomes. They hid that the group follows from the tax, so
+    that the group "jumped" where the tax reaches 3."""
+    for _, income in draws(400, 20):
+        tax = np.maximum(income - 70, 0).round(1)
+        assert determined(tax, np.floor(income / 10), 3.0)
+
+
 def test_columns_with_a_life_of_their_own_are_not():
     for rng, x in draws(300, 20):
         own = rng.normal(size=300)
@@ -84,6 +112,16 @@ def test_columns_with_a_life_of_their_own_are_not():
         cells = np.linspace(40, 100, 60)  # a precise table with one row per age
         assert not determined(cells, cells / 60 + 0.1 * (cells >= 70)
                               + rng.normal(0, 0.005, 60), 70.0)
+
+
+def test_drawn_shares_are_measured_like_the_data_they_are_compared_with():
+    """Forty scores with fifty rows each: the rows also tell how much the shares scatter."""
+    rng = np.random.default_rng(0)
+    score = rng.integers(0, 40, 2000).astype(float)
+    passed = rng.binomial(1, 0.3 + 0.3 * (score >= 20)).astype(float)
+    scanner, bins = row_scanner(score, kinds=("jump",))
+    found = scanner.scan(bins.mean(passed), rng, replicas=99, rows=passed)["jump"]
+    assert scanner.gains(bins.mean(passed)[:, None], "jump")[0] == pytest.approx(found.gain)
 
 
 # -- checks at a frozen cutoff ----------------------------------------------------------------
@@ -339,6 +377,16 @@ def test_rows_that_belong_together_are_no_boundary(table, columns):
     assert found <= 3
 
 
+def test_rows_of_a_single_firm_can_be_searched():
+    """All rows on one side of a first cutoff were of one firm: the search divided by zero."""
+    rng = np.random.default_rng(0)
+    x = np.arange(400.0)
+    firm = np.where(x < 200, 0, 1 + np.arange(400) % 20)
+    t = (rng.random(400) < np.select([x < 100, x < 200], [0.1, 0.9], 0.5)).astype(float)
+    best = search_along(numeric("score", x), t, firm, rng, 99).tests[0]
+    assert best.p_value <= 0.01 and abs(best.cutoff - 100) < 5
+
+
 def test_patients_count_as_clinics_only_where_clinics_differ():
     _, df = clinics(0, noise=5.0)
     treated = df["treated"].to_numpy()
@@ -392,3 +440,12 @@ def test_a_boundary_needs_different_values_on_both_sides():
         found = search_across([numeric("tax", tax), numeric("height", height)],
                               (income < 45).astype(float), None, rng)
         assert not [b for b in found.tests if b.p_value <= 0.05], seed
+
+
+def test_a_step_that_no_row_here_has_taken_does_not_erase_the_background():
+    """An all-zero column used to turn the whole surface into NaN, and none of it was left."""
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=(200, 2))
+    basis = _surface(z, [2, 2], 2, np.zeros((200, 1)))
+    assert np.isfinite(basis).all() and basis.shape[1] >= 5
+    assert np.allclose(basis.T @ basis, np.eye(basis.shape[1]), atol=1e-8)

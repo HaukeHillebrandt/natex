@@ -1,0 +1,273 @@
+# Method card: the exhaustive search (`natex sweep`)
+
+**Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `season`, `did`, `local`,
+`findings`, `runner`), figures in `natex.sweep.figures`, pages in `natex.sweep.report`.
+**CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
+[--outcome COL] [--at COL=VALUE=LABEL]`.
+**Python:** `natex.sweep.sweep(df, rng=...)`.
+**Error rates:** `benchmarks/run_sweep_calibration.py`, results [below](#how-often-it-errs).
+
+## The idea
+
+A natural experiment leaves a mark: something changes abruptly where everything else changes
+smoothly. LoRD3 looks for that mark in a treatment that somebody named. The search drops this
+requirement. It asks of *every* column whether it changes abruptly at some value of *any*
+other column, at some date, or for one group and not for the others. Whether a column is the
+treatment or the outcome is decided afterwards, by what changed: a yes/no column that switches
+at the cutoff is the treatment, everything else that moves there is an effect.
+
+This works on tables where nobody has recorded a treatment, which is most tables. The price is
+the number of questions: hundreds to thousands per table. Nearly all of this card is about
+paying that price honestly. Whoever knows the outcome can name it with `--outcome`: only
+questions about it are asked then, so the price falls by a factor of ten or more, and a
+smaller effect becomes visible. All other columns are still tested at the place that is found.
+
+## What is asked
+
+`columns` turns every column into variables that can be compared: dates into decimal years,
+"$1,200" into numbers, skewed positive numbers into logarithms, categories and lists in cells
+into one yes/no variable per frequent level, and gaps into "is reported". Dates are read as
+spreadsheets and statistics packages write them (2023Q2, 2010/11, May-23, 196407, days since
+1960), in one column or in several (`year`, `month`). Numbers that only name things, such as a
+district code or a brand number, become categories. A comma means the same in every column: next
+to a price of 0,072 a sugar content of 2,000 is two grams, not two thousand. A table with one
+column per year is turned into one row per year first; with `--units state` so is a table with
+one column per state. Columns that cannot be used (free text, constants, row numbers) are listed
+with the reason. `designs.plan` then writes down every question:
+
+| Design | Question | Compared with |
+|---|---|---|
+| `rd` | Does y jump or bend at some value of a measured variable x? | rows on the other side of the value |
+| `its` | Does y jump or bend at some date? | the time before |
+| `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
+| `policy` | Does y move when units switch a yes/no column on, or off, each at its own date? Three periods are enough. | units that never switch or switch later |
+| `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
+| `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
+| `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
+
+**Laws in a panel.** A column that hardly ever changes within a unit is a rule, not a
+measurement. A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the
+yes/no column that it stands for. A limit that moves, such as a drinking age of 18, then 21,
+becomes "minage rises". A yes/no column is a law where the units are places (states, counties,
+countries) and at most one step in seven changes it; people and firms also choose such things
+for themselves. All of these are treatments for the `policy` design and never outcomes, and
+they are no groups for `did`: a group is made of units that belong to it all the time.
+
+**Piles.** Limits are round numbers, so up to 40 round values of every measured variable are
+tried (2,500, 5,000, 7,500 and so on; 1, 2 and 5 times every power of ten when a quantity spans
+orders of magnitude). At each the rows are compared with a smooth curve through the bins next
+to it, and the p-value counts all values tried. A hump of the distribution looks like a wide
+pile, so without a named limit only piles of up to a fifth of a standard deviation count. Where
+one value holds most of the extra rows it is compared with the other values that are as round:
+people round their pay to thousands everywhere. In nine kinds of columns without a pile, 0 to 8
+of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more
+than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
+32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
+described with the [kinks](kink.md#bunching-do-people-pile-up-at-a-threshold).
+
+**Two periods in one column.** A table made for a comparison of two periods often holds the
+answer to "which rows are treated, and when": a column that is the product of two yes/no
+columns, such as `after × high earner`. One of the two is the period and the other the group.
+Names such as "after" or "1981" tell which. Where they do not, the columns do: people before and
+after a reform are alike in most respects, and high and low earners are not. If neither tells,
+no such question is asked, and the reading is written under the finding as an assumption.
+
+**What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
+ask every question again: a war is a jump in time, so it is a jump along the square of time too.
+`derived` recognises copies by their values, to within rounding: logs (also of one plus, or with
+the zeros left at zero), squares, lags, changes, products with a yes/no column or a sign, marks
+for months, years or single units. They are set aside with the reason, as are pairs that are the
+same quantity, a group against the column that defines it, a policy as its own effect, and the
+date of a row as the effect of anything. Units and codes are compared with each other but are
+never an outcome: every state has one row per year, whatever happens. Two yes/no columns that
+are never both yes, though chance would make it happen often, are alternatives (a primary and a
+secondary seat belt law, one column per brand): where one begins the other ends by definition.
+A single series (one row per month, or per year of age)
+has one axis, the series itself: prices that rise together "jump" along each other wherever one
+of them jumps in time.
+
+**Where the cutoff is known.** Some cutoffs are known without looking at an outcome, so nothing
+has to be paid for the search. They are tested as a family of their own:
+
+- *named in advance* with `--at`;
+- *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
+  a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
+  where a kink design looks;
+- *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
+  half for shares (nobody is half an age). A break there counts only if the free search does not
+  find a clearly better one elsewhere (6 BIC points, 20 times as likely).
+
+Three things the search cannot see. A cutoff that holds only for a subgroup is found only if
+it is still visible among all rows. An instrument is an argument about how something was
+assigned, which no table contains: name it for `natex survey --instrument`. And a randomised
+column looks like any other column.
+
+## One question, one p-value
+
+`breaks` answers one question about y along x. It cuts x into at most 120 bins with equal
+numbers of rows and compares two families of models by BIC: smooth curves (flat, straight,
+steep at one end, cubic splines with up to 12 degrees of freedom), and the same curves with a
+jump, or a bend, at one of all possible positions:
+
+```text
+G = min BIC(smooth curve)  -  min BIC(smooth curve + break at c),  over all curves and all c
+```
+
+G is large only if the best broken curve beats the best *unbroken curve of any flexibility*.
+That is the difference to a mean shift or a local line, for which every curved relation is
+full of breaks.
+
+The p-value comes from data without a break that otherwise look like the real ones: the fitted
+curve plus noise. How much noise the averages have is known from the rows behind them, and that
+matters most where x has a dozen values (school years, ages, an integer score): twelve averages
+fall on a line with a small step by luck. Shares get binomial and counts get Poisson noise. Where
+the averages scatter more than their rows can explain, as when a whole class shares a teacher,
+only the averages count, and the noise is made of their own residuals with random signs (a wild
+bootstrap). Data ordered in time get autocorrelated errors; rows of one unit in a panel flip
+their sign together; in a single time series compared along another variable, blocks of
+neighbouring periods do. On every such data set the complete search is repeated, so the p-value
+of the best of a hundred positions is the p-value of a best-of-a-hundred. Very small p-values are
+extrapolated with an exponential tail that is never thinner than that of a likelihood ratio.
+
+Three designs work on something derived from the data first. For `did` it is the gap between the
+group and all other rows, period by period. How much it moves by chance is read from the rows
+inside each period only if they are independent: a good year of a state lifts all its people, and
+then only the ups and downs of the gap itself tell. The places decide which it is: if their
+averages scatter more than their rows explain (or less, as when the same people come back), the
+rows are not used. For `policy` the effect is an average over the
+units that switch, each compared with units that had not switched, and the p-value counts how
+often a random assignment of the same dates to units gives an effect as large. For `waves` it is
+the difference of two differences with a Welch test, within units when the same ones are seen
+twice. Shops of one town share its good and bad years, so where a group is made of towns, or is
+one town, towns are compared with towns and not rows with rows.
+
+**Seasons** are taken out before any of this. Accidents peak every December, and a season that
+is not modelled hides a law and invents others. A pattern that repeats every year (or every
+week in daily data) is recognised by a repeated-measures F test at the 1% level on what is left
+after a smooth trend over at least three turns, and is subtracted; for a group, once for
+everybody and once for its gap to the others. When a finding is measured, season and break are
+estimated together, because a season estimated alone absorbs a part of the break.
+
+Over all questions of the search the Benjamini-Hochberg procedure keeps the expected share of
+false alarms among the reported breaks at 5%. Every design gets an equal part of these 5%
+(weighted Benjamini-Hochberg; Genovese, Roeder and Wasserman 2006), so that thousands of
+questions about groups do not drown the few about dates. Rules, cutoffs named in advance and
+policies are corrected as families of their own.
+
+## From a break to a finding
+
+1. **Follow up.** The cutoff was found in one column. All other columns are tested at that
+   exact point. Their values played no part in choosing it, so there is no search to pay for.
+2. **Compare.** At a date, which groups moved and which did not? The latter become the
+   comparison group, and an interrupted time series becomes a difference-in-differences. Each
+   column that broke at the date is asked by itself, first next to the date and, where few rows
+   are near it, over the whole course of the groups. Cells with several names ("Industry,
+   Academia") are searched name by name, and compared as whole cells, which do not overlap.
+3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves
+   the others, all others leave it. Such mirror images are dropped.
+4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
+   rows, the finding is what else changed there; the flip is its reason.
+5. **Check and grade.**
+
+| Check | Fails when | Applies to |
+|---|---|---|
+| known rule | never fails, but stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap | `rd`, piles |
+| clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
+| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
+| window | the size or sign depends on how much data around the break is used | all but `policy` and piles |
+| placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over a third of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough | all |
+| as round | other values that are as round hold as many rows | piles at one value |
+| others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting | `did` |
+| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `its`, `did` |
+| sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd` |
+| other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there | `rd` |
+| no single group | without one of the groups or units most of the change is gone | `rd`, `its`, `did`, `policy`, `waves` |
+| other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open | `rd`, `its`, `waves` |
+| not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd` |
+| clear size | the 95% interval of the size includes no change | all |
+| parallel before | the gap to the others already changed course before; for `policy`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy` |
+| quiet before | an earlier period shows a gap as large as the effect | `policy` |
+
+*Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
+placebo or held-out rows), none of the first two is open, and there is a comparison.
+*Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
+after the search, or one failed at a value that nothing explains, or one failed that decides on
+its own; weak findings appear only in the list "Did not hold up".
+
+The rule matters most. Among 150 published tables a jump at a value that nothing explains was
+usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree
+takes two years), not an effect. So the best a blind search can say there is *moderate*: look for
+a law, a limit or a rule at that value, name it with `--at`, and run it again. A group that
+drifts away from the others at a steady pace has no real comparison (the drift is taken out, but
+the others do not show what would have happened), and neither have the months of a single series,
+nor two periods: they are moderate at best. Four checks decide on their own. Along a measured
+variable a jump must be sharp, unless the cutoff was known from another column, because steep
+curves are far more common than jumps. A bend must be far larger than the change of the trend at
+other points on both sides, and its interval must exclude zero. A break along another variable
+must remain when the date is held fixed: above a price of 98,000 often only means "sold later".
+And a break in one group must be larger than the breaks of the other groups at the same date.
+
+What the comparison of a bend with the other points achieves was measured where it matters most,
+with the point at the sharpest place of a smooth curve: 156 settings with humps, waves, growth and
+saturation, in 1,000 rows or 120 months. Of 3,900 tables 4 pass, at most 1 in 25 in any setting.
+Bends pass when they are clear. If a straight line misses them with a t-value of 40, 95 to 100 in
+100 pass, with 20 it is 52 to 71, and with 10 there are 4 to 17. Turns, where a rise becomes a
+fall, need more: 67 to 85 in 100 pass at 40, and 11 to 21 at 20. Close to an end of the data there
+is little to compare with on one side: in the outer fifth of 1,000 rows 68 to 93 in 100 bends pass
+at 40, but only 3 to 17 at 20.
+
+Sizes and intervals of jumps come from local linear fits next to the cutoff with a triangular kernel
+and robust standard errors (HC3, binomial for shares; the side with fewer rows gives the degrees of
+freedom), for `did` from the gap between the groups.
+Two straight lines measure a bend badly: a curve too weak to notice moves their slopes by more than
+their own error, and where the background was curved their interval held the true bend in 3 to 65 of
+100 cases. The size of a bend comes from the smooth curve with a bend that describes the data best,
+and its interval holds every size that leaves an ordinary smooth curve once it is taken out. It held
+the truth in 96 of 100 cases over 24 settings, 76 in the worst (shares on a curved background).
+Clustering on the values of x, a common remedy where they repeat, gave intervals that missed the
+truth in up to half of all cases with a dozen values (as Kolesár and Rothe 2018 warn); these miss it
+in 2 to 8 of 100. They are measured on the data that located the break, so just above the detection
+limit they are too large on average. `held_out_effect` in `findings.json` is the size in halves of
+the data that were not used to find it.
+
+## How often it errs
+
+Sixty made-up tables of each kind, searched blind (`benchmarks/run_sweep_calibration.py`). The
+first five kinds have no break, so everything reported there is a false alarm. The others have
+one, planted at a place the search is not told.
+
+| Tables | Contain | Tables | Questions each | With a reported finding | With a strong one | Planted break found | and leads the report |
+|---|---|---|---|---|---|---|---|
+| survey | 1,200 people, curved relations | 60 | 88 | 0% | 0% | – | – |
+| records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 88 | 3% | 0% | – | – |
+| panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 146 | 8% | 0% | – | – |
+| series | 5 monthly series over 8 years, one a random walk | 60 | 10 | 2% | 0% | – | – |
+| growing field | 900 dated rows, exponential growth, values that go missing | 60 | 113 | 0% | 0% | – | – |
+| score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 172 | 93% | 0% | 82% | 82% |
+| new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 100 | 97% | 0% | 97% | 97% |
+| new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
+| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 77% | 93% | 92% |
+| threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
+
+What follows from these numbers:
+
+- A few hundred rows can rarely tell a jump from a steep curve. The search prefers to miss it.
+  Name a cutoff you know (`--at`): it needs a fraction of the evidence. The same holds for a
+  change in one of several groups, where only the rows of that group speak: an unknown date
+  and a trend of its own cost about three quarters of what they could show.
+- A date found from the data has a confidence interval. The headline gives the best single
+  month, the table in the report gives the interval.
+- "Strong" means real, abrupt and not explained by the usual artefacts. It does not mean
+  causal. That rests on the assumption printed under every finding, and on knowing what else
+  happened at that point.
+
+## Relation to the papers
+
+The search keeps the idea of LoRD3 and SuDDDS (scan everything, calibrate the maximum by
+simulation, validate afterwards) and changes what the [audit](../math_audit_final.md) and the
+review of version 0.3.0 showed to fail on real tables. The background is chosen among curves of
+all shapes instead of one fixed polynomial, so a smooth relation is not a discontinuity. The
+p-value covers the choice of background, position, variable and design, not one configuration.
+Precision grows with the number of rows, because the window is not a fixed number of
+neighbours. LoRD3 remains the only method here for boundaries that depend on several variables
+at once; `natex survey` and `natex discover` use it for those.

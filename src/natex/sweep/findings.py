@@ -4,23 +4,46 @@ Each design gets the checks that matter for it. A check says what was done and
 what came out; it fails, passes, or states that it could not be run. The grade
 summarises them:
 
-``strong``    at least four checks ran, all passed, and the design has a comparison
-``moderate``  at most one check failed, or nothing failed but there is no comparison group
-``weak``      two or more checks failed
+``strong``    at least four checks ran, all passed, and the design has a comparison; the
+              result was repeated (placebo or held-out rows), is clear after the search,
+              and something says why it happens there (``Check.needed``)
+``moderate``  at most one check failed, or nothing failed but one of these is missing
+``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``),
+              or one failed and the result could be luck among so many questions
 
 "Strong" means the pattern is real, abrupt and not explained by the usual
 artefacts. Whether it is causal rests on the assumption printed with it.
+
+A break along a measured variable that nothing explains is never strong. Real tables are
+full of them: first basemen drop fewer balls than others, and a two-year degree takes two
+years. A rule in the table, a change of sign, or somebody who names the rule makes the
+difference, so the finding asks for one.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.sweep.breaks import bin_series
-from natex.sweep.columns import ColumnTable, Variable, any_of, format_number
-from natex.sweep.designs import ROWS, Job, Test, _align, count_grid, counts, run_job
+from natex.data.parse import name_words, tells_age
+from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
+from natex.sweep.breaks import SHARP, bin_series
+from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.designs import (
+    NATURAL,
+    ROWS,
+    Job,
+    Test,
+    _align,
+    count_grid,
+    count_tests,
+    counts,
+    natural,
+    values_once,
+    without_season,
+)
 from natex.sweep.did import (
     AdoptionEffect,
     GroupSeries,
@@ -30,19 +53,44 @@ from natex.sweep.did import (
     held_out_group,
     in_space_placebo,
     movers,
+    two_periods,
 )
 from natex.sweep.local import (
+    LocalFit,
+    Placebo,
     drop_groups,
     held_out_check,
     leave_one_group_out,
     local_fit,
+    measure,
     placebo_cutoffs,
     width_check,
     with_categories,
     with_control,
 )
+from natex.words import MINUS, any_of, capitalized, format_number, value_text
 
 GRADES = ("strong", "moderate", "weak")
+CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
+SEARCHED, RULE = "clear after the search", "known rule"
+# columns whose values are names, which need no "country = " in front of them
+NAMED = {
+    "agency", "bank", "brand", "categorization", "category", "city", "company", "continent",
+    "country", "county", "district", "domain", "field", "firm", "hospital", "industry", "maker",
+    "manufacturer", "nation", "occupation", "organisation", "organization", "owner", "party",
+    "product", "profession", "province", "publisher", "region", "school", "sector", "species",
+    "state", "team", "town", "university", "vendor", "village",
+}
+SETTLED = 0.001  # a break in one column this sharp settles the place for the others
+SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
+# A curve bends everywhere a little. At 19 in 20 other points the trend may change by this share
+# of a bend at most, and by less where it turns round, as the top of every smooth hump is its
+# sharpest point. Of smooth curves tested at their sharpest point 1 in 1,000 passes (1 in 35 with
+# one third for all). Clear bends pass in 97 of 100 cases, clear turns in 75
+ELSEWHERE, TURNING = 1 / 3, 1 / 5
+# Where a policy bends nobody picked the place by looking at the outcome. Curves that have nothing
+# to do with it are rarely sharpest there: of these 1 in 60 passes at one half, of bends 2 in 3
+KNOWN = 1 / 2
 
 
 @dataclass(frozen=True)
@@ -50,6 +98,8 @@ class Check:
     name: str
     passed: bool | None  # None: could not be run on these data
     detail: str
+    decisive: bool = False  # failing this one alone means that the finding does not hold up
+    needed: bool = False  # as long as this one is open the finding is at most moderate
 
 
 @dataclass(frozen=True)
@@ -76,6 +126,12 @@ class Finding:
     assumption: str
     also: list[str] = field(default_factory=list)  # what else changes at the same point
     evidence: dict = field(default_factory=dict)  # arrays behind the figure
+    comparison: bool = True  # is there anything to compare with?
+
+    def add(self, check: Check, first: bool = False) -> None:
+        """One more check, made after the finding was first graded."""
+        self.checks.insert(0 if first else len(self.checks), check)
+        self.grade = grade_of(self.checks, self.comparison)
 
     @property
     def paragraph(self) -> str:
@@ -87,18 +143,19 @@ class Finding:
 # ---------------------------------------------------------------------------------------
 
 
-def round_number_in(lo: float, hi: float) -> float:
-    """The roundest number in [lo, hi]: thresholds set by people are round."""
+def round_number_in(lo: float, hi: float, above: bool = False) -> float:
+    """The roundest number in [lo, hi], or in (lo, hi]: thresholds set by people are round."""
     if not (np.isfinite(lo) and np.isfinite(hi)):
         return lo
     lo, hi = min(lo, hi), max(lo, hi)
-    if lo <= 0 <= hi:
+    above = above and hi > lo
+    if lo <= 0 <= hi and not (above and lo == 0):
         return 0.0
     top = np.floor(np.log10(max(abs(lo), abs(hi))))
     for digits in range(8):
         for multiple in (10.0, 5.0, 1.0):
             step = multiple * 10.0 ** (top - digits)
-            k = np.ceil(lo / step - 1e-9)
+            k = np.floor(lo / step + 1e-9) + 1 if above else np.ceil(lo / step - 1e-9)
             if k * step <= hi * (1 + 1e-12 * np.sign(hi)):
                 return float(f"{k * step:.12g}")
     return lo
@@ -113,6 +170,13 @@ def name_of(v: Variable, rows: str = "rows") -> str:
     return f"share of {rows} with {v.key}"
 
 
+def who(g: Variable) -> str:
+    """A group in a headline: "China" says enough, but "certainty = likely" does not."""
+    value = g.key.removeprefix(f"{g.source} = ")
+    named = set(re.findall("[a-z]+", g.source.lower())) & NAMED
+    return value if named and re.search("[A-Za-z]{2}", value) else g.key
+
+
 def _the(v: Variable, rows: str) -> str:
     return f"the {name_of(v, rows)}" if v.kind == "binary" else v.key
 
@@ -125,10 +189,6 @@ def _average(v: Variable, rows: str) -> str:
         f"the average of {v.key}")
 
 
-def _cap(s: str) -> str:
-    return s[:1].upper() + s[1:]
-
-
 def _over(a: float, b: float) -> float:
     """a / b, NaN when that is undefined."""
     return float(a / b) if np.isfinite(a) and np.isfinite(b) and b != 0 else float("nan")
@@ -139,15 +199,46 @@ def cut_words(r: Variable, t: Test) -> str:
     from the estimated position (inside the empty gap, or within 1.5% of the range)."""
     if r.kind == "time":
         return r.show(t.cutoff)
+    if t.kind == "pile":  # one of the round values that were tried, or named
+        return value_text(natural(r, t.cutoff))
+    if t.design == "density":  # rows that pile up name the value themselves
+        pile = _pile(r.values[np.isfinite(r.values)], t.gap)
+        if pile is not None:
+            return format_number(10.0**pile if r.transform == "log10" else pile)
+    return value_text(_roundest(r, t))
+
+
+def _roundest(r: Variable, t: Test) -> float:
+    """The round number that the data allow as the cutoff, in the units of the table."""
     x = r.values[np.isfinite(r.values)]
     near = 0.015 * float(np.subtract(*np.quantile(x, [0.99, 0.01])))
     lo = min(max(t.cutoff_ci[0], t.cutoff - near), t.gap[0])
     hi = max(min(t.cutoff_ci[1], t.cutoff + near), t.gap[1])
     if r.transform == "log10":
         lo, hi = 10.0**lo, 10.0**hi
-    if t.design != "density":  # the last value on the left side is not the threshold itself,
-        lo += 1e-12 * abs(lo)  # except where rows pile up exactly at a limit
-    return format_number(round_number_in(lo, hi))
+    # the last value on the left side is not the threshold itself, except next to a notch
+    return round_number_in(lo, hi, above=t.design != "density")
+
+
+def cut_place(r: Variable, t: Test) -> float:
+    """Where a figure draws the cutoff: at the number that names it, if no row lies between."""
+    if r.kind == "time":
+        return t.cutoff
+    named = _roundest(r, t)
+    named = np.log10(named) if r.transform == "log10" else named
+    return float(named) if t.gap[0] < named <= t.gap[1] else t.cutoff
+
+
+def _pile(x: np.ndarray, gap: tuple[float, float]) -> float | None:
+    """The value at the edge of a jump in the number of rows that many of them share exactly."""
+    size = {v: int((x == v).sum()) for v in gap}
+    pile = max(size, key=size.get)
+    if size[pile] < 5:
+        return None
+    values, count = np.unique(x, return_counts=True)
+    at = int(np.searchsorted(values, pile))
+    around = np.r_[count[max(at - 10, 0): at], count[at + 1: at + 11]]
+    return float(pile) if around.size and size[pile] >= 3 * np.median(around) + 2 else None
 
 
 def step_name(width: float, r: Variable) -> str:
@@ -168,16 +259,28 @@ def _level(v: Variable | None, x: float) -> str:
     return format_number(10.0**x) if v.transform == "log10" else format_number(x)
 
 
+def _percent(r: float) -> str:
+    x = 100 * abs(r - 1)
+    return f"{x:.0f}%" if x >= 9.95 else f"{x:.1f}%"
+
+
 def _ratio(r: float) -> str:
     if r >= 2:
         return f"{r:.1f} times higher"
     if r <= 0.1:
         return f"{1 / max(r, 1e-300):.0f} times lower"
-    return f"{abs(r - 1) * 100:.0f}% {'higher' if r >= 1 else 'lower'}"
+    return f"{_percent(r)} {'higher' if r >= 1 else 'lower'}"
 
 
-def _factor(r: float) -> str:
-    return f"{r:.2g}x" if r < 100 else f"{r:.0f}x"
+def _signed(x: float, spec: str) -> str:
+    return f"{'+' if x >= 0 else MINUS}{abs(x):{spec}}"
+
+
+def _factors(*r: float) -> list[str]:
+    """Shares of a value: +12% while they are small, 3.4x when one of them is not."""
+    if all(0.1 < q < 2 for q in r):
+        return [f"{'+' if q >= 1 else MINUS}{_percent(q)}" for q in r]
+    return [f"{q:.2g}x" if q < 100 else f"{q:.0f}x" for q in r]
 
 
 def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
@@ -186,28 +289,39 @@ def _change(v: Variable | None, e: Effect) -> tuple[str, str]:
     if v is None:
         n = [max(0.05, (z / 2) ** 2 - 3 / 8) for z in (e.left, e.right)]
         return _ratio(n[1] / n[0]), ""
+    unsure = ", so maybe no change" if lo <= 0 <= hi else ""
     if v.kind == "binary":
         return (f"{abs(100 * e.estimate):.0f} percentage points "
                 f"{'higher' if e.estimate > 0 else 'lower'}",
-                f"{100 * lo:+.0f} to {100 * hi:+.0f} points")
+                f"{_signed(100 * lo, '.0f')} to {_signed(100 * hi, '.0f')} points{unsure}")
     if v.transform == "log10":
-        return _ratio(10.0**e.estimate), f"{_factor(10.0**lo)} to {_factor(10.0**hi)}"
+        return (_ratio(10.0**e.estimate),
+                f"{' to '.join(_factors(10.0**lo, 10.0**hi))}{unsure}")
     return (f"{format_number(abs(e.estimate))} {'higher' if e.estimate > 0 else 'lower'}",
-            f"{format_number(lo)} to {format_number(hi)}")
+            f"{format_number(lo)} to {format_number(hi)}{unsure}")
 
 
-def _slope(v: Variable | None, r: Variable, s: float) -> str:
+def _slope(v: Variable | None, r: Variable, s: float, window: float = np.inf) -> str:
+    """How steep a trend is, in steps that a reader can picture: per year, per 100 units.
+
+    A trend that was measured within ``window`` is not told for a longer stretch."""
     if r.kind == "time":
         yearly = r.transform == "date" or "year" in r.key.lower()
         per = "per year" if yearly else f"per {r.key}"
     elif r.transform == "log10":
         per = f"per tenfold increase in {r.key}"
     else:
-        per = f"per unit of {r.key}"
+        x = r.values[np.isfinite(r.values)]
+        spread = float(np.subtract(*np.quantile(x, [0.75, 0.25]))) if x.size else 0.0
+        spread = min(spread, window) if window > 0 else spread
+        step = 10.0 ** np.floor(np.log10(spread)) if spread > 0 else 1.0
+        many = "unit" if step == 1 else f"{format_number(step)} units"
+        per = f"per {many if step >= 1 else format_number(step)} of {r.key}"
+        s *= step
     if v is not None and v.transform == "log10":
-        return f"{_factor(10.0**s)} {per}"
+        return f"{_factors(10.0**s)[0]} {per}"
     if v is not None and v.kind == "binary":
-        return f"{100 * s:+.1f} points {per}"
+        return f"{_signed(100 * s, '.1f')} points {per}"
     return f"{'+' if s >= 0 else ''}{format_number(s)} {per}"
 
 
@@ -222,13 +336,27 @@ def _verdict(name: str, value: float | None, passed: bool, yes: str, no: str, na
     return Check(name, bool(passed), yes if passed else no)
 
 
-def _sharp(t: Test) -> Check:
-    return _verdict(
-        "sharp", t.p_sharp, t.p_sharp <= 0.10,
-        f"abrupt: even a very flexible smooth curve does not describe it (p = {t.p_sharp:.2g})",
+def _sharp(t: Test, timed: bool) -> Check:
+    """Along a measured variable steep curves are common and jumps are rare, so a break that
+    only this outcome points to must be told apart from one. Dates of events and cutoffs
+    known from elsewhere are evidence of their own."""
+    check = _verdict(
+        "sharp", t.p_sharp, t.p_sharp <= SHARP,
+        f"abrupt: no smooth curve describes it, however steep (p = {t.p_sharp:.2g})",
         f"a steep but smooth curve describes the data almost as well (p = {t.p_sharp:.2g})",
         "too few points to compare with a steep smooth curve",
     )
+    return replace(check, decisive=not timed and (t.label is None or t.label in NATURAL))
+
+
+def in_step(f: Finding, other: str) -> None:
+    """``other`` breaks at the same place, and no smooth curve describes that. A steep curve in
+    this column would have to be centred there by coincidence: an open question, not a fault."""
+    for i, c in enumerate(f.checks):
+        if c.name == "sharp" and c.passed is False:
+            f.checks[i] = replace(c, passed=None, decisive=False, needed=True, detail=(
+                f"{c.detail}, but {other} jumps at the same place, which no curve describes"))
+    f.grade = grade_of(f.checks, f.comparison)
 
 
 def _window(estimates: dict[float, float], stable: bool) -> Check:
@@ -241,6 +369,86 @@ def _window(estimates: dict[float, float], stable: bool) -> Check:
     )
 
 
+def _size(ci: tuple[float, float]) -> Check:
+    """The search looks at the whole curve; close to the cutoff alone the change can be unclear."""
+    return _verdict(
+        "clear size", ci[0], ci[0] > 0 or ci[1] < 0,
+        "its 95% interval excludes zero", "its 95% interval includes zero",
+        "too few points for an interval",
+    )
+
+
+def other_columns(table: ColumnTable, t: Test, there: list[Test], known) -> Check:
+    """How many other columns change at the cutoff of this one?
+
+    A rule touches a few things. Where a third of all columns change, one kind of rows ends
+    and another begins: two states with different caps, two surveys glued together.
+    ``there`` are all tests at that cutoff, ``known`` columns that changed for certain.
+    """
+    own = {table[k].source for k in (t.running, t.target)} | {
+        table[k].source for k in (t.label or "").split(" and ") if k in table}
+    p: dict[str, list[float]] = {}
+    for o in there:
+        if o.target in table and np.isfinite(o.p_value):
+            p.setdefault(table[o.target].source, []).append(o.p_value)
+    seen = [s for s in dict.fromkeys([*known, *p]) if s not in own]
+    changed = [s for s in seen if s in known or min(p[s]) * len(p[s]) <= 0.05]
+    names = ", ".join(changed[:4]) + (" ..." if len(changed) > 4 else "")
+    return _verdict(
+        "other columns", float(len(seen)) if len(seen) >= 4 else None,
+        len(changed) < len(seen) / 3,
+        f"{len(seen) - len(changed)} of {len(seen)} other columns do not change there",
+        f"{len(changed)} of {len(seen)} other columns change there too ({names}): different kinds "
+        f"of {table.rows_are} may meet at that point",
+        "fewer than four other columns to look at",
+    )
+
+
+def known_rule(why: str | None, perhaps: str | None = None) -> Check:
+    """Does anything say why it happens at this value? A discontinuity needs a rule.
+
+    ``perhaps`` is a yes/no column that starts there for a part of the rows. That may be a
+    grant which not everybody takes up, or a brand that is never cheaper."""
+    if why is None and perhaps is not None:
+        return Check(RULE, None, f"{perhaps}: if that is a rule (from this value on ...), "
+                     "name the cutoff with --at", needed=True)
+    return Check(RULE, None if why is None else True, why or (
+        "nothing in this table says why it should happen at this value: look for a law, a limit "
+        "or a rule there"), needed=True)
+
+
+def after_search(t: Test) -> Check:
+    """Clear enough for one of very many questions? (false-discovery rate)"""
+    clear = t.q_value <= CLEAR
+    return Check(SEARCHED, True if clear else None,
+                 f"clear even after correcting for every question asked (q = {t.q_value:.2g})"
+                 if clear else
+                 f"among breaks this clear about 1 in {1 / t.q_value:.0f} is a false alarm, given "
+                 f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
+
+
+def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check]:
+    """The warning that an outcome with a few values follows from the running variable itself:
+    a household of a 65-year-old cannot have fewer than one member of 65 or older."""
+    y = v.values
+    near = np.isfinite(x) & np.isfinite(y) & (np.abs(x - c) < h)
+    below, above = y[near & (x < c)], y[near & (x >= c)]
+    if min(below.size, above.size) < 30 or np.unique(y[near]).size > 15:
+        return []
+    for here, there, side, other in ((above, below, "above", "below"),
+                                     (below, above, "below", "above")):
+        for limit, beyond, words in (
+                (here.min(), there < here.min(), "less"), (here.max(), there > here.max(), "more")):
+            if beyond.mean() >= 0.25:
+                never = f"has {words} than {format_number(float(limit))}" if v.kind != "binary" \
+                    else ("is without " if words == "less" else "has ") + v.key
+                return [Check("not by definition", False,
+                              f"no row just {side} that point {never}, but {100 * beyond.mean():.0f}"
+                              f"% just {other} do: {v.key} may be the rule itself or follow from it "
+                              "by definition")]
+    return []
+
+
 def _placebo(p: float, k: int, what: str, best: float) -> Check:
     rank = f"{k} other {what}"
     return _verdict(
@@ -251,10 +459,39 @@ def _placebo(p: float, k: int, what: str, best: float) -> Check:
     )
 
 
+def most_elsewhere(fit: LocalFit | Effect, rule: bool = False) -> float:
+    """How much the trend may change at other points, as a share of this bend."""
+    flatter = min(abs(fit.left), abs(fit.right))
+    turns = fit.left * fit.right < 0 and flatter > 0.15 * abs(fit.estimate)  # neither side is flat
+    return KNOWN if rule else TURNING if turns else ELSEWHERE
+
+
+def _bends_most(fake: Placebo, what: str, most: float) -> Check:
+    """Does the trend change here far more than anywhere else? Otherwise it is a curve."""
+    k, share = fake.effects.size, fake.share
+    much = f"{share:.0%} of this" if share < 1 else "more than this"
+    where = "around the turn of a smooth curve" if most == TURNING else "along smooth curves"
+    return replace(_verdict(
+        f"placebo {what}", share, share <= most,
+        f"at 95% of {k} other {what} the trend changes by less than {share:.0%} of this",
+        f"among {k} other {what} are some where the trend changes by {much}, as it does {where}",
+        f"too few other {what} on both sides to see whether the trend changes as much there",
+    ), decisive=True)
+
+
+def _abrupt(t: Test, fit: LocalFit, fake: Placebo, timed: bool, rule: bool = False) -> list[Check]:
+    """Is this an event at that point, or how the curve runs anyway?"""
+    what = "dates" if timed else "cutoffs"
+    if t.kind == "kink":
+        return [_bends_most(fake, what, most_elsewhere(fit, rule))]
+    k = fake.effects.size
+    return [_sharp(t, timed), _placebo(fake.p_value, k, what, 1 / (k + 1))]
+
+
 def _held_out(share: float, k: int, effect: float) -> Check:
     hits = int(round(share * k)) if np.isfinite(share) else 0
     return _verdict(
-        "held-out halves", share, share >= 0.6,
+        "held-out halves", share, share >= 0.5,  # chance alone confirms one in twenty
         f"found in one half of the data, confirmed in the other half {hits} of {k} times",
         f"found in one half of the data, but confirmed in the other half only {hits} of {k} times",
         "too few independent observations to split the data",
@@ -271,23 +508,31 @@ def _one_group(result) -> Check:
     )
 
 
-def _others(name: str, ratios: dict[str, float], what: str) -> Check:
-    """Does the effect survive comparing rows that are alike in something else?"""
+def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str | None]:
+    """Does the effect survive comparing rows that are alike in something else? And if it does
+    not: which column explains it best?"""
     seen = {k: v for k, v in ratios.items() if np.isfinite(v)}
     if not seen:
-        return Check(name, None, f"no {what} to hold fixed")
+        return Check(name, None, f"no {what} to hold fixed"), None
     worst = min(seen, key=seen.get)
     if seen[worst] > 0.4:
-        return Check(name, True, f"remains when {what} are held fixed ({len(seen)} tried)")
-    return Check(name, False, f"mostly gone when {worst} is held fixed")
+        return Check(name, True, f"remains when {what} are held fixed ({len(seen)} tried)"), None
+    return Check(name, False, f"mostly gone when {worst} is held fixed"), worst
 
 
 def grade_of(checks: list[Check], comparison: bool) -> str:
     failed = sum(c.passed is False for c in checks)
     ran = sum(c.passed is not None for c in checks)
-    if failed == 0 and ran >= 4 and comparison:
+    if any(c.decisive and c.passed is False for c in checks):
+        return "weak"
+    repeated = any(c.passed for c in checks if c.name.startswith(("placebo", "held-out")))
+    if failed == 0 and ran >= 4 and comparison and repeated and all(
+            c.passed for c in checks if c.needed):
         return "strong"
-    return "moderate" if failed <= 1 and ran >= 2 else "weak"
+    lucky = any(c.name == SEARCHED and not c.passed for c in checks)
+    # where nothing says why it should happen, a fault is the likelier explanation
+    allowed = 0 if any(c.name == RULE and not c.passed for c in checks) else 1
+    return "moderate" if failed <= allowed and failed + lucky <= 1 and ran >= 2 else "weak"
 
 
 # ---------------------------------------------------------------------------------------
@@ -295,53 +540,72 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
 # ---------------------------------------------------------------------------------------
 
 
-def examine(table: ColumnTable, test: Test, rng: np.random.Generator) -> Finding:
-    """Measure, check, grade and describe one test result."""
+def examine(
+    table: ColumnTable, test: Test, rng: np.random.Generator, *, rule: bool = False,
+) -> Finding:
+    """Measure, check, grade and describe one test result.
+
+    ``rule`` says that a policy is known to bend at the cutoff, so that nobody had to look at
+    the outcome to find that place. Another outcome that bends there is no such reason, and
+    neither is a column that switches there: "over 50" may be a mere name for the upper half.
+    """
     r = table[test.running]
     if test.design == "policy":
         return _policy(table, test, r, rng)
     if test.design == "did":
         return _did(table, test, r, rng)
+    if test.design == "waves":
+        return _waves(table, test)
+    if test.kind == "pile":
+        return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
         return _count(table, test, r)
-    return _along(table, test, r, rng)
+    return _along(table, test, r, rng, rule)
 
 
-def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+def _along(
+    table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator, rule: bool,
+) -> Finding:
     """Discontinuity or kink along a measured variable or along time."""
-    v = table[t.target]
-    timed = r.kind == "time"
+    v = table.along(r.key, t.target, break_at=(t.cutoff, t.kind))
+    timed = r.kind == "time" and not tells_age(r.key)  # those born before and after are people
+    alone = timed or r.key == table.series  # one row per step: nothing else to compare with
     x, y, c = r.values, v.values, t.cutoff
     ok = np.isfinite(x) & np.isfinite(y)
-    unit = None if timed else table.cluster
-    if timed:
+    unit = None if alone else table.dependent(r.key, v.key)
+    serial = table.serial(r.key)
+    if serial:
         b = bin_series(x[ok], split=c)
         series = dict(weight=b.count, rho=t.rho)
         sx, sy = b.center, b.mean(y[ok])
     else:
         series, sx, sy = {}, x, y
-    fit = local_fit(sx, sy, c, t.kind, unit=unit, **series)
+    fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho)
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake = placebo_cutoffs(sx, sy, c, t.kind, h, **series)
-    held = held_out_check(x, y, t.kind, rng, serial=timed, unit=unit)
+    if t.kind == "kink" and r.transform == "log10":  # 60% of a wage is a curve on a log scale
+        units, cut = 10.0**sx, 10.0**c
+        wide = local_fit(units, sy, cut, "kink", **series).bandwidth
+        fake = min(fake, placebo_cutoffs(units, sy, cut, "kink", wide, **series),
+                   key=lambda p: p.share if np.isfinite(p.share) else np.inf)
+    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source)}
     near = ok & (np.abs(x - c) < h)
-    checks = [
-        _sharp(t), _window(width.estimates, width.stable),
-        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
-                 1 / (fake.effects.size + 1)),
+    checks = [  # a policy that starts at a date is often the answer to a peak
+        *_abrupt(t, fit, fake, timed, rule and not timed),
+        _window(width.estimates, width.stable),
         _held_out(held.confirmed, held.n_halves, held.effect),
     ]
-    if not timed:
+    if not alone:
         checks.append(_sorting(table, t, r, rng))
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
     raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
     if timed:
         kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
                 if np.unique([str(q) for q in a[near]]).size > 1}
-        checks.append(_others("mix of rows", kept, "categories"))
-    else:
+        checks.append(_others("mix of rows", kept, "categories")[0])
+    elif not alone:  # in a series every other column is an outcome of its own
         axes = [a for a in table.of_kind("time", "numeric") if a.source not in
                 (r.source, v.source) and np.isfinite(a.values[near]).mean() > 0.7]
         kept = {}
@@ -349,7 +613,17 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
             both = ok & np.isfinite(a.values)
             base = with_control(x[both], y[both], c, t.kind, h, rng.random(int(both.sum())))
             kept[a.key] = _over(with_control(x, y, c, t.kind, h, a.values), base)
-        checks.append(_others("other variables", kept, "other variables"))
+        for a in table.of_kind("binary"):  # surveys of two years: the year is a yes/no column
+            if a.source != v.source and name_words(a.source) & {"year", "yr", "wave", "month"}:
+                kept[a.key] = _over(with_categories(x, y, c, t.kind, h, a.values), raw)
+        check, worst = _others("other variables", kept, "other variables")
+        # nothing that happens at a cutoff changes the date. And two series that both drift are
+        # related at any value: only what remains when the calendar is held fixed is more
+        dated = worst is not None and table[worst].kind in ("time", "binary")
+        checks.append(replace(check, decisive=dated or table.series is not None))
+    checks.append(replace(_size(fit.ci), decisive=t.kind == "kink"))
+    if t.kind == "jump" and not alone:
+        checks += _by_definition(v, x, c, h)
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, h)
     at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
@@ -357,26 +631,38 @@ def _along(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     if t.kind == "jump":
         headline = f"A {_jump(e)} in {_the(v, rows)} {where}"
         side = ("just before", "just after") if timed else ("just below", "just above")
-        sentence = (f"{_cap(_average(v, rows))} goes from {_level(v, e.left)} {side[0]} to "
+        sentence = (f"{capitalized(_average(v, rows))} goes from {_level(v, e.left)} {side[0]} to "
                     f"{_level(v, e.right)} {side[1]} {'' if timed else 'that point ' }"
                     f"({size}; 95% interval {interval}).")
     else:
         headline = f"The trend in {_the(v, rows)} bends {_bend(e)} {where}"
-        sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left)} to "
-                    f"{_slope(v, r, e.right)}.")
-    if not timed:
+        sentence = (f"The slope of {_the(v, rows)} changes from {_slope(v, r, e.left, h)} to "
+                    f"{_slope(v, r, e.right, h)}.")
+    if not alone:
         sentence += _for_whom(table, t, r, v, h, rng)
+    sentence += season_words(v.season)
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
         f"This is causal if {rows} just below and just above that point would otherwise be alike."
     )
-    return Finding(t, e, checks, grade_of(checks, comparison=not timed), headline,
-                   " ".join(sentence.split()), assumption,
+    # the periods of one series are neighbours in time, not two groups that can be compared
+    alike = not timed and table.series in (None, r.key)
+    return Finding(t, e, checks, grade_of(checks, comparison=alike), headline,
+                   " ".join(sentence.split()), assumption, comparison=alike,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
-                             "widths": width.estimates,
+                             "widths": width.estimates | {1.0: e.estimate},
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
-                             "lines": dict(left=fit.lines[0], right=fit.lines[1])})
+                             "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
+                             "season": v.season})
+
+
+def season_words(every: str | None) -> str:
+    if every is None:
+        return ""
+    if every == "year":
+        return " The season, a pattern that repeats every year, is taken out."
+    return f" A pattern that repeats every {every} is taken out."
 
 
 def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: float,
@@ -386,13 +672,45 @@ def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: floa
     best = None
     for k in columns:
         m = movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, serial=False)
-        if m is not None and m.p_value <= 0.01 / len(columns) and (
+        if m is not None and m.p_value <= 0.01 / len(columns) and m.rest <= 0.5 and (
+                len(m.moved) + len(m.still) <= 8) and (
                 best is None or m.p_value < best[1].p_value):
             best = k, m
     if best is None:
         return ""
     k, m = best
     return f" It is there only for {k} = {any_of(m.moved)}, not for {k} = {any_of(m.still)}."
+
+
+def switches(table: ColumnTable, f: Finding) -> bool:
+    """A yes/no column that flips for a large part of the rows: the mark of a rule."""
+    return (f.test.kind == "jump" and f.test.design in ("rd", "its", "did")
+            and f.test.target in table and table[f.test.target].transform in ("flag", "level")
+            and abs(f.effect.estimate) >= SWITCH)
+
+
+def one_sided(table: ColumnTable, f: Finding) -> bool:
+    """Nobody below the limit has it, or everybody above: a rule that some rows do not follow.
+
+    A column that flips at the cutoff and flips back further away, or is mixed on both
+    sides, only says that rows of another kind begin there."""
+    x, y = table[f.test.running].values, table[f.test.target].values
+    ok = np.isfinite(x) & np.isfinite(y)
+    below, above = ok & (x < f.test.cutoff), ok & (x >= f.test.cutoff)
+    for clean, other in ((below, above), (above, below)):
+        if min(clean.sum(), other.sum()) < 20 or 0.05 < y[clean].mean() < 0.95:
+            continue
+        parts = np.array_split(y[other][np.argsort(x[other], kind="stable")], 5)
+        if all(abs(p.mean() - round(y[clean].mean())) >= SWITCH / 2 for p in parts):
+            return True
+    return False
+
+
+def switch_words(table: ColumnTable, f: Finding) -> str:
+    v = table[f.test.target]
+    whose = "" if f.test.design != "did" else ", compared with the others,"
+    return (f"That is exactly where {_average(v, table.rows_are)}{whose} goes from "
+            f"{_level(v, f.effect.left)} to {_level(v, f.effect.right)}.")
 
 
 def _jump(e: Effect) -> str:
@@ -405,7 +723,7 @@ def _bend(e: Effect) -> str:
 
 def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Check:
     job = Job("density", r.key, (ROWS,), at=t.cutoff)
-    p = next(k.p_value for k in run_job(table, job, rng, replicas=199) if k.kind == "jump")
+    p = count_tests(table, job, rng, replicas=199)[0].p_value
     return _verdict(
         "sorting", p, p > 0.05,
         f"the number of rows does not jump at the cutoff (p = {p:.2g})",
@@ -416,7 +734,7 @@ def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator)
 
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """One group leaves the path of all others."""
-    v, g = table[t.target], table[t.group]
+    v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c = r.values, v.values, g.values, t.cutoff
     s = group_series(x, y, flag, split=c)
     drift = t.df > 0
@@ -449,40 +767,73 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     if own is not None:
         others[g.source] = own
     drop = drop_groups(effect, everyone, {k: a for k, a in others.items()})
+    # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
+    # the others no longer show what would have happened
+    drifting = drift and gap.pretrend_p <= 0.05
+    both = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, t.kind, rho=t.rho)
+    together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
+    common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
+    at, rows = cut_words(r, t), table.rows_are
+    where = f"in {at}"
+    if tells_age(r.key):  # nothing happened in the year in which these people were born
+        at = f"{r.key} = {at}"
+        where = f"at {at}"
     checks = [
+        _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
+                 "the gap to the others was drifting before, but steadily, and that drift is taken "
+                 f"out (p = {gap.course_p:.2g} for a change of course)",
+                 f"the gap to the others already changed course before (p = {gap.course_p:.2g})",
+                 "too few earlier periods to check the trend") if drifting else
         _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,
                  f"the gap to the others was not already drifting before (p = {gap.pretrend_p:.2g})",
                  f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
-        _placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)),
-        _sharp(t),
+        # "but not for the others": the others have to stay calmer than this group
+        replace(_placebo(p_space, rivals.size, "groups", 1 / (rivals.size + 1)), decisive=True),
+        _verdict("others stay calm", both.p_value, not together,
+                 f"all other {rows} change less at that moment, or not at all",
+                 f"all other {rows} change at the same moment"
+                 f"{f' ({common})' if t.kind == 'jump' else ''}: something happened to everybody",
+                 f"too few periods to see what all other {rows} do"),
+        _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
-        _one_group(drop),
+        _one_group(drop), _size(gap.ci),
     ]
     treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
     right = treated.right
+    if not np.isfinite(right):  # a few periods after the break: the line through all of them
+        whole = gap_effect(replace(s, control=0 * s.control), c, t.kind, rho=t.rho)
+        right = whole.line[t.kind == "kink"] + whole.estimate
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
-    at, rows = cut_words(r, t), table.rows_are
     size, interval = _change(v, e)
     if t.kind == "jump":
-        headline = f"A {_jump(e)} in {_the(v, rows)} for {g.key} in {at}, but not for the others"
+        headline = f"A {_jump(e)} in {_the(v, rows)} for {who(g)} {where}, but not for the others"
         sentence = (f"From {at} on, {_average(v, rows)} for {g.key} is {_level(v, e.right)} "
                     f"instead of the {_level(v, e.left)} that all other {rows} imply ({size}; "
                     f"95% interval {interval}).")
     else:
-        headline = (f"The trend in {_the(v, rows)} for {g.key} bends {_bend(e)} in {at}, but not "
+        headline = (f"The trend in {_the(v, rows)} for {who(g)} bends {_bend(e)} {where}, but not "
                     "for the others")
         sentence = (f"After {at} the slope of {_the(v, rows)} for {g.key} is "
                     f"{_slope(v, r, e.right)} instead of the {_slope(v, r, e.left)} that all "
                     f"other {rows} imply.")
-    return Finding(t, e, checks, grade_of(checks, comparison=True), headline, sentence,
-                   f"This is causal if {g.key} would otherwise have kept moving in parallel with "
-                   f"the other {rows}.",
+    if together:
+        verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
+        headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
+                    f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
+                    "the others")
+    sentence += season_words(v.season)
+    path = (f"drifting away from the other {rows} at the same pace" if drifting else
+            f"moving in parallel with the other {rows}")
+    return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
+                   f"This is causal if {who(g)} would otherwise have kept {path}.",
+                   comparison=not drifting,
                    evidence={"placebo": rivals, "widths": estimates, "series": s,
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
-                             "parallel": gap.parallel, "gap_line": gap.line})
+                             "parallel": gap.parallel, "gap_line": gap.line, "values": v,
+                             "season": v.season})
 
 
 def _subset(s: GroupSeries, m: np.ndarray) -> GroupSeries:
@@ -501,19 +852,22 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     edges = _align(count_grid(x, timed), t.cutoff)
     edges = edges[:-1] if timed and edges.size > 12 else edges
     center = edges[:-1] + np.diff(edges) / 2
-    z = counts(x, edges, keep)
+    u = edges[:-1] - t.cutoff
+    unit = table.repeated(r.key)
+    unit = None if unit is None else unit[np.isfinite(r.values)]
+    z, season = without_season(
+        r, edges, counts(x, edges, keep, unit),
+        shape=(u >= -1e-9).astype(float) if t.kind == "jump" else np.clip(u, 0, None))
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
     fit = local_fit(center, z, t.cutoff, t.kind, **series)
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     checks = [
-        _sharp(t), _window(width.estimates, width.stable),
-        _placebo(fake.p_value, fake.effects.size, "dates" if timed else "cutoffs",
-                 1 / (fake.effects.size + 1)),
+        *_abrupt(t, fit, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     at = cut_words(r, t)
-    rows = table.rows_are
+    rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
     who = rows if group is None else f"{rows} with {group}"
     unit = f"per {step_name(float(edges[1] - edges[0]), r)}"
     up = e.estimate > 0
@@ -527,20 +881,177 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         headline = f"The number of {who} starts to {'rise' if up else 'fall'} faster {where}"
         sentence = (f"The trend in the number of {who} {unit} turns {'up' if up else 'down'} "
                     f"{where}.")
+    sentence += season_words(season)
     assumption = (
         "This is causal if nothing else changed at that moment; there is no comparison group."
         if timed else
-        f"{_cap(rows)} pile up on one side of a point when someone responds to it, or when "
+        f"{capitalized(rows)} pile up on one side of a point when someone responds to it, or when "
         "values are rounded."
     )
     return Finding(t, e, checks, grade_of(checks, comparison=False), headline, sentence,
-                   assumption, evidence={"placebo": fake.effects, "placebo_own": fake.own,
+                   assumption, comparison=False, evidence={"placebo": fake.effects, "placebo_own": fake.own,
                                          "widths": width.estimates, "edges": edges, "counts": z,
+                                         "season": season,
                                          "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 
+COMMON = 0.10  # a pile as clear at more than this share of the other places is nothing special
+
+
+def pile_words(e: ExcessMass, rows: str = "rows", show=value_text) -> tuple[str, str]:
+    """(what was counted, what it was compared with) in plain words."""
+    first, last = (show(v) for v in e.place)
+    counted = (
+        f"{e.rows:,.0f} {rows} "
+        f"{f'are at {first}' if first == last else f'lie from {first} to {last}'}"
+        f", where a smooth curve through the rest predicts {e.usual:,.0f} ({abs(e.excess):,.0f} "
+        f"{'more' if e.excess >= 0 else 'fewer'}; 95% interval {e.ci[0]:+,.0f} to "
+        f"{e.ci[1]:+,.0f})")
+    if first != last and np.isfinite(e.round_step if e.p_value > 0.05 else e.pile):
+        counted += f", most of the extra ones at exactly {show(e.pile)}"
+    said = []
+    if np.isfinite(e.round_step):
+        said.append(f"{'more' if e.round_p <= 0.05 else 'no more'} than at {_as_round(e, show)}")
+    said += [f"the {n:,} {rows} at exactly {show(v)} are a pile of their own and are not counted"
+             for v, n in e.aside.items()]
+    if np.isfinite(e.elsewhere):
+        said.append("no other place holds a pile as clear" if e.elsewhere == 0 else
+                    f"{e.elsewhere:.0%} of the other places hold a pile as clear")
+    return counted, "; ".join(said)
+
+
+def _as_round(e: ExcessMass, show) -> str:
+    """The values that a pile at one value was compared with."""
+    times = e.pile / e.round_step
+    return f"the {len(e.others)} other " + (
+        f"multiples of {format_number(e.round_step)}" if abs(times - round(times)) < 1e-6
+        else f"values that end like {show(e.pile)}")
+
+
+def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
+    """More rows at or next to a value than the rest of the distribution predicts: bunching."""
+    x, at = values_once(table, r.key), natural(r, t.cutoff)
+    e = excess_mass(x, at, rng, widest=None if t.label else widest_pile(x, at))
+    rows = table.rows_are if table.repeated(r.key) is None else f"units ({table.panel.unit})"
+    counted, _ = pile_words(e, rows)
+    checks = [
+        _size(e.ci),
+        _verdict("placebo places", e.elsewhere, e.elsewhere <= COMMON,
+                 "no other place holds a pile as clear" if e.elsewhere == 0 else
+                 f"only {e.elsewhere:.0%} of the other places hold a pile as clear",
+                 f"{e.elsewhere:.0%} of the other places hold a pile as clear",
+                 "too few other places to compare with"),
+    ]
+    if np.isfinite(e.round_step):
+        others = f"{_as_round(e, value_text)} (p = {e.round_p:.2g})"
+        checks.append(_verdict("as round", e.round_p, e.round_p <= 0.05, f"more than at {others}",
+                               f"no more than at {others}",
+                               "too few other values that are as round"))
+    where = "at" if np.isclose([e.pile, *e.place], at, rtol=1e-6).tolist() in (
+        [True, True, False], [True, True, True], [False, True, True]) else {
+        "below": "just below", "above": "just above", "both sides": "around"}[e.side]
+    headline = f"{capitalized(rows)} pile up {where} {r.key} = {cut_words(r, t)}"
+    assumption = (
+        f"{capitalized(rows)} pile up at a limit when somebody gains from staying on one side of "
+        "it. They also do where values are rounded or come in standard sizes.")
+    return Finding(
+        t, Effect(e.excess, e.se, e.ci, e.usual, e.rows, bandwidth=(e.window[1] - e.window[0]) / 2),
+        checks, grade_of(checks, comparison=True), headline, f"{counted}. That is {e.share:.1%} "
+        f"of all {rows} more than expected.", assumption,
+        evidence={"pile": dict(column=r.key, threshold=at, edges=e.edges, observed=e.observed,
+                               expected=e.expected, window=e.window)})
+
+
+def _later(late: Variable) -> str:
+    """The second of two periods in words: "in 1981", "in wave 2", "afterwards"."""
+    level = late.key.partition(" = ")[2]
+    if level[:1].isdigit():
+        year = name_words(late.source) & {"year", "yr"}
+        return f"in {level}" if year else f"in {late.source} {level}"
+    return "afterwards" if late.after or late.transform == "ended" else f"with {late.key}"
+
+
+def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
+    """Is the change still there among rows that are alike in everything else?
+
+    What explains it may have changed for the same rows itself: that can be the reason (a
+    benefit was raised), or another kind of rows. No table tells which, so the check stays open."""
+    rows = known & np.all([np.isfinite(x.values) for x in alike], axis=0)
+    base = np.c_[np.ones(rows.sum()), a[rows], on[rows], a[rows] * on[rows]]
+
+    def left(fixed: list[Variable]) -> float:
+        more = np.c_[base, *[(x.values[rows] - x.values[rows].mean()) for x in fixed]]
+        return _over(*(float(np.linalg.lstsq(m, y[rows], rcond=None)[0][3]) for m in (more, base)))
+
+    ratio, k = left(alike), len(alike)
+    if ratio <= 0.4:
+        worst = min(alike, key=lambda x: left([x]))
+        if left([worst]) <= 0.4 and two_periods(worst.values, a, on).p_value <= 0.01:
+            return Check("other variables", None, f"mostly gone when {worst.key} is held fixed, but "
+                         "that changed for the same rows: it may be the reason")
+    return _verdict("other variables", ratio, ratio > 0.4,
+                    f"remains when {k} other variables are held fixed",
+                    f"mostly gone when {k} other variables are held fixed", "")
+
+
+def _waves(table: ColumnTable, t: Test) -> Finding:
+    """Two groups before and after: did one change by more than the other?"""
+    v, late, g = table[t.target], table[t.running], table[t.group]
+    y, a, on = v.values, late.values, g.values
+    towns = table.made_of(g, late)
+    e = two_periods(y, a, on, table.pairs, towns)
+    others = e.others  # one town among many: how much did every other town change?
+    if others.size < 3:
+        rivals = [two_periods(y, a, o.values, table.pairs, table.made_of(o, late))
+                  for o in table.of_kind("binary")  # the same comparison for every other group
+                  if o.transform in ("flag", "level") and o.key not in table.products
+                  and o.source not in (v.source, late.source, g.source)]
+        others = np.array([r.estimate / r.se * e.se for r in rivals if np.isfinite(r.p_value)])
+    p = float((1 + (np.abs(others) >= abs(e.estimate)).sum()) / (others.size + 1)) \
+        if others.size >= 3 else float("nan")
+    known = np.isfinite(y) & np.isfinite(a) & np.isfinite(on)
+    drop = drop_groups(lambda keep: two_periods(
+        np.where(keep, y, np.nan), a, on, table.pairs, towns).estimate, known,
+        {k: c for k, c in table.categories.items() if k not in (v.source, g.source)})
+    alike = [x for x in table.of_kind("numeric") if x.source not in (v.source, g.source)
+             and x.key not in table.products and np.isfinite(x.values[known]).mean() > 0.9]
+    same = _held_fixed(y, a, on, known, alike) if alike and table.pairs is None else Check(
+        "other variables", None, "no other variables to hold fixed")
+    rows_are = table.rows_are
+    checks = [
+        Check("parallel before", None, "only two periods: nobody can see whether the groups moved "
+              "in parallel before"),
+        replace(_placebo(p, others.size, "groups", 1 / (others.size + 1)),
+                decisive=e.others.size >= 3),
+        _one_group(drop),
+        same,
+        _size(e.ci),
+    ]
+    m = e.means
+    eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))
+    size, interval = _change(v, eff)
+    when = _later(late)
+    return Finding(
+        t, eff, checks, grade_of(checks, comparison=False),
+        f"A {_jump(eff)} in {_the(v, rows_are)} for {who(g)} {when}, compared with the others",
+        f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {_level(v, eff.right)} "
+        f"instead of the {_level(v, eff.left)} that the change among the others implies ({size}; "
+        f"95% interval {interval}).",
+        f"This is causal if {who(g)} and the others would otherwise have changed alike, which "
+        "two periods cannot show." + (
+            "" if late.after or late.transform == "ended" or table.of_kind("time") else
+            f" {late.key} is taken for the later period."),
+        comparison=False,
+        evidence={"placebo": others, "waves": e})
+
+
+def policy_words(v: Variable) -> tuple[str, str]:
+    """(name, verb): "indoor ban", "switches on"."""
+    return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
-    """A yes/no column switches on for some units."""
+    """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
     ids = table.units[t.unit]
     use = ids >= 0
@@ -571,6 +1082,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                  "no earlier period shows a gap as large as the effect",
                  "an earlier period already shows a gap as large as the effect",
                  "no earlier periods"),
+        _size(e.ci),
     ]
     after = e.trajectories["time"] >= e.trajectories["adoption"][0]
     actual = float(np.nanmean(e.trajectories["treated"][after]))
@@ -579,9 +1091,9 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     n = e.n_treated + e.n_control
     first = r.show(float(e.trajectories["adoption"][0]))
     rows = table.rows_are
-    headline = (f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {policy.key} "
-                "switches on")
-    sentence = (f"{policy.key} switches on in {e.n_treated} of {n} units ({t.unit}), first in "
+    what, turns = policy_words(policy)
+    headline = f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, rows)} once {what} {turns}"
+    sentence = (f"{capitalized(what)} {turns} in {e.n_treated} of {n} units ({t.unit}), first in "
                 f"{first}. Afterwards {_average(v, rows)} is {size} there than the units without "
                 f"it imply (95% interval {interval}).")
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,

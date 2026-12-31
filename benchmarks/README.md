@@ -97,3 +97,77 @@ key and are MANUAL ONLY — never CI. The CI slice
 (`tests/test_guidance_eval.py`, MockBackend only, seeds 0–4 pinned per the
 statistical-test policy) asserts `rank_backend == 0` on every case while
 `rank_null >= 1` on every rdd case.
+
+# Error rates of `natex sweep` on whole tables
+
+`run_sweep_calibration.py` makes ten kinds of tables: a survey, dated records, a panel,
+monthly series and a fast growing field without any break, and five with one planted break
+(a score rule, a new rule for all rows or for one kind, a policy with own dates, a
+threshold people avoid). It sweeps every table without telling the sweep anything and counts
+tables: how many break-free ones have a reported finding, and in how many the planted break
+is found at the right place.
+
+```sh
+uv run python benchmarks/run_sweep_calibration.py --tables 100 --workers 4
+uv run python benchmarks/run_sweep_calibration.py --tables 5 --worlds survey "score rule"
+```
+
+About five seconds per table and CPU. The results are in the
+[method card](../docs/method_cards/sweep.md); `tests/test_sweep_calibration.py` runs three
+tables in the default suite.
+
+# Published effects, searched blind
+
+`run_published.py` asks the hardest question: does `natex sweep` find effects from the
+literature when nobody tells it what to look for? The tables are the 150 CSV files that ship
+with five packages for textbooks and tutorials on PyPI. The search is told nothing about
+them. 13 effects in them were published and should show as an abrupt change.
+
+```sh
+uv run python benchmarks/run_published.py --workers 4     # downloads the tables once
+uv run python benchmarks/run_published.py --only drinking injury
+```
+
+| Published effect | Blind | With one hint | Source |
+|---|---|---|---|
+| A party that just wins a Senate seat gets 7.4 points more in the next election | strong: 7.26 [4.95, 9.58] |  | Cattaneo, Frandsen and Titiunik 2015 |
+| 4.5 more deaths in car accidents per 100,000 from the legal drinking age on | moderate: 4.56 [2.82, 6.31] | strong: 4.56 [2.82, 6.31] | Carpenter and Dobkin 2009 |
+| High earners stay away from work 21% longer after Kentucky raised their benefits | moderate, next to another outcome | moderate: 20.7% [6.64, 36.7] | Meyer, Viscusi and Durbin 1995 |
+| A training grant adds about 34 hours of training per employee in its year | strong: 20.8 [15.9, 25.7] |  | Holzer, Block, Cheatham and Knott 1993 |
+| More people die on the roads where the speed limit rises to 70 mph or more | moderate: 19.8% [12.8, 27.1] |  | Farmer, Retting and Lund 1999 |
+| California: more accidents, but fewer deaths per accident, after the seat belt law (month 61) | moderate: 3800 [2640, 4970] |  | McCarthy 1994 |
+| California: more accidents after the speed limit rose (month 65) | moderate: 1010 [660, 1350] |  | McCarthy 1994 |
+| Banks of the 8th Federal Reserve district fail in a panic, December 1930 | moderate: −27.7 [−101, 45.3] |  | Richardson and Troost 2009 |
+| Enterprise zones cut unemployment claims by 17% | not found |  | Papke 1994 |
+| Houses near a new garbage incinerator lose value | not found | not found | Kiel and McClain 1995 |
+| Cigarette sales fall in California after the tax of 1989 | not found | not found | Abadie, Diamond and Hainmueller 2010 |
+| Fewer Californians register as organ donors when they are asked to choose | not found |  | Kessler and Roth 2014 |
+| Families just poor enough for a transfer support the government more | not found |  | Manacorda, Miguel and Vigorito 2011 |
+
+Blind means that natex saw only the table. The hint is what a reader of the paper would name: the
+age of 21, or the outcome. All 150 tables together take 78,454 questions and 13 minutes on two
+cores. In 60 of them nothing is reported, not even as weak:
+
+| Grade | Findings | Tables |
+|---|---|---|
+| strong | 5 | 5 |
+| moderate | 53 | 39 |
+| weak | 359 | 76 |
+
+Most of the strong and moderate breaks outside the list above are real but not effects: a
+definition that changes in one year, one position in baseball that drops fewer balls, two years
+of college that end with a degree.
+
+# The review's cases, before and after
+
+`run_review_cases.py` replays the failures that a review of version 0.3 found: 42 small
+made-up tables with a known truth, each drawn anew 12 times and put through the whole
+survey. Of these, 26 hold an effect that should be found and 16 hold none. The script runs on
+older versions, too, when their `src` folder comes first in `PYTHONPATH`.
+
+```sh
+uv run python benchmarks/run_review_cases.py --workers 4 --out benchmarks/out/now.json
+uv run python benchmarks/run_review_cases.py --show benchmarks/out/before.json benchmarks/out/now.json
+```
+
+The results of both versions are in the [review](../docs/status/pipeline-review.md).

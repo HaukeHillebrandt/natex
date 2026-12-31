@@ -1,17 +1,25 @@
-# Method card — known-cutoff regression kink and difference-in-kinks designs
+# Method card — known-cutoff kinks, difference-in-kinks and bunching
 
 ## What it does
+
+Three tools look at a point that you name. This card describes all three.
+
+| You ask | You run | You get |
+|---|---|---|
+| How strong is the effect of a policy whose schedule bends at a known cutoff? | `natex.kink`, `natex kink` | the estimate for one outcome, one cutoff and one bandwidth |
+| What changes at this cutoff or date? | `natex survey --cutoff COL=VALUE` | every outcome tested there for a jump and for a bend, with a verdict |
+| Do people pile up at this threshold? | `natex survey --threshold COL=VALUE`, `natex.estimate.bunching.excess_mass` | how many rows too many sit there, and whether that is luck |
+
+When you cannot name the point, `natex sweep` searches every column for jumps and bends and
+corrects for the search. It does not search for piles yet.
 
 `natex.kink` estimates a marginal causal response at a **known cutoff** from a change in
 the slope of a policy schedule. It supports sharp and fuzzy regression kink designs (RKD)
 and sharp and fuzzy difference-in-kinks designs (DiK). The DiK estimand follows Böckerman,
 Jysmä, and Kanninen, *Difference-in-Kinks Design*, IZA DP 18313 (2025):
-[paper](https://docs.iza.org/dp18313.pdf).
-
-This is candidate evaluation, not unknown-kink discovery. The analyst must supply the
-policy cutoff, a bandwidth, and either a known policy-slope contrast (sharp) or the observed
-policy variable (fuzzy). Automatically searching cutoffs or reform dates would require a
-search-calibrated selective-inference procedure beyond the paper.
+[paper](https://docs.iza.org/dp18313.pdf). The analyst must supply the policy cutoff, a
+bandwidth, and either a known policy-slope contrast (sharp) or the observed policy variable
+(fuzzy).
 
 ## Estimands and orientation
 
@@ -87,7 +95,18 @@ procedure. The following are natex choices:
 - HC1 sandwich covariance by default; `hc="hc2"|"hc3"` / `--hc` switches to the
   MacKinnon-White leverage-corrected variants (squared residuals divided by `(1-h)` or
   `(1-h)^2`, unit small-sample factor) on the plain HC path. An observation with leverage
-  ~1 makes them undefined and refuses with a reason, never an infinite variance.
+  ~1 makes them undefined and refuses with a reason, never an infinite variance. Critical
+  values are `t(n − k)`: rows in the window minus coefficients.
+- **Use `hc="hc3"` when the window holds fewer than about 200 rows.** On a straight line
+  without a kink, a nominal 5% test rejected (1,500 draws each):
+
+  | Rows | HC1, normal (before) | HC1, t (default now) | HC3, t |
+  |---|---|---|---|
+  | 60 | 9.9% | 8.1% | 4.3% |
+  | 100 | 6.6% | 6.1% | 3.8% |
+  | 200 | 7.7% | 7.4% | 6.2% |
+  | 400 | 5.5% | 5.3% | 4.6% |
+
 - CR1 cluster-robust covariance when `clusters=` / `--cluster` is supplied, with
   `t(G-1)` critical values. Every local side/period cell must contain at least two clusters.
 - HAC (Newey-West/Driscoll-Kraay) covariance when `hac_lags=` / `--hac-lags` is supplied,
@@ -130,7 +149,8 @@ absorb the low-frequency noise before the residual scores ever see it. Null cali
 AR(1) noise with `rho = 0.75` over 64 time points measured empirical size at nominal 0.05
 of ~0.48 for HC1 and still ~0.34 for Newey-West across lags 4-20 (VAR(1) prewhitening:
 ~0.19). On such series the honest headline inference is the placebo-cutoff calibration
-below (`placebo_calibrated_p`), with `hac_lags` as the better-behaved nominal covariance.
+below (`placebo_calibrated_p`), with `hac_lags` as the better-behaved nominal covariance,
+or the tests of `natex sweep` and `natex survey`, which model the autocorrelation.
 
 ### SE convention
 
@@ -194,10 +214,15 @@ not optional:
   are serially correlated, HC1/CR1 p-values are oversized there (see the calibration
   numbers above), and the estimator warns via `extras["autocorrelation_warning"]`; pass
   the same `hac_lags` to the grid as to the headline so both use one covariance recipe.
-  **Use at least 19 placebo positions** (49 is the survey's target): with N evaluable
+  Name the true cutoff (`placebo_kinks(..., true_cutoff=...)`): a placebo window that
+  contains the true kink sees that kink. With a bend of 0.3 standard deviations per step in
+  120 steps, 25% of the placebo dates "rejected"; 9% did once every window kept to its own
+  side, the same share as without any bend.
+  **Use at least 19 placebo positions**: with N evaluable
   placebos the calibrated p cannot go below `min_attainable_p = 1/(N+1)`, so a 7-placebo
   grid bottoms out at 0.125 and "0 of 7 reject" is the floor of the test, not evidence
-  at the 5% level. Read the grid as separating **bend existence** from **date
+  at the 5% level. When several series, dates or bandwidths are tried, correct the
+  calibrated p-values for that as well. Read the grid as separating **bend existence** from **date
   attribution**: a significant kink at the true cutoff plus significant kinks at shifted
   cutoffs means the series bends over an era, not at the event. In the Epoch field pass,
   the METR time-horizon kink was positive in 8/8 bandwidth-donut cells, yet pre-side
@@ -222,6 +247,137 @@ outcome units per day, not a marginal causal response to a measured policy varia
 it as such. A worked example of all of the above is the Epoch case study:
 [docs/case_studies/epoch-kinks.md](../case_studies/epoch-kinks.md).
 
+## What the survey asks at a named cutoff
+
+The kink family of `natex survey` does not fit two straight lines and trust the angle
+between them. For every cutoff you name it asks the calibrated tests of `natex sweep`: does
+the **level** of an outcome jump there, and does its **trend** bend there? A policy date in a
+time series is answered by the same two questions (an interrupted time series).
+
+- **Every outcome counts**, 0/1 columns included, whatever the order of the columns.
+- **The background may be curved.** A smooth curve has no bend, so growth that levels off is
+  not called a kink.
+- **Neighbouring readings resemble each other.** Along time the test models that. Evenly
+  spaced readings count as time even when the column is called `index` or `fy`.
+- **Many rows of one unit are not many units.** Rows are clustered by the panel unit. With
+  fewer than 20 units the family says `inconclusive`.
+- **One correction** (Benjamini-Hochberg) covers all outcomes, cutoffs and both questions.
+- **Several cutoffs in one column** are told apart: each is judged on the rows between its
+  neighbours.
+- **Small tables need a clearer change.** With fewer than 50 rows, or fewer than 20 different
+  values of a measured running variable, chance alone gets below 5% in up to 10% of tables.
+  There a change takes a corrected p of 0.01, and what lies between is `inconclusive`.
+
+A clear change at the point becomes `credible` only if none of this speaks against it:
+
+| Check | Verdict when it fails |
+|---|---|
+| The outcome does not break more clearly somewhere else (1.5% of the range is close enough, for two bends one reading) | `null`, with the place of the clearer break |
+| A bend is not just the shadow of a jump at the same point, or the reverse | `null` |
+| The number of rows does not jump at the cutoff (measured variables only) | `null`: rows may have chosen their side |
+| No column that is neither outcome nor policy changes there and takes the change with it | `null`, with its name |
+| A bend along time is abrupt, not a smooth curve | `inconclusive`: nothing ties it to the date |
+| The trend clearly differs on the two sides, but a smooth curve without a bend often looks like that | `inconclusive`: bend or curve, these rows cannot tell. The reason says how often |
+| The checks of the sweep (other bandwidths, placebo cutoffs, held-out half, and more) | `null` when two or more fail; one failure is reported with the verdict |
+
+**The policy variable.** A column that follows the running variable exactly (a benefit
+schedule, an age limit) is the policy itself and never an outcome. Its own change at the
+cutoff is the first stage. When policy and outcome both bend, the ratio of the two bends is
+reported as the effect of one unit of the policy, with its Fieller interval: this is the
+fuzzy or sharp RKD above. When the policy bends but no outcome clearly moves, the verdict is
+`design`. When the column declared as treatment does not change at the cutoff, the change in
+the outcome is not its effect, and the verdict is `null`.
+
+**What is held fixed.** Never the policy: that the change is gone among people with the same
+benefit speaks for the benefit, not against it. Another outcome that takes the change with it
+is named but does not count as a failed check, because the policy may have caused both. When
+you declare outcomes, every column that you do not declare counts as a description of the
+rows. Declare all results of the policy as outcomes.
+
+The family tests all rows together. If the policy applies to one group only, use
+`natex kink --design dik --group COL`.
+
+How often is it wrong? `credible` came out in 0 to 5% of tables without a break at the named
+point: straight, curved, saturating and exponential relations, wages by experience,
+autocorrelated series, random walks, panels, a jump a few months away, and rows that differ
+between the sides (42 settings, 60 to 100 tables each; before, up to 100%). With 10 to 16
+different values it was 0 to 2%. The worst case is a survey of only 12 years in which every
+year has a shock of its own: 6.5% (200 tables; 1.5 to 3.5% with 15 or 18 years).
+
+How often does it find a real change? (60 tables each unless noted)
+
+| Planted change | Found |
+|---|---|
+| Jump of 1 standard deviation, 1,000 people | 98% |
+| Jump of 5 standard deviations, 120 months | 100% |
+| Claims bend where the benefit is capped: 1.3 standard deviations per 10% of the wage range, 2,000 people | 95% |
+| The same with realistic wages: 1.6 standard deviations per 1,000 of wage, 1,500 people (40 tables) | 80% |
+| Bend of 0.3 standard deviations per month, 120 months | 73% |
+| Bend of 1 standard deviation per month, 30 / 40 / 60 / 120 months (200 series each) | 16 / 45 / 71 / 91% |
+| Bend of 0.06 standard deviations per unit over a range of 100, 1,000 people | 55% |
+
+Small bends need many rows, and short series rarely prove one: a smooth curve can imitate it.
+Most of the others are then `inconclusive`, not `null`: of the 30-month series above, 16% are
+`credible`, 66% `inconclusive` and 19% `null`, the last mostly because the best fit lies a few
+months away. The straight lines used before found more of these bends (66% at 40 months), but
+they also called smooth growth a kink in 31 to 53% of series.
+
+## Bunching: do people pile up at a threshold?
+
+People who gain from staying on one side of a threshold move there, and too many rows sit at
+or next to it (Saez 2010; Chetty, Friedman, Olsen and Pistaferri 2011; Kleven and Waseem
+2013). `excess_mass(values, threshold, rng)` counts them.
+
+1. **Bins** start at the threshold, so none mixes both sides. They are whole multiples of
+   the measuring unit, so none holds more ages or round amounts than another.
+2. **The counts** `c` are turned into `z = 2 sqrt(c + 3/8)`, which chance moves by about one
+   everywhere.
+3. **A smooth curve** is fitted to the bins outside a window around the threshold: at most 20
+   bins on either side, complexity chosen by BIC. The extra rows must stand out both when the
+   curve may step at the threshold and when it may not, so a lasting drop is no pile.
+4. **The excess** is the number of rows in the window minus the number on the curve,
+   `B = sum(c - c_curve)`. It is looked for on both sides, below, and above; in narrow and
+   wide windows; with narrow and wide bins. The p-value comes from redrawing the scatter of
+   the other bins 499 times and repeating that whole search, times two for the two bin widths.
+5. **Round numbers.** When most extra rows share one value, it is compared with the other
+   values that are as round (all multiples of 5,000, say). Being rounder than its neighbours
+   is not evidence.
+
+The result also says how far people moved. With `h` rows per unit of `x` on the curve at the
+threshold `t`, the extra rows are the people of a stretch of `response = B / h`. If the
+incentive changes from keeping `1 - t0` to keeping `1 - t1` of one more unit, pass
+`kink=log((1 - t0) / (1 - t1))` and get the elasticity `(response / t) / kink`. Piles fed from
+the values next to the threshold were measured at 96 to 101% of the rows that moved, and the
+95% interval held the true number in 97 to 100% of the draws (6 settings, 60 draws each).
+
+In `natex survey --threshold COL=VALUE` the family asks a second question, corrected
+together with the first: does the number of rows **jump** at the threshold and stay
+different? The verdicts:
+
+- `credible`: a pile. The reason says how many rows too many, where, how wide, what share of
+  all rows, and how it compares with other round values and other places.
+- `design`: a lasting jump without a pile. The rows on the two sides were selected
+  differently. That is not bunching, but a warning for every comparison across the threshold.
+- `null`: neither, or a pile as clear exists at more than 10% of the other places.
+- `inconclusive`: fewer than 50 rows, fewer than 15 different values (ratings from 1 to 5), or
+  a threshold too close to the edge of the data.
+
+Measured where nothing happens at the threshold (200 columns each, 27 distributions, among
+them bell curves, incomes, heavy tails, firm sizes, ages, hours, scores and money rounded to
+5,000): `credible` in 0 to 6%, before 23 to 100%. A mistaken `design` comes on top in 0 to
+6.5%, most often near the peak of skewed distributions. The two together never passed 7.5%,
+which is a little more than the 5% they aim for. When the number of rows drops for good by 44% at the threshold, the
+verdict is `design` in 91% and `credible` in 9%. Measured with a planted pile of 2 to 10% of
+the rows (60 columns of 200 to 5,000 rows each): 83 to 100% `credible`.
+
+Nobody has to name the threshold: `find_pile(values, rng)` tries all round values, corrects
+for their number, and calls only narrow piles a pile. `natex sweep` asks it of every measured
+column ([how often it errs](sweep.md)).
+
+Limits: each row must be one person or firm, not a count of them. A pile that is wider than
+about a third of the data on one side of the threshold looks like the shape of the
+distribution and is missed. A pile says that people respond to the threshold, not why.
+
 ## API
 
 ```python
@@ -245,6 +401,12 @@ dik = difference_in_kinks(
     clusters=person_id,
 )
 print(dik.tau, dik.ci, dik.fieller_kind, dik.first_stage_F)
+
+from natex.estimate.bunching import excess_mass
+
+e = excess_mass(income, 50_000, rng)
+print(e.excess, e.ci, e.p_value, e.side, e.response, e.reason)
+# for a figure: e.edges, e.observed, e.expected (the curve) and e.window (left out of it)
 ```
 
 CLI equivalents write NaN-clean `out/kink.json`; an undefined core estimate is still

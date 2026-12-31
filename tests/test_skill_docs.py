@@ -1,5 +1,5 @@
 """Docs and agent skills carry the inference rules the pipeline enforces:
-the six-value verdict vocabulary (inconclusive is not null), the
+the verdict vocabulary (inconclusive is not null), the
 placebo-calibrated gate for calendar-time kinks, the size-not-power reading
 of placebo rejections, and a writing contract that keeps the slop out of
 generated papers."""
@@ -13,14 +13,16 @@ def _read(rel: str) -> str:
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
-def test_survey_method_card_documents_inconclusive_and_the_calibrated_kink_gate():
+def test_the_survey_card_has_the_words_and_verdicts_of_the_code():
+    from natex.survey.families.common import STATUSES
+
     text = _read("docs/method_cards/survey.md")
-    low = text.lower()
-    assert "`inconclusive`" in text
-    assert "placebo-calibrated" in low
-    assert "19" in text  # the placebo-position floor
-    assert "role space" in low or "role_space" in low
-    assert "effects_by_outcome" in text
+    for status, meaning in STATUSES.items():
+        if status in ("needs_input", "skipped", "failed"):  # said with more detail there
+            assert f"| `{status}` |" in text
+        else:
+            assert f"| `{status}` | {meaning} |" in text
+    assert "role_space" in text and "effects_by_outcome" in text
 
 
 def test_kink_method_card_reads_placebo_rejections_as_size_not_power():

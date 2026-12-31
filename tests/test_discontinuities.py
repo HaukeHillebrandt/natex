@@ -17,7 +17,6 @@ from natex.discover import discover
 from natex.intake.analyst import study
 from natex.intake.prep import Subsample
 from natex.rdd.evidence import RANK
-from natex.rdd.lord3 import LoRD3Result
 from natex.survey.families.rdd import run_rdd
 from natex.survey.registry import DeclaredInputs
 from natex.survey.runner import survey
@@ -36,6 +35,21 @@ def look(df, tmp_path, seed=0, roles=None, artifacts=None, budget=None, **declar
 
 def designs(found):
     return {(d["treatment"], d["where"]): d for d in found.diagnostics["designs"]}
+
+
+@pytest.mark.parametrize("name,least,most,decimals,cut,exceptions", [
+    ("age", 8, 34, 0, 18, 0.0), ("age", 8, 34, 0, 18, 0.15), ("score", 0, 99, 0, 59, 0.0),
+    ("gpa", 1.2, 3.8, 3, 2.345, 0.0)])
+def test_a_rule_is_named_by_the_first_value_that_it_covers(
+        name, least, most, decimals, cut, exceptions, tmp_path):
+    """A benefit from 18 on jumped "at age = 17", one from 2.345 grade points on "at gpa = 2.3"."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(least, most, 1500).round(decimals)
+    benefit = ((x >= cut) ^ (rng.random(1500) < exceptions)).astype(int)
+    found = look(pd.DataFrame({name: x, "benefit": benefit,
+                               "pay": 2.0 * benefit + rng.normal(size=1500)}), tmp_path)
+    assert ("benefit", f"{name} = {cut}") in designs(found), found.reason
+    assert found.key_numbers["cutoff"] == cut
 
 
 def scholarship(effect, n=300, seed=0):
@@ -133,6 +147,19 @@ def test_a_trial_is_not_certified_by_its_own_outcome(outcome, tmp_path):
         assert found.status not in USABLE, found.reason
 
 
+def test_a_result_and_its_start_value_are_no_rule(tmp_path):
+    """Whoever was treated has more revenue than the start value promises: along the two
+    columns together the arms of a trial lie apart. Before: a "design" in half of the tables,
+    because no exception among 100 neighbours counted as a rule."""
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        treated, start = rng.integers(0, 2, 400), rng.lognormal(3, 0.8, 400)
+        revenue = start * np.exp(1.2 * treated + rng.normal(0, 0.3, 400))
+        df = pd.DataFrame({"start": start.round(2), "treated": treated,
+                           "revenue": revenue.round(2)})
+        assert look(df, tmp_path / str(seed), seed=seed).status not in USABLE
+
+
 def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
     rng = np.random.default_rng(0)
     arm = np.repeat([1, 0], 150)
@@ -141,7 +168,51 @@ def test_a_file_sorted_by_treatment_arm_is_no_design(tmp_path):
         "treated": arm}), tmp_path)
     assert found.status == "null"
     left_out = {e["column"]: e["reason"] for e in found.diagnostics["searched"]["excluded"]}
-    assert "record number" in left_out["participant"]
+    assert "names rows" in left_out["participant"]
+
+
+@pytest.mark.parametrize("n, refused", [(100, 0), (500, 20)])
+def test_a_rank_in_a_sorted_file_is_named_and_asked_about(n, refused, tmp_path):
+    """1, 2, 3 ... may be a rank or only number the rows of a file that was sorted by the
+    treatment. The numbers look the same, so the cutoff is reported and left to the user."""
+    rng = np.random.default_rng(0)
+    rank, last = np.arange(1, n + 1), n * 2 // 5
+    support = (rank <= last).astype(int)
+    support[rng.choice(last, refused, replace=False)] = 0
+    df = pd.DataFrame({"rank": rank, "support": support, "savings": rng.normal(size=n)})
+    where = f"support drops at rank = {last + 1}"
+    found = look(df, tmp_path / "asked")
+    assert found.status == "inconclusive"
+    for words in (where, "it numbers the rows in their order", "natex discover --forcing rank"):
+        assert words in found.reason, found.reason
+    said = look(df, tmp_path / "declared", roles={"rank": "forcing"})
+    assert said.status in USABLE and where in said.reason, said.reason
+
+
+@pytest.mark.parametrize("name, first", [("from_23", -60), ("rank", 1)])
+def test_a_distance_and_a_rank_in_random_order_do_not_number_the_rows(name, first, tmp_path):
+    """Months to the 23rd birthday, one row each from -60 to 60: no row has the number -60."""
+    x = np.arange(first, first + 121)
+    uninsured = (x > first + 60).astype(int)
+    df = pd.DataFrame({name: x, "uninsured": uninsured,
+                       "visits": np.random.default_rng(1).normal(size=121) - 2 * uninsured})
+    if first > 0:
+        df = df.sample(frac=1, random_state=1, ignore_index=True)
+    found = look(df, tmp_path)
+    assert found.status == "credible" and f"{name} = {first + 61}" in found.reason, found.reason
+
+
+def test_a_number_of_the_row_hides_no_other_cutoff(tmp_path):
+    """Sorted by age, and sorted by who was treated: the numbers follow both."""
+    df = scholarship(1.0, seed=3).drop(columns="student_id")
+    for by in ("score", "scholarship"):
+        table = df.sort_values(by, kind="stable", ignore_index=True)
+        table.insert(0, "position", np.arange(1, len(df) + 1))
+        found = look(table, tmp_path / by)
+        assert found.status == "credible" and "score = 70" in found.reason, found.reason
+        assert not any("position" in d["running"] and d["status"] in USABLE
+                       for d in found.diagnostics["designs"])
+        assert "position" in found.diagnostics["searched"]["role_space"]["forcing"]
 
 
 @pytest.mark.parametrize("ids", ["text", "code", "none"])
@@ -290,21 +361,74 @@ def test_a_rejected_rule_speaks_before_the_places_that_it_explains(tmp_path):
 
 
 def test_the_treatment_in_other_words_is_no_effect(tmp_path):
-    """The amount of a grant (0 for everybody without it), its label and the reversed column
-    jump with it. None of them is a result, and none is a second treatment."""
+    """The amount of a grant (0 for everybody without it), its label, a longer list with the
+    grant among its values and the reversed column jump with it. None of them is a result or
+    another change at the same place, and none is a second treatment."""
     rng = np.random.default_rng(2)
     need = rng.normal(50, 10, 300).round(1)
     grant = (need >= 55).astype(int)
     found = look(pd.DataFrame({
         "test_gain": rng.normal(size=300), "grant": grant, "need_index": need,
         "grant_amount": (grant * np.exp(rng.normal(6, 0.5, 300))).round(),
-        "arm": np.where(grant == 1, "programme", "control"), "refused": 1 - grant}), tmp_path)
+        "arm": np.where(grant == 1, "programme", "control"), "refused": 1 - grant,
+        "support": np.where(grant == 1, "grant", rng.choice(["loan", "none"], 300))}), tmp_path)
     assert found.status == "design" and list(designs(found)) == [("grant", "need_index = 55")]
     design = found.diagnostics["designs"][0]
     assert design["also_changes"] == []
     why = {o["outcome"]: o["reason"] for o in design["outcomes"]}
     assert why == {"test_gain": None, "refused": "it is grant in other words",
+                   "arm = programme": "it is grant in other words",
+                   "support = grant": "it is grant in other words",
+                   "support = loan": "a value of support, and it is grant in more detail",
+                   "support = none": "a value of support, and it is grant in more detail",
                    "grant_amount": "it is the amount of grant: 0 in every row without it"}
+
+
+def test_a_category_in_numbers_is_no_outcome_of_its_own_value(tmp_path):
+    """Group 2 was listed as "the amount of group = 2: 2 in every row with it"."""
+    rng = np.random.default_rng(2)
+    points = rng.uniform(0, 100, 600).round(1)
+    found = look(pd.DataFrame({
+        "points": points, "gain": rng.normal(size=600),
+        "group": np.where(points >= 60, 2, rng.choice([1, 3], 600))}), tmp_path)
+    assert found.status == "design"
+    design = designs(found)["group = 2", "points = 60"]
+    assert [o["outcome"] for o in design["outcomes"]] == ["gain", "group = 1", "group = 3"]
+
+
+def test_the_other_values_of_a_treatment_are_no_effect(tmp_path):
+    """A published table has one yes/no column per region. Where one region ended along a
+    number, the next one began, and that was reported as a credible effect of the region."""
+    rng = np.random.default_rng(2)
+    points = rng.uniform(0, 100, 900).round(1)
+    grant = np.select([points >= 60, points >= 30], ["large", "small"], "none")
+    df = pd.DataFrame({"points": points, "gain": rng.normal(size=900),
+                       **{f"grant_{g}": (grant == g).astype(int) for g in ("none", "small", "large")}})
+    found = look(df, tmp_path)
+    assert found.status == "design" and "none of" not in found.reason
+    for design in found.diagnostics["designs"]:
+        assert design["also_changes"] == []
+        why = {o["outcome"]: o["reason"] for o in design["outcomes"]}
+        assert why.pop("gain") is None and len(why) == 2
+        assert set(why.values()) == {
+            f"another answer to the same question as {design['treatment']} (no row has both)"}
+    found = look(df, tmp_path, outcomes=("grant_none",))
+    assert found.status == "null" or not found.diagnostics["designs"]
+
+
+def test_the_outcome_in_other_words_is_no_treatment(tmp_path):
+    """Passed was declared as the outcome, and the search took "failed" for a treatment."""
+    rng = np.random.default_rng(2)
+    score = rng.uniform(0, 100, 600)
+    tutor = (score < 50).astype(int)
+    passed = (rng.random(600) < np.where(tutor == 1, 0.8, 0.3)).astype(int)
+    df = pd.DataFrame({"failed": 1 - passed, "score": score, "tutor": tutor, "passed": passed,
+                       "result": np.where(passed == 1, "pass", "fail")})
+    found = look(df, tmp_path, outcomes=("passed",))
+    assert {d["treatment"] for d in found.diagnostics["designs"]} == {"tutor"}
+    assert found.status == "credible" and "passed is" in found.reason
+    left_out = {e["column"]: e["reason"] for e in found.diagnostics["searched"]["excluded"]}
+    assert left_out["failed"] == "it is passed in other words"
 
 
 def test_a_search_that_was_not_needed_reports_no_numbers(tmp_path):
@@ -400,6 +524,26 @@ def test_two_variables_that_both_decide_the_treatment_leave_the_question_open(tm
     assert [d["status"] for d in others] == ["null"]
 
 
+@pytest.mark.parametrize("second", ["birth_year", "age_group"])
+def test_one_measure_in_two_columns_is_no_rival_of_itself(tmp_path, second):
+    """Everybody was asked in the course of 2018, so an age tells the year of birth up to one
+    year. "Pension jumps at age = 65, but age may be a result of pension: birth_year = 1953
+    decides pension just as completely" is not a doubt about the age."""
+    rng = np.random.default_rng(0)
+    born, asked = rng.uniform(1935, 1990, 1500), rng.uniform(2018, 2019, 1500)
+    age = np.floor(asked - born)
+    pension = (age >= 65) * 1
+    df = pd.DataFrame({"age": age, "pension": pension,
+                       "birth_year": np.floor(born), "age_group": np.floor(age / 5),
+                       "health": 3 * pension - 0.05 * age + rng.normal(size=1500)})
+    found = look(df[["age", second, "pension", "health"]], tmp_path)
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("pension jumps at age = 65 ")
+    assert 2.5 < found.key_numbers["effect"] < 3.5
+    others = [d for d in found.diagnostics["designs"] if d["running"] == [second]]
+    assert all("is the boundary at age = 65 once more" in d["reason"] for d in others)
+
+
 def test_the_order_of_the_rows_changes_nothing(tmp_path):
     """Whole-number scores tie, and which of them were the 50 nearest rows depended on the file."""
     df = scholarship(1.5, n=500, seed=2)
@@ -422,7 +566,7 @@ def test_few_requested_draws_do_not_hide_a_design(tmp_path):
 
 
 def test_the_search_gains_from_more_rows(tmp_path):
-    """The treated share moves from 35% to 65%: too little for 300 rows, enough for 2000."""
+    """The treated share moves from 35% to 65%: too little for 300 rows, enough for 4000."""
     def share_found(n):
         found = 0
         for seed in range(6):
@@ -434,7 +578,7 @@ def test_the_search_gains_from_more_rows(tmp_path):
             found += f.status in USABLE and abs(f.key_numbers["cutoff"] - 60) < 5
         return found
 
-    assert share_found(300) < share_found(2000) >= 4
+    assert share_found(300) < share_found(4000) >= 5
 
 
 @pytest.mark.parametrize("rule, where", [
@@ -518,17 +662,48 @@ def test_a_computed_covariate_cannot_reject_a_design(tmp_path, column):
     assert np.isnan(check["p_value"]) and "determined by the running variable" in check["reason"]
 
 
-def test_a_declared_date_of_birth_is_a_running_variable(tmp_path):
+@pytest.mark.parametrize("name", ["time_to_treat", "eventtime"])
+def test_the_start_of_a_policy_is_no_cutoff_in_event_time(name, tmp_path):
+    """Each state starts the policy in its own year, so it switches at time_to_treat = 0 by
+    construction. A policy that did nothing was a usable design in 10 of 10 panels."""
+    rng = np.random.default_rng(0)
+    state, year = np.divmod(np.arange(14 * 24), 24)
+    since = year - rng.integers(6, 19, 14)[state]
+    df = pd.DataFrame({name: since, "state": state, "year": 1985 + year, "policy": (since >= 0) * 1,
+                       "deaths": rng.normal(50, 5, 14)[state] + rng.normal(size=336)})
+    for declared in ({}, {"unit": "state", "time": "year"}):
+        found = look(df, tmp_path, **declared)
+        assert found.status == "inconclusive"
+        assert f"policy is a deterministic step in the time column {name}" in found.reason
+
+
+def test_a_date_of_birth_is_a_running_variable(tmp_path):
     """Before and after a day in calendar time are no two groups of comparable rows, so dates
-    are left to the search over time. Only a declaration tells that a date is one of birth."""
+    are left to the search over time, unless the name or a declaration tells that a date is
+    one of birth. The answer names the month and not 1990.5."""
     rng = np.random.default_rng(0)
     born = pd.Timestamp("1985-01-01") + pd.to_timedelta(rng.integers(0, 3650, 800), unit="D")
     reform = (born >= "1990-07-01").astype(int)
     df = pd.DataFrame({"born": born.strftime("%Y-%m-%d"), "reform": reform,
                        "income": 2 * reform + rng.normal(size=800)})
-    assert look(df, tmp_path).status == "inconclusive"
-    found = look(df, tmp_path, roles={"born": "forcing"})
-    assert found.status == "credible" and abs(found.key_numbers["cutoff"] - 1990.5) < 0.05
+    asked = df.rename(columns={"born": "asked_on"})
+    assert look(asked, tmp_path).status == "inconclusive"
+    for found in (look(df, tmp_path), look(asked, tmp_path, roles={"asked_on": "forcing"})):
+        assert found.status == "credible" and abs(found.key_numbers["cutoff"] - 1990.5) < 0.05
+        assert " = Jul 1990 (0% just below, 100% just above)" in found.reason
+
+
+def test_a_year_of_birth_hides_no_rule_by_age(tmp_path):
+    """With the year of birth in the table, a pension from 65 on only seemed to tell the time.
+    It was not tested, and the answer was "no treatment switches"."""
+    rng = np.random.default_rng(0)
+    born = rng.integers(1930, 2000, 1500)
+    pension = (born <= 1955).astype(int)
+    df = pd.DataFrame({"age": 2020 - born, "birth_year": born, "pension": pension,
+                       "health": 3 * pension + rng.normal(size=1500) - 0.1 * (2020 - born)})
+    for frame, where in ((df, "jumps at age = 65"), (df.drop(columns="age"), "drops at birth_year = 1956")):
+        found = look(frame, tmp_path)
+        assert found.status == "credible" and found.reason.startswith(f"pension {where} ")
 
 
 def test_rows_that_chose_their_side_reject_the_design(tmp_path):
@@ -619,7 +794,149 @@ def test_artifacts_describe_the_best_design(tmp_path):
     gpa = next(o for o in best["outcomes"] if o["name"] == "gpa")
     (below, _), (above, _) = gpa["lines"]
     assert above - below == pytest.approx(1, abs=0.4) and gpa["bandwidth"] > 0
-    assert art["ds"].spec.forcing == ["score"]
-    assert art["ds"].spec.outcome == found.diagnostics["headline_outcome"] == "gpa"
-    assert isinstance(art["scan"](), LoRD3Result) and art["scan"]() is art["scan"]()
-    assert art["null_max"]().ndim == 1
+    # DEE compares rows that are alike in everything, not only in the score
+    spec = art["dee"]["ds"].spec
+    assert (spec.treatment, set(spec.forcing)) == ("scholarship", {"score", "age"})
+    assert spec.outcome == found.diagnostics["headline_outcome"] == "gpa"
+
+
+def hidden_cause(seed, n=2500):
+    """Money from score 0.2 on, and to the ambitious, who also earn more whatever they get."""
+    rng = np.random.default_rng(seed)
+    score, drive = rng.normal(size=(2, n))
+    grant = 3.2 * ((score >= 0.2) - 0.5) + 0.9 * drive + 0.6 * rng.normal(size=n) > 0
+    pay = 0.5 * score + grant + drive + 0.5 * rng.normal(size=n)
+    return pd.DataFrame({"score": score.round(3), "distance": rng.normal(size=n).round(3),
+                         "grant": grant.astype(int), "pay": pay.round(3)})
+
+
+def test_what_the_treatment_moves_does_not_decide_about_it(tmp_path):
+    """Before: "grant jumps at pay + 1.1 x score = 0.66" was a second design. Pay tells who is
+    ambitious and who got the grant, so the share with a grant is steep along it."""
+    for seed in range(3):
+        best, *others = designs(
+            look(hidden_cause(seed), tmp_path / str(seed), seed=seed)).values()
+        assert (best["running"], best["status"]) == (["score"], "credible")
+        assert not [d for d in others if d["status"] in ("credible", "design")]
+        for d in others:
+            if d["status"] == "null" and "pay" in d["running"]:
+                assert "but pay itself changes at score = 0.2" in d["reason"]
+
+
+def test_a_second_rule_for_the_same_treatment_survives(tmp_path):
+    rng = np.random.default_rng(4)
+    n = 3000
+    age, income = rng.uniform(20, 90, n), rng.uniform(0, 100, n)
+    entitled = (age >= 65) | (income < 30)
+    help_ = rng.random(n) < np.where(entitled, 0.9, 0.1)
+    df = pd.DataFrame({"age": age.round(1), "income": income.round(1), "help": help_.astype(int),
+                       "health": (50 - 0.1 * age + 8 * help_ + rng.normal(0, 5, n)).round(1)})
+    usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] == "credible"]
+    assert {tuple(d["running"]) for d in usable} >= {("age",), ("income",)}
+
+
+def test_a_boundary_is_reported_with_the_variables_it_needs(tmp_path):
+    """The line through reading and maths is found again when a third variable takes part."""
+    rng = np.random.default_rng(5)
+    n = 3000
+    reading, maths, height = rng.uniform(0, 100, n), rng.uniform(0, 100, n), rng.normal(0, 1, n)
+    place = rng.random(n) < np.where(reading + maths >= 110, 0.9, 0.1)
+    df = pd.DataFrame({"reading": reading.round(1), "maths": maths.round(1),
+                       "height": height.round(2), "place": place.astype(int),
+                       "wage": (10 + 0.02 * reading + 4 * place + rng.normal(0, 3, n)).round(2)})
+    usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] in ("credible", "design")]
+    assert usable  # one line may be found at two of its places
+    assert all(set(d["running"]) == {"reading", "maths"} for d in usable)
+
+
+@pytest.mark.parametrize("seed", [0, 2])
+def test_a_number_for_the_whole_country_does_not_tell_who_is_treated(tmp_path, seed):
+    """Fifty states adopted a law in years of their own, and the interest rate was the same for
+    all of them. "The law drops at policy_rate = 2.8" was a jump from one year to another."""
+    rng = np.random.default_rng(seed)
+    state, year = np.divmod(np.arange(1000), 20)
+    start = rng.choice([*range(4, 18), 99], 50)
+    nation = np.cumsum(rng.normal(size=20)) * 0.6 + 6
+    rate = 3 + np.sin(np.arange(20) / 3) + 0.2 * rng.normal(size=20)
+    df = pd.DataFrame({
+        "state": [f"s{i:02d}" for i in state], "year": 2000 + year,
+        "law": (year >= start[state]) * 1, "us_unemployment": nation[year].round(2),
+        "policy_rate": rate[year].round(2),
+        "income": rng.normal(size=50)[state] + 0.05 * year + 0.5 * rng.normal(size=1000)})
+    found = look(df, tmp_path)
+    assert found.status == "null", found.reason
+    left_out = {e["column"]: e["reason"] for e in found.diagnostics["searched"]["excluded"]}
+    assert left_out["policy_rate"] == (
+        "the same for all rows at the same year, so it cannot tell who of them is treated")
+
+
+def test_a_declared_number_for_the_whole_country_is_judged_by_its_dates(tmp_path):
+    """A thousand rows are 40 interest rates. With each row on its own, a law that had nothing
+    to do with the rate jumped at 2.3, and income was "0.73 higher (0.44 to 1.5)"."""
+    rng = np.random.default_rng(0)
+    state, year = np.divmod(np.arange(50 * 40), 40)
+    start = rng.choice([*range(4, 38), 99], 50)
+    rate = 3 + np.sin(np.arange(40) / 3) + 0.2 * rng.normal(size=40)
+    df = pd.DataFrame({
+        "state": [f"s{i:02d}" for i in state], "year": 1970 + year,
+        "law": (year >= start[state]) * 1, "policy_rate": rate[year].round(2),
+        "income": rng.normal(size=50)[state] + 0.05 * year + 0.5 * rng.normal(size=2000)})
+    found = look(df, tmp_path, roles={"policy_rate": "forcing", "law": "treatment"})
+    assert found.status in ("null", "inconclusive"), found.reason
+
+
+def test_a_declared_year_with_few_values_is_no_date(tmp_path):
+    """People born in 14 years, in a column that is just called year: they are 1,500 people."""
+    rng = np.random.default_rng(0)
+    year = rng.integers(0, 14, 1500)
+    drafted = (year >= 7) * 1
+    df = pd.DataFrame({"year": 1940 + year, "drafted": drafted,
+                       "wage": 30 - 0.1 * year + 2 * drafted + 3 * rng.normal(size=1500)})
+    found = look(df, tmp_path, roles={"year": "forcing"})
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("drafted jumps at year = 1947 ")
+
+
+def test_a_column_for_one_year_is_no_treatment(tmp_path):
+    """Pass rates rise over the years, so many reach 100 in the last ones. "y96 jumps at a pass
+    rate of 100" was credible, and other tables had y96 as an effect of their treatment."""
+    rng = np.random.default_rng(0)
+    school, year = np.divmod(np.arange(1500), 5)
+    passed = np.minimum(100, 80 + 4 * year + rng.normal(size=300)[school] * 8
+                        + 6 * rng.normal(size=1500)).round(1)
+    df = pd.DataFrame({"school": school + 1001, "year": 1993 + year, "pass_rate": passed,
+                       "y96": (year == 3) * 1, "price_index": (3 * rng.normal(size=5) + 90)[year],
+                       "spending": rng.normal(50, 5, 1500)})
+    df["y94"] = (year == 1) * 1
+    for column, found in (("y96", look(df, tmp_path)),
+                          ("y94", look(df, tmp_path, treatment="y94"))):
+        assert found.status == "inconclusive" and found.reason == (
+            f"nothing could be tested: {column}: the same for all rows at the same year, so "
+            "nothing that differs between them decides it; the search over time (natex sweep) "
+            "covers this")
+    df["grant"] = (df["spending"] < 48) * 1
+    found = look(df, tmp_path)
+    assert found.reason.startswith("grant drops at spending = 48 ")
+    d, = [d for d in found.diagnostics["designs"] if d["treatment"] == "grant"]
+    assert [o["outcome"] for o in d["outcomes"]] == ["pass_rate"]
+
+
+def test_an_alarm_for_everybody_follows_a_number_of_the_day(tmp_path):
+    """All hospitals have the same air and the same alarm. A day is one observation of the
+    rule, and what differs between the hospitals cannot be its reason."""
+    rng = np.random.default_rng(0)
+    hospital, day = np.divmod(np.arange(12 * 500), 500)
+    air = np.zeros(500)
+    for i, e in enumerate(rng.normal(size=499)):
+        air[i + 1] = 0.6 * air[i] + e
+    air = (100 + 20 * air).round(1)
+    alarm = (rng.random(500) < np.where(air >= 100, 0.9, 0.1)) * 1
+    df = pd.DataFrame({
+        "hospital": [f"h{i:02d}" for i in hospital],
+        "date": (pd.Timestamp("2015-01-01") + pd.to_timedelta(day, "D")).strftime("%Y-%m-%d"),
+        "air_quality": air[day], "alarm": alarm[day], "staff": rng.integers(50, 99, 6000),
+        "visits": 40 + (3 * rng.normal(size=500) + 4 * alarm)[day] + rng.normal(size=6000)})
+    found = look(df, tmp_path)
+    assert found.status == "credible", found.reason
+    assert found.reason.startswith("alarm jumps at air_quality = 100 ")
+    assert found.key_numbers["n_configs_scanned"] == 1

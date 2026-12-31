@@ -17,6 +17,7 @@ effect must never make a design less credible.
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
@@ -24,13 +25,14 @@ import pandas as pd
 from scipy import stats
 
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
-from natex.rdd.roles import steady
+from natex.rdd.roles import numbers_rows, one_measure, steady
 from natex.rdd.search import ALPHA, MIN_SIDE, MOST_ROWS, Boundary, plane
 from natex.sweep.columns import format_number
 from natex.sweep.designs import benjamini_hochberg
 from natex.sweep.findings import round_number_in
 from natex.validate.density import RowJump, heaps, lattice_step, row_jump, stretches
 from natex.validate.placebo import _holm, covariate_jump
+from natex.words import value_text
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
 TELLING = 60  # fewer rows (or units) cannot tell a running variable from a result
@@ -53,6 +55,8 @@ class Design:
     doubt: str | None  # why the running variable may be a result of the treatment
     balance: dict[str, dict]  # column fixed before the treatment -> p_value, p_corrected | reason
     rule: str | None = None  # the place of a rule that decides the treatment everywhere
+    follows: str | None = None  # why this place only repeats a better one of the same treatment
+    known_first: bool = False  # the running variables are declared as older than the treatment
     outcomes: list[OutcomeJump] = field(default_factory=list)
     also_changes: list[dict] = field(default_factory=list)  # column, p_value, p_corrected
     status: str = ""
@@ -162,7 +166,8 @@ def _maybe_a_result(
 ) -> str | None:
     """Would the data look like this if the treatment had moved the running variable?
 
-    Two signs. Treated and untreated rows are pushed apart, so that few rows are left near
+    Three signs. The variable numbers the rows, which a file sorted by treatment does. Treated
+    and untreated rows are pushed apart, so that few rows are left near
     the cutoff. Or the number of rows jumps: if the running variable were a result of a
     treatment given at random, a treated share that jumps from a to b could only come from
     one of the two groups starting or ending there, which changes the number of rows by
@@ -173,6 +178,8 @@ def _maybe_a_result(
     left room for it, which says nothing about how common rows are there. The question is
     asked about all columns among which the rule could choose.
     """
+    if any(numbers_rows(v.values) for v in b.running):
+        return "it numbers the rows in their order, as in a file that was sorted by the treatment"
     x, c = _counted(b)
     still = steady(x, unit)
     rows = np.arange(x.size)
@@ -221,7 +228,7 @@ def examine(
     design = Design(
         treatment, b, where, cutoff, interval, set(np.unique(t[np.isfinite(t)])) <= {0.0, 1.0},
         int(np.isfinite(x).sum()), int(len(frame) - complete.sum()), sorting,
-        None if first else _maybe_a_result(b, sorting, unit, rng), {}, rule)
+        None if first else _maybe_a_result(b, sorting, unit, rng), {}, rule, known_first=first)
     if rule is not None or _no_jump(design):
         return design
     for name in fixed:
@@ -245,8 +252,10 @@ def examine(
 def _no_jump(d: Design) -> str | None:
     """Why the treatment does not clearly jump at this place."""
     b = d.boundary
-    if b.rule:
+    if b.decides:
         return None
+    # no exception among a hundred neighbours is no rule: two groups that lie apart, like the
+    # treated and the others along a result of the treatment, do that as well
     if not b.p_sharp_corrected <= ALPHA:
         return (f"but a steep smooth curve describes this as well as a cutoff "
                 f"(p = {b.p_sharp_corrected:.2g})")
@@ -264,6 +273,8 @@ def _objection(d: Design) -> tuple[str, str] | None:
     no_jump = _no_jump(d)
     if no_jump is not None:
         return "inconclusive", no_jump
+    if d.follows is not None:
+        return "null", f"but {d.follows}"
     result = (f"{names} may be results of {d.treatment} instead of its causes" if several else
               f"{names} may be a result of {d.treatment} instead of its cause")
     if d.sorting.passed is False:
@@ -271,9 +282,12 @@ def _objection(d: Design) -> tuple[str, str] | None:
         return "null", (f"but the number of rows jumps there, too ({d.sorting.ratio:.2g} just "
                         f"above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
     if d.doubt is not None:
-        declare = ("Declare them as running variables if they were" if several else
-                   f"Declare {names} as running variable if it was")
-        return "inconclusive", f"but {result}: {d.doubt}. {declare} measured before the treatment"
+        declare = f"Declare {'them' if several else names} as running variable{'s' * several}"
+        if len(d.running) <= 4:
+            declare += f" (natex discover --forcing {shlex.quote(','.join(d.running))})"
+        return "inconclusive", (f"but {result}: {d.doubt}. {declare} if "
+                                f"{'they were' if several else 'it was'} measured before the "
+                                "treatment")
     moved = [k for k, v in d.balance.items() if v["p_corrected"] <= ALPHA]
     if moved:
         verb = "jump" if len(moved) > 1 else "jumps"
@@ -302,14 +316,16 @@ def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
     """
     if len(b.running) == 1:
         v = b.running[0]
+        if v.transform == "date":  # a rule for all who are born from the first day on
+            return f"{v.key} = {v.show(b.gap[1])}", b.gap[1], b.interval
         near = 0.015 * float(np.subtract(*np.nanquantile(v.values, [0.99, 0.01])))
         lo = min(max(b.interval[0], b.cutoff - near), b.gap[0])
         hi = max(min(b.interval[1], b.cutoff + near), b.gap[1])
         ends = np.array([lo, hi, *b.interval, b.cutoff])
         lo, hi, low, high, c = 10.0**ends if v.transform == "log10" else ends
         c = (float(f"{c:.12g}") if b.mixed is not None
-             else round_number_in(float(lo + 1e-12 * abs(lo)), float(hi)))
-        return f"{v.key} = {format_number(c)}", c, (float(low), float(high))
+             else round_number_in(float(lo), float(hi), above=True))  # lo is still below it
+        return f"{v.key} = {value_text(c)}", c, (float(low), float(high))
     nan = float("nan")
     order = np.argsort(-np.abs(b.normal), kind="stable")  # what matters most comes first
     at = [f"{b.running[i].key} = {b.running[i].show(b.center[i])}" for i in order]
@@ -366,9 +382,48 @@ def _sentence(d: Design, shares: set[str]) -> str:
     return f"{head}, but none of {len(measured)} measured outcomes clearly moves there"
 
 
+def _repeats(d: Design, better: Design) -> str | None:
+    """Why ``d`` is no second place at which the treatment of ``better`` switches, or None.
+
+    A column that changes where the treatment switches is a result of it, or of the same
+    rule. Along such a column the share of treated rows is steep as well, but it decides
+    nothing. And a boundary in two variables is found again when a third takes part.
+    """
+    if not d.known_first:
+        p = benjamini_hochberg(np.array([o.p_value for o in better.outcomes], dtype=float))
+        results = {o.outcome for o, q in zip(better.outcomes, p, strict=True) if q <= ALPHA}
+        results |= {c["column"] for c in better.also_changes}
+        for name in d.running:
+            if name in results:
+                return (f"{name} itself changes at {better.where}, so it is a result of "
+                        f"{d.treatment} or of its rule and does not decide about it")
+    x, z = d.boundary.position, better.boundary.position
+    if len(d.running) > len(better.running) or one_measure(z, x, z >= better.boundary.cutoff):
+        both = np.isfinite(x) & np.isfinite(z)
+        if both.sum() >= 20:
+            same = np.mean((x[both] >= d.boundary.cutoff) == (z[both] >= better.boundary.cutoff))
+            if abs(same - 0.5) > 0.4:
+                return f"it is the boundary at {better.where} once more"
+    return None
+
+
+def _second_places(designs: list[Design]) -> None:
+    """Mark every design that only repeats a better one: of fewer variables, or sharper, or
+    along the variable that the rule names and not one in which rows at the cutoff are mixed."""
+    kept: list[Design] = []
+    for d in sorted((d for d in designs if _objection(d) is None), key=lambda d: (
+            len(d.running), not d.boundary.rule, -np.isfinite(d.boundary.position).sum(),
+            -d.boundary.first_stage_t)):
+        d.follows = next((why for better in kept if better.treatment == d.treatment
+                          and (why := _repeats(d, better))), None)
+        if d.follows is None:
+            kept.append(d)
+
+
 def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
     """Correct over all outcomes of all usable designs, decide, and sort the best first."""
-    pairs = [(d, i) for d in designs for i in range(len(d.outcomes))]
+    _second_places(designs)
+    pairs = [(d, i) for d in designs if d.follows is None for i in range(len(d.outcomes))]
     q = benjamini_hochberg(np.array([d.outcomes[i].p_value for d, i in pairs], dtype=float))
     for (d, i), value in zip(pairs, q, strict=True):
         d.outcomes[i] = replace(d.outcomes[i], p_corrected=float(value))
@@ -376,7 +431,7 @@ def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
               if set(frame[o.outcome].dropna().unique()) <= {0, 1}}
     for d in designs:
         objection = _objection(d)
-        moved = any(o.moved for o in d.outcomes)
+        moved = d.follows is None and any(o.moved for o in d.outcomes)
         d.status = objection[0] if objection else "credible" if moved else "design"
         d.reason = _sentence(d, shares)
 
@@ -388,8 +443,8 @@ def conclude(designs: list[Design], frame: pd.DataFrame) -> list[Design]:
                      default=(True, 1.0))
         # an exact rule that moves nothing is often a mere recoding of its running variable
         size = abs(b.above - b.below) if d.yes_no else 0.0
-        explained = d.rule is not None  # by another place, which should be the one to speak
-        return (RANK[d.status], explained, nothing_to_see, effect, b.rule, -size, b.p_corrected,
+        shadow = (d.rule or d.follows) is not None  # of a better place, which should speak
+        return (RANK[d.status], shadow, nothing_to_see, effect, b.rule, -size, b.p_corrected,
                 d.where)
 
     return sorted(designs, key=order)

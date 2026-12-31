@@ -33,7 +33,7 @@ from natex.scan.coarse import CoarseToFineResult, coarse_to_fine_scan
 from natex.survey.runner import FamilyResult, SurveyResult, survey
 from natex.sweep.runner import SweepResult, sweep
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = [
     "CoarseToFineResult",
     "ConfigRecord",

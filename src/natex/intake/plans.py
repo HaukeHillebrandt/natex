@@ -68,11 +68,20 @@ class DesignCandidate(BaseModel):
         return ("did", self.treatment, self.unit, self.time)
 
 
+def own_settings(n_rows: int) -> dict:
+    """The statistical settings of a search: neighbourhood size, number of random replicas,
+    and whether large tables are searched on a coarse grid first.
+
+    They are natex's own. A guidance backend that chose them would choose the p-values.
+    """
+    return {"k": 50, "q": 99, "coarse": n_rows > 10_000, "n_coarse": 2000}
+
+
 class SearchPlan(BaseModel):
-    """Ranked design candidates plus budget hints (guidance task ``search_plan``)."""
+    """Ranked design candidates (guidance task ``search_plan``) and the settings to use."""
 
     candidates: list[DesignCandidate] = Field(default_factory=list)
-    budget: dict = Field(default_factory=dict)  # hints: k, q, coarse, n_coarse, max_configs
+    budget: dict = Field(default_factory=dict)  # set by natex.study, never by guidance
 
     def ranked(self) -> list[DesignCandidate]:
         """Candidates by ascending priority; stable (list order breaks ties)."""

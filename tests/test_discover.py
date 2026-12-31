@@ -13,6 +13,7 @@ from natex.data.synthetic_did import make_did_synthetic
 from natex.discover import discover, enumerate_configs
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.llm import GuidanceResponse, MockBackend
+from natex.sweep.designs import benjamini_hochberg
 
 # `from natex.discover import ...` resolves the submodule, but attribute access
 # on the package (`natex.discover`) returns the FUNCTION after __init__ rebinds
@@ -328,7 +329,8 @@ def test_a_failing_step_never_discards_what_other_steps_found(monkeypatch):
     rep = discover(ds, rng=np.random.default_rng(1), budget=SMALL)
     rec = rep.configs[0]
     assert rec.status == "scanned" and "synthetic scan failure" in rec.error
-    assert [d.where for d in rep.designs] == ["x1 = 0.5"]  # found along x1 alone
+    # both edges of the treated corner, each found along one variable alone
+    assert {d.where for d in rep.designs} == {"x0 = 0.5", "x1 = 0.5"}
 
 
 def test_issue_19_tiny_table_fails_config_not_sweep():
@@ -440,7 +442,7 @@ def test_did_path_summary_and_effects():
         assert {"tau", "se", "p", "pre_mse", "dose"} <= set(block)
     assert s["searched_windows"] == [4.0]
     assert s["restarts"] == 2
-    assert s["null_kind"] in ("ar1_unit", "iid", "bernoulli")
+    assert s["null_kind"] == "shifted"
     json.loads(rep.to_json())  # serializable (NaN -> null, never 0)
 
 
@@ -460,8 +462,8 @@ def test_issue_36_rdd_summary_records_per_discovery_table():
     assert rec.status == "scanned"
     assert rep.searched["budget"]["report_top_m"] == 20  # default matches res.top(20)
     table = rec.summary["top_discoveries"]
-    # one row per distinct place that survives the correction, not one per neighbourhood
-    assert len(table) == rec.n_discoveries == 1
+    # one row per edge of the treated corner, not one per neighbourhood
+    assert len(table) == rec.n_discoveries == 2
     for row in table:
         assert {"center_z", "llr", "normal", "forcing_influence"} <= set(row)
         assert set(row["forcing_influence"]) == {"x0", "x1"}
@@ -844,3 +846,55 @@ def test_best_ranks_calibrated_p_before_raw_llr():
     # the same ranking discover() applies
     rep.best_index = min(range(3), key=lambda i: (records[i].p_value, -records[i].llr))
     assert rep.best().candidate.treatment == "T"
+
+
+# ---------------------------------------------------------------------------
+# did: the textbook case under the default budget
+# ---------------------------------------------------------------------------
+
+
+def _states(effect: float = 4.0) -> pd.DataFrame:
+    """26 states, 16 years; six pass a law in year 10. ``survey`` is measured late."""
+    rng = np.random.default_rng(3)
+    s, y = np.repeat(np.arange(26), 16), np.tile(np.arange(16), 26)
+    law = ((s < 6) & (y >= 10)).astype(int)
+    wage = rng.normal(0, 3, 26)[s] + 0.2 * y + rng.normal(0, 0.8, s.size) + effect * law
+    survey = np.where(y >= 6, rng.normal(size=s.size), np.nan)
+    return pd.DataFrame({"state": [f"s{i:02d}" for i in s], "year": y, "law": law,
+                         "wage": wage, "survey": survey})
+
+
+def test_did_names_the_adopters_and_their_effect_under_the_default_budget():
+    # The linear background of degree 1 used to name the 20 states without the law, and
+    # effects had no p-value because no untreated state was left to draw from.
+    df = _states()
+    ds = Dataset(df, DatasetSpec(treatment="law", outcome="wage", forcing=[],
+                                 covariates=["survey"], time="year", unit="state"))
+    rec = discover(ds, design="did", rng=np.random.default_rng(0)).best()
+    assert rec.summary["subset_values"] == {"state": [f"s{i:02d}" for i in range(6)]}
+    assert rec.summary["t0"] == 10.0 and rec.summary["null_kind"] == "order"
+    assert rec.summary["composition_passed"] and rec.summary["anticipation_passed"]
+    for control in ("dd", "synthetic"):
+        effect = rec.summary["effects"][control]
+        assert effect["tau"] == pytest.approx(4.0, abs=0.7) and effect["p"] <= 0.01
+    # years without the unrelated survey count too
+    assert rec.n_rows_used == len(df)
+
+
+def test_every_searched_policy_counts_in_the_correction():
+    """Four columns are four chances to find something, whichever of them comes out best."""
+    df, rng = _states(), np.random.default_rng(0)
+    for name in ("coupon", "course", "loan"):  # taken up at random
+        df[name] = rng.integers(0, 2, len(df))
+    ds = Dataset(df, DatasetSpec(treatment="law", outcome="wage", forcing=[], covariates=[],
+                                 time="year", unit="state"))
+    plan = SearchPlan(candidates=[
+        DesignCandidate(design="did", treatment=t, outcome="wage", forcing=[], unit="state",
+                        time="year", priority=i) for i, t in enumerate(("coupon", "course", "loan"))])
+    rep = discover(ds, design="did", search_plan=plan, rng=np.random.default_rng(1),
+                   budget={"q": 19, "restarts": 2, "windows": (4.0,)})
+    p, corrected = (np.array([getattr(r, k) for r in rep.configs])
+                    for k in ("p_value", "p_corrected"))
+    assert len(p) == 4 and rep.best().candidate.treatment == "law"
+    np.testing.assert_allclose(corrected, benjamini_hochberg(p))
+    assert corrected.min() > p.min()

@@ -26,10 +26,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import in_other_words, made_from, other_values
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
+from natex.did.panel import build_panel, fixed_attributes
 from natex.did.suddds import resolve_default_model, suddds_scan
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
@@ -39,8 +40,9 @@ from natex.rdd.evidence import Design, conclude, examine, place
 from natex.rdd.roles import (
     copies,
     groupings,
-    in_other_words,
     not_measured,
+    numbers_rows,
+    one_measure,
     units,
     variable,
 )
@@ -146,7 +148,7 @@ class ConfigRecord:
     status: str  # "scanned" | "skipped_budget" | "failed" | "invalid"
     llr: float | None = None  # observed max LLR; None unless scanned — never 0.0
     p_value: float | None = None  # corrected for the search inside this configuration
-    p_corrected: float | None = None  # rdd: over every place tested in every configuration
+    p_corrected: float | None = None  # over all configurations (rdd: every place in them)
     n_discoveries: int = 0  # rdd: distinct places with p_corrected <= 0.05
     summary: dict = field(default_factory=dict)  # design-specific block; {} unless scanned
     advisory: dict = field(default_factory=dict)  # guidance hooks (spec 6c); ALWAYS advisory
@@ -281,8 +283,11 @@ def enumerate_role_configs(
     rdd: every treatment (the declared ones, else the bound one and every 0/1 column) x
     every running variable alone, x pairs of the first ``MOST_PAIRED`` of them, x all of
     them together. A variable that is missing in most rows is only searched alone: together
-    with others it would cost them these rows. did: every treatment x every profiled ``(unit, time)`` panel. The
-    outcome is the bound spec's unless the candidate uses that column in another role.
+    with others it would cost them these rows. So is one that may only number the rows
+    (:func:`natex.rdd.roles.numbers_rows`): in a file sorted by treatment it would leave the
+    others nothing to decide. did: every treatment x every profiled ``(unit, time)`` panel with
+    one row per unit and time (groups of rows only when there is no such panel). The outcome is
+    the bound spec's unless the candidate uses that column in another role.
 
     ``roles`` maps columns to their declared role (a prep plan's ``column_roles``);
     ``known_outcomes`` are further declared outcomes (default: the bound spec's). A
@@ -292,9 +297,10 @@ def enumerate_role_configs(
     What cannot be a running variable or a treatment is listed with the reason in the
     returned role-space dict: calendar time and treatments that are a global step in it
     (:func:`mechanical_step_column`, issue #52: everything before is compared with
-    everything after) unless it is declared as running variable, like a date of birth; ids
-    and record numbers; copies of another column. The bound configuration from
-    :func:`enumerate_configs` is not filtered here.
+    everything after) unless it is a date of birth or declared as running variable; ids;
+    copies of another column; what all rows share on a date, unless both the treatment and the
+    running variable do. The bound configuration from :func:`enumerate_configs` is not
+    filtered here.
     """
     if design not in _DESIGNS:
         raise ValueError(f"design must be one of {_DESIGNS}, got {design!r}")
@@ -303,14 +309,15 @@ def enumerate_role_configs(
         known_outcomes = {spec.outcome} if spec.outcome is not None else set()
     outcomes = known_outcomes | {c for c, role in roles.items() if role == "outcome"}
     declared = [c for c, role in roles.items() if role == "treatment"]
-    time_cols = {c.name for c in profile.columns
-                 if c.is_time_like and roles.get(c.name) != "forcing"}
+    time_cols = {c for c in profile.times() if roles.get(c) != "forcing"}
     excluded: list[dict] = []
 
     def leave_out(column: str, role: str, reason: str) -> None:
         excluded.append({"column": column, "role": role, "reason": reason})
 
     treatments: list[str] = []
+    answers = {c: why for k in sorted(outcomes & set(df.columns))
+               for c, why in other_values(df, k).items()}
     for t in declared or dict.fromkeys([spec.treatment, *profile.treatment_candidates]):
         if t not in df.columns:
             continue
@@ -322,17 +329,22 @@ def enumerate_role_configs(
                       "(natex sweep) covers this")
         elif t in outcomes or roles.get(t, "treatment") != "treatment":
             leave_out(t, "treatment", f"declared as {roles.get(t, 'outcome')}")
-        elif twins := [w for k in treatments if (w := in_other_words(df[t], df[k], k))]:
+        elif twins := [w for k in (*treatments, *(c for c in outcomes if c in df.columns))
+                       if (w := in_other_words(df[t], df[k], k))]:
             leave_out(t, "treatment", twins[0])
+        elif t in answers and not declared:
+            leave_out(t, "treatment", answers[t])
         else:
             treatments.append(t)
 
     forcing: list[str] = []
+    numbers: list[str] = []  # of the rows, perhaps
     for z in dict.fromkeys([*(c for c, role in roles.items() if role == "forcing"),
                             *profile.forcing_candidates]):
         if z not in df.columns or z in treatments or not pd.api.types.is_numeric_dtype(df[z]):
             continue
-        label = not_measured(z, df[z].to_numpy(dtype=float, na_value=np.nan))
+        x = df[z].to_numpy(dtype=float, na_value=np.nan)
+        label = not_measured(z, x)
         if z in time_cols:
             leave_out(z, "forcing", "time-like column: calendar time is a before/after "
                       "contrast, not a scannable running variable")
@@ -344,20 +356,35 @@ def enumerate_role_configs(
         elif label is not None and roles.get(z) != "forcing":
             leave_out(z, "forcing", label)
         else:
-            forcing.append(z)
+            (numbers if roles.get(z) != "forcing" and numbers_rows(x) else forcing).append(z)
+    for c in profile.columns:
+        if c.is_numeric and c.name in profile.not_scanned and c.name not in (*forcing, *numbers):
+            leave_out(c.name, "forcing", profile.not_scanned[c.name])
     if design in ("auto", "rdd") and forcing:
         table = build_table(df[forcing])
         for z, kept in copies([variable(table, df, z) for z in forcing]).items():
             forcing.remove(z)
             leave_out(z, "forcing", f"the same variable as {kept!r}, rounded or rescaled")
+    forcing += numbers  # the rows of a file sorted by age number no copy of the age
+
+    shared = profile.shared(roles)
+    along = {t: [z for z in forcing if z != t and (
+        roles.get(z) == "forcing" or _cannot_decide(z, t, shared) is None)] for t in treatments}
+    for t in [t for t in treatments if t in shared and not along[t]]:
+        treatments.remove(t)
+        leave_out(t, "treatment", f"the same for all rows at the same {shared[t]}, so nothing that "
+                  "differs between them decides it; the search over time (natex sweep) covers this")
+    for z in [z for z in forcing if z in shared and not any(z in zs for zs in along.values())]:
+        forcing.remove(z)
+        leave_out(z, "forcing", _cannot_decide(z, "", shared))
 
     def outcome_for(taken: set[str]) -> str | None:
         return spec.outcome if spec.outcome not in taken else None
 
     out: list[DesignCandidate] = []
     for t in treatments if design in ("auto", "rdd") else []:
-        singles = [z for z in forcing if z != t]
-        full = [z for z in singles if df[z].notna().mean() > 0.5]
+        singles = along[t]
+        full = [z for z in singles if z not in numbers and df[z].notna().mean() > 0.5]
         sets = [[z] for z in singles]
         sets += [list(pair) for pair in combinations(full[:MOST_PAIRED], 2)]
         if len(full) > 2:
@@ -366,11 +393,12 @@ def enumerate_role_configs(
             design="rdd", treatment=t, outcome=outcome_for({t, *zs}), forcing=zs,
             rationale=f"exhaustive role enumeration: {t!r} along {', '.join(map(repr, zs))}",
         ) for zs in sets]
-    panels = [tuple(p) for p in profile.panel_candidates]
+    single = [p for p in profile.panel_candidates if p not in profile.cells_to_average]
+    panels = [tuple(p) for p in single or profile.panel_candidates]
     if design in ("auto", "did"):
         for t in treatments:
             for unit, time in panels:
-                if t in (unit, time):
+                if t in (unit, time) or t in shared:
                     continue
                 out.append(DesignCandidate(
                     design="did", treatment=t, outcome=outcome_for({t, unit, time}),
@@ -411,6 +439,21 @@ def _effective_budget(search_plan: SearchPlan | None, budget: dict | None) -> di
     return eff
 
 
+def _cannot_decide(z: str, treatment: str, shared: dict[str, str]) -> str | None:
+    """Why a number cannot decide about a treatment, when all rows with the same date share
+    one of the two (``shared``: such columns and the clock) and not the other.
+
+    The unemployment of the country can tell when everybody is treated, and never who of its
+    states is. What differs between the states can tell who, and never when.
+    """
+    if (z in shared) == (treatment in shared):
+        return None
+    if z in shared:
+        return (f"the same for all rows at the same {shared[z]}, so it cannot tell who of them is "
+                "treated")
+    return f"differs between rows at the same {shared[treatment]}, and {treatment} does not"
+
+
 def _candidate_error(candidate: DesignCandidate, df: pd.DataFrame) -> str | None:
     """Why the candidate cannot be scanned against ``df``, or None if it can."""
     cols = [candidate.treatment, *candidate.forcing]
@@ -436,6 +479,10 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
 
     Rebuilds start from ``data.df_input`` (issue #30): the bound Dataset already dropped
     rows for ITS covariates at construction.
+
+    A did candidate with a unit keeps only the lasting attributes of its units:
+    nothing else can name a group (:func:`natex.did.panel.fixed_attributes`), so
+    gaps in an unrelated column must not shorten the panel either.
     """
     if c.design == "rdd":
         return Dataset(data.df_input, DatasetSpec(
@@ -446,16 +493,36 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
     if (c.treatment, c.outcome, c.time, c.unit) == (
         spec.treatment, spec.outcome, spec.time, spec.unit,
     ):
-        leaked = foreign_outcomes & set(spec.covariates)
-        if not leaked:
+        kept = [col for col in spec.covariates if col not in foreign_outcomes]
+        if c.unit is not None:
+            kept = fixed_attributes(data.df_input, c.unit, kept)
+        if kept == list(spec.covariates):
             return data
-        kept = [col for col in spec.covariates if col not in leaked]
-        return Dataset(data.df_input, spec.model_copy(update={"covariates": kept}))
+        forcing = [col for col in spec.forcing if col in kept]
+        return Dataset(data.df_input,
+                       spec.model_copy(update={"covariates": kept, "forcing": forcing}))
     reserved = {c.treatment, c.outcome} | foreign_outcomes
     covariates = [col for col in data.df_input.columns if col not in reserved]
+    if c.unit is not None:
+        covariates = fixed_attributes(data.df_input, c.unit, covariates)
     return Dataset(data.df_input, DatasetSpec(
         treatment=c.treatment, outcome=c.outcome, forcing=[], covariates=covariates,
         time=c.time, unit=c.unit))
+
+
+def best_dataset(data: Dataset, report: DiscoverReport) -> Dataset:
+    """The rows and columns of ``report.best()``, with the outcome that its verdict names.
+
+    A run begins with a guess, and often another treatment wins: figures and further estimates
+    of what was reported need this table, not ``data``.
+    """
+    best = report.best()
+    if best is None:
+        return data
+    outcomes = {r.candidate.outcome for r in report.configs} | {data.spec.outcome}
+    ds = _dataset_for(data, best.candidate, outcomes - {None})
+    outcome = reported_outcome(best.to_dict())
+    return ds if outcome is None else ds.with_outcome(outcome)
 
 
 class _Discontinuities:
@@ -464,8 +531,9 @@ class _Discontinuities:
 
     def __init__(self, frame: pd.DataFrame, budget: dict, rng: np.random.Generator,
                  roles: dict[str, str], first: set[str], declared: set[str],
-                 guesses: set[str], unit: str | None):
+                 guesses: set[str], unit: str | None, shared: dict[str, str]):
         self.frame, self.rng, self.roles, self.unit = frame, rng, roles, unit
+        self.shared = shared  # columns with one value per date for all rows -> the clock
         self.k, self.replicas = int(budget["k"]), max(int(budget["q"]), 199)
         self.first = first  # known to be older than the treatment
         self.declared, self.guesses = declared, guesses  # outcomes to measure
@@ -497,6 +565,9 @@ class _Discontinuities:
         t = self._column(treatment)
         if treatment not in self.groups:
             self.groups[treatment] = groupings(self.table, self.older, t, self.unit)
+        dates = [self.shared[c] for c in (treatment, *forcing) if c in self.shared]
+        if dates:  # an alarm for everybody: a day is one observation
+            return pd.factorize(self.frame[dates[0]])[0]
         if self.unit is not None:
             return next((ids for _, ids in self.groups[treatment]), None)
         return units(self.groups[treatment], t, [self._variable(z).values for z in forcing])
@@ -553,7 +624,9 @@ class _Discontinuities:
                 known.append(d)
         for treatment, known in rules.items():
             for d in known:
-                rival = next((o.where for o in known if o.running != d.running), None)
+                b = d.boundary
+                rival = next((o.where for o in known if o.running != d.running and not one_measure(
+                    b.position, o.boundary.position, b.position >= b.cutoff)), None)
                 if rival is not None and not older(d.boundary):
                     d.doubt = f"{rival} decides {treatment} just as completely"
                     d.outcomes = []
@@ -563,24 +636,33 @@ class _Discontinuities:
                  rule: str | None) -> Design:
         running = [v.key for v in b.running]
         fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
-        outcomes, others, repeats = [], [], {}
+        outcomes, others, repeats, said = [], [], {}, {}
+        apart = other_values(self.frame, treatment)
+        category = made_from(treatment, self.frame.columns)
         for name in self.frame.columns:
             if name in {treatment, *running, *fixed} or self.roles.get(name) == "ignore":
                 continue
             if name in self.declared:
                 outcomes.append(name)  # measured whatever it looks like
                 continue
-            words = [w for o in (treatment, *running)
-                     if (w := in_other_words(self.frame[name], self.frame[o], o))]
+            words = said[name] = [
+                w for o in (treatment, *running)
+                if (w := in_other_words(self.frame[name], self.frame[o], o))]
+            source = made_from(name, self.frame.columns)
+            if not words:  # "support = loan" is 0 wherever support = grant
+                words = [f"a value of {source}, and {w}" for w in said.get(source, [])]
+            if not words and name in apart:
+                words = [apart[name]]
             if not pd.api.types.is_numeric_dtype(self.frame[name]):
                 others += [name] if not words else []
                 continue
             y = self._column(name)
-            if not_measured(name, y):
+            if name == category or not_measured(name, y) or numbers_rows(y):
                 continue
             if words:
                 repeats[name] = words[0]
-            elif name in self.guesses and not _follows_rule(y, b):
+            elif name in self.guesses and not _follows_rule(y, b) and (
+                    treatment in self.shared or name not in self.shared):
                 outcomes.append(name)
             else:
                 others.append(name)
@@ -611,6 +693,14 @@ def _effects(d: Design) -> dict:
             "wald": {"tau": o.wald, "se": float("nan"), "ci": [float("nan")] * 2},
         }
     return out
+
+
+def reported_outcome(record: dict) -> str | None:
+    """The outcome that the verdict on a configuration names: the one that moved most clearly,
+    else the one that the configuration began with, which may be a guess."""
+    effects = (record.get("summary") or {}).get("effects_by_outcome") or {}
+    moved = {y: e["jump"]["p"] for y, e in effects.items() if e.get("jump", {}).get("moved")}
+    return min(moved, key=moved.get) if moved else (record.get("candidate") or {}).get("outcome")
 
 
 def _rdd_summary(c: DesignCandidate, tests: list[Boundary], designs: dict[int, Design],
@@ -661,7 +751,9 @@ def _rdd_summary(c: DesignCandidate, tests: list[Boundary], designs: dict[int, D
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
              hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
     """SuDDDS scan + panel randomization/composition/anticipation + effects."""
-    q, degree, bins = int(budget["q"]), int(budget["degree"]), int(budget["bins"])
+    q, bins = int(budget["q"]), int(budget["bins"])
+    # a yes/no policy is a step: a fitted trend would absorb part of it
+    degree = 0 if ds.treatment_is_binary else int(budget["degree"])
     windows = budget["windows"]
     if windows is not None:
         windows = tuple(float(w) for w in windows)
@@ -677,7 +769,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
                       model=model, method=method,
                       bins=bins, degree=degree, rng=rng, panel=panel)
     if not res.discoveries:
-        raise ValueError("no qualifying discovery")
+        raise ValueError("no group whose treatment changed differently from the others'")
     rand = panel_randomization_test(ds, res, Q=q, rng=rng,
                                     scan_kwargs={"bins": bins, "degree": degree})
     top = res.discoveries[0]
@@ -710,6 +802,10 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         {"subset_values": d.subset_values, "t0": d.t0, "window": d.window, "llr": d.llr}
         for d in res.top(int(budget["report_top_m"]))
     ]
+    summary["degree"] = degree
+    # what a check says beyond passed / failed / None (not computable)
+    summary["check_notes"] = {name: check.note for name, check in
+                              (("composition", comp), ("anticipation", antic)) if check.note}
     effects: dict = {}
     if ds.y is not None:
         # gess control precomputed ONCE: review_control_group slots between
@@ -755,7 +851,8 @@ def _verdict(designs: list[Design], records: list[ConfigRecord]) -> tuple[str, s
         r = min(tested, key=lambda r: (r.p_corrected, r.p_value))
         return "null", (
             f"no treatment switches at a value of a running variable: {len(scanned)} "
-            f"configurations searched, the closest is {r.candidate.treatment} along "
+            f"configuration{'s' * (len(scanned) > 1)} searched, the closest is "
+            f"{r.candidate.treatment} along "
             f"{' and '.join(r.candidate.forcing)} (corrected p = {r.p_corrected:.2g})")
     errors = [r.error for r in records if r.error]
     return "inconclusive", (f"nothing could be tested: {errors[0]}" if errors else
@@ -841,6 +938,7 @@ def discover(
     barred = {(e["column"], e["role"]): e["reason"]
               for e in (role_space["excluded"] if role_space else ())}
     treatments = [c for c, role in roles.items() if role == "treatment"]
+    shared = {} if profile is None else profile.shared(roles)
 
     def admit(c: DesignCandidate, bound: bool) -> tuple[DesignCandidate, str | None]:
         """A guessed candidate without the columns that cannot be running variables, and
@@ -850,13 +948,18 @@ def discover(
             return c, error
         if treatments and c.treatment not in treatments:
             return c, f"the declared treatment is {' and '.join(treatments)}"
-        if (c.treatment, "treatment") in barred:
-            return c, f"{c.treatment}: {barred[c.treatment, 'treatment']}"
+        reason = barred.get((c.treatment, "treatment")) or (
+            "a declared outcome" if c.treatment in declared else None)
+        if reason is not None:
+            return c, f"{c.treatment}: {reason}"
         why = {}
         for z in c.forcing:
+            x = frame[z].to_numpy(dtype=float, na_value=np.nan)
+            alone = "may only number the rows, so it is searched alone"
             reason = barred.get((z, "forcing")) or (
-                "a declared outcome" if z in declared else None) or not_measured(
-                    z, frame[z].to_numpy(dtype=float, na_value=np.nan))
+                "a declared outcome" if z in declared else None) or not_measured(z, x) or (
+                    alone if len(c.forcing) > 1 and numbers_rows(x) else None) or _cannot_decide(
+                        z, c.treatment, shared)
             if reason is not None and roles.get(z) != "forcing":
                 why[z] = reason
         kept = [z for z in c.forcing if z not in why]
@@ -892,7 +995,8 @@ def discover(
 
     # -- pass 1: search, within budget -----------------------------------------
     rdd = _Discontinuities(frame, eff_budget, rng, roles, first, declared, guesses,
-                           next((c for c, role in roles.items() if role == "unit"), spec.unit))
+                           next((c for c, role in roles.items() if role == "unit"), spec.unit),
+                           shared)
     all_outcomes = {r.candidate.outcome for r in records} | {spec.outcome} | declared
     max_configs = eff_budget["max_configs"]
     datasets: dict[int, Dataset] = {}
@@ -952,11 +1056,15 @@ def discover(
                                    int(eff_budget["report_top_m"]))
         for b in tests:
             home.setdefault(id(rdd.designs.get(id(b))), i)
+    panels = [r for r in records if r.status == "scanned" and r.candidate.design == "did"]
+    for rec, p in zip(panels, benjamini_hochberg(np.array([r.p_value for r in panels])),
+                      strict=True):
+        rec.p_corrected = float(p)
 
-    def rank(i: int) -> tuple[float, float]:
+    def rank(i: int) -> tuple[float, float, float]:
         r = records[i]
-        p = r.p_value if r.p_corrected is None else r.p_corrected
-        return (p if np.isfinite(p) else float("inf"), -r.llr if np.isfinite(r.llr) else 0.0)
+        p, q, llr = (x if np.isfinite(x) else np.inf for x in (r.p_value, r.p_corrected, -r.llr))
+        return q, p, llr
 
     scanned = [i for i, r in enumerate(records) if r.status == "scanned"]
     usable = designs and designs[0].status in ("credible", "design")
@@ -981,7 +1089,8 @@ def discover(
         "excluded": list(role_space["excluded"]) if role_space is not None else [],
     }
     rdd_records = [r for r in records if r.candidate.design == "rdd"]
-    status, reason = _verdict(designs, rdd_records) if design != "did" else (None, None)
+    asked_for = [r for r in rdd_records if not treatments or r.candidate.treatment in treatments]
+    status, reason = _verdict(designs, asked_for) if design != "did" else (None, None)
     report = DiscoverReport(
         configs=records,
         searched=searched,

@@ -1,29 +1,33 @@
 """Effect at a frozen cutoff, and the robustness checks a break must survive.
 
-Estimation is standard regression-discontinuity / regression-kink practice:
-two lines around the cutoff, triangular weights, jackknife errors (clustered on the unit,
-or on the running value when rows that share one are more alike than others), and a
-bias-corrected interval from the same window with one more polynomial degree
-(the b = h case of Calonico, Cattaneo and Titiunik 2014). The window is the
-widest one in which both sides still look straight, so the estimate is the gap
-between the two lines a reader sees in the figure. Series ordered in time use the
-same code on their binned means (``weight`` = rows per bin, ``rho`` = residual
-autocorrelation from the scan).
+Estimation is standard regression-discontinuity / regression-kink practice: two lines
+around the cutoff, triangular weights, jackknife errors (leaving out one row, or one unit of a
+panel), and a bias-corrected interval from the same window with one more polynomial degree
+(the b = h case of Calonico, Cattaneo and Titiunik 2014). The window is the widest one in
+which both sides still look straight, so the estimate is the gap between the two lines a
+reader sees in the figure. Series ordered in time use the same code on their binned means
+(``weight`` = rows per bin, ``rho`` = residual autocorrelation from the scan).
+
+Where many rows share a running value (ages, an integer score) the errors are not clustered
+on that value: with a dozen values that gives intervals which miss the truth in half of all
+cases (Kolesár and Rothe 2018). They are those of independent rows, as long as the averages
+at the values scatter no more than those rows can explain, and those of the averages otherwise.
 
 Every check returns numbers, not just a verdict, and NaN when it cannot run.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import stats
 
-from natex.sweep.breaks import row_scanner, spline_basis
+from natex.sweep.breaks import bin_series, row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
-MIN_SIDE = 10
+MIN_SIDE = 10  # rows
+MIN_VALUES = 5  # different values: ten people of one age do not show a trend
 
 
 @dataclass(frozen=True)
@@ -64,44 +68,49 @@ def _design(u: np.ndarray, kind: str, degree: int) -> tuple[np.ndarray, int]:
     return np.stack(cols, axis=1), degree + 1
 
 
-def _together(rest: np.ndarray, p: int, u: np.ndarray, unit: np.ndarray | None):
-    """Labels of the rows that count as one observation, or None when every row counts.
-
-    Rows of one unit belong together. When no unit is known but running values repeat, they
-    may be rounded numbers with independent rows, and a few values as clusters would throw
-    most of the rows away. Or ten rows with one value are one firm. The rows themselves tell:
-    those of a firm are more alike than the fitted lines explain (``rest`` = what is left).
-    """
-    values, labels = np.unique(u if unit is None else unit, return_inverse=True)
-    n, g = u.size, values.size
-    if g >= 0.8 * n:
-        return None
-    if unit is not None or g <= p:
-        return labels
-    size = np.bincount(labels)[:, None]
-    mean = _totals(rest, labels, g) / size
-    between, within = (size * mean**2).sum(axis=0), ((rest - mean[labels]) ** 2).sum(axis=0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        chance = stats.f.sf(between / within * (n - g) / (g - p), g - p, n - g)
-    return None if (chance > 0.2).all() else labels
-
-
 def _totals(rows: np.ndarray, labels: np.ndarray, g: int) -> np.ndarray:
     columns = rows.reshape(len(rows), -1).T
     return np.stack([np.bincount(labels, v, g) for v in columns], axis=1)
 
 
+def _repeats(rest: np.ndarray, u: np.ndarray, p: int):
+    """Do the rows that share a running value count one by one?
+
+    They may be people of one age, or ten rows of one firm. The rows tell: those of a firm
+    are more alike than the lines explain (``rest`` = what is left). Returns (rows of the
+    averages, rows per value, averages) when only the averages count, else None, and by how
+    much more than independent rows the averages scatter.
+    """
+    values, first, labels, size = np.unique(
+        u, return_index=True, return_inverse=True, return_counts=True)
+    n, g = u.size, values.size
+    if g >= 0.8 * n or g <= p:
+        return None, 1.0
+    mean = _totals(rest, labels, g) / size[:, None]
+    within = ((rest - mean[labels]) ** 2).sum(axis=0) / (n - g)
+    between = (size[:, None] * mean**2).sum(axis=0) / (g - p)
+    if (between > within * (1 + 2 * np.sqrt(2 / (g - p))) + 1e-12 * (rest**2).mean(axis=0)).any():
+        return (first, size, mean), 1.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return None, np.where(within > 0, np.maximum(1.0, between / within), 1.0)
+
+
 def leave_one_out(
     X: np.ndarray, Y: np.ndarray, w: np.ndarray, u: np.ndarray | None = None,
-    unit: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray] | None:
+    unit: np.ndarray | None = None, shares: bool = False,
+) -> tuple[np.ndarray, np.ndarray, int] | None:
     """Weighted least squares for the columns of ``Y``, and what each observation does to it.
 
-    Returns the coefficients and their changes when one observation is left out [left out,
-    coefficient, column]; None when rank-deficient, also without some unit. An observation is
-    a row, or all rows of one unit or one running value ``u`` (see ``_together``). The spread
-    of the changes is the jackknife error (HC3 and CR3). Unlike HC1 and CR1 it stays large
-    enough when few observations carry the fit, and at a cutoff the ones next to it do.
+    Returns the coefficients, their changes when one observation is left out [left out,
+    coefficient, column] and the degrees of freedom; None when rank-deficient, also without
+    some unit. An observation is a row, all rows of one ``unit``, or the average at one running
+    value ``u`` (see ``_repeats``). The spread of the changes is the jackknife error (HC3 and
+    CR3). Unlike HC1 and CR1 it stays large enough when few observations carry the fit, and at
+    a cutoff (``u`` = 0) the ones next to it do. ``shares`` says that ``Y`` is yes (1) or no (0)
+    and gives it the spread of a share, which is not zero on a side where everybody says no.
+
+    With 14 rows on one side of a cutoff and 600 on the other, the error of a jump is that of
+    the 14. So the side with fewer observations gives the degrees of freedom.
     """
     n, p = X.shape
     Xw = X * w[:, None]
@@ -112,12 +121,34 @@ def leave_one_out(
     inverse = np.linalg.inv(gram)
     beta = inverse @ (Xw.T @ Y)
     rest = Y - X @ beta
-    labels = None if u is None else _together(rest, p, u, unit)
-    if labels is None:
-        pull = Xw @ inverse
-        own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 1e-9, None)  # 0: fits itself exactly
-        return beta, pull[:, :, None] * (rest / own[:, None])[:, None, :]
-    g = int(labels.max()) + 1
+    sides = [np.ones(n, dtype=bool)] if u is None else [u < 0, u >= 0]
+    if unit is not None and np.unique(unit).size < 0.8 * n:
+        change = _without_units(X, Xw, rest, gram, inverse, unit)
+        dof = min(np.unique(unit[side]).size for side in sides) - p // len(sides)
+        return None if change is None else (beta, change, max(dof, 1))
+    larger = 1.0
+    if u is not None:
+        averages, larger = _repeats(rest, u, p)
+        if averages is not None:
+            first, size, mean = averages
+            return leave_one_out(X[first], X[first] @ beta + mean, w[first] * size, u[first])
+    pull = Xw @ inverse
+    own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 0.05, None)[:, None]
+    if shares:
+        share = X @ beta
+        for side in sides:
+            size = w[side].sum() ** 2 / (w[side] ** 2).sum()  # rows that count there, about
+            edge = min(0.5, 2.0 / (size + 4.0))
+            share[side] = np.clip(share[side], edge, 1.0 - edge)
+        rest = np.sqrt(share * (1.0 - share) * own)
+    dof = min(int(side.sum()) for side in sides) - p // len(sides)
+    return beta, pull[:, :, None] * (rest * np.sqrt(larger) / own)[:, None, :], max(dof, 1)
+
+
+def _without_units(X, Xw, rest, gram, inverse, unit) -> np.ndarray | None:
+    """What leaving out all rows of one unit changes; None when no fit is left without it."""
+    values, labels = np.unique(unit, return_inverse=True)
+    g, p = values.size, X.shape[1]
     if g <= p:
         return None
     grams = _totals(Xw[:, :, None] * X[:, None, :], labels, g).reshape(g, p, p)
@@ -126,19 +157,18 @@ def leave_one_out(
     heavy = np.einsum("gii->g", share) > 0.99
     if heavy.any() and np.linalg.eigvals(share[heavy]).real.max() > 1 - 1e-6:
         return None
-    return beta, np.linalg.solve(gram - grams, scores)
+    return np.linalg.solve(gram - grams, scores)
 
 
-def spread(change: np.ndarray, p: int) -> tuple[np.ndarray, int]:
-    """Jackknife covariance of what changed, and its degrees of freedom."""
-    n = len(change)
-    return change.T @ change * (n - 1) / n, n - p
+def spread(change: np.ndarray) -> np.ndarray:
+    """Jackknife covariance of what changed."""
+    return change.T @ change * (len(change) - 1) / len(change)
 
 
-def _wls(X, y, w, u=None, unit=None):
+def _wls(X, y, w, u=None, unit=None, shares=False):
     """(coefficients, covariance, degrees of freedom) for one outcome; None when impossible."""
-    fit = leave_one_out(X, y[:, None], w, u, unit)
-    return None if fit is None else (fit[0][:, 0], *spread(fit[1][:, :, 0], X.shape[1]))
+    fit = leave_one_out(X, y[:, None], w, u, unit, shares)
+    return None if fit is None else (fit[0][:, 0], spread(fit[1][:, :, 0]), fit[2])
 
 
 def _take(v: np.ndarray | None, mask: np.ndarray) -> np.ndarray | None:
@@ -153,10 +183,12 @@ def _fit(x, y, c, kind, h, degree, unit, weight, rho):
     if u.size == 0:
         return None
     X, j = _design(u, kind, degree)
-    first = v[0]  # taken off, so that rounding errors of a constant do not look like scatter
+    shares = weight is None and bool(((v == 0) | (v == 1)).all() and np.ptp(v) > 0)
+    # taken off, so that rounding errors of a constant do not look like scatter
+    first = 0.0 if shares else v[0]
     v = v - first
     if weight is None:
-        fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m))
+        fit = _wls(X, v, 1.0 - np.abs(u), u, _take(unit, m), shares)
     else:  # an ordered series: flat kernel, AR(1) errors
         r = np.sqrt(weight[m] / weight[m].mean())
         A, v = _ar(X * r[:, None], rho), _ar(v * r, rho)
@@ -204,7 +236,9 @@ def pick_bandwidth(
     if min(dl.size, dr.size) < least:
         return float("nan")
     need = min(2 * least, dl.size, dr.size)
-    narrow = float(max(dl[need - 1], dr[need - 1])) * (1 + 1e-9)
+    vl, vr = np.unique(dl), np.unique(dr)
+    few = min(MIN_VALUES, vl.size, vr.size)
+    narrow = float(max(dl[need - 1], dr[need - 1], vl[few - 1], vr[few - 1])) * (1 + 1e-9)
     wide = max(float(min(dl[-1], dr[-1])) * (1 + 1e-9), narrow)
     widest = max(wide, 0.5 * float(max(dl[-1], dr[-1])))
     if widest <= narrow * 1.01:
@@ -268,6 +302,40 @@ def local_fit(
     )
 
 
+def measure(
+    x: np.ndarray, y: np.ndarray, c: float, kind: str, rng: np.random.Generator, *,
+    serial: bool = False, unit: np.ndarray | None = None, rho: float = 0.0,
+) -> LocalFit:
+    """Size of the break at the frozen cutoff ``c`` and its interval, as they are reported.
+
+    A jump is what two straight lines leave open between them (see :func:`local_fit`). They
+    measure a bend badly: a curve too weak to notice moves their slopes by more than their
+    own error, and in a narrow window they are erratic. The size of a bend therefore comes from
+    the model of the scan, a smooth curve that bends at ``c`` (see ``BreakScanner.size``).
+    ``lines`` touch that curve on either side, the window is still that of the two lines, and
+    ``se`` is the error that would give the interval.
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if serial:
+        b = bin_series(x[ok], split=c)
+        fit = local_fit(b.center, b.mean(y[ok]), c, kind, weight=b.count, rho=rho)
+    else:
+        fit = local_fit(x, y, c, kind, unit=unit)
+    if kind == "jump" or not np.isfinite(fit.estimate):
+        return fit
+    scan, b = row_scanner(x[ok], serial=serial, kinds=(kind,), unit=_take(unit, ok), at=c)
+    size = scan.size(b.mean(y[ok]), kind, rng, rows=y[ok])
+    if size is None:
+        return _nan_fit(kind, fit.cutoff, fit.bandwidth, fit.n_left, fit.n_right,
+                        "too few different values to tell a bend from a curve")
+    nan, (lo, hi), right = float("nan"), size.ci, size.slope + size.estimate
+    return replace(
+        fit, estimate=size.estimate, se=(hi - lo) / 2 / stats.norm.ppf(0.975), ci=(lo, hi),
+        p_value=nan, robust_estimate=nan, robust_ci=(nan, nan), robust_p=nan,
+        left=size.slope, right=right, lines=((size.level, size.slope), (size.level, right)))
+
+
 # ---------------------------------------------------------------------------------------
 # checks
 # ---------------------------------------------------------------------------------------
@@ -281,6 +349,7 @@ class Placebo:
     effects: np.ndarray
     p_value: float  # rank of the real effect among the placebos (NaN with fewer than 5)
     own: float  # the real effect, measured with the placebos' window
+    share: float  # 19 in 20 placebos are below this share of it (NaN without some on both sides)
 
 
 def placebo_cutoffs(
@@ -291,7 +360,9 @@ def placebo_cutoffs(
 
     Like is compared with like: every placebo keeps at least 60% of the window on
     both of its sides, which takes a narrower window than ``h`` when the data end
-    soon, and the real effect is measured again with that window.
+    soon, and the real effect is measured again with that window. For a bend it must leave
+    room for placebos on both sides: a skewed hump curves at one end only, and seen from the
+    other end its top would look like an event.
     """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, weight = x[ok], y[ok], _take(weight, ok)
@@ -299,9 +370,10 @@ def placebo_cutoffs(
     nan = float("nan")
     before, after = np.sort(c - x[x < c]), np.sort(x[x >= c] - c)
     if min(before.size, after.size) < least or not h > 0:
-        return Placebo(np.zeros(0), np.zeros(0), nan, nan)
+        return Placebo(np.zeros(0), np.zeros(0), nan, nan, nan)
     enough = float(max(before[least - 1], after[least - 1])) * (1 + 1e-9)
-    h = max(min(h, float(max(before[-1], after[-1])) / 3), enough)
+    short, long = sorted((float(before[-1]), float(after[-1])))
+    h = max(min(h, *((short / 1.5, long / 2) if kind == "kink" else (long / 3,))), enough)
     real = _estimate(x, y, c, kind, h, 1, None, weight, rho)
     own = nan if real is None else float(real[0])
     at, eff = [], []
@@ -317,11 +389,13 @@ def placebo_cutoffs(
             if fit is not None and min(fit[5], fit[6]) >= least and np.isfinite(fit[0]):
                 at.append(float(q))
                 eff.append(float(fit[0]))
-    effects = np.array(eff)
-    p = nan
+    at, effects = np.array(at), np.array(eff)
+    p = share = nan
     if effects.size >= 5 and np.isfinite(own):
         p = (1 + int((np.abs(effects) >= abs(own)).sum())) / (effects.size + 1)
-    return Placebo(np.array(at), effects, float(p), own)
+        if own != 0 and at.min() < c <= at.max():
+            share = float(np.quantile(np.abs(effects), 0.95)) / abs(own)
+    return Placebo(at, effects, float(p), own, share)
 
 
 @dataclass(frozen=True)
@@ -369,9 +443,13 @@ def summarise_halves(results: list[tuple[float, float, float, float]]) -> HeldOu
 
 def held_out_check(
     x: np.ndarray, y: np.ndarray, kind: str, rng: np.random.Generator, *, splits: int = 5,
-    serial: bool = False, unit: np.ndarray | None = None,
+    serial: bool = False, unit: np.ndarray | None = None, at: float | None = None,
 ) -> HeldOut:
-    """Find the cutoff in a random half of the data, test it in the other half; repeat."""
+    """Find the cutoff in a random half of the data, test it in the other half; repeat.
+
+    Half of a short table can be too little to look for a break as close to the end as the one
+    in question (``at``). Such halves are left out: they are no evidence against it.
+    """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, unit = x[ok], y[ok], _take(unit, ok)
     results = []
@@ -379,9 +457,12 @@ def held_out_check(
         if min(find.sum(), test.sum()) < 20:
             continue
         scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
+        if at is not None and np.searchsorted(b.start, at) not in scan.position:
+            continue
         c, sign = scan.locate(b.mean(y[find]), kind)
-        if np.isfinite(c):
-            f = local_fit(x[test], y[test], c, kind, unit=_take(unit, test))
+        if np.isfinite(c):  # it lies between two rows of this half: who is there, is on no side
+            sure = test & ((x >= c) | (x <= x[find & (x < c)].max()))
+            f = local_fit(x[sure], y[sure], c, kind, unit=_take(unit, sure))
             results.append((c, sign, f.estimate, f.p_value))
     return summarise_halves(results)
 

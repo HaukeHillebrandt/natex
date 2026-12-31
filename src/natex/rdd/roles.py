@@ -1,22 +1,22 @@
 """Which column may play which part in a discontinuity search, and which rows belong together.
 
 A cutoff can only be found along something that was measured before the treatment was
-given. Three kinds of columns look like such a running variable and are none: labels
-(ids, codes), the number of the record in the file, and calendar time, where everything
-before a date is compared with everything after it. They are named here, with the reason,
-so that a report can list what was not searched.
+given. Two kinds of columns look like such a running variable and are none: labels (ids,
+codes, record numbers), and calendar time, where everything before a date is compared with
+everything after it. They are named here, with the reason, so that a report can list what was
+not searched.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
-from natex.data.parse import ID_WORDS, name_words
+from natex.data.parse import are_dates, counts_rows, is_code
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import relations
 
-ALWAYS_LABELS = {"id", "ids", "uuid", "idx", "code", "codes", "zip", "fips"}
 MIN_UNITS = 10  # fewer groups than this cannot stand in for independent observations
 STEADY = 0.5  # share of a column's variation between units from which on it is theirs
 WORTH = 1.3  # rows are counted as units only if they tell at least this much less than alone
@@ -28,18 +28,19 @@ def is_whole(v: np.ndarray) -> bool:
 
 def not_measured(name: str, values: np.ndarray) -> str | None:
     """Why a numeric column only labels its rows, or None when it measures something."""
-    known = np.isfinite(values)
-    v = values[known]
-    if v.size < 3 or not is_whole(v):
-        return None
-    unique = np.unique(v).size == v.size
-    words = name_words(name)
-    if words & ALWAYS_LABELS or (unique and words & ID_WORDS):
+    if is_code(name, values):
         return "an identifier: it names the rows and measures nothing"
-    row = np.flatnonzero(known).astype(float)
-    if unique and np.all(np.diff(v) > 0) and np.corrcoef(row, v)[0, 1] > 0.985:
-        return "a record number: whole numbers that count the rows of the file"
     return None
+
+
+def numbers_rows(values: np.ndarray) -> bool:
+    """Whether a column may be the number of the row: 1, 2, 3 ... from the first to the last.
+
+    So may the percentiles of a sorted table, and nothing in the numbers tells the two apart.
+    The distance to a cutoff counts as well, but it starts below 0, which no number of a row
+    does.
+    """
+    return bool(counts_rows(values) and values[0] >= 0 and np.unique(values).size == values.size)
 
 
 def variable(table: ColumnTable, frame: pd.DataFrame, name: str) -> Variable:
@@ -49,7 +50,8 @@ def variable(table: ColumnTable, frame: pd.DataFrame, name: str) -> Variable:
         if found.kind != "time":
             return found
     values = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-    return Variable(name, name, "numeric", np.where(np.isfinite(values), values, np.nan))
+    return Variable(name, name, "numeric", np.where(np.isfinite(values), values, np.nan),
+                    "date" if are_dates(values) else "identity")
 
 
 def copies(variables: list[Variable]) -> dict[str, str]:
@@ -68,30 +70,16 @@ def copies(variables: list[Variable]) -> dict[str, str]:
     return out
 
 
-def in_other_words(column: pd.Series, other: pd.Series, name: str) -> str | None:
-    """How a column merely repeats ``other``, which is called ``name``, or None.
-
-    It splits the rows into the same groups (another coding, a label), it keeps them in the
-    same order (another unit), or it is the amount of a yes/no treatment: one value in all
-    rows without the treatment and never in a row with it.
-    """
-    known = (column.notna() & other.notna()).to_numpy()
-    a, b = column[known], other[known]
-    (i, values), (j, levels) = (pd.factorize(v, sort=True) for v in (a, b))
-    if min(len(values), len(levels)) < 2:
-        return None
-    groups = np.unique(i * len(levels) + j).size
-    if groups == len(values) == len(levels) and groups <= i.size / 2:
-        return f"it is {name} in other words"
-    if not all(pd.api.types.is_numeric_dtype(v) for v in (a, b)):
-        return None
-    if np.corrcoef(i, j)[0, 1] ** 2 > 0.99999:
-        return f"it is {name} in other units"
-    for level, words in ((0, "without"), (1, "with")) if set(levels) == {0, 1} else ():
-        own = np.unique(i[j == level])
-        if own.size == 1 and not np.any(i[j != level] == own[0]):
-            return f"it is the amount of {name}: {values[own[0]]:g} in every row {words} it"
-    return None
+def one_measure(x: np.ndarray, y: np.ndarray, above: np.ndarray) -> bool:
+    """Do two numbers put the rows in the same order on both sides of a cutoff, like an age
+    and a year of birth? A result of the treatment tells the two sides apart and little more."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    alike = []
+    for side in (ok & above, ok & ~above):
+        if side.sum() < 10 or np.ptp(x[side]) == 0 or np.ptp(y[side]) == 0:
+            return False
+        alike.append(float(stats.spearmanr(x[side], y[side])[0]))
+    return min(alike) > 0.9 or max(alike) < -0.9
 
 
 def determined(
@@ -106,18 +94,28 @@ def determined(
     ``names`` says that ``y`` holds codes of names: any two of them differ by as much.
     """
     ok = np.isfinite(x) & np.isfinite(y)
+    values, at, count = np.unique(x[ok], return_inverse=True, return_counts=True)
+    share = count / max(count.sum(), 1)  # a tax of 0 for half of the rows: they have no order
+    ok[np.flatnonzero(ok)[(share > max(0.1, 10 / max(values.size, 1)))[at]]] = False
     if unit is not None:  # rows of one unit agree for another reason: take one of each
         rows = np.flatnonzero(ok & (unit >= 0))
         ok = np.zeros(x.size, dtype=bool)
         ok[rows[np.unique(unit[rows], return_index=True)[1]]] = True
-    pairs = np.c_[x[ok], y[ok]]  # each once: a value repeated for every row of a unit is no news
-    pairs = pairs[np.sort(np.unique(pairs, axis=0, return_index=True)[1])]
-    n = len(pairs)
-    order = np.lexsort((np.arange(n) * 0.618034 % 1, pairs[:, 0]))  # ties: scattered
-    x, y = pairs[order].T
-    at = int(np.searchsorted(x, c)) - 1
+    x, y = x[ok], y[ok]
+    order = np.lexsort((y, x))
+    x, y = x[order], y[order]
+    start = np.flatnonzero(np.diff(x, prepend=-np.inf) > 0)
+    mixed = np.maximum.reduceat(y, start) > np.minimum.reduceat(y, start) if start.size else start
+    repeated = int((np.diff(np.r_[start, x.size]) > 1).sum())
+    # each pair once: a value repeated for every row of a school is no news
+    once = np.r_[True, (np.diff(x) != 0) | (np.diff(y) != 0)] if x.size else order
+    x, y = x[once], y[once]
+    n, at = x.size, int((x < c).sum()) - 1
     if n < 20 or not 0 <= at < n - 1:
         return False
+    if mixed.sum() > 0.05 * repeated:  # more than rounding at an edge: the ties show the noise
+        order = np.lexsort((np.arange(n) * 0.618034 % 1, x))
+        x, y = x[order], y[order]
     rank = np.unique(y, return_inverse=True)[1].astype(float)
     near, far = (np.abs(rank[k:] - rank[:-k]) for k in (1, 5))
     change, gap = np.abs(np.diff(y)), np.diff(x)
@@ -134,7 +132,7 @@ def between(ids: np.ndarray, t: np.ndarray) -> float:
     count = np.bincount(ids)
     mean = np.bincount(ids, t) / count
     groups, n = count.size, t.size
-    if n <= groups:
+    if groups < 2 or n <= groups:
         return 0.0
     within = float(((t - mean[ids]) ** 2).sum()) / (n - groups)
     across = float((count * (mean - t.mean()) ** 2).sum()) / (groups - 1)
@@ -178,7 +176,7 @@ def groupings(
     if declared is not None and declared in frame.columns:
         return [(1.0, _codes(frame[declared]))]
     known = np.isfinite(t)
-    found = [] if table.cluster is None else [table.cluster]
+    found = [] if table.panel is None else [table.units[table.panel.unit]]
     for name in frame.columns:
         s = frame[name]
         if pd.api.types.is_float_dtype(s) and not is_whole(s.dropna().to_numpy(dtype=float)):

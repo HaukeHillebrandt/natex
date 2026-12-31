@@ -15,6 +15,8 @@ placebo ~ 3.13, so p == 1/20 exactly.
 import json
 
 import numpy as np
+import pandas as pd
+import pytest
 from typer.testing import CliRunner
 
 from natex.cli import app
@@ -141,6 +143,51 @@ def test_instruments_nan_clean_json_on_pure_noise_pool(tmp_path):
     assert est["tau"] is None
     assert est["se"] is None
     assert est["ar_kind"] is None
+
+
+def test_instruments_control_in_persons_and_a_column_for_every_region(tmp_path):
+    """A control in persons gave an effect of 0.000, and three columns for three regions none at
+    all. Both say the same as the control in millions with two regions."""
+    rng = np.random.default_rng(12)
+    z, (u, x) = rng.normal(size=(1000, 2)), rng.normal(size=(2, 1000))
+    region = rng.integers(0, 3, 1000)
+    T = 0.6 * z.sum(axis=1) + 0.4 * x + u + 0.3 * rng.normal(size=1000)
+    df = pd.DataFrame(z, columns=["z1", "z2"]).assign(
+        T=T, y=T + 0.8 * u + 0.5 * x + region + rng.normal(size=1000), millions=9 * np.exp(1.2 * x),
+        persons=9e6 * np.exp(1.2 * x), **{name: (region == j) * 1 for j, name in enumerate("NES")})
+    csv = tmp_path / "people.csv"
+    df.to_csv(csv, index=False)
+
+    def run(controls):
+        out = tmp_path / controls.replace(",", "_")
+        result = runner.invoke(
+            app, ["instruments", str(csv), "--treatment", "T", "--outcome", "y", "--pool", "z1,z2",
+                  "--controls", controls, "--out", str(out)])
+        assert result.exit_code == 0, result.output
+        return _strict_loads((out / "instruments.json").read_text())["estimate"], result.output
+
+    base, output = run("millions,N,E")
+    assert abs(base["tau"] - 1.0) < 0.3 and base["ar_kind"] == "interval"
+    assert base["redundant_controls"] == 0 and base["reason"] is None
+    assert "follow from the others" not in output
+    (persons, _), (every, output) = run("persons,N,E"), run("millions,N,E,S")
+    for est in (persons, every):
+        for key in ("tau", "se", "ci", "ar_ci", "first_stage_F", "j_p"):
+            assert est[key] == pytest.approx(base[key], rel=1e-6)
+    assert every["redundant_controls"] == 1
+    assert "1 of the controls follow from the others" in output
+
+
+def test_instruments_without_an_estimate_says_why(tmp_path):
+    """It used to print "2SLS tau=nan ... J p=n/a (just-identified)"."""
+    csv, _ = _iv_csv(tmp_path, n=500, p=50, s=5, mu2=0.0, seed=0)
+    result = runner.invoke(
+        app, ["instruments", str(csv), "--treatment", "T", "--outcome", "y", "--seed", "0",
+              "--out", str(tmp_path / "out")])
+    est = _strict_loads((tmp_path / "out" / "instruments.json").read_text())["estimate"]
+    assert est["tau"] is None and est["reason"] == "empty selection"
+    assert "no estimate: empty selection" in result.output
+    assert "just-identified" not in result.output
 
 
 def test_instruments_bad_lam_exits_2(tmp_path):

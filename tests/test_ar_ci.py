@@ -5,13 +5,15 @@ Calibration evidence for stochastic assertions is recorded inline per test
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import stats
 
+from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic import make_synthetic
 from natex.estimate.iv2sls import ar_confidence_set, iv_2sls
 from natex.estimate.local2sls import local_2sls, wald_estimate
-from natex.rdd.lord3 import lord3_scan
+from natex.rdd.lord3 import Discovery, lord3_scan
 
 
 def _endog_dgp(n, rng, tau=1.0, endog=0.6, strength=0.8):
@@ -103,14 +105,12 @@ def test_weak_instrument_never_a_fabricated_interval():
     y, T, z = _endog_dgp(300, rng, strength=0.0)
     assert _homoskedastic_first_stage_f(T, z) < stats.f.ppf(0.95, 1, 298)
     est = iv_2sls(y, T, z[:, None])
-    assert est.ar_kind in {"unbounded", "disjoint"}
-    assert est.ar_ci is None
     ar = ar_confidence_set(y, T, z[:, None])
-    assert ar.kind == est.ar_kind
-    assert ar.interval is None
-    if ar.kind == "disjoint":
-        assert ar.rays is not None
-        assert est.extras["ar_rays"] == ar.rays
+    for kind, interval, rays in ((est.ar_kind, est.ar_ci, est.extras.get("ar_rays")),
+                                 (ar.kind, ar.interval, ar.rays)):
+        assert kind in {"unbounded", "disjoint"}
+        assert interval is None
+        assert (rays is not None) == (kind == "disjoint")
 
 
 def test_boundedness_iff_first_stage_f_exceeds_crit():
@@ -200,6 +200,25 @@ def test_weak_instrument_coverage_ar_beats_wald():
     assert wald_covered <= ar_covered - 10  # Wald materially undercovers (obs. 173)
 
 
+def test_the_interval_covers_when_the_noise_is_unequal():
+    # A fifth of the rows get an offer, and their outcomes scatter three times as much. The
+    # closed form of `ar_confidence_set` takes the noise for equal: 0.77 of these tables.
+    rng = np.random.default_rng(22)
+    covered, assumed_equal = [], []
+    for _ in range(200):
+        z = (rng.random(1000) < 0.2).astype(float)
+        u = rng.normal(size=1000)
+        T = z + u + 0.5 * rng.normal(size=1000)
+        y = T + np.where(z == 1, 3.0, 1.0) * (0.6 * u + rng.normal(size=1000))
+        est, ar = iv_2sls(y, T, z), ar_confidence_set(y, T, z)
+        rays = est.extras.get("ar_rays")
+        covered.append(_covers(est.ar_kind, est.ar_ci, rays, 1.0))
+        assumed_equal.append(_covers(ar.kind, ar.interval, ar.rays, 1.0))
+        assert (est.ar_p > 0.05) == _covers(est.ar_kind, est.ar_ci, rays, 0.0)
+    assert np.mean(assumed_equal) < 0.85
+    assert 0.91 <= np.mean(covered) <= 0.99
+
+
 # ------------------------------------------------------------ local_2sls wire
 
 
@@ -218,6 +237,25 @@ def test_local_2sls_fills_finite_ar_ci_overlapping_wald():
     assert np.isfinite(lo) and np.isfinite(hi) and lo < hi
     # overlaps the 2SLS Wald CI
     assert max(lo, est.ci[0]) <= min(hi, est.ci[1])
+
+
+def test_the_interval_at_a_cutoff_covers_when_one_side_is_noisier():
+    # A fifth of the rows lie above the cutoff and scatter three times as much. Before: 0.70.
+    rng = np.random.default_rng(23)
+    x = np.sort(rng.uniform(-1, 1, 200))
+    above = x > np.quantile(x, 0.8)
+    x -= x[above][0]
+    here = Discovery(center_index=int(np.argmax(above)), k=200, llr=1.0, normal=np.ones(1),
+                     members=np.arange(200), group1=above)
+    covered = []
+    for _ in range(200):
+        t = (rng.random(200) < 0.2 + 0.6 * above).astype(float)
+        y = t + 0.5 * x + np.where(above, 3.0, 1.0) * rng.normal(size=200)
+        ds = Dataset(pd.DataFrame({"x": x, "t": t, "y": y}),
+                     DatasetSpec(treatment="t", outcome="y", forcing=["x"], covariates=["x"]))
+        est = local_2sls(ds, here)
+        covered.append(est.ar_kind != "interval" or est.ar_ci[0] <= 1.0 <= est.ar_ci[1])
+    assert 0.91 <= np.mean(covered) <= 0.99
 
 
 def test_wald_estimate_leaves_ar_defaults():
@@ -265,3 +303,19 @@ def test_ar_confidence_set_input_validation():
         ar_confidence_set(y, T, np.empty((20, 0)))
     with pytest.raises(ValueError, match="underdetermined"):
         ar_confidence_set(y[:2], T[:2], z[:2, None])
+
+
+def test_units_and_redundant_controls_do_not_move_the_set():
+    # A control around 1e13 (a GDP in dollars) pushed the intercept below the rank tolerance and
+    # moved the set to (0.16, 0.76); a control given twice cost a degree of freedom.
+    rng = np.random.default_rng(15)
+    w, v = rng.normal(size=(2, 200))
+    z = 0.5 * w + rng.normal(size=200)
+    T = 3.0 + 0.8 * z + w + v
+    y = 1.0 + T - w + 0.6 * v + rng.normal(size=200)
+    base = ar_confidence_set(y, T, z, w)
+    assert base.f_crit == pytest.approx(float(stats.f.ppf(0.95, 1, 197)))
+    for controls in (1e8 * w, 1e13 * (w + 5.0), np.c_[w, w], np.c_[w, 1e6 * w]):
+        ar = ar_confidence_set(y, T, z, controls)
+        assert ar.f_crit == base.f_crit
+        assert ar.interval == pytest.approx(base.interval, rel=1e-7)

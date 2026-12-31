@@ -43,6 +43,24 @@ def test_mechanical_step_column_names_the_time_column_of_a_global_step():
     assert mechanical_step_column(df, "post", []) is None  # no time column offered
 
 
+def test_states_over_years_are_not_searched_again_as_zones_over_years():
+    """The search for a treated group tries zones anyway. With a second pair, the same half of
+    the states won under the names of its 13 members, and not as "zone = north"."""
+    df = pd.DataFrame([(f"s{i}", y, "north" if i < 6 else "south", int(i < 6 and y > 2005))
+                       for i in range(12) for y in range(2000, 2012)],
+                      columns=["state", "year", "zone", "law"])
+    df["wage"] = np.random.default_rng(0).normal(size=len(df))
+
+    def panels(frame):
+        columns = [c for c in frame if c not in ("law", "wage")]
+        ds = Dataset(frame, DatasetSpec(treatment="law", outcome="wage", forcing=[],
+                                        covariates=columns, time="year", unit=columns[0]))
+        return enumerate_role_configs(ds, profile(frame), "did")[1]["panels"]
+
+    assert panels(df) == [["state", "year"]]
+    assert panels(df[["zone", "year", "law", "wage"]]) == [["zone", "year"]]  # better than none
+
+
 def test_a_mostly_empty_column_is_searched_alone():
     """Together with the others it would cost them the rows in which it is missing."""
     rng = np.random.default_rng(0)

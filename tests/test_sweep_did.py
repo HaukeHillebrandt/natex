@@ -9,13 +9,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep import did
 from natex.sweep.did import (
     adoption_effect,
+    apart,
     group_break,
     group_series,
     in_space_placebo,
+    independent_rows,
     movers,
 )
+from natex.sweep.runner import sweep
 
 
 def _groups(n=2400, effect=1.0, seed=0, trend=0.0):
@@ -61,6 +65,93 @@ def test_parallel_groups_are_quiet():
         out = group_break(t, y, (g == "A").astype(float), np.random.default_rng(seed))
         hits += min(out.tests["jump"].p_value, out.tests["kink"].p_value) < 0.01
     assert hits <= 1
+
+
+def _sales(seed, jump=0.0, shocks=0.0, n=1500):
+    """Dated records of three kinds. Kind B drifts away from the others and jumps at 5.25;
+    with ``shocks`` its months have ups and downs of their own that last."""
+    rng = np.random.default_rng(seed)
+    t = np.sort(rng.uniform(0, 9, n))
+    b = (rng.random(n) < 0.3).astype(float)
+    months = np.zeros(109)
+    for i in range(1, 109):
+        months[i] = 0.7 * months[i - 1] + rng.normal(0, shocks)
+    y = 0.1 * t + 0.15 * b * t + jump * b * (t >= 5.25) + b * months[(12 * t).astype(int)]
+    return t, y + 0.4 * rng.standard_t(5, n), b, rng
+
+
+def test_the_rows_of_a_period_show_how_uncertain_its_averages_are():
+    clear = {True: 0, False: 0}
+    for seed in range(12):
+        t, y, b, _ = _sales(seed, jump=0.65)
+        s = group_series(t, y, b)
+        noise, df = s.noise
+        truth = 0.4**2 * 5 / 3 * (1 / s.n_treated + 1 / s.n_control)
+        assert 0.6 < noise.mean() / truth.mean() < 1.6 and 200 < df < 1500
+        for known in clear:
+            p = group_break(t, y, b, np.random.default_rng(seed), independent=known).tests["jump"]
+            clear[known] += p.p_value <= 0.001
+    assert clear[True] >= 6 and clear[True] >= clear[False] + 2
+
+
+@pytest.mark.parametrize("shocks", [0.0, 0.2])
+def test_independent_rows_do_not_hide_that_a_group_has_shocks_of_its_own(shocks):
+    p = [group_break(t, y, b, rng, independent=True).tests["jump"].p_value
+         for t, y, b, rng in (_sales(seed, shocks=shocks) for seed in range(16))]
+    assert np.mean(np.array(p) <= 0.05) <= 0.2 and min(p) > 0.001
+
+
+def _interviews(seed, shocks=0.0, jump=0.0, group=(3,), people=8, person=0.0, places=24,
+                years=17):
+    """New people every year in 24 states. ``shocks``: good and bad years of a state that last a
+    while; ``person``: the same people come back every year and differ by so much."""
+    rng = np.random.default_rng(seed)
+    state, year = np.repeat(np.arange(places), years * people), np.tile(
+        np.repeat(np.arange(years), people), places)
+    own = rng.normal(size=(places, years))
+    for j in range(1, years):
+        own[:, j] = 0.6 * own[:, j - 1] + 0.8 * own[:, j]
+    who = np.tile(np.arange(people), places * years)
+    y = (rng.normal(0, 1, places)[state] + np.cumsum(rng.normal(0, 0.2, years))[year]
+         + shocks * own[state, year] + person * rng.normal(size=(places, people))[state, who]
+         + jump * (np.isin(state, group) & (year >= 9)) + rng.normal(size=state.size))
+    return year.astype(float), y, state, rng
+
+
+@pytest.mark.parametrize("group", [[3], range(12)])  # one state, or the south
+def test_rows_show_the_noise_only_if_states_have_no_years_of_their_own(group):
+    def independent(**kw):
+        found = []
+        for seed in range(12):
+            t, y, state, _ = _interviews(seed, group=group, **kw)
+            found.append(independent_rows(t, y, state, np.isin(state, group).astype(float)))
+        return sum(found)
+
+    assert independent() >= 10 and independent(jump=2.0) >= 10  # the effect itself is no shock
+    assert independent(shocks=0.35) == 0
+    assert independent(person=2.0) == 0  # the same people come back every year
+    assert independent(people=1) == 0  # one row per state and year: the states come back
+
+
+def test_a_column_that_says_nothing_about_places_is_not_asked():
+    t, y, state, rng = _interviews(0, shocks=0.35)
+    woman = rng.integers(0, 2, t.size).astype(float)
+    assert independent_rows(t, y, state, woman)  # a good year of a state lifts both sides
+    assert independent_rows(t, y, np.arange(t.size), (state == 3) * 1.0)  # a number per row
+
+
+@pytest.mark.parametrize("seed", [17, 18, 24])
+def test_a_good_year_of_one_state_is_not_found(seed):
+    t, y, state, _ = _interviews(seed, shocks=0.35, years=36)
+    d = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": 1980 + t, "wage": y})
+    found = sweep(d, rng=np.random.default_rng(seed), designs=("did",)).findings
+    assert not [f.headline for f in found if f.grade != "weak"]
+
+
+def test_a_group_of_one_row_per_period_says_nothing_about_the_noise_inside():
+    t = np.repeat(np.arange(40.0), 6)
+    g = np.tile([1.0, 0, 0, 0, 0, 0], 40)
+    assert group_series(t, np.random.default_rng(0).normal(size=240), g).noise is None
 
 
 def test_steadily_diverging_groups_are_not_a_difference_in_differences():
@@ -163,6 +254,48 @@ def test_adoption_interval_covers_the_truth():
     assert hits >= 17  # nominal 95%
 
 
+@pytest.mark.parametrize("seen", [
+    lambda since: since < 1,  # a programme that ran for a single year
+    lambda since: since >= -1,  # newcomers: one year before the policy
+])
+def test_units_seen_for_a_short_time_are_judged_by_others_over_as_short_a_time(seen):
+    """One year moves more than the mean of eight. The policy used to be handed to units with
+    all of their years, whose changes are smaller: every third or fifth table without any
+    effect was "significant" at 5%."""
+    p, covered = [], []
+    for seed in range(60):
+        df = _panel(effect=0.0, seed=seed)
+        treated = df["unit"] < "u08"
+        d = df[~treated | seen(df["year"] - 2012)]
+        r = adoption_effect(d["unit"], d["year"], d["policy"], d["y"],
+                            np.random.default_rng(seed), permutations=99)
+        p.append(r.p_value)
+        covered.append(r.ci[0] <= 0.0 <= r.ci[1])
+    assert np.mean(np.array(p) <= 0.05) <= 0.12 and np.mean(covered) >= 0.85
+
+
+@pytest.mark.parametrize("n_treated,years", [
+    (1, range(2000, 2020)),
+    (3, range(2000, 2020)),
+    (8, (2008, 2014)),  # two waves: only how differently the eight changed can tell
+])
+def test_restless_units_need_a_larger_change(n_treated, years):
+    """A small state moves three times as much from year to year as a large one. Its ordinary
+    movements are rare among those of the others, so between a fifth and a half of such tables
+    without any effect used to be "significant" at 5%."""
+    p, covered = [], []
+    for seed in range(60):
+        d = _panel(effect=0.0, seed=seed, n_units=26, n_treated=n_treated)
+        restless = d["unit"] < f"u{n_treated:02d}"
+        d["y"] += restless * np.random.default_rng(seed).normal(0, 8**0.5, len(d))
+        d = d[d["year"].isin(years)]
+        r = adoption_effect(d["unit"], d["year"], d["policy"], d["y"],
+                            np.random.default_rng(seed), permutations=99)
+        p.append(r.p_value)
+        covered.append(r.ci[0] <= 0.0 <= r.ci[1])
+    assert np.mean(np.array(p) <= 0.05) <= 0.12 and np.mean(covered) >= 0.85
+
+
 def test_unbalanced_panels_and_policies_that_switch_off():
     df = _panel()
     keep = np.random.default_rng(3).random(len(df)) < 0.8
@@ -193,6 +326,38 @@ def test_the_groups_that_moved_are_told_from_those_that_did_not(moves, moved, st
     assert (out.moved, out.still) == (moved, still) and out.p_value < 0.01
 
 
+def _five(seed, jump, moves, common=0.0, n=1500):
+    """Five kinds of dated records over nine years; the kinds in ``moves`` jump at 5.25."""
+    rng = np.random.default_rng(seed)
+    t = np.sort(rng.uniform(0, 9, n))
+    kind = rng.choice(list("ABCDE"), n, p=[0.4, 0.25, 0.15, 0.12, 0.08]).astype(object)
+    after = t >= 5.25
+    y = 0.1 * t + common * after + jump * (after & np.isin(kind, list(moves)))
+    return t, y + rng.normal(size=n), kind
+
+
+@pytest.mark.parametrize("moves", ["A", "AB"])
+def test_the_whole_course_shows_who_left_where_few_rows_are_near_the_date(moves):
+    right, near = 0, 0
+    for seed in range(12):
+        t, y, kind = _five(seed, 1.0, moves)
+        m = apart(t, y, kind, 5.25, "jump")
+        right += m is not None and m.p_value <= 0.01 and m.moved == list(moves)
+        m = movers(t, y, kind, 5.25, "jump", 2.0, np.random.default_rng(seed))
+        near += m is not None and m.p_value <= 0.01 and m.moved == list(moves)
+    assert right >= 5 and right > near
+
+
+def test_kinds_that_moved_alike_are_not_told_apart():
+    named = [apart(*_five(seed, 0.0, "", common=0.8), 5.25, "jump") for seed in range(20)]
+    assert sum(m is not None and m.p_value <= 0.05 for m in named) <= 1
+
+
+def test_all_but_one_kind_moved():
+    m = apart(*_five(1, 1.5, "ACDE"), 5.25, "jump")
+    assert m.moved == ["A", "C", "D", "E"] and m.still == ["B"] and m.p_value <= 0.001
+
+
 def test_a_break_shared_by_all_groups_has_no_comparison_group():
     wrong = 0
     for seed in range(40):
@@ -203,3 +368,28 @@ def test_a_break_shared_by_all_groups_has_no_comparison_group():
     # all move, but one of them more: no group stayed put
     t, y, g = _regions({"East": -3.0, "North": -1.8, "South": -1.8, "West": -1.8})
     assert movers(t, y, g, 6.0, "jump", 3.0, np.random.default_rng(0)) is None
+
+
+@pytest.mark.filterwarnings("error")
+def test_a_group_about_which_nothing_is_known_does_not_hide_who_moved():
+    """Its weight is lost in rounding, and what was left for the others became 0 / 0."""
+    rng = np.random.default_rng(0)
+    t = np.tile(np.arange(12.0), 4)
+    g = np.repeat(["a", "b", "c", "d"], 12)
+    y = rng.normal(0, 1e-3, 48) + 2.0 * ((t >= 6) & (g == "a"))
+    y[g == "d"] = rng.normal(0, 1e7, 12)
+    out = movers(t, y, g, 6.0, "jump", 6.0, np.random.default_rng(0))
+    assert "a" in out.moved and out.still == ["b", "c"] and out.p_value < 0.01
+
+
+def test_thousands_of_counties_are_not_compared_with_each_other_again_and_again(monkeypatch):
+    """A table of 2,200 counties took a quarter of an hour, all of it for this one step."""
+    rng = np.random.default_rng(0)
+    county, year = np.repeat(np.arange(1500), 20), np.tile(np.arange(20.0), 1500)
+    y = rng.normal(size=year.size) + 8.0 * ((county < 2) & (year >= 12))
+    measured = []
+    monkeypatch.setattr(did, "group_series",
+                        lambda *a, _was=did.group_series, **k: measured.append(1) or _was(*a, **k))
+    m = apart(year, y, np.array([f"c{v}" for v in county], dtype=object), 12.0, "jump")
+    assert m.moved == ["c0", "c1"] and len(m.still) == 1498
+    assert len(measured) <= 3 * did.MOST_GROUPS

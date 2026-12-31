@@ -99,6 +99,16 @@ def test_wide_ranging_positive_columns_are_scanned_on_a_log_scale():
     assert build_table(_models())["Training time (hours)"].transform in ("identity", "log10")
 
 
+def test_skewed_positive_columns_are_scanned_on_a_log_scale_and_others_are_not():
+    rng = np.random.default_rng(0)
+    t = build_table(pd.DataFrame({"price": np.exp(rng.normal(4, 0.6, 800)).round(2),
+                                  "age": rng.uniform(18, 90, 800).round(),
+                                  "score": rng.normal(500, 100, 800).round(),
+                                  "balance": rng.normal(0, 500, 800).round()}))
+    assert t["price"].transform == "log10"
+    assert {t[c].transform for c in ("age", "score", "balance")} == {"identity"}
+
+
 def test_every_column_is_used_or_explained():
     df = _models()
     t = build_table(df)
@@ -161,3 +171,29 @@ def test_a_named_unit_beats_a_whole_number_that_happens_to_identify_the_rows():
                         .assign(state=[int(r[0][1:]) for r in rows])
                         .rename(columns={"state": "state_id"}))
     assert table.panel.unit == "state_id"
+
+
+def test_a_bare_time_count_is_shown_with_its_name():
+    """"A jump in y in 60" says nothing; "in month 60" does. Calendar years need no name."""
+    t = build_table(pd.DataFrame({"month": np.arange(120), "year": np.repeat(range(2010, 2020), 12)}))
+    assert t["month"].show(60.0) == "month 60"
+    assert t["year"].show(2015.0) == "2015"
+
+
+def test_lists_in_cells_are_also_groups_that_share_no_row():
+    """"Industry" and "Academia" overlap where both worked together, so neither can be compared
+    with the other. The whole cells can, whatever the order of the names in them."""
+    cells = (["Industry"] * 60 + ["Academia"] * 50 + ["Industry,Academia"] * 20
+             + ["Academia,Industry"] * 20 + ["Government"] * 30 + ["Industry,Government"] * 2)
+    rng = np.random.default_rng(0)
+    table = build_table(pd.DataFrame({"sector": rng.permutation(cells),
+                                      "y": rng.normal(size=len(cells))}))
+    labels, counts = np.unique(table.labels("sector").astype(str), return_counts=True)
+    assert dict(zip(labels, counts, strict=True)) == {
+        "Industry alone": 60, "Academia alone": 50, "Academia & Industry": 40, "Government": 30,
+        "None": 2}
+    rest = ["Academia alone", "Government"]
+    assert table.group("sector", ["Academia & Industry", "Industry alone"], rest).key == (
+        "sector = Industry")
+    alone = table.group("sector", ["Industry alone"], [*rest, "Academia & Industry"])
+    assert alone.key == "sector = Industry alone" and np.nansum(alone.values) == 60

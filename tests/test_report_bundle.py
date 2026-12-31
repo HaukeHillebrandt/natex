@@ -6,8 +6,13 @@ import numpy as np
 import pytest
 
 import natex
-from natex.report.bundle import ResultsBundle, ivw_pooled
-from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
+from natex.report.bundle import ResultsBundle
+from report_helpers import (
+    make_did_bundle,
+    make_other_winner_bundle,
+    make_rdd_bundle,
+    make_scan_payload_bundle,
+)
 
 # ---------------------------------------------------------------------------
 # session-scoped seeded runs shared across assertions (discover is the slow bit)
@@ -79,6 +84,16 @@ def test_issue_1_data_block_reports_input_rows_and_row_loss(rdd):
     assert d["n_rows_input"] == ds.n_rows_input
     assert d["n_rows"] == ds.n_rows_used
     assert d["row_loss"] == {}  # clean synthetic: nothing was dropped
+
+
+def test_the_data_block_describes_what_is_reported_and_not_the_first_guess(tmp_path):
+    """The run began with lottery and age, the report is about the grant."""
+    bundle, report, ds = make_other_winner_bundle(tmp_path)
+    d, best = bundle.results["data"], report.best()
+    assert (d["treatment"], d["forcing"], d["outcome"]) == ("grant", ["income"], "savings")
+    assert d["n_rows"] == best.n_rows_used == len(ds.df)
+    assert sorted(d["covariates"]) == ["age", "income", "lottery"]
+    assert (bundle.results["status"], bundle.results["reason"]) == (report.status, report.reason)
 
 
 def test_did_metadata(did):
@@ -274,39 +289,6 @@ def test_add_figure_manifest(tmp_path):
     assert len(bundle.results["figures"]) == 1
     bundle.save()
     assert ResultsBundle.load(tmp_path).results["figures"] == bundle.results["figures"]
-
-
-# ---------------------------------------------------------------------------
-# 6. ivw_pooled: presentational combiner, NaN never 0.0
-# ---------------------------------------------------------------------------
-
-
-def test_ivw_pooled_two_equal_weights():
-    p = ivw_pooled([1.0, 3.0], [1.0, 1.0])
-    assert p.tau == 2.0
-    assert p.se == pytest.approx(1 / np.sqrt(2))
-    assert p.ci == pytest.approx((2 - 1.96 / np.sqrt(2), 2 + 1.96 / np.sqrt(2)))
-    assert p.n_used == 2
-
-
-def test_ivw_pooled_drops_nonfinite():
-    p = ivw_pooled([1.0, np.nan], [1.0, 1.0])
-    assert p.n_used == 1
-    assert p.tau == 1.0
-
-
-def test_ivw_pooled_all_nan_stays_nan():
-    p = ivw_pooled([np.nan], [np.nan])
-    assert p.n_used == 0
-    assert np.isnan(p.tau)  # never 0.0
-    assert np.isnan(p.se)
-    assert np.isnan(p.ci[0]) and np.isnan(p.ci[1])
-
-
-def test_ivw_pooled_rejects_nonpositive_se():
-    p = ivw_pooled([1.0, 5.0], [1.0, 0.0])
-    assert p.n_used == 1
-    assert p.tau == 1.0
 
 
 # ---------------------------------------------------------------------------
