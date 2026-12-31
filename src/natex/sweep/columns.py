@@ -44,6 +44,7 @@ from natex.data.parse import (
     parse_numbers,
     plain_columns,
     start_dates,
+    with_columns,
     yes_no,
 )
 from natex.data.units import PER_CELL, find_panels, started
@@ -579,8 +580,8 @@ def build_table(
             add(Variable(f"{name} = {level}", name, "binary", ind, "level", level=level,
                          outcome=not coded))
 
-    dated = df.drop(columns=list(ignore)).assign(
-        **{v.source: v.values for v in table.of_kind("time")})
+    dated = with_columns(
+        df.drop(columns=list(ignore)), {v.source: v.values for v in table.of_kind("time")})
     clocks = joined_clocks(dated)
     for name, clock in clocks.items():
         add(Variable(name, name, "time", clock, "date"))
@@ -591,7 +592,7 @@ def build_table(
             for v in table.variables:
                 if v.source == part and v.kind == "time":
                     v.kind = "numeric"  # the month of the year comes round again
-    dated = dated.assign(**clocks, **{c: x for c, x in dates.items() if x is not None})
+    dated = with_columns(dated, clocks | {c: x for c, x in dates.items() if x is not None})
     starts = started(dated)
     for name, on in starts.items():
         add(Variable(name, name, "binary", on, "flag"))

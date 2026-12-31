@@ -17,7 +17,7 @@ from natex.data.parse import (
     read_value,
     typed_frame,
 )
-from natex.data.spec import Dataset
+from natex.data.spec import Dataset, DatasetSpec
 from natex.intake.analyst import IntakeReport, study
 from natex.intake.profiler import profile
 from natex.survey.applicability import resolve_applicability
@@ -613,6 +613,21 @@ def test_a_word_in_capitals_or_with_a_blank_is_the_same_word():
               "gene = AA", "gene = Aa", "gene = aa"}  # three genotypes
     assert levels == {c for c in out if " = " in c}
     assert levels == {v.key for v in build_table(df).variables if " = " in v.key}
+
+
+@pytest.mark.parametrize("role", ["treatment", "forcing"])
+def test_a_column_may_be_called_self(role):
+    """Surveys call it "self" whether somebody works for himself, 1 or 2. The table could not be
+    read: "DataFrame.assign() got multiple values for argument 'self'"."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"self": rng.integers(1, 3 if role == "treatment" else 30, 300),
+                       "score": rng.integers(0, 50, 300), "new": rng.integers(0, 2, 300)})
+    frame = typed_frame(df)[0]
+    build_table(df)
+    treatment, x = ("self", "score") if role == "treatment" else ("new", "self")
+    data = Dataset(frame, DatasetSpec(treatment=treatment, covariates=[], forcing=[x]))
+    drawn = data.spread_ties(rng).with_treatment(1.0 * (rng.random(300) < 0.5))
+    assert set(drawn.T) == {0, 1} and drawn.Z.shape == (300, 1)
 
 
 def test_growth_from_zero_is_a_gap():

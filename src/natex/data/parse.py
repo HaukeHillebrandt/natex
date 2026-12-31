@@ -13,7 +13,7 @@ import datetime
 import re
 import warnings
 from collections import Counter
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from numbers import Number
 
 import numpy as np
@@ -206,6 +206,14 @@ def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
                 cells = cells.map(str, na_action="ignore")
             out[name] = cells.infer_objects() if isinstance(s.dtype, pd.CategoricalDtype) else cells
     return out
+
+
+def with_columns(df: pd.DataFrame, columns: Mapping[str, np.ndarray]) -> pd.DataFrame:
+    """A copy with these columns. ``df.assign(**columns)`` cannot name one "self"."""
+    df = df.copy(deep=False)
+    for name, values in columns.items():
+        df[name] = values
+    return df
 
 
 def dates_to_decimal_years(d: pd.Series) -> np.ndarray:
@@ -1087,7 +1095,7 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             two_numbers[str(name)] = x  # 0 and 2004: never, and since 2004
     for name, clock in joined_clocks(out).items():
         out[name], read_as[name] = clock, "date"
-    starts = started(out.assign(**two_numbers, **dates))
+    starts = started(with_columns(out, two_numbers | dates))
     for name in start_dates(pd.DataFrame(dates).assign(**starts)):
         plain = pd.to_numeric(categories.pop(name), errors="coerce").max() == np.nanmax(dates[name])
         out[name], read_as[name] = dates[name], "number" if plain else "date"
