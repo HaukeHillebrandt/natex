@@ -258,9 +258,8 @@ def run_sc(
         return FamilyResult("sc", "inconclusive", "no column tells the time",
                             diagnostics=diagnostics)
     r, df = s.reading, df.assign(**s.reading.combined)
-    # two states, or mothers and others: nothing could be mixed
-    mixable = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
-    policies = [p for p in mixable if not p.trait] or mixable
+    # two states, or mothers and others: whatever happens to one of them, no mix can show it
+    policies = [p for p in r.policies if p.follows is None and df[p.unit].nunique() > 2]
     diagnostics |= {
         "time": s.time, "units": s.units, "columns": r.roles,
         "searched": {"policies": [p.name for p in policies], "outcomes": s.outcomes,
@@ -273,8 +272,8 @@ def run_sc(
             "build a comparison from"), diagnostics=diagnostics)
     if not policies and r.policies:
         return FamilyResult("sc", "inconclusive", (
-            f"{any_of([p.name for p in r.policies])} compares two groups only, and a mix needs "
-            "several without the policy"), diagnostics=diagnostics)
+            f"{any_of([p.name for p in r.policies])} divides the table in two groups, and a mix "
+            "needs several without the policy"), diagnostics=diagnostics)
     if not policies:
         return FamilyResult("sc", "needs_input", (
             "no column records which units took something up and when; name a treated unit and "

@@ -48,7 +48,7 @@ _CALENDAR = set("""january february march april may june july august september o
     december jan feb mar apr jun jul aug sep sept oct nov dec monday tuesday wednesday thursday
     friday saturday sunday mon tue tues wed thu thur thurs fri sat sun""".split())
 _BOOKKEEPING = {"error", "errors", "imputed", "interpolated", "outlier", "outliers"}
-_TREATED = ("treat", "expos", "interven", "reform", "program")
+_TREATED = ("treat", "expos", "interven", "reform", "program", "adopt", "particip")
 
 
 @dataclass(frozen=True)
@@ -981,6 +981,10 @@ def read_policies(
                              trait=c not in treated,
                              guessed=two_waves and c not in treated) and s in dates:
                 out.roles[s] = f"gives the date for {c}"
+    for i, p in enumerate(out.policies):  # "nj" says who has the law: two groups, not sixty shops
+        out.policies[i] = p if p.follows or p.guessed else replace(p, follows=next(
+            (c for c, x in fixed.items() if c not in {*treated, p.unit}
+             and _switch(np.nan_to_num(x, nan=-1).astype(int), t, p.on) is not None), None))
     if not panel:  # what new people answer says who they are, but it may also respond
         busy = {*named, *treated, *(c for c in out.roles if c not in {*fixed, *out.take_up})}
         for p in out.policies:

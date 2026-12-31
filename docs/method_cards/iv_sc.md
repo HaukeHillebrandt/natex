@@ -404,8 +404,8 @@ Here the mix must match the treated unit's *level* as well as its movements, as 
 ## Synthetic controls for a whole table (`natex survey`, family `sc`)
 
 The policies are read as in the [difference-in-differences family](suddds.md): who took up what,
-and when. If no column records one, a fixed group and the date of a change for everybody stand in
-for it (`east` and `after`). A user can also declare `treated_unit` and `t0`.
+and when. If no column records one, a column that says who was treated and the date of a change for
+everybody stand in for it (`treated` and `after`). A user can also declare `treated_unit` and `t0`.
 
 1. **One mix per treated unit.** Averaging several treated states into one series that starts
    with the first of them mixes dates and makes an unusually smooth series. Every treated unit

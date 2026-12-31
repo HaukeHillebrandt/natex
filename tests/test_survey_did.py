@@ -155,14 +155,42 @@ def test_two_waves_of_shops():
     assert "counting every shop as independent" in r.reason and "only two groups" in r.reason
 
 
-@pytest.mark.parametrize("waves", [2, 6])
-def test_what_else_happens_in_one_of_two_states_is_not_the_law(waves):
+def test_what_else_happens_in_one_of_two_states_is_not_the_law():
     """Without any effect every third such table was "credible", because the shops were counted
-    and not the states."""
+    and not the states. From four visits on, the gap between the states shows by itself how much
+    it moves without a law."""
     for seed in range(6):
-        r = run_family(_shops(np.random.default_rng(seed), waves=waves, effect=0.0, shock=2.0),
-                       "did", seed=seed)
+        d = _shops(np.random.default_rng(seed), effect=0.0, shock=2.0)
+        r = run_family(d, "did", seed=seed)
         assert r.status == "inconclusive" and "two groups" in r.reason, r.reason
+    p = [run_family(_shops(np.random.default_rng(seed), waves=6, effect=0.0, shock=2.0), "did",
+                    seed=seed).key_numbers["p_value"] for seed in range(20)]
+    assert np.mean(np.array(p) <= 0.05) <= 0.15  # counting shops: .75
+
+
+@pytest.mark.parametrize("columns", [["state", "law"], ["nj", "law"], ["nj", "after"]])
+def test_two_states_are_two_states_however_they_are_written(columns):
+    """A yes/no column for New Jersey made sixty decisions out of two."""
+    for waves in (2, 6):
+        d = _shops(np.random.default_rng(1), waves=waves)
+        d["nj"] = (d["state"] == "NJ").astype(int)
+        d["after"] = (d["wave"] >= 1992 + waves // 2).astype(int)
+        r = run_family(d[["shop", "wave", *columns, "staff"]], "did")
+        k = r.key_numbers
+        assert r.status == ("credible" if waves == 6 else "inconclusive"), r.reason
+        assert k["group"] == ("state = NJ" if "state" in columns else "nj = 1")
+        assert k["ci_low"] < 4.0 < k["ci_high"] and "counting every shop" in r.reason or waves == 6
+        assert any("only two values" in c for c in r.diagnostics["caveats"])
+
+
+def test_two_states_that_both_get_the_law_leave_nobody_to_compare_with_in_the_end():
+    """New Jersey first and Pennsylvania three visits later: the gap has no stable level."""
+    d = _shops(np.random.default_rng(1), waves=8)
+    late = (d["state"] == "PA") & (d["wave"] >= 1999)
+    r = run_family(d.assign(law=d["law"] | late, staff=d["staff"] + 4.0 * late), "did")
+    k = r.key_numbers
+    assert r.status == "inconclusive" and "only two groups" in r.reason, r.reason
+    assert np.isnan(k["p_value"]) and k["ci_low"] < 4.0 < k["ci_high"]
 
 
 def test_two_arms_are_not_two_places():

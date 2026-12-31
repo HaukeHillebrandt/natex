@@ -26,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 from natex.data.parse import clock_parts, decimal_year_to_date
 from natex.data.spec import Dataset, DatasetSpec
@@ -62,6 +63,7 @@ from natex.survey.families.common import (
     treatment_columns,
 )
 from natex.survey.registry import FAMILIES, DeclaredInputs, tells_time
+from natex.sweep import findings
 from natex.sweep.columns import ColumnTable, Variable, any_of, build_table
 from natex.sweep.designs import Job, Test, benjamini_hochberg, run_job
 from natex.sweep.did import AdoptionEffect, _gaps, adoption_effect
@@ -355,8 +357,8 @@ def separated(
             caveats.append(f"{p.name}: overlaps with {any_of(mixed)}, whose effect may be part "
                            "of it")
         if p.follows is not None:
-            caveats.append(f"{p.name} follows {p.follows}, which has only two values: anything "
-                           "else that changed in one of them at the same time would look the same")
+            caveats.append(f"{p.name}: {p.follows} has only two values, and anything else that "
+                           "changed in one of them at the same time would look the same")
         if p.shared is not None:
             column, n = p.shared
             own = int(np.isfinite(p.dates(pd.factorize(df[p.unit])[0], t)).sum())
@@ -608,7 +610,8 @@ def _pairs(
             changes, own_change, _ = _changes(ids, s.t, p.on, v.values)
             estimate, ci = _mean(changes[own_change]), (nan, nan)
         elif p.follows is not None:  # it counts shops, and only two states decided
-            e = replace(e, p_value=nan, placebo=np.array([]), reason="only two groups are compared")
+            e = _between_two_groups(e)
+            ci = e.ci
         span_t = (float(when[0]), float(when[-1]))
         test = Test("policy", s.time, v.key, "jump", own.key, p.unit, float(np.median(when)),
                     span_t, span_t, nan, e.p_value, e.p_value, nan, 0, int(np.isfinite(p.on).sum()),
@@ -619,21 +622,73 @@ def _pairs(
             estimate, ci = (estimate, ci) if told is None else (told.effect.estimate, told.effect.ci)
         out.append(Pair(**base | (dict(n_treated=e.n_treated, n_control=e.n_control)
                                   if e.reason is None else {}),
-                        outcome=v.source, kind="level", judged_by=f"other {p.unit} units",
+                        outcome=v.source, kind="level", judged_by=f"other {p.unit} units"
+                        if p.follows is None else "how much the gap moves in other periods",
                         **show_change(v, estimate, ci), p_value=e.p_value, reason=e.reason,
                         reachable_p=floor, test=test, rng=child, table=view, finding=told))
     return out
 
 
+def _between_two_groups(e: AdoptionEffect) -> AdoptionEffect:
+    """The same effect, but judged by how much the gap between the two groups moves from period
+    to period, before and after (a t-test, Donald and Lang 2007).
+
+    Whatever else happens to one of two states moves all of its shops, so the number of shops says
+    little. It takes four periods, and a group that never gets the policy; else there is no p-value.
+    """
+    k, gap, nan = e.path["event_time"], e.path["gap"], float("nan")
+    df, before = k.size - 2, k < 0
+    if df < 2 or not e.n_control:
+        return replace(e, p_value=nan, placebo=np.zeros(0), reason="only two groups are compared")
+    # before the start both sides set the common path, which hides part of the gap
+    sides = gap[before] * (1 + e.n_treated / e.n_control), gap[~before]
+    spread = sum(((x - x.mean()) ** 2).sum() for x in sides) / df
+    se = max(e.se, float(np.sqrt(spread * sum(1 / x.size for x in sides))))
+    half = stats.t.ppf(0.975, df) * se
+    p = 2 * stats.t.sf(abs(e.estimate) / se, df) if se > 0 else 0.0
+    drift = stats.linregress(k[before], sides[0]).pvalue if before.sum() > 2 else nan
+    return replace(e, se=se, ci=(e.estimate - half, e.estimate + half), placebo=np.zeros(0),
+                   p_value=max(e.p_value, float(p)),
+                   pretrend_p=float(np.maximum(e.pretrend_p, drift)))
+
+
+def _retell(table: ColumnTable, p: Pair) -> None:
+    """A finding of the sweep in the words of the policy, and in numbers of its two groups."""
+    f, v, two = p.finding, table[p.test.target], p.source.follows is not None
+    if p.test.design == "policy" and two:
+        e = f.evidence["adoption"] = _between_two_groups(f.evidence["adoption"])
+        f.effect = replace(f.effect, se=e.se, ci=e.ci)
+        judged = f"(p = {e.pretrend_p:.2g})"
+        again = {c.name: c for c in (findings._size(e.ci), findings._verdict(
+            "parallel before", e.pretrend_p, e.pretrend_p > ALPHA,
+            f"the gap between the two groups was not already drifting before {judged}",
+            f"the gap between the two groups was already drifting before {judged}",
+            "too few earlier periods to check the trend"))}
+        f.checks = [again.get(c.name, c) for c in f.checks if c.name != "placebo assignments"]
+    if p.test.design == "policy" and (two or p.policy == UNRECORDED):
+        f.headline, f.sentence = _told_by_date(table, v, f.effect, p.source, vars(p))
+    elif p.test.design == "did":
+        f.headline = f.headline.replace(p.test.group, p.group)
+        f.sentence = _starts(table, p.source, vars(p)) + f.sentence.replace(p.test.group, p.group)
+
+
+def _starts(table: ColumnTable, p: Policy, who: dict) -> str:
+    """"Law switches on in state = NJ (1993). ", if a column says so."""
+    if p.trait or p.guessed or who["policy"] == UNRECORDED:
+        return ""
+    what, turns = policy_words(table[p.name])
+    return f"{capitalized(what)} {turns} in {who['group']} ({who['date']}). "
+
+
 def _told_by_date(
-    table: ColumnTable, v: Variable, e: Effect, group: str, date: str
+    table: ColumnTable, v: Variable, e: Effect, p: Policy, who: dict
 ) -> tuple[str, str]:
-    """Headline and sentence for a group that did not switch anything on."""
-    size, interval = _change(v, e)
+    """Headline and sentence for a group and a date, with or without a policy."""
+    (size, interval), group, date = _change(v, e), who["group"], who["date"]
     return (f"A {'rise' if e.estimate > 0 else 'fall'} in {_the(v, table.rows_are)} in {group} "
             f"from {date} on",
-            f"From {date} on, {_average(v, table.rows_are)} is {size} in {group} than the change "
-            f"elsewhere implies (95% interval {interval}).")
+            f"{_starts(table, p, who)}From {date} on, {_average(v, table.rows_are)} is {size} in "
+            f"{group} than the change elsewhere implies (95% interval {interval}).")
 
 
 def _at_face_value(
@@ -652,10 +707,7 @@ def _at_face_value(
             return None
         few = ("two", "three", "four")[e.n_treated + e.n_control - 2]
     effect = Effect(e.estimate, e.se, e.ci, float("nan"), float("nan"))
-    headline, sentence = _told_by_date(table, v, effect, who["group"], who["date"])
-    if not (p.trait or p.guessed):
-        what, turns = policy_words(table[p.name])
-        sentence = f"{capitalized(what)} {turns} in {who['group']} ({who['date']}). {sentence}"
+    headline, sentence = _told_by_date(table, v, effect, p, who)
     return Finding(
         test, effect,
         [Check("other groups", None, f"only {few} groups are compared: whatever else changed in "
@@ -849,11 +901,10 @@ def _look_closely(table: ColumnTable, df: pd.DataFrame, s: Setting, pairs: list[
     for p in moved or tested[:CLOSEST]:
         if p.finding is None:
             p.finding = examine(p.table or table, p.test, p.rng)
+            if p.source is not None:
+                _retell(table, p)
             if p.test.design == "policy":
                 p.finding.checks.append(_drift(p.finding))
-                if p.policy == UNRECORDED:
-                    p.finding.headline, p.finding.sentence = _told_by_date(
-                        table, table[p.test.target], p.finding.effect, p.group, p.date)
             if p.source is not None and p.source.shared is not None:
                 p.finding.checks.append(_same_group(p.table or table, df, s, p))
         if not np.isfinite(p.effect):
@@ -1069,6 +1120,8 @@ def _verdict(
             f"{about}no group's outcome left the path of the others ({p} at best)")
     lead = f"{best.policy} starts in {best.n_treated} of {best.n_treated + best.n_control} units"
     lead += f" ({best.unit}, {best.date})"
+    if best.source.follows is not None:
+        lead = f"{best.policy} starts in {best.group} ({best.date})"
     if all(q.reachable_p > ALPHA for q in policies if np.isfinite(q.p_value)):
         return "inconclusive", (
             f"{lead}: with so few units and {tried}, chance alone reaches "

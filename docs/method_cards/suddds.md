@@ -376,7 +376,8 @@ state or village is searched instead), unless the column is declared as the trea
   times as much as the others were "significant" at 5% in .46, .27 and .15 of the tables without
   an effect (1, 3 and 8 of 26 units); now it is .10, .03 and .05. With so few units that chance
   alone cannot reach 5%, or with only two groups behind the policy, the gap between them has to
-  jump by more than it usually moves in other periods (ten periods or more).
+  jump by more than it usually moves in other periods (from ten periods on by a search over the
+  whole curve, and for two groups from four periods on by a t-test).
 * **Correction**: Benjamini-Hochberg over all pairs of policy and outcome. A tax reform for
   everybody turns every trait into a candidate ("women since the reform", "the married since the
   reform"). Those are corrected on their own, or a policy that the table records would be lost
@@ -406,12 +407,17 @@ answers each: passed, failed, not computable.
 | null | tested, and a check speaks against it, or a finished search without a find |
 | inconclusive | too few units for any p-value below .05, only two groups, a change for everybody, or a gap between two waves with nothing that says anybody was treated |
 
-Two groups in fewer than ten periods (houses near an incinerator, injury benefits, shops in New
-Jersey and Pennsylvania) give the textbook number with the interval that single rows or shops
-imply, and "inconclusive": whatever else happened to one of two groups looks the same, however many
-shops there are. Counting the shops made .23 of the tables without an effect credible when a state
-moved from visit to visit by .3 of what a single shop does, and .43 at .6. A column that only says
-who was treated ("drug", "placebo") names no places: then every patient counts.
+**Two groups.** Sixty shops in New Jersey and Pennsylvania are two decisions, not sixty: whatever
+else happened to one of two states moved all of its shops. It does not matter whether the state is
+written as text or as a yes/no column (`nj`, `urban`). In two or three periods the family gives the
+textbook number with the interval that single shops or rows imply, and "inconclusive". From four
+periods on, the gap between the two groups is judged by how much it moves from period to period,
+before and after (a t-test with two degrees of freedom fewer than periods; Donald and Lang 2007).
+Counting the shops made .23 of the tables without an effect credible when a state moved from visit
+to visit by .3 of what a single shop does, and .43 at .6. Now p is ≤ .05 in none of 90 such tables
+with four visits and in .03 to .07 with eight (40 each). An effect of 1.5 times a shop's own noise
+is found in 14 of 30 and 36 of 40. A column that only says who was treated (`treated`, "drug",
+"placebo", or the declared treatment) names no places: then every patient counts.
 
 ### 4. Without any recorded policy
 
