@@ -3,8 +3,9 @@
 Experiments (`natex sweep --assigned`), in six kinds of tables that are hard for a plain t-test:
 very few pairs, whole villages with one setting, rare events, very skewed amounts, and sites with
 unequal shares of treated rows. Rules that are in force for a while, in three kinds of panels. The
-search for units that change together, in five (a quarter of the tables: it is slower). And feasts
-whose date moves, in three kinds of dated rows.
+search for units that change together, in five (a quarter of the tables: it is slower). Feasts
+whose date moves, in three kinds of dated rows. And amounts that units change in steps, in five kinds
+of panels.
 Usage: uv run python benchmarks/run_test_calibration.py [tables per kind, default 2000]
 """
 
@@ -14,6 +15,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from natex.sweep.did import adoption_effect
+from natex.sweep.dose import dose_effect
 from natex.sweep.feasts import FEASTS, around, calendars
 from natex.sweep.subset import subset_break
 from natex.sweep.trial import compare
@@ -24,8 +26,10 @@ TOGETHER = ("units, independent years", "units, years that carry on", "units, ra
             "units, three noisy years", "units, each with a jump at its own date")
 MOONS = ("a feast, one row in two days", "a feast, rows that come in lots",
          "a feast, ever more rows")
+STEPS = ("an amount, independent years", "an amount, years that carry on",
+         "an amount, trends of their own", "an amount, 10 units", "an amount, all steps at one date")
 CASES = ("6 pairs", "15 pairs", "12 villages of 30", "rare events (1%)",
-         "very skewed, 15 of 60", "3 sites, unequal shares", *RULES, *TOGETHER, *MOONS)
+         "very skewed, 15 of 60", "3 sites, unequal shares", *RULES, *TOGETHER, *MOONS, *STEPS)
 
 
 def for_a_while(case: str, rng: np.random.Generator) -> float:
@@ -79,8 +83,31 @@ def feast(case: str, rng: np.random.Generator) -> float:
     return around(rows, when).p_value
 
 
+def in_steps(case: str, rng: np.random.Generator) -> float:
+    """15 to 50 units in 8 to 30 periods. About half of them change an amount, by one to six halves,
+    mostly upwards, and a third of those do so again."""
+    units = 10 if case == STEPS[3] else int(rng.integers(15, 51))
+    periods = int(rng.integers(8, 31))
+    y = rng.normal(size=(units, periods))
+    if case in STEPS[1:3]:
+        for t in range(1, periods):
+            y[:, t] = 0.8 * y[:, t - 1] + 0.6 * y[:, t]
+    if case == STEPS[2]:
+        y += rng.normal(0, 0.1, (units, 1)) * np.arange(periods)
+    y += rng.normal(0, 3, (units, 1)) + rng.normal(0, 0.5, (1, periods)).cumsum()
+    amount = np.repeat(rng.choice(np.arange(4, 9), (units, 1)), periods, axis=1).astype(float)
+    date = int(rng.integers(3, periods - 2))
+    for i in range(max(3, int(rng.integers(units // 3, 2 * units // 3)))):
+        for _ in range(1 + (case != STEPS[4] and rng.random() < 1 / 3)):
+            start = date if case == STEPS[4] else int(rng.integers(3, periods - 1))
+            amount[i, start:] += rng.choice([-1, 1, 1, 1]) * rng.integers(1, 7) / 2
+    unit, period = np.indices(y.shape)
+    return dose_effect(*(x.ravel() for x in (unit, period, amount, y)), rng).p_value
+
+
 def p_value(case: str, rng: np.random.Generator) -> float:
-    for cases, test in ((RULES, for_a_while), (TOGETHER, together), (MOONS, feast)):
+    for cases, test in ((RULES, for_a_while), (TOGETHER, together), (MOONS, feast),
+                        (STEPS, in_steps)):
         if case in cases:
             return test(case, rng)
     block = cluster = None
