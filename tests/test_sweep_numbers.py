@@ -7,8 +7,9 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Test as Question
-from natex.sweep.did import adoption_effect
+from natex.sweep.did import GroupSeries, adoption_effect, gap_effect
 from natex.sweep.findings import examine
+from natex.sweep.local import leave_one_out, local_fit, spread
 from natex.sweep.runner import sweep
 
 
@@ -430,3 +431,49 @@ def test_a_lot_whose_outcome_varies_in_one_school_only():
     checks = {c.name: c for c in examine(table, t, np.random.default_rng(0)).checks}
     assert checks["no single group"].passed is False
     assert checks["no single group"].detail == "mostly gone without school = c"
+
+
+# ---------------------------------------------------------------------------------------
+# intervals that one period decides
+# ---------------------------------------------------------------------------------------
+
+
+def _steps(rho, n, late, tables, seed=0, step=2.0):
+    """Series with AR(1) noise of variance one, and a step ``late`` of the way through."""
+    e = np.random.default_rng(seed).normal(size=(tables, n))
+    for j in range(1, n):
+        e[:, j] = rho * e[:, j - 1] + np.sqrt(1 - rho**2) * e[:, j]
+    t = np.arange(n, dtype=float)
+    return t, float(int(n * late)), e + step * (t >= int(n * late))
+
+
+@pytest.mark.parametrize("rho", [0.0, 0.6, 0.95])
+def test_the_size_of_a_step_is_as_certain_as_it_is_said_to_be(rho):
+    """If the noise hardly changes from one period to the next, the period of the step alone tells
+    its size. That period fits its own line, so its residual is next to nothing. It was taken for
+    a sign of certainty: intervals of 95% missed one step in three."""
+    hit, wide = {"its": [], "did": []}, []
+    for late in (0.5, 0.8):
+        t, c, series = _steps(rho, 30, late, 150)
+        many = np.full(t.size, 10.0)
+        for y in series:
+            low, high = local_fit(t, y, c, "jump", weight=many, rho=rho).ci
+            hit["its"].append(low <= 2 <= high)
+            wide.append(high - low)
+            gap = GroupSeries(t, t, t, y, 0 * y, many, many)
+            low, high = gap_effect(gap, c, "jump", rho=rho, drift=False).ci
+            hit["did"].append(low <= 2 <= high)
+    assert all(np.mean(h) >= 0.9 for h in hit.values()), {k: np.mean(h) for k, h in hit.items()}
+    if rho == 0.95:  # and not by being endless: the step is six standard deviations of a change
+        assert np.median(wide) < 2.5
+
+
+def test_a_period_that_decides_alone_takes_its_noise_from_the_others():
+    """The jump is one row of the design. Its residual is exactly zero, 0 / 0 for a jackknife."""
+    y = np.random.default_rng(1).normal(size=40)
+    X = np.c_[np.ones(40), np.arange(40) == 25]
+    beta, change, dof = leave_one_out(X, y[:, None], np.ones(40))
+    se = np.sqrt(spread(change[:, :, 0])[1, 1])
+    others = np.delete(y, 25)
+    assert beta[1, 0] == pytest.approx(y[25] - others.mean())
+    assert se == pytest.approx(others.std(ddof=1), rel=0.05) and dof == 38

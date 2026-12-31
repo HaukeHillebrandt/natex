@@ -124,6 +124,11 @@ def leave_one_out(
     With 14 rows on one side of a cutoff and 600 on the other, the error of a jump is that of
     the 14. So the side with fewer observations gives the degrees of freedom. ``least`` holds
     the errors that averages have at least (see ``_at_least``).
+
+    Without ``u`` the rows are the periods of a series. If its noise hardly changes from one to
+    the next, the period of a break decides nearly alone how large the break is. Then its own
+    residual is next to zero, which is no sign of certainty. So the more a period decides alone,
+    the more its error is at least that of all the others.
     """
     n, p = X.shape
     Xw = X * w[:, None]
@@ -147,7 +152,9 @@ def leave_one_out(
             return leave_one_out(
                 X[first], X[first] @ beta + mean, w[first] * size, u[first], least=least)
     pull = Xw @ inverse
-    own = np.clip(1.0 - np.einsum("ij,ij->i", pull, X), 0.05, None)[:, None]
+    alone = np.clip(np.einsum("ij,ij->i", pull, X), 0.0, 1.0)[:, None]  # 1: nobody else decides
+    own = np.maximum(1.0 - alone, 0.05)  # an average can be met exactly: ``least`` is its error
+    usual = np.sqrt((rest**2).sum(axis=0) / (n - p))
     if shares:
         share = X @ beta
         for side in sides:
@@ -156,6 +163,8 @@ def leave_one_out(
             share[side] = np.clip(share[side], edge, 1.0 - edge)
         rest = np.sqrt(share * (1.0 - share) * own)
     rest = rest * np.sqrt(larger) / own
+    if u is None:
+        rest = np.where(rest < 0, -1.0, 1.0) * np.maximum(np.abs(rest), alone * usual)
     if least is not None:
         for side in sides:
             rest[side] = _at_least(rest[side], least[side], w[side])
