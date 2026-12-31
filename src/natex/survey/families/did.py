@@ -93,6 +93,7 @@ class Setting:
     time: str
     t: np.ndarray  # period of every row
     units: list[str]  # columns that can take a policy up, coarsest first
+    places: list[str]  # those the table names: states and firms, not an age that decides a trait
     reading: Reading
     outcomes: list[str]
 
@@ -224,12 +225,13 @@ def read_setting(
     for time in _clocks(df, intake, declared):
         t = periods_of(df[time].to_numpy(dtype=float))
         units = unit_columns(df, t, _names(df, intake, declared, time))
+        places = list(units)
         if not any(df[u].nunique() > 2 and followed(pd.factorize(df[u])[0], t) for u in units):
             # nobody is followed: people are also told apart by what they answer
             units += [c for c in unit_columns(df, t, [c for c in flags if c != time])
                       if c not in units]
         if best is None or (units and not best.units):
-            best = Setting(time, t, units, Reading(), [])
+            best = Setting(time, t, units, places, Reading(), [])
     if best is None:
         return None
     taken = {best.time, *best.units} - set(flags) | set(declared.outcomes) | {best.time}
@@ -375,7 +377,8 @@ def who_and_when(df: pd.DataFrame, s: Setting, p: Policy, dates: pd.Series) -> d
     first = dates.to_numpy(dtype=float)
     treated = np.isfinite(first)
     when = np.unique(first[treated])
-    group = group_name(p.unit, unit_names(df, p.unit)[dates.index[treated]])
+    who = pd.factorize(df[p.unit])[1][dates.index[treated]]
+    group = group_name(p.unit, sorted(who, key=lambda v: (isinstance(v, str), v)))
     if p.follows is not None:  # shorter, and the reason to be careful
         group = group_name(p.follows, [df[p.follows][p.on == 1].iloc[0]])
     return dict(policy=p.name, group=group, unit=p.unit,
@@ -395,7 +398,7 @@ def _unit_to_search(df: pd.DataFrame, s: Setting) -> str | None:
     qualifies when it holds several rows per period (a state and its people) or when there
     are few enough of it to be listed by name.
     """
-    for u in sorted(s.units, key=lambda u: -df[u].nunique()):
+    for u in sorted(s.places or s.units, key=lambda u: -df[u].nunique()):
         if (df[u].nunique() <= MAX_LISTED
                 or (df.groupby([df[u], s.t]).size() > 1).mean() > 0.5):
             return u
@@ -416,11 +419,13 @@ def _searched_policies(
     columns, caveats = s.reading.take_up if s.units else [], []
     unit = _unit_to_search(df, s) if columns else None
     if columns and unit is None:
-        unit = max(s.units, key=lambda u: df[u].nunique())
+        unit = max(s.places or s.units, key=lambda u: df[u].nunique())
         if declared.treatment not in columns:
             caveats.append(f"{any_of(columns)} goes on and off in single values of {unit}: their "
                            "own decision, so no treated group was searched for")
             columns = []
+    attributes = fixed_attributes(df, unit, [c for c in s.units if c != unit]) if columns else []
+    columns = [c for c in columns if c not in attributes]  # nobody ever changes there
     not_scanned, columns = columns[MAX_SCANS:], columns[:MAX_SCANS]
     if not columns:
         return [], [], caveats
@@ -433,7 +438,6 @@ def _searched_policies(
     if not_scanned:
         caveats.append(f"take-up was searched in the first {MAX_SCANS} columns only, not in "
                        f"{', '.join(not_scanned)}")
-    attributes = fixed_attributes(df, unit, [c for c in s.units if c != unit])
     scans, found = [], {}
     for column in columns:
         frame = df[[*attributes, unit, column]].assign(**{s.time: s.t})

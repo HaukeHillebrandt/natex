@@ -175,7 +175,8 @@ is the number the survey reported originally: the debiasing model alone, whateve
 
 **When it stays silent.** One cutoff in one column is one place, so a table with a single running
 variable needs three cutoffs. A second column that by chance jumps at the cutoff as well (5% of
-them) cannot be used either. Below 600 to 1,000 rows three places are rarely clear.
+them) cannot be used either. And three places have to be clear: a jump of 0.86 in the share treated
+is from about 600 rows on (93% of tables), one of 0.25 to 0.4 not even with 1,500.
 
 `natex debias` runs with a fixed number of candidates per half (`--m-prime`) unless `--q-null` is
 given. It leaves out places where a covariate jumps too, keeps those with a weak jump of the

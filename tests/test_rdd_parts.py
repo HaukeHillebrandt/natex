@@ -13,7 +13,7 @@ from natex.rdd.search import _surface, corrected, search_across, search_along
 from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
-from natex.validate.density import countable, row_jump
+from natex.validate.density import countable, heaps, row_jump
 from natex.validate.placebo import covariate_jump, perfect_split
 
 
@@ -160,6 +160,33 @@ def test_firms_that_get_over_the_cutoff_in_some_years_are_noticed(firms, years, 
         size[pushed] *= -rng.random(int(pushed.sum()))
         noticed += row_jump(size, 0.0, rng, firm, replicas=99).passed is False
     assert accused <= 3 and noticed >= 17
+
+
+def test_a_long_tail_does_not_blur_the_count_at_the_cutoff():
+    """A few incomes of a million stretched the bins until 30,000 lay in the fifth of them."""
+    accused = noticed = 0
+    for rng, _ in draws(1, 20):
+        x = np.exp(rng.normal(10.3, 1.3, 4000)).round()
+        accused += row_jump(x, 30_000.0, rng, replicas=99).passed is False
+        x[(x < 30_000) & (x > 25_000) & (rng.random(4000) < 0.5)] += 5000
+        noticed += row_jump(x, 30_000.0, rng, replicas=99).passed is False
+    assert accused <= 2 and noticed >= 18
+
+
+def test_guessed_values_are_told_from_skewed_ones():
+    """Guesses pile up at round numbers: at each of them lie more rows than next to it. Rows
+    that become rarer and rarer, or pile up at zero alone, are no guesses."""
+    rng = np.random.default_rng(0)
+    points, dollars = rng.uniform(0, 30, 1000), np.exp(rng.normal(10.8, 0.6, 5000))
+    guess = rng.random(5000) < 0.4
+    assert heaps(np.where(guess[:1000], 5 * np.round(points / 5), np.round(points))) == 5
+    assert heaps(np.where(guess, 1000 * np.round(dollars / 1000), np.round(dollars))) == 1000
+    age = rng.uniform(20, 80, 1000)
+    assert heaps(np.where(guess[:1000], 10 * np.round(age / 10), np.floor(age))) == 10
+    for honest in (np.floor(rng.exponential(10, 5000)), np.where(guess, 0, np.floor(points[0] + 60
+                   * rng.random(5000))), np.floor(age) + 0.5, np.where(guess[:1000], 65,
+                   np.floor(age)), np.round(dollars), points):
+        assert heaps(honest) is None
 
 
 def test_too_few_rows_to_count_are_no_pass():

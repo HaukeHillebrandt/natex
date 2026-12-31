@@ -24,6 +24,7 @@ ALPHA = 0.05
 MATERIAL = 1.25  # a smaller imbalance than this does not disqualify a cutoff
 SIZEABLE = 2.0  # a check that cannot rule out this imbalance has not shown anything
 EMPTY = 2 * np.sqrt(3 / 8)  # the transformed count of an empty bin
+REACH = 3  # rows count up to this many times the distance from the cutoff to the nearer end
 
 
 @dataclass(frozen=True)
@@ -60,23 +61,36 @@ def lattice_step(x: np.ndarray) -> float | None:
         return None
     step = float(np.min(np.diff(v)))
     k = (v - v[0]) / step
-    return step if k[-1] < 1e5 and np.allclose(k, np.round(k), atol=1e-6) else None
+    return step if k[-1] < 1e9 and _whole(k) else None
+
+
+def _whole(k: np.ndarray) -> bool:
+    return np.allclose(k, np.round(k), rtol=0, atol=0.01)
 
 
 def heaps(x: np.ndarray) -> float | None:
-    """Distance between the round numbers that attract rows (10 for guessed ages), else None."""
+    """Distance between the round numbers that attract rows (10 for guessed ages), else None.
+
+    More rows lie at such numbers than next to them, also when the tallest pile is left out: a
+    pile at zero or at the age of retirement is no guess.
+    """
     step = lattice_step(x)
-    if step is None:
+    if step is None or not _whole(x / step):
         return None
-    k = np.round(x / step).astype(np.int64)
+    k = np.round(x / step)
     best = 1
     for period in (2, 5, 10, 20, 25, 50, 100, 1000):
-        if np.ptp(k) < 8 * period:
+        apart = best if period % best == 0 else 1
+        # the round number at which a row lies, just above which it lies, just below which
+        at, above, below = (v[(v % period == 0) & (v - apart >= k.min()) & (v + apart <= k.max())]
+                            for v in (k, k - apart, k + apart))
+        numbers, rows = np.unique(at, return_counts=True)
+        if numbers.size < 4:
             break
-        expected = np.mean(k % best == 0) * best / period if period % best == 0 else 1 / period
-        share = np.mean(k % period == 0)
-        spread = np.sqrt(max(expected * (1 - expected) / k.size, 1e-12))
-        if share > 1.2 * expected and share - expected > 4 * spread:
+        tallest = numbers[rows.argmax()]
+        here = (at != tallest).sum()
+        beside = ((above != tallest).sum() + (below != tallest).sum()) / 2
+        if here > 1.2 * beside and here - beside > 4 * np.sqrt(here + beside / 2):
             best = period
     return best * step if best > 1 else None
 
@@ -228,6 +242,9 @@ def row_jump(
     else:
         ok = np.isfinite(x) & (unit >= 0)
         x, unit = _stretches(x[ok], c), unit[ok]
+    low, high = np.quantile(x, [0.01, 0.99]) if x.size else (c, c)
+    near = np.abs(x - c) <= REACH * min(c - low, high - c)  # a long tail tells nothing about c
+    x, unit = x[near], None if unit is None else unit[near]
     few = RowJump(*[float("nan")] * 4, "too few rows or distinct values to count them")
     if x.size < 50 or np.unique(x).size < 8:
         return few

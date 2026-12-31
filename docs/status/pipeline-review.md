@@ -78,9 +78,9 @@ of 21 (4.6 per 100,000; published 4.5). See [benchmarks](../../benchmarks/README
 ## What it cannot do
 
 - **Say why.** Most sharp patterns in real tables come from how the data were made: a
-  definition changed, a form offers round numbers, one source ends and another begins. An
-  unexplained jump is therefore never graded "strong", and neither is anything that rests on
-  one series over time.
+  definition changed, a form offers round numbers, one source ends and another begins. A
+  jump along a measured variable that nothing in the table explains is therefore never graded
+  "strong", and neither is anything that rests on one series over time.
 - **See a randomised trial.** Nothing in a table says that a coin was flipped. Two groups
   that differ are not evidence, and natex does not report them as such.
 - **Name an instrument.** That a lottery moves income only through insurance is knowledge,
