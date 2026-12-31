@@ -35,8 +35,9 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
+import pandas as pd
 
-from natex.data.parse import even_dates, name_words
+from natex.data.parse import dates_to_decimal_years, even_dates, name_words
 from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
     LR_CRIT_95,
@@ -812,14 +813,34 @@ def _many(table: ColumnTable) -> list[str]:
 # ---------------------------------------------------------------------------------------
 
 
+def _first_days(x: np.ndarray, months: int) -> np.ndarray:
+    """Where the months, quarters or years of the decimal years ``x`` begin.
+
+    1 September is 0.6658 of a year and not two thirds of it: counted by twelfths, its rows are
+    those of August. Only a table that writes its months as 2005.083 or 2005.17 means twelfths."""
+    k = np.arange(12 * int(np.floor(x.min())), 12 * int(np.floor(x.max())) + 13, months)
+    seen = np.unique(x)
+    early = np.round(12 * seen) / 12 - seen
+    if np.abs(early).max() < 0.0034:  # two digits after the point
+        begin, slack = k / 12, max(float(early.max()), 0.0)
+    else:
+        begin = dates_to_decimal_years(pd.Series((k - 12 * 1970).astype("datetime64[M]")))
+        slack = 0.0
+    begin = begin - slack - 1e-6  # half a minute
+    lo, hi = np.searchsorted(begin, (seen[0], seen[-1]), side="right")
+    return begin[lo - 1: hi + 1]
+
+
 def count_grid(x: np.ndarray, timed: bool) -> np.ndarray:
-    """Equal-width bin edges for counting rows (months, quarters or years for dates)."""
+    """Bin edges for counting rows, of equal width (for dates: whole months, quarters, years)."""
     if timed:
         span = float(np.ptp(x))
         if np.all(x == np.round(x)):
             width, start = max(1.0, np.ceil(span / MAX_BINS)), float(x.min())
         else:
             width = next((w for w in (1 / 12, 0.25, 0.5) if span / w <= MAX_BINS), 1.0)
+            if 1000 <= x.min() and x.max() < 2300:
+                return _first_days(x, round(12 * width))
             start = float(np.floor(x.min() / width) * width)
         return start + width * np.arange(int(np.ceil((x.max() - start) / width + 1e-9)) + 1)
     lo, q1, q3, hi = np.quantile(x, [0.01, 0.25, 0.75, 0.99])
@@ -836,20 +857,25 @@ def count_grid(x: np.ndarray, timed: bool) -> np.ndarray:
     return np.linspace(lo, hi, bins + 1)
 
 
-def _align(edges: np.ndarray, at: float | None) -> np.ndarray:
-    """Shift the grid so that a cutoff known in advance is an edge."""
-    if at is None or not edges[0] < at < edges[-1]:
+def _align(edges: np.ndarray, at: float | None, timed: bool = False) -> np.ndarray:
+    """Shift the grid so that a cutoff known in advance is an edge. The first of a month is one
+    already, up to a few hours."""
+    if at is None or not edges[0] < at < edges[-1] or timed and _is_edge(edges, at):
         return edges
     near = edges[np.argmin(np.abs(edges - at))]
     return edges + (at - near)
+
+
+def _is_edge(edges: np.ndarray, at: float) -> bool:
+    return bool(np.abs(edges - at).min() <= 0.01 * (edges[1] - edges[0]))
 
 
 def count_edges(x: np.ndarray, timed: bool, at: float | None = None,
                 end: float | None = None) -> np.ndarray:
     """The steps in which rows are counted; a cutoff known in advance lies between two of them,
     and a stretch of time that is known in advance is made of whole steps."""
-    edges = _align(count_grid(x, timed), at)
-    if end is not None:
+    edges = _align(count_grid(x, timed), at, timed)
+    if end is not None and not (_is_edge(edges, at) and _is_edge(edges, end)):
         step = (end - at) / max(1, round((end - at) / (edges[1] - edges[0])))
         before, after = (min(int((side + 1e-9) / step), MAX_BINS // 2)
                          for side in (at - edges[0], edges[-1] - at))
@@ -859,12 +885,14 @@ def count_edges(x: np.ndarray, timed: bool, at: float | None = None,
 
 def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
            unit: np.ndarray | None = None) -> np.ndarray:
-    """Rows per bin on a variance-stabilised scale (roughly normal with variance one).
+    """Rows per bin on a variance-stabilised scale (roughly normal with variance one). February is
+    short: it counts as many rows as it would have in a month of usual length.
 
     With ``unit``, how many different units a bin has seen."""
     x, unit = (x, unit) if keep is None else (x[keep], None if unit is None else unit[keep])
     if unit is None:
-        c = np.histogram(x, edges)[0]
+        c, width = np.histogram(x, edges)[0], np.diff(edges)
+        c = c * width.mean() / width if np.ptp(width) > 1e-6 * width.mean() else c
     else:
         inside = np.isfinite(x) & (x >= edges[0]) & (x <= edges[-1])
         at = np.minimum(np.searchsorted(edges, x[inside], side="right") - 1, edges.size - 2)
@@ -1129,6 +1157,8 @@ def count_tests(
         return [_record(job, key, untestable(k, why, x.size)) for key in job.targets
                 for k in asked]
     edges = count_edges(x, timed, job.at, job.end)
+    at, end = (c if c is None or not (timed and _is_edge(edges, c)) else
+               float(edges[np.argmin(np.abs(edges - c))]) for c in (job.at, job.end))
     n = np.histogram(x, edges)[0]
     # a density is a bell, not a trend: it needs a flexible background even over few values
     # rows that hang together lie together: neighbouring bins are not independent then
@@ -1136,8 +1166,9 @@ def count_tests(
     grid = BreakScanner(edges[:-1] + np.diff(edges) / 2, edges[:-1], np.ones(edges.size - 1),
                         end=edges[1:], serial=clumped, kinds=kinds, min_side=5, min_bins=5,
                         counted=True,
-                        per_df=6 if timed else 3, at=None if job.ends else job.at)
-    made, own = Scanners(job.ends), rng.spawn(1)[0] if SPELL in asked else None
+                        per_df=6 if timed else 3, at=at if end is None else None)
+    made = Scanners(None if end is None else (at, end))
+    own = rng.spawn(1)[0] if SPELL in asked else None
     out, known = [], np.isfinite(table[job.running].values)
     unit = table.repeated(job.running)
     unit = None if unit is None else unit[known]

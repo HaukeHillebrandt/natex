@@ -4,18 +4,22 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table
+from natex.data.parse import dates_to_decimal_years
+from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import (
     ROWS,
     Job,
     benjamini_hochberg,
+    count_edges,
     count_grid,
+    count_of,
     counts,
     plan,
     relations,
     run_job,
     values_once,
 )
+from natex.sweep.findings import step_name
 
 
 def _run(table, jobs, seed=0, replicas=199):
@@ -444,3 +448,63 @@ def test_the_classes_of_a_variable_are_no_rule_of_it(classes):
     rel = relations(build_table(df))
     assert {b for a, b in rel.rules if a == "age"} == {"fare"}
     assert ("age", "band") in rel.same and ("band", "age") not in rel.same
+
+
+@pytest.mark.parametrize("every", ["D", "MS"])
+def test_a_row_counts_for_the_month_of_its_date(every):
+    """1 September is 0.6658 of a year and not two thirds of it: it must not count for August."""
+    days = pd.Series(pd.date_range("2003-01-01", "2008-12-31", freq=every))
+    x = dates_to_decimal_years(days)
+    edges = count_grid(x, True)
+    month = np.searchsorted(edges, x, side="right") - 1
+    number = (12 * days.dt.year + days.dt.month).to_numpy()
+    np.testing.assert_array_equal(month, number - number[0])
+    v = Variable("date", "date", "time", x, "date")
+    assert v.show(edges[32]) == "Sep 2005" and v.show(edges[25]) == "Feb 2005"
+    assert step_name(edges[1] - edges[0], v) == "month" == step_name(edges[2] - edges[1], v)
+
+
+@pytest.mark.parametrize("digits", [2, 3, 9])
+def test_months_written_as_a_part_of_the_year_count_for_themselves(digits):
+    x = np.round(2003 + np.arange(72) / 12, digits)  # 2005.083 is February
+    month = np.searchsorted(count_grid(x, True), x, side="right") - 1
+    np.testing.assert_array_equal(month, np.arange(72))
+
+
+def test_a_date_with_the_time_of_day_counts_for_its_month():
+    seconds = np.random.default_rng(0).integers(0, 6 * 365 * 86400, 4000)
+    when = pd.Series(pd.Timestamp("2003-01-01") + pd.to_timedelta(seconds, unit="s"))
+    x = dates_to_decimal_years(when) + (when.dt.hour / 24 / 365.25).to_numpy()
+    month = np.searchsorted(count_grid(x, True), x, side="right") - 1
+    number = (12 * when.dt.year + when.dt.month).to_numpy()
+    np.testing.assert_array_equal(month, number - number.min())
+
+
+def test_a_named_month_is_counted_as_it_is():
+    """No other month moves when one is named, and a stretch of days gets steps of its own."""
+    x = dates_to_decimal_years(pd.Series(pd.date_range("2003-01-01", "2008-12-31", freq="D")))
+    whole = count_edges(x, True)
+    for first, end in (("2005-09-01", "2005-10-01"), ("2005-03-01", "2006-02-01")):
+        a, b = dates_to_decimal_years(pd.Series(pd.to_datetime([first, end])))
+        np.testing.assert_array_equal(count_edges(x, True, a), whole)
+        np.testing.assert_array_equal(count_edges(x, True, a, b), whole)
+    a, b = dates_to_decimal_years(pd.Series(pd.to_datetime(["2005-09-12", "2005-10-23"])))
+    edges = count_edges(x, True, a, b)
+    assert np.isclose(edges, a).any() and np.isclose(edges, b).any()
+    assert np.allclose(np.diff(edges), edges[1] - edges[0])
+
+
+def test_a_short_month_is_no_month_with_fewer_rows():
+    """As many rows on every day: no month stands out, although some have three days less."""
+    x = np.repeat(dates_to_decimal_years(pd.Series(pd.date_range("2003-01-01", "2006-12-31"))), 40)
+    z = counts(x, count_grid(x, True)[:-1])
+    assert np.ptp(z) < 0.2 and count_of(z).mean() == pytest.approx(40 * 365.25 / 12, rel=0.002)
+
+
+def test_quarters_and_half_years_begin_on_their_first_day():
+    for years, months in ((25, 3), (50, 6), (100, 12)):
+        days = pd.Series(pd.date_range("1900-01-01", periods=int(365.25 * years), freq="D"))
+        x = dates_to_decimal_years(days)
+        step = np.searchsorted(count_grid(x, True), x, side="right") - 1
+        number = (12 * (days.dt.year - 1900) + days.dt.month - 1).to_numpy() // months
+        np.testing.assert_array_equal(step, number)

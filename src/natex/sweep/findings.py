@@ -300,8 +300,8 @@ def step_name(width: float, r: Variable) -> str:
     if r.kind != "time":
         return _steps(r, width)
     if r.transform == "date" or "year" in r.key.lower():
-        names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}
-        short = next((k for w, k in names.items() if abs(w - width) < 1e-6), None)
+        names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}  # some have 28 days
+        short = next((k for w, k in names.items() if abs(w - width) < 0.007), None)
         return short or _many(width, "years")
     return _many(width, next((f"{w}s" for w in name_words(r.key) if w in CLOCKS), "periods"))
 
@@ -1415,7 +1415,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     group = None if t.target == ROWS else t.target.removeprefix(f"{ROWS}: ")
     if group is not None:
         keep = table[group].values[np.isfinite(r.values)] == 1
-    edges = _align(count_grid(x, timed), t.cutoff)
+    edges = _align(count_grid(x, timed), t.cutoff, timed)
     edges = edges[:-1] if timed and edges.size > 12 else edges
     center = edges[:-1] + np.diff(edges) / 2
     u = edges[:-1] - t.cutoff
