@@ -84,16 +84,33 @@ def heaps(x: np.ndarray) -> float | None:
     return best * step if best > 1 else None
 
 
+def _repeated(x: np.ndarray) -> bool:
+    """Do rows share a value far more often than chance lets them, like pupils who are
+    described by the poverty of their school? People who share an age do not: there are so
+    few ages that independent rows fill them just as well.
+    """
+    values, count = np.unique(x, return_counts=True)
+    if values.size < 2 or np.median(count) < 2:
+        return False
+    edges = np.unique(np.quantile(x, np.linspace(0, 1, 11)))  # as dense inside as between them
+    rows = np.histogram(x, edges)[0]
+    places = np.maximum(np.diff(edges) / np.diff(values).min(), 1.0)
+    by_chance = (places * -np.expm1(-rows / places)).sum()
+    return bool(values.size <= 2 / 3 * by_chance)
+
+
 def countable(x: np.ndarray, c: float, unit: np.ndarray | None = None) -> np.ndarray:
     """The positions to count around a cutoff.
 
-    Repeated rows of a unit that hardly moves count once. Guessed values pile up at round
-    numbers; they are counted per stretch between two round numbers, from the cutoff on.
+    Repeated rows of a unit that hardly moves count once, also when nobody names the unit.
+    Guessed values pile up at round numbers; they are counted per stretch between two round
+    numbers, from the cutoff on.
     """
     still = steady(x, unit)
     if still is not None:
         x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
     x = x[np.isfinite(x)]
+    x = np.unique(x) if still is None and _repeated(x) else x
     heap = heaps(x)
     return x if heap is None else c + np.floor((x - c) / heap + 1e-6) * heap
 

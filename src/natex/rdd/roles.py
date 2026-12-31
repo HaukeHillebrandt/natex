@@ -110,9 +110,11 @@ def determined(
         rows = np.flatnonzero(ok & (unit >= 0))
         ok = np.zeros(x.size, dtype=bool)
         ok[rows[np.unique(unit[rows], return_index=True)[1]]] = True
-    n = int(ok.sum())
-    order = np.lexsort((np.arange(n) * 0.618034 % 1, x[ok]))  # ties: scattered over the file
-    x, y = x[ok][order], y[ok][order]
+    pairs = np.c_[x[ok], y[ok]]  # each once: a value repeated for every row of a unit is no news
+    pairs = pairs[np.sort(np.unique(pairs, axis=0, return_index=True)[1])]
+    n = len(pairs)
+    order = np.lexsort((np.arange(n) * 0.618034 % 1, pairs[:, 0]))  # ties: scattered
+    x, y = pairs[order].T
     at = int(np.searchsorted(x, c)) - 1
     if n < 20 or not 0 <= at < n - 1:
         return False

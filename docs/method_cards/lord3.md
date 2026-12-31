@@ -91,7 +91,8 @@ ten rows, and a row that was copied is still one row. The unit is the declared o
 column of names or codes that the treatment follows. Clinics that merely differ in how often
 they treat are respected to the degree to which their patients are alike, wherever a
 neighbourhood would hold a few clinics only; so are larger units around smaller ones, like
-the villages of households.
+the villages of households. When no column names the units, rows that share a value far more
+often than chance lets them count as one: pupils described by the poverty of their school.
 
 **Correction.** All places that were tested, in all configurations, enter one correction
 (Benjamini-Hochberg, 5%). The p-value of a place comes from its rank among the drawn tables

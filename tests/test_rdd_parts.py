@@ -12,7 +12,7 @@ from natex.rdd.roles import copies, determined, groupings, not_measured, steady,
 from natex.rdd.search import corrected, search_across, search_along
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
-from natex.validate.density import row_jump
+from natex.validate.density import countable, row_jump
 from natex.validate.placebo import covariate_jump, perfect_split
 
 
@@ -78,6 +78,8 @@ def test_columns_with_a_life_of_their_own_are_not():
         own = rng.normal(size=300)
         for y in (own, 0.95 * x + own, (own > 1.5).astype(float), np.sort(own)):
             assert not determined(np.round(x), y, 70.0)
+        # the value of a school, repeated for each of its pupils
+        assert not determined(np.tile(x, 5), np.tile(own, 5), 70.0)
         cells = np.linspace(40, 100, 60)  # a precise table with one row per age
         assert not determined(cells, cells / 60 + 0.1 * (cells >= 70)
                               + rng.normal(0, 0.005, 60), 70.0)
@@ -127,6 +129,22 @@ def test_too_few_rows_to_count_are_no_pass():
     assert jump.passed is None and np.isnan(jump.p_value) and "too few rows" in jump.note
     jump = row_jump(np.random.default_rng(0).uniform(40, 100, 80), 70.0, np.random.default_rng(0))
     assert jump.passed is None and jump.high / jump.low > 3  # tested, but anything is possible
+
+
+def test_rows_that_share_the_value_of_their_school_count_once():
+    """Ten pupils have the poverty of their school, also in a file that does not name schools.
+    Counted one by one they leave wide gaps, so every fifth honest rule looked doubtful."""
+    doubted = 0
+    for rng, x in draws(80):
+        pupils = np.repeat(x.round(1), 10)
+        gap = (x[x < 70].max(), x[x >= 70].min())
+        doubted += _rare_between(countable(pupils, 70.0), 70.0, gap)
+        assert countable(pupils, 70.0).size == np.unique(pupils).size
+    assert doubted <= 4
+    age = np.floor(rng.uniform(20, 80, 800))
+    income = np.round(np.exp(rng.normal(10, 0.6, 50_000)))
+    for shared_by_chance in (age, income):
+        assert countable(shared_by_chance, 50.0).size == shared_by_chance.size
 
 
 def test_the_effect_and_its_interval_are_right():
