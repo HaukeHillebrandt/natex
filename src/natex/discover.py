@@ -316,7 +316,8 @@ def enumerate_role_configs(
                       "(natex sweep) covers this")
         elif t in outcomes or roles.get(t, "treatment") != "treatment":
             leave_out(t, "treatment", f"declared as {roles.get(t, 'outcome')}")
-        elif twins := [w for k in treatments if (w := in_other_words(df[t], df[k], k))]:
+        elif twins := [w for k in (*treatments, *(c for c in outcomes if c in df.columns))
+                       if (w := in_other_words(df[t], df[k], k))]:
             leave_out(t, "treatment", twins[0])
         else:
             treatments.append(t)
