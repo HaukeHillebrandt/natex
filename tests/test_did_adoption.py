@@ -154,7 +154,7 @@ def test_a_programme_for_one_group_counts_while_it_runs():
     d["active"] = d["year"].between(2002, 2004).astype(int)
     (p,) = read(d, ["treated", "active"]).policies
     assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0)
-    assert np.isnan(p.on[(d["treated"] == 1) & (d["year"] > 2004)]).all()
+    assert np.isnan(p.on[(d["treated"] == 1) & (d["year"] > 2004)]).all() and p.ended == 3
 
 
 def test_lags_leads_and_changes_of_a_policy_are_not_further_policies():
@@ -342,6 +342,14 @@ def test_a_repealed_law_counts_until_its_repeal():
     (p,) = read(d, ["law"]).policies
     gone = d["state"].isin(ADOPTERS) & (d["year"] >= 2006)
     assert np.isnan(p.on[gone]).all() and np.isfinite(p.on[~gone]).all()
+    assert p.ended == 3
+
+
+def test_a_law_that_is_not_recorded_any_more_has_not_ended():
+    d = table()
+    d.loc[d["year"] >= 2006, "law"] = np.nan
+    (p,) = read(d, ["law"]).policies
+    assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0) and p.ended == 0
 
 
 @pytest.mark.parametrize("dtype", [int, float, bool, "Int64", "boolean"])

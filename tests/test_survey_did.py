@@ -452,6 +452,8 @@ def test_an_amount_that_is_paid_for_some_years_only(declared):
     assert (k["policy"], k["date"], k["n_treated"]) == ("any grant", "2004", 6)
     assert k["ci_low"] < -5.0 < k["ci_high"]
     assert k["effect_per_dose"] == pytest.approx(-5.0 / k["dose"], rel=0.15)
+    assert "any grant: lasted only for a while in 6 of the state values, and the time after " \
+           "that is left out" in r.diagnostics["caveats"]
 
 
 def test_the_helper_columns_of_a_published_panel_do_not_get_in_the_way():

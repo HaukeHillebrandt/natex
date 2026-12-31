@@ -314,8 +314,9 @@ in `diagnostics["columns"]` what it took it for. It understands
 * a fixed group plus a before/after column, or the same without unit names; two waves plus a
   group that is declared or called treated. Both sides must be there from the start: being
   covered by a law is no lasting trait;
-* programmes that end, single wrong cells (left out and counted), units that go back and forth or
-  had the policy from the start (left out and counted).
+* programmes that end (the time after their end is left out, and a caveat says so), single wrong
+  cells (left out and counted), units that go back and forth or had the policy from the start
+  (left out and counted).
 
 **Who decided?** The number of independent decisions sets how sure anybody can be. So a policy is
 read at the coarsest level at which units start together. A law that all counties, age groups or

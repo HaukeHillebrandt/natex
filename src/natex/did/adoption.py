@@ -56,6 +56,7 @@ class Policy:
     on: np.ndarray  # per row: 1 in force, 0 not (yet), NaN leave this row out
     left_out: int = 0  # units with it from the start, or going back and forth
     slips: int = 0  # single cells that contradict the periods around them, left out as well
+    ended: int = 0  # units in which it lasted only for a while, the time after it left out
     follows: str | None = None  # a column with only two values that says the same
     together: tuple[str, ...] = ()  # other policies that start in the same units on the same dates
     trait: bool = False  # a lasting trait and a common date: nothing says it was for this group
@@ -851,13 +852,16 @@ def read_policies(
             shared: tuple[str, int] | None = None, trait: bool = False,
             guessed: bool = False) -> bool:
         pairs = [u for u in units if u != unit and ids[u].max() == 1]
-        wrong = slips.get(column, np.zeros(t.size, dtype=bool))
+        wrong, who = slips.get(column, np.zeros(t.size, dtype=bool)), ids[unit]
         on = np.where(wrong, np.nan, on)
+        last = -_first(int(who.max()) + 1, who[on == 1], -t[on == 1])[who]
+        after = np.isnan(on) & np.isfinite(number(column)) & (who >= 0) & ~wrong
         p = Policy(name, column, unit, on, left_out,
-                   len(np.unique(np.c_[ids[unit], t][wrong], axis=0)),
+                   len(np.unique(np.c_[who, t][wrong], axis=0)),
+                   np.unique(who[after & np.isfinite(last) & (t > last)]).size,
                    next((u for u in pairs if _switch(ids[u], t, on) is not None), None),
                    trait=trait, guessed=guessed, shared=shared)
-        first = p.dates(ids[unit], t)
+        first = p.dates(who, t)
         n1 = int(np.isfinite(first).sum())
         if n1 == first.size and first.nunique() == 1:
             return False  # all at once: nobody to compare with

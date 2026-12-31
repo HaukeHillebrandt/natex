@@ -345,6 +345,9 @@ def separated(
         if p.left_out:
             caveats.append(f"{p.name}: {p.left_out} of the {p.unit} values left out (in force "
                            "from the start, or on and off)")
+        if p.ended:
+            caveats.append(f"{p.name}: lasted only for a while in {p.ended} of the {p.unit} "
+                           "values, and the time after that is left out")
         if p.slips:
             cells = "1 cell" if p.slips == 1 else f"{p.slips} cells"
             caveats.append(f"{p.name}: left out {cells} ({p.unit} and period) at odds with the "
