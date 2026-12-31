@@ -312,21 +312,32 @@ def _uneven(shares, seed=0, effect=0.0, counties=30, years=6, shock=0.7):
 
 def test_counties_are_compared_within_their_state():
     """Where most counties of some states have a programme, a good year of these states looks like
-    its effect: without any, every third table was "significant" at 5%."""
+    its effect: without any, nearly every second table was "significant" at 5%."""
     def judge(d, seed, place):
         return adoption_effect(d["county"], d["year"], d["programme"], d["y"],
                                np.random.default_rng(seed), permutations=99, place=place)
 
     low, covered, found = [], [], []
     for seed in range(60):
-        d = _uneven((0.1, 0.2, 0.4, 0.6, 0.8, 0.9), seed)
+        d = _uneven((0.07, 0.1, 0.5, 0.9, 0.93), seed)
         apart, inside = judge(d, seed, None), judge(d, seed, d["state"])
         low.append((apart.p_value <= 0.05, inside.p_value <= 0.05))
         covered.append(inside.ci[0] <= 0.0 <= inside.ci[1])
         if seed < 15:
-            found.append(judge(d.assign(y=d["y"] + 0.7 * d["programme"]), seed, d["state"]).p_value)
-    assert np.mean(low, axis=0)[0] >= 0.2 and np.mean(low, axis=0)[1] <= 0.1
+            found.append(judge(d.assign(y=d["y"] + d["programme"]), seed, d["state"]).p_value)
+    assert np.mean(low, axis=0)[0] >= 0.35 and np.mean(low, axis=0)[1] <= 0.1
     assert np.mean(covered) >= 0.88 and np.mean(np.array(found) <= 0.05) >= 0.8
+
+
+def test_dates_are_exchanged_inside_a_state_only():
+    """One of five counties has the programme in one state and four of five in the other. That
+    leaves 25 ways to hand it out, and no p-value below 1/25 however large the effect."""
+    d = _uneven((0.0, 0.0), counties=5)
+    d["programme"] = (d["county"].isin([0, 5, 6, 7, 8]) & (d["year"] >= 2003)).astype(int)
+    r = adoption_effect(d["county"], d["year"], d["programme"], d["y"] + 50 * d["programme"],
+                        np.random.default_rng(0), place=d["state"])
+    assert np.unique(r.placebo.round(9)).size <= 25 and r.p_value == pytest.approx(1 / 25)
+    assert r.estimate == pytest.approx(50, abs=2)
 
 
 def test_one_county_without_the_policy_does_not_stand_for_many():
