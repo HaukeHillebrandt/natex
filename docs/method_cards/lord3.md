@@ -76,8 +76,10 @@ a fifth of the range. The p-value of this comparison (`p_sharp`) is multiplied b
 of columns tried for the treatment, because the share of the sick can climb steeply along
 each of twenty blood values.
 
-Then the rows on both sides of a cutoff are searched again; when nothing is found in all rows,
-each half is searched on its own.
+Then the rows on both sides of the best cutoff are searched again, even if it was not clear:
+pensions that start at 60 for some and at 65 for others are two steps that hide each other. A
+cutoff that turns out to have a neighbour is tested once more without the rows beyond it, and
+its p-value doubles.
 
 **Along several variables together** (`search_across`): LoRD3 itself, because only
 neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a

@@ -376,10 +376,11 @@ def _cutoffs(
 ) -> Search:
     """Cutoffs of ``t`` along ``x``, which is ``v`` or, with ``average``, its mean by unit.
 
-    After a cutoff is found the rows on either side of it are searched again; when none is
-    found in all rows, each half is searched on its own. A treatment that follows a rule
-    without exception needs no background: its cutoffs are read off, and the p-value is the
-    chance of a perfect separation.
+    The rows on either side of the best cutoff are searched again. Two steps hide each other,
+    so a cutoff that turns out to have a neighbour is tested once more without the rows
+    beyond it, and its p-value doubles. A treatment that follows a rule without exception
+    needs no background: its cutoffs are read off, and the p-value is the chance of a
+    perfect separation.
     """
     ok = np.isfinite(x) & np.isfinite(t) & (True if unit is None else unit >= 0)
     n, group = int(ok.sum()), None if unit is None else unit[ok]
@@ -416,7 +417,7 @@ def _cutoffs(
         clear = np.array([f[0] for f in found if f[5] * len(found) <= ALPHA])
         return clear[clear < c].max(initial=-np.inf), clear[clear > c].min(initial=np.inf)
 
-    reason = None
+    reason, seen = None, []  # rows in which each cutoff was found
     todo = [] if steps.size else [np.ones(xs.size, dtype=bool)]
     while todo and len(found) < 3 * MOST_CUTOFFS:
         rows = todo.pop(0)
@@ -426,15 +427,23 @@ def _cutoffs(
         if not np.isfinite(test.p_value):
             reason = reason or test.reason
             continue
+        seen.append(rows)
         found.append((test.cutoff, test.cutoff_ci, test.gap, max(test.gain, 0.0) / 2,
                       test.p_value, test.p_sharp, False))
-        if test.p_value <= ALPHA:
-            at = test.cutoff
-        elif rows.all():  # two steps up look like a slope, a step up and one down like a hump
-            at = np.median(xs)
-        else:
-            continue
-        todo += [rows & (xs < at), rows & (xs >= at)]
+        # two steps up look like a slope, a step up and one down like a hump, so the first look
+        # goes on without a clear cutoff: the best place is one of the two steps
+        if test.p_value <= ALPHA or rows.all():
+            todo += [rows & (xs < test.cutoff), rows & (xs >= test.cutoff)]
+    for i, rows in enumerate(seen):
+        c, interval, gap, llr, p, p_sharp, _ = found[i]
+        lo, hi = neighbours(c)
+        near = (xs >= lo) & (xs < hi)
+        if near.sum() < rows.sum():
+            test = scan(near)
+            if test.p_value < p and interval[0] <= test.cutoff <= interval[1]:
+                c, interval, gap, llr, p, p_sharp = (test.cutoff, test.cutoff_ci, test.gap,
+                                                     test.gain / 2, test.p_value, test.p_sharp)
+            found[i] = c, interval, gap, llr, min(1.0, 2 * p), min(1.0, 2 * p_sharp), False
     out = []
     for c, interval, gap, llr, p, p_sharp, rule in found:
         lo, hi = neighbours(c)

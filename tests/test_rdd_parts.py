@@ -301,6 +301,21 @@ def test_a_fuzzy_cutoff_is_found_where_it_is():
     assert found == 10
 
 
+def test_two_steps_do_not_hide_each_other():
+    """Few retire before 60, many from 60 on and most from 65 on. A single cutoff describes that
+    no better than a steep curve does: both were found in 3 of 40 tables with 3000 people."""
+    found = 0
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        age = rng.integers(15, 90, 3000).astype(float)
+        retired = rng.random(3000) < np.select([age >= 65, age >= 60], [0.8, 0.4], 0.05)
+        search = search_along(numeric("age", age), retired.astype(float), None, rng)
+        corrected({("retired", frozenset(["age"])): search}, benjamini_hochberg)
+        found += {60.0, 65.0} <= {b.cutoff for b in search.tests
+                                  if b.significant and b.p_sharp_corrected <= 0.05}
+    assert found >= 6
+
+
 @pytest.mark.parametrize("counts", ["this year", "usually"])
 def test_firms_that_cross_a_cutoff_in_some_years_show_it(counts):
     """From some size on 85% of firms are audited, below it 10%. Staff changes a little from year
