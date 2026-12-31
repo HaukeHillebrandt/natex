@@ -88,6 +88,21 @@ def test_a_single_unit_counts_only_when_nobody_asks_it_by_itself(rng):
     assert alone.p_value < 0.01 and list(alone.moved) == [4] and alone.cutoff == 10
 
 
+@pytest.mark.parametrize("effect", [3.0, 5.0, 8.0])
+def test_a_larger_step_of_a_unit_is_no_harder_to_see(effect):
+    """A large step looks as if every shock stayed with the unit, and as if it moved as far as that
+    all the time."""
+    for alone, moved in ((True, (3,)), (False, (3, 7, 11, 16))):
+        p = []
+        for seed in range(5):
+            rng = np.random.default_rng(seed)
+            t, y, unit = panel(rng, units=20, periods=60, moved=moved, at=25, effect=effect)
+            found = subset_break(t, y, unit, rng, alone=alone, replicas=199)
+            p.append(found.p_value)
+            assert set(moved) <= set(found.moved) or effect < 5
+        assert np.median(p) < 0.01 and max(p) < 0.05
+
+
 def test_what_cannot_be_answered_says_why(rng):
     t, y, unit = panel(rng, units=5)
     assert "only 5 units" in subset_break(t, y, unit, rng).reason
