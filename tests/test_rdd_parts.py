@@ -124,6 +124,23 @@ def test_moved_rows_are_noticed_and_honest_rows_seldom_accused(whole):
     assert accused <= 4 and noticed >= 26
 
 
+@pytest.mark.parametrize("firms, years, growth", [(500, 4, 0.05), (1000, 2, 0.25), (200, 5, 0.05)])
+def test_firms_that_get_over_the_cutoff_in_some_years_are_noticed(firms, years, growth):
+    """Firms just below a threshold report a little more in every second case. A firm hardly
+    changes and is one observation, but its average over the years hides what it reported."""
+    accused = noticed = 0
+    firm = np.repeat(np.arange(firms), years)
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        size = rng.normal(0, 0.5, firms)[firm] + np.cumsum(
+            rng.normal(0, growth, (firms, years)), axis=1).ravel()
+        accused += row_jump(size, 0.0, rng, firm, replicas=99).passed is False
+        pushed = (size < 0) & (size > -0.1) & (rng.random(size.size) < 0.6)
+        size[pushed] *= -rng.random(int(pushed.sum()))
+        noticed += row_jump(size, 0.0, rng, firm, replicas=99).passed is False
+    assert accused <= 3 and noticed >= 17
+
+
 def test_too_few_rows_to_count_are_no_pass():
     jump = row_jump(np.random.default_rng(0).uniform(40, 100, 45), 70.0, np.random.default_rng(0))
     assert jump.passed is None and np.isnan(jump.p_value) and "too few rows" in jump.note

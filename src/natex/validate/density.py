@@ -20,7 +20,7 @@ from natex.data.spec import Dataset
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import steady
 from natex.sweep.breaks import BreakScanner, smooth_bases, tail_p_value
-from natex.sweep.designs import _align, count_grid, counts
+from natex.sweep.designs import _align, count_grid
 from natex.validate.placebo import across
 
 ALPHA = 0.05
@@ -100,19 +100,36 @@ def _repeated(x: np.ndarray) -> bool:
 
 
 def countable(x: np.ndarray, c: float, unit: np.ndarray | None = None) -> np.ndarray:
-    """The positions to count around a cutoff.
-
-    Repeated rows of a unit that hardly moves count once, also when nobody names the unit.
-    Guessed values pile up at round numbers; they are counted per stretch between two round
-    numbers, from the cutoff on.
-    """
+    """The positions to count around a cutoff: repeated rows of a unit that hardly moves count
+    once, also when nobody names the unit."""
     still = steady(x, unit)
     if still is not None:
         x = still[np.unique(np.where(np.isfinite(still), unit, -1), return_index=True)[1]]
     x = x[np.isfinite(x)]
-    x = np.unique(x) if still is None and _repeated(x) else x
+    return _stretches(np.unique(x) if still is None and _repeated(x) else x, c)
+
+
+def _stretches(x: np.ndarray, c: float) -> np.ndarray:
+    """Guessed values pile up at round numbers. They are counted per stretch between two round
+    numbers, from the cutoff on."""
     heap = heaps(x)
     return x if heap is None else c + np.floor((x - c) / heap + 1e-6) * heap
+
+
+def _alike(x: np.ndarray, unit: np.ndarray, edges: np.ndarray) -> float:
+    """How many rows of a unit are one piece of news about where rows lie?
+
+    All of them when units stand still, one when each row falls anywhere. This compares how
+    much the numbers of rows that a unit has in every two neighbouring bins vary with what
+    they would do if its rows had nothing in common.
+    """
+    place = np.searchsorted(edges[::2], x, side="right")
+    ids = np.unique(unit, return_inverse=True)[1]
+    size, share = np.bincount(ids)[ids], np.bincount(place)[place] / x.size
+    pair = np.unique(ids * edges.size + place, return_inverse=True)[1]
+    count = np.bincount(pair)[pair]
+    varies = (count - 2 * size * share + size.mean() * share).sum()
+    return max(1.0, float(varies / (1 - share).sum()))
 
 
 def _bases(m: int) -> list[np.ndarray]:
@@ -205,14 +222,24 @@ def row_jump(
     """Test whether the number of rows jumps at the frozen cutoff ``c``.
 
     Two questions share the p-value: does the number of rows change there for good, and did
-    rows close to it move across? The ratio belongs to the clearer answer.
+    rows close to it move across? The ratio belongs to the clearer answer. Rows of a unit are
+    counted where they are, because its average hides a year in which it got over the cutoff;
+    the counts are divided by the number of rows that make one observation.
     """
-    nan = float("nan")
-    x = countable(x, c, unit)
+    if unit is None:
+        x = countable(x, c)
+    else:
+        ok = np.isfinite(x) & (unit >= 0)
+        x, unit = _stretches(x[ok], c), unit[ok]
+    few = RowJump(*[float("nan")] * 4, "too few rows or distinct values to count them")
     if x.size < 50 or np.unique(x).size < 8:
-        return RowJump(nan, nan, nan, nan, "too few rows or distinct values to count them")
+        return few
     edges = _align(count_grid(x, False), c)
-    v, middle, m = counts(x, edges), (edges[1:] + edges[:-1]) / 2, edges.size - 1
+    alike = 1.0 if unit is None else _alike(x, unit, edges)
+    if x.size < 50 * alike:
+        return few
+    v = 2 * np.sqrt(np.histogram(x, edges)[0] / alike + 3 / 8)
+    middle, m = (edges[1:] + edges[:-1]) / 2, edges.size - 1
     first = int(np.searchsorted(edges[:-1], c - 1e-9 * (edges[1] - edges[0])))
     if min(first, m - first) < 4 or m < 10:
         return NOTHING
