@@ -851,6 +851,19 @@ def test_too_few_units_say_nothing_either_way(n_units, words):
     assert r.key_numbers["effect"] == pytest.approx(6.0, abs=1.5)
 
 
+@pytest.mark.parametrize("effect", [0.0, 6.0])
+def test_one_state_with_one_row_a_year_still_gets_an_effect(effect):
+    """14 rows are too few to judge the gap by its own past, and with a second outcome chance
+    alone reaches p = 2/19. The answer was the first half of this, without any effect."""
+    d = panel(effect=effect)
+    d = d[~d["state"].isin(ADOPTERS[1:]) & (d["year"] >= 1996)]
+    d["gdp"] = np.random.default_rng(1).normal(size=len(d))
+    r = run_family(d[["state", "year", "law", "gdp", "wage"]], "did")
+    assert r.status == "inconclusive" and "with so few units and 2 pairs tried" in r.reason
+    effects = {p["outcome"]: p["effect"] for p in r.diagnostics["pairs"]}
+    assert effects["wage"] == pytest.approx(effect, abs=1.5) and np.isfinite(effects["gdp"])
+
+
 def test_noise_policies_are_rarely_credible():
     """Six policies without any effect in each of 12 tables: at most two false alarms."""
     status = Counter()

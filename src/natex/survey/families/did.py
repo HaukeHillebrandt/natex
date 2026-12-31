@@ -607,10 +607,12 @@ def _pairs(
         group = table.group(p.unit, list(names[np.isfinite(first)]), list(names[np.isinf(first)]))
         job = Job("did", s.time, tuple(v.key for v in outcomes), group.key, at=float(when[0]),
                   label=p.name)
-        return [Pair(**base, outcome=table[t.target].source, test=t, rng=rng.spawn(1)[0],
-                     kind="level" if t.kind == "jump" else "trend", p_value=t.p_value,
-                     reason=t.reason, judged_by="how much the gap moves in other periods")
-                for t in run_job(table, job, rng)]
+        tests = run_job(table, job, rng)
+        if any(np.isfinite(t.p_value) for t in tests):  # one row per year is mostly too little
+            return [Pair(**base, outcome=table[t.target].source, test=t, rng=rng.spawn(1)[0],
+                         kind="level" if t.kind == "jump" else "trend", p_value=t.p_value,
+                         reason=t.reason, judged_by="how much the gap moves in other periods")
+                    for t in tests]
     out = []
     draws, known = int(np.clip(CELLS / max(first.size * periods.size, 1), 99, 299)), ids >= 0
     for v in outcomes:
