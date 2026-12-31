@@ -29,20 +29,24 @@ def _head(path: Path) -> bytes:
 def _layout(head: str) -> dict:
     """What separates the cells, and how many lines stand above the header.
 
-    The separator gives the most lines the same number of cells. The header is the first line
-    with more than half of these cells filled; a title or a source fills one or two.
+    The separator gives the most lines the same number of cells; the comma comes last, because
+    names and numbers can contain one. The header is the first line of full length with more
+    than half as many filled cells as most lines; a title or a source fills one or two. (R
+    writes the names of the rows without a header, so a first line can be one cell short.)
     """
     lines = head.splitlines()
     lines = lines[:-1] if len(lines) > 1 and not head.endswith(("\n", "\r")) else lines
-    best, layout = (False, 0.0, 0), {"sep": ",", "skiprows": 0}
-    for sep in ",;\t|":
+    best, layout = (False, 0.0), {"sep": ",", "skiprows": 0}
+    for sep in "\t|;,":
         rows = list(csv.reader(lines, delimiter=sep))
         sizes = [len(r) for r in rows if r]
         size = statistics.mode(sizes) if sizes else 0
-        fit = (size > 1, sizes.count(size) / max(len(sizes), 1), size)
+        fit = (size > 1, sizes.count(size) / max(len(sizes), 1))
         if fit > best:
             filled = [sum(bool(cell.strip()) for cell in r) for r in rows]
-            header = next((i for i, n in enumerate(filled) if n > size / 2), 0)
+            usual = statistics.median([n for n in filled if n] or [0])
+            header = next((i for i, (row, n) in enumerate(zip(rows, filled, strict=True))
+                           if n > usual / 2 and len(row) >= size - (i == 0)), 0)
             best, layout = fit, {"sep": sep, "skiprows": header if size > 2 else 0}
     return layout
 
