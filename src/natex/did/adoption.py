@@ -33,6 +33,7 @@ from functools import cache, partial
 import numpy as np
 import pandas as pd
 
+from natex.data.levels import one_of
 from natex.data.parse import dates_to_decimal_years, decimal_year_to_date, name_words
 from natex.sweep.did import _gaps, _one_in
 from natex.words import any_of
@@ -440,50 +441,6 @@ def _event_study(
                 marks[c] = np.nan
         for c in marks:
             out.setdefault(c, f"marks a time before or after {law.name} starts, one of a set")
-    return out
-
-
-def one_of(flags: dict[str, np.ndarray]) -> dict[str, set[str]]:
-    """Yes/no columns that are answers to one question, each with the other answers.
-
-    A branch of industry or a region is often spread over such columns. Whoever changes to
-    one of them leaves another, so a rise in one is not an effect on the others. Either
-    exactly one is 1 in every row, or (one category is often left out) three or more never
-    occur together although chance alone would make each two of them meet three times.
-    Missing answers do not count, and columns that are mostly empty are not looked at.
-    """
-    names = [c for c, x in flags.items() if np.isfinite(x).mean() >= 0.5]
-    if len(names) < 2:
-        return {}
-    X = np.column_stack([np.where(np.isfinite(flags[c]), flags[c], 2) for c in names])
-    known, ones = (X < 2).astype(int), (X == 1).astype(int)
-    ones_if_known = ones.T @ known  # of one column, in the rows where the other is known
-    by_chance = ones_if_known * ones_if_known.T / np.maximum(known.T @ known, 1)
-    X = np.unique(X, axis=0)
-    yes, no, out = X == 1, X == 0, {}
-    together = yes.T.astype(int) @ yes.astype(int) > 0
-    apart = (~together & (by_chance >= 3)).astype(int)
-    trio = (apart == 1) & (apart @ apart > 0)
-
-    def complete(chosen: list[int], unanswered: np.ndarray, tries: list[int]) -> list[int]:
-        """Add columns that never overlap until every row has its answer; [] if none fit."""
-        if not unanswered.any():
-            return chosen
-        for k in np.flatnonzero(yes[np.argmax(unanswered)]):
-            tries[0] -= 1
-            if tries[0] < 0:
-                break
-            if not together[k, chosen].any() and (
-                    found := complete([*chosen, k], unanswered & no[:, k], tries)):
-                return found
-        return []
-
-    for j, name in enumerate(names):
-        found = [] if name in out else complete([j], no[:, j], [1000])
-        if len(found) > 1:
-            out |= {names[k]: {names[i] for i in found if i != k} for k in found}
-        if trio[j].any():
-            out[name] = out.get(name, set()) | {names[i] for i in np.flatnonzero(trio[j])}
     return out
 
 

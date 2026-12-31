@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.levels import other_values
 from natex.data.parse import typed_frame
 from natex.intake.analyst import study
 from natex.intake.profiler import profile
@@ -215,6 +216,30 @@ def test_a_yes_no_fact_that_is_told_several_times_is_one_treatment(tmp_path):
     treatments = {d["treatment"] for d in found.diagnostics["designs"]}
     assert found.reason.startswith("granted jumps at score = 60")
     assert treatments <= {"granted", "support = loan", "support = none"}
+
+
+def test_yes_no_columns_that_exclude_each_other_are_one_category():
+    """North, south and west are, and so are two arms of a programme with three. A vaccine
+    after which nobody falls ill is not: that is an effect, also when nobody fell ill in one
+    of the years, for which there are columns too, with or without one for the first year.
+    Nor are two rare columns that no row happens to share."""
+    rng = np.random.default_rng(0)
+    region, arm, year = rng.integers(0, 4, 800), rng.integers(0, 3, 800), np.arange(800) // 100
+    vaccine = (year >= 4) & (rng.random(800) < 0.5)
+    df = pd.DataFrame({
+        **{name: (region == i) * 1.0 for i, name in enumerate(["north", "south", "west"])},
+        "arm_b": arm == 1, "arm_c": arm == 2, "sales": region * 1.5, "town": "Ulm",
+        "vaccine": vaccine, "ill": (rng.random(800) < 0.3) & ~vaccine & (year != 2),
+        **{f"y{i}": year == i for i in range(8)},
+        "rare": np.arange(800) < 5, "seldom": np.arange(800) > 790})
+    df.loc[::9, "west"] = np.nan
+    for first in (0, 1):
+        table = df.drop(columns=[f"y{i}" for i in range(first)])
+        assert {c: set(other_values(table, c)) for c in table if c[0] != "y"} == {
+            "north": {"south", "west"}, "south": {"north", "west"}, "west": {"north", "south"},
+            "arm_b": {"arm_c"}, "arm_c": {"arm_b"},
+            **{c: set() for c in ("sales", "town", "vaccine", "ill", "rare", "seldom")}}
+        assert set(other_values(table, "y2")) == {f"y{i}" for i in range(first, 8)} - {"y2"}
 
 
 def test_a_category_that_is_the_outcome_is_no_treatment(tmp_path):
