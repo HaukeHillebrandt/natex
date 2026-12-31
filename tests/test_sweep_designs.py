@@ -405,3 +405,25 @@ def test_a_code_that_covers_the_high_values_is_no_rule():
         1, 6, n) * 1000), "score": rng.normal(size=n), "grant": (lunch >= 40) * 1})
     rel = relations(build_table(df))
     assert set(rel.rules) == {("lunch", "grant")}
+
+
+@pytest.mark.parametrize("events", [2, 3, 5])
+def test_a_rare_event_is_no_rule(events):
+    """Sorted by income, three deaths come and go six times. That was read as a rule with six
+    cutoffs, and every other column was tested at each of them, as at known cutoffs."""
+    rng = np.random.default_rng(events)
+    income, died = rng.lognormal(10.3, 0.5, 1500).round(2), np.zeros(1500, dtype=int)
+    died[rng.choice(1500, events, replace=False)] = 1
+    df = pd.DataFrame({"income": income, "died": died, "pay": rng.normal(30, 5, 1500)})
+    assert relations(build_table(df)).rules == {}
+    df["died"] = (income >= np.sort(income)[-events]).astype(int)  # a grant for the richest
+    assert set(relations(build_table(df)).rules) == {("income", "died")}
+
+
+@pytest.mark.parametrize("first, last", [(2019, 2020), (2004, 2006)])
+def test_a_law_of_a_few_years_is_a_rule_of_the_calendar(first, last):
+    """In force in the last two of forty years, or in three years in the middle."""
+    years = np.arange(1981, 2021)
+    df = pd.DataFrame({"year": years, "law": ((years >= first) & (years <= last)).astype(int),
+                       "deaths": np.random.default_rng(0).normal(300, 10, 40)})
+    assert set(relations(build_table(df)).rules) == {("year", "law")}

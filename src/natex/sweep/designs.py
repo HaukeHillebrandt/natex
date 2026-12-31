@@ -131,12 +131,19 @@ class Relations:
 
 
 def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
-    """Positions where y changes along x, when y is a step function of x."""
+    """Positions where y changes along x, when y is a step function of x.
+
+    Three deaths among a thousand incomes are none: sorted by income they come and go six times,
+    as in any other order. Steps change y less than half as often as rows in any order would.
+    """
     order = np.lexsort((y, x))
     xs, ys = x[order], y[order]
     change = np.flatnonzero(ys[1:] != ys[:-1]) + 1
     tied = xs[change] == xs[change - 1]
-    return None if tied.any() or change.size > 0.2 * x.size else xs[change]
+    count = np.unique(y, return_counts=True)[1]
+    in_any_order = x.size - float(count @ count) / max(x.size, 1)
+    most = min(0.2 * x.size, max(1.0, 0.5 * in_any_order))
+    return None if tied.any() or change.size > most else xs[change]
 
 
 def _recurring(table: ColumnTable, v: Variable) -> bool:
