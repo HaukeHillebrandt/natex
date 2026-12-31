@@ -295,6 +295,56 @@ def test_restless_units_need_a_larger_change(n_treated, years):
     assert np.mean(np.array(p) <= 0.05) <= 0.12 and np.mean(covered) >= 0.85
 
 
+def _uneven(shares, seed=0, effect=0.0, counties=30, years=6, shock=0.7):
+    """Counties take a programme up one by one, more often in some states than in others, and
+    every state has good and bad years of its own."""
+    rng = np.random.default_rng(seed)
+    state = np.repeat(np.arange(len(shares)), counties)
+    ever = rng.random(state.size) < np.asarray(shares)[state]
+    on = ever[:, None] & (np.arange(years) >= years // 2)
+    y = (rng.normal(0, 3, state.size)[:, None] + rng.normal(0, shock, (len(shares), years))[state]
+         + effect * on + rng.normal(size=on.shape))
+    return pd.DataFrame({"county": np.repeat(np.arange(state.size), years),
+                         "state": np.repeat(state, years), "programme": on.ravel().astype(int),
+                         "year": np.tile(np.arange(2000, 2000 + years), state.size),
+                         "y": y.ravel()})
+
+
+def test_counties_are_compared_within_their_state():
+    """Where most counties of some states have a programme, a good year of these states looks like
+    its effect: without any, every third table was "significant" at 5%."""
+    def judge(d, seed, place):
+        return adoption_effect(d["county"], d["year"], d["programme"], d["y"],
+                               np.random.default_rng(seed), permutations=99, place=place)
+
+    low, covered, found = [], [], []
+    for seed in range(60):
+        d = _uneven((0.1, 0.2, 0.4, 0.6, 0.8, 0.9), seed)
+        apart, inside = judge(d, seed, None), judge(d, seed, d["state"])
+        low.append((apart.p_value <= 0.05, inside.p_value <= 0.05))
+        covered.append(inside.ci[0] <= 0.0 <= inside.ci[1])
+        if seed < 15:
+            found.append(judge(d.assign(y=d["y"] + 0.7 * d["programme"]), seed, d["state"]).p_value)
+    assert np.mean(low, axis=0)[0] >= 0.2 and np.mean(low, axis=0)[1] <= 0.1
+    assert np.mean(covered) >= 0.88 and np.mean(np.array(found) <= 0.05) >= 0.8
+
+
+def test_one_county_without_the_policy_does_not_stand_for_many():
+    """A state where all but one county have the programme says little; counted by its many
+    treated counties, the chance ups and downs of that one county drowned all other states."""
+    d = _uneven((0.5, 0.5, 0.5, 0.5), effect=2.0)
+    first = d["state"] == 0
+    d.loc[first, "programme"] = ((d["county"] > 0) & (d["year"] >= 2003)).astype(int)[first]
+    for part in (d, d[~first]):
+        r = adoption_effect(part["county"], part["year"], part["programme"], part["y"],
+                            np.random.default_rng(0), place=part["state"])
+        assert r.se < 0.2
+    d.loc[first, "programme"] = (d["year"] >= 2003).astype(int)[first]  # nobody to compare with
+    again = adoption_effect(d["county"], d["year"], d["programme"], d["y"],
+                            np.random.default_rng(0), place=d["state"])
+    assert (again.estimate, again.n_treated) == (r.estimate, r.n_treated)
+
+
 def test_unbalanced_panels_and_policies_that_switch_off():
     df = _panel()
     keep = np.random.default_rng(3).random(len(df)) < 0.8
