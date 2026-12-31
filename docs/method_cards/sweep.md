@@ -213,17 +213,17 @@ saturation, in 1,000 rows or 120 months. Of 3,900 tables 4 pass, at most 1 in 25
 Bends pass when they are clear. If a straight line misses them with a t-value of 40, 95 to 100 in
 100 pass, with 20 it is 52 to 71, and with 10 there are 4 to 17. Turns, where a rise becomes a
 fall, need more: 67 to 85 in 100 pass at 40, and 11 to 21 at 20. Close to an end of the data there
-is little to compare with on one side: in the outer fifth of 1,000 rows 85 to 93 in 100 bends pass
+is little to compare with on one side: in the outer fifth of 1,000 rows 68 to 93 in 100 bends pass
 at 40, but only 3 to 17 at 20.
 
 Sizes and intervals of jumps come from local linear fits next to the cutoff with a triangular kernel
-and robust standard errors (HC3, binomial for shares), for `did` from the gap between the groups.
-Two straight lines measure a bend badly: a curve too weak to notice moves their slopes by more than
-their own error, and where the background was curved their interval held the true bend in 3 to 65 of
-100 cases. The size of a bend comes from the smooth curve with a bend that describes the data best,
-and its interval holds every size that leaves an ordinary smooth curve once it is taken out. It held
-the truth in 96 of 100 cases over 24 settings, 76 in the worst (shares on a curved background).
-Clustering on the values of x, a common remedy where they repeat, gave intervals that missed the
+and robust standard errors (HC3, binomial for shares; the side with fewer rows gives the degrees of
+freedom), for `did` from the gap between the groups. Two straight lines measure a bend badly: a
+curve too weak to notice moves their slopes by more than their own error, and where the background
+was curved their interval held the true bend in 3 to 65 of 100 cases. The size of a bend comes from
+the smooth curve with a bend that describes the data best, and its interval holds every size that
+leaves an ordinary smooth curve once it is taken out. It held the truth in 96 of 100 cases over 24
+settings, 76 in the worst (shares on a curved background). Clustering on the values of x, a common remedy where they repeat, gave intervals that missed the
 truth in up to half of all cases with a dozen values (as Kolesár and Rothe 2018 warn); these miss it
 in 2 to 8 of 100. They are measured on the data that located the break, so just above the detection
 limit they are too large on average. `held_out_effect` in `findings.json` is the size in halves of

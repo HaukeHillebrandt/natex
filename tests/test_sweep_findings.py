@@ -21,7 +21,7 @@ from natex.sweep.findings import (
     who,
 )
 from natex.sweep.runner import sweep
-from natex.words import format_number
+from natex.words import format_number, value_text
 
 
 def _find(df, *, design, target, running=None, group=None, kind="jump", seed=0, **kw):
@@ -430,6 +430,12 @@ def test_round_numbers_inside_the_interval_are_preferred():
     assert round_number_in(9.6e24, 1.3e25) == 1e25
     assert round_number_in(0.0123, 0.0124) == pytest.approx(0.0123)
     assert round_number_in(-3.2, 4.0) == 0
+
+
+def test_a_value_with_few_digits_is_written_in_full():
+    values = [2.345, 0.4375, -59.98, 41313.25, 1234567.0, 0.7583412, 1e-6]
+    assert [value_text(x) for x in values] == [
+        "2.345", "0.4375", "\u221259.98", "41,313.25", "1,234,567", "0.76", "1e-6"]
 
 
 def test_numbers_and_sentences_are_typeset():

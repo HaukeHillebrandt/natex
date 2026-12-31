@@ -491,7 +491,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 1269
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 2965
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 
@@ -527,7 +527,7 @@ the timing; details are in the linked status files.
 ```bash
 uv sync --extra dev
 uv run ruff check src tests
-uv run pytest -q            # excludes backtests by default
+uv run pytest -q -n auto --dist loadfile    # on all cores; excludes backtests by default
 ```
 
 ## License

@@ -9,7 +9,8 @@ importing this module works on a core-only install; calling
 The context builder :func:`_paper_context` is a pure dict function (fully
 testable without jinja2). Every number passes through :func:`_fmt`: finite
 values become fixed-significant-digit strings, missing values become an em
-dash — the strings "nan" and "None" never reach a rendered page.
+dash — the strings "nan" and "None" never reach a rendered page. Cutoffs and
+dates pass through :func:`_full`, because three digits would move them.
 """
 
 from __future__ import annotations
@@ -23,7 +24,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from natex.words import format_number
+from natex.data.parse import decimal_year_to_date
+from natex.discover import reported_outcome
+from natex.report.bundle import best_config
+from natex.words import MINUS, exact_number, format_number, is_short
 
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
@@ -95,7 +99,8 @@ def texesc(s) -> str:
 
     Em/en dashes are additionally normalized to the LaTeX en-dash ligature
     ``--`` so :func:`_fmt`'s missing-value em dash renders as an en dash in
-    tables (plan contract) and prose stays inside Latin Modern's glyph set.
+    tables (plan contract), and the minus sign to a hyphen, so that prose
+    stays inside Latin Modern's glyph set.
     NOT idempotent (escaping twice escapes the introduced backslashes) —
     apply exactly once, at render time. No character is ever dropped.
     """
@@ -113,7 +118,7 @@ def texesc(s) -> str:
         ("^", r"\textasciicircum{}"),
     ):
         s = s.replace(ch, rep)
-    return s.replace("—", "--").replace("–", "--")
+    return s.replace("—", "--").replace("–", "--").replace(MINUS, "-")
 
 
 def _tex_emph(text: str) -> str:
@@ -248,6 +253,42 @@ def _fmt(x, nd: int = 3) -> str:
     return format_number(v) if abs(v) >= 1000 else f"{v:.{nd}g}"  # 2012, never 2.01e+03
 
 
+def _full(x, clock: bool = False) -> str:
+    """A cutoff or a date as it is: 41,313.25, 2.345, 2012. The dates that natex counts in years
+    are months again on a ``clock``: Apr 2026."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        return _fmt(x)
+    if clock and x != round(x) and 1800 <= x < 2201:
+        return decimal_year_to_date(x).strftime("%b %Y")
+    return exact_number(x) if is_short(x) else _fmt(x)
+
+
+def _value(x) -> str:
+    """The value that names a group: text and whole numbers may be codes, 02139 or 41313."""
+    if isinstance(x, str):
+        return x or _EM
+    whole = isinstance(x, (int, float)) and math.isfinite(x) and x == round(x)
+    return f"{x:.0f}" if whole and not isinstance(x, bool) else _full(x)
+
+
+def _center(cand: dict, summ: dict) -> str:
+    """Where the treatment switches, in the units of the running variables."""
+    names = list(cand.get("forcing") or [])
+    center = [_full(v) for v in summ.get("center_z") or []]
+    if names and len(names) == len(center):
+        center = [f"{n} = {v}" for n, v in zip(names, center, strict=True)]
+    return ", ".join(center) or _EM
+
+
+def _subset(summ: dict) -> str:
+    """The treated group of a did configuration."""
+    sv = summ.get("subset_values")
+    if not isinstance(sv, dict) or not sv:
+        return "all units"
+    return "; ".join(f"{dim} in {{{', '.join(_value(v) for v in vals or [])}}}"
+                     for dim, vals in sv.items())
+
+
 def _cards_dir(explicit: str | Path | None) -> Path | None:
     """Method-card directory: explicit arg, else the repo checkout relative to
     this file (src layout, works for editable installs), else cwd, else None
@@ -340,16 +381,33 @@ def _method_cards(designs: list[str], cards_dir: str | Path | None) -> list[dict
     return cards
 
 
-def _effects_rows(design: str, effects) -> list[dict]:
-    """Effects table rows: estimator | tau | SE | 95% CI | flags (all strings).
+def _effects_rows(cfg: dict | None) -> list[dict]:
+    """The effects of a configuration on every outcome that was measured, the one that the
+    verdict names first."""
+    cand, summ = (cfg or {}).get("candidate") or {}, (cfg or {}).get("summary") or {}
+    effects = dict(summ.get("effects_by_outcome") or {})
+    if summ.get("effects"):
+        effects[cand.get("outcome")] = summ["effects"]
+    first = reported_outcome(cfg or {})
+    return [{"outcome": outcome or _EM, **row}
+            for outcome in sorted(effects, key=lambda y: y != first)
+            for row in _effect_rows(cand.get("design"), effects[outcome])]
 
-    rdd: the jump of the outcome, then the same per treated row, whose flags carry the
-    first-stage diagnostic (audit 3/10). The Wald ratio ignores every trend and has no error,
-    so it stays in results.json as a diagnostic. did: the CI is tau +/- 1.96 se, and the flags
-    carry the placebo p (the SE footnote lives in the template)."""
+
+def _effect_rows(design: str | None, effects) -> list[dict]:
+    """Effects table rows of one outcome: estimator | tau | SE | 95% CI | flags (all strings).
+
+    rdd: the jump of the outcome, whose flags carry its p-value, then the same per treated row,
+    whose flags carry the first-stage diagnostic (audit 3/10). The Wald ratio ignores every
+    trend and has no error, so it stays in results.json as a diagnostic. did: the CI is tau +/-
+    1.96 se, and the flags carry the placebo p and by how much the treatment changed, unless
+    everybody in the group switched it on (the SE footnote lives in the template)."""
     rows: list[dict] = []
     if not isinstance(effects, dict):
         return rows
+    if effects.get("error"):
+        return [{"estimator": "not measured", "tau": _EM, "se": _EM, "ci": _EM,
+                 "flags": str(effects["error"])}]
     if design == "rdd":
         jump = effects.get("jump")
         if isinstance(jump, dict):
@@ -357,7 +415,8 @@ def _effects_rows(design: str, effects) -> list[dict]:
             rows.append({
                 "estimator": "jump at the cutoff", "tau": _fmt(jump.get("estimate")),
                 "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
-                "flags": _EM})
+                "flags": f"p = {_fmt(jump.get('p'))} ({_fmt(jump.get('p_corrected'))} "
+                         "corrected for all outcomes)"})
         block = effects.get("2sls")
         if isinstance(block, dict):
             ci = block.get("ci") or [None, None]
@@ -383,6 +442,8 @@ def _effects_rows(design: str, effects) -> list[dict]:
                 and math.isfinite(float(tau)) and math.isfinite(float(se))):
             lo, hi = tau - 1.96 * se, tau + 1.96 * se
         flags = [f"placebo p = {_fmt(block.get('p'))}"]
+        if block.get("dose") is not None:
+            flags.append(f"per unit of the treatment, which changed by {_fmt(block['dose'])}")
         if block.get("vetoed_by_guidance"):
             flags.append("guidance veto (advisory)")
         rows.append({
@@ -404,33 +465,29 @@ def _best_block(cfg: dict) -> dict:
         "design": design,
         "label": _candidate_label(cand),
         "llr": _fmt(cfg.get("llr")),
-        "p_value": _fmt(cfg.get("p_value")),
+        "p_value": _p_value(cfg),
     }
+    # effects are measured at designs only; older files do not say whether there was one
+    best["found"] = "where" in summ or "effects_by_outcome" not in summ
     if design == "rdd":
-        names = list(cand.get("forcing") or [])
-        center = summ.get("center_z") or []
-        if names and len(names) == len(center):
-            pairs = zip(names, center, strict=True)
-            best["center"] = ", ".join(f"{n} = {_fmt(v)}" for n, v in pairs)
-        else:
-            best["center"] = ", ".join(_fmt(v) for v in center) or _EM
+        best["center"] = _center(cand, summ)
         infl = summ.get("forcing_influence") or {}
         best["forcing_influence"] = (
             ", ".join(f"{k} = {_fmt(v)}" for k, v in infl.items()) or _EM
         )
         best["density_p"] = _fmt(summ.get("density_p"))
     else:
-        sv = summ.get("subset_values") or {}
-        best["subset"] = (
-            "; ".join(
-                f"{dim} in {{{', '.join(str(v) for v in vals)}}}"
-                for dim, vals in sv.items()
-            )
-            or "all units"
-        )
-        best["t0"] = _fmt(summ.get("t0"))
-        best["window"] = _fmt(summ.get("window"))
+        best["subset"] = _subset(summ)
+        best["t0"] = _full(summ.get("t0"), clock=True)
+        best["window"] = _full(summ.get("window"))
     return best
+
+
+def _p_value(cfg: dict) -> str:
+    """The p-value of a configuration, and what is left of it among all that was searched."""
+    p, corrected = cfg.get("p_value"), cfg.get("p_corrected")
+    return _fmt(p) + ("" if corrected is None else
+                      f", {_fmt(corrected)} after correction for everything that was searched")
 
 
 def _validation_block(cfg: dict) -> dict:
@@ -468,7 +525,7 @@ def _outcome_note(best: dict | None, configs: list[dict]) -> str:
     """What the scans of this run read of the reported outcome, and what they did not."""
     note = ("The scan of a configuration sees its treatment, its forcing columns and the "
             "covariates, never its outcome. The outcome enters when the effect is estimated.")
-    y = ((best or {}).get("candidate") or {}).get("outcome")
+    y = reported_outcome(best or {})
     others = [c.get("candidate") or {} for c in configs if c is not best]
     k = sum(y in (c.get("treatment"), *(c.get("forcing") or [])) for c in others) if y else 0
     if k:
@@ -500,19 +557,16 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
             "status": cfg.get("status") or _EM,
             "llr": _fmt(cfg.get("llr")),
             "p_value": _fmt(cfg.get("p_value")),
+            "verdict": (cfg.get("summary") or {}).get("status") or _EM,
             "n_discoveries": int(cfg.get("n_discoveries") or 0),
         }
         for cfg in configs
     ]
 
-    best_index = r.get("best_index")
-    best_cfg = None
-    if best_index is not None and 0 <= int(best_index) < len(configs):
-        best_cfg = configs[int(best_index)]
+    best_cfg = best_config(r)
     best = _best_block(best_cfg) if best_cfg else None
     validation = _validation_block(best_cfg) if best_cfg else None
-    effects = (best_cfg.get("summary") or {}).get("effects") if best_cfg else None
-    effects_rows = _effects_rows(best["design"], effects) if best else []
+    effects_rows = _effects_rows(best_cfg)
 
     searched = r.get("searched")
     coverage = None
@@ -566,6 +620,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         "designs": designs,
         "method_cards": _method_cards(designs, cards_dir),
         "discovery_rows": discovery_rows,
+        "verdict": {"status": r["status"], "reason": r["reason"]} if r.get("status") else None,
         "best": best,
         "validation": validation,
         "effects_rows": effects_rows,

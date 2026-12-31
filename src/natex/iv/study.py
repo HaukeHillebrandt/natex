@@ -49,6 +49,7 @@ from natex.iv.assignment import (
     OTHER_ROWS,
     Assignment,
     common_level,
+    encode,
     find_assignment,
     same_name,
 )
@@ -171,6 +172,7 @@ class InstrumentStudy:
     pairs: list[Pair]
     within: str | None = None  # the clock, when only rows of the same date are compared
     strata: np.ndarray | None = None  # ... the date of every row used
+    undated: str | None = None  # the clock, when who has a date depends on the instruments
 
 
 def relate(
@@ -244,6 +246,8 @@ def alike(
 
 def _unusable(s: pd.Series, level: Assignment, unit: str | None) -> str | None:
     """Why an instrument handed out like this can prove nothing, or None."""
+    named = level.codes >= 0
+    s, codes = s[named], level.codes[named]
     counts = s.value_counts()
     if counts.size < 2:
         return "has a single value"
@@ -252,20 +256,27 @@ def _unusable(s: pd.Series, level: Assignment, unit: str | None) -> str | None:
     if level.n_groups < MIN_GROUPS:
         why = (f"counts only {level.n_groups} independent draws ({level.how}), and at least "
                f"{MIN_GROUPS} are needed to tell it apart from whatever else sets the rows apart")
-        if level.column not in (None, unit) and s.groupby(level.codes).nunique().max() == 1:
+        if level.column not in (None, unit) and s.groupby(codes).nunique().max() == 1:
             why += (f". If {level.column} is only another name for {s.name}, leave it out of the "
                     "table" if level.n_groups == counts.size else
                     f". If {level.column} was drawn for every row on its own, as in a trial, "
                     f"declare {level.column} as the instrument instead")
         return why
     if counts.size < MANY_VALUES:
-        holders = pd.DataFrame({"value": s.to_numpy(), "group": level.codes}).dropna()
+        holders = pd.DataFrame({"value": s.to_numpy(), "group": codes}).dropna()
         holders = holders.drop_duplicates()["value"].value_counts()
         others = int(holders.sum() - holders.iloc[0])
         if others < 3:
             what = "rows" if level.by_row else "independent draws"
             return f"differs from {holders.index[0]} in only {others} {what}"
     return None
+
+
+def _decide(df: pd.DataFrame, pool: list[str], codes: np.ndarray, flag: np.ndarray) -> bool:
+    """Do the instruments decide, in part, for whom ``flag`` is true?"""
+    v = flag.astype(float)
+    offered = [np.column_stack([*z.values()]) for name in pool if (z := encode(df[name], v))]
+    return any(relate(v, z, codes).p <= ALPHA for z in offered)
 
 
 def is_flag(v: np.ndarray) -> bool:
@@ -460,10 +471,18 @@ def study_instruments(
     first = rows = np.arange(n)
     if search:
         first, rows = split_groups(level, 0.5, rng)
-    codes = level.codes[rows]
-    within = dates = strata = None
+    within = undated = dates = strata = None
+    named = level.codes >= 0
     if time in df.columns and repeats(df[time]) and not any(levels[name].by_date for name in pool):
-        within, dates = time, pd.factorize(df[time])[0]
+        dated = df[time].notna().to_numpy()
+        if _decide(df, pool, level.codes, dated):  # only the enrolled have a year of enrolment
+            undated = time
+        else:
+            within, dates, named = time, pd.factorize(df[time])[0], named & dated
+    # whoever does not say the state or the year cannot be compared with anybody
+    first, rows = first[named[first]], rows[named[rows]]
+    codes = level.codes[rows]
+    if dates is not None:
         strata = dates[rows]
 
     values = {name: df[name].to_numpy(dtype=float)[rows] for name in (*treatments, *outcomes)}
@@ -506,7 +525,7 @@ def study_instruments(
     for pair in pairs:  # that arm_id goes with arm is no news
         pair.settled = [c for c in pair.settled if not any(same_name(c, z) for z in pool)]
     return InstrumentStudy(dropped, level, rows, first.size if search else 0, stages, pairs,
-                           within, strata)
+                           within, strata, undated)
 
 
 def _checks(

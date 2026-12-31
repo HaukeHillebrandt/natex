@@ -108,6 +108,26 @@ def test_a_lottery_with_unequal_odds_names_the_column_and_compares_within_it():
     assert r.diagnostics["other_columns"]["moved"].keys() == {"parents_years"}
 
 
+def test_a_total_next_to_its_parts_is_held_fixed_like_any_other_column():
+    """Before: "after a straight-line adjustment for income, from_work and from_capital won no
+    longer varies", because the third column follows from the two others."""
+    rng = np.random.default_rng(8)
+    a, b, u = rng.normal(size=(3, 1500))
+    won = (rng.random(1500) < 1 / (1 + np.exp(-a - b))).astype(int)
+    attended = (1.4 * won + u + rng.normal(size=1500) > 0.7).astype(int)
+    df = pd.DataFrame({
+        "won": won, "attended": attended, "from_work": (30000 + 8000 * a).round(2),
+        "from_capital": (9000 + 8000 * b).round(2),
+        "score": attended + 0.8 * u + 0.7 * (a + b) + rng.normal(size=1500)})
+    df["income"] = df.from_work + df.from_capital
+    r = _run(df, ["won"], treatment="attended", outcomes=["score"])
+    assert r.status == "inconclusive" and "no longer varies" not in r.reason, r.reason
+    low, high = map(float, re.search(
+        r"straight-line adjustment for .* it is .* \(95% interval (\S+) to (\S+)\);?",
+        r.reason).groups())
+    assert low < 1 < high < 2
+
+
 def test_a_lottery_that_decides_who_reports_a_score_is_inconclusive():
     r = _run(_lottery(np.random.default_rng(4), silent_losers=0.2), ["won_lottery"], **DECLARED)
     assert r.status == "inconclusive" and "whether math is reported" in r.reason
@@ -584,6 +604,60 @@ def test_an_instrument_with_a_national_part_is_compared_within_the_year():
     r = _run(people.rename(columns={"year": "birth_year"}), ["law"], **OVER_TIME)
     assert r.status == "inconclusive" and "among rows with the same birth_year it is" in r.reason
     assert "as the time column" not in r.reason
+
+
+def test_rows_that_do_not_say_their_year_or_state_are_left_out():
+    """A quarter of the rows lack the year. They were compared with each other across all years,
+    and 0.50 of tables without any effect were credible. Where they lacked the state, every row
+    counted as a draw of its own, and the interval covered the truth in 0.45 of tables."""
+    rng = np.random.default_rng(23)
+    quiet = []
+    for _ in range(10):
+        df = _years(rng, lambda years: rng.normal(0, 0.8, years.size), 18, 40, True, own=1.0,
+                    pull=0.6)
+        df["wage"] += 2 * df.groupby("year").law.transform("mean")  # wet years are good years
+        df.loc[rng.random(len(df)) < 0.25, "year"] = np.nan
+        quiet.append(_run(df, ["law"], **OVER_TIME))
+    assert [r.status for r in quiet].count("credible") <= 1, [r.status for r in quiet]
+    assert quiet[-1].key_numbers["n_estimation"] == df.year.count()
+    share = f"The {df.year.isna().mean():.0%} of the rows that do not report year were left out."
+    assert share in quiet[-1].reason, quiet[-1].reason
+    covers, state = [], np.repeat(np.arange(40), 60)
+    for _ in range(12):
+        law, (own, luck) = rng.permutation(np.arange(40) % 2), rng.normal(0, 0.5, (2, 40))
+        u, told = rng.normal(size=state.size), rng.random(state.size) > 0.3
+        joined = (1.4 * law + own)[state] + u + rng.normal(size=state.size) > 0.5
+        df = pd.DataFrame({"state": pd.Series([f"s{k}" for k in state]).where(told),
+                           "law": law[state], "joined": joined.astype(int),
+                           "score": luck[state] + u + rng.normal(size=state.size)})
+        r = _run(df, ["law"], treatment="joined", outcomes=["score"])
+        assert r.key_numbers["n_groups"] == 40, r.reason
+        covers.append(r.key_numbers["ar_ci_low"] < 0 < r.key_numbers["ar_ci_high"])
+    assert np.mean(covers) >= 0.8 and "do not report state were left out" in r.reason
+
+
+def test_a_year_that_only_some_people_have_is_no_basis_for_comparing_within_it():
+    """Only the enrolled have a year of enrolment. Compared within the same year they had nobody
+    to be compared with: inconclusive in 8 of 8 tables. Where the winners had a year as well, all
+    losers with one were enrolled: the effect was 5.0 instead of 1.5, and credible in 8 of 8."""
+    rng = np.random.default_rng(31)
+    n = 2000
+    u, won = rng.normal(size=n), rng.integers(0, 2, n)
+    enrolled = (1.2 * won + 0.5 * u + rng.normal(size=n) > 0.8).astype(int)
+    df = pd.DataFrame({"won": won, "enrolled": enrolled, "age": rng.integers(20, 60, n),
+                       "pay": 20 + 1.5 * enrolled + 2 * u + rng.normal(size=n)})
+    year = rng.integers(2010, 2020, n).astype(float)
+    answers = [_run(df.assign(year=np.where(who, year, np.nan)), ["won"], treatment="enrolled",
+                    outcomes=["pay"], time="year") for who in (enrolled == 1, won + enrolled > 0)]
+    for r in answers:
+        k = r.key_numbers
+        assert k["n_estimation"] == n and k["ar_ci_low"] < 1.5 < k["ar_ci_high"], r.reason
+        assert "Rows were not compared within the same year: who has one depends on won" in r.reason
+    assert [r.status for r in answers] == ["credible", "inconclusive"], r.reason
+    # All rows are compared, so it is not the comparison that suffers.
+    assert "won also moves whether year is reported. If that was settled before" in r.reason
+    assert "If year is a consequence of enrolled, declare it as an outcome" in r.reason
+    assert "no fair comparison" not in r.reason and "Declare year as the time" not in r.reason
 
 
 # ---------------------------------------------------------------------------------------

@@ -14,12 +14,18 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from natex.discover import reported_outcome
+from natex.report.bundle import best_config
 from natex.report.paper import (
     _EM,
     _candidate_label,
+    _center,
     _data_context,
     _effects_rows,
     _fmt,
+    _full,
+    _p_value,
+    _subset,
     _validation_block,
 )
 
@@ -70,22 +76,22 @@ _HOW_TO_USE = (
 )
 
 
-def _scanned_configs(results: dict) -> list[dict]:
-    return [
+def _found(cfg: dict) -> bool:
+    """Is there a design, and does nothing speak against it?"""
+    if "effects_by_outcome" in (cfg.get("summary") or {}):
+        return cfg["summary"].get("status", "null") != "null"
+    p = cfg.get("p_value")
+    return isinstance(p, (int, float)) and p <= 0.05
+
+
+def _reported_configs(results: dict) -> list[dict]:
+    """The configuration that the run reports, then the others that found something. A run
+    searches every treatment along everything, and mostly nothing jumps."""
+    best = best_config(results)
+    return ([] if best is None else [best]) + [
         cfg for cfg in (results.get("configs") or [])
-        if isinstance(cfg, dict) and cfg.get("status") == "scanned"
-    ]
-
-
-def _center_str(cand: dict, summ: dict) -> str:
-    """Cutoff center in raw forcing coordinates (``center_z`` is ``ds.Z`` at
-    the discovered center — the unstandardized forcing matrix)."""
-    names = list(cand.get("forcing") or [])
-    center = summ.get("center_z") or []
-    if names and len(names) == len(center):
-        pairs = zip(names, center, strict=True)
-        return ", ".join(f"{n} = {_fmt(v)}" for n, v in pairs)
-    return ", ".join(_fmt(v) for v in center) or _EM
+        if isinstance(cfg, dict) and cfg is not best and cfg.get("status") == "scanned"
+        and _found(cfg)]
 
 
 def _top_influence(summ: dict) -> str:
@@ -101,16 +107,6 @@ def _top_influence(summ: dict) -> str:
         return _EM
     top = max(finite, key=finite.get)  # ties: first in insertion order
     return f"{top} (|normal component| = {_fmt(finite[top])})"
-
-
-def _subset_str(summ: dict) -> str:
-    sv = summ.get("subset_values")
-    if not isinstance(sv, dict) or not sv:
-        return "all units"
-    return "; ".join(
-        f"{dim} in {{{', '.join(_fmt(v) for v in (vals or []))}}}"
-        for dim, vals in sv.items()
-    )
 
 
 def _context_lines(results: dict) -> list[str]:
@@ -151,50 +147,46 @@ def _design_lines(cfg: dict) -> list[str]:
     lines = [f"### {_candidate_label(cand)}"]
     if cand.get("design") == "rdd":
         lines += [
-            f"- Cutoff center (raw forcing coordinates): {_center_str(cand, summ)}",
+            f"- Cutoff center (raw forcing coordinates): {_center(cand, summ)}",
             f"- Top forcing influence: {_top_influence(summ)}",
         ]
     else:
         lines += [
-            f"- Treated subset: {_subset_str(summ)}",
-            f"- Onset T0 = {_fmt(summ.get('t0'))}; window = {_fmt(summ.get('window'))}",
+            f"- Group whose treatment changed: {_subset(summ)}",
+            f"- Onset T0 = {_full(summ.get('t0'), clock=True)}; "
+            f"window = {_full(summ.get('window'))}",
         ]
-    lines.append(
-        f"- Monte Carlo p = {_fmt(cfg.get('p_value'))} "
-        f"(max LLR = {_fmt(cfg.get('llr'))})"
-    )
+    lines.append(f"- Monte Carlo p = {_p_value(cfg)} (max LLR = {_fmt(cfg.get('llr'))})")
     return lines
 
 
-def _effects_lines(results: dict, scanned: list[dict]) -> list[str]:
+def _effects_lines(results: dict, reported: list[dict]) -> list[str]:
     lines: list[str] = []
-    for cfg in scanned:
-        cand = cfg.get("candidate") or {}
-        rows = _effects_rows(cand.get("design") or "",
-                             (cfg.get("summary") or {}).get("effects"))
+    for cfg in reported:
+        rows = _effects_rows(cfg)
         if not rows:
             continue
-        lines.append(f"For {_candidate_label(cand)}:")
+        lines.append(f"For {_candidate_label(cfg.get('candidate') or {})}:")
         for row in rows:
             flags = "" if row["flags"] == _EM else f" — {row['flags']}"
             lines.append(
-                f"- {row['estimator']}: tau = {row['tau']}, se = {row['se']}, "
-                f"95% CI {row['ci']}{flags}"
+                f"- {row['outcome']}, {row['estimator']}: tau = {row['tau']}, "
+                f"se = {row['se']}, 95% CI {row['ci']}{flags}"
             )
         lines.append("")
     if lines:
         return lines[:-1]  # drop the trailing spacer
     data = results.get("data") or {}
-    if not data.get("outcome"):
+    if not data.get("outcome") and any(map(_found, reported)):
         return [_NO_EFFECTS_NO_OUTCOME]
     return [_NO_EFFECTS]
 
 
-def _validation_lines(scanned: list[dict]) -> list[str]:
-    if not scanned:
+def _validation_lines(reported: list[dict]) -> list[str]:
+    if not reported:
         return ["No configuration was scanned, so no validation was run."]
     lines: list[str] = []
-    for cfg in scanned:
+    for cfg in reported:
         v = _validation_block(cfg)
         label = _candidate_label(cfg.get("candidate") or {})
         if v["design"] == "rdd":
@@ -212,17 +204,19 @@ def _validation_lines(scanned: list[dict]) -> list[str]:
     return lines
 
 
-def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
+def _literature_questions(results: dict, reported: list[dict]) -> list[str]:
     data = results.get("data") or {}
     questions: list[str] = []
-    for cfg in scanned:
+    for cfg in reported:
+        if results.get("status") and not _found(cfg):
+            continue  # nobody wrote about a threshold that is none
         cand = cfg.get("candidate") or {}
         summ = cfg.get("summary") or {}
         treatment = cand.get("treatment") or "the treatment"
-        outcome = cand.get("outcome") or data.get("outcome")
+        outcome = reported_outcome(cfg) or data.get("outcome")
         if cand.get("design") == "rdd":
             forcing = ", ".join(cand.get("forcing") or []) or "the forcing variable"
-            center = _center_str(cand, summ)
+            center = _center(cand, summ)
             questions += [
                 f"What statutory or administrative rules set a threshold "
                 f"near {center} on {forcing}?",
@@ -234,13 +228,13 @@ def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
             ]
         else:
             time = cand.get("time") or "time"
-            t0 = _fmt(summ.get("t0"))
-            subset = _subset_str(summ)
+            t0 = _full(summ.get("t0"), clock=True)
+            subset = _subset(summ)
             questions += [
                 f"What other policies changed at {time} = {t0} that could "
                 f"affect {subset}?",
                 f"What documented intervention explains why {treatment} "
-                f"switched on for {subset} at {time} = {t0}?",
+                f"changed for {subset} at {time} = {t0}?",
                 f"What quasi-experimental studies exploit staggered adoption "
                 f"of {treatment} in comparable settings?",
             ]
@@ -260,7 +254,7 @@ def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
 
 
 def _brief_text(results: dict) -> str:
-    scanned = _scanned_configs(results)
+    reported = _reported_configs(results)
     data = results.get("data") or {}
     intake = results.get("intake") or {}
     source = data.get("source") or intake.get("source") or "dataset"
@@ -270,21 +264,23 @@ def _brief_text(results: dict) -> str:
     lines += ["## Discovery context", "", *_context_lines(results), ""]
 
     lines += ["## Discovered designs", ""]
-    if scanned:
-        for cfg in scanned:
+    if results.get("status"):
+        lines += [f"Verdict on discontinuities: {results['status']}. {results['reason']}.", ""]
+    if reported:
+        for cfg in reported:
             lines += [*_design_lines(cfg), ""]
     else:
         lines += ["No configuration was scanned in this bundle.", ""]
 
-    lines += ["## Effect estimates", "", *_effects_lines(results, scanned), ""]
+    lines += ["## Effect estimates", "", *_effects_lines(results, reported), ""]
 
-    lines += ["## Validation status", "", *_validation_lines(scanned), ""]
+    lines += ["## Validation status", "", *_validation_lines(reported), ""]
 
     lines += ["## Open questions", "", *(f"- {q}" for q in _OPEN_QUESTIONS), ""]
 
     lines += ["## Literature questions for deep research", ""]
     lines += [f"{i}. {q}" for i, q in
-              enumerate(_literature_questions(results, scanned), start=1)]
+              enumerate(_literature_questions(results, reported), start=1)]
     lines.append("")
 
     lines += ["## How to use", "", _HOW_TO_USE, ""]

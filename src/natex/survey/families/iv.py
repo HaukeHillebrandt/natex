@@ -175,6 +175,8 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
         c in times or not pd.api.types.is_numeric_dtype(others[c]))][:3]
     moved = [c for c in pair.related_columns if c not in apart]
     columns = [c for c in moved if c in others][:5]
+    # who reports the outcome decides which rows are compared; another column's gaps do not
+    gaps = {f"whether {c} is reported": c for c in others if c not in (t, y)}
     text = "But "
     if apart:
         ways = " and ".join(f"from one {c} to another" for c in apart)
@@ -183,7 +185,7 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
     if moved:
         text += (f"{z} also {moves} {_list(moved)}. " + (
             f"If {'that' if len(moved) == 1 else 'any of that'} was settled before, {z} {was} not "
-            "handed out blindly. " if columns else
+            "handed out blindly. " if columns or any(c in gaps for c in moved) else
             "The rows that do report it are then no fair comparison. "))
     text += (f"The effect of {t} on {y} that follows, {_estimate(pair, pair.estimate)}, cannot be "
              "trusted")
@@ -196,11 +198,13 @@ def _doubt(pair: Pair, others: pd.DataFrame, study: InstrumentStudy, times: set[
         held = hold_fixed(pair, others[[*apart, *columns]], study.strata)
         text += f"; {how} " + (f"it is {_estimate(pair, held)}" if np.isfinite(held.tau) else
                                f"{z} no longer varies")
-    if study.within is None and (date := next((c for c in apart if c in clocks), None)):
+    if not (study.within or study.undated) and (
+            date := next((c for c in apart if c in clocks), None)):
         text += f". Declare {date} as the time column to compare only rows of the same {date}"
     arms, hint = _other_arms(pair, others)
     # a village is no consequence of anything, but passed or failed could be
     after = [*(c for c in columns if c not in arms),
+             *(gaps[c] for c in moved if c in gaps and gaps[c] not in columns),
              *(c for c in apart if c not in times and others[c].nunique() < MANY_VALUES)]
     if after:
         one = len(after) == 1
@@ -327,6 +331,7 @@ def run_iv(
         dropped[declared.treatment] = "is the declared treatment"
     pool = [c for c in declared.instruments if c not in dropped]
     diagnostics: dict = {"caveats": [FAMILIES["iv"].caveat], "pool": pool}
+    left_out = ""  # rows that could not be used
 
     def result(status: str, reason: str, **numbers) -> FamilyResult:
         if dropped:
@@ -334,7 +339,7 @@ def run_iv(
             if "level" in diagnostics:  # the others were used
                 reason += "".join(f" {c} was not used: it {why}." for c, why in dropped.items())
         return FamilyResult(
-            family="iv", status=status, reason=reason, key_numbers=numbers,
+            family="iv", status=status, reason=reason + left_out, key_numbers=numbers,
             diagnostics=diagnostics,
             no_figure_reason=None if artifacts else "no figure: no treatment and outcome to draw")
 
@@ -371,6 +376,14 @@ def run_iv(
         return result("inconclusive",
                       ". ".join(f"{_list(c)} {why}" for why, c in reasons.items()) + ".")
     level = study.level
+    lost = 1 - (study.n_discovery + study.rows.size) / len(df)
+    gaps = [c for c in (level.column, study.within) if c is not None and df[c].isna().any()]
+    if gaps and lost >= 0.1:
+        left_out = (f" The {lost:.0%} of the rows that do not report {' or '.join(gaps)} were "
+                    "left out.")
+    if study.undated:
+        left_out += (f" Rows were not compared within the same {study.undated}: who has one "
+                     f"depends on {_list([c for c in pool if c not in study.dropped])}.")
     numbers = {"n_discovery": study.n_discovery, "n_estimation": study.rows.size,
                "n_groups": level.n_groups, "n_pairs": len(study.pairs)}
     diagnostics["level"] = {"column": level.column, "n_groups": level.n_groups, "how": level.how,

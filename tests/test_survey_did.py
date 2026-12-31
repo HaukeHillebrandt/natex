@@ -131,18 +131,47 @@ def test_a_group_that_a_text_column_names_is_called_by_its_name():
     assert k["ci_low"] < 3 < k["ci_high"]
 
 
+def _shops(rng: np.random.Generator, groups=("NJ", "PA"), waves=2, effect=4.0, shock=0.0):
+    """60 shops visited several times. One group gets a law halfway; ``shock`` is what else moves
+    all shops of a group from visit to visit."""
+    d = pd.DataFrame([(f"shop{i:02d}", groups[i >= 20], w) for i in range(60)
+                      for w in range(1992, 1992 + waves)], columns=["shop", "state", "wave"])
+    first = d["state"] == groups[0]
+    d["law"] = (first & (d["wave"] >= 1992 + waves // 2)).astype(int)
+    common = rng.normal(0, shock, (2, waves))[first.astype(int), d["wave"] - 1992]
+    return d.assign(staff=np.repeat(rng.normal(20, 3, 60), waves) + effect * d["law"] + common
+                    + rng.normal(0, 1.5, len(d)))
+
+
 def test_two_waves_of_shops():
-    """The textbook table: 60 shops, one state raises the minimum wage between two visits."""
-    rng = np.random.default_rng(1)
-    d = pd.DataFrame([(f"shop{i:02d}", "NJ" if i < 20 else "PA", w)
-                      for i in range(60) for w in (1992, 1993)], columns=["shop", "state", "wave"])
-    d["law"] = ((d["state"] == "NJ") & (d["wave"] == 1993)).astype(int)
-    d["staff"] = np.repeat(rng.normal(20, 3, 60), 2) + 4 * d["law"] + rng.normal(0, 1.5, 120)
+    """The textbook table: 60 shops, one state raises the minimum wage between two visits. The
+    number is right, but only two states decided: whatever else happened in one of them would
+    look the same, however many shops were visited."""
+    r = run_family(_shops(np.random.default_rng(1)), "did")
+    k = r.key_numbers
+    assert (r.status, k["policy"], k["group"]) == ("inconclusive", "law", "state = NJ"), r.reason
+    assert k["ci_low"] < 4.0 < k["ci_high"] and np.isnan(k["p_value"])
+    assert r.reason.startswith("Law switches on in state = NJ (1993). From 1993 on, the average of")
+    assert "counting every shop as independent" in r.reason and "only two groups" in r.reason
+
+
+@pytest.mark.parametrize("waves", [2, 6])
+def test_what_else_happens_in_one_of_two_states_is_not_the_law(waves):
+    """Without any effect every third such table was "credible", because the shops were counted
+    and not the states."""
+    for seed in range(6):
+        r = run_family(_shops(np.random.default_rng(seed), waves=waves, effect=0.0, shock=2.0),
+                       "did", seed=seed)
+        assert r.status == "inconclusive" and "two groups" in r.reason, r.reason
+
+
+def test_two_arms_are_not_two_places():
+    """A column that says who got the drug adds nothing to the policy: the patients count."""
+    d = _shops(np.random.default_rng(1), groups=("treatment", "control")).rename(
+        columns={"shop": "patient", "state": "arm", "law": "drug", "staff": "pressure"})
     r = run_family(d, "did")
     assert r.status == "credible", r.reason
-    assert r.key_numbers["ci_low"] < 4.0 < r.key_numbers["ci_high"]
-    # sixty shops, but only two states: that must be said
-    assert any("only two values" in c for c in r.diagnostics["caveats"])
+    assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (20, 40)
 
 
 def test_states_in_two_years_are_enough_for_a_test():
@@ -262,7 +291,8 @@ def test_people_who_switch_by_themselves_are_no_group_to_search_for():
     searched = run_family(d, "did", treatment="farm", q=39).diagnostics["searched"]
     assert searched["take_up_scans"][0]["group"] == "village = v00, v01 or v02"
     assert searched["not_compared"] == {
-        "change in farm": dict.fromkeys(("public", "trade"), "another answer to the same question")}
+        "change in farm": dict.fromkeys(("public", "trade"),
+                                        "is another answer to the same question")}
 
 
 def test_a_short_table_without_a_policy_says_what_is_missing():
@@ -713,7 +743,7 @@ def test_a_case_that_could_be_checked_comes_before_one_that_could_not():
     town, year = np.repeat(np.arange(40), 7), np.tile(np.arange(2001, 2008), 40)
     urban = (town % 5 == 0).astype(int)
     d = pd.DataFrame({"town": [f"T{i:02d}" for i in town], "year": year, "urban": urban})
-    for name, start, jump in (("rent", 2002, 12.0), ("fare", 2005, 4.0)):
+    for name, start, jump in (("rent", 2002, 12.0), ("fare", 2005, 2.5)):
         d[name] = (rng.normal(50, 5, 40)[town] + rng.normal(0, 1, 7)[year - 2001]
                    + jump * (urban == 1) * (year >= start) + rng.normal(0, 1, len(d))).round(2)
     r = run_family(d, "did")
@@ -785,11 +815,39 @@ def test_without_an_effect_the_verdict_rests_on_a_usable_comparison():
     assert r.diagnostics["checks"]["parallel before"]["passed"] is True
 
 
+@pytest.mark.parametrize("family", ["did", "sc"])
+def test_a_policy_without_an_outcome_to_judge_it_by_is_still_named(family):
+    """A law and the days of arrest it demands. The days are zero wherever the law is not in
+    force, so they cannot show what it did. "No column records a policy" was the answer."""
+    start = np.where(np.arange(24) < 8, 2003 + np.arange(24) % 3, 9999)
+    state, year = np.repeat(np.arange(24), 10), np.tile(np.arange(2000, 2010), 24)
+    since = year - start[state]
+    d = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": year,
+                      "law": (since >= 0).astype(int), "recession": (year >= 2006).astype(int),
+                      "days": 30 * (since >= 0) * (1 + (state + (since >= 3)) % 4)})
+    r = run_family(d, family)
+    assert r.status == "inconclusive" and r.diagnostics["searched"]["policies"] == ["law"]
+    assert r.reason == ("law was taken up, but no outcome can show what it did: days changes "
+                        "nowhere by itself, so there is nothing to compare with")
+
+
 def test_a_change_for_everybody_has_nobody_to_compare_with():
     d = panel(effect=0.0)
     d["wage"] += 3.0 * d["post"]
     r = run_family(d[["state", "year", "post", "wage"]], "did")
     assert r.status == "inconclusive" and "no comparison group" in r.reason
+    assert "no group's outcome left the path of the others" in r.reason
+
+
+def test_a_change_for_everybody_does_not_end_the_search():
+    """Every table with a column for the recession, or one per year, was sent back with "no
+    comparison group", whatever else had happened in it."""
+    d = panel(effect=0.0)
+    d["wage"] += 8.0 * ((d["state"] == "s05") & (d["year"] >= 2001))
+    r = run_family(d[["state", "year", "post", "wage"]], "did", q=None)
+    assert r.status == "credible", r.reason
+    assert (r.key_numbers["group"], r.key_numbers["date"]) == ("state = s05", "2001")
+    assert r.diagnostics["searched"]["changed_for_everybody"] == ["post"]
 
 
 def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():

@@ -22,6 +22,8 @@
                      each unit's autocorrelation intact and works with a single
                      treated unit. A history includes when its unit was seen: a
                      programme of one year is judged by single years of others.
+                     Changes are measured by how restless their units are: a small
+                     state moves more from year to year than a large one.
 
 ``two_periods``      Two groups, before and after: the textbook case. Did one group
                      change by more than the other?
@@ -47,6 +49,7 @@ from natex.sweep.local import HeldOut, _wls, halves, local_fit, summarise_halves
 
 MIN_GROUP = 16
 DID_BINS = 60
+MOST_GROUPS = 60  # enough for the states of the US; a table can have thousands of counties
 INSIDE_DF = 30  # rows beyond the averages that a group needs to show how noisy they are
 GAP_DF = 2  # the gap between groups may drift gently; anything wigglier is AR(1) noise
 
@@ -423,46 +426,55 @@ def apart(
     that are left. The p-value is that of the first one times the number of categories. None when
     the smaller change is not less than half of the larger one, when the gap changed course
     before ``c`` already, or when a category that stays has a break of its own that is as large.
+
+    Only the ``MOST_GROUPS`` largest categories can have moved. All others are compared with.
     """
-    names = [None if v is None else str(v) for v in labels]
-    cat = np.array(names, dtype=object)
-    levels = sorted({v for v in names if v is not None})
+    ok = np.isfinite(t) & np.isfinite(y) & np.array([v is not None for v in labels])
+    t, y = t[ok], y[ok]
+    levels, code = np.unique(labels[ok].astype(str), return_inverse=True)
 
-    def gap(inside: list[str], pool: np.ndarray) -> tuple[GroupSeries | None, GroupEffect | None]:
-        s = group_series(t[pool], y[pool], np.isin(cat[pool], inside).astype(float), split=c)
-        return s, None if s is None else gap_effect(s, c, kind, rho=rho)
+    def gap(inside: list[int], without: list[int]) -> tuple[GroupSeries, GroupEffect] | None:
+        """These categories against all others, some of which are left out."""
+        side = np.zeros(levels.size)
+        side[without], side[inside] = np.nan, 1.0
+        s = group_series(t, y, side[code], split=c)
+        return None if s is None else (s, gap_effect(s, c, kind, rho=rho))
 
-    known = cat != None  # noqa: E711 (elementwise)
-    first = {lv: e for lv in levels for e in [gap([lv], known)[1]]
-             if e is not None and np.isfinite(e.p_value)}
+    rows = np.bincount(code)
+    largest = np.argsort(-rows, kind="stable")[:MOST_GROUPS]
+    first = {lv: g[1] for lv in np.sort(largest[rows[largest] >= MIN_GROUP])
+             for g in [gap([lv], [])] if g is not None and np.isfinite(g[1].p_value)}
     if len(first) < 2:
         return None
     lead = min(first, key=lambda lv: first[lv].p_value)
     p, inside = first[lead].p_value * len(first), [lead]
-    while len(inside) < len(first) - 1:
-        left = [lv for lv in first if lv not in inside]
-        tried = {lv: gap([lv], np.isin(cat, left))[1] for lv in left}
-        joins = {lv: e.p_value for lv, e in tried.items() if e is not None
-                 and e.p_value <= 0.05 / len(left) and e.estimate * first[lead].estimate > 0}
+    # the first look compares with others that may have moved, too, which at worst halves a break
+    likely = [lv for lv, e in first.items() if lv != lead and e.p_value <= 0.3
+              and e.estimate * first[lead].estimate > 0]
+    while likely and len(inside) < len(first) - 1:
+        joins = {lv: g[1].p_value for lv in likely for g in [gap([lv], inside)] if g is not None
+                 and g[1].p_value <= 0.05 / (len(first) - len(inside))
+                 and g[1].estimate * first[lead].estimate > 0}
         if not joins:
             break
         inside.append(min(joins, key=joins.get))
-    s, e = gap(inside, known)
+        likely.remove(inside[-1])
+    s, e = gap(inside, []) or (None, None)
     if s is None:  # too few rows are left to compare with
         return None
     others = gap_effect(replace(s, treated=s.control, control=0 * s.control), c, kind, rho=rho)
-    still = [lv for lv in levels if lv not in inside]
+    still = [lv for lv in range(levels.size) if lv not in inside]
     own, rest = e.estimate + others.estimate, others.estimate
     if abs(rest) > abs(own):  # all others left this one
         inside, still, own, rest = still, inside, rest, own
     if not abs(rest) < 0.5 * abs(own) or e.course_p <= 0.05:
         return None
     if len(still) >= 3:
-        pool = np.isin(cat, still)
-        alone = [gap([lv], pool)[1] for lv in still if lv in first]
-        if any(a is not None and abs(a.estimate) >= abs(e.estimate) for a in alone):
+        alone = [gap([lv], inside) for lv in still if lv in first]
+        if any(g is not None and abs(g[1].estimate) >= abs(e.estimate) for g in alone):
             return None
-    return Movers(sorted(inside), sorted(still), float(min(p, 1.0)), abs(rest / own))
+    return Movers(sorted(levels[inside].tolist()), sorted(levels[still].tolist()),
+                  float(min(p, 1.0)), abs(rest / own))
 
 
 @dataclass(frozen=True)
@@ -635,6 +647,32 @@ def _column_means(v: np.ndarray) -> np.ndarray:
         return np.where(n > 0, np.nansum(v, axis=0) / n, np.nan)
 
 
+def _stray(filled, before, after, who) -> np.ndarray:
+    """How far the mean change of the units with the policy lies from that of the others by
+    chance alone. Vectorised over leading dimensions.
+
+    All units count as equally restless, unless those with the policy were clearly more so
+    before it started (5% level). Then their own past counts, or, if each was seen only once
+    before, how much their changes differ from each other.
+    """
+    def average(x, units):
+        return np.where(units, x, 0.0).sum(axis=-1) / units.sum(axis=-1)
+
+    n_before, n_after = before.sum(axis=-1), after.sum(axis=-1)
+    n1, n0 = who.sum(axis=-1), (~who).sum(axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        own = np.where(before, filled**2, 0.0).sum(axis=-1) / (n_before - 1)
+        usual, mine = (average(own, units & (n_before > 1)) for units in (n_before > 0, who))
+        df = np.where(who, n_before - 1, 0).sum(axis=-1)
+        change = np.where(after, filled, 0.0).sum(axis=-1) / n_after
+        apart = average((change - average(change, who)[..., None]) ** 2, who) * n1 / (n1 - 1)
+        mine = np.where(df > 0, mine, apart / average(1 / n_before + 1 / n_after, who))
+        df = np.maximum(np.where(df > 0, df, n1 - 1), 1)
+        unsure = (stats.t.ppf(0.975, df) / stats.norm.ppf(0.975)) ** 2  # few periods tell little
+        mine = np.where(mine > usual * stats.chi2.ppf(0.95, df) / df, mine * unsure, usual)
+        return np.sqrt(mine / n1 + np.where(n0 > 0, usual / n0, 0.0))
+
+
 def adoption_effect(
     unit, time, policy, outcome, rng: np.random.Generator, *, permutations: int = 299
 ) -> AdoptionEffect:
@@ -670,7 +708,8 @@ def adoption_effect(
     index = np.arange(periods.size, dtype=float)
 
     def summarise(Y: np.ndarray, first: np.ndarray, seen: np.ndarray):
-        """ATT and pre-adoption drift of the gap; vectorised over leading dimensions."""
+        """ATT, pre-adoption drift of the gap and how far chance alone moves both; vectorised
+        over leading dimensions."""
         gap, on = _gaps(Y, seen, first, periods)
         who = np.isfinite(first)
         start = np.searchsorted(periods, np.where(who, first, periods[0]))
@@ -685,9 +724,9 @@ def adoption_effect(
             x = (k - ((k * pre).sum(axis=(-2, -1)) / n_pre)[..., None, None]) * pre
             sxx = (x**2).sum(axis=(-2, -1))
             slope = np.where(sxx > 0, (x * filled).sum(axis=(-2, -1)) / sxx, np.nan)
-        return att, slope, gap, k, who
+        return att, slope, _stray(filled, ok & ~on, cells, who), gap, k, who
 
-    att, slope, gap, k, who = summarise(Y, first, seen)
+    att, slope, stray, gap, k, who = summarise(Y, first, seen)
     att, slope = float(att), float(slope)
     if not np.isfinite(att):
         return _no_adoption("no treated period has an untreated comparison")
@@ -706,6 +745,12 @@ def adoption_effect(
         given = np.array([rng.permutation(here) for _ in range(permutations)])
     entry, last = (np.where(treated, [periods[row][k] for row in seen], away)
                    for k, away in ((0, -np.inf), (-1, np.inf)))  # each was seen at least once
+
+    def as_restless(others: np.ndarray) -> np.ndarray:
+        """What turns the changes of other units into those of units as restless as ours."""
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.where((others > 0) & (stray > 0), stray / others, 1.0)
+
     fits = []
     for g in np.array_split(given, max(1, int(np.ceil(given.size * periods.size / 2e6)))):
         f, use = first[g], seen & (periods <= last[g][..., None])
@@ -715,11 +760,12 @@ def adoption_effect(
         ok = np.all(np.any(use & before, axis=-1) | ~np.isfinite(f), axis=-1)
         if ok.any():
             f, use = f[ok], use[ok]
-            fits.append((summarise(Y, f, use)[:2], summarise(Y - effect, f, use)[0]))
+            a, b, usual = summarise(Y, f, use)[:3]
+            c, _, clean = summarise(Y - effect, f, use)[:3]
+            fits.append((a * as_restless(usual), b * as_restless(usual), c * as_restless(clean)))
     if not fits:
         return _no_adoption("too few units to re-assign the policy")
-    placebo, slopes = (np.concatenate([f[0][i] for f in fits]) for i in (0, 1))
-    noise = np.concatenate([f[1] for f in fits])
+    placebo, slopes, noise = (np.concatenate(x) for x in zip(*fits, strict=True))
     ok = np.isfinite(placebo) & np.isfinite(noise)
     placebo, noise, slopes = placebo[ok], noise[ok], slopes[ok]
     if placebo.size < 9:

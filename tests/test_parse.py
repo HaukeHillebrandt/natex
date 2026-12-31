@@ -181,6 +181,21 @@ _GOALS = np.random.default_rng(3).poisson(np.random.default_rng(4).gamma(1.5, 5,
     ("year", np.tile([92, 95, 99], 50)), ("birth_year", _RNG.choice([55, 58, 71, 74], 200)),
     # two waves of a survey under any name
     ("interview", np.tile([1992, 1993], 50)), ("sample", np.tile([1990, 2000, 2010], 50)),
+    # written as one word, and words that change nothing about a time
+    ("yearqtr", np.repeat(2001 + np.arange(60) / 4, 5)), ("monthidx", np.repeat(np.arange(60), 5)),
+    ("monthindex", np.arange(540, 624)), ("mdate", np.repeat(np.arange(540, 624), 4)),
+    ("timeperiod", np.tile(np.arange(1, 9), 9)), ("timestep", np.arange(99)),
+    ("time_step", np.arange(99)), ("time_trend", np.arange(99)), ("time_elapsed", np.arange(99)),
+    ("startyear", _RNG.integers(1990, 2011, 30)), ("yearfrac", 2005 + np.arange(84) / 12),
+    ("dayofyear", np.arange(1, 366)), ("week_of_year", np.tile(np.arange(1, 53), 4)),
+    ("monthcount", np.arange(1, 61)), ("day", _RNG.integers(1, 366, 200)),
+    ("day_of_year", _RNG.integers(1, 366, 200)),
+    # time before and after the start of a policy; a state without it is often -1000
+    ("time_to_treat", np.tile(np.arange(-5, 6), 9)), ("eventtime", np.tile(np.arange(-5, 6), 9)),
+    ("time_to_treatment", np.r_[np.tile(np.arange(-5, 6), 9), np.full(40, -1000)]),
+    ("timeToTreat", np.tile(np.arange(-5, 6), 9)), ("rel_time", np.tile(np.arange(-5, 6), 9)),
+    ("event_time", np.r_[np.tile(np.arange(-5, 6), 9), np.full(40, -1000)]),
+    ("time2treat", np.tile(np.arange(-5, 6), 9)), ("months_to_reform", _RNG.integers(-40, 90, 99)),
 ])
 def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     assert is_calendar_counter(name, np.asarray(values, dtype=float))
@@ -230,6 +245,15 @@ def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     ("person_id", np.repeat(np.arange(1901, 2001), 4)), ("visit_id", np.arange(400)),
     ("visit", np.arange(200) % 2), ("calories", _RNG.integers(1900, 2036, 400)),
     ("calories", np.tile([1950, 2000], 50)),
+    # one word that only looks like several, and lengths of time written as one word
+    ("weekday", np.arange(200) % 7), ("today", np.arange(200) % 9), ("update", np.arange(200) % 9),
+    ("mandate", np.arange(200) % 9), ("timetoevent", np.arange(200) % 60),
+    ("noweeks", np.arange(200) % 30), ("weekend", np.arange(200) % 9),
+    # how long something took: each time comes up as often as it likes
+    ("elapsed_time", _RNG.poisson(25, 400)), ("time_elapsed", _RNG.integers(0, 61, 400)),
+    # how long somebody waits for a treatment is never below 0, and an age is no event time
+    ("time_to_treatment", np.arange(200) % 60), ("days_to_21", np.arange(-100, 100)),
+    ("days_since_21st_birthday", np.arange(-100, 100)),
 ])
 def test_a_measurement_is_not_a_clock_because_of_its_name_or_range(name, values):
     assert not is_calendar_counter(name, np.asarray(values, dtype=float))
@@ -312,6 +336,18 @@ def test_quarters_half_years_and_seasons_begin_with_their_first_day(spell, start
     clock = build_table(pd.DataFrame({"when": cells, "y": np.arange(120.0)}))["when"]
     np.testing.assert_allclose(clock.values, dates_to_decimal_years(want))
     assert clock.show(clock.values[0]) == ("2018" if start == "Y" else "Jan 2018")
+
+
+@pytest.mark.parametrize("name, letter, base, most", [
+    ("yearqtr", "Q", 10, 4), ("year_quarter", "Q", 10, 4), ("yearweek", "W", 100, 52)])
+def test_a_year_and_its_quarter_or_week_in_one_number(name, letter, base, most):
+    """20184 is the last quarter of 2018 where the name says quarter, 201852 its last week."""
+    parts = [(y, k) for y in range(2015, 2020) for k in range(1, most + 1)] * 4
+    codes, texts = [y * base + k for y, k in parts], [f"{y}{letter}{k}" for y, k in parts]
+    read, want = (typed_frame(pd.DataFrame({name: c}))[0][name] for c in (codes, texts))
+    np.testing.assert_allclose(read, want)
+    assert is_calendar_counter(name, read.to_numpy())
+    assert "date" not in typed_frame(pd.DataFrame({"revenue": codes}))[1].values()
 
 
 def test_weeks_of_a_year_and_months_with_a_common_beginning():

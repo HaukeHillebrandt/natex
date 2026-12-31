@@ -410,6 +410,23 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
 
 
+def test_a_second_column_with_gaps_still_tells_the_places_apart():
+    """Three in ten do not report their distance. Before: "no second running variable is left"."""
+    rng = np.random.default_rng(70)
+    df = _table(rng, columns=3)
+    df.loc[rng.random(2000) < 0.3, "distance"] = np.nan
+    df.loc[rng.random(2000) < 0.7, "age"] = np.nan  # too few rows would be left
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design" and art["labels"][0].startswith("distance near"), r.reason
+    assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"] and k["n_rows"] == df.distance.count()
+    assert "The 30% of the rows that do not report distance were left out." in r.reason
+    df["age"] = rng.normal(size=2000)  # better a column that every row reports
+    r, art = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    assert r.key_numbers["n_rows"] == 2000 and art["labels"][0].startswith("age near")
+    assert "left out" not in r.reason
+
+
 def test_one_cutoff_in_one_column_is_one_place():
     df = _table(np.random.default_rng(6), columns=1).drop(columns="mood")
     r, _ = _run(df, _given(df))
