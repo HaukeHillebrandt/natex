@@ -54,9 +54,11 @@ from natex.sweep.findings import Effect, Finding, examine, most_elsewhere
 from natex.sweep.local import LocalFit, local_fit, measure, placebo_cutoffs, with_control
 from natex.sweep.runner import sweep
 from natex.validate.density import RowJump, row_jump
-from natex.words import exact_number
+from natex.words import any_of, exact_number
 
 NEAR = 0.015  # a break this close (share of the range) is still at the named point
+CLEARLY = 6.0  # by this much in BIC does a break elsewhere describe an outcome clearly better:
+# where the named point is right, the best one elsewhere gets that far ahead in up to 5% of tables
 SURE = 3.0  # two slopes differ for sure when they are this many standard errors apart
 FEW_ROWS, FEW_VALUES = 50, 20  # below either, along a measured variable, chance alone gets
 STRICT = 0.01  # under a corrected p of 0.05 in up to 10% of tables: then it takes this
@@ -203,6 +205,10 @@ class _Point:
     @property
     def words(self) -> str:
         return in_words(self.running, self.value)
+
+    @property
+    def sort(self) -> str:
+        return "date" if self.timed else "value"
 
     @property
     def where(self) -> str:
@@ -407,13 +413,14 @@ def _ask(point: _Point, targets: list[str], rng: np.random.Generator) -> None:
         point.problem = point.tests[0].reason
 
 
-def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> str | None:
-    """Says where the outcome breaks more clearly than at the named point, if that explains the
-    change.
+def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> tuple[str, str] | None:
+    """(verdict, reason) when the outcome breaks more clearly at another place than at the named
+    point, and that explains the change.
 
     A level that shifts a year before a date also bends the trend at the date. So the position
     is left free once; when the best one is elsewhere, the named point is tested again, with
-    only the rows on its own side of the better break.
+    only the rows on its own side of the better break. With few readings the best place is
+    uncertain itself. If it is hardly better than the named point, nobody can tell which it was.
     """
     x, y = point.running.values, point.values(t.target)
     known = dict(serial=point.serial, unit=point.together(t.target))
@@ -430,9 +437,14 @@ def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> str | None:
         return None
     side = (x >= best.cutoff) == (t.cutoff >= best.cutoff)
     again = scan_breaks(np.where(side, x, np.nan), y, rng, at=point.c, **known)[t.kind]
-    return None if again.p_value <= ALPHA else (
-        f"the clearer break in {t.target} is at {point.running.show(best.cutoff)}, not at the "
-        "named point")
+    if again.p_value <= ALPHA:
+        return None
+    there = point.running.show(best.cutoff)
+    if best.gain - t.gain > CLEARLY:
+        return "null", (f"but the clearer break in {t.target} is at {there}, not at the named "
+                        "point")
+    return "inconclusive", (f"but a break at {there} describes {t.target} about as well, so "
+                            f"nothing ties the change to that {point.sort}")
 
 
 def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
@@ -498,22 +510,25 @@ def _happened_in(a: _Answer, rng: np.random.Generator) -> str | None:
     return None
 
 
-def _trend_differs(point: _Point, t: Test) -> bool:
-    """Is the trend not the same on both sides, although the test of a bend does not pass?
+def _trends(point: _Point, t: Test) -> SimpleNamespace | None:
+    """Two straight lines through all rows, one on each side, when their slopes surely differ.
 
-    Then "nothing changes" would be wrong. A bend at the point describes the rows better than
-    every smooth curve (``gain``) and far better than one straight line. But a curve without a
-    bend looks like that too (``p_value`` says how often): with few rows nobody can tell the two
-    apart. When it does so more often than not, the curve is explanation enough.
+    Then "nothing changes" would be wrong, also when the test of a bend does not pass: one line
+    describes the rows far worse. A smooth curve may do so as well, and ``p_value`` says how
+    often it looks like a bend.
     """
-    if t.kind != "kink" or not t.gain > 0 or t.p_value > 0.5:
-        return False
+    if t.kind != "kink":
+        return None
     x, y = point.running.values, point.values(t.target)
-    two = regression_kink(y, x, policy_kink=1.0, cutoff=point.c,
-                          clusters=point.together(t.target),
-                          bandwidth=1.01 * float(np.nanmax(np.abs(x - point.c))))
+    width = 1.01 * float(np.nanmax(np.abs(x - point.c)))
+    two = regression_kink(y, x, policy_kink=1.0, cutoff=point.c, bandwidth=width,
+                          clusters=point.together(t.target))
     fresh = (1 - t.rho) / (1 + t.rho) if np.isfinite(t.rho) else 1.0  # what a reading adds
-    return bool(abs(two.tau) * np.sqrt(fresh) >= SURE * two.se)
+    if not abs(two.tau) * np.sqrt(fresh) >= SURE * two.se:
+        return None
+    lines = local_fit(x, y, point.c, "jump", bandwidth=width).lines  # the same two, with levels
+    return SimpleNamespace(estimate=two.tau, se=two.se, left=lines[0][1], right=lines[1][1],
+                           bandwidth=width, lines=lines)
 
 
 def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
@@ -525,7 +540,7 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
             f"{'this is not' if policy.exact else 'nothing says that this is'} its effect")
     better = None if t.design == "did" else _elsewhere(point, t, rng)
     if better is not None:
-        return "null", f"but {better}"
+        return better
     if f is not None and _echo(point, t, rng):  # two free lines have taken a jump out already
         return "null", f"but it is gone once the clearer change in {t.target} there is taken out"
     rows = point.sorting
@@ -548,13 +563,12 @@ def _judge(a: _Answer, rng: np.random.Generator) -> tuple[str, str]:
         return "inconclusive", (
             f"but a smooth curve without a bend looks like that in {t.p_value:.0%} of cases (p "
             f"corrected for all questions {a.q:.2g}), so nothing ties the change to that "
-            f"{'date' if point.timed else 'value'}")
+            f"{point.sort}")
     failed = {c.name: c.detail for c in f.checks if c.passed is False}
     if t.kind == "kink" and t.design != "did":
         curve = failed.get("placebo dates") or failed.get("placebo cutoffs")
         if curve:
-            return "inconclusive", (f"but {curve}, so nothing ties the bend to that "
-                                    f"{'date' if point.timed else 'value'}")
+            return "inconclusive", f"but {curve}, so nothing ties the bend to that {point.sort}"
         if "clear size" in failed:
             return "inconclusive", f"but {failed['clear size']}"
     if f.grade == "weak":
@@ -591,6 +605,7 @@ class _Answer:
     why: str = "no clear change"
     finding: Finding | None = None
     changed: bool = False
+    trends: SimpleNamespace | None = None  # two straight lines, when only they show the change
 
     @property
     def tested(self) -> bool:
@@ -612,7 +627,8 @@ class _Answer:
     @property
     def sentence(self) -> str:
         if self.finding is None:
-            sizes = f" ({self.size.left:+.2g} and {self.size.right:+.2g} {self.row()['effect_in']})"
+            seen = self.trends or self.size
+            sizes = f" ({seen.left:+.2g} and {seen.right:+.2g} {self.row()['effect_in']})"
             return f"{self.headline}{sizes if self.test.kind == 'kink' else ''}, {self.why}."
         return (f"{self.headline}. {self.finding.sentence} p = {self.test.p_value:.2g}, "
                 f"corrected for all questions {self.q:.2g}; {self.why}.")
@@ -657,7 +673,7 @@ class _Answer:
 
     def drawing(self) -> dict:
         """What a figure needs: the series, the named point, the fitted lines, the finding."""
-        p, t, f, size = self.point, self.test, self.finding, self.size
+        p, t, f, size = self.point, self.test, self.finding, self.trends or self.size
         lines = getattr(size, "lines", None) or tuple(
             f.evidence.get("lines", {}).values() if f is not None else ())
         bend = SimpleNamespace(tau=size.estimate, se=size.se) if t.kind == "kink" else None
@@ -681,9 +697,13 @@ def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answ
                        f"could not be tested: {t.reason}")
     if (t.target, t.kind) not in point.found or q > ALPHA:
         a = _Answer(point, t, q, _measure(point, t, rng))
-        if q > ALPHA and _trend_differs(point, t):
-            a.verdict, a.why = _judge(a, rng)
+        a.trends = _trends(point, t) if q > ALPHA else None
+        if a.trends is not None:
             a.changed = True
+            if t.gain > 0 and t.p_value <= 0.5:  # a bend describes it better than any curve
+                a.verdict, a.why = _judge(a, rng)
+            else:
+                a.why = "but a smooth curve without a bend looks like that, too"
         return a
     x = point.running.values[np.isfinite(point.values(t.target))]
     rows, values = np.isfinite(x).sum(), np.unique(x[np.isfinite(x)]).size
@@ -723,22 +743,27 @@ def _verdict(points: list[_Point], answers: list[_Answer]) -> tuple[str, str]:
         if head.point.policy is None and not head.point.timed:
             tail = f" No column shows which policy changes there.{tail}"
         return "credible", head.sentence + tail
-    names = list(dict.fromkeys(
-        k + " on a log scale" * (a.point.table[k].transform == "log10")
-        for a in done for k in [a.test.target]))
+
+    def name(a: _Answer) -> str:
+        k = a.test.target
+        return k + " on a log scale" * (a.point.table[k].transform == "log10")
+
+    names = list(dict.fromkeys(name(a) for a in done))
     none = "there is no outcome to test" if not done else (
         f"no outcome clearly changes ({', '.join(names[:5])}"
         f"{f' and {len(names) - 5} more' if len(names) > 5 else ''}: tested for a jump and for a "
         f"bend, smallest corrected p = {min(a.q for a in done):.2g})")
+    calm = [n for n in names if n not in {name(a) for a in done if a.changed}]
+    said = "" if head is None or not head.changed else head.sentence + (
+        f" No clear change in {any_of(calm)}." if calm else "")
     usable = next((p for p in points if p.problem is None and p.policy is not None
                    and p.policy.kind is not None
                    and (p.sorting is None or p.sorting.passed is not False)), None)
     if usable is not None:
         first = f"{usable.where} {usable.policy.words}"
-        return "design", (f"{first}. {head.sentence}" if head is not None and head.changed
-                          else f"{first}, but {none}.") + tail
-    if head is not None and head.changed:
-        return head.verdict, head.sentence + tail
+        return "design", (f"{first}. {said}" if said else f"{first}, but {none}.") + tail
+    if said:
+        return head.verdict, said + tail
     if done:
         where = [p for p in points if p.problem is None]
         if any(v.kind == "binary" for v in where[0].table.variables):

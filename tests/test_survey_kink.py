@@ -651,6 +651,48 @@ def test_a_bend_that_may_be_a_curve_is_not_called_nothing():
     assert calm.count("null") >= 11, calm
 
 
+def test_another_date_must_be_clearly_better_to_take_the_credit():
+    """The trend bends at the named month. In 30 months its best place is often three or four
+    away and fits hardly better. "The clearer break is elsewhere" closed such cases."""
+    said = [ask(short_series(s, 1.0), {"month": 15.0}, s)[0] for s in (18, 25, 47)]
+    assert [r.status for r in said] == ["inconclusive"] * 3, [r.reason for r in said]
+    assert all("describes y about as well, so nothing ties the change to that date" in r.reason
+               for r in said), [r.reason for r in said]
+
+
+def test_growth_that_speeds_up_smoothly_is_told_as_that():
+    """The figure shows a trend that steepens, and next to it stood "no outcome clearly changes"."""
+    t = np.arange(120.0)
+    y = 3 * 30 ** (t / 119) + np.random.default_rng(1).normal(size=120)
+    res, art = ask(table(month=t, y=y), {"month": 60.0})
+    assert res.status == "null" and res.reason.endswith(
+        "y per unit of month), but a smooth curve without a bend looks like that, too.")
+    assert art["cutoffs"][0]["headline"] == (
+        "The trend in y is not the same before and after month = 60")
+
+
+def test_the_slopes_of_two_trends_are_those_that_one_sees():
+    """Steep before, flat after. The text said "+0.082 and +0.18", the slopes at the very date of
+    the best curve with a bend there."""
+    t = np.arange(120.0)
+    y = 30 * (1 - np.exp(-4 * t / 119)) + np.random.default_rng(1).normal(size=120)
+    res, art = ask(table(month=t, y=y), {"month": 60.0})
+    assert res.status == "null" and "(+0.33 and +0.069 y per unit of month)" in res.reason
+    drawn = art["cutoffs"][0]  # the figure draws the same two lines, through all readings
+    assert [round(slope, 2) for _, slope in drawn["lines"]] == [0.33, 0.07]
+    assert drawn["bandwidth"] > 59 and round(drawn["estimate"].tau, 2) == -0.26
+
+
+def test_an_answer_about_one_outcome_says_what_the_others_do():
+    rng = np.random.default_rng(1)
+    x = rng.uniform(0, 100, 600)
+    df = table(x=x, y=0.002 * x**2 + rng.normal(size=600), calm=rng.normal(size=600),
+               quiet=rng.normal(size=600))
+    res, _ = ask(df, {"x": 50.0})
+    assert res.status != "credible" and res.reason.startswith("The trend in y is not the same")
+    assert res.reason.endswith(" No clear change in calm or quiet."), res.reason
+
+
 def test_the_figure_gets_a_title_that_agrees_with_the_verdict():
     titles = {}
     for seed, change in ((0, 1.0), (1, 6.0), (0, 0.0)):
