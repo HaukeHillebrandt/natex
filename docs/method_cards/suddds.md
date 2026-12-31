@@ -314,6 +314,9 @@ in `diagnostics["columns"]` what it took it for. It understands
 * a fixed group plus a before/after column, or the same without unit names; two waves plus a
   group that is declared or called treated. Both sides must be there from the start: being
   covered by a law is no lasting trait;
+* years, months and any other counter as the time. More than 60 different days are put together to
+  months, quarters or years of the calendar; a table with one date per month keeps its months. A
+  month next to a year is a part of the date and no place where something happened;
 * programmes that end (the time after their end is left out, and a caveat says so), single wrong
   cells (left out and counted), units that go back and forth or had the policy from the start
   (left out and counted).

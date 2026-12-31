@@ -28,12 +28,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, partial
 
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import decimal_year_to_date, name_words
+from natex.data.parse import dates_to_decimal_years, decimal_year_to_date, name_words
 from natex.sweep.did import _gaps, _one_in
 
 ODD = 0.02  # tolerated share of odd rows in a cell, and of odd cells in a table
@@ -144,9 +144,10 @@ def is_date(t: np.ndarray | float) -> bool:
     return bool(t.size and np.any(t != np.round(t)) and 1000 <= t.min() and t.max() < 3000)
 
 
-def show_time(x: float) -> str:
-    """2005, Mar 2005 for a decimal year, and 4.5 for a count of hours."""
-    if is_date(x):
+def show_time(x: float, dated: bool = False) -> str:
+    """2005, Mar 2005 for a decimal year, and 4.5 for a count of hours. Where all periods are
+    ``dated``, 2005.0 is January."""
+    if dated or is_date(x):
         return decimal_year_to_date(x).strftime("%b %Y")
     return f"{x:.0f}" if x == round(x) else f"{x:.4g}"
 
@@ -158,16 +159,25 @@ def plain(v: object) -> str:
 
 def periods_of(t: np.ndarray) -> np.ndarray:
     """Dates grouped into months, quarters or years (counters into equal steps) when there
-    are too many different ones to see several units in each."""
-    known = t[np.isfinite(t)]
-    if np.unique(known).size <= MAX_PERIODS:
+    are too many different ones to see several units in each. A table with one date per month
+    keeps its months, up to 20 years of them."""
+    ok = np.isfinite(t)
+    known, back = np.unique(t[ok], return_inverse=True)
+    if known.size <= MAX_PERIODS:
         return t
     span = float(np.ptp(known))
-    if np.all(known == np.round(known)):
-        width = np.ceil(span / MAX_PERIODS)
-    else:
-        width = next((w for w in (1 / 12, 0.25) if span / w <= MAX_PERIODS), 1.0)
-    return np.floor(t / width + 1e-9) * width
+    if not is_date(known):
+        whole = np.all(known == np.round(known))
+        width = np.ceil(span / MAX_PERIODS) if whole else span / MAX_PERIODS
+        return np.floor(t / width + 1e-9) * width
+    day = pd.DatetimeIndex([decimal_year_to_date(x) for x in known])
+    if known.size <= 240 and not (day.year * 12 + day.month).duplicated().any():
+        return t
+    months = next((m for m in (1, 3) if span * 12 / m <= MAX_PERIODS), 12)
+    out = np.full(t.shape, np.nan)
+    out[ok] = dates_to_decimal_years(pd.to_datetime(pd.DataFrame(
+        {"year": day.year, "month": (day.month - 1) // months * months + 1, "day": 1})))[back]
+    return out
 
 
 def _seasons(columns: Collection[str]) -> list[str]:
@@ -177,7 +187,8 @@ def _seasons(columns: Collection[str]) -> list[str]:
 
 
 def unit_columns(df: pd.DataFrame, t: np.ndarray, candidates: Sequence[str]) -> list[str]:
-    """Columns whose values are followed over time side by side, fewest values first.
+    """Columns whose values are followed over time side by side, fewest values first and names
+    before numbers.
 
     Columns with only two values come last: they often name the arms of the
     comparison ("treated", "control") and not the units that were treated. Both have
@@ -194,7 +205,8 @@ def unit_columns(df: pd.DataFrame, t: np.ndarray, candidates: Sequence[str]) -> 
         beside = (at_once >= 2).mean() >= (0.9 if seen.size == 2 else 0.5)
         if 2 <= seen.size <= len(df) / 2 and seen.median() >= 2 and beside:
             size[c] = int(seen.size)
-    return sorted(size, key=lambda c: (size[c] == 2, size[c]))
+    return sorted(size, key=lambda c: (
+        size[c] == 2, size[c], pd.api.types.is_numeric_dtype(df[c])))
 
 
 def followed(ids: np.ndarray, t: np.ndarray) -> bool:
@@ -351,10 +363,12 @@ def _dummies(
     out = {c: "marks a month or a day of the week" for c in _seasons(flags)}
     out |= {c: "says how a value was recorded" for c in flags
             if _BOOKKEEPING & name_words(c) and c not in named}
-    for name, key, enough in [("period", t, 2), *((u, ids, 3) for u, ids in units.items())]:
-        ok, marks = np.isfinite(key) & (key >= 0) if name != "period" else np.isfinite(t), {}
+    periods = [t, np.floor(t)] if is_date(t) else [t]  # months, and the years they are in
+    for name, key, enough in [*((None, when, 2) for when in periods),
+                              *((u, ids, 3) for u, ids in units.items())]:
+        ok, marks = np.isfinite(key) & ((name is None) | (key >= 0)), {}
         for c, p in flags.items():
-            if name != "period" and (c in named or _names_a_treatment(c)):
+            if name is not None and (c in named or _names_a_treatment(c)):
                 continue  # the treated state, next to a column for every other state
             rows = np.flatnonzero(ok & (p == 1))
             if c != name and rows.size and np.all(key[rows] == key[rows[0]]) and not np.any(
@@ -362,7 +376,7 @@ def _dummies(
                 marks[c] = rows[0]
         if len({key[r] for r in marks.values()}) >= enough:
             for c, r in marks.items():
-                out.setdefault(c, f"marks the period {show_time(t[r])}" if name == "period"
+                out.setdefault(c, f"marks the period {show_time(key[r])}" if name is None
                                else f"marks one {name}: {plain(df[name].iloc[r])}")
     single = {c: rows for c, p in flags.items()
               if (rows := np.flatnonzero((p == 1) & np.isfinite(t))).size and np.ptp(t[rows]) == 0}
@@ -746,7 +760,7 @@ def read_policies(
     number of a state. With ``keep_units`` such a policy stays with its unit and only
     names the column (``Policy.shared``).
     """
-    out = Reading()
+    out, show = Reading(), partial(show_time, dated=is_date(t))
     order = [*units, *(c for c in levels if c not in units)]
     ids = {u: pd.factorize(df[u])[0] for u in order}
     dates: dict[str, tuple[float, np.ndarray]] = {}  # column -> its date, 1 while it lasts
@@ -867,7 +881,7 @@ def read_policies(
             return False  # all at once: nobody to compare with
         out.policies.append(p)
         when = np.unique(first[np.isfinite(first)])
-        span = show_time(when[0]) + (f" to {show_time(when[-1])}" if when.size > 1 else "")
+        span = show(when[0]) + (f" to {show(when[-1])}" if when.size > 1 else "")
         if not guessed:
             out.roles[column] = f"policy: starts in {n1} of {first.size} values of {unit} ({span})"
         return True
@@ -910,7 +924,7 @@ def read_policies(
         elif c in units and not panel:
             fixed[c] = p
     for c in dict.fromkeys((*[w for w in wanted if w not in {*out.roles, *dates, *fixed}],
-                            *numbers)):
+                            *[x for x in numbers if x not in yes_no])):
         x = number(c)
         if np.unique(x[np.isfinite(x)]).size < 2:
             out.roles[c] = "the same in every row"
@@ -941,7 +955,7 @@ def read_policies(
 
     # a fixed group and a date make a policy, unless a policy column already says so
     for c, (d, _) in dates.items():
-        out.roles[c] = (f"changes for everybody in {show_time(d)}"
+        out.roles[c] = (f"changes for everybody in {show(d)}"
                         + ", the first full period" * (c in full) + ": nobody to compare with")
     for c in fixed:
         out.roles[c] = "a fixed group: says who, but not when"
@@ -960,7 +974,7 @@ def read_policies(
             if c not in wanted and s not in wanted:
                 continue
             unit, found, shared = decided_by(p * lasts, switches(p * lasts))
-            if found and add(f"{c} ({show_time(date)})", c, unit, *found[0][1:], shared,
+            if found and add(f"{c} ({show(date)})", c, unit, *found[0][1:], shared,
                              trait=c not in treated,
                              guessed=two_waves and c not in treated) and s in dates:
                 out.roles[s] = f"gives the date for {c}"

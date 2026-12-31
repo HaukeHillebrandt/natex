@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import decimal_year_to_date
+from natex.data.parse import clock_parts, decimal_year_to_date
 from natex.data.spec import Dataset, DatasetSpec
 from natex.did.adoption import (
     Policy,
@@ -107,7 +107,7 @@ class Setting:
         """A date in words. Of a counter or a column for before and after it tells the name."""
         if set(np.unique(self.t[np.isfinite(self.t)])) == {0.0, 1.0}:
             return self.time if " = " in self.time and x == 1 else f"{self.time} = {x:.0f}"
-        return show_time(x) if x >= 1000 else f"{self.time} {show_time(x)}"
+        return show_time(x, self.dated) if x >= 1000 else f"{self.time} {show_time(x)}"
 
 
 def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> list[str]:
@@ -117,8 +117,9 @@ def _clocks(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) ->
     known += [s.time for s in intake.understanding.did_structures]
     known += [c.name for c in sorted(intake.profile.columns, key=lambda c: c.is_binary)
               if tells_time(c)]
-    return [c for c in dict.fromkeys(known)
-            if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+    known = [c for c in dict.fromkeys(known)
+             if c in df.columns and pd.api.types.is_numeric_dtype(df[c])]
+    return sorted(known, key=lambda c: df[c].duplicated().any())  # one row per month: months
 
 
 def _names(
@@ -127,8 +128,9 @@ def _names(
     """Columns that name units: the declared one, else ids, names and categories."""
     if declared.unit is not None:
         return [declared.unit]
-    known = [u for u, _ in intake.profile.panel_candidates]
-    known += [s.unit for s in intake.understanding.did_structures]
+    panels = [*intake.profile.panel_candidates,
+              *((s.unit, s.time) for s in intake.understanding.did_structures)]
+    known = [u for u, clock in panels if clock == time] or [u for u, _ in panels]
 
     def is_id(c: str) -> bool:
         """Whole numbers that occur once in every period: shop 17 in both waves."""
@@ -143,7 +145,8 @@ def _names(
     for c in df.columns:
         if c != time and (not pd.api.types.is_numeric_dtype(df[c]) or is_id(c)):
             known.append(c)
-    return [c for c in dict.fromkeys(known) if c in df.columns and c != time]
+    months = clock_parts(df.columns)  # and quarters: parts of the date, not places
+    return [c for c in dict.fromkeys(known) if c in df.columns and c not in {time, *months}]
 
 
 def _levels(

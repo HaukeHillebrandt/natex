@@ -411,6 +411,32 @@ def test_a_recorded_law_is_not_lost_among_traits_and_a_common_date():
     assert all(p["corrected_p"] >= min(1, 2 * p["p_value"]) for p in others)
 
 
+def test_units_are_called_by_name_and_belong_to_the_calendar():
+    """The number of a state came first, so the report spoke of "fips = 3"; and "years since the
+    law" were followed as if they were units, because they form a table with the law's year."""
+    rng = np.random.default_rng(4)
+    d = pd.DataFrame([(i, f"s{i:02d}", y) for i in range(24) for y in range(1995, 2010)],
+                     columns=["fips", "state", "year"])
+    start = np.where(d["fips"] < 8, 2001 + d["fips"] % 4, np.nan)
+    d["law"], d["law_year"], d["since"] = (d["year"] >= start) * 1, start, d["year"] - start
+    d["crime"] = rng.normal(50, 5, 24)[d["fips"]] + rng.normal(size=len(d)) + 4 * d["law"]
+    r = run_family(d, "did")
+    assert r.status == "credible" and "s00" in r.key_numbers["group"], r.reason
+    assert r.diagnostics["units"] == ["state", "fips"]
+
+
+def test_a_month_of_the_year_is_no_unit():
+    """The approval of one president by month: Septembers are no places where a storm came."""
+    rng = np.random.default_rng(5)
+    when = pd.date_range("2001-01-01", periods=84, freq="MS")
+    d = pd.DataFrame({"month": when.month, "year": when.year,
+                      "approve": 55 + np.cumsum(rng.normal(0, 1.5, 84)),
+                      "storm": (when >= "2005-09-01").astype(int)})
+    r = run_family(d, "did")
+    assert r.status == "inconclusive" and not r.diagnostics["units"], r.reason
+    assert "storm changes for everybody at once in Sep 2005" in r.reason
+
+
 def test_a_declared_unit_gets_a_warning_when_states_decided():
     r = run_family(numbered(followed=True), "did", unit="cell", outcomes=("wage",))
     assert r.key_numbers["n_treated"] == 60
