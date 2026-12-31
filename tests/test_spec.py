@@ -296,6 +296,20 @@ def test_the_treatment_told_twice_hides_no_cutoff(copy, why):
     assert groups.spec.covariates == [] and groups.n == 300
 
 
+def test_the_other_arms_of_a_programme_hide_no_cutoff():
+    """With one yes/no column per arm, nobody in the two others is in the first one."""
+    rng = np.random.default_rng(100)
+    score = rng.uniform(0, 100, 300)
+    arm = np.where(rng.random(300) < np.where(score >= 60, 0.9, 0.1), 0, rng.integers(1, 3, 300))
+    df = pd.DataFrame({"score": score, "female": rng.integers(0, 2, 300),
+                       **{f"arm_{name}": (arm == i) * 1 for i, name in enumerate("abc")}})
+    ds = Dataset(df, DatasetSpec(treatment="arm_a", forcing=["score"],
+                                 covariates=["arm_b", "arm_c", "female"]))
+    assert set(ds.spec.covariates) == {"score", "female"}
+    assert ds.excluded["arm_b"] == "another answer to the same question as arm_a (no row has both)"
+    assert lord3_scan(ds, k=50, rng=np.random.default_rng(0)).discoveries[0].llr > 10
+
+
 def test_the_tables_without_an_effect_have_the_same_background():
     """What is left out because it repeats the treatment came back in the drawn tables, where
     the treatment is another one: 6 columns there and 4 in the table they are compared with."""
