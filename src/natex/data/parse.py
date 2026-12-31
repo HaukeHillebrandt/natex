@@ -81,6 +81,10 @@ _AMOUNT = _HOW_MANY | {
 }
 _ROW = ID_WORDS | {"row", "rownames", "no", "nr", "num", "number"}
 _RECORD = {"case", "obs", "observation", "record", "seq", "sequence", "serial"}
+_BORN = {
+    "birth", "born", "birthday", "birthdate", "birthyear", "birthyr", "dob", "yob", "built",
+    "yearbuilt", "yrbuilt", "founded", "founding", "established",
+}
 # Written as one word: studyid, countyfips, bcode. But grid, paid and opioid are no ids.
 _JOINED = re.compile(r"(?!.*(?:aid|oid)$)[a-z]+id|[a-z]+(?:fips?|code|nr)")
 _NO_ID = {
@@ -551,6 +555,12 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
     if said in ("count", "several") and whole and 5 * u.size <= v.size and u.size <= 20 and _evenly(v):
         return True  # visits in weeks 0, 4, 24 and 52
     return said != "part" and (_counts(v) or _in_order(v))
+
+
+def tells_age(name: str) -> bool:
+    """Whether a clock under this name is a date of birth, or the year a house was built. It
+    says how old a row is and not when it was observed, so a rule can start there."""
+    return not _BORN.isdisjoint(name_words(name))
 
 
 def one_is_later(name: str) -> bool | None:

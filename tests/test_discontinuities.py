@@ -264,6 +264,18 @@ def test_the_treatment_in_other_words_is_no_effect(tmp_path):
                    "grant_amount": "it is the amount of grant: 0 in every row without it"}
 
 
+def test_a_category_in_numbers_is_no_outcome_of_its_own_value(tmp_path):
+    """Group 2 was listed as "the amount of group = 2: 2 in every row with it"."""
+    rng = np.random.default_rng(2)
+    points = rng.uniform(0, 100, 600).round(1)
+    found = look(pd.DataFrame({
+        "points": points, "gain": rng.normal(size=600),
+        "group": np.where(points >= 60, 2, rng.choice([1, 3], 600))}), tmp_path)
+    assert found.status == "design"
+    design = designs(found)["group = 2", "points = 60"]
+    assert [o["outcome"] for o in design["outcomes"]] == ["gain", "group = 1", "group = 3"]
+
+
 def test_the_other_values_of_a_treatment_are_no_effect(tmp_path):
     """A published table has one yes/no column per region. Where one region ended along a
     number, the next one began, and that was reported as a credible effect of the region."""
@@ -437,17 +449,33 @@ def test_a_computed_covariate_cannot_reject_a_design(tmp_path, column):
     assert np.isnan(check["p_value"]) and "determined by the running variable" in check["reason"]
 
 
-def test_a_declared_date_of_birth_is_a_running_variable(tmp_path):
+def test_a_date_of_birth_is_a_running_variable(tmp_path):
     """Before and after a day in calendar time are no two groups of comparable rows, so dates
-    are left to the search over time. Only a declaration tells that a date is one of birth."""
+    are left to the search over time, unless the name or a declaration tells that a date is
+    one of birth. The answer names the month and not 1990.5."""
     rng = np.random.default_rng(0)
     born = pd.Timestamp("1985-01-01") + pd.to_timedelta(rng.integers(0, 3650, 800), unit="D")
     reform = (born >= "1990-07-01").astype(int)
     df = pd.DataFrame({"born": born.strftime("%Y-%m-%d"), "reform": reform,
                        "income": 2 * reform + rng.normal(size=800)})
-    assert look(df, tmp_path).status == "inconclusive"
-    found = look(df, tmp_path, roles={"born": "forcing"})
-    assert found.status == "credible" and abs(found.key_numbers["cutoff"] - 1990.5) < 0.05
+    asked = df.rename(columns={"born": "asked_on"})
+    assert look(asked, tmp_path).status == "inconclusive"
+    for found in (look(df, tmp_path), look(asked, tmp_path, roles={"asked_on": "forcing"})):
+        assert found.status == "credible" and abs(found.key_numbers["cutoff"] - 1990.5) < 0.05
+        assert " = Jul 1990 (0% just below, 100% just above)" in found.reason
+
+
+def test_a_year_of_birth_hides_no_rule_by_age(tmp_path):
+    """With the year of birth in the table, a pension from 65 on only seemed to tell the time.
+    It was not tested, and the answer was "no treatment switches"."""
+    rng = np.random.default_rng(0)
+    born = rng.integers(1930, 2000, 1500)
+    pension = (born <= 1955).astype(int)
+    df = pd.DataFrame({"age": 2020 - born, "birth_year": born, "pension": pension,
+                       "health": 3 * pension + rng.normal(size=1500) - 0.1 * (2020 - born)})
+    for frame, where in ((df, "jumps at age = 65"), (df.drop(columns="age"), "drops at birth_year = 1955")):
+        found = look(frame, tmp_path)
+        assert found.status == "credible" and found.reason.startswith(f"pension {where} ")
 
 
 def test_rows_that_chose_their_side_reject_the_design(tmp_path):
