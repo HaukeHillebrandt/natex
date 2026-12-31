@@ -89,7 +89,7 @@ along it were not picked for a lucky jump, and halves are not needed.
   observation. Otherwise the comparison "without the rows of the place" has seen the same people,
   and the interval contained the truth in 40% of tables. People are recognised by the declared unit,
   by a finely measured score that repeats to the last digit, or by an id; those who merely share a
-  whole-number score stay different people.
+  whole-number score or a day of birth stay different people.
 * **In what rows are alike.** In every column on record, not only the running variables, so that
   the plain comparison is as good as the table allows. Left out, and named in the reason, are the
   columns that jump at the cutoff as well: they may be effects of the treatment. The discontinuity

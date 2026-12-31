@@ -64,11 +64,12 @@ with the fewest groups among
 * the panel unit, always.
 
 An instrument with one value per date (a world price, a national law) is drawn by date, for however
-many people and countries the table lists. Dates that repeat their neighbours do not count in full
-either: when each correlates with the next by `r`, `T` dates count as `T (1 − r) / (1 + r)`
-stretches. A law in force from some year on is then one event, and a price that creeps up is few;
-both used to be called credible in 92 to 100% of tables in which treatment and outcome merely had a
-trend.
+many people and countries the table lists. The dates that several rows share decide whether it is
+one: that nobody else has my birthday does not make it the date of my draw. Dates that repeat their
+neighbours do not count in full either: when each correlates with the next by `r`, `T` dates count
+as `T (1 − r) / (1 + r)` stretches. A law in force from some year on is then one event, and a price
+that creeps up is few; both used to be called credible in 92 to 100% of tables in which treatment
+and outcome merely had a trend.
 
 A column that only says the instrument over again ("offered" and "control" for 1 and 0; the
 counselor that winners got, with "none" for everybody else) does not count as a group, nor does a
@@ -117,7 +118,8 @@ first stage stays the robust one by convention, but a first stage also needs p �
 Treatments are the declared one, or else every yes/no and measured column; outcomes likewise. Up to
 three declared instruments are used as they are, with all rows; the arms of one trial count as one,
 also when they are spread over yes/no columns. Among more, the useful ones are picked in one half of
-the draws and tested in the other, which costs half of the evidence and needs at least 20 draws. For each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
+the draws and tested in the other, which costs half of the evidence and needs at least 20 draws. For
+each pair whose treatment the instruments clearly move (F ≥ 10 and p ≤ .01):
 
 | verdict | when |
 |---------|------|
