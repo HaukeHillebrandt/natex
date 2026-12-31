@@ -710,6 +710,21 @@ class BreakScanner:
         sign = float(np.sign(mod.breaks[kind][j] @ _lag(y, mod.rho)[:, 0]))
         return float(self.start[self.position[j]]), sign
 
+    def against_waves(self, ybar: np.ndarray, kind: str,
+                      noise: tuple[np.ndarray, float] | None = None) -> tuple[float, float]:
+        """How much better (in BIC) the best break beside a nearly straight course is than such a
+        course alone, and than any smooth course that turns more often. NaN if nobody can say."""
+        scaled = None if self.reason is not None else self._scaled(ybar, None, noise)
+        if scaled is None:
+            return float("nan"), float("nan")
+        y, more, _, _ = scaled
+        smooth, broken, _, total = self._ssr(y, (kind,), more)
+        calm = self._ic(smooth, total, 0, "bic")[:, 0]
+        best = self._ic(broken[kind], total, 1, "bic")[self._easy, 0].min()
+        wavy = ~self._easy & np.array([mod.curves is None for mod in self.models])
+        return float(calm[self._easy].min() - best), float(
+            calm[wavy].min() - best) if wavy.any() else float("nan")
+
     def _result(self, kind, best, y, j, gain, p, p_sharp) -> BreakTest:
         mod = self.models[best]
         v = _lag(y, mod.rho)[:, 0]

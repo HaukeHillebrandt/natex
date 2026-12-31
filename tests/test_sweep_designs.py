@@ -143,7 +143,7 @@ def test_a_known_cutoff_runs_every_design_there():
     tests = _run(table, jobs)
     assert _best(tests, target="income", kind="jump").p_value < 1e-4
     dated = plan(table, at=[("joined", 2018.0, "reform")])
-    assert {j.design for j in dated} == {"its", "did", "arrivals"}
+    assert {j.design for j in dated} == {"its", "did", "exposure", "arrivals"}
 
 
 def test_few_questions_of_one_kind_are_not_drowned_by_many_of_another():

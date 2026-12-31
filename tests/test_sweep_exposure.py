@@ -319,6 +319,19 @@ def test_rows_with_amounts_of_their_own_are_asked_once_about_every_pair(rng):
     assert "rent" in todo["size", None]  # rents rise with time, sizes hardly do
 
 
+def test_a_rank_among_ever_more_rows_is_no_amount(rng):
+    """Place 50 is the last of fifty, and later on among the first of a thousand."""
+    df = flats(rng, n=600)
+    df["rank by size"] = [1 + int((df["size"][:i] > x).sum()) for i, x in enumerate(df["size"])]
+    table = build_table(df)
+    found, left = amounts(table, relations(table), table["month"])
+    assert "rank by size" not in {a.key for a in found} and "size" in {a.key for a in found}
+    assert left == {"a rank says something else when more rows have come in": ["rank by size"]}
+    towns = by_county(rng)  # a rank that a town keeps is another matter
+    towns["rank"] = towns.groupby("county")["low wage share"].transform("first").rank(method="dense")
+    assert ("rank", "county") in asked(towns)
+
+
 def test_two_groups_that_are_compared_anyway_are_no_second_question(rng):
     df = flats(rng)
     every = {(j.design, j.group, k) for j in plan(build_table(df)) for k in j.targets}

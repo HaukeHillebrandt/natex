@@ -29,7 +29,7 @@ def rng():
     return np.random.default_rng(0)
 
 
-def finding(df, rng, target, amount, running, unit=None, kind="jump", at=None):
+def finding(df, rng, target, amount, running, kind="jump", unit=None, at=None):
     """The finding for one question, as the sweep would examine it."""
     table = build_table(df)
     job = Job("exposure", running, (target,), amount, unit, at=at)
@@ -126,7 +126,7 @@ def test_what_a_square_metre_costs_from_some_date_on(rng):
 
 def test_units_have_no_level_before_and_after(rng):
     f = finding(by_county(rng, effect=1.6, units=60), rng, "jobs", "low wage share", "year",
-                "county")
+                unit="county")
     assert f.grade in ("strong", "moderate") and np.isnan(f.effect.left)
     assert re.match(r"From 2002 on, each additional 5 (units|points) of low wage share go with "
                     r"[\d.]+ more jobs than before \(95% interval [\d.]+ to [\d.]+\)\. In the "
@@ -168,10 +168,22 @@ def test_no_is_an_answer(rng):
     assert "nan" not in f.sentence and "size" in f.sentence
 
 
+@pytest.mark.parametrize("kind", ["jump", "kink"])
+def test_an_end_without_earlier_rows_is_not_told(rng, kind):
+    """Small flats are only sold since shortly before the date. Nobody can say how they changed."""
+    df = sold(rng, n=2500, effect=5.0)
+    df = df[(df["size"] > 82) | (df["sold"] > "2015-12-20")]
+    f = finding(df, rng, "price", "size", "sold", kind, at=2016.0)
+    assert "nan" not in f.sentence and "with the least" not in f.sentence
+    told = {c.name: c for c in f.checks}
+    assert told["all along the amount"].passed is None is told["others stay calm"].passed
+    assert not any("nan" in c.detail for c in f.checks)
+
+
 def test_an_amount_that_changes_is_said_to_count_as_it_was(rng):
     df = by_county(rng, effect=2.0, units=60)
     df["low wage share"] += df["year"].sub(1990) * 0.05 + rng.normal(0, 0.4, len(df))
-    f = finding(df, rng, "jobs", "low wage share", "year", "county")
+    f = finding(df, rng, "jobs", "low wage share", "year", unit="county")
     assert "Every county counts with the low wage share that it had at first" in f.sentence
 
 
@@ -194,6 +206,27 @@ def test_other_amounts_from_some_date_on_are_seen(rng):
     f = finding(df, rng, "price", "size", "sold")
     same = next(c for c in f.checks if c.name == "same kind of rows")
     assert same.passed and "change at that date, too, but it remains" in same.detail
+
+
+def test_a_wave_is_no_jump(rng):
+    """What a square metre costs goes up and down over the years, and never jumps."""
+    seen = []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        df = sold(rng, n=1500)
+        t = (pd.to_datetime(df["sold"]) - pd.Timestamp("2012-01-01")).dt.days / 365.25
+        df["price"] += 3 * np.sin(0.9 * t) * (df["size"] - 80)
+        table = build_table(df)
+        t = run_job(table, Job("exposure", "sold", ("price",), "size", None), rng, replicas=199)[0]
+        if t.p_value <= 0.01:
+            f = examine_exposure(table, replace(t, q_value=t.p_value, level=0.05),
+                                 table["sold"], rng)
+            wave = next(c for c in f.checks if c.name == "no wave")
+            seen.append((wave.passed, f.grade, wave.detail))
+    assert len(seen) >= 3 and all(p is False and grade == "weak" for p, grade, _ in seen), seen
+    assert "a smooth course that goes up and down describes it" in seen[0][2]
+    f = finding(sold(np.random.default_rng(0), effect=4.0), rng, "price", "size", "sold")
+    assert checks(f)["no wave"]
 
 
 def test_a_few_giants_do_not_make_a_slope(rng):
@@ -377,6 +410,19 @@ def test_a_named_question_without_an_answer_says_why(rng, change, ask, words):
     assert any(re.search(words, n) for n in r.notes), r.notes
 
 
+def test_units_of_which_the_outcome_is_never_known(rng):
+    """The last towns report nothing, or come and go. Months have a season to take out."""
+    df = by_county(rng, effect=1.6, units=40).rename(columns={"year": "month"})
+    df["month"] = (pd.Timestamp("2012-01-01") + pd.to_timedelta(
+        (df["month"] - df["month"].min()) * 30.44, unit="D")).dt.strftime("%Y-%m-01")
+    late = df["county"].isin(sorted(df["county"].unique())[-3:])
+    df.loc[late, "jobs"] = np.nan
+    r = sweep(df[rng.random(len(df)) < 0.9].reset_index(drop=True), rng=rng, designs=["exposure"])
+    asked = r.tests[r.tests["group"] == "low wage share"]
+    assert asked["p_value"].notna().any()
+    assert any(f.test.group == "low wage share" for f in r.findings)
+
+
 def test_odd_tables_are_answered_or_refused(rng):
     """Gaps, constants, numbers as text, a single unit, two rows: no table breaks the search."""
     df = by_county(rng, units=20)
@@ -409,7 +455,7 @@ def test_every_finding_has_two_pictures(rng, tmp_path, which):
         df["price"] = np.where(df["price"] > df["price"].median(), "yes", "no") if (
             which == "share") else df["price"]
     table = build_table(df)
-    f = finding(df, rng, *ask, kind="kink" if which == "bend" else "jump")
+    f = finding(df, rng, *ask[:3], "kink" if which == "bend" else "jump", *ask[3:])
     for draw in (lead_figure, support_figure):
         paths = draw(table, f, tmp_path, draw.__name__)
         assert paths.png.stat().st_size > 20_000 and paths.pdf.exists()

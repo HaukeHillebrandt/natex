@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from natex.data.parse import name_parts
 from natex.sweep.breaks import (
     LR_CRIT_95,
     BreakScanner,
@@ -798,6 +799,14 @@ def _keeper(table: ColumnTable, rel, v: Variable, r: Variable) -> str | None:
     return best
 
 
+def _ranks(v: Variable) -> bool:
+    """Is it a place among the other rows, by its name and its whole numbers?"""
+    known = v.values[np.isfinite(v.values)]
+    known = 10.0**known if v.transform == "log10" else known
+    return not {"rank", "ranks", "ranking"}.isdisjoint(sum(name_parts(v.source), [])) and bool(
+        np.allclose(known, np.round(known), rtol=1e-9) and known.min() > 0.5)
+
+
 def amounts(table: ColumnTable, rel, r: Variable, chosen: Iterable[Variable] | None = None
             ) -> tuple[list[Amount], dict[str, list[str]]]:
     """The amounts of a table with the time ``r``, those first that units keep and then the ones
@@ -821,6 +830,10 @@ def amounts(table: ColumnTable, rel, r: Variable, chosen: Iterable[Variable] | N
                 left.setdefault(f"what a {unit} had at first says little about what it has later",
                                 []).append(v.key)
                 continue
+        if unit is None and chosen is None and _ranks(v):
+            left.setdefault("a rank says something else when more rows have come in", []).append(
+                v.key)
+            continue
         found.append((unit is None, moves, len(found), Amount(v.key, unit)))
     kept = [a for *_, a in sorted(found, key=lambda f: f[:3])]
     if chosen is None and len(kept) > MOST_AMOUNTS:
@@ -944,7 +957,9 @@ def outcome_of(
         return v
     a, y, every = np.clip(amount, *limits(amount[ok])) - amount[ok].mean(), v.values, []
     if unit is not None:
-        level = np.bincount(unit[ok], y[ok]) / np.maximum(np.bincount(unit[ok]), 1)
+        units = int(unit.max()) + 1  # also those of which nothing is known
+        level = np.bincount(unit[ok], y[ok], units) / np.maximum(
+            np.bincount(unit[ok], minlength=units), 1)
         y = y - level[np.maximum(unit, 0)]
     shape = None
     if break_at is not None:

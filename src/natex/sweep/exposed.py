@@ -91,6 +91,7 @@ HAND_OUTS = 199  # times that the amounts are handed out at random
 REMAINS = 0.4  # as much of a change has to be left when something else is held fixed
 ALIKE = 0.8  # share of its variance from which on another column is the same amount once more
 MOST_OTHERS, MOST_LEVELS = 8, 12  # other columns that are held fixed, and levels of each
+WAVES = 10.0  # a jump that is so much better than any wave (in BIC) is none
 
 
 # ---------------------------------------------------------------------------------------
@@ -427,12 +428,28 @@ def _shuffled(p: float, k: int) -> Check:
         f"{p:.2g})", "the amounts cannot be shuffled"), decisive=True)
 
 
+def _no_wave(case: _Case, s: SlopeSeries) -> Check:
+    """Are there simply good and bad times for those with much of the amount? The search allows the
+    slope to drift, or to turn once. A course that turns more often is no jump either."""
+    shared, _ = ready_for(case.t, case.y, case.a, case.unit, split=case.c)
+    gain, over = shared.scanner(s, (case.kind,), case.c).against_waves(s.slope, case.kind, s.noise)
+    wave = "a smooth course that goes up and down describes it"
+    return replace(_verdict(
+        "no wave", over if gain > 0 else np.nan, over >= min(gain / 2, WAVES),
+        "a jump describes it better than any smooth course that goes up and down",
+        f"{wave} {'almost as well' if over > 0 else 'better'}",
+        "too little to describe, or too few periods"), decisive=True)
+
+
 def _all_along(case: _Case, th: Thirds, own: float, told: list[str]) -> Check:
     """Does more of the amount mean more of the change, or do a few extreme rows make the slope?"""
     name = "all along the amount"
     if len(th.label) < 3:
         return Check(name, None, "too few different amounts to compare rows with little, more and "
                      "much of it")
+    if np.isnan([e.estimate for e in th.change]).any():
+        return Check(name, None, "too few rows with little or with much of it before or after "
+                     "that date")
     ok, way = case.known, np.sign(own)
     low, high = np.quantile(case.a[ok], [0.1, 0.9])
     inner = case.change((case.a >= low) & (case.a <= high)) / own
@@ -457,7 +474,8 @@ def _same_kind(case: _Case, s: SlopeSeries, own: float, unit: str | None, rows: 
     if case.unit is not None:
         ok = case.known
         ids, sides = case.unit[ok], case.t[ok] >= case.c
-        n = np.stack([np.bincount(ids[sides == q], minlength=int(ids.max()) + 1) for q in (0, 1)])
+        n = np.stack([np.bincount(ids[sides == q], minlength=int(case.unit.max()) + 1)
+                      for q in (0, 1)])
         seen = n.sum(axis=0) > 0
         stay = (n >= 0.25 * np.median(n[:, seen], axis=1)[:, None]).all(axis=0) & (n > 0).all(axis=0)
         if stay[seen].all():
@@ -740,7 +758,7 @@ def examine_exposure(
     unit = "" if t.kind == "jump" else f" {per}"
     way = f"the difference that {amount.key} makes"
     # the end where less happens: if that changes as well, something happened to everybody
-    calm = min((th.change[0], th.change[-1]), key=lambda e: abs(e.estimate))
+    calm = min((th.change[0], th.change[-1]), key=lambda e: abs(np.nan_to_num(e.estimate)))
     together = calm.p_value <= 0.01 and abs(calm.estimate) >= abs(
         own * (th.amount[-1] - th.amount[0]))
     moved = [f"{_steepness(v, q.estimate * (pace if t.kind == 'kink' else 1.0))}{unit}"
@@ -757,8 +775,8 @@ def examine_exposure(
                  f"{way} was already drifting before (p = {gap.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
         _shuffled(p_null, null.size),
-        _bends_most(fake, "dates", most_elsewhere(fit)) if t.kind == "kink" else
-        _placebo(fake.p_value, fake.effects.size, "dates"),
+        *([_bends_most(fake, "dates", most_elsewhere(fit))] if t.kind == "kink" else [
+            _placebo(fake.p_value, fake.effects.size, "dates"), _no_wave(case, s)]),
         _verdict("others stay calm", calm.p_value, not together,
                  f"the {rows} at the other end change less at that moment, or not at all",
                  f"{rows} with little and with much of it all change at that moment ({least}): "
@@ -798,11 +816,14 @@ def examine_exposure(
                     f"{'more' if calm.estimate * (own if end == 'high' else -own) > 0 else 'less'} "
                     f"where {amount.key} is {end}")
     sentence = _sentence(t, v, shown, told, dose, where.partition(" ")[2], rows)
-    if t.clear:
+    ends = [(word, th.label[i], moved[i]) for word, i in (("most", -1), ("least", 0))
+            if t.clear and np.isfinite(th.change[i].estimate)]
+    if ends:
         what = _average(v, rows) if t.kind == "jump" else f"the slope of {the}"
-        sentence += (f" In the {th.name} with the most {amount.key} ({th.label[-1]}) {what} changes "
-                     f"by {moved[-1]} at that date, in the {th.name} with the least "
-                     f"({th.label[0]}) by {moved[0]}.")
+        sentence += (f" In the {th.name} with the {ends[0][0]} {amount.key} ({ends[0][1]}) {what} "
+                     f"changes by {ends[0][2]} at that date" + "".join(
+                         f", in the {th.name} with the {word} ({label}) by {by}"
+                         for word, label, by in ends[1:]) + ".")
     if ids is not None and np.isnan(a[(ids >= 0) & np.isfinite(amount.values)]).any():
         sentence += (f" Every {t.unit} counts with the {amount.key} that it had at first. The time "
                      "in which that was measured is left out.")
