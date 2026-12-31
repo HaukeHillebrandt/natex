@@ -144,7 +144,8 @@ def _rule_steps(
 
 
 def _describe(x, t, c, unit) -> tuple[float, float, float]:
-    """Treatment just below and above the cutoff, and the t-statistic of its jump."""
+    """Treatment just below and above the cutoff, and the t-statistic of its jump (NaN when
+    nothing changes there)."""
     split = perfect_split(x, t, c, unit)
     if split is not None:
         return split[0], split[1], float("inf")
@@ -156,7 +157,7 @@ def _describe(x, t, c, unit) -> tuple[float, float, float]:
                 for side in (np.flatnonzero(lo), np.flatnonzero(hi))]
         return float(t[near[0]].mean()), float(t[near[1]].mean()), float("nan")
     bottom, top = float(np.min(t[ok])), float(np.max(t[ok]))
-    strength = abs(fit.estimate) / fit.se if fit.se > 0 else float("inf") if fit.estimate else 0.0
+    strength = abs(fit.estimate) / fit.se if fit.se > 0 else float("inf" if fit.estimate else "nan")
     return float(np.clip(fit.left, bottom, top)), float(np.clip(fit.right, bottom, top)), strength
 
 

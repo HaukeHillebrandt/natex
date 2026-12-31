@@ -33,7 +33,7 @@ from natex.validate.density import RowJump, heaps, lattice_step, row_jump, stret
 from natex.validate.placebo import _holm, covariate_jump
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
-TELLING = 60  # fewer rows cannot tell a running variable from a result that separates two groups
+TELLING = 60  # fewer rows (or units) cannot tell a running variable from a result
 RANK = {"credible": 0, "design": 1, "inconclusive": 2, "null": 3}
 
 
@@ -183,7 +183,7 @@ def _maybe_a_result(
                 "exception, too") if _sorted_anyway(z, x[rows] >= c, rng) else None
     x = stretches(x[rows], c)
     if x.size < TELLING:
-        return f"{x.size} rows are too few to tell which came first"
+        return f"{x.size} {'rows' if still is None else 'units'} are too few to tell which came first"
     if _apart(x, c):
         return "rows seem to be rarer at the cutoff than on both sides of it"
     if b.rule:

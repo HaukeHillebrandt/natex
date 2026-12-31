@@ -193,15 +193,18 @@ minute.
 * **Small jumps in small tables**, two moderate steps in one variable, and corners need about
   1000 rows. Many are then reported as `inconclusive`: a slope may describe them.
 * **Few units.** A rule for whole schools that raises results by two standard deviations of
-  the school means is noticed in 22, 59 and 87% of tables with 40, 80 and 160 schools.
+  the school means is noticed in 22, 59 and 87% of tables with 40, 80 and 160 schools; with
+  fewer than 60 schools only if the running variable is declared (see below).
 * **Cutoffs that differ between groups** (another threshold in every state) are not found in
   the pooled table. Search each group by itself.
 * **Columns that nobody declared.** An outcome can then be searched as a running variable. The
   check for this needs rows: it doubts an honest rule in all tables with fewer than 60 rows (or
   schools, if whole schools are treated), in up to 31% with 60, 19% with 100 and 6% with 200,
   most when the values are evenly spread and hardly ever when they are bell-shaped. A trial
-  whose arms the result just separates passes for a design in 1 to 3% of tables with 60 rows.
-  Declaring outcomes, running variables and what was fixed before the treatment settles both.
+  whose arms the result just separates passes for a design in 1 to 3% of tables with 60 rows,
+  but in half of them (and up to 100 rows) if the result is evenly spread within each arm: that
+  looks exactly like a rule. Declaring outcomes, running variables and what was fixed before the
+  treatment settles all of this.
 * **The row count check** cannot tell in most tables with fewer than 300 rows, and often not
   where values are guessed. It accuses 22 to 30% of honest tables when the most common value
   lies right beside the cutoff.

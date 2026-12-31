@@ -364,7 +364,7 @@ def test_a_place_where_nothing_changes_is_no_rule():
     x = np.random.default_rng(0).uniform(-1, 1, 400)
     for t in (x > 0.5, x > -0.5):
         below, above, strength = _describe(x, t.astype(float), 0.0, None)
-        assert below == above and strength == 0
+        assert below == above and np.isnan(strength)
 
 
 def test_a_boundary_needs_different_values_on_both_sides():
