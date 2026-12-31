@@ -497,6 +497,7 @@ class _Series:
     donor: np.ndarray  # complete enough to be in a mix
     who: np.ndarray  # treated units observed long enough on both sides
     start: np.ndarray  # for each of them, the first period with the policy
+    span: tuple[np.ndarray, np.ndarray]  # for each, its first period and the one after its last
     alone: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # unit x (_measure)
     sets: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # set x (_measure)
     noise: float = 0.0  # squared effect that a single unit typically shows by chance
@@ -591,7 +592,9 @@ class SyntheticControls:
         long = np.array([seen[i, :a].sum() >= MIN_BEFORE and seen[i, a:].any()
                          for i, a in zip(treated, start, strict=True)], dtype=bool)
         donor[treated[~long]] = False  # treated, but observed too briefly to be judged
-        return _Series(periods, Y, filled, donor, treated[long], start[long])
+        who = treated[long]
+        span = seen[who].argmax(axis=1), periods.size - seen[who][:, ::-1].argmax(axis=1)
+        return _Series(periods, Y, filled, donor, who, start[long], span)
 
     def _other_sets(
         self, treated: np.ndarray, others: np.ndarray, rng: np.random.Generator, draws: int
@@ -624,12 +627,15 @@ class SyntheticControls:
 
     @staticmethod
     def _fit(
-        s: _Series, who: np.ndarray | None, start: np.ndarray, end: np.ndarray | None = None
+        s: _Series, who: np.ndarray | None, start: np.ndarray,
+        span: tuple[np.ndarray, np.ndarray],
     ) -> np.ndarray | None:
         """Gaps of a set of units, each to its own mix of the units outside the set.
 
-        One row per unit, up to ``end`` (else the last period). None when a unit is
-        not observed long enough or fewer than two donors remain.
+        One row per unit. Who stands in for a treated unit is looked at in its ``span`` only
+        (one year of a programme is judged by one year), before the start as far as that
+        leaves enough periods. None when a unit is not observed long enough or fewer than
+        two donors remain.
         """
         if who is None:
             return None
@@ -639,19 +645,22 @@ class SyntheticControls:
             return None
         gaps = np.full((who.size, s.periods.size), np.nan)
         for j, i in enumerate(who):
-            seen, a = np.isfinite(s.Y[i]), start[j]
-            b = s.periods.size if end is None else end[j]
-            if seen[:a].sum() < MIN_BEFORE or not seen[a:b].any():
+            seen, a, enter, leave = np.isfinite(s.Y[i]), start[j], span[0][j], span[1][j]
+            before = np.flatnonzero(seen[:a])
+            if (before >= enter).sum() >= MIN_BEFORE:
+                before = before[before >= enter]
+            if before.size < MIN_BEFORE or not seen[a:leave].any():
                 return None
-            gaps[j, :b] = _gap(s.Y[i], s.filled[pool], np.flatnonzero(seen[:a]))[0][:b]
+            part = slice(before[0], leave)
+            gaps[j, part] = _gap(s.Y[i], s.filled[pool], before)[0][part]
         return gaps if np.isfinite(gaps).any(axis=1).all() else None
 
     def _measure_sets(
-        self, s: _Series, start: np.ndarray, end: np.ndarray | None = None
+        self, s: _Series, start: np.ndarray, span: tuple[np.ndarray, np.ndarray]
     ) -> np.ndarray:
         out = np.full((len(self.sets), 2), np.nan)
         for r, order in enumerate(self.sets):
-            gaps = self._fit(s, self._stand_ins(s, order), start, end)
+            gaps = self._fit(s, self._stand_ins(s, order), start, span)
             if gaps is not None:
                 out[r] = _overall(gaps, start)
         return out
@@ -669,15 +678,16 @@ class SyntheticControls:
             out.reason = (f"no treated unit is observed in {MIN_BEFORE} periods before the start "
                           "and at least one after it")
             return out
-        gaps = self._fit(s, s.who, s.start)
+        gaps = self._fit(s, s.who, s.start, s.span)
         if gaps is None:
             out.reason = ("fewer than two units without the policy are observed in "
                           f"{1 - MAX_MISSING:.0%} of the periods, so there is nothing to mix")
             return out
         middle = np.array([int(np.median(s.start))])
+        usual = tuple(middle + int(np.median(edge - s.start)) for edge in s.span)
         s.alone = np.full((len(s.Y), 2), np.nan)
         for i in np.flatnonzero(s.donor):
-            g = self._fit(s, np.array([i]), middle)
+            g = self._fit(s, np.array([i]), middle, usual)
             if g is not None:
                 s.alone[i] = _overall(g, middle)
         known = np.flatnonzero(np.isfinite(s.alone[:, 0]))
@@ -689,7 +699,7 @@ class SyntheticControls:
             out.reason = ("most units repeat each other in this outcome, so they do not show how "
                           "far a unit strays from the others by chance")
             return out
-        s.sets = self._measure_sets(s, s.start)
+        s.sets = self._measure_sets(s, s.start, s.span)
         out.statistic = float(self._statistic(real, s.noise))
         out.n_placebos = int(np.isfinite(s.sets[:, 0]).sum())
         return out
@@ -720,7 +730,7 @@ class SyntheticControls:
         ``placebo_gaps`` is another set of units, treated on paper.
         """
         s, e = self.series[outcome], self.effects[outcome]
-        gaps = self._fit(s, s.who, s.start)
+        gaps = self._fit(s, s.who, s.start, s.span)
         since = np.arange(-s.start.max(), s.periods.size - s.start.min())
 
         def by_time_since(gaps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -731,7 +741,8 @@ class SyntheticControls:
             n = np.isfinite(rows).sum(axis=0)
             return np.where(n > 0, np.nansum(rows, axis=0) / np.maximum(n, 1), np.nan), n
 
-        fitted = (self._fit(s, self._stand_ins(s, order), s.start) for order in self.sets[:99])
+        fitted = (self._fit(s, self._stand_ins(s, order), s.start, s.span)
+                  for order in self.sets[:99])
         placebo = [by_time_since(g)[0] for g in fitted if g is not None]
         gap, n = by_time_since(gaps)
         seen = np.isfinite(gaps)
@@ -827,11 +838,11 @@ class SyntheticControls:
         (average gap in between, p-value, periods in between), None when the time before
         the start is too short.
         """
-        back = s.start - np.maximum(2, s.start // 3)
-        gaps = self._fit(s, s.who, back, s.start)
+        back = s.start - np.maximum(2, (s.start - s.span[0]) // 3)
+        gaps = self._fit(s, s.who, back, (s.span[0], s.start))
         if gaps is None:
             return None
         early = _overall(gaps, back)
-        others = self._statistic(self._measure_sets(s, back, s.start), s.noise)
+        others = self._statistic(self._measure_sets(s, back, (s.span[0], s.start)), s.noise)
         p = _rank_p(float(self._statistic(early, s.noise)), others[~np.isnan(others)])
         return float(early[0]), p, float(np.median(s.start - back))

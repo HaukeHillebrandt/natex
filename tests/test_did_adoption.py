@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.parse import dates_to_decimal_years
 from natex.did.adoption import (
     made_for_regressions,
     one_of,
@@ -132,6 +133,16 @@ def test_year_dummies_do_not_date_a_fixed_group():
     assert r.groups == ["north", "coast"]
 
 
+def test_year_dummies_are_known_in_a_table_of_months():
+    months = dates_to_decimal_years(pd.Series(pd.date_range("2001-01-01", periods=48, freq="MS")))
+    d = table(years=months, start=2003.4).drop(columns=["treated", "post"])
+    d["north"] = d["state"].isin(["s02", "s03"])
+    d = d.assign(**{f"y{y}": np.floor(d["year"]) == y for y in (2002, 2003, 2004)})
+    r = read(d, [c for c in d if c not in ("state", "year")])
+    assert [p.name for p in r.policies] == ["law"] and not r.everyone
+    assert r.roles["y2003"] == "marks the period 2003"
+
+
 def test_a_flag_for_the_later_of_two_waves_is_still_a_date():
     d = table(years=(1978, 1981), start=1981)
     d["y78"], d["y81"] = d["year"] == 1978, d["year"] == 1981
@@ -154,7 +165,7 @@ def test_a_programme_for_one_group_counts_while_it_runs():
     d["active"] = d["year"].between(2002, 2004).astype(int)
     (p,) = read(d, ["treated", "active"]).policies
     assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0)
-    assert np.isnan(p.on[(d["treated"] == 1) & (d["year"] > 2004)]).all()
+    assert np.isnan(p.on[(d["treated"] == 1) & (d["year"] > 2004)]).all() and p.ended == 3
 
 
 def test_lags_leads_and_changes_of_a_policy_are_not_further_policies():
@@ -173,6 +184,15 @@ def test_lags_leads_and_changes_of_a_policy_are_not_further_policies():
     r = read(d, ["law", "reform", "d_reform"])
     assert [(p.name, p.together) for p in r.policies] == [("law", ("reform",))]
     assert r.roles["d_reform"] == "repeats reform"
+
+
+def test_a_yes_no_column_is_read_once_even_if_it_also_counts_as_a_measurement():
+    """"occupation = 4" is a possible treatment and a possible outcome; it was scanned twice."""
+    d = table()
+    d["south"] = d["state"].isin(["s02", "s03"]).astype(int)
+    d["job"] = np.random.default_rng(0).integers(0, 2, len(d))
+    r = read(d, ["south", "job"], numbers=["south", "job"])
+    assert r.groups == ["south"] and r.take_up == ["job"]
 
 
 def test_two_laws_in_the_same_states_stay_two_when_their_dates_differ():
@@ -342,6 +362,14 @@ def test_a_repealed_law_counts_until_its_repeal():
     (p,) = read(d, ["law"]).policies
     gone = d["state"].isin(ADOPTERS) & (d["year"] >= 2006)
     assert np.isnan(p.on[gone]).all() and np.isfinite(p.on[~gone]).all()
+    assert p.ended == 3
+
+
+def test_a_law_that_is_not_recorded_any_more_has_not_ended():
+    d = table()
+    d.loc[d["year"] >= 2006, "law"] = np.nan
+    (p,) = read(d, ["law"]).policies
+    assert dates_of(p, d) == dict.fromkeys(ADOPTERS, 2002.0) and p.ended == 0
 
 
 @pytest.mark.parametrize("dtype", [int, float, bool, "Int64", "boolean"])
@@ -564,6 +592,25 @@ def test_the_period_of_the_switch_may_be_mixed():
     assert set(dates_of(p, d).values()) == {2003.0}
 
 
+def test_amounts_paid_for_a_while_are_told_from_counts_of_rare_events():
+    """Both are zero most of the time. A grant that nobody declared must be the same in all of
+    its periods, at least two; strikes and floods come once, and never twice alike."""
+    d, rng = table(n_units=30, years=range(1985, 2009)), np.random.default_rng(3)
+    size = d["state"].map(lambda s: 1 + int(s[1:]) / 7)
+    d["grant"] = d["law"] * (d["year"] < 2006) * size
+    d["growing_grant"] = d["grant"] * (d["year"] - 2000)
+    d["strikes"] = (rng.random(len(d)) < 0.01) * rng.integers(1, 9, len(d))
+    d["damage"] = (d["law"] * (d["year"] == 2002)) * size  # one storm
+    numbers = ["grant", "growing_grant", "strikes", "damage"]
+    r = read(d, [], numbers=numbers)
+    assert [p.name for p in r.policies] == ["any grant"]
+    on = r.policies[0].on
+    np.testing.assert_array_equal(on == 1, d["grant"] > 0)
+    assert np.isnan(on[(d["law"] == 1) & (d["year"] >= 2006)]).all()  # after it has ended
+    for c in ("growing_grant", "damage"):
+        assert [p.name for p in read(d, [c]).policies] == [f"any {c}"]
+
+
 @pytest.mark.parametrize("adopters", [ADOPTERS, tuple(f"s{i:02d}" for i in range(8))])
 def test_a_rule_set_number_that_steps_is_a_policy_and_a_measured_one_is_not(adopters):
     d = table()
@@ -620,9 +667,37 @@ def test_unit_changes_are_net_of_what_happened_to_everybody():
     np.testing.assert_allclose(unit_changes(Y, first, periods), [2, 0, 0, 0, 0], atol=1e-9)
 
 
+def test_the_other_units_are_shown_over_as_long_a_time_as_the_treated_ones():
+    """After a programme of one year the figure compared single years of the treated states
+    with the mean of six years elsewhere, so any effect stood out from "what happens anyway"."""
+    Y, first = np.random.default_rng(0).normal(size=(60, 12)), np.full(60, np.inf)
+    first[:5], Y[:5, 7:] = 6.0, np.nan
+    others = unit_changes(Y, first, np.arange(12.0))[5:]
+    assert np.std(others) == pytest.approx(np.sqrt(1 + 1 / 6), rel=0.2)  # and not sqrt(1/6 + 1/6)
+
+
 def test_times_are_shown_and_grouped_the_way_people_write_them():
     assert show_time(2005.0) == "2005"
     assert show_time(2005 + 2.5 / 12) == "Mar 2005"
+    assert show_time(2005.0, dated=True) == "Jan 2005"
     days = 2000 + np.arange(0, 4 * 365) / 365.25
     months = np.unique(periods_of(days))
     assert 48 <= months.size <= 49
+
+
+@pytest.mark.parametrize("years, first, n", [
+    (4, "Feb 2001", 48), (7, "Apr 2001", 28), (20, "Jan 2002", 20)])
+def test_months_quarters_and_years_begin_where_the_calendar_says(years, first, n):
+    """1 October is day 273 of 365, a little less than three quarters of the year. It was put
+    into the quarter before, so a law of 1 October changed "during" the summer."""
+    days = pd.date_range("2001-01-01", f"{2000 + years}-12-31", freq="3D")
+    t = periods_of(dates_to_decimal_years(pd.Series(days)))
+    names = [show_time(x, dated=True) for x in np.unique(t)]
+    assert len(names) == n and names[1] == first
+    size = {4: "M", 7: "Q", 20: "Y"}[years]
+    assert pd.Series(t).groupby(days.to_period(size)).nunique().eq(1).all()
+
+
+def test_a_table_of_months_stays_one():
+    months = dates_to_decimal_years(pd.Series(pd.date_range("2001-01-31", periods=90, freq="ME")))
+    np.testing.assert_array_equal(periods_of(months), months)
