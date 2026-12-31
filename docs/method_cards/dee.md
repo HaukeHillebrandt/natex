@@ -88,8 +88,9 @@ along it were not picked for a lucky jump, and halves are not needed.
 * **One row per person.** Five visits of a patient whose treatment never changes are one
   observation. Otherwise the comparison "without the rows of the place" has seen the same people,
   and the interval contained the truth in 40% of tables. People are recognised by the declared unit,
-  by a finely measured score that repeats to the last digit, or by an id; those who merely share a
-  whole-number score stay different people.
+  by a finely measured score that repeats to the last digit, or by an id. Scores of which most lie
+  one step apart (points, months of birth, incomes in round sums) repeat among strangers, who stay
+  different people.
 * **In what rows are alike.** In every column on record, not only the running variables, so that
   the plain comparison is as good as the table allows. Left out, and named in the reason, are the
   columns that jump at the cutoff as well: they may be effects of the treatment. The discontinuity
@@ -134,6 +135,12 @@ was 32,768 points for five columns, and their covariance matrix 8.6 GB. Only var
 
 What the interval leaves out: the error of the learner itself, and whether the correction holds far
 from the places. The latter is an assumption no table can test.
+
+**Whose effect.** A jump shows the effect for those who follow the rule. The paper assumes that it is
+the same for everybody alike in the columns (its Assumption 4). Where half decline and those who
+gain most accept, the two differ: the interval contained the effect for those who follow the rule
+(1.33 on average) in 14 of 15 tables, and the effect for all (1.00) in 9. Part of the gap to the
+plain comparison is then a gain of those who took the treatment, not another cause.
 
 ## What the survey concludes
 

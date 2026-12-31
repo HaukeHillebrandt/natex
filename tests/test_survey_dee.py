@@ -88,6 +88,23 @@ def test_the_plain_comparison_is_corrected_toward_the_truth(corrected):
     assert "of the plain difference has other causes" in r.reason
 
 
+def test_the_answer_is_about_those_who_follow_the_rule():
+    """Half of those above the cutoff decline the grant, and whoever gains most takes it. The
+    jumps then show 1.33, the gain of those who follow the rule; the average over all is 1."""
+    rng = np.random.default_rng(501)
+    x, drive = rng.normal(size=(2500, 2)), rng.normal(size=2500)
+    wish = 0.9 * drive + 0.6 * rng.normal(size=2500)
+    above, below = wish > 0, wish > 1.8  # with and without the offer
+    df = pd.DataFrame(x, columns=["score", "distance"])
+    df["grant"] = np.where(df.score >= 0.2, above, below).astype(int)
+    gain = 1 + 0.6 * drive
+    df["income"] = 0.5 * df.score + gain * df.grant + drive + 0.5 * rng.normal(size=2500)
+    r, _ = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    k, follow = r.key_numbers, gain[above & ~below].mean()
+    assert follow > 1.25 and k["ci_low"] < follow < k["ci_high"] < k["plain"] - 1
+    assert any("the effect for those who follow the rule" in c for c in r.diagnostics["caveats"])
+
+
 def test_the_headline_is_the_estimate_the_model_weights_choose(corrected):
     # Before: the mean of the debiasing model alone, without an interval, whatever its weight.
     k = corrected[0].key_numbers
@@ -263,13 +280,17 @@ def _repeated(kind, rng):
     x, t = rng.normal(size=2000), rng.integers(0, 2, 2000)
     whole, person = np.round(50 + 15 * x), np.repeat(np.arange(400), 5)
     fixed = rng.normal(size=400)[person]
+    born = pd.Series(pd.Timestamp("1980-01-01") + pd.to_timedelta(np.round(500 * x), unit="D"))
+    income = 40_000 + 10_000 * x
     return {
         "whole numbers": (dict(score=whole), t, 2000),
         "their names": (dict(score=whole, label=[f"s{v:.0f}" for v in whole]), t, 2000),
         "bands of them": (dict(score=x, band=pd.qcut(x, 12).astype(str)), t, 2000),
-        "days of birth": (dict(score=dates_to_decimal_years(
-            pd.Timestamp("1980-01-01") + pd.to_timedelta(pd.Series(np.round(200 * x)), unit="D"))),
-            t, 2000),
+        **{f"{unit} of birth": (dict(score=dates_to_decimal_years(
+            born.dt.to_period(unit[0].upper()).dt.start_time)), t, 2000)
+            for unit in ("days", "weeks", "months")},
+        "round sums and a few exact ones": (dict(score=np.where(
+            np.arange(2000) % 40 == 0, np.round(income), 500 * np.round(income / 500))), t, 2000),
         "a third at zero": (dict(score=np.where(x < -0.5, 0, x)), t, 2000),
         "people": (dict(score=fixed, person=[f"p{i}" for i in person]), t, 400),
         "people without a name": (dict(score=fixed), t, 400),
@@ -279,8 +300,10 @@ def _repeated(kind, rng):
 
 
 @pytest.mark.parametrize("kind", ["whole numbers", "their names", "bands of them",
-                                  "days of birth", "a third at zero", "people",
-                                  "people without a name", "people with whole numbers"])
+                                  "days of birth", "weeks of birth", "months of birth",
+                                  "round sums and a few exact ones",
+                                  "a third at zero", "people", "people without a name",
+                                  "people with whole numbers"])
 def test_what_counts_as_one_observation(kind):
     rng = np.random.default_rng(24)
     columns, t, n = _repeated(kind, rng)
