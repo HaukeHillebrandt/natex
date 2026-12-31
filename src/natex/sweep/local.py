@@ -18,12 +18,12 @@ Every check returns numbers, not just a verdict, and NaN when it cannot run.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import stats
 
-from natex.sweep.breaks import row_scanner, spline_basis
+from natex.sweep.breaks import bin_series, row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10  # rows
@@ -293,6 +293,40 @@ def local_fit(
         left=float(left), right=float(right), bandwidth=float(h), n_left=nl, n_right=nr,
         reason=None if se > 0 else "the outcome does not vary around the cutoff", lines=lines,
     )
+
+
+def measure(
+    x: np.ndarray, y: np.ndarray, c: float, kind: str, rng: np.random.Generator, *,
+    serial: bool = False, unit: np.ndarray | None = None, rho: float = 0.0,
+) -> LocalFit:
+    """Size of the break at the frozen cutoff ``c`` and its interval, as they are reported.
+
+    A jump is what two straight lines leave open between them (see :func:`local_fit`). They
+    measure a bend badly: a curve too weak to notice moves their slopes by more than their
+    own error, and in a narrow window they are erratic. The size of a bend therefore comes from
+    the model of the scan, a smooth curve that bends at ``c`` (see ``BreakScanner.size``).
+    ``lines`` touch that curve on either side, the window is still that of the two lines, and
+    ``se`` is the error that would give the interval.
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if serial:
+        b = bin_series(x[ok], split=c)
+        fit = local_fit(b.center, b.mean(y[ok]), c, kind, weight=b.count, rho=rho)
+    else:
+        fit = local_fit(x, y, c, kind, unit=unit)
+    if kind == "jump" or not np.isfinite(fit.estimate):
+        return fit
+    scan, b = row_scanner(x[ok], serial=serial, kinds=(kind,), unit=_take(unit, ok), at=c)
+    size = scan.size(b.mean(y[ok]), kind, rng, rows=y[ok])
+    if size is None:
+        return _nan_fit(kind, fit.cutoff, fit.bandwidth, fit.n_left, fit.n_right,
+                        "too few different values to tell a bend from a curve")
+    nan, (lo, hi), right = float("nan"), size.ci, size.slope + size.estimate
+    return replace(
+        fit, estimate=size.estimate, se=(hi - lo) / 2 / stats.norm.ppf(0.975), ci=(lo, hi),
+        p_value=nan, robust_estimate=nan, robust_ci=(nan, nan), robust_p=nan,
+        left=size.slope, right=right, lines=((size.level, size.slope), (size.level, right)))
 
 
 # ---------------------------------------------------------------------------------------

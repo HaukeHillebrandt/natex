@@ -69,6 +69,10 @@ MAX_BINS = 120
 S_WIDTHS = (0.035, 0.05, 0.07, 0.11)
 SHARP = 0.02  # p_sharp up to here: abrupt. Of S-curves that take 22% of the rows 1 to 4% pass
 INSIDE = MAX_BINS  # most weight of the scatter inside the positions, in positions
+# a size of a break is ruled out when it leaves more of a break than this share of smooth curves
+# with noise. With 0.05 the sizes that are left miss the truth in 9% of cases, because no menu
+# describes every curve, and with 0.01 in 4%
+RULED_OUT = 0.01
 LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
 
 
@@ -89,6 +93,16 @@ class BreakTest:
     n_left: int
     n_right: int
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class BreakSize:
+    """How large a break is, against the smooth curve that describes the data best."""
+
+    estimate: float
+    ci: tuple[float, float]  # every size that leaves a smooth curve once it is taken out
+    level: float  # of that curve just before the break
+    slope: float
 
 
 @dataclass(frozen=True)
@@ -550,6 +564,21 @@ class BreakScanner:
         more = [j for j in same if self.models[j].df > mod.df]
         return min(more, key=lambda j: self.models[j].df, default=i)
 
+    def _scaled(self, ybar: np.ndarray, rows: np.ndarray | None,
+                noise: tuple[np.ndarray, float] | None = None):
+        """The averages on the scale of the scan, the scatter inside the positions, and what
+        turns that scale back into the raw one; None when nothing varies."""
+        y = np.asarray(ybar, dtype=float)
+        center, spread = float(y.mean()), float(np.ptp(y))
+        if not spread > 1e-12 * max(float(np.abs(y).max()), 1e-300):
+            return None
+        use_rows = self.cluster is not None and rows is not None
+        self._rows = (np.asarray(rows, dtype=float) - center) / spread if use_rows else None
+        self._inside = None
+        y = ((y - center) / spread * self.root_w)[:, None]
+        self._inside = z = self._look_inside(y, rows, center, spread, noise)
+        return y, 0.0 if z is None else z.weight * z.variance, center, spread
+
     # -- the test --------------------------------------------------------------------
     def scan(
         self, ybar: np.ndarray, rng: np.random.Generator, *, replicas: int = 499,
@@ -561,17 +590,11 @@ class BreakScanner:
         the caller knows it from independent rows (the gap between two groups)."""
         if self.reason is not None:
             return {k: untestable(k, self.reason, int(self.n)) for k in self.kinds}
-        y = np.asarray(ybar, dtype=float)
-        spread = float(np.ptp(y))
-        if not spread > 1e-12 * max(float(np.abs(y).max()), 1e-300):
+        scaled = self._scaled(ybar, rows, noise)
+        if scaled is None:
             return {k: untestable(k, "constant outcome", int(self.n)) for k in self.kinds}
-        use_rows = self.cluster is not None and rows is not None
-        self._rows = (np.asarray(rows, dtype=float) - y.mean()) / spread if use_rows else None
-        self._inside = None
-        center = float(y.mean())
-        y = ((y - center) / spread * self.root_w)[:, None]
-        self._inside = z = self._look_inside(y, rows, center, spread, noise)
-        smooth, broken, where, total = self._ssr(y, more=0.0 if z is None else z.weight * z.variance)
+        y, more, _, _ = scaled
+        smooth, broken, where, total = self._ssr(y, more=more)
         bic0, aic0 = (self._ic(smooth, total, 0, c)[:, 0] for c in ("bic", "aicc"))
         hidden = np.where(self._easy, 0.0, np.inf)  # models reserved for the sharpness check
         first = min(99, replicas)
@@ -604,6 +627,54 @@ class BreakScanner:
                     p_sharp = max(p, tail_p_value(hard, float(bic0.min() - bic1.min()), stretch))
             out[kind] = self._result(kind, best, y, where[kind][best, 0], gain, p, p_sharp)
         return out
+
+    def size(
+        self, ybar: np.ndarray, kind: str, rng: np.random.Generator, *,
+        rows: np.ndarray | None = None, replicas: int = 499,
+    ) -> BreakSize | None:
+        """How large is the break at the frozen cutoff? None when that cannot be said.
+
+        The interval turns the test around. A size is possible if what is left without it
+        looks like a smooth curve plus noise: if the best curve with a break is not better
+        than it is for smooth curves by chance. So it allows for every background that
+        describes the data about as well as the best one.
+        """
+        scaled = None if self.reason is not None else self._scaled(ybar, rows)
+        if scaled is None:
+            return None
+        y, more, center, spread = scaled
+        shape = self.regressors[kind][0]
+        _, broken, _, total = self._ssr(y, (kind,), more, self._easy)
+        fit = self._ic(broken[kind], total, 1, "bic")[:, 0]
+        best = int(np.where(self._easy, fit, np.inf).argmin())
+        mod = self.models[best]
+        X = np.c_[mod.design, shape * self.root_w]
+        beta = np.linalg.lstsq(_lag(X, mod.rho), _lag(y, mod.rho)[:, 0], rcond=None)[0]
+        if self._rows is not None:
+            self._rows = self._rows - beta[-1] * shape[self.cluster[0]]
+        null = self._null_gain(y - beta[-1] * X[:, -1:], kind, self._looser(best), rng, replicas,
+                               self._easy)
+        m = self._size
+        most = fit[best] + max(float(np.quantile(null, 1 - RULED_OUT)), 0.0)
+        price = self._ic(np.full((len(self.models), 1), m), np.zeros(1), 0, "bic")[:, 0]
+        ends = []
+        for i in np.flatnonzero(self._easy):
+            o, room = self.models[i], m * np.exp((most - price[i]) / m) - broken[kind][i, 0]
+            along = o.breaks[kind][0]
+            length = float(along @ _lag(X[:, -1], o.rho))  # what is left of the break beside it
+            if room > 0 and length > 0:
+                at = float(along @ _lag(y, o.rho)[:, 0])
+                ends += [(at - np.sqrt(room)) / length, (at + np.sqrt(room)) / length]
+        if not ends:
+            return None
+        curve = (mod.design @ beta[:-1]) / self.root_w
+        width = float(self.center[-1] - self.center[0])
+        scale = spread / (width if kind == "kink" else 1.0)
+        c = self.start[self.position[0]]
+        return BreakSize(
+            float(beta[-1]) * scale, (float(min(ends)) * scale, float(max(ends)) * scale),
+            center + spread * float(np.interp(c, self.center, curve)),
+            spread * float(np.interp(c, self.center, np.gradient(curve, self.center))))
 
     def locate(self, ybar: np.ndarray, kind: str) -> tuple[float, float]:
         """Position and sign of the best break, without a p-value (for sample splitting)."""

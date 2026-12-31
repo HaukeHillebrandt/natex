@@ -155,6 +155,16 @@ def test_a_trend_that_changes_at_one_point_is_a_bend():
     assert "at 95% of" in found[0].checks[0].detail
 
 
+def test_the_size_of_a_bend_in_a_curve():
+    """Straight lines take the curve for a part of the bend: their interval contained the true
+    size in 3 of these 10 tables."""
+    found = list(_bends(lambda u: 6 * u**2 + 8 * np.clip(u - 0.6, 0, None), 0.3, timed=False))
+    sizes = [f.effect for f in found]
+    assert sum(e.ci[0] <= 0.08 <= e.ci[1] for e in sizes) >= 9
+    assert all(e.ci[0] <= e.estimate <= e.ci[1] for e in sizes)
+    assert np.mean([e.estimate for e in sizes]) == pytest.approx(0.08, rel=0.15)
+
+
 def test_group_divergence_reports_parallel_trends_and_placebo_groups():
     rng = np.random.default_rng(3)
     n = 4000

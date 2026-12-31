@@ -391,6 +391,23 @@ def benefit_rule(rng, noise=1.0):
                  age=rng.integers(20, 60, 1500))
 
 
+def test_the_effect_of_one_unit_of_a_policy_along_skewed_wages():
+    """Wages are compared on a log scale, where 60% of the wage up to 2,500 is a curve. Straight
+    lines gave a policy bend of -3,000 (per tenfold wage), and an interval that missed the true
+    effect of 4 weeks per 1,500 of benefit in 5 of 17 tables."""
+    said = []
+    for seed in range(10):
+        df = benefit_rule(np.random.default_rng(seed), noise=0.5).drop(columns="total_paid")
+        res, _ = ask(df, {"wage": 2500.0}, seed)
+        k = res.key_numbers
+        if res.status == "credible" and k["kind"] == "kink":
+            assert k["policy_bend"] == pytest.approx(-0.6, abs=0.01)
+            slope = k["effect"] / (2500 * np.log(10))  # per unit of wage, at the cutoff
+            assert k["effect_per_unit_of_policy"] == pytest.approx(slope / k["policy_bend"])
+            said.append(k["per_unit_ci_low"] < 4 / 1500 < k["per_unit_ci_high"])
+    assert len(said) >= 8 and np.mean(said) >= 0.9
+
+
 @pytest.mark.parametrize("declared", [
     {}, {"treatment": "benefit"}, {"outcomes": ("claim_length", "total_paid")},
     {"outcomes": ("claim_length", "total_paid"), "treatment": "benefit"}])
