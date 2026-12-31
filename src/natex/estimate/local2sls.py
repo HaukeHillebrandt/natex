@@ -58,6 +58,7 @@ class OutcomeJump:
     wald: float  # ratio of plain mean differences: ignores every trend, a diagnostic only
     lines: tuple[tuple[float, float], tuple[float, float]]  # (level at the cutoff, slope)
     reason: str | None = None  # why it could not be measured
+    note: str | None = None  # what the interval had to allow for
     p_corrected: float = float("nan")  # over all outcomes and designs, set by the caller
 
     @property
@@ -108,6 +109,35 @@ def ratio_interval(d: np.ndarray, V: np.ndarray, dof: int) -> tuple[float, float
     return float((b - reach) / a), float((b + reach) / a)
 
 
+def _unknown(
+    x: np.ndarray, y: np.ndarray, c: float, unit: np.ndarray | None, fit: LocalFit,
+) -> tuple[float, float, str] | None:
+    """(how far the jump may be too large, how far too small, words) when the outcome is known
+    for more rows on one side of the cutoff.
+
+    A programme that gives people a job changes the mean of the known wages, although nobody's
+    wage has to change. In the worst case the rows that are known on this side only have the
+    highest values, or the lowest (Lee 2009).
+    """
+    known = np.isfinite(y)
+    if known[np.isfinite(x)].all():
+        return None
+    share = local_fit(x, known.astype(float), c, "jump", unit=unit)
+    if not share.robust_p <= 0.05:
+        return None
+    below, above = np.clip([share.left, share.right], 0.01, 1.0)
+    side = (x >= c) if above > below else (x < c)
+    level, slope = fit.lines[int(above > below)]
+    near = known & side & (np.abs(x - c) < fit.bandwidth)
+    rest = np.sort(y[near] - level - slope * (x[near] - c))
+    k = min(int(np.ceil(rest.size * (1 - min(below, above) / max(below, above)))), rest.size - 1)
+    high = float(rest.mean() - rest[: rest.size - k].mean())
+    low = float(rest[k:].mean() - rest.mean())
+    return (*((high, low) if above > below else (low, high)),
+            f"known for {100 * below:.0f}% of the rows just below the cutoff and "
+            f"{100 * above:.0f}% just above")
+
+
 def outcome_jump(
     name: str, x: np.ndarray, y: np.ndarray, t: np.ndarray, c: float,
     unit: np.ndarray | None = None,
@@ -132,6 +162,15 @@ def outcome_jump(
         reason = "too few distinct values around the cutoff to correct for a bend"
     if reason is not None:
         return unmeasured(name, reason, fit)
+    down, up, known = _unknown(x, y, c, unit, fit) or (0.0, 0.0, None)
+    note = known and f"{known}; the interval allows for the worst case"
+    if known is not None:
+        low, high = fit.robust_ci[0] - down, fit.robust_ci[1] + up
+        if low <= 0 <= high:
+            return unmeasured(name, f"{known}, which may be all that differs", fit)
+        kept = 1 - (down if low > 0 else up) / abs(sum(fit.robust_ci) / 2)
+        fit = replace(fit, robust_ci=(low, high), robust_p=float(
+            2 * stats.norm.sf(kept * stats.norm.isf(fit.robust_p / 2))))
     per, per_se, low, high, wald = nan, nan, nan, nan, nan
     straight = jumps(x, np.c_[y, t], c, fit.bandwidth, 1, unit)
     bent = jumps(x, np.c_[y, t], c, fit.bandwidth, 2, unit)
@@ -139,7 +178,9 @@ def outcome_jump(
         (dy, dt), V = straight[:2]
         per = float(dy / dt)
         per_se = float(np.sqrt(max(V[0, 0] - 2 * per * V[0, 1] + per**2 * V[1, 1], 0)) / abs(dt))
-        low, high = ratio_interval(*bent)
+        ends = [ratio_interval(bent[0] + np.array([shift, 0.0]), *bent[1:])
+                for shift in (-down, up)]
+        low, high = min(e[0] for e in ends), max(e[1] for e in ends)
         near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
         up = near & (x >= c)
         down = near & (x < c)
@@ -147,7 +188,8 @@ def outcome_jump(
         wald = float((y[up].mean() - y[down].mean()) / step) if step else nan
     return OutcomeJump(
         name, fit.estimate, fit.se, *fit.robust_ci, fit.robust_p, fit.left, fit.right,
-        fit.bandwidth, fit.n_left + fit.n_right, per, per_se, low, high, wald, fit.lines)
+        fit.bandwidth, fit.n_left + fit.n_right, per, per_se, low, high, wald, fit.lines,
+        note=note)
 
 
 @dataclass

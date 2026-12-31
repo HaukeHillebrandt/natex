@@ -7,6 +7,7 @@ from math import comb
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.special import expit
 
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import STRONG, _apart, _maybe_a_result, place
@@ -256,6 +257,34 @@ def test_the_effect_and_its_interval_are_right():
         plain.append(o.wald)
     assert inside >= 52 and ratio >= 52 and moved >= 35
     assert np.median(plain) > 1.5
+
+
+def with_a_job(seed, raise_by):
+    """A training for all scores from 70 on. One in three gets a job by it, mostly people who
+    earn less, and every wage rises by ``raise_by`` (3 is about one standard deviation)."""
+    rng = np.random.default_rng(seed)
+    x, able = rng.uniform(0, 100, 4000), rng.normal(size=4000)
+    t = (x >= 70).astype(float)
+    job = rng.random(4000) < expit(3 * able + 3 * t - 1)
+    return x, np.where(job, 10 + 3 * able + raise_by * t + rng.normal(size=4000), np.nan), t
+
+
+def test_wages_of_other_people_are_no_effect():
+    """Nobody's wage changes, but more people have one, so the mean of the known wages falls.
+    That was called an effect in 29 of 40 tables."""
+    found = [outcome_jump("wage", *with_a_job(seed, 0.0), 70.0) for seed in range(10)]
+    assert sum(o.p_value <= 0.05 for o in found) <= 1
+    assert re.fullmatch(r"known for \d\d% of the rows just below the cutoff and \d\d% just above, "
+                        "which may be all that differs", found[0].reason)
+
+
+def test_a_large_effect_survives_the_worst_case_of_unknown_wages():
+    """The interval allows for the case that only the lowest, or only the highest wages are
+    missing. Without that it held the truth in 11 of 40 tables."""
+    found = [outcome_jump("wage", *with_a_job(seed, 9.0), 70.0) for seed in range(10)]
+    assert all(o.p_value <= 0.05 and "known for" in o.note for o in found)
+    assert sum(o.low <= 9 <= o.high and o.per_treated_low <= 9 <= o.per_treated_high
+               for o in found) >= 9
 
 
 def test_a_weak_treatment_jump_gives_no_bounded_ratio():

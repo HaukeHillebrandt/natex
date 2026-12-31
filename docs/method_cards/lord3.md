@@ -148,6 +148,16 @@ divides the jump of the outcome by that of the treatment, with the Anderson-Rubi
 which stays right when the treatment jump is imprecise (audit item 10). The ratio of plain
 means (Wald) ignores every trend; it is kept as a diagnostic without an error.
 
+**Unknown values.** Wages are known for people with a job. A training that gives people a job
+changes the mean of the known wages, although nobody's wage has to change. So the share of
+rows with a value is tested for a jump at the cutoff first (5%). If it jumps, the interval
+allows for the worst case: that the values missing on one side only are the highest, or the
+lowest (trimming, Lee 2009). When this can explain the whole jump, the outcome counts as not
+measured, and the reason names both shares. In simulated tables with 38% known below and 72%
+above, and no change of any wage, an effect was claimed in 0 of 40 with 4000 rows and in 4 of
+40 with 1000, where the check itself often sees nothing (without it 29 and 16). Values missing
+at random trigger it in 2 to 8% of tables.
+
 No rows are held back for this: on planted effects the intervals cover the truth in 94 to
 96% of tables. Whoever wants discovery and estimation on different rows (audit §3) divides
 the table with `natex.validate.honest.honest_split`; this search does not do it by itself.

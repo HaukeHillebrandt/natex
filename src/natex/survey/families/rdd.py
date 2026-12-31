@@ -126,6 +126,7 @@ def _open_questions(d: Design) -> list[str]:
     if not any(np.isfinite(v["p_value"]) for v in d.balance.values()):
         out.append("no testable column is declared as fixed before the treatment, so nothing "
                    "shows that the two sides are otherwise alike")
+    out += [f"{o.outcome} is {o.note}" for o in d.outcomes if o.note]
     if d.also_changes:
         names = ", ".join(c["column"] for c in d.also_changes)
         out.append(f"also changes at {d.where}: {names} (an effect of the treatment, or a rival "

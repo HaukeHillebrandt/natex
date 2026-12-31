@@ -229,6 +229,7 @@ class DiscoverReport:
                         if o.reason is None else f"| {o.outcome} | | | {o.reason} | | |"
                         for o in d.outcomes]
                 out.append("")
+                out += [f"{o.outcome} is {o.note}.\n" for o in d.outcomes if o.note]
         s = self.searched
         out += ["## What was searched", "",
                 f"{s['n_scanned']} of {s['n_total']} configurations "
@@ -685,7 +686,7 @@ def _effects(d: Design) -> dict:
         out[o.outcome] = {"error": o.reason} if o.reason is not None else {
             "jump": {"estimate": o.estimate, "se": o.se, "ci": [o.low, o.high], "p": o.p_value,
                      "p_corrected": o.p_corrected, "below": o.below, "above": o.above,
-                     "moved": o.moved},
+                     "moved": o.moved, **({"note": o.note} if o.note else {})},
             "2sls": {"tau": o.per_treated, "se": o.per_treated_se,
                      "ci": [o.per_treated_low, o.per_treated_high],
                      "first_stage_t": b.first_stage_t, "weak_instrument": False},

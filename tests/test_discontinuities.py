@@ -10,6 +10,7 @@ import re
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.special import expit
 
 from natex.data.parse import typed_frame
 from natex.data.spec import Dataset, DatasetSpec
@@ -464,6 +465,22 @@ def test_an_outcome_known_for_a_third_of_the_rows_is_measured(declared, tmp_path
     found = look(df, tmp_path, **declared)
     assert found.status == "credible" and "gpa is" in found.reason, found.reason
     assert found.key_numbers["n_rows"] == 900
+
+
+@pytest.mark.parametrize("raised_by, status", [(0.0, "design"), (9.0, "credible")])
+def test_an_outcome_known_for_other_people_needs_a_large_jump(raised_by, status, tmp_path):
+    """A training gives one in three a job, mostly people who earn less. Wages are only known
+    for people with a job, so their mean falls although nobody's wage changes."""
+    rng = np.random.default_rng(1)
+    score, able = rng.uniform(0, 100, 3000), rng.normal(size=3000)
+    training = (score >= 70).astype(int)
+    wage = 10 + 3 * able + raised_by * training + rng.normal(size=3000)
+    job = rng.random(3000) < expit(3 * able + 3 * training - 1)
+    found = look(pd.DataFrame({"score": score, "training": training,
+                               "wage": np.where(job, wage, np.nan)}), tmp_path)
+    assert found.status == status, found.reason
+    text = found.reason if raised_by == 0 else " ".join(found.diagnostics["caveats"])
+    assert "known for" in text and "just above" in text
 
 
 def test_rows_that_the_plan_leaves_out_are_counted(tmp_path):
