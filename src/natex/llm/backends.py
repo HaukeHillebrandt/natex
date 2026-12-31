@@ -229,7 +229,7 @@ class NullBackend:
         panel = [tuple(p) for p in prof.get("panel_candidates", [])]
         averaged = [tuple(p) for p in prof.get("cells_to_average", [])]
         single = [p for p in panel if p not in averaged]
-        time_like = {c["name"] for c in cols if c.get("is_time_like")}
+        times = {c["name"] for c in cols if c.get("is_time_like") and not c.get("tells_age")}
 
         if panel:
             shape = "panel"
@@ -270,7 +270,7 @@ class NullBackend:
             "forcing": [
                 {"column": f, "reason": "a number with six values or more"}
                 for f in prof.get("forcing_candidates", [])
-                if f not in time_like
+                if f not in times
             ],
             "did_structures": [
                 {"unit": u, "time": t, "reason": "each unit is observed again and again"}

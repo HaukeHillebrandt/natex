@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import counts_rows, is_code
+from natex.data.parse import are_dates, counts_rows, is_code
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import relations
 
@@ -41,7 +41,8 @@ def variable(table: ColumnTable, frame: pd.DataFrame, name: str) -> Variable:
         if found.kind != "time":
             return found
     values = pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-    return Variable(name, name, "numeric", np.where(np.isfinite(values), values, np.nan))
+    return Variable(name, name, "numeric", np.where(np.isfinite(values), values, np.nan),
+                    "date" if are_dates(values) else "identity")
 
 
 def copies(variables: list[Variable]) -> dict[str, str]:

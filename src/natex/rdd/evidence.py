@@ -254,6 +254,8 @@ def place(b: Boundary) -> tuple[str, float, tuple[float, float]]:
     """
     if len(b.running) == 1:
         v = b.running[0]
+        if v.transform == "date":  # a rule for all who are born from the first day on
+            return f"{v.key} = {v.show(b.gap[1])}", b.gap[1], b.interval
         near = 0.015 * float(np.subtract(*np.nanquantile(v.values, [0.99, 0.01])))
         lo = min(max(b.interval[0], b.cutoff - near), b.gap[0])
         hi = max(min(b.interval[1], b.cutoff + near), b.gap[1])

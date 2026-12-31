@@ -288,7 +288,7 @@ def enumerate_role_configs(
     What cannot be a running variable or a treatment is listed with the reason in the
     returned role-space dict: calendar time and treatments that are a global step in it
     (:func:`mechanical_step_column`, issue #52: everything before is compared with
-    everything after) unless it is declared as running variable, like a date of birth; ids
+    everything after) unless it is a date of birth or declared as running variable; ids
     and record numbers; copies of another column. The bound configuration from
     :func:`enumerate_configs` is not filtered here.
     """
@@ -299,8 +299,7 @@ def enumerate_role_configs(
         known_outcomes = {spec.outcome} if spec.outcome is not None else set()
     outcomes = known_outcomes | {c for c, role in roles.items() if role == "outcome"}
     declared = [c for c, role in roles.items() if role == "treatment"]
-    time_cols = {c.name for c in profile.columns
-                 if c.is_time_like and roles.get(c.name) != "forcing"}
+    time_cols = {c for c in profile.times() if roles.get(c) != "forcing"}
     excluded: list[dict] = []
 
     def leave_out(column: str, role: str, reason: str) -> None:
