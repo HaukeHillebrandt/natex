@@ -569,6 +569,31 @@ def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
         text = text[text.index("## Results" if page else "## Discovered designs"):]
         assert "Group whose treatment changed: region in {east}" in text
         assert ("per unit of the treatment, which changed by -1" in text) == ends
+        # Each state switches once, so the p-value of the search is counted, not simulated.
+        assert "exact" in text and "never an exact test" not in text
+        assert "Monte Carlo p =" not in text and "MC p-value =" not in text
+
+
+def test_a_did_check_without_a_p_value_says_why(tmp_path):
+    """One year before the law: no earlier jump can be looked for. The command said "None" and
+    the paper showed a dash."""
+    pytest.importorskip("jinja2")
+    unit, year = np.repeat(np.arange(24), 6), np.tile(np.arange(2005, 2011), 24)
+    law = (unit < 8) & (year >= 2006)
+    csv, out = tmp_path / "law.csv", tmp_path / "out"
+    pd.DataFrame({"state": [f"s{u:02d}" for u in unit], "year": year, "law": law * 1,
+                  "region": np.where(unit < 8, "east", "west"),
+                  "sales": 3 * law + np.random.default_rng(0).normal(size=144)}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "law", "--outcome", "sales",
+        "--time", "year", "--unit", "state", "--q", "9", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    why = "could not be computed (fewer than two periods before the date)"
+    assert f"anticipation check {why}" in result.output
+    for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+        assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
+        text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+        assert why in text and "omposition check" in text
 
 
 def test_discover_did_requires_time(tmp_path):

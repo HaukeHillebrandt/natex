@@ -7,6 +7,7 @@ install stays green. The figures test additionally skips without matplotlib.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
@@ -17,6 +18,7 @@ import pytest
 
 from natex.report.bundle import ResultsBundle
 from natex.report.paper import BANNER, _fmt, _paper_context, render_paper
+from natex.report.research_brief import research_brief
 from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
 
 CONTEXT_KEYS = {
@@ -268,6 +270,23 @@ def test_render_did(did):
     assert "SuDDDS" in text  # the did method card was pulled in
     assert "Group whose treatment changed" in text
     assert "T0" in text
+
+
+def test_drafts_of_older_did_files_do_not_guess(tmp_path):
+    """Up to 0.3.0 the search could return the states that never adopted (effect -3 instead of
+    3), and a check without any p-value was saved as failed. The file does not say which."""
+    pytest.importorskip("jinja2")
+    bundle, payload = make_scan_payload_bundle(tmp_path, design="did")
+    old = copy.deepcopy(payload)
+    old["did"]["validation"].update(anticipation_p_holm=[None, None], anticipation_passed=False)
+    old["did"]["discoveries"][0]["subset_values"] = {"law": ["never"]}
+    (tmp_path / "results.json").write_text(json.dumps(old), encoding="utf-8")
+    bundle = ResultsBundle.load(tmp_path)
+    for path in (render_paper(bundle, "md").markdown, research_brief(bundle, tmp_path)):
+        text = path.read_text(encoding="utf-8")
+        assert "Group whose treatment changed" not in text
+        assert "Group found, or the side that did not change (old results file): law in {never}" in text
+        assert "could not be computed" in text and "failed" not in text.split("## Robustness")[-1]
 
 
 def test_render_bad_format(did):

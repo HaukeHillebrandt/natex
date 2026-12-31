@@ -39,7 +39,7 @@ from natex.kink import difference_in_kinks, regression_kink
 from natex.llm import AgentBackend, AnthropicBackend, GeminiBackend, GuidanceBackend
 from natex.rdd.lord3 import lord3_scan
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import render_paper
+from natex.report.paper import did_check, render_paper
 from natex.report.research_brief import research_brief
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
@@ -1576,6 +1576,9 @@ def _discover_did(
     # (issue #12): a full-panel background would leak the real jump into the
     # trend coefficients and fail clean discoveries.
     antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    checks = {"composition_passed": comp.passed, "anticipation_passed": antic.passed,
+              "check_notes": {name: check.note for name, check in
+                              (("composition", comp), ("anticipation", antic)) if check.note}}
     effects = {}
     if ds.y is not None:
         for control in ("dd", "synthetic", "gess"):
@@ -1618,10 +1621,9 @@ def _discover_did(
                 ],
                 "validation": {
                     "composition_p": comp.p_value,
-                    "composition_passed": comp.passed,
                     "anticipation_shifts": list(antic.shifts),
                     "anticipation_p_holm": antic.p_holm.tolist(),
-                    "anticipation_passed": antic.passed,
+                    **checks,
                 },
                 "effects": effects,
                 # spec 6b: always report what was searched.
@@ -1638,7 +1640,8 @@ def _discover_did(
     (out / "results.json").write_text(json.dumps(payload, indent=1))
     typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
-    typer.echo(f"composition passed: {comp.passed}   anticipation passed: {antic.passed}")
+    typer.echo("; ".join(f"{name} check {did_check(checks, name)}"
+                         for name in ("composition", "anticipation")))
     if effects:
         e = effects["dd"]
         # Issue #37: a bare 'p=nan' hid the randomization-test refusal; name

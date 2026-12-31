@@ -19,7 +19,10 @@ from natex.report.paper import (
     _candidate_label,
     _data_context,
     _effects_rows,
+    _exact_p,
     _fmt,
+    _side_unknown,
+    _subset_label,
     _validation_block,
 )
 
@@ -156,11 +159,11 @@ def _design_lines(cfg: dict) -> list[str]:
         ]
     else:
         lines += [
-            f"- Group whose treatment changed: {_subset_str(summ)}",
+            f"- {_subset_label(summ)}: {_subset_str(summ)}",
             f"- Onset T0 = {_fmt(summ.get('t0'))}; window = {_fmt(summ.get('window'))}",
         ]
     lines.append(
-        f"- Monte Carlo p = {_fmt(cfg.get('p_value'))} "
+        f"- {'Exact' if _exact_p(summ) else 'Monte Carlo'} p = {_fmt(cfg.get('p_value'))} "
         f"(max LLR = {_fmt(cfg.get('llr'))})"
     )
     return lines
@@ -205,8 +208,8 @@ def _validation_lines(scanned: list[dict]) -> list[str]:
             )
         else:
             lines.append(
-                f"- {label}: Monte Carlo p = {v['p_value']} (null: "
-                f"{v['null_kind']}); composition check {v['composition']}; "
+                f"- {label}: {'exact' if v['exact'] else 'Monte Carlo'} p = {v['p_value']} "
+                f"(null: {v['null_kind']}); composition check {v['composition']}; "
                 f"anticipation check {v['anticipation']}"
             )
     return lines
@@ -235,7 +238,7 @@ def _literature_questions(results: dict, scanned: list[dict]) -> list[str]:
         else:
             time = cand.get("time") or "time"
             t0 = _fmt(summ.get("t0"))
-            subset = _subset_str(summ)
+            subset = _subset_str(summ) + (" or all others" if _side_unknown(summ) else "")
             questions += [
                 f"What other policies changed at {time} = {t0} that could "
                 f"affect {subset}?",

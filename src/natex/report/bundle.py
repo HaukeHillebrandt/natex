@@ -91,6 +91,10 @@ def _scan_payload_config(payload: dict) -> dict | None:
         discoveries = did.get("discoveries") or []
         validation = did.get("validation") or {}
         top = discoveries[0] if discoveries else {}
+        anticipation, p_holm = (validation.get(k) for k in ("anticipation_passed",
+                                                            "anticipation_p_holm"))
+        if anticipation is False and p_holm and all(p is None for p in p_holm):
+            anticipation = None  # up to 0.3.0 a check without any p-value was saved as failed
         candidate = {
             "design": "did",
             "treatment": params.get("treatment"),
@@ -106,7 +110,8 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "window": top.get("window"),
             "null_kind": scan.get("null_kind"),
             "composition_passed": validation.get("composition_passed"),
-            "anticipation_passed": validation.get("anticipation_passed"),
+            "anticipation_passed": anticipation,
+            "check_notes": validation.get("check_notes") or {},
             "effects": did.get("effects") or {},
         }
     elif isinstance(payload.get("scan"), dict):
