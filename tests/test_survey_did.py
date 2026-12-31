@@ -215,6 +215,24 @@ def test_a_visit_that_was_missed_is_no_later_start():
         assert r.key_numbers["group"].startswith("state = NJ" if "state" in table else "shop = ")
 
 
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("silent, line", [("NJ", "treated"), ("PA", "comparison")])
+def test_a_year_without_any_answer_from_one_state_is_a_gap_in_its_line(silent, line):
+    """Thirty people a year in two states, but nobody was asked in one of them in 1991. The state
+    was then no longer taken for the one that decided, "no column names groups that could be
+    compared", or the wage was said to change "nowhere by itself"."""
+    rng = np.random.default_rng(0)
+    d = pd.DataFrame({"state": np.tile(["NJ", "PA"], 90), "year": np.repeat([1990, 1991, 1992], 60)})
+    d["law"] = ((d["state"] == "NJ") & (d["year"] == 1992)).astype(int)
+    d["wage"] = 10 + 2.0 * d["law"] + rng.normal(size=len(d))
+    artifacts: dict = {}
+    r = run_family(d[(d["state"] != silent) | (d["year"] != 1991)], "did", artifacts=artifacts)
+    assert r.status == "inconclusive" and "only two groups are compared" in r.reason, r.reason
+    assert r.key_numbers["effect"] == pytest.approx(2.0, abs=0.6)
+    lines = {k: np.isnan(artifacts["leads"][0][k]).tolist() for k in ("treated", "comparison")}
+    assert lines == {k: [False, k == line, False] for k in lines}
+
+
 def test_the_gap_between_two_states_is_judged_by_its_own_movement():
     """Two yardsticks, and the change has to pass both: exchanging shops (p = .001), and how much
     the gap between the states moves from year to year. The second one took the noise of the shops

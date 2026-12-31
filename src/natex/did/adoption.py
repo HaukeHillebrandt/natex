@@ -221,9 +221,10 @@ def unit_columns(df: pd.DataFrame, t: np.ndarray, candidates: Sequence[str]) -> 
 
     Columns with only two values come last: they often name the arms of the
     comparison ("treated", "control") and not the units that were treated. Both have
-    to be there (nearly) all the time, or the column is something that people get. A
-    column that has one value for everybody at a time (a law for all) names no units,
-    nor does the name of the month or of the weekday.
+    to be there from the first period to the last, or (nearly) all the time, or the
+    column is something that people get. A column that has one value for everybody at
+    a time (a law for all) names no units, nor does the name of the month or of the
+    weekday.
     """
     size, seasons = {}, _seasons(candidates)
     for c in dict.fromkeys(c for c in candidates if c not in seasons):
@@ -231,8 +232,10 @@ def unit_columns(df: pd.DataFrame, t: np.ndarray, candidates: Sequence[str]) -> 
             continue
         d = pd.DataFrame({"u": df[c].to_numpy(), "t": t}).dropna().drop_duplicates()
         seen, at_once = d.groupby("u").size(), d.groupby("t").size()
-        beside = (at_once >= 2).mean() >= (0.9 if seen.size == 2 else 0.5)
-        if 2 <= seen.size <= len(df) / 2 and seen.median() >= 2 and beside:
+        beside = at_once >= 2
+        got = seen.size == 2 and not (beside.iloc[0] and beside.iloc[-1])
+        if (2 <= seen.size <= len(df) / 2 and seen.median() >= 2
+                and beside.mean() >= (0.9 if got else 0.5)):
             size[c] = int(seen.size)
     return sorted(size, key=lambda c: (
         size[c] == 2, size[c], pd.api.types.is_numeric_dtype(df[c])))

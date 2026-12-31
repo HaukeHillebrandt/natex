@@ -844,14 +844,14 @@ def _from_rows(v: Variable, s: Setting, p: Policy, ids: np.ndarray) -> AdoptionE
     gap, _ = _gaps(np.where(seen, Y, 0.0), seen, first, periods)
     since = np.arange(periods.size) - np.searchsorted(periods, first[treated])[:, None]
     path = pd.DataFrame({"k": since.ravel(), "gap": gap[treated].ravel()}).dropna().groupby("k")["gap"]
-    own, other = (np.nanmean(np.where(seen, Y, np.nan)[side], axis=0) for side in (treated, ~treated))
+    own, other = (mean[side].mean().to_numpy() for side in (treated, ~treated))
     return AdoptionEffect(
         estimate, se, ci, float("nan"), float("nan"), float("nan"), int(treated.sum()),
         int((~treated).sum()), periods.size,
         path={"event_time": path.mean().index.to_numpy(), "gap": path.mean().to_numpy(),
               "n": path.size().to_numpy()},
         trajectories={"time": periods, "treated": own, "control": other,
-                      "counterfactual": own - np.nanmean(gap[treated], axis=0),
+                      "counterfactual": own - pd.DataFrame(gap[treated]).mean().to_numpy(),
                       "adoption": np.sort(first[treated]), "treated_units": mean.index[treated]})
 
 
@@ -916,8 +916,8 @@ def moves_by_itself(ids: np.ndarray, s: Setting, y: np.ndarray, p: Policy) -> bo
         Y = pd.DataFrame({"u": ids[ok], "t": s.t[ok], "y": y[ok]}).pivot_table(
             index="u", columns="t", values="y")
         seen = np.isfinite(Y.to_numpy())
-        if (seen.sum(axis=1) >= 2).sum() >= 2:
-            break
+        if (seen.sum(axis=1) >= 2).sum() >= 2 and seen.sum() >= sum(seen.shape):
+            break  # with fewer values, a level per unit and per period fits all of them
     else:
         return True  # too little is left to tell
     rest, _ = _gaps(np.where(seen, Y, 0.0), seen, np.full(len(Y), np.inf), Y.columns.to_numpy())
