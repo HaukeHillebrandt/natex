@@ -324,6 +324,20 @@ def test_a_break_of_all_rows_is_no_corner(seed):
     assert not any(isinstance(out.table[f.test.group], Cut) for f in out.findings if f.test.group)
 
 
+@pytest.mark.parametrize("seed, gain, n, noise", [(1, 0.45, 1500, 0.45), (4, 0.8, 3000, 0.3)])
+def test_what_jumps_there_itself_makes_no_groups(seed, gain, n, noise):
+    """Aid is given from 60 points on and raises pay. Hardly anybody with aid earns little, so the
+    share with aid need not jump among those: that says nothing about a second limit. And among those
+    near 60 points the share with aid rises with pay: the same picture from another side."""
+    rng = np.random.default_rng(seed)
+    test = np.round(np.clip(rng.normal(58, 14, n), 0, 100))
+    aid = rng.random(n) < np.where(test >= 60, 0.85, 0.05)
+    out = _sweep(pd.DataFrame({
+        "test": test, "aid": aid, "age": rng.uniform(18, 60, n),
+        "pay": np.exp(3 + 0.006 * test + gain * aid + rng.normal(0, noise, n))}))
+    assert out.findings and all(f.test.group is None for f in out.findings)
+
+
 def test_odd_tables_get_an_answer_or_a_reason():
     rng = np.random.default_rng(4)
     df = _people(1500)

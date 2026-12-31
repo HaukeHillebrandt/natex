@@ -47,6 +47,7 @@ MODELS = (1, 2, 3, 4, 6)  # columns of the curves of the first look: flat up to 
 # with a jump the first of these conditions lost 1% of those with such a p-value, and 0.2% of
 # those with a tenth of it
 APART, FULL = 6.0, 3  # squared t-value of the difference; how many groups get a full search
+ITSELF = 0.01  # p-value of a jump in the column that was cut, at the place where y jumps
 
 
 @dataclass
@@ -578,8 +579,8 @@ def corner_events(table: ColumnTable, tests: Sequence, events: Sequence, rng) ->
     how many breaks are left out.
 
     A break belongs to these rows only if the others clearly do not break. It is told once: not next
-    to a rule that says the same, not again along the other column, and not for groups that were cut
-    along something that itself jumps there."""
+    to a rule that says the same, and not again along the other column. A column that jumps there
+    itself makes no groups: other rows are above its limit then than before."""
     from natex.sweep.findings import only_there
     from natex.sweep.runner import Event, _ask_at, _found_by, _near
 
@@ -608,6 +609,9 @@ def corner_events(table: ColumnTable, tests: Sequence, events: Sequence, rng) ->
         g = table[t.group]
         at = None if t.label is None else t.cutoff
         if not g.tried * _ask_at(table, t, rng.spawn(1)[0], design="did").p_value <= 0.05:
+            continue
+        if _ask_at(table, t, rng.spawn(1)[0], design="rd", group=None, targets=(g.of,),
+                   ).p_value <= ITSELF:
             continue
         home = next((e for e in out if e.lead.running == t.running and _near(e.lead, t)
                      and table[e.lead.group].of == g.of), None)

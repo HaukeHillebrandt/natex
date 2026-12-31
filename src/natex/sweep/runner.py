@@ -529,7 +529,10 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
             return True
         if {e.lead.design, o.lead.design} == {"rd", "within"}:
             one, all_ = (e, o) if e.lead.design == "within" else (o, e)
-            if axes(one) & moved(all_) and _gone_without(table, all_.lead, one.lead, rng):
+            g = table[one.lead.group]  # rows near the break of all rows are no group of their own
+            near = isinstance(g, Cut) and g.source in axes(all_) | moved(all_)
+            if not near and axes(one) & moved(all_) and _gone_without(
+                    table, all_.lead, one.lead, rng):
                 return e is all_
         return o.lead.p_value < e.lead.p_value
 

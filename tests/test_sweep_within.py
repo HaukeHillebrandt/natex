@@ -331,11 +331,22 @@ def test_a_rule_recorded_inside_one_group_explains_its_effect():
     (f,) = _at_sixty(out)
     assert (f.test.design, f.test.group, f.test.target) == ("within", "region = North", "pay")
     assert f.grade == "strong" and _checks(f)["known rule"].passed
-    assert f.sentence.count("That is exactly where grant switches.") == 1
+    assert f.sentence.count("That is a rule in this table: grant is yes exactly where score is 60 "
+                            "or more and region is North.") == 1
     assert f.effect.ci[0] < 5 < f.effect.ci[1]
-    assert any(n == "grant follows a rule in region = North: it switches at score = 60"
-               for n in out.notes)
+    assert "grant is yes exactly where score is 60 or more and region is North" in out.notes
     assert ("score", "grant") not in out.rules  # it is no rule for everybody
+
+
+def test_a_rule_of_one_group_counts_where_the_others_follow_none():
+    df = _people(record=True, share=None, pay=5.0)
+    luck = np.random.default_rng(3).random(len(df)) < 0.4
+    df["grant"] = df.grant.where(df.region == "North", np.where(luck, "yes", "no"))
+    out = _sweep(df)
+    f = next(f for f in _at_sixty(out) if f.test.group == "region = North")
+    assert _checks(f)["known rule"].passed
+    assert f.sentence.count("That is exactly where grant switches.") == 1
+    assert "grant follows a rule in region = North: it switches at score = 60" in out.notes
 
 
 def test_regions_that_share_the_rule_are_named_together():
