@@ -37,6 +37,7 @@ from natex.survey.families.common import (
     size_text,
     time_like_columns,
     treatment_columns,
+    with_codes,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.columns import build_table, format_number
@@ -339,8 +340,8 @@ def run_iv(
             if "level" in diagnostics:  # the others were used
                 reason += "".join(f" {c} was not used: it {why}." for c, why in dropped.items())
         return FamilyResult(
-            family="iv", status=status, reason=reason + left_out, key_numbers=numbers,
-            diagnostics=diagnostics,
+            family="iv", status=status, reason=with_codes(reason + left_out, intake.read_as),
+            key_numbers=numbers, diagnostics=diagnostics,
             no_figure_reason=None if artifacts else "no figure: no treatment and outcome to draw")
 
     if not pool:

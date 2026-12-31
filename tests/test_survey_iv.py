@@ -18,10 +18,10 @@ from natex.survey.registry import DeclaredInputs
 
 
 def _run(df, instruments, seed=0, art=None, **declared):
-    df, _ = typed_frame(df)
     rng = np.random.default_rng(seed)
-    return run_iv(df, study(df, rng=rng), DeclaredInputs(instruments=list(instruments), **declared),
-                  None, None, rng, None, {} if art is None else art)
+    return run_iv(typed_frame(df)[0], study(df, rng=rng),
+                  DeclaredInputs(instruments=list(instruments), **declared), None, None, rng, None,
+                  {} if art is None else art)
 
 
 def _lottery(rng, effect=0.0, n=1200, by_parents=0.0, silent_losers=0.0):
@@ -126,6 +126,17 @@ def test_a_total_next_to_its_parts_is_held_fixed_like_any_other_column():
         r"straight-line adjustment for .* it is .* \(95% interval (\S+) to (\S+)\);?",
         r.reason).groups())
     assert low < 1 < high < 2
+
+
+def test_a_column_of_ones_and_twos_says_which_of_them_is_yes():
+    """Surveys write 1 for yes and 2 for no. The reason said that attending costs ten points of
+    math, and it was about those who did not attend."""
+    df = _lottery(np.random.default_rng(3), effect=1.0)
+    ones = df.assign(won_lottery=2 - df.won_lottery, attended=2 - df.attended)
+    plain, coded = (_run(d, ["won_lottery"], **DECLARED) for d in (df, ones))
+    assert coded.key_numbers["tau"] == pytest.approx(-plain.key_numbers["tau"])
+    assert "In won_lottery, attended the value 2 counts as yes and 1 as no." in coded.reason
+    assert "counts as yes" not in plain.reason
 
 
 def test_a_lottery_that_decides_who_reports_a_score_is_inconclusive():

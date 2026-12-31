@@ -29,6 +29,7 @@ from natex.survey.families.common import (
     FamilyResult,
     outcome_columns,
     size_text,
+    with_codes,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.columns import ColumnTable
@@ -313,8 +314,9 @@ def run_dee(
     if also := [c for c in moved if c not in outcomes]:
         reason += (f" Rows were not made alike in {_names(sorted(also))}, because that may be an "
                    f"effect of {treatment}.")
-    return FamilyResult(family="dee", status="design", reason=reason,
-                        key_numbers=key_numbers, diagnostics=diagnostics)
+    return FamilyResult(
+        family="dee", status="design", reason=with_codes(reason, intake.read_as),
+        key_numbers=key_numbers, diagnostics=diagnostics)
 
 
 def _label(data: Dataset, place, cuts: list[Design], second: str | None) -> str:

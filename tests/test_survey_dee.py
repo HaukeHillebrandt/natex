@@ -61,10 +61,10 @@ def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None, outcome="in
 
 
 def _run(df, given=None, seed=0, **declared):
-    df, _ = typed_frame(df)
     rng = np.random.default_rng(seed)
     art = {} if given is None else dict(given)
-    r = run_dee(df, study(df, rng=rng), DeclaredInputs(**declared), None, None, rng, None, art)
+    r = run_dee(typed_frame(df)[0], study(df, rng=rng), DeclaredInputs(**declared), None, None, rng,
+                None, art)
     return r, art
 
 
@@ -105,6 +105,14 @@ def test_the_answer_is_about_those_who_follow_the_rule():
     k, follow = r.key_numbers, gain[above & ~below].mean()
     assert follow > 1.25 and k["ci_low"] < follow < k["ci_high"] < k["plain"] - 1
     assert any("the effect for those who follow the rule" in c for c in r.diagnostics["caveats"])
+
+
+def test_a_treatment_of_ones_and_twos_says_which_of_them_is_yes():
+    df = _table(np.random.default_rng(1))
+    df["grant"] = 2 - df.grant  # 1 for a grant, 2 for none
+    r, _ = _run(df, _given(typed_frame(df)[0]), treatment="grant", outcomes=["income"])
+    assert r.key_numbers["effect"] < 0
+    assert r.reason.endswith("In grant the value 2 counts as yes and 1 as no.")
 
 
 def test_the_headline_is_the_estimate_the_model_weights_choose(corrected):
