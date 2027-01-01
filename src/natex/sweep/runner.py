@@ -112,6 +112,7 @@ from natex.sweep.spell_events import (
     series_of,
     shape_words,
     stretches,
+    what_lasts,
     without_the_others,
 )
 from natex.sweep.spells import SPELL, Course, pick_width
@@ -337,8 +338,10 @@ def _ended(table: ColumnTable, tests: list[Test], spells: list[Test], rng
     def again(t: Test, o: Test) -> Test | None:
         if o.clear and t.label is None:
             return None  # the whole series is asked ``once_more``
-        return _ask_at(table, t, rng.spawn(1)[0], at=None if t.label is None else t.cutoff,
-                       without=times[series_of(t)] if o.clear else ((o.cutoff, o.end),))
+        gone = times[series_of(t)] if o.clear else ((o.cutoff, o.end),)
+        return what_lasts(
+            t, o, lambda at: _ask_at(table, t, rng.spawn(1)[0], at=at, without=gone),
+            lambda jobs: _run(table, jobs, rng, 19, 1))
 
     return ended_again(tests, spells, again)
 

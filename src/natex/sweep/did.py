@@ -51,7 +51,7 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.local import HeldOut, _wls, halves, left_over, local_fit, summarise_halves
-from natex.sweep.spells import SPELL, Course, Scanners, in_gap, spell_size, steady
+from natex.sweep.spells import SPELL, Course, Scanners, in_gap, of_gap, spell_size, steady
 
 MIN_GROUP = 16
 DID_BINS = 60
@@ -401,7 +401,7 @@ def group_break(
                          noise=s.noise if independent else None) if lasting else {}
     if SPELL in kinds:
         tests[SPELL] = in_gap(s, scanner, spells, rng.spawn(1)[0], replicas=replicas,
-                              independent=independent)
+                              noise=of_gap(s, t, y, g) if independent else None)
     return GroupBreak(s, {k: with_rows(r, s, t, y, g) for k, r in tests.items()})
 
 
@@ -429,6 +429,8 @@ def gap_effect(
     d, w = s.difference, s.weights
     if kind == SPELL:
         line = Course(s.center, d, w, (s.start >= c) & (s.start < end))
+        if line.inside.all() or not line.inside.any():
+            return GroupEffect(kind, nan, nan, (nan, nan), nan, nan, nan, nan)
         e, (slope, pre_p, course_p) = spell_size(line, rho=rho), steady(line, rho)
         return GroupEffect(
             kind, e.estimate, e.se, e.ci, e.p_value, float(np.average(d[line.inside], weights=w[

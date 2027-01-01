@@ -15,6 +15,7 @@ from natex.sweep.runner import sweep
 from natex.sweep.spell_events import (
     CLEARER,
     asked_again,
+    began,
     best_shape,
     both_ends,
     ended_again,
@@ -24,6 +25,7 @@ from natex.sweep.spell_events import (
     same_spell,
     together,
     told_once_more,
+    what_lasts,
 )
 
 LOCKDOWN = ("2020-03-16", "2020-05-31")
@@ -116,8 +118,8 @@ def test_a_change_that_lasts_next_to_one_that_ended():
     assert last.headline == f"A jump in {last.test.target} in Jan 2019"
     size = {"minutes": 8, "cost": 24}[last.test.target]
     assert last.effect.ci[0] < size < last.effect.ci[1] and last.test.without is not None
-    assert last.sentence.endswith("The values from 2020-03-15 to 2020-05-30 are left out: what was "
-                                  "different then ended again.")
+    assert last.sentence.endswith("The values from 2020-03-15 to 2020-05-30 are left out: they stand "
+                                  "out from what came before and after.")
     assert out.describe(last)["test"]["without"] == last.test.without
 
 
@@ -147,10 +149,26 @@ def test_a_second_lockdown():
     a, b = sorted(_told(_swept(_twice(5, 9, 5), "its")), key=lambda f: f.test.cutoff)
     assert " from 2020-03-" in a.headline and " from 2021-01-" in b.headline
     later = a if a.test.without else b  # found once the other one was set aside
-    assert later.sentence.endswith("are left out: what was different then ended again.")
+    assert later.sentence.endswith("are left out: they stand out from what came before and after.")
     for f, minutes in ((a, 9), (b, 5)):
         size = minutes * {"minutes": 1, "cost": 3}[f.test.target]
         assert f.effect.ci[0] < size < f.effect.ci[1]
+
+
+@pytest.mark.parametrize("later, size, since", [(4, 4, "May 2015"), (-4, -4, "May 2016")])
+def test_a_new_level_begins_with_what_is_left_out_next_to_it_or_after_it(later, size, since):
+    """Higher still in its first year, or a rush before a lower level: the first one came with the
+    time that is left out and the second one after it."""
+    rng, t = np.random.default_rng(2), np.arange(96)
+    df = pd.DataFrame({
+        "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
+        "level": rng.normal(50, 1, 96) + 8 * ((t >= 40) & (t < 52)) + later * (t >= 52)})
+    told = {f.test.kind: f for f in _swept(df, "its").findings}
+    assert told["spell"].headline == "A temporary rise in level from May 2015 to Apr 2016"
+    f = told["jump"]
+    assert f.headline.endswith(f" in level in {since}") and f.effect.ci[0] < size < f.effect.ci[1]
+    assert f.sentence.endswith("The values from May 2015 to Apr 2016 are left out: they stand "
+                               "out from what came before and after.")
 
 
 def test_one_month_that_stands_out_does_not_hide_what_lasts():
@@ -164,8 +182,8 @@ def test_one_month_that_stands_out_does_not_hide_what_lasts():
                        "registered": level.round()})
     f, = _told(sweep(df, rng=np.random.default_rng(1), replicas=99, rows="months"))
     assert f.test.kind == "jump" and "in Jan 2006" in f.headline
-    assert f.sentence.endswith("The values in Apr 2006 are left out: what was different then "
-                               "ended again.")
+    assert f.sentence.endswith("The values in Apr 2006 are left out: they stand out from "
+                               "what came before and after.")
     assert 350 < f.effect.levels[1] < 600
 
 
@@ -193,8 +211,8 @@ def test_more_rows_from_a_month_on_and_a_rush_in_between():
     rush, last = sorted(_told(_swept(df, "arrivals")), key=lambda f: f.test.kind, reverse=True)
     assert rush.headline == "A temporary rise in the number of visits in Mar 2016"
     assert last.headline.startswith("The number of visits jumps in ") and "2015" in last.headline
-    assert last.sentence.endswith("Visits in Mar 2016 are left out: what was different then "
-                                  "ended again.")
+    assert last.sentence.endswith("Visits in Mar 2016 are left out: they stand out from "
+                                  "what came before and after.")
     assert last.effect.levels[1] == pytest.approx(34, abs=6)
     assert np.isnan(last.evidence["counts"]).sum() == 1
 
@@ -212,8 +230,8 @@ def test_two_lockdowns_that_are_alike():
     for _, pair in out.tests[(out.tests.stage == "again") & (out.tests.p_value < 0.01)
                              ].groupby("target"):
         assert len(pair) == 2 and pair.p_value.nunique() == 1  # the less certain one counts
-    assert a.sentence.endswith("The values from 2021-01-11 to 2021-03-11 are left out: what was "
-                               "different then ended again.")
+    assert a.sentence.endswith("The values from 2021-01-11 to 2021-03-11 are left out: they stand "
+                               "out from what came before and after.")
     for f in (a, b):
         assert f.effect.ci[0] < 9 * {"minutes": 1, "cost": 3}[f.test.target] < f.effect.ci[1]
 
@@ -229,8 +247,8 @@ def test_three_months_with_more_rows(seed):
     told = sorted(_told(_swept(df, "arrivals")), key=lambda f: f.test.cutoff)
     assert [f.headline.removeprefix("A temporary rise in the number of visits in ") for f in told
             ] == ["Sep 2013", "Dec 2015", "Apr 2018"]
-    assert told[0].sentence.endswith("Visits in Dec 2015 and in Apr 2018 are left out: what was "
-                                     "different then ended again.")
+    assert told[0].sentence.endswith("Visits in Dec 2015 and in Apr 2018 are left out: they stand "
+                                     "out from what came before and after.")
 
 
 def test_nothing_is_told_without_a_change():
@@ -269,6 +287,58 @@ def test_what_lasts_is_asked_for_without_the_time_of_what_ended():
     assert (left.cutoff, left.without) == (2019.0, ((2020.2, 2020.4),))
     assert left.p_value == left.q_value == 0.002 and left.clear  # the less certain one of both
     assert ended_again([left], [_answer("spell", 2020.2, 2020.4)], again) == {}  # asked once
+
+
+def test_which_end_of_the_time_that_is_left_out_a_lasting_change_has():
+    """The one that describes all values better."""
+    other, near = (2016.0, 2016.5), (2020.2, 2020.4)
+    t = replace(_answer("jump", 2020.4, gain=20), gap=(2020.19, 2020.4), without=(other, near),
+                cutoff_ci=(2020.1, 2020.5))
+
+    def ask(jobs):
+        asked.extend(jobs)
+        return [replace(_answer("jump", j.at, gain=g), gap=(j.at - 0.01, j.at))
+                for j, g in zip(jobs, gains, strict=True)]
+
+    for gains, since in (((12, 9), 2020.2), ((9, 12), 2020.4), ((np.nan, 12), 2020.4)):
+        asked: list[Job] = []
+        new = began(t, ask)
+        assert new.cutoff == since and [(j.at, j.without, j.kinds) for j in asked] == [
+            (2020.2, (other,), ("jump",)), (2020.4, (other,), ("jump",))]
+        assert (new.gap[1], new.cutoff_ci) == (since, (2020.1, 2020.5))
+    # a change at another time, and one that ended
+    far = replace(t, cutoff=2018.0, gap=(2017.99, 2018.0))
+    assert began(far, None) is far and began(replace(t, kind="spell"), None).kind == "spell"
+
+
+def test_nothing_is_left_out_for_what_may_be_chance():
+    """A level that is higher still in its first months, but not clearly so. As long as the lasting
+    change is there without these months as well, it stays as it is."""
+    def told(t, o):
+        places.clear()
+        new = what_lasts(t, o, asked, None)
+        return new.cutoff, new.without, new.p_value
+
+    def asked(at):
+        places.append(at)
+        new = _answer("jump", 2016.0 if at is None else at, gain=15, p=2e-3 if at is None else fixed)
+        return replace(new, without=((2020.2, 2020.4),), gap=(new.cutoff - 0.01, new.cutoff))
+
+    places: list[float | None] = []
+    jump, fixed = _answer("jump", 2020.2, gain=20), 1e-3
+    first = _answer("spell", 2020.2, 2020.4, gain=40, p=0.3)
+    assert (told(jump, first), places) == ((2020.2, None, 1e-3), [2020.4])
+    assert told(replace(jump, label="a law"), first) == (2020.2, None, 1e-3)
+    far = replace(jump, cutoff=2018.0)
+    assert (told(far, first), places) == ((2018.0, None, 1e-3), [2018.0])
+    # without these months it is not there: they were all of it
+    fixed, gone = 0.4, ((2020.2, 2020.4),)
+    assert (told(jump, first), places) == ((2016.0, gone, 2e-3), [2020.4, None])
+    # one odd period may be anything, and a clear change is an event of its own
+    fixed = 1e-3
+    assert (told(jump, replace(first, p_value=1.0)), places) == ((2016.0, gone, 2e-3), [None])
+    clear = replace(first, p_value=1e-4, q_value=1e-4)
+    assert (told(replace(jump, label="a law"), clear), places) == ((2020.2, gone, 1e-3), [2020.2])
 
 
 def test_every_series_with_a_clear_temporary_change_is_asked_once_more():
@@ -462,7 +532,7 @@ def test_a_law_next_to_something_that_nobody_named():
                          key=lambda f: f.test.kind)
     assert last.test.kind == "jump" and last.test.label == "a law"
     assert last.test.without == ((brief.test.cutoff, brief.test.end),)
-    assert last.sentence.endswith("are left out: what was different then ended again. That is the "
+    assert last.sentence.endswith("are left out: they stand out from what came before and after. That is the "
                                   "point named in advance: a law.")
 
 

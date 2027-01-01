@@ -63,6 +63,7 @@ from natex.sweep.spells import (
     counted,
     during,
     found_again,
+    of_gap,
     of_rows,
     parts,
     placebo_spells,
@@ -104,6 +105,8 @@ class _Seen:
 def _seen(c: Course, r: Variable, t: Test, x: np.ndarray | None = None) -> _Seen:
     """``x``: the times of the rows behind the course, where a period without any has no value."""
     s = spell_size(c, rho=0.0 if np.isnan(t.rho) else t.rho)
+    if not np.isfinite(s.estimate):
+        raise ValueError("too few periods next to the spell")
     widths = {m: spell_size(c, width=m * s.width).estimate for m in (0.5, 0.7, 1.4, 2.0)}
     ratio = np.array([_over(e, s.estimate) for e in widths.values()])
     ratio = ratio[np.isfinite(ratio)]
@@ -204,24 +207,22 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     alone = ids is None
     b = bin_series(x, split=(first, end, *seams(t)))
 
-    def noise(bins, values) -> Noise | None:
-        return of_rows(bins.index, values, bins.count) if alone else None
+    def noise(bins, rows) -> Noise | None:
+        return of_rows(x[rows], bins.index, y[rows], bins.count) if alone else None
 
-    seen = _seen(Course.of(b, y, first, end, noise(b, y)), r, t, x)
+    seen = _seen(Course.of(b, y, first, end, noise(b, slice(None))), r, t, x)
     s, inside = seen.size, (x >= first) & (x < end)
-    if not np.isfinite(s.estimate):
-        raise ValueError("too few periods next to the spell")
 
     def look(rows: np.ndarray):
         scan, part = row_scanner(x[rows], serial=table.serial(r.key), kinds=())
-        known = noise(part, y[rows])
+        known = noise(part, rows)
         found = SpellScanner(scan).locate(part.mean(y[rows]),
                                           None if known is None else known.alone)
         return None if found is None else (part.start[found[0]], part.start[found[1]], found[2])
 
     def measure(rows: np.ndarray, a: float, z: float) -> SpellSize:
         part = bin_series(x[rows], split=(a, z))
-        return spell_size(Course.of(part, y[rows], a, z, noise(part, y[rows])))
+        return spell_size(Course.of(part, y[rows], a, z, noise(part, rows)))
 
     panel = table.panel is not None
     held = _again(x, inside, ids[ok] if panel else None, alone, rng, look, measure)
@@ -232,7 +233,7 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         part = bin_series(x[keep], split=(first, end))
         return spell_size(Course.of(part, y[keep], first, end), width=s.width).estimate
 
-    raw = _held_fixed(x[near], y[near], first, end, None)
+    raw = _held_fixed(x[near], y[near], first, end)
     kept = {k: _over(_held_fixed(x[near], y[near], first, end, a[near]), raw)
             for k, a in others.items() if np.unique([str(q) for q in a[near]]).size > 1}
     checks = [
@@ -263,21 +264,27 @@ def _rise(e: Effect, told) -> str:
     return "rise" if e.estimate > 0 else "drop"
 
 
-def _held_fixed(
-    x: np.ndarray, y: np.ndarray, first: float, end: float, category: np.ndarray | None,
-    most: int = 12,
-) -> float:
-    """The size among rows of the same category (dummies for the largest ones)."""
-    X = [np.ones(x.size), x - first, ((x >= first) & (x < end)).astype(float)]
+def _held_fixed(x: np.ndarray, y: np.ndarray, first: float, end: float,
+                category: np.ndarray | None = None) -> float:
+    """The size among rows of the same category, as far as there are any.
+
+    Rows of a kind that only that time has show no change: other rows are in the table then. They
+    count as rows without one."""
+    inside, seen, at = (x >= first) & (x < end), 1.0, np.zeros(x.size, dtype=int)
     if category is not None:
-        text = np.array([str(v) for v in category])
-        levels, count = np.unique(text, return_counts=True)
-        X += [(text == k).astype(float) for k in
-              levels[np.argsort(-count, kind="stable")][1:most]]
-    X = np.stack(X, axis=1)
-    if x.size < 30 or np.linalg.matrix_rank(X[:, :3]) < 3:
+        at = np.unique([str(v) for v in category], return_inverse=True)[1]
+        others = np.bincount(at, ~inside)
+        usual = float((others[at[~inside]] > 1).mean())
+        if usual < 0.5:
+            return float("nan")  # most rows are of a kind of their own
+        seen = min(1.0, float((others[at[inside]] > 0).mean()) / usual)
+    size = np.bincount(at)
+    t, d, z = (v - (np.bincount(at, v) / size)[at] for v in (x - first, inside.astype(float), y))
+    if x.size < 30 or not t @ t > 0:
         return float("nan")
-    return float(np.linalg.lstsq(X, y, rcond=1e-9)[0][2])
+    d, z = d - t * (t @ d) / (t @ t), z - t * (t @ z) / (t @ t)
+    alone = d @ d > 1e-9 * inside.sum()
+    return seen * float(d @ z / (d @ d)) if alone else 0.0 if category is not None else float("nan")
 
 
 # ---------------------------------------------------------------------------------------
@@ -302,8 +309,6 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
 
     seen = _seen(course(s), r, t, x[flag == 1])
     n, inside = seen.size, (x >= first) & (x < end)
-    if not np.isfinite(n.estimate):
-        raise ValueError("too few periods next to the spell")
     gap = gap_effect(s, first, SPELL, rho=t.rho, end=end)
     drifting = gap.pretrend_p <= 0.05
 
@@ -311,9 +316,9 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         q = group_series(x[rows], y[rows], flag[rows], panel=panel)
         if q is None:
             return None
-        known = q.noise if alone else None
+        known = of_gap(q, x[rows], y[rows], flag[rows]) if alone else None
         found = SpellScanner(_gap_scanner(q, (), None)).locate(
-            q.difference, None if known is None else np.minimum(q.n_treated, q.n_control) >= 5)
+            q.difference, None if known is None else known.alone)
         return None if found is None else (q.start[found[0]], q.start[found[1]], found[2])
 
     def measure(rows: np.ndarray, a: float, z: float) -> SpellSize | None:
@@ -415,8 +420,6 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     c, every, season = course(mine)
     seen = _seen(c, r, t)
     s = seen.size
-    if not np.isfinite(s.estimate):
-        raise ValueError("too few periods next to the spell")
     e, scaled = _as_counted(s, counts(x, edges, mine)[inside],
                             np.histogram(x if mine is None else x[mine], edges)[0][inside])
     rows, time, told = table.rows_are, when(r, t), _told(None, e)

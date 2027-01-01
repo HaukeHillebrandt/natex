@@ -1,6 +1,7 @@
 """Changes that last only for a while: both ends, what looks like one, and how large they are."""
 
 import re
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -13,6 +14,7 @@ from natex.sweep.columns import build_table
 from natex.sweep.designs import ROWS, Job, failed_tests, plan, run_job
 from natex.sweep.did import apart, gap_effect, group_series, movers
 from natex.sweep.findings import examine, grade_of
+from natex.sweep.spell_findings import _held_fixed
 from natex.sweep.spells import (
     LONGEST,
     Course,
@@ -227,14 +229,45 @@ def test_the_noise_of_averages_over_rows():
     rng = np.random.default_rng(8)
     index = np.repeat(np.arange(30), 20)
     y = rng.normal(0, 3, index.size)
-    noise = of_rows(index, y, np.full(30, 20.0))
+    x, twenty = np.arange(600.0), np.full(30, 20.0)
+    noise = of_rows(x, index, y, twenty)
     assert noise.kind == "averages" and noise.alone.all()
     assert noise.variance.mean() == pytest.approx(9 / 20, rel=0.15)
-    assert of_rows(index, (y > 0).astype(float), np.full(30, 20.0)).kind == "shares"
-    assert of_rows(np.arange(60) // 2, rng.normal(size=60), np.full(30, 2.0)) is None
-    assert of_rows(index, np.repeat(rng.normal(size=30), 20), np.full(30, 20.0)) is None
+    assert of_rows(x, index, (y > 0).astype(float), twenty).kind == "shares"
+    assert of_rows(x[:60], np.arange(60) // 2, rng.normal(size=60), np.full(30, 2.0)) is None
+    assert of_rows(x, index, np.repeat(rng.normal(size=30), 20), twenty) is None
     some = Noise("averages", np.ones(3), np.array([1.0, 5.0, 40.0]))
     assert some.alone.tolist() == [False, True, True]
+
+
+def test_rows_that_came_together_count_for_less():
+    """Three models of one paper share their day, and their maker as well."""
+    rng, ten = np.random.default_rng(12), np.full(40, 10.0)
+    index, place = np.repeat(np.arange(40), 10), np.tile(np.arange(10), 40)
+    x, y = index + np.where(place < 3, 0, place) / 10, rng.normal(size=400)
+    noise = of_rows(x, index, y, ten)
+    assert noise.alone.all() and (noise.rows == 10).all()  # they share their day and nothing else
+    y[place < 3] = np.repeat(rng.normal(size=40), 3)
+    noise = of_rows(x, index, y, ten)
+    assert not noise.alone.any()  # one of ten events could have brought three of ten rows
+    assert noise.rows == pytest.approx(100 / 16, rel=0.1)  # as sure as an average of six rows
+    alone = of_rows(np.arange(400.0), index, y, ten)
+    assert noise.variance == pytest.approx(1.6 * alone.variance, rel=0.1)
+    y = ((place < 3) & (index == 20)).astype(float)  # all three rows of one maker
+    assert not of_rows(x, index, y, ten).alone.any()
+    # a whole day is all that a table with one date per month shows of it
+    assert of_rows(index.astype(float), index, y, ten).alone.all()
+
+
+def test_a_period_whose_rows_came_all_together_has_at_least_one_of_them():
+    """All ten rows count for one then, or for hardly less than one."""
+    rng, rows = np.random.default_rng(13), np.full(60, 6.25)
+    rows[7] = 1 - 1e-12
+    y = np.round(rng.binomial(6, 0.3 + 0.6 * _during(60, 30, 5)) / 6, 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        t = _scanner(60).scan(y, rng, noise=Noise("shares", 0.21 / rows, rows))
+    assert t.p_value <= 0.05 and (t.cutoff, t.end) == (30, 35)
 
 
 # ---------------------------------------------------------------------------------------
@@ -487,6 +520,10 @@ def test_the_gap_between_two_groups_during_a_spell():
                        end=36.0)
     assert drift.pretrend_p < 0.001 and drift.estimate == pytest.approx(e.estimate, abs=0.05)
     assert drift.pretrend_slope == pytest.approx(0.1, abs=0.02)
+    # a category that was not there at that time, and one that was there at no other time
+    for a, b in ((30.2, 30.8), (-1.0, 61.0)):
+        e = gap_effect(s, a, "spell", end=b)
+        assert np.isnan([e.estimate, e.p_value, e.parallel, e.pretrend_p, e.course_p]).all()
 
 
 # ---------------------------------------------------------------------------------------
@@ -547,6 +584,23 @@ def test_a_finding_about_an_average():
         "placebo dates": True, "window": True, "back afterwards": True, "not every year": True,
         "held-out halves": True, "no single group": True, "mix of rows": True, "clear size": True}
     assert grade_of(f.checks, comparison=False) == "moderate"  # never strong without a comparison
+
+
+@pytest.mark.parametrize("share", [0.95, 0.6])
+def test_other_rows_for_a_while_are_no_change_of_the_same_ones(share):
+    """A tent is open while the clinics hardly are, and there people wait longer. Nobody waits
+    longer in the clinics."""
+    df, rng = _visits(), np.random.default_rng(3)
+    tent = df.date.between("2020-03-16", "2020-05-31") & (rng.random(len(df)) < share)
+    df.loc[tent, "clinic"] = "Tent"
+    df.loc[tent, "minutes"] += 15
+    f = _finding(df, "its", "minutes")
+    check = _check(f, "mix of rows")
+    assert check.passed is False and check.detail == "mostly gone when clinic is held fixed"
+    # rows that are all of their own kind cannot be held fixed
+    x = np.arange(200.0)
+    assert np.isnan(_held_fixed(x, x % 7, 80, 90, x))
+    assert _held_fixed(x, 3.0 * ((x >= 80) & (x < 90)), 80, 90, x % 5) == pytest.approx(3)
 
 
 def test_a_finding_about_one_group():

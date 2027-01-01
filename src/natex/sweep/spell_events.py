@@ -98,6 +98,47 @@ def _asked(k: tuple, without: Iterable[tuple[float, float]], **other) -> Job:
     return Job(design, running, (target,), group, without=_joined(without), **other)
 
 
+def began(t: Test, ask: Callable[[list[Job]], list[Test]]) -> Test:
+    """A lasting change next to a time that was left out, at the end of it that describes all values
+    better. A level that was higher still at first came with that time, and a lower one than before
+    a rush came after it."""
+    for a, b in t.without or () if t.kind != SPELL else ():
+        if _next_to(t, a, b) and _came_with(t, a, b, ask):
+            return replace(t, cutoff=a, gap=(t.gap[0], a), cutoff_ci=(
+                min(t.cutoff_ci[0], t.gap[0]), max(t.cutoff_ci[1], a)))
+    return t
+
+
+def _next_to(t: Test, a: float, b: float) -> bool:
+    """Is the time from ``a`` to ``b`` all that lies between the last value before a lasting change
+    and the first one after it?"""
+    return t.gap[0] <= a + 1e-3 and b <= t.cutoff + 1e-3
+
+
+def _came_with(t: Test, a: float, b: float, ask: Callable[[list[Job]], list[Test]]) -> bool:
+    rest = [s for s in t.without or () if s != (a, b)]
+    first, last = ask([_asked(series_of(t), rest, at=at, only=(t.kind,)) for at in (a, b)])
+    return bool(first.gain > last.gain)
+
+
+def what_lasts(
+    t: Test, o: Test, asked: Callable[[float | None], Test],
+    ask: Callable[[list[Job]], list[Test]],
+) -> Test:
+    """What is told of the lasting change ``t`` next to a temporary one ``o``. ``asked`` answers what
+    lasts without the time of that, at one place or wherever it is (None).
+
+    The first months of a new level are no event of their own if nobody can tell them from chance.
+    So nothing is left out as long as the change is there without them as well. One odd period
+    (p = 1) is left out in any case: it may be anything, and it ended for certain."""
+    if not o.clear and o.p_value < 1:
+        left = asked(o.end if o.cutoff <= t.cutoff < o.end else t.cutoff)
+        if left.p_value <= LEVEL:
+            return replace(t, p_value=left.p_value)
+    left = asked(None if t.label is None else t.cutoff)
+    return left if o.clear else began(left, ask)
+
+
 def once_more(spells: Iterable[Test]) -> list[Job]:
     """The questions about every series with clear temporary changes, without the time of them.
     They make a series scatter so much that nothing else in it is clear: what lasts since another
@@ -175,11 +216,19 @@ def together(
                 (whole if t.p_value <= LEVEL else grows).append(k)
             elif t.p_value <= LEVEL and len(chains[k]) == 1 and _spanned(t, near, opposite):
                 found[k] = [t]  # what stood out was the usual level between two changes
-        others = [(k, i) for k in whole for i in range(len(chains[k]) - 1)]
         found |= {k: list(chains[k]) for k in whole}
-        for (k, i), t in zip(others, ask([without(k, [*chains[k][:i], *chains[k][i + 1:]])
-                                          for k, i in others])):
-            found[k][i] = t if same_spell(t, chains[k][i]) else replace(chains[k][i], p_value=1.0)
+
+        def once_again(some: list[tuple[tuple, int]]) -> None:
+            jobs = [without(k, [*found[k][:i], *found[k][i:][1:]]) for k, i in some]
+            for (k, i), t in zip(some, ask(jobs)):
+                found[k][i] = t if same_spell(t, chains[k][i]) else replace(
+                    chains[k][i], p_value=1.0)
+
+        once_again([(k, i) for k in whole for i in range(len(chains[k]) - 1)])
+        # their ends are clear only now, and the time that was left out for the last one is theirs
+        once_again([(k, len(chains[k]) - 1) for k in whole if all(
+            t.p_value <= LEVEL for t in found[k]) and any(
+                at_once(t) != at_once(o) for t, o in zip(found[k], chains[k]))])
         # one more may still hide the others
         grows += [k for k in whole if not max(t.p_value for t in found[k]) <= LEVEL]
     p = [max([t.p_value for t in found.get(k, ())], default=1.0) for k in first]
@@ -209,7 +258,8 @@ def asked_again(
         hidden = [t for t in hidden if t.clear]
         # what lasts next to these is asked for once more without them
         still = {series_of(t) for t in hidden}
-        told += [*(t for t in more if t.kind == SPELL or series_of(t) not in still), *hidden]
+        told += [*(began(t, ask) for t in more if t.kind == SPELL or series_of(t) not in still),
+                 *hidden]
     return answers, told, none
 
 
@@ -387,7 +437,7 @@ def named_stretch(v: Variable, first: object, last: object) -> tuple[float, floa
     return a, float(later.min()) if later.size else float(np.nextafter(b, np.inf))
 
 
-__all__ = ["CLEARER", "aside", "asked_again", "at_once", "best_shape", "both_ends", "day_named",
-           "ended_again", "known_again", "named_stretch", "once_more", "place", "point_named",
-           "same_spell", "series_of", "shape_words", "stretches", "together", "told_once_more",
-           "without_the_others"]
+__all__ = ["CLEARER", "aside", "asked_again", "at_once", "began", "best_shape", "both_ends",
+           "day_named", "ended_again", "known_again", "named_stretch", "once_more", "place",
+           "point_named", "same_spell", "series_of", "shape_words", "stretches", "together",
+           "told_once_more", "what_lasts", "without_the_others"]
