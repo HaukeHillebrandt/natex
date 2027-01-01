@@ -110,6 +110,15 @@ def test_a_total_is_no_unit_of_a_panel(total, how):
     assert table.notes == [f"firm: the rows of '{total}' are the {how} of the others and are left out."]
 
 
+@pytest.mark.parametrize("total", ["Zeta", "All firms"])
+def test_a_total_is_found_among_many_firms_on_many_days(total):
+    """As the last of 80 names it was not looked at."""
+    names = [f"firm {k}" for k in range(80)]
+    df = _firms(2, total, names=names, months=900).sort_values("firm", ignore_index=True)
+    found = total_rows(df["firm"], pd.factorize(df["month"])[0], [df["sales"].to_numpy()])
+    assert found[0] == total and found[1].sum() == 900 and found[2] == "total"
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_what_only_nearly_adds_up_is_no_total(seed):
     """Firms with 100, 200 and 300 are: three names, and the third is about the sum of the others,

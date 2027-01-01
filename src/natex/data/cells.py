@@ -123,13 +123,18 @@ def total_rows(
     label = key.astype(object).where(key.notna(), "")
     codes, levels = pd.factorize(label)
     size = np.bincount(codes)
-    scale = any(_SCALE.match(str(v).strip()) for v in levels)
-    for c in np.argsort(-size, kind="stable")[:50]:
+    if levels.size < 3 or not measures:
+        return None
+    said = np.array([bool(_TOTAL.match(str(v).strip())) for v in levels])
+    if any(_SCALE.match(str(v).strip()) for v in levels):
+        said[:] = False
+    big = sum(np.bincount(codes, np.nan_to_num(np.abs(y)) / max(np.nansum(np.abs(y)), 1e-300))
+              for y in measures)
+    step = max(1, min(codes.size // 50_000, int(others.max(initial=0)) // 200))
+    some = others % step == 0  # of a large table every tenth day will do
+    for c in np.lexsort((-big, ~said))[:50]:  # what is called a total first, then the largest
         mine = codes == c
-        if size[c] < 5 or levels.size < 3:
-            continue
-        named = not scale and bool(_TOTAL.match(str(levels[c]).strip()))
-        for y in measures:
-            if what := _adds_up(y, others, mine, named):
+        for y in measures if size[c] >= 5 else []:
+            if what := _adds_up(y[some], others[some], mine[some], bool(said[c])):
                 return str(levels[c]), mine, what
     return None
