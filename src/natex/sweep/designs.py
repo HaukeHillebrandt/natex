@@ -650,10 +650,13 @@ def plan(
     def asked(design: str) -> bool:
         return wanted is None or design in wanted or fitting and TWIN.get(design) in wanted
 
-    def add(design: str, r: Variable, keys: list[str], **kw) -> None:
+    def add(design: str, r: Variable, keys: list[str], of: Iterable[Variable] = (), **kw) -> None:
+        """``of``: what the groups are made of. That is not what a named cutoff is called after:
+        who takes a treatment is no longer alike on both sides."""
         if keys and asked(design):
             jobs.extend(Job(design, r.key, tuple(keys), at=c, label=lab, **kw)
-                        for c, lab in where[r.key])
+                        for c, lab in where[r.key]
+                        if lab is None or all(lab not in (g.key, g.source) for g in of))
 
     one_series = table.series is not None
     parts = groupings(table, None if groups is None else [v.key for v in flags])[0] if asked(
@@ -692,7 +695,8 @@ def plan(
             some = [v for v in ys if targets is not None or v.transform not in KINDS_OF_ROWS]
             for levels, names in [] if timed else parts:
                 if unrelated(r, levels):
-                    add("within", r, [v.key for v in some if unrelated(v, levels)], groups=names)
+                    add("within", r, [v.key for v in some if unrelated(v, levels)], levels,
+                        groups=names)
             # rows are events, unless there is one per period, or one per unit and period; who
             # names an outcome does not ask about the number of rows, unless with --design
             if one_series or table.cells or targets is not None and wanted is None:

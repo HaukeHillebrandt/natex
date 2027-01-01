@@ -381,12 +381,14 @@ def _doubt(table: ColumnTable, t: Test, c: float) -> float:
 def _turned(table: ColumnTable, t: Test, groups: set[str], rng) -> Test:
     """When more women are treated from c on, more of the treated are women. That is one fact,
     and is told in the way that leaves less doubt. The place is that of a search in the other
-    group, the evidence that of the first search."""
+    group, the evidence that of the first search. Where somebody named c after the treatment, it is
+    the former that happens there."""
     y, g = table[t.target], table[t.group]
     member = next((v for v in table.variables if (v.source, v.transform) == (g.source, "flag")),
                   None)
     best, least, width = t, _doubt(table, t, t.cutoff), _width(table, t)
-    for side in table.sides(y) if member is not None and y.transform == "flag" else ():
+    both = member is not None and y.transform == "flag" and t.label not in (y.key, y.source)
+    for side in table.sides(y) if both else ():
         twin = replace(t, target=member.key, group=side.key)
         if side.key in groups and (doubt := _doubt(table, twin, t.cutoff)) < least:
             again = _ask_at(table, twin, rng, at=None if t.label is None else t.cutoff)
@@ -854,8 +856,8 @@ def sweep(
     notes += not_asked(table, rel, asked, known, designs, targets, groups)
     named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
     named = [explained(table, t) for t in named]
-    natural = [p for p in natural_points(table, rel) if running is None or p[0] in running] \
-        if search else []
+    natural = [p for p in natural_points(table, rel) if (running is None or p[0] in running) and not
+               any(p[:2] == (table[k].key, c) for k, c, _ in known)] if search else []
     signs = _with_q(_run(table, plan(table, at=natural, **limits), rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
