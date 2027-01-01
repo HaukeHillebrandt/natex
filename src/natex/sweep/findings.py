@@ -98,6 +98,7 @@ NONE = "none"  # what is printed in place of a grade when the answer is no
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 KEPT, FILLED = "table kept alike", "the world, not the table"
+SAME_NUMBER = "same number of rows"
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
 NARROW = " and rule out larger changes."  # how the sentence goes on that says what they allow
@@ -350,6 +351,9 @@ def step_name(width: float, r: Variable) -> str:
     if r.transform == "date" or "year" in r.key.lower():
         names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}  # some have 28 days
         short = next((k for w, k in names.items() if abs(w - width) < 0.007), None)
+        weeks = 365.25 * width / 7
+        if r.transform == "date" and weeks < 2.5 and abs(weeks - round(weeks)) < 0.01:
+            return _many(round(weeks), "weeks")
         days = r.transform == "date" and width < 0.95  # half of a stretch that somebody named
         return short or (_many(round(365.25 * width), "days") if days else _many(width, "years"))
     return _many(width, next((f"{w}s" for w in name_words(r.key) if w in CLOCKS), "periods"))
@@ -1054,6 +1058,8 @@ def examine(
     nothing is left of what the benefit does.
     """
     found = _by_design(part_of(table, test), test, rng, rule, treatment)
+    if test.clear and test.design in ("its", "did"):
+        _same_number(table, found, rng.spawn(1)[0])
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, test)
     if not test.clear:  # the checks ask what else could explain a change: there is none
@@ -1251,7 +1257,7 @@ def _along(
         checks.append(in_most_groups(r, each, fit.estimate))
         others.setdefault(r.by, r.groups())
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
-    raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
+    raw, kept = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan)), {}
     if timed:
         kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
                 if np.unique([str(q) for q in a[near]]).size > 1}
@@ -1311,7 +1317,7 @@ def _along(
                              "widths": width.estimates | {1.0: e.estimate},
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
-                             "season": v.season, "groups": each})
+                             "season": v.season, "groups": each, "mix": kept})
 
 
 def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
@@ -1454,6 +1460,60 @@ def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator)
         f"the number of rows itself jumps at the cutoff (p = {p:.2g}): rows may choose their side",
         "the cutoff is too close to the edge to count rows on both sides",
     )
+
+
+def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> None:
+    """Do more or fewer rows come in when their average changes? Then others may be recorded since
+    that day, and the average moves although none of them has changed. A few rows more do not
+    explain much: they would have to lie far away from all others."""
+    t, r, rows, spell = f.test, table[f.test.running], table.rows_are, f.test.kind == SPELL
+    if table.series is not None or table.panel is not None or table.cells or r.kind != "time" or (
+            tells_age(r.key)):
+        return  # a row is a period, a cell or a person then, and nothing that happened that day
+    places = [t.cutoff]
+    if not spell:  # the day is known up to an interval, and the rows may tell it better
+        edges = count_grid(r.values[np.isfinite(r.values)], True)
+        edges = edges[(edges > t.cutoff_ci[0]) & (edges < t.cutoff_ci[1])]
+        places += edges[np.unique(np.linspace(0, edges.size - 1, min(edges.size, 5)).astype(int))
+                        ].tolist()
+    job = Job("arrivals", r.key, (ROWS,) if t.group is None else (f"{ROWS}: {t.group}", ROWS),
+              end=t.end if spell else None, between=t.between, outside=t.outside,
+              only=(t.kind,) if t.kind != "kink" else ("jump", "kink"))
+    tests = [n for c in places for n in count_tests(table, replace(job, at=c), rng, replicas=199)
+             if np.isfinite(n.p_value)]
+    moment = "at that time" if spell else "at that moment"
+    if not tests:
+        return f.add(Check(SAME_NUMBER, None, f"too few periods to count {rows} before and after"))
+    n = min(tests, key=lambda n: n.p_value)
+    p = min(1.0, len(tests) * n.p_value)
+    if p > 0.05:
+        return f.add(Check(SAME_NUMBER, True, f"the number of {rows} does not change {moment} "
+                           f"(p = {p:.2g})"))
+    of = rows if n.target == ROWS else f"{rows} with {t.group}"
+    counted = _by_design(table, n, rng, False, ())
+    told, (a, b) = _told(None, counted.effect), count_of(
+        np.array([counted.effect.left, counted.effect.right]))
+    share, v = abs(b - a) / max(a, b), f.evidence["values"].values
+    spread = np.nanstd(v if t.group is None else v[table[t.group].values == 1])
+    if "kink" not in (t.kind, n.kind) and 3 * share * spread < abs(f.effect.estimate):
+        return f.add(Check(SAME_NUMBER, True, f"the number of {of} changes by {100 * share:.0f}% "
+                           f"{moment}, which is too little to move the average that far"))
+    step = counted.evidence["edges"]
+    step = step_name(float(step[1] - step[0]), r)
+    change = "changes" if n.kind == "kink" else "is different" if spell else (
+        "jumps" if b > a else "drops")
+    numbers = "" if n.kind == "kink" else f", {told.right} instead of {told.left} per {step}"
+    since = (f"other {rows} than usual may be recorded then" if spell else
+             f"other {rows} than before may be recorded since then")
+    f.sentence += f" The number of {of} {change} {moment} as well{numbers}, so {since}."
+    if kept := {k: q for k, q in f.evidence.get("mix", {}).items() if np.isfinite(q)}:
+        least = min(kept, key=kept.get)
+        left = "all" if kept[least] > 0.995 else f"{100 * max(kept[least], 0):.0f}%"
+        f.sentence += f" With the mix of {least} held fixed, {left} of the change is left."
+    f.assumption = f.assumption.replace("nothing else changed at that moment", "nothing else "
+                                        f"changed at that moment, not even which {rows} are recorded")
+    f.add(Check(SAME_NUMBER, False, f"the number of {of} {change} {moment} as well (p = {p:.2g}): "
+                f"{since}"))
 
 
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
@@ -2118,6 +2178,26 @@ def _until(r: Variable, times: np.ndarray, end: float) -> str:
     return r.show(min(end, last + float(np.median(np.diff(times)))) - 1 / 365)
 
 
+def _at_times(r: Variable, e: AdoptionEffect, most: int = 3) -> str:
+    """When a policy that comes and goes was in force: the stretches that most units share. One
+    with half of its time in common is the same: a missing row moves its ends."""
+    times, shared = e.trajectories["time"], {}
+    during = {(a, b): (times >= a) & (times < b) for a, b, _ in e.stretches}
+    for a, b, units in e.stretches[np.argsort(-e.stretches[:, 2], kind="stable")]:
+        same = next((q for q in shared if 2 * (during[q] & during[a, b]).sum()
+                     >= (during[q] | during[a, b]).sum()), (a, b))
+        shared[same] = shared.get(same, 0) + units
+    known = sorted(shared, key=shared.get, reverse=True)[:most]
+    if sum(shared[q] for q in known) < 0.8 * sum(shared.values()):
+        return "at different times"
+    said = []
+    for a, b in sorted(q for q in known if shared[q] > 0.1 * e.n_treated):
+        last = r.show(a) if np.isinf(b) else _until(r, times, float(b))
+        said.append(f"from {r.show(a)} on" if np.isinf(b) else f"until {last}" if a == times[0]
+                    else f"in {last}" if last == r.show(a) else f"from {r.show(a)} to {last}")
+    return " and ".join([", ".join(said[:-1]), said[-1]] if said[1:] else said)
+
+
 def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.ndarray,
                     mine: str = "adopting units") -> Check:
     """Does the effect of a policy remain without each unit, with the policy or without it?
@@ -2150,7 +2230,8 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     if e.reason is not None:
         raise ValueError(e.reason)
     end, n = e.trajectories["end"], e.n_treated + e.n_control
-    passing = end.size >= 0.8 * e.n_treated
+    often = len(e.stretches) > 0  # it comes and goes
+    passing = end.size >= (0.2 if often else 0.8) * e.n_treated
     larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())
     lowest = f"; with {n} units p cannot be lower than {e.smallest_p:.2g}" \
         if e.smallest_p > CLEAR else ""
@@ -2158,10 +2239,10 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     before = path_gap[path_k < 0]
     adopters = "adopting units" if e.n_control else "early adopters"
     checks = [
-        _verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
-                 f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
-                 f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})",
-                 "too few earlier periods to check the trend"),
+        replace(_verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
+                         f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
+                         f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})",
+                         "too few earlier periods to check the trend"), needed=often),
         _placebo(e.p_value, e.placebo.size, "assignments", larger, lowest),
         _no_single_unit(e, ids, table.labels(t.unit)),
         _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
@@ -2171,17 +2252,18 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                  "no earlier periods"),
         _size(e.ci),
     ]
-    if np.isfinite(e.remains):
-        left = _over(e.remains, e.estimate)
-        checks.append(Check(
-            "gone afterwards", left < 0.5,
-            f"after the end {max(100 * left, 0):.0f}% of the change is left" if left < 0.5 else
-            f"after the end {100 * left:.0f}% of the change is still there: something that stays "
-            "explains it as well"))
+    if often or np.isfinite(e.left):
+        ends = "after each end" if often else "after the end"
+        checks.append(replace(_verdict(
+            "back after each end" if often else "gone afterwards", e.left, e.left < 0.5,
+            f"{ends} {max(100 * e.left, 0):.0f}% of the change is left",
+            f"{ends} {100 * e.left:.0f}% of the change is still there: something that stays "
+            "explains it as well",
+            "no unit was seen before its first start and again after an end"), needed=often))
     after = e.trajectories["time"] >= e.trajectories["adoption"][0]
     if passing:
         after &= e.trajectories["time"] < end[-1]
-    actual = float(np.nanmean(e.trajectories["treated"][after]))
+    actual = e.level if often else float(np.nanmean(e.trajectories["treated"][after]))
     eff = Effect(e.estimate, e.se, e.ci, actual - e.estimate, actual)
     told, way = _told(v, eff), "rise" if e.estimate > 0 else "fall"
     first = r.show(float(e.trajectories["adoption"][0]))
@@ -2189,7 +2271,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     what, turns = policy_words(policy)
     others = "it" if t.within is None else (
         f"it {same_place(t.within, np.unique(place[place >= 0]).size)}")
-    when, then = f"once {what} {turns}", "Afterwards"
+    when, then, times_of_it = f"once {what} {turns}", "Afterwards", _at_times(r, e) if often else ""
     where = f"{turns} in {e.n_treated} of {n} units ({t.unit}), first in {first}"
     if passing:
         state = "suspended" if policy.transform == "ended" else "in force"
@@ -2197,8 +2279,11 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         to = _until(r, times, float(end[-1]))
         span = f"for a while, first in {first}" if not same or end[0] != end[-1] else (
             f"in {first}" if to == first else f"from {first} to {to}")
-        when, then = f"while {what} is {state}", "During that time"
-        where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {span}"
+        when = f"while {what} is {state}"
+        then = "During these times" if often else "During that time"
+        where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {times_of_it or span}"
+    if e.repeated and (e.repeated < e.n_treated or "different" in times_of_it):
+        where += f", and more than once in {e.repeated} of them"
     average, where = _average(v, rows), f"{capitalized(what)} {where}."
     headline = _title(t, f"A {way} in {_the(v, rows)} {when}", f"change in {_the(v, rows)} {when}")
     levels = f"{average} there is {told.right}, and the units without {others} imply {told.left}"
@@ -2216,7 +2301,8 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                          & np.isfinite(v.values)]).size
     sentence += _left_out(seen - n, seen, f"units ({t.unit})", "no before and after can be compared "
                           "there")
+    lasts = ", and if nothing of its effect is left once it has ended" if often else ""
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    f"{CAUSAL} the adopting units would otherwise have moved in parallel with the "
-                   "others.",
+                   f"others{lasts}.",
                    evidence={"placebo": e.placebo, "adoption": e})

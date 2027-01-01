@@ -716,8 +716,9 @@ def test_one_event_with_two_dates_is_told_once():
     late = np.random.default_rng(5).integers(0, 4, len(df))
     df["announced"] = df.released - pd.to_timedelta(late, "D")
     r = sweep(df, rng=np.random.default_rng(0), replicas=199)
-    about = [f for f in r.findings if "maker = A" in f.headline and "number of rows" in f.headline]
+    about = [f for f in r.findings if "maker = A" in f.headline]  # their share and their number
     assert len(about) == 1, [f.headline for f in about]
+    assert any("number of rows with maker = A" in a for a in (about[0].headline, *about[0].also))
     assert any(a == "the same along announced" or a == "the same along released"
                for a in about[0].also)
 

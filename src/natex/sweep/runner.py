@@ -123,6 +123,7 @@ from natex.sweep.findings import (
     GRADES,
     NONE,
     RULE,
+    SAME_NUMBER,
     SETTLED,
     Finding,
     _where,
@@ -159,6 +160,7 @@ from natex.sweep.refusals import (
     not_asked,
     nothing_to_test,
     unanswered,
+    unasked_groups,
     unusable,
 )
 from natex.sweep.spell_events import (
@@ -1291,6 +1293,8 @@ def sweep(
         notes += not_followed(table, rel, dict.fromkeys(j.running for j in jobs))
     if not jobs and not known and not two:
         notes.append(nothing_to_test(table, designs))
+        notes += [n for n in unasked_groups(table, rel, jobs, groups, designs)
+                  if n.partition(": ")[2] not in notes[-1]]
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about, only=only)
 
     level = LEVEL if fdr >= 1 else fdr
@@ -1319,6 +1323,7 @@ def sweep(
     notes += [r.words for r in two]
     notes += fitted(table, [*asked, *jobs], designs)
     notes += not_asked(table, rel, asked, known, asked_as, targets, groups)
+    notes += unasked_groups(table, rel, jobs, groups, designs) if search and not known else []
     named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
     named = [explained(table, t) for t in named]
     natural = [p for p in natural_points(table, rel) if (running is None or p[0] in running) and not
@@ -1835,6 +1840,7 @@ def _examine_events(
         findings += _examine_events(table, rel, back, tests, unknown, rng, workers, most, notes,
                                     asked)
         events += back
+    findings = _with_their_number(table, findings)
     said = {e.given for e in events if e.given}
     axes: dict[str, set[str]] = {}
     for f in findings:
@@ -1860,6 +1866,40 @@ def _named_off(table: ColumnTable, t: Test, given: str, tests: Sequence[Test]) -
         "before" if named < t.cutoff else "after")
     told = given if given.startswith(f"{r.key} = ") else f"{given} ({place})"
     return f" The point named in advance lies {far}: {told}."
+
+
+def _with_their_number(table: ColumnTable, findings: list[Finding]) -> list[Finding]:
+    """An average and the number of the rows behind it that change at the same time are one event.
+    The average is told, since a check of it says that other rows may be the reason; if too little
+    speaks for it then, the number is. The share of a group and the number of its rows are one
+    event in any case."""
+    def others(f: Finding) -> bool:
+        return any(c.name == SAME_NUMBER and c.passed is False for c in f.checks)
+
+    def same_event(f: Finding, n: Finding) -> bool:
+        t, of = f.test, n.test.target.removeprefix(f"{ROWS}: ")
+        if t.design not in ("its", "did") or t.running != n.test.running or not _same_time(t, n.test):
+            return False
+        share = t.target in table and of in table and table[t.target].source == table[of].source
+        return share or others(f) and (t.group is None or of in (ROWS, t.group))
+
+    gone: set[int] = set()
+    for n in findings:
+        if n.test.design != "arrivals" or n.grade == "weak" or np.isfinite(n.test.named):
+            continue
+        mine = [f for f in findings if same_event(f, n)]
+        home = next((f for f in mine if f.grade != "weak"), None)
+        if home is not None:
+            home.also = list(dict.fromkeys([*home.also, n.headline, *n.also]))
+            gone.add(id(n))
+            continue
+        for f in mine:  # nothing else speaks against these
+            if others(f) and np.isnan(f.test.named) and sum(
+                    c.passed is False for c in f.checks) == 1:
+                n.also.append(f"{f.headline}, perhaps because other "
+                              f"{table.rows_are} are recorded")
+                gone.add(id(f))
+    return [f for f in findings if id(f) not in gone]
 
 
 def _named_place(

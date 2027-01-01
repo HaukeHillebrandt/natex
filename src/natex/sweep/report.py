@@ -36,8 +36,11 @@ EVERYTHING = (
     "Every column was tested against every date and every measured variable: does it jump or bend "
     "at any point, in all rows, inside one group, among the rows below or above some value of "
     "another column, or in one group compared with the others? Along time it may also be different "
-    "for a while and then as before. Policies that switch on or off for some units, dates from "
-    "which an amount matters more or less, and jumps in the number of rows, were searched too.")
+    "for a while and then as before.")
+ALSO = (  # what some tables have no questions about
+    ("policies that switch on or off for some units", {"policy"}),
+    ("dates from which an amount matters more or less", {"exposure"}),
+    ("jumps in the number of rows", {"density", "arrivals"}))
 KINDS = {  # what each design looks for
     "rd": "jumps and bends along a measured variable", "its": "jumps and bends along time",
     "within": "jumps and bends inside one group", "did": "groups that leave the others at a date",
@@ -179,10 +182,10 @@ def _draw_all(entries: list[_Entry], out: Path, workers: int) -> str | None:
     return None
 
 
-def _asked(r: SweepResult) -> str:
+def _asked(r: SweepResult, everything: str) -> str:
     """What was looked for in a table: everything, unless the caller restricted the search."""
     if not r.only:
-        return EVERYTHING
+        return everything
     if "search" in r.only:
         return "Only the cutoffs and dates that were named in advance were tested."
     what = " and ".join(f"{KINDS.get(d, d)} ({d})" for d in r.only.get("designs", ())) or "breaks"
@@ -222,10 +225,14 @@ def _summary(results: Sequence[SweepResult], found: int, weak: int) -> str:
 
 def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
     """Plain statements about what was asked and what was left out."""
+    searched = {d for r in results if not r.only for d in r.tests.get("design", ())}
+    also = [words for words, designs in ALSO if searched & designs]
+    also = " and ".join([", ".join(also[:-1]), also[-1]] if also[1:] else also)
+    everything = EVERYTHING + (f" {capitalized(also)} were searched too." if also else "")
     asked: dict[str, list[str]] = {}
     for r in results:
         if r.asked:
-            asked.setdefault(_asked(r), []).append(r.name)
+            asked.setdefault(_asked(r, everything), []).append(r.name)
     out = [what if len(asked) == 1 else f"{', '.join(names)}: {what}"
            for what, names in asked.items()]
     if asked:

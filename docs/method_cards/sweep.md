@@ -54,11 +54,11 @@ the reason. `designs.plan` then writes down every question:
 | `did` | Does the gap between one group and all others jump or bend at some date? A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
 | `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
-| `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while? Three periods are enough. | units that never switch or switch later |
+| `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while, once or more often? Three periods are enough. | units that never switch or switch later; if it comes and goes, also the same units without it |
 | `dose` | By how much does y move for every unit of an amount that units change in steps, each at its own date and by its own size: a minimum wage, a tax rate, a price, a speed limit? | units that had kept theirs until then |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
-| `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
+| `arrivals` | Does the number of new rows per period jump or bend, or is it different for a while, in total or for a group? | the time before |
 | `feast` | Does y, or the number of rows, change at Easter, in Ramadan, at Diwali or at the Chinese New Year? For dates that know the day, over three years or more. | the days before and after, and the same days of years in which the feast falls elsewhere |
 | `trial` | Does y differ between two settings of a column that somebody assigned? Only for columns named with `--assigned`. | the same unit under the other setting, or the rows that drew it |
 
@@ -171,8 +171,11 @@ things for themselves. All of these are treatments for the `policy` design and n
 they are no groups for `did`: a group is made of units that belong to it all the time. A tax
 holiday or a lockdown starts and ends, in the same periods wherever it applies. The effect is then
 the average while it is in force, later periods serve as no comparison, and what is left after the
-end is a check of its own ("gone afterwards"). A column that comes and goes at any time (employed,
-at war) is no rule unless somebody names it with `groups`. On 6,000 made-up panels without an
+end is a check of its own ("gone afterwards"). If it comes back, as a second lockdown does, the
+effect is the average over all its stretches. Every period without it is then a comparison, which
+is right only if the effect ends with the rule, and the check is called "back after each end". A
+column that comes and goes at dates of its own in every unit (employed, at war, a party in office)
+is no rule unless somebody names it with `groups`, and a note says so. On 6,000 made-up panels without an
 effect 3.3% of the p-values are at most .05 and 0.4% at most .01
 (`benchmarks/run_test_calibration.py`). An outcome that never moves by itself where no policy is
 in force cannot show an effect either: executions per head are zero wherever nobody is executed,
@@ -416,6 +419,16 @@ after a smooth trend over at least three turns, and is subtracted; for a group, 
 everybody and once for its gap to the others. When a finding is measured, season and break are
 estimated together, because a season estimated alone absorbs a part of the break.
 
+**Rows per period.** Rows with dates are counted in months, or in quarters, half-years or years if
+the table is long. What lasts only for a while often begins and ends in the middle of a month:
+eight weeks with fewer rows from the middle of March on leave March and May half normal. So it is
+looked for in whole weeks, or in pairs of weeks, if each holds some 50 rows on average and no more
+than 120 of them cover the table, and both ends are then dated to the day by the rows of every
+day. Whole weeks hold the same days, so weekends make no pattern; seasons are found by month.
+Where one day of the month has a tenth of all rows, often the first because nobody knew the day,
+months are counted. What lasts for good is looked for in months: in weeks, a few busy ones in a row
+look like a new level too often. The sentence names the step: "15.8 admissions per 2 weeks".
+
 **More than one break.** A crisis has a beginning and an end, and two laws have two dates. Such
 breaks hide each other from a search that can only imagine one: next to the first, no curve with a
 break at the second describes the data well. So the scan also tries two breaks of the same kind,
@@ -485,6 +498,7 @@ policies, amounts and feasts are corrected as families of their own.
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
 | no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. Decides on its own if that group has a quarter of the rows or less: then the change is the story of that group. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
+| same number of rows | the number of rows jumps, or is different for a while, at the same date as their average, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
 | parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `exposure`, `policy`, `dose` |
@@ -496,6 +510,7 @@ policies, amounts and feasts are corrected as families of their own.
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |
+| back after each end | the same for a rule that applies more than once: after its ends, half of the change or more is still there, compared with the time before its first start. Open if no unit was seen at both times | `policy`, rules that come and go |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.

@@ -605,7 +605,13 @@ def _draw_policy(plt, table, f: Finding):
     when, end = path["time"], path.get("end", np.zeros(0))
     first, half = path["adoption"][0], 0.5 * float(np.min(np.diff(when)))
     after, passing = when >= first, end.size >= 0.8 * e.n_treated
-    if passing:
+    often = len(e.stretches) > 0  # it comes and goes
+    if often:
+        names = ("units without it", "units that have it at times, without its effect",
+                 "units that have it at times")
+        note = f"{_design(f)} · {e.n_treated} units with it at times and {e.n_control} others"
+        after[:] = True
+    elif passing:
         names = ("units without it", "units with it, if they had not had it", "units with it")
         note = f"{_design(f)} · {e.n_treated} units with it for a while and {e.n_control} others"
         after &= when < end[-1]
@@ -617,7 +623,12 @@ def _draw_policy(plt, table, f: Finding):
     dots(ax, when, path["treated"], SIDES[1], 26)
     ax.fill_between(when, path["counterfactual"], path["treated"], where=after, color=SIDES[1],
                     alpha=0.12, linewidth=0)
-    if passing:
+    if often:  # where most of these units have it
+        share = np.array([e.stretches[(e.stretches[:, 0] <= x) & (e.stretches[:, 1] > x), 2].sum()
+                          for x in when]) / e.n_treated
+        for x in when[share > 0.5] if share.min() <= 0.2 and share.max() >= 0.8 else ():
+            ax.axvspan(x - half, x + half, color=SIDES[1], alpha=0.07, linewidth=0)
+    elif passing:
         ax.axvspan(first - half, end[-1] - half, color=SIDES[1], alpha=0.07, linewidth=0)
         for at in (first, end[-1]):
             cut_line(ax, at - half, "")
