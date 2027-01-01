@@ -67,7 +67,9 @@ from natex.sweep.again import (
     rows_of,
     series_of,
     strays,
+    takes_nothing,
     two_in_one,
+    without_odd_periods,
 )
 from natex.sweep.amounts import told_once as amount_or_switch
 from natex.sweep.breaks import AT_AN_END, SHARP, bin_series
@@ -174,6 +176,7 @@ from natex.sweep.spell_events import (
     same_spell,
     shape_words,
     stretches,
+    without_the_others,
 )
 from natex.sweep.spells import SPELL, Course, pick_width
 from natex.sweep.trial import assign, perhaps_assigned
@@ -1372,8 +1375,8 @@ def sweep(
         designs is None or {"corner", *ALONG} & set(designs)) else []
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
-    asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
-        if known else []
+    asked = without_the_others(replace(j, named=True) for j in plan(
+        table, at=known, fitting=True, **limits)) if known else []
     notes = [*filter(None, turned), *read, *lots, *table.notes]
     if designs is not None and not set(odd) & set(designs):
         notes += [f"{NO_ANSWER}: {no_design(d)}" for d in odd]
@@ -1420,10 +1423,9 @@ def sweep(
              if not any(k == r and np.size(_other_side(table, r, c, at)) == 0
                         for k, at, _ in known)]
     corners = edges_of(two)
-    ruled = _with_q(_run(table, [*(j for j in plan(table, at=steps, **limits)
-                                   if j.design in ("rd", "its", "density")),
-                                 *rule_jobs(table, two, **limits)], rng, replicas, workers),
-                    _of_rules, level)
+    ruled = _with_q(_run(table, [*without_the_others(
+        (j for j in plan(table, at=steps, **limits) if j.design in ("rd", "its", "density")),
+        alike=True), *rule_jobs(table, two, **limits)], rng, replicas, workers), _of_rules, level)
     notes += [r.words for r in two]
     notes += fitted(table, [*asked, *jobs], designs)
     notes += not_asked(table, rel, asked, known, asked_as, targets, groups)
@@ -1453,10 +1455,11 @@ def sweep(
                      "there are more periods")
 
     further: list[Test] = []
+    by_chance: set[int] = set()  # changes that ended which take nothing away from what lasts
 
     def held(tests: list[Test]) -> list[Test]:
         """The clear ones, unless something else describes the same series better."""
-        free = [*searched, *further]
+        free = [t for t in (*searched, *further) if id(t) not in by_chance]
         off = _elsewhere(tests, free) | ended_again(tests, [*ruled, *named, *free])
         hits = [t for i, t in enumerate(tests) if t.clear and i not in off]
         return [t for t in hits if not _told_by_a_pile(t, hits)]
@@ -1491,12 +1494,20 @@ def sweep(
     clear = _as_groups(table, clear + others, rng)
     clear = [t for t in clear if not _told_by_a_pile(t, clear)]
     places = [*ruled, *named, *signs]
+    some: dict[tuple, list[Test]] = {}
+    for t in (*clear, *places, *(t for t in searched if t.kind == SPELL and not t.clear)):
+        if rows_of(t) == (None, ()):
+            some.setdefault(series_of(t), []).append(t)
+    there, more = takes_nothing(some.values(), ask)
+    by_chance |= there
+    asked_again += more
     fixed = [t for tests in (ruled, named, signs) for t in held(tests)
              if tests is not named or not echo(t)]
     hidden, without_it = hide_each_other(searched, {series_of(t) for t in (
         *fixed, *(t for t in clear if t.kind == SPELL))}, ask, opposite, level)
     clear += hidden
-    odd = strays([t for t in (*clear, *places) if t.clear], searched)
+    odd = strays([t for t in (*clear, *places) if t.clear],
+                 [t for t in searched if id(t) not in by_chance])
     hits = _one_story_per_series([t for t in clear if series_of(t) not in odd], fixed)
     sure = {id(t) for t in fixed}
     now, more, further = look_again(
@@ -1605,8 +1616,15 @@ def sweep(
         follow += jobs
         owner += [e] * len(jobs)
     answers = _ask(table, follow, rng, replicas, workers)
-    linked = _with_q([t for some in answers for t in some], lambda t: "corner" if
-                     cut_by_search(table, t.group) else "linked", level)
+
+    def follows(t: Test) -> str:
+        return "corner" if cut_by_search(table, t.group) else "linked"
+
+    linked = without_odd_periods(
+        _with_q([t for some in answers for t in some], follows, level),
+        [t for t in (*searched, *further) if rows_of(t) == (None, ()) and id(t) not in by_chance],
+        ask)
+    linked = _with_q(linked, follows, level)
     whose = [e for e, some in zip(owner, answers) for _ in some]
     better = ended_again(linked, [*searched, *further])
     # what all rows do comes first
@@ -1944,7 +1962,7 @@ def _examine_events(
         findings += _examine_events(table, rel, back, tests, unknown, rng, workers, most, notes,
                                     asked)
         events += back
-    findings = _with_their_number(table, findings)
+    findings = _moved_in_time(_with_their_number(table, findings))
     said = {e.given for e in events if e.given}
     axes: dict[str, set[str]] = {}
     for f in findings:
@@ -2006,6 +2024,26 @@ def _with_their_number(table: ColumnTable, findings: list[Finding]) -> list[Find
     return [f for f in findings if id(f) not in gone]
 
 
+def _moved_in_time(findings: list[Finding]) -> list[Finding]:
+    """A rush before a deadline and the dip right after it are one event: some of what was bought
+    then would have been bought anyway, a little later. The clearer one of the two is told."""
+    gone: set[int] = set()
+    brief = sorted((f for f in findings if f.test.kind == SPELL), key=lambda f: f.test.cutoff)
+    for a in brief:
+        b = next((b for b in brief if series_of(a.test) == series_of(b.test) and a.test.design ==
+                  b.test.design and a.test.end <= b.test.cutoff <= a.test.end + (
+                      a.test.gap[1] - a.test.gap[0]) and a.effect.estimate * b.effect.estimate < 0),
+                 None)
+        if b is None or {id(a), id(b)} & gone:
+            continue
+        home, other, when = (b, a, "before") if GRADES.index(b.grade) < GRADES.index(a.grade) else (
+            a, b, "after")
+        home.also = [f"{other.headline}, right {when} it: some of it may only have moved in time",
+                     *home.also, *other.also]
+        gone.add(id(other))
+    return [f for f in findings if id(f) not in gone]
+
+
 def _named_place(
     table: ColumnTable, t: Test, given: str, rng: np.random.Generator,
     point: str = "That is the point",
@@ -2022,7 +2060,8 @@ def _named_place(
                                           between=t.between, outside=t.outside), rng,
                                replicas=19) if np.isfinite(o.gain)]
     best = max(free, key=lambda o: o.gain, default=t)
-    if best.gain > t.gain and not any(_same_place(o, t) for o in free if o.gain >= best.gain):
+    if best.gain > t.gain and not any(_same_place(o, t) or _near_place(t, o.beside)
+                                      for o in free if o.gain >= best.gain):
         there = f"{shape_words(best)} {_where(r, best)}"
         if best.gain <= t.gain + CLEARER:
             return "", f"{here} {capitalized(there)} fits the data at least as well."

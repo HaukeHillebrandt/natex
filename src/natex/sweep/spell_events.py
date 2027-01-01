@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime
 import re
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -21,7 +22,7 @@ from natex.sweep.spells import SPELL
 
 if TYPE_CHECKING:
     from natex.sweep.columns import ColumnTable, Variable
-    from natex.sweep.designs import Relations, Test
+    from natex.sweep.designs import Job, Relations, Test
 
 MOST_STRETCHES = 4  # on and off again so often is a rule of the calendar and no event
 _YEAR = re.compile(r"\d{4}(\.0*)?")
@@ -116,6 +117,18 @@ def stretches(table: ColumnTable, rel: Relations
     return out
 
 
+def without_the_others(jobs: Iterable[Job], alike: bool = False) -> list[Job]:
+    """Stretches that are known in advance, each asked without the time of the others along the
+    same variable (``alike``: of those that the same column fixes), unless they share some of it.
+
+    Each of two lockdowns is noise to the other one. Both are known, so nothing is chosen here."""
+    jobs = list(jobs)
+    known = {(j.running, j.label, j.at, j.end) for j in jobs if j.end is not None}
+    return [j if j.end is None else replace(j, outside=tuple(sorted({
+        (a, b) for running, label, a, b in known if running == j.running
+        and (label == j.label or not alike) and (b <= j.at or j.end <= a)}))) for j in jobs]
+
+
 def _span(raw: object) -> pd.DateOffset:
     """How long the time is that somebody wrote down: a year, a quarter, a month or a day."""
     text = "" if isinstance(raw, datetime.date) else str(raw).strip()
@@ -161,4 +174,4 @@ def named_stretch(v: Variable, first: object, last: object) -> tuple[float, floa
 
 
 __all__ = ["at_once", "both_ends", "day_named", "named_stretch", "place", "point_named",
-           "same_spell", "shape_words", "stretches"]
+           "same_spell", "shape_words", "stretches", "without_the_others"]

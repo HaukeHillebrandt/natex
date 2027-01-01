@@ -385,8 +385,10 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
             return _another_name(r, v)
         if (r.key, v.key) in rel.rules:
             cuts = rel.rules[r.key, v.key]
+            more = [f"{len(cuts) - 5} more places"] if len(cuts) > 6 else []
+            places = [r.show(c) for c in (cuts[:5] if more else cuts)] + more
             return (f"it follows a rule along {r.key} and {turning(table, r.key, v.key, cuts)} at "
-                    f"{' and '.join(r.show(c) for c in cuts[:3])}, so it is no outcome")
+                    f"{' and '.join(places)}, so it is no outcome")
         if table.still(v):
             return f"it never changes for any {unit}"
         if v.kind == "binary" and r.kind == "time" and _policy(table, r, v) is not None:

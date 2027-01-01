@@ -17,7 +17,11 @@ for a while and then returned (:mod:`natex.sweep.spells`). From there the search
    comes to light.
 
 Breaks that lie so close together that they may be one are told as one. What is left of a change
-that ended, its first days or a level that takes its time to return, is no second one.
+that ended, its first days or a level that takes its time to return, is no second one. And the first
+months of a new level are no change of their own if nobody can tell them from chance: what lasts is
+asked without them, and if it is there they stay a part of it (``takes_nothing``). Where they are
+one, or a rush comes before the new level, what lasts begins at the end of that time which describes
+all values better (``_since``).
 
 Two lockdowns are alike. Each of them is noise to the other one, so neither is clear, and nothing
 says where to look again; or a pair of bends seems to last. So where no change that ended is
@@ -146,8 +150,9 @@ def back_after_all(tests: Sequence[Test]) -> list[Test]:
     lasts.
 
     Its test is a strict one: a level that falls back quickly along a curve is no temporary change
-    for it. Where that describes the series better by far than any change that lasts, it is told
-    instead, with the p-value of the change."""
+    for it. Where that by itself describes the series better by far than any change that lasts, it
+    is told instead, with the p-value of the change. A rush next to a new level is no such case:
+    that something lasts says nothing about the rush."""
     known: dict[tuple, Test] = {}  # the lasting change that describes the series best
     for t in tests:
         if t.kind != SPELL and t.design in AGAIN and t.clear:
@@ -161,7 +166,8 @@ def back_after_all(tests: Sequence[Test]) -> list[Test]:
         t = tests[i]
         if t.gain > lasting.gain and q < t.q_value:
             out[i] = t = replace(t, q_value=float(q))
-        if not t.clear and t.gain > lasting.gain + CLEARER:
+        first, last = place_of(lasting)
+        if not t.clear and t.lone > lasting.gain + CLEARER and last >= t.gap[0] and first <= t.end:
             out[i] = replace(t, p_value=lasting.p_value, q_value=lasting.q_value)
     return out
 
@@ -232,7 +238,8 @@ class Known:
 
     def add(self, t: Test) -> None:
         (self.spells if t.kind == SPELL else self.breaks).append(t)
-        self.quiet += t.outside
+        if t.label is None:  # else it is the time of another stretch that is known in advance
+            self.quiet += t.outside
 
     def _left_out(self, part: Stretch | None) -> list[Stretch]:
         """The time in this stretch of everything that ended again."""
@@ -241,8 +248,10 @@ class Known:
                 if b > first and a <= last]
 
     def rows_for(self, t: Test) -> Rows:
-        """Which rows count for this change, or for one at the same place."""
-        return self.rows(t.cutoff, t.end if t.kind == SPELL else None)
+        """Which rows count for this change, or for one at the same place. What was left out for a
+        place that is known in advance stays so."""
+        part, out = self.rows(t.cutoff, t.end if t.kind == SPELL else None)
+        return part, out if t.label is None else tuple(sorted({*out, *t.outside}))
 
     def rows(self, first: float, end: float | None = None) -> Rows:
         """Which rows count for a break at ``first``, or for a change from there up to ``end``.
@@ -260,17 +269,17 @@ class Known:
     def learn(self, answers: list[Test], opposite: Callable[[Test, Test], bool]) -> bool:
         """Take in the answers to one question. Is there anything new?
 
-        A second change that ended again is one if the series was back in between for as long as
-        the shorter one lasted. What is nearer is left of the first one. But a change that spans
-        the first one and goes in the ``opposite`` direction is the event itself: the level
-        between two lockdowns is no drop, it is as usual."""
+        A second change that ended again is one if it is apart from the first one (``_two``). What
+        is not is left of that. But a change that spans the first one and goes in the ``opposite``
+        direction is the event itself: the level between two lockdowns is no drop, it is as
+        usual."""
         clear = [t for t in answers if t.clear]
         if odd := strays(clear, answers):
             self.quiet += [(o.cutoff, o.end) for o in odd.values()]
             return True
         story = best_story(clear)
         for t in [t for t in story if t.kind == SPELL]:
-            near = [o for o in self.spells if not _back_between(t, o)]
+            near = [o for o in self.spells if not _two(t, o, opposite)]
             if not all(o.label is None and t.cutoff < o.cutoff and o.end < t.end and opposite(t, o)
                        for o in near):
                 return False
@@ -285,6 +294,15 @@ def _back_between(a: Test, b: Test) -> bool:
     """Was the series back between two temporary changes for as long as the shorter one?"""
     between = max(a.cutoff, b.cutoff) - min(a.end, b.end)  # negative where they overlap
     return between >= min(a.end - a.cutoff, b.end - b.cutoff) - 1e-9
+
+
+def _two(a: Test, b: Test, opposite: Callable[[Test, Test], bool]) -> bool:
+    """Are these two temporary changes, and is none of them what is left of the other one?
+
+    They are if the series was back between them, or if the second one begins where the first one
+    ends and goes the other way: what people buy before a deadline is missing right after it."""
+    return _back_between(a, b) or (
+        max(a.cutoff, b.cutoff) >= min(a.end, b.end) - 1e-9 and opposite(a, b))
 
 
 def in_stretches(job: Job, known: dict[tuple, Known]) -> list[Job]:
@@ -324,6 +342,63 @@ def _asked_there(tests: list[tuple[Test, Rows]], ask: Ask) -> list[Test]:
     return [next(a for a in said[j] if a.kind == t.kind) for (t, _), j in zip(tests, jobs)]
 
 
+def takes_nothing(questions: Iterable[Sequence[Test]], ask: Ask) -> tuple[set[int], list[Test]]:
+    """The ``_odd`` periods (by id) that may be chance, and that what lasts does not need. And all
+    answers on the way there.
+
+    Every one of the ``questions`` is about the same rows of one series. A level that is higher still
+    in its first two months is one change and no two, unless somebody can tell these months from
+    chance. So they stay a part of it if it is there without them as well. One period by itself may
+    be anything, also a mistake in the table: it never stays."""
+    asked: list[tuple[Test, Test, Rows]] = []
+    for tests in questions:
+        clear = [t for t in tests if t.clear]
+        for o in strays(clear, tests).values():
+            if o.end - o.cutoff > 1.5 * (o.gap[1] - o.gap[0]):
+                asked += [(o, t if not o.cutoff <= t.cutoff < o.end else replace(t, cutoff=o.end),
+                           (t.between, tuple(sorted({*t.outside, (o.cutoff, o.end)}))))
+                          for t in best_story([t for t in clear if t.kind != SPELL])]
+    answers = _asked_there([q[1:] for q in asked], ask)
+    there: dict[int, bool] = {}
+    for (o, *_), a in zip(asked, answers):
+        there[id(o)] = there.get(id(o), True) and bool(a.p_value <= LEVEL)
+    return {i for i, yes in there.items() if yes}, answers
+
+
+def without_odd_periods(tests: Sequence[Test], spells: Iterable[Test], ask: Ask) -> list[Test]:
+    """``tests`` at a place that another column has shown, asked once more where the series has an
+    ``_odd`` period of its own. That says nothing about what it does there."""
+    odd = strays([t for t in tests if t.clear and t.kind != SPELL], spells)
+    some = [(i, (t, (t.between, tuple(sorted({*t.outside, (o.cutoff, o.end)})))))
+            for i, t in enumerate(tests) if t.kind != SPELL
+            for o in [odd.get(series_of(t))] if o is not None and rows_of(t) == rows_of(o)]
+    out = list(tests)
+    for (i, _), a in zip(some, _asked_there([q for _, q in some], ask)):
+        out[i] = a
+    return out
+
+
+def _since(breaks: Sequence[Test], ask: Ask) -> tuple[list[Test], list[Test]]:
+    """What lasts next to a time that was left out, each at the end of it that describes all values
+    better, and all answers on the way there.
+
+    A level that was higher still at first came with that time, and one that is lower than before a
+    rush came after it. Without the values from then nothing tells one from the other."""
+    def near(t: Test) -> Stretch | None:
+        return None if t.kind == SPELL or t.label is not None else next(
+            ((a, b) for a, b in t.outside if t.gap[0] <= a + 1e-3 and a - 1e-3 <= t.cutoff), None)
+
+    some = [(i, t, *s) for i, t in enumerate(breaks) for s in [near(t)] if s is not None]
+    both = _asked_there([(replace(t, cutoff=at), (t.between, tuple(
+        s for s in t.outside if s != (a, b)))) for _, t, a, b in some for at in (a, b)], ask)
+    out = list(breaks)
+    for (i, t, a, b), first, last in zip(some, both[::2], both[1::2]):
+        at = a if first.gain > last.gain else max(b, t.cutoff)
+        out[i] = replace(t, cutoff=at, gap=(t.gap[0], at), cutoff_ci=(
+            min(t.cutoff_ci[0], t.gap[0]), max(t.cutoff_ci[1], at)))
+    return out, both
+
+
 def look_again(
     told: Sequence[Test], doubtful: Sequence[Test], ask: Ask, rounds: int = ROUNDS,
     odd: Iterable[Test] = (), opposite: Callable[[Test, Test], bool] = lambda a, b: False,
@@ -351,8 +426,11 @@ def look_again(
         jobs = {(key, rows): _about(of[key], rows) for key, k in known.items()
                 for rows in k.questions() if (key, rows) not in asked}
         asked |= set(jobs)
-        replies = said(ask(list(jobs.values()))) if jobs else ()
-        if not any([known[key].learn(tests, opposite) for (key, _), tests in zip(jobs, replies)]):
+        replies = said(ask(list(jobs.values()))) if jobs else []
+        by_chance, more = takes_nothing(replies, ask)
+        answers += more
+        if not any([known[key].learn([t for t in tests if id(t) not in by_chance], opposite)
+                    for (key, _), tests in zip(jobs, replies)]):
             break
 
     now: dict[int, Test | None] = {}
@@ -365,8 +443,10 @@ def look_again(
             k.breaks = [o for o in k.breaks if o is not t]
             now[id(t)] = None
     kept = [(k, t) for k in known.values() for t in (*k.breaks, *k.spells)]
-    for k, t in kept:
-        now[id(t)] = replace(t, **dict(zip(("between", "outside"), k.rows_for(t))))
+    told_now, more = _since([replace(t, **dict(zip(("between", "outside"), k.rows_for(t))))
+                             for k, t in kept], ask)
+    answers += more
+    now |= {id(t): new for (_, t), new in zip(kept, told_now)}
     now |= {i: None for i in old - now.keys() if any(
         id(t) == i and t.design in AGAIN and t.kind != "pile" for t in told)}
     again = [(t, rows) for t in doubtful
@@ -376,7 +456,16 @@ def look_again(
              if rows != (None, ()) and (id(t) not in old or set(rows[1]) - set(t.outside))]
     for (t, _), a in zip(again, _asked_there(again, ask)):
         now[id(t)] = a
-    return now, [now[id(t)] for _, t in kept if id(t) not in old], answers
+        if a.clear and a.kind == SPELL:  # what the search saw of it is no change of its own
+            now |= {id(o): None for o in known[series_of(t)].spells
+                    if o.label is None and _mostly_in(o, a)}
+    return now, [new for _, t in kept if id(t) not in old for new in [now[id(t)]]
+                 if new is not None], answers
+
+
+def _mostly_in(t: Test, a: Test) -> bool:
+    """Does at least half of the change ``t`` lie within the time of another one?"""
+    return min(t.end, a.end) - max(t.cutoff, a.cutoff) >= 0.5 * (t.end - t.cutoff) - 1e-9
 
 
 def hide_each_other(
@@ -407,7 +496,7 @@ def hide_each_other(
     for _ in range(MOST_SPELLS - 1):
         asked, grows = grows, []
         for k, t in zip(asked, best([(k, chains[k]) for k in asked])):
-            near = [o for o in chains[k] if not _back_between(t, o)]
+            near = [o for o in chains[k] if not _two(t, o, opposite)]
             if t.p_value < 1 and not near:
                 chains[k].append(t)
                 grows.append(k)
@@ -423,10 +512,18 @@ def hide_each_other(
     answers += halved
     chains = {k: parts.get(id(some[0]), some) for k, some in chains.items()}
     chains = {k: some for k, some in chains.items() if len(some) > 1 or some[0] is not first[k]}
-    # the last one was found without the others, and now they are asked for in the same way
-    rest = [(k, i) for k, some in chains.items() for i in range(len(some) - 1)]
-    for (k, i), t in zip(rest, best([(k, chains[k][:i] + chains[k][i + 1:]) for k, i in rest])):
-        chains[k][i] = t if same_spell(t, chains[k][i]) else replace(chains[k][i], p_value=1.0)
+
+    def without_the_rest(some: list[tuple[tuple, int]]) -> None:
+        for (k, i), t in zip(some, best([(k, chains[k][:i] + chains[k][i + 1:]) for k, i in some])):
+            chains[k][i] = t if same_spell(t, chains[k][i]) else replace(
+                chains[k][i], p_value=1.0)
+
+    # the last one was found without the others, and now they are asked for in the same way. If
+    # their ends are clear only now, the last one may have some of the time that was left out for it
+    found = {k: list(some) for k, some in chains.items()}
+    without_the_rest([(k, i) for k, some in chains.items() for i in range(len(some) - 1)])
+    without_the_rest([(k, len(some) - 1) for k, some in chains.items() if all(
+        t.p_value <= LEVEL for t in some) and _time_of(some) != _time_of(found[k])])
     p = np.array([max((t.p_value for t in chains.get(k, ())), default=1.0) for k in first])
     q = benjamini_hochberg(p, np.array([t.design for t in first.values()]))
     out = [replace(t, p_value=float(at), q_value=float(v), level=level, outside=tuple(sorted({
@@ -445,8 +542,8 @@ def two_in_one(
     left out, and the other half shows where a first change ends; without that one the series is
     asked for the second. The two are told instead if each is clear without the other, if the
     series was back in between for as long as the shorter one lasted, and if nothing sets that time
-    apart from the time around them both. Returns id of the long one -> its parts, and all answers
-    on the way there."""
+    apart from the time around them both. Or they are a rush and the dip right after it. Returns id
+    of the long one -> its parts, and all answers on the way there."""
     answers: list[Test] = []
 
     def reply(asked: list[tuple[Test, tuple[Stretch, ...]]], place: list[Stretch] | None = None
@@ -474,14 +571,18 @@ def two_in_one(
     one = [(t, a) for (t, _), a in zip(halves, reply(halves)) if inside(t, a)]
     one += [(t, replace(t, end=s[0])) for t in spells for s in holes(t)[:1]]
     two = [(t, a, b) for (t, a), b in zip(one, reply([(t, _time_of([a])) for t, a in one]))
-           if inside(t, b) and _back_between(a, b)]
+           if inside(t, b) and _two(a, b, opposite)]
     two = [(t, *sorted((again, b), key=lambda o: o.cutoff)) for (t, a, b), again in zip(
         two, reply([(t, _time_of([b])) for t, _, b in two]))
-        if same_spell(a, again) and again.clear and b.clear and not opposite(again, b)]
-    usual = reply([(t, _time_of([a, b])) for t, a, b in two], [(a.end, b.cutoff) for _, a, b in two])
+        if same_spell(a, again) and again.clear and b.clear and opposite(again, b) != _back_between(
+            again, b)]
+    apart = [(t, a, b) for t, a, b in two if _back_between(a, b)]
+    usual = {id(a): o for (_, a, _), o in zip(apart, reply(
+        [(t, _time_of([a, b])) for t, a, b in apart], [(a.end, b.cutoff) for _, a, b in apart]))}
     out: dict[int, list[Test]] = {}
-    for (t, a, b), between in zip(two, usual):
-        if not between.p_value <= LEVEL or opposite(between, a):
+    for t, a, b in two:
+        between = usual.get(id(a))
+        if between is None or not between.p_value <= LEVEL or opposite(between, a):
             out.setdefault(id(t), [replace(x, outside=tuple(sorted({
                 *(s for s in t.outside if s not in holes(t)), *_time_of([y])})))
                 for x, y in ((a, b), (b, a))])

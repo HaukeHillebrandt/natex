@@ -112,6 +112,10 @@ class BreakTest:
         return replace(change(self), pair=None if self.pair is None else tuple(
             change(t) for t in self.pair))
     end: float = float("inf")  # first x value after a spell; a jump and a bend last
+    # the lasting change next to a spell that describes the data best together with it, and the
+    # gain of the best spell without one
+    beside: float = float("inf")
+    lone: float = float("-inf")
 
 
 @dataclass(frozen=True)

@@ -293,12 +293,14 @@ def test_three_breaks_are_three_findings(seed):
 
 
 def test_what_came_back_to_the_old_level_is_one_story():
-    """Up, down by as much, and up again: something that ended, and later something that did not."""
+    """Up, down by as much, and up again: something that ended and something that did not. Which of
+    the two rises lasts is a matter of words."""
     df = monthly(np.random.default_rng(1), (30, 4.0), (60, -4.0), (90, 4.0))
     out = sweep(df, rng=np.random.default_rng(0))
-    assert sorted(f.headline for f in out.findings) == [
-        "A jump in sales in Jul 2017", "A temporary rise in sales from Jul 2012 to Dec 2014"]
-    assert all(2.5 < f.effect.estimate < 5.5 for f in out.findings)
+    assert sorted(f.headline for f in out.findings) in (
+        ["A jump in sales in Jul 2017", "A temporary rise in sales from Jul 2012 to Dec 2014"],
+        ["A jump in sales in Jul 2012", "A temporary drop in sales from Jan 2015 to Jun 2017"])
+    assert all(2.5 < abs(f.effect.estimate) < 5.5 for f in out.findings)
 
 
 def test_a_rule_does_not_hide_what_happens_at_another_age():
@@ -362,14 +364,16 @@ def test_a_part_of_a_group_may_break_once_more():
 
 
 def test_one_break_is_one_finding():
-    more = 0
+    """Chance adds one now and then, and never more than a weak one."""
+    more = []
     for seed in range(8):
         rng = np.random.default_rng(50 + seed)
         out = sweep(monthly(rng, (60, 3.0)), rng=np.random.default_rng(0))
-        near = [f for f in out.findings if abs(f.test.cutoff - 2015) <= 0.35]
-        assert len(near) <= 1
-        more += len(out.findings) - len(near)
-    assert more <= 1
+        mine = [f for f in out.findings if f.test.kind == "jump" and abs(
+            f.test.cutoff - 2015) <= 0.35]
+        assert len(mine) <= 1
+        more += [f.grade for f in out.findings if f not in mine]
+    assert more in ([], ["weak"])
 
 
 # ---------------------------------------------------------------------------------------

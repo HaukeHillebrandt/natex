@@ -186,6 +186,8 @@ class Test:
     between: tuple[float, float] | None = None
     outside: tuple[tuple[float, float], ...] = ()  # what happened then ended again: left out
     end: float = float("nan")  # first value after a change that lasts only for a while
+    beside: float = float("nan")  # the lasting change that describes the series together with it
+    lone: float = float("nan")  # the gain of the best one without such a lasting change
     adoption: AdoptionEffect | DoseEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
 
@@ -1199,17 +1201,25 @@ def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
                    cutoff_ci=(float(before[inside[0]]), float(after[inside[-1]])))
 
 
+def _known(x: float) -> float:
+    return x if np.isfinite(x) else float("nan")
+
+
 def _record(job: Job, target: str, t: BreakTest, counts: str = "rows",
             rows: float | None = None, timed: bool = False) -> Test:
     if timed and job.at is not None and t.gap[0] < job.at <= t.gap[1]:
         t = replace(t, cutoff=job.at)  # the date in question, not that of the first row after it
         t = t if job.end is None else replace(t, end=job.end)
+    if t.kind == SPELL and job.end is None:  # what comes next is known to be something else
+        t = replace(t, end=min((a for a, b in job.outside if t.cutoff < a < t.end <= b),
+                               default=t.end))
     return Test(job.design, job.running, target, t.kind, job.group, job.unit, t.cutoff,
                 t.cutoff_ci, t.gap, t.gain, t.p_value, t.p_sharp, t.rho, t.df_smooth, t.n,
                 t.n_left, t.n_right, job.label, t.reason, counts=counts,
                 rows=t.n if rows is None else int(rows), named=_named(job), between=job.between,
                 outside=job.outside, end=float("nan") if t.kind != SPELL else t.end if
-                np.isfinite(t.end) or job.end is None else job.end)
+                np.isfinite(t.end) or job.end is None else job.end, beside=_known(t.beside),
+                lone=_known(t.lone))
 
 
 def _told(job: Job, target: str, t: BreakTest, **kw) -> list[Test]:
@@ -1299,14 +1309,14 @@ def run_job(
         return _exposure_tests(table, job, rng, replicas)
     if job.design == "did":
         out: list[Test] = []
-        g = table[job.group].values
+        g, made = table[job.group].values, ({}, Scanners(job.ends))
         for key in job.targets:
             y = table.along(r.key, key, job.group).values
             independent = table.dependent(r.key, key) is None and all(
                 independent_rows(x, y, places, g) for places in table.units.values())
             result = group_break(x, y, g, rng, replicas=replicas, at=job.ends or job.at,
                                  independent=independent, panel=table.periods(r.key),
-                                 kinds=job.kinds, split=borders(job, *job.places))
+                                 kinds=job.kinds, split=borders(job, *job.places), made=made)
             s = result.series
             used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
                 s.n_treated + s.n_control)

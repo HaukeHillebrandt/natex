@@ -51,7 +51,7 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.local import HeldOut, _wls, halves, left_over, local_fit, summarise_halves
-from natex.sweep.spells import SPELL, Course, Scanners, in_gap, spell_size, steady
+from natex.sweep.spells import SPELL, Course, Scanners, in_gap, of_gap, spell_size, steady
 
 MIN_GROUP = 16  # rows of either side
 SHARED = 10  # periods with rows of both sides. A unit of a panel has one row in each: these will do
@@ -349,11 +349,19 @@ def shared_beside(small: np.ndarray) -> int:
     return int(np.clip(0.08 * small.sum(), BESIDE if small.max(initial=0) <= 1 else 6, 25))
 
 
-def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None,
-                 most: int = 1) -> BreakScanner:
+def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None, most: int = 1,
+                 made: dict[tuple, BreakScanner] | None = None) -> BreakScanner:
+    """``made`` are the scanners of other outcomes: those with the same rows share one."""
     small = np.minimum(s.n_treated, s.n_control)
-    return BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
-                        kinds=kinds, min_side=shared_beside(small), max_df=GAP_DF, at=at, most=most)
+    same = kinds, at, most, *(v.tobytes() for v in (s.center, s.start, s.end, small, s.weights))
+    found = None if made is None else made.get(same)
+    if found is None:
+        found = BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
+                             kinds=kinds, min_side=shared_beside(small), max_df=GAP_DF, at=at,
+                             most=most)
+        if made is not None:
+            made[same] = found
+    return found
 
 
 def held_out_group(
@@ -380,14 +388,15 @@ def group_break(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
     kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499,
     at: float | tuple[float, float] | None = None, independent: bool = False, panel: bool = False,
-    split: tuple[float, ...] = (),
+    split: tuple[float, ...] = (), made: tuple[dict, Scanners] | None = None,
 ) -> GroupBreak:
     """Search every date for a jump or a kink in the gap between group ``g`` and the rest, or for
     a "spell": a gap that is different for a while (:mod:`natex.sweep.spells`).
 
     ``at`` tests one date fixed in advance instead, or both ends of a spell. ``independent`` rows
     (new people every year, not the same firms) show inside each period how uncertain its
-    averages are. ``split``: further dates at which a period has to end.
+    averages are. ``split``: further dates at which a period has to end. ``made`` keeps the
+    scanners for the next outcome.
     """
     t, y, g = (np.asarray(v, dtype=float) for v in (t, y, g))
     s = group_series(t, y, g, split=split or at, panel=panel)
@@ -398,12 +407,13 @@ def group_break(
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
     ends = at if isinstance(at, tuple) else None
     lasting = tuple(k for k in kinds if k != SPELL)
-    scanner = _gap_scanner(s, lasting, None if ends else at, most=2)
+    gaps, spells = made or ({}, Scanners(ends))
+    scanner = _gap_scanner(s, lasting, None if ends else at, 2, gaps)
     tests = scanner.scan(s.difference, rng, replicas=replicas,
                          noise=s.noise if independent else None) if lasting else {}
     if SPELL in kinds:
-        tests[SPELL] = in_gap(s, scanner, Scanners(ends), rng.spawn(1)[0], replicas=replicas,
-                              independent=independent)
+        tests[SPELL] = in_gap(s, scanner, spells, rng.spawn(1)[0], replicas=replicas,
+                              noise=of_gap(s, t, y, g) if independent else None)
     return GroupBreak(s, {k: with_rows(r, s, t, y, g) for k, r in tests.items()})
 
 

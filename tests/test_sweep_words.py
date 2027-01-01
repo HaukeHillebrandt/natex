@@ -969,6 +969,13 @@ def test_a_named_question_that_cannot_be_asked_gets_the_reason():
     assert told(births, targets=["reform"], at=law) == [
         "no answer for share of rows with reform at year = 1990 (a law): it follows a rule along "
         "year and switches at 1985, so it is no outcome"]
+    for years, words in (([1966, 1971, 1979, 1984], "1966 and 1971 and 1979 and 1984"), (
+            [1964, 1967, 1971, 1975, 1979, 1983, 1987], "1964 and 1967 and 1971 and 1975 and 1979 "
+            "and 2 more places")):  # a strike that comes and goes: every end is named, or counted
+        table = births.assign(strike=np.searchsorted(years, births["year"], side="right") % 2)
+        assert told(table, targets=["strike"], at=law) == [
+            "no answer for share of rows with strike at year = 1990 (a law): it follows a rule "
+            f"along year and switches at {words}, so it is no outcome"]
     assert told(births, ["arrivals"], at=law) == [
         "no answer for the number of rows at year = 1990 (a law): every row is one step of one "
         "series, so there is nothing to count"]

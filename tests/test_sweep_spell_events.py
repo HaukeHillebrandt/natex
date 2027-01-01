@@ -1,5 +1,6 @@
 """Changes that end again in whole sweeps: found blind, named by people, and never told as lasting."""
 
+import importlib
 import json
 from dataclasses import replace
 from tempfile import mkdtemp
@@ -11,6 +12,7 @@ import pytest
 from natex.data.parse import dates_to_decimal_years, read_value
 from natex.sweep.again import (
     CLEARER,
+    _since,
     back_after_all,
     best_story,
     ended_again,
@@ -18,12 +20,19 @@ from natex.sweep.again import (
     look_again,
     series_of,
     strays,
+    takes_nothing,
+    without_odd_periods,
 )
 from natex.sweep.columns import build_table
-from natex.sweep.designs import Job, _series, failed_tests, plan
+from natex.sweep.designs import Job, _series, failed_tests, plan, run_job
 from natex.sweep.figures import lead_figure
 from natex.sweep.runner import sweep
-from natex.sweep.spell_events import both_ends, named_stretch, same_spell
+from natex.sweep.spell_events import (
+    both_ends,
+    named_stretch,
+    same_spell,
+    without_the_others,
+)
 
 LOCKDOWN = ("2020-03-16", "2020-05-31")
 REPORTED = ("strong", "moderate")
@@ -191,6 +200,38 @@ def test_one_long_change_is_no_two_and_two_short_ones_are_no_long_one(times, see
     assert all(abs(a - b) <= 1 for one, two in zip(got, times) for a, b in zip(one, two))
 
 
+@pytest.mark.parametrize("months, first, seed, told", [
+    (3, 7, 0, "rise"), (2, 9, 1, "rise"), (4, -6, 2, "drop")])
+def test_a_rush_and_the_dip_right_after_it_are_one_story(months, first, seed, told):
+    """Cars that are bought before a tax rises are not bought after it. Nothing lasts, and neither
+    of the two is the whole story. The same with a strike and the work that is done after it."""
+    y = np.random.default_rng(seed).normal(50, 1, 96)
+    y[60 - months: 60] += first
+    y[60: 60 + months] -= first
+    f, = _told(_swept(pd.DataFrame({
+        "month": pd.date_range("2012-01-01", periods=96, freq="MS"), "sold": y}), "its"))
+    start, last = (pd.Timestamp("2017-01-01") + pd.DateOffset(months=k) for k in (-months, -1))
+    other = {"rise": "drop", "drop": "rise"}[told]
+    assert f.headline == (f"A temporary {told} in sold from {start:%b %Y} to {last:%b %Y}")
+    assert f.also[0].startswith(f"A temporary {other} in sold from Jan 2017 to ")
+    assert f.also[0].endswith(", right after it: some of it may only have moved in time")
+    assert abs(f.effect.estimate - first) < 1.5 and f.grade == "moderate"
+
+
+def test_a_change_ends_where_another_one_begins():
+    """The time of the other one is left out. That the level is back behind it does not mean that
+    the first one lasted until then."""
+    y = np.random.default_rng(1).normal(50, 1, 96)
+    y[40:44] += 8
+    y[44:48] -= 8
+    month = pd.date_range("2012-01-01", periods=96, freq="MS")
+    a, b, c = dates_to_decimal_years(pd.Series(month[[40, 44, 48]]))
+    t, = run_job(build_table(pd.DataFrame({"month": month, "sold": y})), Job(
+        "its", "month", ("sold",), outside=((b, c),), only=("spell",)), np.random.default_rng(0))
+    assert (t.cutoff, t.end) == (pytest.approx(a, abs=1e-6), pytest.approx(b, abs=1e-6))
+    assert t.p_value <= 0.05
+
+
 def test_three_months_with_more_rows():
     rng = np.random.default_rng(4)
     rate = np.full(96, 25.0)
@@ -211,6 +252,22 @@ def test_a_second_lockdown():
         assert f.effect.ci[0] < size < f.effect.ci[1]
 
 
+@pytest.mark.parametrize("later, size, since", [(4, 4, "May 2015"), (-4, -4, "May 2016")])
+def test_a_new_level_begins_with_what_is_left_out_next_to_it_or_after_it(later, size, since):
+    """Higher still in its first year, or a rush before a lower level: the first one came with the
+    time that is left out and the second one after it."""
+    rng, t = np.random.default_rng(2), np.arange(96)
+    df = pd.DataFrame({
+        "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
+        "level": rng.normal(50, 1, 96) + 8 * ((t >= 40) & (t < 52)) + later * (t >= 52)})
+    told = {f.test.kind: f for f in _swept(df, "its").findings}
+    assert told["spell"].headline == "A temporary rise in level from May 2015 to Apr 2016"
+    f = told["jump"]
+    assert f.headline.endswith(f" in level in {since}") and f.effect.ci[0] < size < f.effect.ci[1]
+    assert f.sentence.endswith("The values from May 2015 to Apr 2016 are left out: what was "
+                               "different then ended again.")
+
+
 def test_one_month_that_stands_out_does_not_hide_what_lasts():
     """Registrations double when a rule is announced, and in the month of its deadline there are
     eight times as many. The other months say how much a month can vary. What lasts is another
@@ -226,6 +283,21 @@ def test_one_month_that_stands_out_does_not_hide_what_lasts():
     assert f.sentence.endswith("The values in Apr 2006 are left out: what was different then "
                                "ended again.")
     assert 350 < f.effect.levels[1] < 600
+
+
+def test_a_column_that_follows_has_one_odd_month_of_its_own():
+    """It changes where another column does, and what it changes by is measured without the month
+    that stood out long before."""
+    rng, t = np.random.default_rng(1), np.arange(96)
+    df = pd.DataFrame({
+        "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
+        "price": rng.normal(size=96) + 6 * (t >= 60),
+        "demand": rng.normal(size=96) + 1.6 * (t >= 60) + 15 * (t == 30)})
+    result = _swept(df)
+    follows = result.tests[(result.tests.stage == "linked") & (result.tests.target == "demand")]
+    assert follows.p_value.min() < 0.05
+    f, = _told(result)
+    assert f.headline.startswith("A jump in price") and "demand" in " ".join(f.also)
 
 
 def test_more_rows_from_a_month_on_and_a_rush_in_between():
@@ -299,18 +371,36 @@ def _answer(kind, cutoff, end=np.nan, *, gain=30.0, p=1e-4, target="cost"):
     t = failed_tests(Job("its", "date", (target,)), "")[0]
     return replace(t, kind=kind, cutoff=cutoff, end=end, gain=gain, p_value=p, q_value=p,
                    cutoff_ci=(cutoff - 0.04, cutoff + 0.04), gap=(cutoff - 0.04, cutoff),
-                   reason=None)
+                   reason=None, lone=gain if kind == "spell" else np.nan)
 
 
-@pytest.mark.parametrize("gain, ended", [(37.0, True), (35.0, False)])
-def test_a_change_is_told_as_what_describes_it_better_by_far(gain, ended):
+@pytest.mark.parametrize("gain, lone, at, ended", [
+    (37.0, 37.0, 2020.2, True), (35.0, 35.0, 2020.2, False), (37.0, 37.0, 2020.4, True),
+    (60.0, 35.0, 2020.4, False), (37.0, 37.0, 2016.0, False)])
+def test_a_change_is_told_as_what_describes_it_better_by_far(gain, lone, at, ended):
     """A level that falls back along a curve is no clear temporary change, as a curve can do that.
-    The jump on the way up was clear, and so it was told as one that lasts."""
-    jump, brief = _answer("jump", 2020.2), _answer("spell", 2020.2, 2020.4, gain=gain, p=0.12)
+    The jump on the way up was clear, and so it was told as one that lasts. But what describes the
+    series better only together with a change that lasts, or is about another time, has to be clear
+    by itself."""
+    jump = _answer("jump", at)
+    brief = replace(_answer("spell", 2020.2, 2020.4, gain=gain, p=0.12), lone=lone)
     other = replace(_answer("spell", 2015.0, 2015.2, target="minutes", p=0.5), q_value=0.9)
     got = back_after_all([jump, brief, other])
     assert got[0] == jump and got[2] == other  # nothing lasting is known about the other series
     assert got[1].p_value == (jump.p_value if ended else 0.12) and got[1].clear is ended
+
+
+@pytest.mark.parametrize("beside, better", [(2020.2, False), (np.nan, True), (2016.0, True)])
+def test_a_named_change_may_be_a_part_of_what_fits_better(beside, better, monkeypatch):
+    """A rush years ago and the new level from the day of the law on describe the series better than
+    the new level alone. That does not speak against the law."""
+    law = replace(_answer("jump", 2020.2, gain=20), named=2020.2)
+    rush = replace(_answer("spell", 2018.0, 2018.3, gain=45), beside=beside)
+    runner = importlib.import_module("natex.sweep.runner")
+    monkeypatch.setattr(runner, "run_job", lambda *a, **k: [law, rush])
+    title, sentence = runner._named_place(
+        build_table(_visits(n=300)), law, "the law", np.random.default_rng(0))
+    assert ("fits better" in title) is better and ("better" in sentence) is better
 
 
 BRIEF = _answer("spell", 2020.2, 2020.4)
@@ -352,6 +442,84 @@ def test_what_lasts_is_asked_for_without_the_time_of_what_ended():
     assert len(asked) == 2
 
 
+def _level(since, *, first=0.0, p_first=1e-4, kind="jump"):
+    """A new level from ``since`` on, and its two first months, which are a little higher."""
+    return [_answer(kind, since, gain=20), replace(
+        _answer("spell", since, since + 2 / 12, gain=40, p=p_first), q_value=0.5,
+        gap=(since - 1 / 12, since))]
+
+
+@pytest.mark.parametrize("at, without, there, kept", [
+    (2020.0, 2020 + 2 / 12, 1e-4, True),  # the same change is there without these months
+    (2018.0, 2018.0, 1e-4, True),  # and so is one at another time
+    (2020.0, 2020 + 2 / 12, 0.3, False)])  # these months were all there was
+def test_the_first_months_of_a_new_level_may_be_higher_by_chance(at, without, there, kept):
+    jump, first = _level(2020.0, p_first=0.3)
+    jump, asked = replace(jump, cutoff=at), []
+
+    def ask(jobs):
+        asked.extend(jobs)
+        return [[_answer("jump", j.at, p=there), _answer("kink", j.at, p=1e-9)] for j in jobs]
+
+    found, answers = takes_nothing([[jump, first]], ask)
+    assert found == ({id(first)} if kept else set()) and len(answers) == 1
+    assert [(j.at, j.outside) for j in asked] == [(without, ((first.cutoff, first.end),))]
+
+
+def test_one_odd_month_never_stays():
+    jump, first = _level(2020.0, p_first=0.3)
+    month = replace(first, end=2020 + 1 / 12)
+    assert takes_nothing([[jump, month]], lambda jobs: []) == (set(), [])
+    clear = replace(first, q_value=0.01)  # neither does what is clear
+    assert takes_nothing([[jump, clear]], lambda jobs: []) == (set(), [])
+
+
+@pytest.mark.parametrize("gains, since", [((12, 9), 2020.2), ((9, 12), 2020.4),
+                                          ((np.nan, 12), 2020.4)])
+def test_which_end_of_the_time_that_is_left_out_a_lasting_change_has(gains, since):
+    """The one that describes all values better."""
+    other, near = (2016.0, 2016.5), (2020.2, 2020.4)
+    t = replace(_answer("jump", 2020.4, gain=20), gap=(2020.19, 2020.4), outside=(other, near),
+                cutoff_ci=(2020.1, 2020.5))
+    asked = []
+
+    def ask(jobs):
+        asked.extend(jobs)
+        return [[_answer("jump", j.at, gain=g)] for j, g in zip(jobs, gains, strict=True)]
+
+    (new,), answers = _since([t], ask)
+    assert (new.cutoff, new.gap, new.cutoff_ci) == (since, (2020.19, since), (2020.1, 2020.5))
+    assert [(j.at, j.outside) for j in asked] == [(2020.2, (other,)), (2020.4, (other,))]
+    assert len(answers) == 2
+
+
+def test_a_change_at_another_time_keeps_its_date():
+    near = ((2020.2, 2020.4),)
+    far = replace(_answer("jump", 2018.0), gap=(2017.99, 2018.0), outside=near)
+    later = replace(_answer("jump", 2021.0), gap=(2020.99, 2021.0), outside=near)
+    law = replace(_answer("jump", 2020.4), gap=(2020.19, 2020.4), outside=near, label="a law")
+    same = [far, later, law, _answer("spell", 2020.4, 2020.6)]
+    assert _since(same, lambda jobs: [[] for _ in jobs]) == (same, [])
+
+
+def test_what_a_column_does_elsewhere_says_nothing_about_what_it_does_here():
+    """Another column changed in 2020. This one does as well, and has an odd month in 2017."""
+    follows = replace(_answer("jump", 2020.0, gain=5), label="price")
+    month = replace(_answer("spell", 2017.0, 2017 + 1 / 12, gain=40, p=0.4), q_value=0.5,
+                    gap=(2017 - 1 / 12, 2017.0))
+    asked = []
+
+    def ask(jobs):
+        asked.extend(jobs)
+        return [[_answer("jump", j.at, gain=25)] for j in jobs]
+
+    new, = without_odd_periods([follows], [month], ask)
+    assert new.gain == 25 and [(j.at, j.outside, j.label) for j in asked] == [
+        (2020.0, ((month.cutoff, month.end),), "price")]
+    small = replace(month, gain=6)
+    assert without_odd_periods([follows], [small], ask) == [follows] and len(asked) == 1
+
+
 def test_every_series_with_a_temporary_change_is_asked_once_more():
     b, odd = replace(BRIEF, target="minutes"), _answer("spell", 2020.2, 2020.3, target="age", p=0.6)
     told, new, asked = _searched([BRIEF, _answer("spell", 2018.0, 2018.1), b], odd=[odd])
@@ -375,6 +543,15 @@ def test_what_is_left_of_a_temporary_change_is_no_second_one():
     assert _searched([BRIEF], [jump, flank])[1] == []
     unclear = replace(alone, p_value=0.3, q_value=0.3, gain=1.0)
     assert [t.kind for t in _searched([BRIEF], [jump, unclear])[1]] == ["jump"]
+
+
+def test_what_goes_the_other_way_right_after_it_is_a_second_one():
+    """It cannot be what is left of the first one."""
+    dip, within = _answer("spell", 2020.4, 2020.5), _answer("spell", 2020.3, 2020.5)
+    for t, opposite, told in ((dip, True, True), (dip, False, False), (within, True, False)):
+        old, new, _ = _searched([BRIEF], [t], opposite=opposite)
+        assert [(n.cutoff, n.end) for n in new] == [(t.cutoff, t.end)] * told
+        assert [(o.cutoff, o.end) for o in old] == [SHARED]
 
 
 def test_the_time_between_two_lockdowns_is_no_drop():
@@ -402,16 +579,17 @@ def test_what_seemed_to_last_is_gone_if_it_does_not_show_without_what_ended():
 
 
 def test_a_temporary_change_that_is_not_clear_must_describe_the_series_better_by_far():
-    """One month that stands out, where nobody knows how much a month can vary."""
+    """A fortnight that stands out, where nobody knows how much a fortnight can vary."""
     jump = _answer("jump", 2020.2, gain=20)
     for more, gone in ((CLEARER - 1, set()), (CLEARER + 1, {0})):
-        odd = _answer("spell", 2020.2, 2020.28, gain=20 + more, p=1.0)
+        odd = _answer("spell", 2020.2, 2020.24, gain=20 + more, p=1.0)
         assert ended_again([jump], [odd]) == gone
         assert list(strays([jump], [odd]).values()) == [odd] * len(gone)
         # it is no event: its time is left out, without a word, and the search goes on
-        _, new, asked = _searched([_answer("jump", 2016.0, gain=90)], [jump, odd], [jump])
-        assert [t.outside for t in new] == [((2020.2, 2020.28),) if gone else ()]
-        assert [t.kind for t in new] == ["jump"]
+        _, (new,), asked = _searched([_answer("jump", 2016.0, gain=90)], [jump, odd], [jump], [],
+                                     [jump])
+        assert new.outside == (((2020.2, 2020.24),) if gone else ())
+        assert (new.kind, new.cutoff) == ("jump", 2020.24 if gone else 2020.2)
     # a longer stretch has two ends, and each of them is a break if it is one
     long = replace(odd, end=2020.6)
     assert ended_again([jump], [long]) == set() and strays([jump], [long]) == {}
@@ -460,6 +638,61 @@ def test_a_stretch_that_somebody_names():
     # the same as text, as the command line and the plans of tables hand it on
     again = _swept(df, "its", at=[("date", "..".join(LOCKDOWN), "first lockdown")], search=False)
     assert [g.sentence for g in _told(again)] == [f.sentence]
+
+
+def test_two_stretches_that_somebody_names():
+    """Each of them is asked without the time of the other one, which is known as well."""
+    at = [("date", LOCKDOWN, "first"), ("date", ("2021-01-10", "2021-03-10"), "second")]
+    out = _swept(_twice(3, 9, 4), "its", at=at)
+    a, b = sorted(_told(out), key=lambda f: f.test.cutoff)
+    for f, other, name in ((a, b, "first"), (b, a, "second")):
+        assert f.test.outside == ((other.test.cutoff, other.test.end),)
+        assert " are left out: that time may have been different too. " in f.sentence
+        assert f.sentence.endswith(f"That is the time named in advance: {name}.")
+
+
+def test_a_stretch_next_to_one_that_nobody_named():
+    """The other one is larger. It hid the one that was asked for, and is told as well."""
+    out = _swept(_twice(3, 9, 4), "its", at=[("date", ("2021-01-10", "2021-03-10"), "second")])
+    a, b = sorted(_told(out), key=lambda f: f.test.cutoff)
+    assert a.headline.endswith(" from 2020-03-16 to 2020-05-31") and a.test.label is None
+    assert b.headline.endswith(" from 2021-01-10 to 2021-03-10") and b.test.label == "second"
+    assert b.sentence.endswith("That is the time named in advance: second.")
+
+
+def test_a_law_next_to_something_that_nobody_named():
+    df = _visits(rush=1.6, wait=9.0, later=4.0)
+    last, brief = sorted(_told(_swept(df, "its", at=[("date", "2019-01-01", "a law")])),
+                         key=lambda f: f.test.kind)
+    assert last.test.kind == "jump" and last.test.label == "a law"
+    assert last.test.outside == ((brief.test.cutoff, brief.test.end),)
+    assert last.sentence.endswith("are left out: what was different then ended again. That is the "
+                                  "point named in advance: a law.")
+
+
+def test_stretches_that_are_known_in_advance_are_asked_without_each_other():
+    job = Job("its", "date", ("cost",))
+    a, b = (replace(job, at=x, end=y, label=n) for x, y, n in ((2018, 2018.5, "a"), (2020, 2021, "b")))
+    a2, over = replace(a, at=2019, end=2019.5), replace(b, at=2020.5, end=2022)
+    law = replace(job, at=2019, label="a law")
+    assert [j.outside for j in without_the_others([a, b, law, a2])] == [
+        ((2019, 2019.5), (2020, 2021)), ((2018, 2018.5), (2019, 2019.5)), (),
+        ((2018, 2018.5), (2020, 2021))]
+    assert [j.outside for j in without_the_others([a, b, a2], alike=True)] == [
+        ((2019, 2019.5),), (), ((2018, 2018.5),)]
+    assert [j.outside for j in without_the_others([b, over, replace(a, running="day")])] == [()] * 3
+
+
+def test_a_column_that_applies_twice():
+    df = _twice(3, 9, 4)
+    day = pd.to_datetime(df.date)
+    df["lockdown"] = day.between(*LOCKDOWN) | day.between("2021-01-10", "2021-03-10")
+    told = [f for f in _told(_swept(df, "its")) if f.test.target in ("minutes", "cost")]
+    a, b = sorted(told, key=lambda f: f.test.cutoff)
+    assert a.test.outside == ((b.test.cutoff, b.test.end),)
+    assert b.test.outside == ((a.test.cutoff, a.test.end),)
+    words = " That is exactly one of the times when lockdown applies."
+    assert all(f.sentence.endswith(words) for f in told)
 
 
 def test_a_named_day_after_which_it_ended_again():
@@ -539,6 +772,23 @@ def test_a_named_stretch_that_cannot_be_asked_says_why():
 # ---------------------------------------------------------------------------------------
 # what is written down, and odd tables
 # ---------------------------------------------------------------------------------------
+
+
+def test_the_time_that_is_left_out_is_marked_in_the_figure(monkeypatch, tmp_path):
+    """And no dot is an average of values from both sides of it."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    at = [("date", LOCKDOWN, "first"), ("date", ("2021-01-10", "2021-03-10"), "second")]
+    out = _swept(_twice(3, 9, 4), "its", at=at, search=False)
+    kept = []
+    monkeypatch.setattr(plt, "close", kept.append)
+    for f in _told(out):
+        lead_figure(out.table, f, tmp_path)
+        ax, ((first, end),) = kept[-1].axes[0], f.test.outside
+        note, = [t for t in ax.texts if t.get_text() == "left out"]
+        assert first < note.xy[0] < end
+        dots = np.concatenate([c.get_offsets()[:, 0] for c in ax.collections if c.get_offsets(
+            ).size])
+        assert dots.size > 40 and not ((dots >= first) & (dots < end)).any()
 
 
 def test_the_end_is_in_the_files(everywhere, tmp_path):
@@ -625,6 +875,9 @@ ALL_OF_IT = Job("its", "date", ("cost",), only=("spell",))
     ({A: (1e-5, 0.03), B: (1e-4, 0.04)}, {A: (B,), B: (A,)}),
     ({A: (1e-5, 0.03, 0.08), B: (1e-5, 0.07, 0.3), C: (1e-4, 0.2, 0.4)},
      {A: (B, C), B: (A, C), C: (A, B)}),
+    # the second one is clear while the third one still hides the first one
+    ({A: (1e-5, 0.12, 0.5), B: (1e-5, 0.03, 0.6), C: (1e-4, 0.3, 0.7)},
+     {A: (B, C), B: (A, C), C: (A, B)}),
     # no third one, and no second one
     ({A: (1e-5, 1e-3, 0.03), B: (1e-5, 1e-3, 0.04), C: (0.2, 0.3, 0.4)}, {A: (B,), B: (A,)}),
     ({A: (0.02, 0.03), B: (0.2, 0.3)}, {}),
@@ -641,6 +894,31 @@ def test_temporary_changes_that_hide_each_other(events, told):
     assert hide_each_other([first], {series_of(first)}, ask, lambda *_: False) == ([], [])
 
 
+def test_a_rush_that_hides_the_dip_right_after_it():
+    dip = (A[1], A[1] + 0.2)
+    ask = _Series({A: (1e-5, 0.03), dip: (1e-4, 0.04)})
+    first, = ask([ALL_OF_IT])[0]
+    for opposite in (True, False):
+        found, _ = hide_each_other([first], set(), ask, lambda *_, yes=opposite: yes)
+        assert {(t.cutoff, t.end) for t in found} == ({A, dip} if opposite else set())
+
+
+def test_the_last_of_them_is_asked_again_once_the_ends_of_the_others_are_known():
+    """The first one seemed to last two months longer. That time was taken from the second one."""
+    wide, asked = (2012.0, 2012.4), []
+
+    def ask(jobs):
+        asked.extend(j.outside for j in jobs)
+        at = {(): (wide, 0.03), (wide,): (C, 1e-5), (C,): (A, 1e-5), (A,): (C, 1e-4),
+              (wide, C): (B, 1.0), (A, C): (B, 1.0)}
+        return [[replace(_answer("spell", *at[j.outside][0], p=at[j.outside][1]),
+                         outside=j.outside, q_value=0.5)] for j in jobs]
+
+    told, _ = hide_each_other(ask([ALL_OF_IT])[0], set(), ask, lambda *_: False)
+    assert {(t.cutoff, t.end): t.outside for t in told} == {A: (C,), C: (A,)}
+    assert {t.p_value for t in told} == {1e-4} and asked[-1] == (A,)
+
+
 def test_one_of_two_that_is_not_clear_without_the_other_one():
     ask = _Series({A: (0.2, 0.01), B: (1e-5, 0.02)})
     told, answers = hide_each_other(ask([ALL_OF_IT])[0], set(), ask, lambda *_: False)
@@ -654,6 +932,23 @@ def test_every_series_counts_in_the_search_for_what_is_hidden():
     told, answers = hide_each_other([*first, *others], set(), ask, lambda *_: False)
     assert not told and [round(t.q_value, 6) for t in answers[-2:]] == [0.1, 0.1]
     assert ask.asked == [(), (A,), (A, B), (B,)]  # and of those only one is asked for more
+
+
+def test_what_the_search_saw_of_a_named_stretch_is_no_change_of_its_own():
+    """It was hidden by a larger change, and is clear without the time of that one."""
+    large, part = _answer("spell", 2016.0, 2016.5), _answer("spell", 2020.3, 2020.5)
+    named = replace(_answer("spell", 2020.2, 2020.6, p=0.3), label="a strike", named=2020.2)
+
+    def ask(jobs):
+        return [[replace(named, p_value=p, q_value=p, outside=j.outside)] if j.label else
+                [replace(t, outside=j.outside) for t in found if (t.cutoff, t.end) not in j.outside]
+                for j in jobs]
+
+    for p, longer in ((1e-4, False), (0.2, False), (1e-4, True)):
+        found = [replace(part, cutoff=2019.5, end=2021.5) if longer else part]
+        now, new, _ = look_again([large], [named], ask)
+        assert now[id(named)].outside[0] == (2016.0, 2016.5) and now[id(named)].p_value == p
+        assert new == [] if p < 0.05 and not longer else [t.kind for t in new] == ["spell"]
 
 
 def test_the_usual_level_between_two_changes_that_hide_each_other():

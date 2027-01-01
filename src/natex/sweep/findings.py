@@ -1061,7 +1061,7 @@ def examine(
     if test.clear and test.design in ("its", "did"):
         _same_number(table, found, rng.spawn(1)[0])
     found.effect = _on_a_scale(table, found)
-    found.sentence += _left_aside(table, test)
+    found.sentence += _left_aside(table, test, rule)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
@@ -1070,12 +1070,15 @@ def examine(
     return found
 
 
-def _left_aside(table: ColumnTable, t: Test) -> str:
+def _left_aside(table: ColumnTable, t: Test, rule: bool) -> str:
     """Which rows say nothing about a change, because something else happened to this series."""
     r, rows, said = table[t.running], table.rows_are, ""
     usual = [q for q in t.outside if t.cutoff < q[0] < t.end]  # between two lockdowns
+    # of two stretches that are known in advance nobody has to look at the other one
+    known = t.kind == SPELL and (rule or np.isfinite(t.named))
     for some, why in ((usual, "the level was as usual then"), (
-            [q for q in t.outside if q not in usual], "what was different then ended again")):
+            [q for q in t.outside if q not in usual], "that time may have been different too"
+            if known else "what was different then ended again")):
         if some:
             what = "The values" if t.target in table else capitalized(rows)
             when = " and ".join(during(r, *q, t.counts == "periods") for q in some)
@@ -1432,13 +1435,16 @@ def switch_words(table: ColumnTable, f: Finding) -> str:
 
 def while_words(table: ColumnTable, t: Test, rule: tuple[str, ...]) -> str:
     """That a spell is as long as something that a column of the table says."""
-    x, inside = table[t.running].values, []
+    x, inside, times = table[t.running].values, [], "as long as"
     for v in map(table.__getitem__, rule[:3]):
-        y = v.values[(x >= t.cutoff) & (x < t.end) & np.isfinite(v.values)]
+        here = (x >= t.cutoff) & (x < t.end) & np.isfinite(v.values)
+        y = v.values[here]
+        if np.isin(v.values[~here], y).any():
+            times = "one of the times when"
         of = "is different" if v.kind != "binary" else "applies" if y.mean() > 0.5 else (
             "does not apply")
         inside.append(f"{v.key} {of}")
-    return f"That is exactly as long as {' and '.join(inside)}."
+    return f"That is exactly {times} {' and '.join(inside)}."
 
 
 def _jump(e: Effect, told: Told | None = None) -> str:

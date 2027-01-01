@@ -1,6 +1,7 @@
 """Changes that last only for a while: both ends, what looks like one, and how large they are."""
 
 import re
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -13,6 +14,7 @@ from natex.sweep.columns import build_table
 from natex.sweep.designs import ROWS, Job, failed_tests, plan, run_job
 from natex.sweep.did import apart, gap_effect, group_series, movers
 from natex.sweep.findings import examine, grade_of
+from natex.sweep.spell_findings import _held_fixed
 from natex.sweep.spells import (
     LONGEST,
     Course,
@@ -111,6 +113,28 @@ def test_other_shapes_are_no_spell(shape):
     assert wrong <= 3
 
 
+@pytest.mark.parametrize(("first", "new"), [(60, 30), (40, 40), (34, 40)])
+def test_a_rush_and_a_new_level(first, new):
+    """Six periods from ``first`` on are different, and from ``new`` on another level holds: far
+    from each other, from the same day on, and as soon as the rush is over."""
+    rng, t, scan = np.random.default_rng(9), np.arange(96), _scanner(96)
+    y = rng.normal(size=96) + 4 * _during(96, first, 6) + (-3 if new > first else 3) * (t >= new)
+    found = scan.scan(y, rng)
+    assert found.p_value <= 0.01 and abs(found.cutoff - first) <= 1 and (
+        abs(found.end - first - 6) <= 1)
+
+
+@pytest.mark.parametrize("second", [44, 60, 82])
+def test_two_changes_that_stay_are_no_spell(second):
+    """The level between them is another one only for a while, but it never comes back."""
+    scan, wrong, t = _scanner(96), 0, np.arange(96)
+    for seed in range(20):
+        rng = np.random.default_rng([seed, second])
+        y = rng.normal(size=96) + 4.0 * (t >= 36) + 4.0 * (t >= second)
+        wrong += scan.scan(y, rng, replicas=199).p_value <= 0.05
+    assert wrong <= 3
+
+
 @pytest.mark.parametrize("noise", ["normal", "heavy", "skewed", "sticky", "walk"])
 def test_noise_is_seldom_a_spell(noise):
     scan, wrong = _scanner(60), 0
@@ -195,6 +219,45 @@ def test_ends_that_were_fixed_before():
     assert "before it and after it" in _scanner(60, ends=(1, 5)).reason
 
 
+def test_a_stretch_that_somebody_named_may_be_long():
+    """A programme ran for 24 of 60 months. Its two ends are no pair of lasting changes that
+    describes the series as well: they are the programme."""
+    rng = np.random.default_rng(5)
+    y = rng.normal(size=60) + 2.5 * _during(60, 18, 24)
+    assert _scanner(60, ends=(18, 42)).scan(y, rng).p_value <= 0.01
+
+
+@pytest.mark.parametrize("periods, middle", [(120, 0.0), (120, 0.5), (60, 0.5)])
+def test_two_lasting_changes_are_no_temporary_one(periods, middle):
+    """Up, and up again a little later. In the middle of a period as well: a temporary change may
+    begin there, so what it is compared with must be able to do the same."""
+    rng, t = np.random.default_rng(2), np.arange(periods)
+    first, second = periods * 4 // 9, periods * 5 // 9
+    y = rng.normal(size=periods) + 14 * sum(
+        (t > at) + (1 - middle) * (t == at) for at in (first, second))
+    got = _scanner(periods).scan(y, rng)
+    assert got.p_value == 1 and got.gain <= 0
+
+
+def test_a_temporary_change_next_to_one_that_lasts():
+    """What the better description needs is told: others must not take it for a contradiction."""
+    rng = np.random.default_rng(3)
+    y = rng.normal(size=120) + 6 * _during(120, 30, 12)
+    alone, both = (_scanner(120).scan(v, rng) for v in (y, y - 6 * (np.arange(120) >= 70)))
+    assert (alone.cutoff, alone.end) == (both.cutoff, both.end) == (30, 42)
+    assert alone.beside == np.inf and alone.lone == alone.gain
+    assert both.beside == 70 and both.lone < both.gain - 20
+    assert alone.p_value <= 0.01 and both.p_value <= 0.01
+
+
+def test_a_dozen_periods_hold_one_change():
+    """Where the level rises, its first two values are a little higher still. That is no rise for
+    two years on top of another one that lasts: nobody could tell."""
+    y = np.array([100.4, 99.6, 101.9, 100.3, 98.4, 101.1, 124.9, 123.8, 118.9, 117.2, 119.1, 121.1])
+    got = _scanner(12).scan(y, np.random.default_rng(0))
+    assert got.p_value == 1 and got.beside == np.inf
+
+
 def test_series_that_cannot_be_asked():
     rng = np.random.default_rng(6)
     t = _scanner(40).scan(np.full(40, 3.0), rng)
@@ -218,14 +281,45 @@ def test_the_noise_of_averages_over_rows():
     rng = np.random.default_rng(8)
     index = np.repeat(np.arange(30), 20)
     y = rng.normal(0, 3, index.size)
-    noise = of_rows(index, y, np.full(30, 20.0))
+    x, twenty = np.arange(600.0), np.full(30, 20.0)
+    noise = of_rows(x, index, y, twenty)
     assert noise.kind == "averages" and noise.alone.all()
     assert noise.variance.mean() == pytest.approx(9 / 20, rel=0.15)
-    assert of_rows(index, (y > 0).astype(float), np.full(30, 20.0)).kind == "shares"
-    assert of_rows(np.arange(60) // 2, rng.normal(size=60), np.full(30, 2.0)) is None
-    assert of_rows(index, np.repeat(rng.normal(size=30), 20), np.full(30, 20.0)) is None
+    assert of_rows(x, index, (y > 0).astype(float), twenty).kind == "shares"
+    assert of_rows(x[:60], np.arange(60) // 2, rng.normal(size=60), np.full(30, 2.0)) is None
+    assert of_rows(x, index, np.repeat(rng.normal(size=30), 20), twenty) is None
     some = Noise("averages", np.ones(3), np.array([1.0, 5.0, 40.0]))
     assert some.alone.tolist() == [False, True, True]
+
+
+def test_rows_that_came_together_count_for_less():
+    """Three models of one paper share their day, and their maker as well."""
+    rng, ten = np.random.default_rng(12), np.full(40, 10.0)
+    index, place = np.repeat(np.arange(40), 10), np.tile(np.arange(10), 40)
+    x, y = index + np.where(place < 3, 0, place) / 10, rng.normal(size=400)
+    noise = of_rows(x, index, y, ten)
+    assert noise.alone.all() and (noise.rows == 10).all()  # they share their day and nothing else
+    y[place < 3] = np.repeat(rng.normal(size=40), 3)
+    noise = of_rows(x, index, y, ten)
+    assert not noise.alone.any()  # one of ten events could have brought three of ten rows
+    assert noise.rows == pytest.approx(100 / 16, rel=0.1)  # as sure as an average of six rows
+    alone = of_rows(np.arange(400.0), index, y, ten)
+    assert noise.variance == pytest.approx(1.6 * alone.variance, rel=0.1)
+    y = ((place < 3) & (index == 20)).astype(float)  # all three rows of one maker
+    assert not of_rows(x, index, y, ten).alone.any()
+    # a whole day is all that a table with one date per month shows of it
+    assert of_rows(index.astype(float), index, y, ten).alone.all()
+
+
+def test_a_period_whose_rows_came_all_together_has_at_least_one_of_them():
+    """All ten rows count for one then, or for hardly less than one."""
+    rng, rows = np.random.default_rng(13), np.full(60, 6.25)
+    rows[7] = 1 - 1e-12
+    y = np.round(rng.binomial(6, 0.3 + 0.6 * _during(60, 30, 5)) / 6, 3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        t = _scanner(60).scan(y, rng, noise=Noise("shares", 0.21 / rows, rows))
+    assert t.p_value <= 0.05 and (t.cutoff, t.end) == (30, 35)
 
 
 # ---------------------------------------------------------------------------------------
@@ -252,6 +346,14 @@ def test_what_stays_afterwards():
     rng, inside = np.random.default_rng(10), _during(60, 30, 6)
     y = rng.normal(0, 0.3, 60) + 4 * inside + 3 * (np.arange(60) >= 36)
     assert spell_size(_course(y, inside)).remains == pytest.approx(0.75, abs=0.2)
+
+
+def test_a_level_that_climbs_during_the_spell_and_never_comes_back():
+    """An allowance before, during and after a war. The last step down is as large as the first one
+    up, but that does not bring it back."""
+    y = np.r_[50, 43, 32, 37, 53, 102, 138, 141, 244, 238, 193, 169, 150, 147, 163]
+    s = spell_size(_course(y.astype(float), _during(15, 5, 5)))
+    assert s.estimate > 0 and s.remains > 1
 
 
 @pytest.mark.parametrize("length", [1, 4])
@@ -470,6 +572,10 @@ def test_the_gap_between_two_groups_during_a_spell():
                        end=36.0)
     assert drift.pretrend_p < 0.001 and drift.estimate == pytest.approx(e.estimate, abs=0.05)
     assert drift.pretrend_slope == pytest.approx(0.1, abs=0.02)
+    # a category that was not there at that time, and one that was there at no other time
+    for a, b in ((30.2, 30.8), (-1.0, 61.0)):
+        e = gap_effect(s, a, "spell", end=b)
+        assert np.isnan([e.estimate, e.p_value, e.parallel, e.pretrend_p, e.course_p]).all()
 
 
 def _odd(y, i, j, p):
@@ -578,6 +684,23 @@ def test_a_finding_about_an_average():
     assert grade_of(f.checks, comparison=False) == "moderate"  # never strong without a comparison
 
 
+@pytest.mark.parametrize("share", [0.95, 0.6])
+def test_other_rows_for_a_while_are_no_change_of_the_same_ones(share):
+    """A tent is open while the clinics hardly are, and there people wait longer. Nobody waits
+    longer in the clinics."""
+    df, rng = _visits(), np.random.default_rng(3)
+    tent = df.date.between("2020-03-16", "2020-05-31") & (rng.random(len(df)) < share)
+    df.loc[tent, "clinic"] = "Tent"
+    df.loc[tent, "minutes"] += 15
+    f = _finding(df, "its", "minutes")
+    check = _check(f, "mix of rows")
+    assert check.passed is False and check.detail == "mostly gone when clinic is held fixed"
+    # rows that are all of their own kind cannot be held fixed
+    x = np.arange(200.0)
+    assert np.isnan(_held_fixed(x, x % 7, 80, 90, x))
+    assert _held_fixed(x, 3.0 * ((x >= 80) & (x < 90)), 80, 90, x % 5) == pytest.approx(3)
+
+
 def test_a_finding_about_one_group():
     f = _finding(_visits(wait=14, only="Birch"), "did", "minutes", "clinic = Birch")
     assert re.fullmatch(r"A temporary rise in minutes for clinic = Birch from 2020-0[3-6]-\d\d to "
@@ -651,7 +774,9 @@ def test_what_comes_back_every_year_is_no_event():
 def test_a_change_that_stays_is_not_back_afterwards():
     df = _visits(wait=9, during=("2020-03-16", "2021-12-31"))
     f = _finding(df, "its", "minutes", at=_year("2020-03-16"), end=_year("2020-06-01"), label="x")
-    assert _check(f, "back afterwards").passed is False
+    c = _check(f, "back afterwards")
+    assert c.passed is False and c.detail == (
+        "afterwards the level has not come back at all: it may last")
 
 
 def test_one_odd_period_that_nobody_can_judge_is_no_answer():
