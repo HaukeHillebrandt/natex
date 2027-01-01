@@ -537,6 +537,7 @@ policies, amounts and feasts are corrected as families of their own.
 | no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. If the group has a quarter of the rows or less, the change is the story of that group, and the page only counts it. It stays open where the group is so large that chance can do as much without it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
+| more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough | jumps in a single series in `its`, or of some units of a panel in `did` |
 | same number of rows | the number of rows jumps, or is different for a while, at the same date as their average, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
@@ -559,10 +560,11 @@ after the search, or one failed at a value that nothing explains, or nothing rep
 there, or one failed that decides on its own or names another explanation; weak findings appear
 only in the list "Did not hold up".
 
-Six checks name another explanation when they fail: "others stay calm" (it happened to everybody),
+Seven checks name another explanation when they fail: "others stay calm" (it happened to everybody),
 "table kept alike" (the table was filled in differently), "no single group" (one group did it all),
-"mix of rows" (other kinds of rows came in), "who is listed" (nobody changed, others were listed)
-and "possible levels" (the comparison expects a share below 0% or above 100%). Of 14 findings in real tables about language models that independent
+"mix of rows" (other kinds of rows came in), "who is listed" (nobody changed, others were listed),
+"more than its usual steps" (the number moves by as much now and then) and "possible levels" (the
+comparison expects a share below 0% or above 100%). Of 14 findings in real tables about language models that independent
 checkers tried to refute, five had failed one of the first four, and none of the five was an
 effect. "Sharp" is none of these checks: people act before a deadline, so a true change need not
 be abrupt. Neither is "clear size", as long as the search itself is clear: that banks failed in

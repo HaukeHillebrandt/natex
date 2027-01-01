@@ -178,6 +178,7 @@ from natex.sweep.spell_events import (
     stretches,
 )
 from natex.sweep.spells import SPELL, Course, pick_width
+from natex.sweep.stocks import more_than_its_usual_steps
 from natex.sweep.trial import assign, perhaps_assigned
 from natex.words import all_of, any_of, capitalized
 
@@ -1871,8 +1872,10 @@ def _examine_events(
             result.add(lucky)
             if t.design == "within" and (more := other_edge(table, rel.two, e, result, g)):
                 result.add(more)
-            if t.clear and (who := who_is_listed(table, t, g)) is not None:
-                result.add(who)
+            for check in (who_is_listed(table, t, g), more_than_its_usual_steps(
+                    table, t, result.effect, g)) if t.clear else ():
+                if check is not None:
+                    result.add(check)
             filled, nobody = filled_in(table, t) is not None, _nobody_knows(table, t)
             if filled or nobody:
                 result.add(FILLED_IN if filled else looked_up(nobody))
