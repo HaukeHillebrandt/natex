@@ -1138,22 +1138,44 @@ def _settings(n=30, seed=1):
     return pd.DataFrame(rows, columns=["unit", "after", "kind", "right"])
 
 
-def test_two_settings_are_not_called_two_periods():
-    """The name "after" says which of the two comes second, not that time has passed."""
+def test_what_may_be_two_settings_is_not_called_two_periods():
+    """Every unit was seen under both, so "after" says which comes second, not how long after."""
     ask = dict(designs=["waves"], targets=["right"], groups=["kind = physics"], fdr=1.0)
     r = sweep(_settings(), **ask)
     f = r.findings[0]
-    assert f.headline == ("A jump in right for kind = physics where after = yes, compared with "
-                          "the others")
-    assert f.sentence.startswith("Where after = yes, the average of right for kind = physics is ")
+    assert f.headline == ("A jump in right for kind = physics afterwards (after = yes), compared "
+                          "with the others")
+    assert f.sentence.startswith("Afterwards (after = yes), the average of right for kind = ")
     said = [f.headline, f.sentence, f.assumption, *(c.detail for c in f.checks),
             *_texts(_drawn(r.table, f)), *_texts(_drawn(r.table, f, "support"))]
-    assert not [s for s in said if re.search("period|afterwards|before|later", s)], said
+    assert not [s for s in said if re.search("period|before|later", s)], said
     assert {"after = no", "after = yes", "Change between the two settings"} <= set(said)
     none = sweep(_settings().assign(right=lambda d: d.right - 9 * d.after * (d.kind == "physics")),
                  **ask).findings[0]
-    assert none.headline == ("No clear jump in right for kind = physics where after = yes, "
+    assert none.headline == ("No clear jump in right for kind = physics afterwards (after = yes), "
                              "compared with the others")
+
+
+@pytest.mark.parametrize("name", ["after", "post", "later", "After", "POST", "is_after"])
+def test_a_column_that_is_only_called_after_is_a_period(name):
+    """The textbook table: workers asked before a law and others after it, and no date."""
+    rng = np.random.default_rng(1)
+    rich, late = rng.integers(0, 2, 800), rng.integers(0, 2, 800)
+    weeks = 10 + rich + late + 2.5 * rich * late + rng.normal(0, 3, 800)
+    df = pd.DataFrame({name: late, "high_earner": rich, "weeks": weeks.round(1),
+                       "age": rng.integers(20, 60, 800)})
+    r = sweep(df, designs=["waves"], targets=["weeks"], replicas=49)
+    f = r.findings[0]
+    assert f.headline == "A jump in weeks for high_earner afterwards, compared with the others"
+    assert f.sentence.startswith("Afterwards, the average of weeks for high_earner is ")
+    assert "which two periods cannot show" in f.assumption
+    assert {"before", "after", "Change from before to after"} <= set(_texts(_drawn(r.table, f)))
+
+
+def test_a_setting_that_no_name_calls_later_is_no_period():
+    df = _settings().rename(columns={"after": "examples"})
+    f = sweep(df, designs=["waves"], targets=["right"], groups=["kind = physics"], fdr=1.0).findings
+    assert not [q for q in f if "afterwards" in q.headline or "two periods" in q.assumption]
 
 
 @pytest.mark.parametrize("name, values, when", [

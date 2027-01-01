@@ -31,6 +31,7 @@ from natex.sweep.designs import (
     _policy,
     count_edges,
     failed_tests,
+    switches_at,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
 from natex.sweep.dose import KINDS_ONLY, only_kinds, unit_of
@@ -151,11 +152,14 @@ def no_answers(
 
 def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
     """Why a search has no question at all."""
-    if designs is None:
-        return (f"{NOTHING}: a sweep needs a date or a measured variable with at least {AXIS} "
-                "distinct values, and a second column")
+    if not designs:
+        unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
+                  if "ignored" not in why]
+        return "; ".join((f"{NOTHING}: a sweep needs a date or a measured variable with at least "
+                          f"{AXIS} distinct values, and a second column", *_few_dates(table),
+                          *unused[:3]))
     needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
-             f"natex has no design {d!r}, only {', '.join(NEEDS)}" for d in designs]
+             no_design(d) for d in designs]
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
              for v in table.of_kind("time" if d in ("rd", "density", "within") else "numeric")
              if np.unique(v.values[np.isfinite(v.values)]).size >= AXIS]
@@ -164,6 +168,26 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
         other += [f" {v.key}: {no_steps(table, v, named=False)}" for v in table.of_kind("numeric")[:3]]
     return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
         f".{'.'.join(other)}" if other else "")
+
+
+def no_design(name: str) -> str:
+    return f"natex has no design {name!r}, only {', '.join(NEEDS)}"
+
+
+def unanswered(table: ColumnTable, tests: Sequence[Test], designs: Sequence[str] | None) -> str:
+    """Why none of the questions of a search got an answer: what most of them lacked."""
+    some = [t for t in tests if t.design not in COUNTS] or tests
+    if not some:
+        return nothing_to_test(table, designs)
+    common = Counter((t.design, t.reason) for t in some).most_common(1)[0][0]
+    first = next(t for t in some if (t.design, t.reason) == common)
+    return f"{NOTHING}: {'; '.join((*_few_dates(table), explained(table, first).reason))}"
+
+
+def _few_dates(table: ColumnTable) -> list[str]:
+    """That a date has too few values to search along it."""
+    sizes = {v.key: np.unique(v.values[np.isfinite(v.values)]).size for v in table.of_kind("time")}
+    return [f"{k} has only {n} different dates (need {AXIS})" for k, n in sizes.items() if n < AXIS][:1]
 
 
 def no_steps(table: ColumnTable, v: Variable, named: bool = True) -> str:
@@ -195,10 +219,13 @@ def not_asked(
     for key, place, label in known:
         r, (c, end) = table[key], place if isinstance(place, tuple) else (place, None)
         mine = [j for j in jobs if (j.running, j.at, j.end, j.label) == (r.key, c, end, label)]
+        # all rows have it from there on: what all of them do is the answer
+        told = {g for g in groups or () if switches_at(table, rel, r.key, c, g) and any(
+            j.group is None and not j.groups and {*j.targets} - {g} for j in mine)}
         for d in designs or [None]:
             some = [j for j in mine if d is None or j.design in (d, TWIN.get(d))]
             alone = d in ("rd", "its", "density")  # these know no groups
-            for g in [None] if alone else groups or [None]:
+            for g in [None] if alone or not groups else [g for g in groups if g not in told]:
                 for k in [ROWS if g is None else f"{ROWS}: {g}"] if d in COUNTS else (
                         targets or [None]):
                     if any((k is None or k in j.targets) and (
@@ -528,5 +555,6 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "READ_AS", "explained", "fitted", "no_answers",
-           "no_steps", "not_asked", "nothing_to_test", "unusable"]
+__all__ = ["INSTEAD", "NEEDS", "NOTHING", "NO_ANSWER", "READ_AS", "explained", "fitted",
+           "no_answers", "no_design", "no_steps", "not_asked", "nothing_to_test", "unanswered",
+           "unusable"]

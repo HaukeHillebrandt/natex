@@ -23,6 +23,9 @@ the number of questions: hundreds to thousands per table. Nearly all of this car
 paying that price honestly. Whoever knows the outcome can name it with `--outcome`: only
 questions about it are asked then, so the price falls by a factor of ten or more, and a
 smaller effect becomes visible. All other columns are still tested at the place that is found.
+Whoever names a group or a treatment with `--group` gets only questions about it: whether it
+changes itself, what happens in its rows (if the others do the same, it is told as a break of all
+rows), and, if all rows get it from some value or date on, what changes there.
 
 ## What is asked
 
@@ -215,7 +218,9 @@ described with the [kinks](kink.md#bunching-do-people-pile-up-at-a-threshold).
 **Two periods in one column.** A table made for a comparison of two periods often holds the
 answer to "which rows are treated, and when": a column that is the product of two yes/no
 columns, such as `after × high earner`. One of the two is the period and the other the group.
-Names such as "after" or "1981" tell which. Where they do not, the columns do: people before and
+Names such as "after" or "1981" tell which. (Where every unit was seen under both, "after" may also
+be the second of two settings. The text then says "afterwards (after = yes)".) Where names do not
+tell, the columns do: people before and
 after a reform are alike in most respects, and high and low earners are not. If neither tells,
 no such question is asked, and the reading is written under the finding as an assumption.
 
@@ -267,7 +272,10 @@ has to be paid for the search. They are tested as a family of their own:
   against all other places of the same series: if one fits clearly better (6 BIC points), headline
   and sentence name it, and a bend is told with the range in which it may lie. With `--fdr 1` every
   named question is answered, also with no. The answer then reads "No clear jump …", carries the
-  grade `none`, and says which changes the data still allow;
+  grade `none`, and says which changes the data still allow. If a column of the table switches at
+  the place that was named, both are told as one finding. So is a place right beside the switch: 60
+  for "more than 60", or a date less than a week off; the text says how far. Two places that were
+  named, or a pension from 60 on and free travel from 65 on, stay two;
 - *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
   a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
   where a kink design looks. Along time it must fit to the last digit, because a few lines
@@ -545,9 +553,34 @@ it.
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`
 says what `n` counts, `test.rows` how many rows were used, and `test.named` which place was named.
-`tests.csv` has one line per question. A question that somebody named and that cannot be tested is
+Places (`cutoff`, `cutoff_ci`, `gap`, `named`, `between`, `outside`, `end`) are in the units of the
+table, dates as 2015-07-01. The numbers that were scanned stand under `test.scanned`, with their
+`scale`: decimal years, or `log10 of income`. An answer of no has the grade `none`.
+
+`tests.csv` has one line per question, also if it has no answer:
+
+| Columns | What they say |
+|---|---|
+| `design`, `running`, `target`, `kind` | what was asked: a `jump`, a `kink`, a `spell` that ends again or a `pile` of rows in `target` along `running` |
+| `group`, `unit` | the group, policy or amount it was asked about, and the column of the units that are compared |
+| `cutoff`, `end` | the first value behind the break, and the first one after a spell |
+| `cutoff_ci`, `gap` | the range in which the break may lie; the last value before it and the first one after it |
+| `named`, `label` | the place that was known in advance, and what it is called |
+| `gain`, `p_value` | how much better the break fits than a smooth curve (BIC points), and its p-value after the search for the place |
+| `q_value`, `level` | the p-value corrected for the number of questions, and up to where it is a yes |
+| `p_sharp` | the p-value against the most flexible smooth curve: is the change abrupt? |
+| `rho`, `df` | how alike neighbours are, and how flexible the smooth curve is (0 flat, 1 straight) |
+| `n`, `n_left`, `n_right`, `counts`, `rows` | the size of the test and of its two sides, what these three count, and the rows behind them |
+| `within`, `moved`, `without` | units are only compared at the same value of this column; those that changed together; those that changed at another time |
+| `between`, `outside` | the stretch that was looked at, and stretches inside it that were left out, if the series breaks there as well |
+| `reason` | why there is no answer |
+| `stage` | who chose the place: a `rule` in the table, somebody (`known`), a `natural` one such as zero, the `search`, a second look beside a break (`further`), or another column (`linked`) |
+| `scanned_scale`, `scanned_cutoff`, `scanned_end` | the scale that was scanned, and the places on it |
+
+A question that somebody named and that cannot be tested is
 listed in the report under "no answer", with every condition that fails and what the table has. A
-design that does not fit the axis is replaced ("asked as its instead of rd") or explained.
+design that does not fit the axis is replaced ("asked as its instead of rd") or explained. A table in
+which nothing could be tested is reported as that, with the reason, and not as one without a break.
 
 ## How often it errs
 

@@ -1865,23 +1865,25 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
 
 def _is_time(table: ColumnTable, late: Variable) -> bool:
     """Do the two values of this column stand for two periods? Its values or its name say so, or
-    the table has dates. A name that is only "after" says which of the two comes second: that may
-    also be the second of two settings."""
+    the table has dates. Where every unit was seen under both values, a name that is only "after"
+    may also be that of the second of two settings."""
     if late.transform == "ended" or table.of_kind("time"):
         return True
     named = name_words(late.source) - {"after", "post", "later"}
-    return bool(late.after) and (late.key != late.source or bool(named))
+    return bool(late.after) and (
+        late.key != late.source or bool(named) or table.pairs is None)
 
 
 def _later(late: Variable, timed: bool = True) -> str:
     """The second of two periods in words: "in 1981", "in wave 2", "afterwards". Of two settings:
-    "where after = yes"."""
+    "where examples = yes". Of what may be either: "afterwards (after = yes)"."""
     level = late.key.partition(" = ")[2]
     if timed and level[:1].isdigit():
         year = name_words(late.source) & {"year", "yr"}
         return f"in {level}" if year else f"in {late.source} {level}"
-    return "afterwards" if timed and (late.after or late.transform == "ended") else (
-        f"where {settings(late)[1]}")
+    if late.after or late.transform == "ended":
+        return "afterwards" if timed else f"afterwards ({settings(late)[1]})"
+    return f"where {settings(late)[1]}"
 
 
 def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:

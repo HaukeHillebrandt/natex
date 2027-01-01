@@ -64,7 +64,8 @@ Run any command as `uv run natex <command> --help` for the full option list.
 ## Plan files for `natex sweep`
 
 What the data cannot say about themselves goes into a plan: a JSON list with one entry per
-table, run with `uv run natex sweep plan.json`. Only `file` is required.
+table, run with `uv run natex sweep plan.json`. Only `file` is required. Where a list is needed, a
+single name or a single cutoff will do.
 
 ```json
 [
@@ -77,7 +78,8 @@ table, run with `uv run natex sweep plan.json`. Only `file` is required.
 ]
 ```
 
-- `file`: path relative to the plan (CSV, TSV, Stata; Parquet and Excel need `natex-discovery[files]`). `name`: title in the report.
+- `file`: path relative to the plan (CSV, TSV, .txt with separators, Stata; Parquet and Excel need
+  `natex-discovery[files]`). `name`: title in the report.
 - `about`: one sentence on the data; the first paragraph of the report opens with it.
 - `rows`: what one row is, in the plural; it is used in every sentence.
 - `ignore`: ids, and columns computed from other columns (ranks, sums, copies in other units).
@@ -94,7 +96,8 @@ table, run with `uv run natex sweep plan.json`. Only `file` is required.
 - `targets`: the outcomes, when they are known (`--outcome` on the command line). Fewer
   questions are asked then, so weaker effects can be seen.
 - `groups`: look only into these rows and compare them with the others (`--group` on the command
-  line): `["member"]`, `["town = Ash"]`, or a side of a value, `["income < 20000"]`. With `at` this
+  line): `["member"]`, `["town = Ash"]`, or a side of a value, `["income < 20000"]`. A treatment,
+  `["law"]`, is asked about in the same way, and breaks of other columns are left out. With `at` this
   asks about a limit that has two conditions, such as help from 65 on for low incomes.
 - `running`, `designs`: restrict the search further; leave them out by default.
 
