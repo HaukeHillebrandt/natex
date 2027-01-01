@@ -139,18 +139,19 @@ def _read_sheets(book: pd.ExcelFile) -> pd.DataFrame:
 
 def _blanks_between(lines: list[str]) -> bool:
     """Whether blanks separate the cells, as R writes a table: the same number of them in each line,
-    a name for each or for all but the first, and numbers in the same places from line 2 on. A
-    column with the date and the hour is one column."""
+    a name for each or for all but the first, and numbers in the same places from line 2 on. Lines
+    that are a date with an hour, "1 234" or "5 km" are one column, unless the names have quotes."""
     lines = [line.strip() for line in lines if line.strip()]
     names, *rows = csv.reader(lines, delimiter=" ", skipinitialspace=True) if lines else [[]]
     size = len(rows[0]) if len(rows) > 1 else 0
     unnamed = size - len(names)  # R leaves out the name of the names of the rows
+    quotes = [line[0] == '"' for line in lines]
     if size < 2 or any(len(r) != size for r in rows) or unnamed not in (0, 1) or (
-            unnamed and len(names) == 1 and lines[0][0] != '"'):
+            len(names) == 1 and not all(quotes)):
         return False
-    told = [rows[0][c] for c in _with_numbers(rows, size)]
+    told, whole = [rows[0][c] for c in _with_numbers(rows, size)], pd.Series(lines[1:41])
     return bool(told) and all(_reads(cell) or no_value(cell) for cell in told) and (
-        parse_dates(pd.Series(lines[1:41])) is None)
+        parse_dates(whole) is None and (quotes[0] or parse_numbers(whole) is None))
 
 
 def _layout(head: str) -> dict:

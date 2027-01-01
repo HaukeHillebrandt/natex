@@ -136,6 +136,8 @@ def test_blanks_separate_the_cells_if_nothing_else_does(tmp_path):
     for text, names in (('"mpg" "cyl"\n"Mazda RX4" 21 6\n"Fiat" 32.4 4\n', "Unnamed: 0,mpg,cyl"),
                         ('"mpg" "town"\n21 "New York"\n32.4 "Ohio"\n', "mpg,town"),
                         ("  year   deaths\n  1950   1000 \n  1951     NA\n", "year,deaths"),
+                        ('"mpg" "hp"\n21 160\n32 110\n', "mpg,hp"),
+                        ("town people\nOslo 5\nBern 7\n", "town,people"),
                         ("day price\n2018-01-07 50.1\n2018-01-14 51.2\n", "day,price")):
         path.write_text(text)
         df = read_table(path)
@@ -143,6 +145,7 @@ def test_blanks_separate_the_cells_if_nothing_else_does(tmp_path):
         assert "notes" not in df.attrs
     for text in ("created at\n2020-01-01 10:00:00\n2020-01-02 11:00:00\n",
                  "month\nMay 2020\nJune 2020\n", "first name\nJohn Smith\nMary Jones\n",
+                 "the value\n1 234\n12 345\n", "way home\n5 km\n7 km\n",
                  "income\n100\n200\n", "year deaths births\n1950 100 200\n1951     210\n"):
         path.write_text(text)
         df = read_table(path)
