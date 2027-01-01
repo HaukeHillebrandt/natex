@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 import numpy as np
+from scipy import stats
 
 from natex.data.parse import name_parts
 from natex.report.raincloud import raincloud
@@ -28,6 +29,7 @@ from natex.sweep.exposure import (
     FEWEST_ROWS,
     RowAmounts,
     SlopeSeries,
+    UnitCells,
     held,
     limits as amounts_between,
     outcome_of,
@@ -84,7 +86,15 @@ from natex.sweep.findings import (
     name_of,
     season_words,
 )
-from natex.sweep.local import HeldOut, drop_groups, halves, local_fit, placebo_cutoffs, summarise_halves
+from natex.sweep.local import (
+    HeldOut,
+    drop_groups,
+    halves,
+    left_over,
+    local_fit,
+    placebo_cutoffs,
+    summarise_halves,
+)
 from natex.words import capitalized, format_number
 
 HAND_OUTS = 199  # times that the amounts are handed out at random
@@ -93,6 +103,7 @@ ALIKE = 0.8  # share of its variance from which on another column is the same am
 MOST_OTHERS, MOST_LEVELS = 8, 12  # other columns that are held fixed, and levels of each
 WAVES = 10.0  # a jump that is so much better than any wave (in BIC) is none
 CLASSES_OF_UNITS = 40  # of similar amounts, in which averages are compared as ratios
+PARTS = 40  # of the units, each of which is left out once to see how much the units differ
 
 
 # ---------------------------------------------------------------------------------------
@@ -267,12 +278,37 @@ def thirds_of(case: _Case, s: SlopeSeries, amount: Variable, rho: float) -> Thir
         [moves(level[i + 1] - level[i], both[i], drift=case.drift) for i in range(k - 1)])
 
 
-def _reader(s: SlopeSeries, case: _Case) -> np.ndarray:
-    """Weights with which the slopes of all periods add up to their change at the date."""
-    u, r = s.center - case.c, np.sqrt(s.spread / s.spread.mean())
+def _reader(s: SlopeSeries, case: _Case, own: bool = False) -> np.ndarray:
+    """Weights with which the slopes of all periods add up to their change at the date. With
+    ``own`` they add up to the printed size, which knows how much neighbouring periods share."""
+    u, step = s.center - case.c, np.diag(np.sqrt(s.spread / s.spread.mean()))
     post = (s.start >= case.c).astype(float) if case.kind == "jump" else np.clip(u, 0, None)
     X = np.c_[np.ones(u.size), u, post] if case.drift else np.c_[np.ones(u.size), post]
-    return np.linalg.pinv(X * r[:, None])[-1] * r
+    if own and (rho := left_over(X, s.slope, s.spread)) > 0:
+        step = step - rho * np.vstack([np.zeros(u.size), step[:-1]])
+        step[0] *= np.sqrt(1 - rho**2)
+    return np.linalg.pinv(step @ X)[-1] @ step
+
+
+def _as_units_tell(case: _Case, s: SlopeSeries, e: GroupEffect) -> GroupEffect:
+    """``e`` with a wider interval if the units say that less is known than the periods say.
+
+    The ups and downs of the slopes show what differs from one period to the next. A county that
+    lost its mine and never recovered is not among them, though another county might have lost
+    it. That shows when the change is measured without one part of the units after the other."""
+    if s.cells is None or not np.isfinite(e.estimate):
+        return e
+    cells, read = s.cells, _reader(s, case, own=True)
+    k, part = min(cells.amount.size, PARTS), np.empty(cells.amount.size, dtype=int)
+    part[np.argsort(cells.amount, kind="stable")] = np.arange(part.size) % k  # all have large ones
+    left = np.array([read @ UnitCells(cells.value[m], cells.weight[m], cells.amount[m]).slopes(
+        cells.amount[m][:, None])[:, 0] for m in (part != i for i in range(k))])
+    se = float(np.sqrt((k - 1) * left.var()))
+    half = float(stats.t.ppf(0.975, k - 2)) * se
+    if not half > (e.ci[1] - e.ci[0]) / 2:
+        return e
+    return replace(e, se=max(se, e.se), ci=(e.estimate - half, e.estimate + half),
+                   p_value=float(2 * stats.t.sf(abs(e.estimate) / se, k - 2)))
 
 
 def handed_out(case: _Case, s: SlopeSeries, rng: np.random.Generator, draws: int = HAND_OUTS
@@ -812,7 +848,7 @@ def examine_exposure(
         who for name, who in table.units.items() if name != v.source])
     if isinstance(s, str):
         raise ValueError(s)
-    gap = case.effect(s, rho=t.rho, own=True)
+    gap = _as_units_tell(case, s, case.effect(s, rho=t.rho, own=True))
     own, reach = gap.estimate, float(max(c - s.center[0], s.center[-1] - c))
     dose, th = dose_of(amount, a), thirds_of(case, s, amount, t.rho)
     estimates = {1.0: own} | {

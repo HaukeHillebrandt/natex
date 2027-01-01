@@ -12,8 +12,10 @@ from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, run_job
 from natex.sweep.did import gap_effect
 from natex.sweep.exposed import (
+    _as_units_tell,
     _Case,
     _in_thirds,
+    _reader,
     dose_of,
     examine_exposure,
     side_by_side,
@@ -102,6 +104,37 @@ def test_the_change_of_every_third(rng):
     truth = [2.0 * z[(a >= lo) & (a <= hi)].mean() for lo, hi in (
         (0, np.quantile(a, 1 / 3)), (np.quantile(a, 2 / 3), np.inf))]
     assert more - less == pytest.approx(truth[1] - truth[0], abs=0.6)
+
+
+def test_a_crisis_that_hit_every_county_by_luck_widens_the_interval(rng):
+    """The slopes are calm before and after, and say nothing about how else it could have gone."""
+    held, alone = 0, 0
+    for _ in range(20):
+        t, y, a, unit = counties(rng, units=30, effect=1.0)
+        y = y + rng.normal(0, 1.5, 30)[unit] * (t >= 12)
+        case, s = _Case(t, y, a, unit, 12.0, "jump", False), slopes_of(t, y, a, unit, split=12.0)
+        truth, e = 1.0 / a[t == 0].std(), case.effect(s, own=True)
+        alone += e.ci[0] < truth < e.ci[1]
+        wide = _as_units_tell(case, s, e)
+        held += wide.ci[0] < truth < wide.ci[1]
+        assert wide.estimate == e.estimate and wide.se >= e.se
+    assert held >= 17 and alone <= 14
+
+
+@pytest.mark.parametrize("kind, drift", [("jump", False), ("jump", True), ("kink", True)])
+def test_a_size_is_a_sum_of_slopes(rng, kind, drift):
+    t, y, a, unit = counties(rng, units=30, effect=1.0, persistence=0.7)
+    case, s = _Case(t, y, a, unit, 12.0, kind, drift), slopes_of(t, y, a, unit, split=12.0)
+    assert _reader(s, case) @ s.slope == pytest.approx(case.effect(s).estimate)
+    assert _reader(s, case, own=True) @ s.slope == pytest.approx(case.effect(s, own=True).estimate)
+
+
+def test_the_printed_interval_counts_units(rng):
+    df = by_county(rng, effect=2.0, units=40)
+    df["jobs"] += np.repeat(rng.normal(0, 6, 40), 24) * (df["year"] >= 2002)
+    f = finding(df, rng, "jobs", "low wage share", "year", unit="county", at=2002.0)
+    periods = gap_effect(f.evidence["series"], 2002.0, "jump", drift=f.test.df > 0, own=True)
+    assert f.effect.se > 1.5 * periods.se * f.evidence["dose"].step
 
 
 # ---------------------------------------------------------------------------------------
