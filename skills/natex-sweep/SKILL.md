@@ -7,7 +7,8 @@ description: Search any table, or a whole folder of tables, for causal evidence 
 
 `natex sweep` compares every column with every date and every measured column, for all rows
 and for each group. It reports where something changes abruptly although everything around it
-changes smoothly, and what happens at feasts whose date moves every year. You add what the data cannot say about themselves: what a row is, which
+changes smoothly, from which date on an amount matters more or less (pay where wages were low), and
+what happens at feasts whose date moves every year. You add what the data cannot say about themselves: what a row is, which
 columns are computed from others, what happened when, and whether a finding makes sense.
 
 ## 1. Look before you search

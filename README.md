@@ -15,6 +15,7 @@ open out/sweep/report.html
 | Does a column jump or bend at some value of another one, for everybody or in one group only? | regression discontinuity, regression kink |
 | Does it jump or bend at some date? | interrupted time series |
 | Does one group leave the path of the others at some date, or several units that nobody named? | difference-in-differences, subset scan |
+| Does an outcome depend more, or less, on an amount from some date on (pay on the share of low wages)? | difference-in-differences with an amount in place of a group (exposure design) |
 | Does an outcome move when units adopt or end a policy, each at its own date, or for a while? | difference-in-differences with staggered adoption |
 | Do rows pile up at a value, or start to arrive at a date? | bunching and arrival breaks |
 | Does something happen at feasts whose date moves every year (Easter, Ramadan, Diwali, Chinese New Year)? | the same days of other years, without the feast |
@@ -455,7 +456,7 @@ Does it work on tables whose answer is known? Three scripts say how often:
 |---|---|---|
 | `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | 8 of 13 found, two of them graded strong; [table](benchmarks/README.md) |
 | `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
-| `run_sweep_calibration.py` | Thirteen kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
+| `run_sweep_calibration.py` | Fifteen kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
 
 Older ones reproduce the KDD-2018 evaluation protocol for the LoRD3 scan (power against
 discontinuity strength across polynomial orders, estimator convergence, Bernoulli against
