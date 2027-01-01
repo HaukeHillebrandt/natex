@@ -46,7 +46,7 @@ from natex.did.panel import CategoricalPanel
 from natex.did.suddds import DiDDiscovery
 
 _CONTROLS = {"dd": dd_control, "synthetic": synthetic_control, "gess": gess_control}
-_DOSE_TOL = 1e-10  # |delta_hat| below this: normalization undefined -> NaN
+_DOSE_TOL = 1e-10  # |delta_hat| below this share of the largest amount is no dose -> NaN
 _ENUM_MAX = 200  # Q="auto": enumerate when the pool yields <= this many placebos
 _SAMPLE_Q = 199  # Q="auto" sampling fallback
 _MIN_USABLE = 5  # fewer usable placebos -> p = NaN (never a fake 1.0)
@@ -227,8 +227,9 @@ def did_effect(
     (``delta_hat = -1``) ``tau`` is still the effect of having it; ``se`` is
     scaled by ``1/|delta_hat|`` alongside
     (delta-method with ``delta_hat`` treated as fixed), so the studentized
-    ``tau/se`` is invariant to normalization. ``|delta_hat| < 1e-10`` gives
-    ``tau = se = NaN`` with the near-zero dose still reported.
+    ``tau/se`` is invariant to normalization. ``|delta_hat|`` of no more than 1e-10
+    times the largest amount gives ``tau = se = NaN`` with the near-zero dose still
+    reported.
 
     Raises ``ValueError`` when ``panel.y`` is None: estimation requires the
     outcome even though discovery upstream never read it.
@@ -247,9 +248,10 @@ def did_effect(
     delta = float("nan")
     if dose_normalize is not False:
         delta = _dose_contrast(panel, discovery, ctrl)
+    nothing = _DOSE_TOL * float(np.max(np.abs(panel.theta)))
     apply_dose = bool(dose_normalize)
     if dose_normalize == "auto" and theta_is_binary(panel.theta):
-        apply_dose = abs(delta) > _DOSE_TOL and abs(delta - 1.0) > 1e-9
+        apply_dose = abs(delta) > nothing and abs(delta - 1.0) > 1e-9
     extras = {
         "tau_rf": tau_rf,
         "se_rf": se_rf,
@@ -267,7 +269,7 @@ def did_effect(
             extras=extras,
         )
 
-    if not np.isfinite(delta) or abs(delta) < _DOSE_TOL:
+    if not np.isfinite(delta) or abs(delta) <= nothing:
         tau, se = float("nan"), float("nan")
     else:
         tau, se = tau_rf / delta, se_rf / abs(delta)
