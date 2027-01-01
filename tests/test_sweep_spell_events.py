@@ -127,7 +127,7 @@ def test_a_change_that_ended_does_not_hide_one_that_lasts():
     first = out.tests[(out.tests.stage == "search") & (out.tests.q_value <= 0.05)]
     assert len(first) and first.cutoff.min() > 2020.1
     brief, last = sorted(_told(out), key=lambda f: f.test.kind, reverse=True)
-    assert last.test.kind == "jump" and last.headline.endswith("in Jan 2019")
+    assert last.test.kind == "jump" and last.headline.endswith("on 2019-01-07")
     assert last.test.outside == ((brief.test.cutoff, brief.test.end),)
     assert {m.target for m in next(e for e in out.events if e.lead.kind == "jump").members} == {
         "cost", "minutes"}
