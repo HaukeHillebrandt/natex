@@ -75,6 +75,7 @@ from natex.sweep.again import (
 from natex.sweep.amounts import told_once as amount_or_switch
 from natex.sweep.breaks import AT_AN_END, SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, WrongName, build_table
+from natex.sweep.comparable import parts_notes, whole
 from natex.sweep.corners import (
     TwoColumns,
     edges_of,
@@ -423,6 +424,58 @@ def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
         m = names == f
         q[m] = benjamini_hochberg(p[m], designs[m])
     return [replace(t, q_value=float(v), level=level) for t, v in zip(tests, q)]
+
+
+def _asked_again(tests: list[Test], searched: list[Test], level: float) -> list[Test]:
+    """Correct what is asked about other rows than all: those without something known by now.
+
+    What the first search has found is one question there: is it still a break? The rest is a search
+    of its own. So whether a level is higher from July on once the rush of September is left out does
+    not pay for a look at all other dates. It is never surer than it was at first."""
+    found: dict[tuple, list[Test]] = {}
+    for t in searched:
+        if t.clear and rows_of(t) == (None, ()):
+            found.setdefault((series_of(t), t.kind), []).append(t)
+
+    def first(t: Test) -> float:
+        """How sure the first search was of this break, if it has seen it."""
+        return min((o.q_value for o in found.get((series_of(t), t.kind), ()) if not beyond(t, o) and (
+            same_spell(t, o) if t.kind == SPELL else
+            o.cutoff_ci[0] <= t.cutoff <= o.cutoff_ci[1])), default=float("nan"))
+
+    sure = [first(t) if rows_of(t) != (None, ()) else float("nan") for t in tests]
+    known = {id(t) for t, q in zip(tests, sure) if np.isfinite(q)}
+    out = _with_q(tests, lambda t: "found" if id(t) in known else "further", level)
+    return [replace(t, q_value=float(np.fmax(t.q_value, q))) for t, q in zip(out, sure)]
+
+
+def _one_part_each(table: ColumnTable, events: list[Event]) -> tuple[list[Event], list[str]]:
+    """Where all parts of a whole change at one date, that is one event: what one of them gains the
+    others lose. Its clearest part tells it. Also says so in words."""
+    parts = [(e, m) for e in events for m in e.members if m.design == "did" and m.clear and
+             m.target in table and not e.given and not e.rule and
+             whole(table, m.running, table[m.group].source, table[m.target]) is not None]
+    gone: dict[int, Test] = {}
+    for _, m in parts:
+        first = min((o for _, o in parts if (o.running, o.target) == (m.running, m.target)
+                     and table[o.group].source == table[m.group].source and _near(o, m)),
+                    key=lambda o: o.p_value)
+        if first.group != m.group:
+            gone[id(m)] = first
+    left = []
+    for e in events:
+        members = [m for m in e.members if id(m) not in gone]
+        if members:
+            e.members, e.lead = members, e.lead if id(e.lead) not in gone else min(
+                members, key=lambda m: m.p_value)
+            left.append(e)
+    others: dict[tuple[str, str], int] = {}
+    for first in gone.values():
+        key = first.target, called(table[first.group])
+        others[key] = others.get(key, 0) + 1
+    return left, [f"{_count(n, 'other part changes', 'other parts change')} at the same time as "
+                  f"{target} for {who}, because all parts add up to the same: only listed in "
+                  "tests.csv" for (target, who), n in others.items()]
 
 
 def _one_story_per_series(hits: list[Test], known: list[Test]) -> list[Test]:
@@ -1578,7 +1631,7 @@ def sweep(
     # is there more than one group that changes, and more than one change in a series?
     def ask(jobs: list[Job]) -> list[list[Test]]:
         answers = _ask(table, jobs, rng, replicas, workers)
-        flat = iter(_with_q([t for some in answers for t in some], lambda t: "further", level))
+        flat = iter(_asked_again([t for some in answers for t in some], searched, level))
         return [[next(flat) for _ in some] for some in answers]
 
     clear = [t for t in searched if t.clear and t.design != "corner"]
@@ -1737,6 +1790,8 @@ def sweep(
     if mirrored:
         notes.append(f"{_count(mirrored, 'break mirrors', 'breaks mirror')} a finding (the "
                      "variable that changed, used as the axis): only listed in tests.csv")
+    events, wholes = _one_part_each(table, events)
+    notes += wholes + parts_notes(t.reason for t in searched if t.reason)
     events, shadowed = _without_shadows(table, events, rng)
     events, no_more = _without_each_other(table, events, rng)
     shadowed += no_more

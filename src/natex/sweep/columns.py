@@ -219,6 +219,7 @@ class ColumnTable:
     whole: ColumnTable | None = None  # the table of which this one is a stretch, see ``between``
     ends: tuple[float, float] = (-np.inf, np.inf)  # its first and its last place in that table
     unit_names: dict[str, str | None] = field(default_factory=dict, repr=False)  # see ``comparable``
+    wholes: dict[tuple, list[tuple[str, str, float]]] = field(default_factory=dict, repr=False)  # the same
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
 

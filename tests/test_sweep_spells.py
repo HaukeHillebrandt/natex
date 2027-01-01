@@ -371,7 +371,18 @@ def test_the_interval_holds_the_truth(length, rho):
 def test_a_size_that_cannot_be_told():
     y = np.random.default_rng(11).normal(size=30)
     assert np.isnan(spell_size(_course(y, np.zeros(30, bool))).estimate)
-    assert np.isnan(spell_size(_course(y, _during(30, 1, 4))).estimate)  # one period before it
+    assert np.isnan(spell_size(_course(y[:9], _during(9, 1, 4))).estimate)  # one period before it
+
+
+def test_a_rush_soon_after_a_new_level_began_is_measured_with_what_came_after_it():
+    """A law doubled the number of entries in July, and in September, at a deadline, there were
+    four times as many again. Between the two there is next to nothing to compare with."""
+    y = 6 + np.random.default_rng(3).normal(0, 0.3, 40) + 18 * _during(40, 2, 2)
+    s = spell_size(_course(y, _during(40, 2, 2)))
+    assert s.ci[0] < 18 < s.ci[1] and s.estimate == pytest.approx(18, abs=1)
+    early = spell_size(_course(y[1:], _during(39, 1, 2)))
+    assert early.estimate == pytest.approx(18, abs=1)
+    assert np.isnan(early.remains)  # one value does not tell whether all is as before
 
 
 # ---------------------------------------------------------------------------------------

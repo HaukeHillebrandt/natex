@@ -8,11 +8,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table
-from natex.sweep.comparable import measured_by, nobody_else
+from natex.sweep.columns import Variable, build_table
+from natex.sweep.comparable import measured_by, nobody_else, whole
 from natex.sweep.designs import Job, run_job
 from natex.sweep.figures import lead_figure
 from natex.sweep.findings import examine
+from natex.sweep.runner import sweep
 
 
 def _asked(df: pd.DataFrame, target: str, group: str, at: float | None, running: str = "published",
@@ -139,3 +140,69 @@ def test_more_in_numbers_and_less_in_percent_is_weak():
     f = examine(table, replace(test, q_value=0.001), np.random.default_rng(0))
     check = next(c for c in f.checks if c.name == "in percent, too")
     assert check.passed is False and "the other way round" in check.detail and f.grade == "weak"
+
+
+def _shares(n: int = 40, seed: int = 0, makers: int = 1) -> pd.DataFrame:
+    """Six kinds of chips share one market, and one of them takes off in 2015."""
+    rng, t = np.random.default_rng(seed), np.arange(n)
+    out = []
+    for m in range(makers):
+        size = np.exp(rng.normal(0, 0.05, (6, n)) + rng.normal(0, 0.5, (6, 1)))
+        size[0] *= np.where(t >= n // 2, 4, 1)
+        out += [pd.DataFrame({"year": 2015 - n // 2 + t, "country": f"c{m}", "chip": f"k{i}",
+                              "share": 100 * size[i] / size.sum(axis=0), "sold": 1000 * size[i]})
+                for i in range(6)]
+    return pd.concat(out, ignore_index=True)
+
+
+def test_parts_of_a_whole_are_no_comparison():
+    """What one kind of chip gains in market share the others lose, whatever the cause."""
+    df = _shares().drop(columns="country")
+    table, f = _examined(df, "share", "chip = k0", 2015, running="year")
+    assert nobody_else(table, "year", "chip = k0", "share") == (
+        "the values of share for every chip always add up to 100, so what one gains the others lose")
+    assert "the others" not in f.headline and "There is nobody to compare with" in f.sentence
+    assert nobody_else(table, "year", "chip = k0", "sold") == ""  # they can all sell more
+    out = run_job(table, Job("subset", "year", ("share", "sold"), unit="chip"),
+                  np.random.default_rng(0), replicas=99)
+    assert "no group of them can be compared with the rest" in out[1].reason
+    assert np.isnan(out[1].p_value) and np.isfinite(out[0].p_value)
+
+
+def test_a_sweep_says_what_it_did_not_ask_about_parts_of_a_whole():
+    """Each kind has a history of its own. Their average is the whole divided by their number, and
+    when one of them takes off all others lose: that is one event."""
+    df = _shares().drop(columns=["country", "sold"])
+    df = df[(df.chip != "k5") | (df.year >= 2010)]  # from then on there are six instead of five
+    df["share"] *= 100 / df.groupby("year")["share"].transform("sum")
+    out = sweep(df, rng=np.random.default_rng(0), replicas=99)
+    told = [(f.test.group, f.test.cutoff, f.evidence.get("alone"), f.grade) for f in out.findings]
+    assert told == [("chip = k0", 2015.0, True, "moderate")]
+    assert any("for every chip always add up to 100, so what one gains the others lose: each of "
+               "them was only compared with its own past" in n for n in out.notes), out.notes
+    assert any("5 other parts change at the same time as share for chip = k0" in n
+               for n in out.notes), out.notes
+
+
+def test_parts_of_a_whole_are_found_within_every_country():
+    table = build_table(_shares(makers=4))
+    assert "add up to 100" in nobody_else(table, "year", "chip = k0", "share")
+    assert nobody_else(table, "year", "country = c0", "share") == ""  # each has 100 of its own
+
+
+def test_a_sum_that_is_always_the_same_by_chance_is_no_whole():
+    """A thousand firms of which each has good and bad years, and people who keep their schooling
+    while they change jobs."""
+    rng = np.random.default_rng(0)
+    firms = pd.DataFrame({"year": np.tile(np.arange(2000, 2020), 1000),
+                          "firm": np.repeat([f"f{i}" for i in range(1000)], 20),
+                          "y": rng.normal(10, 1, 20000)})
+    table = build_table(firms)
+    assert whole(table, "year", "firm", table["y"]) is None
+    people = pd.DataFrame({"year": np.tile(np.arange(2000, 2020), 200),
+                           "who": np.repeat([f"p{i}" for i in range(200)], 20),
+                           "job": rng.choice(["nurse", "cook", "clerk"], 4000),
+                           "educ": np.repeat(rng.integers(8, 20, 200), 20)})
+    table = build_table(people)
+    assert whole(table, "year", "job", Variable("educ", "educ", "numeric", people["educ"].to_numpy(
+        dtype=float))) is None

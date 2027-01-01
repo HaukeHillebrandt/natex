@@ -5,6 +5,8 @@ describes the data much better than a smooth one. So the search allows for two, 
 is not enough, and looks again on both sides of what it found.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -15,7 +17,7 @@ from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import Test as Asked
 from natex.sweep.did import _gap_scanner, came_back, group_series
 from natex.sweep.figures import lead_figure, support_figure
-from natex.sweep.runner import sweep
+from natex.sweep.runner import _asked_again, sweep
 
 
 def ar(rng, n, rho=0.3):
@@ -521,3 +523,42 @@ def test_a_short_series_without_a_change_stays_quiet():
     told = [len(sweep(one_step(n, 0, 0, seed), rng=np.random.default_rng(0), replicas=99).findings)
             for seed in range(8) for n in (12, 16)]
     assert sum(told) <= 1
+
+
+def _answer(at, p, kind="jump", q=float("nan"), ci=None, between=None, outside=(), target="entries"):
+    return Asked(design="its", running="date", target=target, kind=kind, group=None, unit=None,
+                 cutoff=at, cutoff_ci=ci or (at - 0.1, at + 0.1), gap=(at - 0.1, at), gain=9.0,
+                 p_value=p, p_sharp=p, rho=0.0, df=3, n=90, n_left=45, n_right=45, label=None,
+                 reason="", q_value=q, between=between, outside=outside)
+
+
+def test_what_was_found_before_is_one_question_when_it_is_asked_again():
+    """The rush of September hides nothing: was there a new level from July on already? The first
+    search has said so, and that is no search for just any other break."""
+    rush = {"outside": ((2005.67, 2005.83),)}
+    searched = [_answer(2005.58, 1e-6, q=3e-6, ci=(2004.9, 2005.8)), _answer(2007, 0.3, "kink", 0.3)]
+    asked = [_answer(2005.5, 0.004, **rush), _answer(2009.0, 0.01, **rush),
+             _answer(2011.0, 0.5, "kink", **rush), _answer(2012.0, 0.9, **rush)]
+    q = [t.q_value for t in _asked_again(asked, searched, 0.05)]
+    assert q == pytest.approx([0.004, 0.03, 0.75, 0.9])
+    # never surer than at first, and no break at the end of a stretch is one inside it
+    less = [_answer(2005.58, 0.01, q=0.04, ci=(2004.9, 2005.8))]
+    assert _asked_again(asked[:1], less, 0.05)[0].q_value == 0.04
+    after = [_answer(t.cutoff, t.p_value, between=(2005.58, np.inf)) for t in (
+        replace(asked[1], cutoff=2005.7), *asked[2:])]
+    assert _asked_again(after, searched, 0.05)[0].q_value == pytest.approx(0.03)
+    other = [_answer(2005.5, 0.004, target="exits", **rush), *asked[1:]]
+    assert _asked_again(other, searched, 0.05)[0].q_value == pytest.approx(0.016)
+
+
+def test_a_rush_just_before_a_deadline_does_not_hide_the_level_from_the_rule_on():
+    """A journal rule of July 2005 doubles the entries, and in September, when the time of grace
+    ends, everybody comes at once. Both are told."""
+    rng, k = np.random.default_rng(1), np.arange(180)
+    y = 200 + 400 * (k >= 66) + rng.normal(0, 60, 180) + 1800 * ((k >= 68) & (k < 70))
+    out = sweep(pd.DataFrame({"date": pd.date_range("2000-01-01", periods=180, freq="MS"),
+                              "entries": y.round()}), rng=np.random.default_rng(0))
+    said = " ".join(" ".join([f.headline, *f.also]) for f in out.findings if f.grade != "weak")
+    assert "temporary rise in entries from Sep 2005 to Oct 2005" in said, said
+    assert "jump in entries in Jul 2005" in said, said
+    assert not any("could not check" in n for n in out.notes), out.notes

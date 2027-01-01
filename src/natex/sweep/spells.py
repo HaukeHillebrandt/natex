@@ -84,6 +84,7 @@ ROWS_INSIDE = 5  # rows that a period needs to say by itself how uncertain its a
 TOP = 8  # one in so many shocks is drawn along a power law
 BESIDE = 8  # periods before a place, and after it, that show how large shocks are there
 NEAR = 5  # positions on both sides of a spell that its size is measured with at least
+SIDE = 3  # fewer than that on one side are too few, unless there are twice as many on the other
 LEAST = 4  # dates, or rows per date, that a spell needs in each half of the data
 PRIOR = 4.0  # rows that the scatter of all periods counts for in that of a single one
 ALIKE = 0.1  # correlation of rows of the same moment from which on they may be one event
@@ -1166,11 +1167,18 @@ def _straight(c: Course, rho: float) -> bool:
     return bool(stats.f.sf(f, 2, dof) > 0.15)
 
 
+def _enough(before: int, after: int) -> bool:
+    """Do the periods around a spell say what would have been without it? On one side there may be
+    very few, as where a new level began two months before a rush, if there are many on the other."""
+    few, many = sorted((int(before), int(after)))
+    return few >= SIDE or few >= 1 and many >= 2 * SIDE
+
+
 def pick_width(c: Course, rho: float) -> float:
     """The longest time before and after a spell in which the course is a straight line."""
     d, own = c.distance, c.at[c.inside]
     before, after = np.sort(d[c.at < own[0]]), np.sort(d[c.at > own[-1]])
-    if min(before.size, after.size) < 3:
+    if not _enough(before.size, after.size):
         return float("nan")
     few, some = (max(float(before[min(k, before.size) - 1]), float(after[min(k, after.size) - 1]))
                  for k in (NEAR, 2 * NEAR))
@@ -1196,7 +1204,7 @@ def spell_size(c: Course, *, width: float | None = None, rho: float = 0.0) -> Sp
         return none
     c = c.near(width)
     own = c.at[c.inside]
-    if min((c.at < own[0]).sum(), (c.at > own[-1]).sum()) < 3:
+    if not _enough((c.at < own[0]).sum(), (c.at > own[-1]).sum()):
         return none
     fit = _regress(c, [*_line(c), c.inside.astype(float)])
     if fit is None:
@@ -1217,8 +1225,11 @@ def _remains(c: Course, estimate: float) -> float:
 
     The line before the spell goes on behind it with a step of its own. Where the level climbs
     during the spell it seems to wander anyway, and then a last step down counts for a return.
-    So the time before and after is also compared by itself, if it shows a clear step."""
+    So the time before and after is also compared by itself, if it shows a clear step. A single
+    period on one side cannot tell."""
     late = (c.at > c.at[c.inside][-1]).astype(float)
+    if min(late.sum(), late.size - late.sum() - c.inside.sum()) < 2:
+        return float("nan")
     seen = _regress(c, [*_line(c), c.inside.astype(float), late])
     if seen is None or estimate == 0:
         return float("nan")
