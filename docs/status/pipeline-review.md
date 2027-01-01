@@ -168,7 +168,7 @@ the ChatGPT use of a survey panel, and their page lets no AI take them in withou
 |---|---|---|---|---|
 | first | 351,245 | 33 | 134 | 709 |
 | second | 255,421 | 6 | 88 | 479 |
-| last | 235,729 | 2 | 22 | 552 |
+| last | 235,729 | 0 | 24 | 552 |
 
 Sixty-six strong and moderate finds of the later passes went to two checkers, one after the other.
 They had the table, its documentation and the task to refute the find.
@@ -182,7 +182,7 @@ They had the table, its documentation and the task to refute the find.
 | Real, and the cause is open | 3 |
 | Real, and a cause is likely | 6 |
 
-So a break that natex calls strong or moderate in such tables is a lead and not a result. What the
+So a break that natex grades moderate in such tables is a lead and not a result. What the
 search is good for is the other direction: 287 tables shrink to 24 places that a person can look up
 in an afternoon. Six events among them have a likely cause, and natex found them without a hint:
 mathematics papers since AI tools help with the proofs, the biology and the economics papers of the
