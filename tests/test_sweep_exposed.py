@@ -454,8 +454,8 @@ def test_other_answers_do_not_depend_on_these_questions(rng):
 def test_somebody_names_the_amount_and_the_date(rng):
     r = sweep(sold(rng, effect=5.0), rng=rng, groups=["size"], targets=["price"], search=False,
               at=[("sold", "2016-01-01", "a tax on space")], fdr=1.0)
-    assert set(r.tests["design"]) == {"exposure", "its"}
-    assert set(r.tests["group"].dropna()) == {"size"}
+    assert set(r.tests["design"]) == {"exposure"}  # what all do at the date was not asked
+    assert set(r.tests["group"]) == {"size"}
     f = next(f for f in r.findings if f.test.design == "exposure" and f.test.kind == "jump")
     assert f.test.clear and f.test.cutoff == pytest.approx(2016.0, abs=0.02)
     assert "That is the point named in advance: a tax on space." in f.sentence

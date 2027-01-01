@@ -182,6 +182,7 @@ from natex.words import all_of, any_of, capitalized
 # prepared once for all outcomes
 CHUNK = {"within": 40, "corner": 40, "exposure": 40}
 ALONG = ("rd", "within")  # along a measured variable, where only a rule explains a break
+LAWS = ("policy", "dose")  # what units get, each at a date of its own
 TOLD = ("rd", "its", "density", "arrivals", "did")  # what a switch for everybody is the reason of
 A_WEEK = 6.5 / 365.25  # years; a date that somebody names fewer days off means the switch nearby
 LATER = ("within", "corner", "dose", "exposure")  # asked last, so that the other answers are the same without them
@@ -946,6 +947,8 @@ def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
     same = [m for m in e.members if m.target == t.target]
     if not same or any(_same_time(t, m) for m in (e.lead, *same)):
         return bool(same)
+    if e.lead.design in LAWS and _by_law(table, t, same[0]):
+        return True
     if t.design not in AGAIN:
         return False
     theirs = Known.by_series([replace(m, group=t.group) for m in same]).get(series_of(t), Known())
@@ -954,20 +957,48 @@ def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
         table, t, rng.spawn(1)[0], 99, between=part, outside=out).p_value <= 0.05
 
 
+def _by_law(table: ColumnTable, t: Test, law: Test) -> bool:
+    """Is the change of a group what a law did in its units, if in each at a date of its own? Then
+    less than a third of it is left once the effect of the law is taken out."""
+    if t.design != "did" or law.adoption is None:
+        return False
+    time, y, group = (table[k].values for k in (t.running, t.target, t.group))
+    x, unit = table[law.group].values, table.units[law.unit]
+    if law.design == "dose":  # how far every unit has moved the amount
+        known = np.flatnonzero(np.isfinite(x) & np.isfinite(time) & (unit >= 0))
+        known = known[np.argsort(time[known], kind="stable")]
+        first = np.full(unit.max(initial=0) + 1, np.nan)
+        first[unit[known[::-1]]] = x[known[::-1]]
+        x = x - np.where(unit >= 0, first[unit], np.nan)
+
+    def moved(y: np.ndarray) -> float:
+        s = group_series(time, y, group, split=at_once(t), panel=table.periods(t.running))
+        if s is None:
+            return float("nan")
+        there = (s.start >= t.cutoff) & (s.start < (t.end if t.kind == SPELL else np.inf))
+        return float("nan") if there.all() or not there.any() else float(
+            np.average(s.difference[there], weights=s.weights[there])
+            - np.average(s.difference[~there], weights=s.weights[~there]))
+
+    return abs(moved(y - law.adoption.estimate * x)) < abs(moved(y)) / 3
+
+
 def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
     """Events in the order in which one may hide the next. The units that changed together may be
-    those with a new law. It says why they changed, so it comes before them, however clear they
-    are; whether it is told depends on its own checks."""
-    laws = {id(e): _leavers(table, e.lead) for e in events if e.lead.design in ("policy", "dose")}
+    those with a new law, or some of them. It says why they changed, so it comes before them,
+    however clear they are; whether it is told depends on its own checks."""
+    laws = {id(e): _leavers(table, e.lead) for e in events if e.lead.design in LAWS}
     p = {id(e): e.lead.p_value for e in events}
     for e in events:
         if e.lead.design != "did" or not laws:
             continue
         mine = _leavers(table, e.lead)
-        for o in [o for o in events if id(o) in laws and o.lead.running == e.lead.running
-                  and not {m.target for m in o.members}.isdisjoint(m.target for m in e.members)]:
+        for o in [o for o in events if id(o) in laws and o.lead.running == e.lead.running]:
             both, law = (mine & laws[id(o)]).sum(), laws[id(o)].sum()
-            if both >= 0.95 * max(mine.sum(), law) and _same_time(o.lead, e.lead):
+            same = [m for m in o.members for t in e.members if m.target == t.target]
+            if same and both >= 0.95 * mine.sum() and (
+                    both >= 0.95 * law and _same_time(o.lead, e.lead)
+                    or any(_by_law(table, e.lead, m) for m in same if m.target == e.lead.target)):
                 p[id(o)] = min(p[id(o)], e.lead.p_value)
     return sorted(events, key=lambda e: (e.lead.design != "within", p[id(e)], id(e) not in laws))
 
