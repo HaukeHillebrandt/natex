@@ -971,32 +971,42 @@ def refine_jump(
 ) -> tuple[float, tuple[float, float], tuple[float, float]]:
     """Exact position of a jump that the bins only locate to within [lo, hi].
 
-    Least squares over every gap between neighbouring rows, after removing the
-    local slope. Returns (first x on the right, the empty gap around the break,
-    95% confidence interval).
+    Least squares over every gap between neighbouring values, after removing the local slope.
+    Rows that share a value count through their average: who differs from whom on one day (shops
+    with levels of their own) says nothing about how sure the day is. A few values are no measure
+    of their own noise, so it is that of the values further out as well. Returns (first value on
+    the right, the empty gap around the break, 95% confidence interval).
     """
     nan = float("nan")
     pad = 1.5 * (hi - lo)
     near = np.isfinite(x) & np.isfinite(y) & (x >= lo - pad) & (x <= hi + pad)
-    X = np.c_[np.ones(near.sum()), x[near] - c, x[near] >= c]
-    slope = np.linalg.lstsq(X, y[near], rcond=None)[0][1] if near.sum() > 10 else 0.0
-    m = np.isfinite(x) & np.isfinite(y) & (x >= lo) & (x <= hi)
-    order = np.argsort(x[m], kind="stable")
-    xs = x[m][order]
-    r = (y[m] - slope * (x[m] - c))[order]
-    n = r.size
-    k = np.arange(min_rows, n - min_rows + 1)
-    k = k[xs[k] > xs[k - 1]] if n > 2 * min_rows else k[:0]
-    if k.size == 0:
+    at, index = np.unique(x[near], return_inverse=True)
+    w = np.bincount(index).astype(float)
+    mean = np.bincount(index, y[near]) / np.maximum(w, 1)
+
+    def line(c: float) -> tuple[float, float]:
+        """Slope of the values around a jump at ``c``, and what is left of their squares."""
+        X = np.c_[np.ones(at.size), at - c, at >= c] * np.sqrt(w)[:, None]
+        b = np.linalg.lstsq(X, mean * np.sqrt(w), rcond=None)[0]
+        return float(b[1]), float(((mean * np.sqrt(w) - X @ b) ** 2).sum())
+
+    here = (at >= lo) & (at <= hi)
+    v, rows = at[here], np.cumsum(w[here])
+    k = np.arange(1, v.size)
+    k = k[(rows[k - 1] >= min_rows) & (rows[-1] - rows[k - 1] >= min_rows)] if k.size else k
+    if k.size == 0 or v.size <= 2 * min_rows:  # no more values than bins
         return nan, (nan, nan), (nan, nan)
-    r = r - r.mean()
-    left = np.cumsum(r)[k - 1]
-    gain = left**2 * n / (k * (n - k))  # between-side sum of squares
+    enough = at.size > 10
+    r = mean[here] - (line(c)[0] * (v - c) if enough else 0.0)
+    r = r - np.average(r, weights=w[here])
+    left = np.cumsum(w[here] * r)[k - 1]
+    gain = left**2 * rows[-1] / (rows[k - 1] * (rows[-1] - rows[k - 1]))  # squares between sides
     best = int(gain.argmax())
-    s2 = max((float((r**2).sum()) - float(gain[best])) / max(n - 2, 1), 1e-300)
-    inside = np.flatnonzero((gain[best] - gain) / s2 <= LR_CRIT_95)
-    return (float(xs[k[best]]), (float(xs[k[best] - 1]), float(xs[k[best]])),
-            (float(xs[k[inside[0]] - 1]), float(xs[k[inside[-1]]])))
+    s2 = line(float(v[k[best]]))[1] / (at.size - 3) if enough else (
+        float(w[here] @ r**2) - float(gain[best])) / (v.size - 2)
+    inside = np.flatnonzero(gain[best] - gain <= LR_CRIT_95 * max(s2, 1e-300))
+    return (float(v[k[best]]), (float(v[k[best] - 1]), float(v[k[best]])),
+            (float(v[k[inside[0]] - 1]), float(v[k[inside[-1]]])))
 
 
 def refined(t: BreakTest, x: np.ndarray, y: np.ndarray, start: np.ndarray, end: np.ndarray,

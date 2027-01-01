@@ -80,12 +80,12 @@ def test_people_born_before_and_after_a_day_are_compared_with_each_other():
 
 def test_a_school_law_of_one_region_is_told_by_year_of_birth():
     """The children born from 1958 on stayed longer at school. Nothing happened in 1958."""
-    rng = np.random.default_rng(1)
-    born, region = rng.integers(1940, 1976, 3000), rng.choice(list("ABCDEF"), 3000)
+    rng, n = np.random.default_rng(1), 6000  # 28 a year in B, so that the year itself is clear
+    born, region = rng.integers(1940, 1976, n), rng.choice(list("ABCDEF"), n)
     df = pd.DataFrame({
         "birth_year": born, "region": region,
         "schooling": 9 + 0.05 * (born - 1940) + 1.5 * ((region == "B") & (born >= 1958))
-        + rng.normal(0, 1.5, 3000)})
+        + rng.normal(0, 1.5, n)})
     _, _, f = _find(df, design="did", target="schooling", running="birth_year",
                     group="region = B")
     assert f.headline == ("A jump in schooling for region = B at birth_year = 1958, but not for "

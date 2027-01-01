@@ -1053,8 +1053,9 @@ def exact_ends(t: BreakTest, x: np.ndarray, y: np.ndarray, b: Bins | GroupSeries
             break
     some = np.append(starts[(starts > 0) & (starts < j)], i)
     seen = gains(some, j)
-    s2 = max((float(((y[near] - y[near].mean()) ** 2).sum()) - float(seen[-1])) / max(size - 3, 1),
-             1e-300)
+    # the average of every value, as in ``refine_jump``: shops with levels of their own are no doubt
+    around = float((np.diff(total) ** 2 / np.diff(n)).sum())
+    s2 = max((around - float(seen[-1])) / max(values.size - 3, 1), 1e-300)
     alike = some[(seen[-1] - seen) / s2 <= LR_CRIT_95]
     inside = int(((x >= values[i]) & (x < values[j])).sum())
     return replace(

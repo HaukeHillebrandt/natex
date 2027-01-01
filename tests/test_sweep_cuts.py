@@ -372,8 +372,11 @@ def test_a_corner_that_no_column_records_is_found_and_told_once(seed):
     assert lead.headline in (
         "A jump in health at age = 65 among rows with income up to 20,000, and only there",
         "A drop in health at income = 20,000 among rows with age from 65 on, and only there")
-    assert "Among the others nothing happens there. The limit of " in lead.sentence
-    assert " may lie anywhere from " in lead.sentence
+    assert "Among the others nothing happens there." in lead.sentence
+    lo, hi = out.table[lead.test.group].range_of(lead.test)  # of the limit of the other column
+    assert lo < (65 if "age from" in lead.headline else 20_000) <= hi
+    exact = hi - lo <= 1  # those of 64 are like the others, those of 65 are not
+    assert (" may lie anywhere from " in lead.sentence) == (not exact)
     checks = _checks(lead)
     assert checks["known rule"].passed is None and checks["only there"].passed
     edge = checks["the other edge"]  # the change is gone at once, and both edges name one place

@@ -428,6 +428,17 @@ def group_break(
     return GroupBreak(s, {k: with_rows(r, s, t, y, g) for k, r in tests.items()})
 
 
+def course_of_others(t: np.ndarray, y: np.ndarray, g: np.ndarray, s: GroupSeries, panel: bool
+                     ) -> np.ndarray:
+    """What the others do at the time of every row. Units of a ``panel`` have the same days, so
+    what one day does to all of them is taken out as well; of other rows a day has too few."""
+    rest = np.isfinite(t) & np.isfinite(y) & (g == 0)
+    if not panel or not rest.any():
+        return np.interp(t, s.center, s.control)
+    at, index = np.unique(t[rest], return_inverse=True)
+    return np.interp(t, at, np.bincount(index, y[rest]) / np.bincount(index))
+
+
 def with_rows(r: BreakTest, s: GroupSeries, t: np.ndarray, y: np.ndarray,
               g: np.ndarray) -> BreakTest:
     """The test with the number of rows of both groups. The scanner knows periods only."""

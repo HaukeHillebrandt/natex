@@ -73,6 +73,7 @@ from natex.sweep.derived import amount_of, raw, schedule
 from natex.sweep.did import (
     AdoptionEffect,
     adoption_effect,
+    course_of_others,
     group_break,
     independent_rows,
     two_periods,
@@ -1433,7 +1434,8 @@ def run_job(
                     continue
                 if t.kind in ("jump", SPELL) and t.p_value <= REFINE_BELOW and job.at is None:
                     # date the group's own rows, common movement removed
-                    own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
+                    own = np.where(g == 1, y - course_of_others(x, y, g, s, table.periods(r.key)),
+                                   np.nan)
                     of = np.isfinite(x) & np.isfinite(own)
                     if t.kind == SPELL:
                         ends = exact_ends(t, x[of], own[of], s)

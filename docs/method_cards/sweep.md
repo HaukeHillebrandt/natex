@@ -929,6 +929,24 @@ gap is curved by itself: a slow bow over 60 periods has a bend in its middle for
 two straight lines. Before this was measured, a clear jump in a sluggish series could get an
 interval twice as wide as it had to be, and zero lay inside.
 
+**How sure the date is.** The interval of a date holds every place at which the break would fit
+almost as well (Hansen 2000). Where one bin of the search holds several days, the place is sought
+once more day by day. Rows of one day count through their average: that shops differ from each
+other says nothing about when they all changed. In a panel every day is compared with the others on
+that day, so the weather that moves all of them does not blur the date either.
+`benchmarks/run_date_coverage.py` asks about one outcome that changes at an unknown date:
+
+| Table | Change is clear | The interval holds the date | Its median width |
+|---|---|---|---|
+| seven of 30 towns jump, 22 years | 197 of 200 | 100% | 1 year |
+| all 30 towns jump, 22 years | 170 of 200 | 100% | 1 year |
+| new people every year, a third of them jump | 136 of 200 | 99% | 2 years |
+| four of 12 shops jump, 300 days with weather | 200 of 200 | 99% | 4 days |
+| all 12 shops jump, 300 days | 200 of 200 | 100% | 2 days |
+| customers with a time of their own, a third jump | 184 of 200 | 93% | 9.5 days |
+| four of 12 shops change for 45 days | 143 of 200 | 99% | 4 days |
+| all 12 shops change for 45 days | 199 of 200 | 100% | 1 day |
+
 Along an amount the slopes are measured in the same way. Where units keep their amount, what
 differs from one period to the next is not all: a county that lost its mine and never recovered
 leaves calm slopes before and after. So the change is also measured without one part of the units
