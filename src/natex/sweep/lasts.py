@@ -27,7 +27,7 @@ def _line(u: np.ndarray, y: np.ndarray, rho: float) -> tuple:
 def gone_again(table: ColumnTable, f: Finding) -> str:
     """A sentence if the series goes back later: back to where the time before was heading. That is
     carried on no further than it is known, and only values that cannot be those of a jump that
-    stays count."""
+    stays count. And the table has to show it: a series that only grows slower does not go back."""
     t, r = f.test, table[f.test.running]
     if t.kind != "jump" or t.design not in ("its", "did") or r.kind != "time" or (
             tells_age(r.key) or not np.isfinite(f.effect.estimate)):
@@ -51,7 +51,9 @@ def gone_again(table: ColumnTable, f: Finding) -> str:
     mean = np.convolve(left, np.ones(few) / few, mode="valid")  # of ``few`` values in a row
     at = np.convolve(u[after], np.ones(few) / few, mode="valid")
     error = np.sqrt(spread * (1 / few + 1 / before.sum() + (at - mid) ** 2 / wide))
-    over = (mean < MOST * abs(size)) & (mean + 2 * error < abs(size))
+    there = f.effect.right if "climb" in f.evidence else s.lines[1][0]  # the level right after
+    lower = np.sign(size) * (np.convolve(s.y[after], np.ones(few) / few, mode="valid") - there) < 0
+    over = (mean < MOST * abs(size)) & (mean + 2 * error < abs(size)) & lower
     if not over[-1]:
         return ""
     first = int(np.flatnonzero(~over)[-1]) + 1 if not over.all() else 0

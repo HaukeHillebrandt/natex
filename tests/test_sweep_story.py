@@ -41,6 +41,15 @@ def test_a_jump_that_is_gone_later_says_so():
     assert "gone again" not in f.sentence
 
 
+def test_a_series_that_only_grows_slower_does_not_go_back():
+    """Output per hour stayed up after 2009, but the line of the years before caught up with it."""
+    k = np.arange(120) - 60
+    y = 50 + 0.5 * k.clip(None, 0) + 12 * (k >= 0) + 0.02 * k.clip(0)
+    y = (y + np.random.default_rng(0).normal(0, 0.5, 120)).round(1)
+    _, f = _jump(pd.DataFrame({"date": _months(120), "output": y}))
+    assert f.headline.startswith("A jump in output") and "gone again" not in f.sentence
+
+
 def test_a_short_time_after_a_jump_says_nothing_about_its_end():
     table, f = _jump(_output(fades=False).iloc[:52])
     assert gone_again(table, f) == ""
