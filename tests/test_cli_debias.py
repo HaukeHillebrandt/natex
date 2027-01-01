@@ -146,6 +146,17 @@ def test_a_column_can_be_left_out(tmp_path):
     assert "trait" not in said and found["average"]["effect"] is not None
 
 
+def test_rows_near_one_point_of_a_line_are_not_all_along_it(tmp_path):
+    """The search counts the rows near one point of a line in two columns, 800 of these 3,000.
+    Before: "Along the whole cutoff their number does not jump"."""
+    frame = rule()
+    turned = (frame[["x0", "x1"]] @ [[1, 1], [-1, 1]]).set_axis(["x0", "x1"], axis=1)
+    said, found = debias(frame.assign(**turned), tmp_path)
+    assert " x1 = " in found["params"]["cutoffs"][0] and found["average"]["effect"] is not None
+    assert "too few rows to notice" in said and "Along the whole cutoff" not in said
+    assert "Along the whole cutoff their number does not jump." in debias(frame, tmp_path)[0]
+
+
 @pytest.mark.parametrize("options", [[], SCAN])
 def test_rows_that_chose_their_side_leave_no_answer(options, tmp_path):
     """Before: 18 of 18 places used, and nothing said. The places of a scan hold too few rows to

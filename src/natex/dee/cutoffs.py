@@ -43,6 +43,7 @@ from natex.rdd.roles import (
 from natex.sweep.breaks import refine_jump
 from natex.sweep.columns import ColumnTable
 from natex.sweep.local import pick_bandwidth
+from natex.validate.density import RowJump
 from natex.validate.placebo import hc1_ols, perfect_split
 from natex.words import format_number
 
@@ -477,7 +478,9 @@ def _in_one_column(d: Design, t: np.ndarray) -> Design:
     b = replace(b, position=x, cutoff=c, gap=gap, interval=interval, running=(b.running[j],),
                 normal=np.ones(1), scale=np.ones(1), center=np.array([c]))
     where, cutoff, interval = place(b)
-    return replace(d, boundary=b, where=where, cutoff=cutoff, interval=interval)
+    nan = float("nan")
+    return replace(d, boundary=b, where=where, cutoff=cutoff, interval=interval, sorting=RowJump(
+        nan, nan, nan, nan, "the rows were counted near one point of the cutoff only"))
 
 
 def _together(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[str, str]]:

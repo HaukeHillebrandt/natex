@@ -13,6 +13,7 @@ from natex.dee.vknn import Cutoff, places_along
 from natex.rdd.evidence import Design
 from natex.rdd.search import Boundary
 from natex.sweep.columns import Variable
+from natex.validate.density import RowJump
 
 
 def test_agreement_is_the_chance_of_such_a_spread_around_one_effect():
@@ -168,7 +169,7 @@ def line(frame, at, normal=(1.0, 0.0), near=0.3):
     b = Boundary(position, 0.0, (-0.02, 0.02), (-0.01, 0.0), 30.0, 0.001, 0.001, False, 0.2, 0.8,
                  9.0, vs, way, np.ones(2), np.array([at, near]))
     return Design("grant", b, f"score = {at:g}, near distance = {near:g}", nan, (nan, nan), True,
-                  len(frame), 0, None, None, {}, status="credible")
+                  len(frame), 0, RowJump(0.5, 1.0, 0.8, 1.25), None, {}, status="credible")
 
 
 @pytest.mark.parametrize("line_first", [False, True])
@@ -182,6 +183,8 @@ def test_a_line_across_one_column_is_a_cutoff_in_that_column(line_first):
     assert {d.where for d in p.designs} == {"score = 0.8", "score = −0.6"} and p.not_used == {}
     assert p.axes == ["score", "distance"]
     assert {e.cutoff for e in p.places("grant").experiments} == {0, 1}
+    # the search has counted the rows near one point of the line, which says nothing of the others
+    assert next(d for d in p.designs if d.where == "score = −0.6").sorting.passed is None
 
 
 @pytest.mark.parametrize("line_first", [False, True])
