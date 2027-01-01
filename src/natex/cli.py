@@ -857,9 +857,9 @@ def discover(
     ),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
-    """Search one table for natural experiments: cutoffs of a treatment (rdd; one running
-    variable or several, the latter with LoRD3) or its adoption by a group (did), with
-    checks and effect estimates.
+    """Search one table for natural experiments: cutoffs of a treatment (rdd, along one running
+    variable or several together; lord3, the scan of the LoRD3 paper) or its adoption by a group
+    (did), with checks and effect estimates.
 
     Requires CSV + --treatment, or --plan intake_report.json from `natex study`
     (plan candidates scan first, the exhaustive remainder runs within budget).

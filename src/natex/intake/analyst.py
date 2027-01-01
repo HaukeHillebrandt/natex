@@ -234,7 +234,7 @@ def outcome_candidates(
     are never doubted. Then the numeric guesses that survive the issue-#52 role bans, in
     guess order: never a time-like column, a profiled or proposed panel unit/time column,
     a column that numbers the rows, or anything in ``extra_banned``. These are the outcomes a
-    discovered boundary is estimated against; the scan itself never reads them.
+    discovered boundary is estimated against; the scan itself never reads the declared ones.
     """
     declared = [c for col, role in (roles or {}).items() if role == "outcome"
                 for c in profile.stands_for(col)]

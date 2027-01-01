@@ -7,8 +7,8 @@ analyst layer pick one or two plausible designs.
 
 ## Diagnosis of record
 
-- LoRD3 was exhaustive *within* a configuration (every center's k-neighborhood, every
-  hyperplane through it). The configuration list was not: `enumerate_configs` derived
+- LoRD3 was exhaustive *within* a configuration (every row's k-neighborhood, with one plane
+  per neighbor). The configuration list was not: `enumerate_configs` derived
   one rdd and one did candidate from the bound spec, so the search plan — null-backend
   heuristics or an LLM — set the role space. The null backend's outcome guess (the first
   numeric column) was reserved from the forcing space, which on the test fixture removed

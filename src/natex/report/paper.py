@@ -46,7 +46,7 @@ _REFERENCES = (
     "Automated Local Regression Discontinuity Design Discovery. In Proceedings "
     "of the 24th ACM SIGKDD International Conference on Knowledge Discovery & "
     "Data Mining (KDD '18), 1512-1520.",
-    "Herlands, W. (2019). Change modeling for understanding our world and the "
+    "Herlands, W. (2020). Change modeling for understanding our world and the "
     "counterfactual one(s). PhD thesis, Carnegie Mellon University.",
     "Jakubowski, B., Somanchi, S., McFowland III, E., & Neill, D. B. (2023). "
     "Exploiting Discovered Regression Discontinuities to Debias "

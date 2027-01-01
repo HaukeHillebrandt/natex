@@ -1,11 +1,13 @@
 #!/usr/bin/env python
 """Full KDD-2018 ch.5 synthetic benchmark curves (natex phase-2 task 7).
 
-Paper protocol: 50 experiments per zeta, n = 1000, k = 50, tau = 5; zeta swept
-up to 2.5 for real-valued T and to ~5 for binary T; polynomial orders 1/2/4;
-label-noise protocol P(T_rho = T) = rho with 25 experiments per rho. Expected
-qualitative shapes: NIG and power increase with zeta; orders 2/4 mildly worse
-than 1; Bernoulli >= Normal NIG on binary T; tau-hat overestimates at low zeta.
+Protocol: 50 experiments per zeta, n = 1000, k = 50, tau = 5; zeta swept
+up to 2.5 for real-valued T and to 5 for binary T (there the paper goes to 8);
+polynomial orders 1/2/4; label noise P(T_rho = T) = rho with 25 experiments per
+rho on synthetic tables (the paper adds it to two real data sets, with k = 100).
+Expected qualitative shapes: NIG and power increase with zeta; orders 2/4 mildly
+worse than 1; Bernoulli >= Normal NIG on binary T; tau-hat overestimates at low
+zeta for real-valued T (for binary T it can also start too low).
 
 Writes ``benchmarks/out/nig_curve_{kind}.csv`` (and ``label_noise.csv`` with
 ``--label-noise``). If matplotlib is importable (optional ``plot`` extra), PNG

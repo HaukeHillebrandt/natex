@@ -1,4 +1,4 @@
-"""Where does a treatment switch? The search of LoRD3 (Herlands et al. 2018), outcome-blind.
+"""Where does a treatment switch? A search after LoRD3 (Herlands et al. 2018), outcome-blind.
 
 The idea is the paper's: look for a place where the treatment jumps although its smooth
 background does not, and calibrate the best of all places by repeating the whole search
@@ -7,13 +7,14 @@ on treatments drawn from that background. Two searches share it:
 :func:`search_along` for one running variable uses the scanner of ``natex.sweep.breaks``:
 all rows, a smooth background of data-driven flexibility, tied values kept together.
 
-:func:`search_across` for several running variables is LoRD3 itself, because only
-neighbourhoods find boundaries that are oblique, curved or merely local. Neighbourhoods
+:func:`search_across` for several running variables looks inside neighbourhoods, as LoRD3
+does, because only they find boundaries that are oblique, curved or merely local. Neighbourhoods
 come in sizes k, 2k, 4k, ... so that power grows with the table; inside each one a step
-in many directions competes with a local quadratic surface, after a flexible background
-has been taken out of the whole table. The statistic is the paper's log-likelihood ratio
-in its Gaussian form, and the maximum over centres, sizes and directions is calibrated
-in the same replicas.
+in many directions competes with a local surface with squares, products and cubes, after a
+flexible background has been taken out of the whole table. The statistic is natex's own: a
+Gaussian log-likelihood ratio with one spread per neighbourhood, also for a yes/no treatment.
+As in the paper, the maximum over centres, sizes and directions is calibrated in the same
+replicas.
 
 Neither function is given the outcome. Every test, also the unsuccessful ones, is
 returned, so that the caller can correct over all configurations.
@@ -607,7 +608,7 @@ def _neighbourhoods(
         norm = np.sqrt((new**2).sum(axis=1, keepdims=True))
         q = np.concatenate([q, np.where(norm > 1e-6, new / np.maximum(norm, 1e-300), 0.0)
                             [:, :, None]], axis=2)
-    # the paper's splits: across the direction to a neighbour; and across each axis
+    # across the direction to a neighbour, as in the paper, but to twelve only; and across each axis
     far = w[:, np.linspace(m // 2, m - 1, DIRECTIONS).astype(int), :]
     far = far / np.maximum(np.sqrt((far**2).sum(axis=2)), 1e-300)[:, :, None]
     normal = np.concatenate([np.broadcast_to(np.eye(d), (count, d, d)), far], axis=1)

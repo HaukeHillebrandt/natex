@@ -580,7 +580,8 @@ def movers(
 
     Each category's own break is measured within ``width`` of the cutoff. Sorted
     by size, the best split into two sets is among the splits along that order
-    (the linear-time subset property that LoRD3 and SuDDDS build on), and its
+    (the ordering idea of Neill's subset scans, which SuDDDS uses in its
+    single-Delta model), and its
     p-value accounts for having tried all of them. None when the categories
     cannot be told apart, or when no set stayed put: the smaller of the two
     average breaks must be less than half of the larger one.

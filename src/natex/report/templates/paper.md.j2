@@ -8,10 +8,10 @@
 
 This draft reports the output of an automated natural-experiment discovery run. The
 method lineage is LoRD3: the local regression-discontinuity discovery scan of Herlands,
-McFowland III, Wilson & Neill (2018, KDD), extended in Herlands (2019, CMU thesis) to
+McFowland III, Wilson & Neill (2018, KDD), extended in Herlands (2020, CMU thesis) to
 the subset-scan difference-in-differences design (SuDDDS, ch. 6), and connected to
 downstream effect estimation by Jakubowski, Somanchi, McFowland III & Neill (2023).
-The pipeline fits a smooth treatment model, scans local neighborhoods (rdd) or
+The pipeline fits a smooth treatment model, scans the running variables (rdd) or
 covariate-subset/time configurations (did) for treatment-assignment discontinuities,
 validates each discovery with a falsification battery, and only then estimates effects.
 
@@ -116,7 +116,7 @@ No design was found, so no effect was estimated.
 {% else %}
 
 No outcome column was available for the best configuration, so no effects were
-estimated (discovery and validation ran outcome-blind).
+estimated. An outcome that nobody declared is searched like any other column.
 {% endif %}
 {% if figures %}
 

@@ -6,7 +6,7 @@ answer wrong, and this module pays for both:
 
 1. **The search.** The best of a hundred cutoffs always looks impressive.
 2. **Curvature.** A curved but smooth relation looks like a break to any model
-   that is too stiff (the plain LoRD3 mean-shift scan flags smooth curves).
+   that is too stiff (the LoRD3 scan with a straight background flags smooth curves).
 
 Statistic. For every smooth background (flat, straight, steep at one edge like a
 logarithm, or cubic splines with up to 12 degrees of freedom; for data ordered in

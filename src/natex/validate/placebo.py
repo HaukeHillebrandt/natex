@@ -2,9 +2,10 @@
 
 :func:`covariate_jump` asks this of one column: all rows, a data-driven window, categories
 tested jointly. :func:`placebo_tests` asks it of every covariate at the boundary of a LoRD3
-discovery (audit item 3). The comparison of plain side means that the paper prints would
-reject every valid design, because the running variable itself differs between the sides;
-here the INTERCEPT must jump, after a trend on either side.
+discovery, but not of the running variables (audit item 3). The paper asks it of every column.
+The running variable differs between the sides by construction, so there every valid design
+fails. With plain averages (Eq 5.13) 46% of valid designs also fail on a column with a trend;
+with 2SLS they do not (4.5%). Here the INTERCEPT must jump, after a trend on either side.
 """
 
 from __future__ import annotations

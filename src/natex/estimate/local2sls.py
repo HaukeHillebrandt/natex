@@ -11,8 +11,9 @@ fixed size; they serve the replications of the paper and DEE. Primary estimator 
 (audit item 4): ordinary 2SLS with the FROZEN discovered side
 indicator as the excluded instrument, side-specific linear controls in the
 signed distance, HC1 sandwich errors, and always-on first-stage diagnostics
-(audit item 10). The papers' 'group instrument' (Eq 5.14) is deliberately not
-implemented: it is inconsistent as printed.
+(audit item 10). The paper's group instruments are deliberately not implemented. The one
+for numeric treatments (Eq 5.14) is inconsistent. The one for yes/no treatments (Eq 5.15)
+gives too large an effect when the smooth background has swallowed part of the jump.
 
 Orientation convention: the hyperplane normal's sign (and hence which side is
 ``group1``) is arbitrary upstream, so the instrument is canonically oriented
@@ -309,8 +310,9 @@ def _nan_estimate(method, fs_jump, fs_t, n_used, reason=None):
 
 
 def average_effect(estimates: Sequence[EffectEstimate]) -> EffectEstimate:
-    """The plain average over places, as in the paper of LoRD3. The places must have no row in
-    common (``natex.rdd.lord3.separate_places``): then their errors are independent."""
+    """The plain average over places. The LoRD3 paper averages over all neighbourhoods that pass
+    its checks. The places must have no row in common (``natex.rdd.lord3.separate_places``):
+    then their errors are independent."""
     m = len(estimates)
     if not m:
         return _nan_estimate("average", float("nan"), float("nan"), 0, "no place to average")

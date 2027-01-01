@@ -12,8 +12,11 @@ regression discontinuities (RDD), difference-in-differences (DiD) events, instru
 and synthetic-control donor pools — and puts every candidate through a validation
 battery before it may be called a finding. Three hard guarantees hold everywhere:
 
-- **Discovery never reads the outcome variable** — search runs on treatment and
-  covariates only, so discovered designs are not fit to the outcome.
+- **The scans for a treatment never read a declared outcome** — search runs on treatment and
+  covariates only, so discovered designs are not fit to the outcome. So declare it (`--outcome`, or
+  `column_roles` in the prep plan): an undeclared one is searched like any other column.
+  (`natex sweep` reads every column. There the column that located a break is never the evidence
+  for what else changed.)
 - **Guidance is advisory only.** Your answers choose which columns play which role, how
   they are prepared and what is tested first. They never compute or change a statistic: the
   same test gives the same numbers with and without guidance, and a veto is recorded as a
@@ -195,6 +198,14 @@ Inference notes. State these ONCE, in a closing paragraph, not after every numbe
   (`--design did`) and the scan of the paper (`--design lord3`) get their p-values from a
   **fitted-null Monte Carlo** (a parametric bootstrap) with the **+1-rank** correction. They
   are **not exact** and must not be described as exact.
+- The panel search can name a group whose change its test cannot judge: one unit alone, a few
+  units, or units that changed at different dates. Then `summary.not_tested` of its entry in
+  `configs` says why (`did.scan.not_tested` in the `results.json` of `--design did`). Report the
+  group as named, not tested, with that reason, and never as a null result.
+- `searched.notes` says what was not searched in full, such as pairs of columns or a part of the
+  rows. A panel search that was not complete has `summary.search_complete` = false and the reason
+  in `summary.search_notes` (`did.searched.complete` and `did.searched.notes` with `--design did`).
+  Tell the user what was not searched.
 - The size of an effect is measured on the rows that also located the cutoff, so just above
   the detection limit it is too large on average. For a headline number prefer an **honest
   split**: discovery in one half of the rows, estimation in the other.

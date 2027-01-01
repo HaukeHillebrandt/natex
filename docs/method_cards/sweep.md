@@ -1016,11 +1016,12 @@ What follows from these numbers:
 
 The search keeps the idea of LoRD3 and SuDDDS (scan everything, calibrate the maximum by
 simulation, validate afterwards) and changes what the [audit](../math_audit_final.md) and the
-review of version 0.3.0 showed to fail on real tables. The background is chosen among curves of
-all shapes instead of one fixed polynomial, so a smooth relation is not a discontinuity. The
-p-value covers the choice of background, position, variable and design, not one configuration.
-Precision grows with the number of rows, because the window is not a fixed number of
-neighbours. Of the boundaries that depend on several variables at once the search finds those that
-a person would write down: a limit in each of two columns, a limit for every group, a sum or a
-ratio. For a boundary of any other shape LoRD3 remains the only method here; `natex survey` and
-`natex discover` use it for those.
+review of version 0.3.0 showed to fail on real tables. LoRD3 leaves the choice of the background
+to the user, and its p-value covers all places along all running variables of one named treatment.
+The sweep chooses among curves of all shapes, so a smooth relation is not a discontinuity. Its
+correction also covers the choice of the background, of the column and of the design. The
+experiments with LoRD3 use windows of 50 or 100 rows; those of the sweep grow with the table, and
+so does the precision. Of the boundaries that depend on several variables at once the search finds
+those that a person would write down: a limit in each of two columns, a limit for every group, a
+sum or a ratio. A boundary of any other shape is searched only in a treatment, by `natex survey` and
+`natex discover`, with natex's own version of the LoRD3 scan.

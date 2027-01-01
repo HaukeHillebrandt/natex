@@ -69,14 +69,15 @@ what was done.
 
 ## What the papers can do that natex could not
 
-When the new search stood, four readers compared natex with the KDD paper, the thesis and the DEE
-paper, line by line. Two others checked what they found: of 76 statements 59 hold, 16 hold in part
-and one does not, and 15 things had been missed. What mattered most, and what became of it:
+When the new search stood, readers compared natex with the thesis and the DEE paper, line by line.
+The thesis says that its chapter 5 was published as the KDD paper. Two others checked what they
+found: of 76 statements 59 hold, 16 hold in part and one does not, and 15 things had been missed.
+What mattered most, and what became of it:
 
 | In the papers | In natex at that time | Now |
 |---|---|---|
 | SuDDDS looks for a group of several units that change together | one unit, or one category with a name | `subset` finds the best set of units for every date, and then the next set |
-| LoRD3 finds a cutoff that holds for a part of the rows | seen only if it showed in all rows | `within` tries every cutoff inside every group |
+| LoRD3 finds a cutoff that holds for a part of the rows | seen only if it showed in all rows | `within` tries every cutoff inside every group of at least 100 rows, for columns with 2 to 12 such groups, up to 24 groups in all |
 | A cutoff can depend on two columns at once | found at one spot | `corner` finds limits that hold only below or above a value of another column. A slanted line is still found spot by spot |
 | The treatment can be a number: a dose, a price | yes or no | `dose` for amounts that units change in steps, `exposure` for amounts that were there before |
 | Every column may explain the treatment before the search begins | the running variables only | `natex discover` also takes out what the columns say that were declared as fixed before the treatment |
@@ -247,3 +248,7 @@ gave no number. A refusal did not say what was missing.
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
   when natex finds the date, but still with the other shares when the law is a column.
 - If ten similar columns pile up at one round number, this counts as ten signs and not as one.
+- Three papers in `papers/` (the survey, the methods paper, the study of the reworded survey
+  question) say that `natex discover` measured effects on rows that it had not searched. It took
+  the same rows, then as now. Four others cite the KDD paper for SuDDDS, which is chapter 6 of the
+  thesis. No number depends on this, and the papers are left as they are.

@@ -218,7 +218,10 @@ Example hand-written response (`out/guidance/responses/0000_understand.json`):
 - **A veto is only ever a flag.** `audit_assumptions` veto sets `advisory["vetoed"]` and
   `summary["advisory_veto"]`; `review_control_group` veto sets
   `effects["gess"]["vetoed_by_guidance"]`. τ̂/se/p are computed and reported regardless.
-- **Discovery never reads the outcome.** Hook payloads carry no raw data arrays and no
+- **The scans for a treatment (LoRD3, SuDDDS, DEE) never read a declared outcome.** An undeclared
+  one is searched like any other column. The sweep reads every column; there the column that located
+  a break is never the evidence for what else changed.
+- **Hooks do not see the data.** Hook payloads carry no raw data arrays and no
   outcome values (asserted in tests); Stage-0 prep filters that touch a surviving
   candidate's outcome column are flagged in `guidance_errors` as a data-snooping warning
   (audit item 1 lineage) — warning only, never a hard failure.
