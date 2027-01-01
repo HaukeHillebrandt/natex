@@ -132,7 +132,8 @@ uv run natex sweep pay.csv --rows employees \
 
 Nothing after the file name is required. `--rows` and `--about` are used in the sentences,
 `--at` names a cutoff or date you know in advance (tested as such, without the price of a
-search), `--group "income < 20000"` looks only into these rows and compares them with the others, `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
+search), `--group "income < 20000"` looks only into these rows and compares them with the
+others, `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
 effect on every other column is measured; no table shows that by itself), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
 columns computed from others, and `--units state` reads a table with one column per state (one
 column per year, month, week or day is understood without it). CSV, TSV and Stata files are read,

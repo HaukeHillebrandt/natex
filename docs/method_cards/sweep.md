@@ -1,12 +1,14 @@
 # Method card: the exhaustive search (`natex sweep`)
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
-`subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`local`, `per_unit`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in
+`subset`, `spells`, `spell_events`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`,
+`edges`, `lots`, `feasts`, `trial`, `local`, `per_unit`, `findings`, `spell_findings`, `refusals`,
+`runner`), figures in `natex.sweep.figures`, `corner_figures` and `spell_figures`, pages in
 `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
-[--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
-**Python:** `natex.sweep.sweep(df, rng=...)`.
+[--outcome COL] [--group COL | "COL < VALUE"] [--at COL=VALUE=LABEL | COL=FIRST..LAST=LABEL]
+[--assigned COL]`.
+**Python:** `natex.sweep(df, rng=...)`.
 **Error rates:** `benchmarks/run_sweep_calibration.py`, results [below](#how-often-it-errs).
 
 ## The idea
@@ -50,6 +52,7 @@ the reason. `designs.plan` then writes down every question:
 |---|---|---|
 | `rd` | Does y jump or bend at some value of a measured variable x? | rows on the other side of the value |
 | `within` | Does y jump or bend at some value of a measured variable x in one of the groups of a column (one region, the insured or the uninsured)? | rows of the same group on the other side of the value, then all other rows at the same value |
+| `corner` | Does y jump at some value of a measured variable x among the rows below or above some value of another one (help from 65 on, for low incomes)? | rows of the same group on the other side of the value, then all other rows at the same value |
 | `its` | Does y jump or bend at some date? | the time before |
 | `did` | Does the gap between one group and all others jump or bend at some date? A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
@@ -73,6 +76,30 @@ asked again: each may have a limit of its own. In 40 made-up tables with 3,000 r
 rises from 15% to 55% in one of five regions, it is reported there in 19 and listed as weak in 13
 more (within 4 points of the cutoff), and never in a wrong region. Among all rows it was reported
 in 0 of 20. A jump of 0.9 SD in all rows was given to a group in 2 of 100 tables.
+
+**A limit that needs two columns.** Help from 65 on may be meant for incomes up to 20,000. Among
+all people the jump at 65 is then small, and no column has groups for it: nobody knows where to cut
+the income. `corner` cuts every other measured column at up to five values (at most 36 cuts of all
+columns together) and asks one question per running variable and outcome: does y jump along x among
+the rows below, or above, one of the cuts? The p-value is the smallest one of all these groups times
+their number. Most groups are ruled out by a first look at averages in 60 bins, for all of them at
+once, and of the rest only the clearest one is searched closely. A cut at a quantile is not the
+limit. After a find the limit is located where the jump stops, and told with the range in which it
+may lie (Hansen 2000). The break belongs to these rows only if the others clearly stand still at the
+same value: their interval holds zero and nothing that is half as large. Otherwise it may be a break
+of all rows, which the other designs look for, and it is only listed in `tests.csv`. A column that
+jumps at the value itself makes no groups there, because other rows are above its cut after the
+value than before.
+
+A corner has two edges: y jumps at 65 among low incomes, and drops at an income of 20,000 among the
+old. Hardly any row is near both. So a steep but smooth curve has to pass for both of them before it
+counts as an explanation: `sharp` combines the two p-values (Fisher 1932), and an edge that is not
+found counts as 1. The more abrupt edge is the one that is told. If the change fades out along the
+other column instead of stopping at once, the finding says that there is no exact limit. All other
+checks and the grade are those of `within`, and as long as nobody knows of the rule a corner is
+*moderate* at best. In 20 made-up tables with 4,000 people, where those of 65 or more with a low
+income see a doctor 70% more often and no column says why, the sweep found it in 9. Whoever knows
+the group names it: `--at "age=65=Medicare" --group "income < 20000"` asks a single question.
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
 out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does:
@@ -309,6 +336,29 @@ has to be paid for the search. They are tested as a family of their own:
   one efficiency, and "machine = X" only says which rows lie there. Classes follow a rule all
   together (micro, small and large firms by size) or not at all. And along a measured variable a
   rule goes up and down again at most: what comes, goes and comes again follows something else;
+- *rules of two columns*: a yes/no column that follows two others exactly. Every school may admit
+  from a score of its own, or the limit is a column itself (`score` reaches `needed`). Two
+  conditions may have to hold at once (65 or more and an income up to 20,000), or one of the two is
+  enough. Or a sum, a product or a ratio with plain weights decides (2 a + b, weight / height²).
+  Where every group has its own cutoff, the distance to it is a new running variable, and all groups
+  are compared at zero, once the levels in which they differ anyway are taken out (Cattaneo,
+  Titiunik, Vazquez-Bare and Keele 2016). In 100 made-up tables with 1,500 pupils in eight schools,
+  where admission raises later pay by 0.35 SD, this one question has p ≤ .01 in 89. The clearest of
+  the eight schools, its p-value times eight, has it in 39. An amount may bend at a value of its own
+  in every group as well: a rent allowance with a cap for each household size. Where two conditions
+  have to hold, each edge exists only among the rows for which the other one holds, and all others
+  are its placebo.
+
+  With many columns some two of them part thirty rows by luck. So natex counts in how many ways yes
+  and no could have been handed out to the rows that neither column explains alone. A rule counts if
+  luck would make any of all the rules that were tried fit less than once in a million times, and if
+  12 rows with ten different values lie on both sides of every edge. A group needs five rows with
+  yes and five with no to have a cutoff of its own: with two rows per student, everything that grows
+  from term to term would have one in every student. No made-up table with random columns got a rule
+  (0 of 1,000, and 0 of 400 with 43 columns and 80 to 300 rows), nor did tables of 40 to 90 rows (0
+  of 1,000) or shuffled copies of a true rule (0 of 1,000). Where yes and no follow two columns
+  steeply but not exactly, 86 of 1,000 tables got one. Each of those rules was the relation that had
+  made the column, with no row that breaks it;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
@@ -339,9 +389,9 @@ outcomes. If only one row in eight switches, it holds in 99% of the tables, and 
 has no end. But there the jump of the outcome is seen in one table in 25 only, when chance makes it
 larger, and then the interval holds in 13 of 16.
 
-Three things the search cannot see. A cutoff that holds only for a combination of groups (the
-young in the North), or for fewer than 100 rows, is found only if it is still visible in a larger
-group. An instrument is an argument about how something was
+Three things the search cannot see. A cutoff that needs three columns (65 or more, a low income
+and living in the North), or holds for fewer than 100 rows, is found only if it is still visible in
+a larger group. An instrument is an argument about how something was
 assigned, which no table contains: name it for `natex survey --instrument`. And a randomised
 column looks like any other column: name it with `--assigned`.
 
@@ -484,7 +534,9 @@ Over all questions of the search the Benjamini-Hochberg procedure keeps the expe
 false alarms among the reported breaks at 5%. Every design gets an equal part of these 5%
 (weighted Benjamini-Hochberg; Genovese, Roeder and Wasserman 2006), so that thousands of
 questions about groups do not drown the few about dates. Rules, cutoffs named in advance,
-policies, amounts and feasts are corrected as families of their own.
+policies, amounts, feasts and limits that need two columns are corrected as families of their own.
+Many breaks among the rows below or above a value are echoes of steep curves in all rows, and as
+discoveries they would make the other designs less careful.
 
 ## From a break to a finding
 
@@ -514,11 +566,13 @@ policies, amounts and feasts are corrected as families of their own.
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting. At a feast: by half as much or more. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
 | only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
+| in most groups | in fewer than two thirds of the groups the change goes the same way, or in one of them it clearly goes the other way | cutoffs that every group has for itself |
+| the other edge | where the second condition ends, the change does not turn back. Stays open if too few rows show it, or if a corner that no column records fades out there instead of stopping | rules with two conditions, corners |
 | same days without it | these days are unusual in years without the feast too, by more than half of the effect | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
 | no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes |
 | not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |
-| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
+| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits). Stays open if there are too few independent rows to split; a corner that no column records fails then, because twenty people under four contracts are only four cases | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
@@ -676,5 +730,7 @@ review of version 0.3.0 showed to fail on real tables. The background is chosen 
 all shapes instead of one fixed polynomial, so a smooth relation is not a discontinuity. The
 p-value covers the choice of background, position, variable and design, not one configuration.
 Precision grows with the number of rows, because the window is not a fixed number of
-neighbours. LoRD3 remains the only method here for boundaries that depend on several variables
-at once; `natex survey` and `natex discover` use it for those.
+neighbours. Of the boundaries that depend on several variables at once the search finds those that
+a person would write down: a limit in each of two columns, a limit for every group, a sum or a
+ratio. For a boundary of any other shape LoRD3 remains the only method here; `natex survey` and
+`natex discover` use it for those.
