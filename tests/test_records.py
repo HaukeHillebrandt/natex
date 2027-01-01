@@ -1,5 +1,6 @@
 """Columns about the table itself are told from columns about the world by their names."""
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -38,6 +39,33 @@ def test_errors_intervals_and_weights_say_how_exact_a_number_is(name):
 def test_columns_about_the_world_are_left_alone(name):
     # "std" says how much something scatters, so it is about a number
     assert _kinds("year", "score", name) == ({name: PRECISION} if name == "std" else {})
+
+
+@pytest.mark.parametrize("name", ["weight", "WEIGHT", "wt", "weight_W99", "final_weight", "weight1"])
+def test_a_weight_with_the_average_one_says_how_much_a_row_counts(name):
+    """A poll weights by age class, and the weight jumped at each of its bounds."""
+    w = np.random.default_rng(0).uniform(0.7, 1.5, 200)
+    assert _kinds("age", name, age=[20, 30] * 100, **{name: w / w.mean()}) == {name: PRECISION}
+    with_a_gap = [*(w / w.mean()).round(3)[1:], None]
+    assert _kinds("age", name, age=[20, 30] * 100, **{name: with_a_gap}) == {name: PRECISION}
+    for other in (w, 3.3 * w / w.mean(), [1.0] * 200, (w - w.mean()) / w.std(), ["1 kg", "2 kg"] * 100):
+        assert _kinds("age", name, age=[20, 30] * 100, **{name: other}) == {}
+
+
+def test_a_weight_of_something_is_no_survey_weight():
+    w = [0.5, 1.5]
+    for name in ("birth weight", "weight (kg)", "weight of the parcel", "body_weight", "wt_loss"):
+        assert _kinds("age", name, **{name: w}) == {}
+
+
+def test_the_length_of_the_interview_is_a_note():
+    """Who was not asked the main part was done sooner, and that looked like a rule about age."""
+    for name in ("Duration (in seconds)", "Duration__in_seconds_", "duration", "interview_length"):
+        for beside in (["ResponseId", "StartDate"], ["RecordedDate"], ["StartDate", "ResponseID"]):
+            assert _kinds("age", name, *beside) == {name: NOTE}
+        assert _kinds("age", name, "Start date", "End date") == {}  # of a trip by bicycle
+    for name in ("Duration of unemployment", "time", "Response time (seconds)"):
+        assert _kinds(name, "ResponseId", "StartDate", "EndDate") == {}
 
 
 def test_a_low_and_a_high_end_need_the_number_between_them():

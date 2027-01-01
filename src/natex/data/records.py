@@ -7,8 +7,9 @@ them alone. If they change on the same day as the outcome, the table was probabl
 differently from then on.
 
 Names decide, together with the names beside them: "score (low)" is the end of a range only next
-to "score (high)" and "score". A birth weight, a source of energy and the highest price of a day
-are none of this.
+to "score (high)" and "score", and a duration is the length of an interview next to ResponseId. A
+birth weight, a source of energy and the highest price of a day are none of this. A column that is
+only called "weight" says how much a row counts if its average is 1.
 """
 
 from __future__ import annotations
@@ -67,6 +68,10 @@ _WEIGHTS = re.compile(
     r"|replicate|raking|poststratification|statistical) weights?\b"
     r"|^(?:perwt|hhwt|pwgt|[pfai]weight|svywt|asecwt|earnwt|finalwgt|fnlwgt|wtfinl|wtssall|wtssps"
     r"|wgts?)$")
+_WEIGHT = re.compile(r"(?:final ?)?(?:weight|wt)s?(?: ?w?\d+| final)?")  # of a parcel, or of a row?
+_LASTED = re.compile(r"(?:duration|(?:interview|survey) (?:length|duration|time))(?: in)?"
+                     r"(?: sec(?:ond)?s?| min(?:ute)?s?)?")
+_ANSWERED = {"response id", "recorded date", "respondent id"}  # a trip has a start and an end, too
 _NUMBERED = re.compile(r"\b(?:question|item|row|line|page|record|entry|serial|sequence) "
                        r"(?:number|no|num|nr|index|id|order)\b")
 
@@ -94,6 +99,12 @@ def _says_how_sure(s: pd.Series) -> bool:
     return bool(values) and np.mean([v in _SURE for v in values]) >= 0.5
 
 
+def _averages_one(s: pd.Series) -> bool:
+    """The weights of the people in a poll do, and those of parcels do not."""
+    x = pd.to_numeric(s.dropna(), errors="coerce")
+    return bool(x.nunique() > 1 and x.min() >= 0 and abs(x.mean() - 1) <= 0.005)
+
+
 def _kind(p: str, every: set[str], values: pd.Series) -> tuple[str, str] | None:
     head, _, last = p.rpartition(" ")
 
@@ -109,12 +120,14 @@ def _kind(p: str, every: set[str], values: pd.Series) -> tuple[str, str] | None:
         return NOTE, "it says how sure somebody was of the row"
     if _NUMBERED.search(p):
         return NOTE, "it numbers the rows or the questions"
+    if _LASTED.fullmatch(p) and every & _ANSWERED:
+        return NOTE, "it says how long the interview took"
     if _ERRORS.search(p):
         return PRECISION, "it says how exact a number is"
     if p in _SPREAD - {"var"} or last in _SPREAD and beside(head) or (
             p.endswith(_SPREADS) and beside(" ".join(p.split()[:-2]))):
         return PRECISION, "it says how much a number scatters"
-    if _WEIGHTS.search(p):
+    if _WEIGHTS.search(p) or _WEIGHT.fullmatch(p) and _averages_one(values):
         return PRECISION, "it says how much a row counts"
     if (far := _FAR_OUT.search(p)) is not None:
         side = "low" if far[1] in ("2 5", "5") else "high"

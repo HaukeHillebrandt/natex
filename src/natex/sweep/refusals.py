@@ -524,5 +524,5 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "READ_AS", "explained", "fitted", "no_answers", "no_steps",
-           "not_asked", "nothing_to_test", "unusable"]
+__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "READ_AS", "explained", "fitted", "no_answers",
+           "no_steps", "not_asked", "nothing_to_test", "unusable"]

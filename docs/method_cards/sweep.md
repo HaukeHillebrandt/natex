@@ -204,13 +204,14 @@ Names such as "after" or "1981" tell which. Where they do not, the columns do: p
 after a reform are alike in most respects, and high and low earners are not. If neither tells,
 no such question is asked, and the reading is written under the finding as an assumption.
 
-**Columns about the table.** A standard error, the upper end of an interval, a survey weight, a
-link to the source, the note of the person who filled in the row: they move when the work on the
-table changes. They are set aside as outcomes, causes, groups and running variables. Names decide,
-together with the names beside them: "score (low)" is the end of a range only next to "score (high)"
-(`natex.data.records`). Notes and links have a use all the same. An event in the world leaves them
-alone; if they change on the day of a finding, a check fails, because the table was probably filled
-in differently from then on.
+**Columns about the table.** A standard error, the upper end of an interval, a survey weight, the
+length of the interview, a link to the source, the note of the person who filled in the row: they
+move when the work on the table changes. They are set aside as outcomes, causes, groups and running
+variables. Names decide, together with the names beside them: "score (low)" is the end of a range
+only next to "score (high)", and a duration is that of an interview next to "ResponseId". A column
+called only "weight" says how much a row counts if its average is 1 (`natex.data.records`). Notes
+and links have a use all the same. An event in the world leaves them alone; if they change on the
+day of a finding, a check fails, because the table was probably filled in differently from then on.
 
 **Totals.** Users so far, installed capacity and cases to date never fall. Every period carries on
 from the last one, so chance never cancels out, and a rate that doubles only bends the total. Such
