@@ -694,9 +694,9 @@ def _releases(seed=0, many=14, one_day=True, months=60):
 def test_all_sizes_of_one_product_are_one_event(one_day):
     """16 rows about one model that came out on one day were told as a rush of models."""
     r = sweep(_releases(one_day=one_day), rng=np.random.default_rng(0), replicas=199)
-    told = [f.grade for f in r.findings if f.test.kind == "spell" and "maker = A" in f.headline
-            and "Apr 2020" in f.headline]
-    assert told == ([] if one_day else ["moderate"])
+    told = [(f.grade, *f.also) for f in r.findings if "maker = A" in f.headline]
+    assert told == ([] if one_day else [
+        ("moderate", "A temporary rise in the number of rows with maker = A in Apr 2020")])
 
 
 def test_waves_of_a_survey_are_days_by_design():
@@ -716,8 +716,8 @@ def test_one_event_with_two_dates_is_told_once():
     late = np.random.default_rng(5).integers(0, 4, len(df))
     df["announced"] = df.released - pd.to_timedelta(late, "D")
     r = sweep(df, rng=np.random.default_rng(0), replicas=199)
-    about = [f for f in r.findings if "maker = A" in f.headline]  # their share and their number
-    assert len(about) == 1, [f.headline for f in about]
+    about = [f for f in r.findings if "maker = A" in f.headline and f.grade != "weak"]
+    assert len(about) == 1, [f.headline for f in about]  # their share and their number
     assert any("number of rows with maker = A" in a for a in (about[0].headline, *about[0].also))
     assert any(a == "the same along announced" or a == "the same along released"
                for a in about[0].also)

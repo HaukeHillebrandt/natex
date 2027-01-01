@@ -276,10 +276,10 @@ def test_a_report_names_only_what_was_searched(tmp_path):
     from natex.sweep.report import sweep_page
 
     df = _lockdowns()
-    both = sweep(df, rng=np.random.default_rng(0), replicas=99, targets=["trade"],
-                 groups=["lockdown"], designs=["policy", "its"])
-    one = sweep(df.drop(columns="lockdown"), rng=np.random.default_rng(0), replicas=99,
-                designs=["its"])
+    both, one = (sweep(table, rng=np.random.default_rng(0), replicas=99)
+                 for table in (df, df.drop(columns="lockdown")))
     said = [sweep_page([r], tmp_path, figures=False)["how"][0] for r in (both, one)]
-    assert said[0].endswith("Policies that switch on or off for some units were searched too.")
-    assert "olicies" not in said[1] and "searched too" not in said[1]
+    assert said[0].endswith("Policies that switch on or off for some units and jumps in the number "
+                            "of rows were searched too.")
+    assert said[1].endswith("Jumps in the number of rows were searched too.")
+    assert "olicies" not in said[1]

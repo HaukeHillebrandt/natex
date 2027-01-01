@@ -501,10 +501,12 @@ def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> tuple[str, s
     is left free once; when the best one is elsewhere, the named point is tested again, with
     only the rows on its own side of the better break. With few readings the best place is
     uncertain itself. If it is hardly better than the named point, nobody can tell which it was.
+    A few odd values at an end often fit better than a bend in the middle, by chance: there a
+    change says nothing about the named point, as at the ends of a stretch between known breaks.
     """
     x, y = point.running.values, point.values(t.target)
     known = dict(serial=point.serial, unit=point.together(t.target))
-    free = scan_breaks(x, y, rng, replicas=19, **known)
+    free = scan_breaks(x, y, rng, replicas=19, between=(np.nanmin(x), np.nanmax(x)), **known)
     best = max(free.values(), key=lambda b: b.gain if np.isfinite(b.gain) else -np.inf)
     if not np.isfinite(best.gain):
         return None

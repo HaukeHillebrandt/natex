@@ -296,6 +296,10 @@ def unasked_groups(
     out = []
     for g in (table[k] for k in groups or ()):
         if {g.key, g.source} & asked:
+            if "policy" in (designs or ()) and g.kind == "binary" and not any(
+                    j.design == "policy" and j.group == g.key for j in jobs) and (
+                    w := no_rule(table, g, named=True)):
+                out.append(f"{NO_ANSWER} for {g.key}: {w} (policy)")
             continue
         asked.add(g.source)
         many = g.level is not None and g.key == f"{g.source} = {g.level}" and len(

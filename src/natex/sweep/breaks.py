@@ -999,12 +999,13 @@ def scan_breaks(
     unit: np.ndarray | None = None,
     at: float | None = None,
     most: int = 1,
+    between: tuple[float, float] | None = None,
 ) -> dict[str, BreakTest]:
     """Scan raw rows (x, y) for a jump and a kink at an unknown position (or ``at`` one).
 
     ``serial=True`` when x is time: residuals may then be autocorrelated.
     ``unit`` labels rows that belong to the same repeatedly observed unit. ``most`` = 2 allows
-    for two breaks, so that they do not hide each other.
+    for two breaks, so that they do not hide each other. ``between``: as in :func:`row_scanner`.
     Rows with a missing x or y are dropped.
     """
     x = np.asarray(x, dtype=float)
@@ -1016,7 +1017,7 @@ def scan_breaks(
                               int(ok.sum())) for k in kinds}
     scanner, b = row_scanner(x[ok], serial=serial, kinds=kinds, max_bins=max_bins,
                              unit=None if unit is None else np.asarray(unit)[ok], at=at,
-                             most=most)
+                             most=most, between=between)
     return scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
 
 

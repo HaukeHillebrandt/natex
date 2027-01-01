@@ -1,5 +1,6 @@
 """The kink family: what changes at the cutoffs and dates the user named?"""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 
 from natex.data.parse import dates_to_decimal_years, read_value, typed_frame
 from natex.intake.analyst import study
+from natex.survey.families import kink
 from natex.survey.families.kink import run_kink
 from natex.survey.registry import DeclaredInputs
 
@@ -788,9 +790,29 @@ def test_the_answer_names_the_point_that_was_named():
     assert art["cutoffs"][0]["finding"].headline == "A jump in score at grade = 9"
 
 
-def test_a_change_without_a_measurable_size_is_inconclusive():
-    """With four survey years after the reform no trend fits there: the report said "goes from
-    n/a just before to n/a just after"."""
+@pytest.mark.parametrize("seed", [13, 14, 15])
+def test_four_survey_years_after_a_reform_are_enough_for_a_size(seed):
+    """The report said "goes from n/a just before to n/a just after", and then that the size
+    cannot be measured."""
+    rng = np.random.default_rng(seed)
+    year = np.repeat(np.arange(2005, 2015), 80)
+    income = 5 + 0.05 * (year - 2005) + 1.5 * (year >= 2011) + rng.normal(size=800)
+    res, art = ask(table(year=year, income=income), {"year": 2011.0})
+    assert res.status == "credible", res.reason
+    low, high = art["cutoffs"][0]["finding"].effect.ci
+    assert low < 1.5 < high < 2.5
+
+
+def test_a_change_without_a_measurable_size_is_inconclusive(monkeypatch):
+    """Where no trend fits on one side there is a p-value but no size."""
+    plain = kink.examine
+
+    def without_size(*args, **options):
+        f = plain(*args, **options)
+        f.effect = replace(f.effect, estimate=np.nan, se=np.nan, ci=(np.nan, np.nan))
+        return f
+
+    monkeypatch.setattr(kink, "examine", without_size)
     rng = np.random.default_rng(13)
     year = np.repeat(np.arange(2005, 2015), 80)
     income = 5 + 0.05 * (year - 2005) + 1.5 * (year >= 2011) + rng.normal(size=800)
