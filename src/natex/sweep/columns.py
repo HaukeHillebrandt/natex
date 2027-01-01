@@ -605,7 +605,7 @@ def _measured(key: str, column: str, number: np.ndarray, signs: bool = False) ->
     """A variable of numbers, in logarithms if that suits them. ``signs`` as in :func:`_top`."""
     v = number[np.isfinite(number)]
     top = _top(key, v, signs)
-    if _wants_log(v) and not (signs and top == 100):  # from 5.7% to 3.4% are points
+    if _wants_log(v):
         with np.errstate(divide="ignore", invalid="ignore"):
             return Variable(key, column, "numeric", np.log10(number), "log10", top=top)
     return Variable(key, column, "numeric", number, "identity", top=top, base=_base(key, v))

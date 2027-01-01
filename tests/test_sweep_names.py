@@ -13,10 +13,10 @@ from natex.words import are_many, name_first
 
 
 def _shares(seed=0, n=600):
-    """Shares that are written as "13.8%", with a fall from about 6% to about 3%."""
+    """Shares that are written as "13.8%", with a fall from about 24% to about 15%."""
     rng = np.random.default_rng(seed)
     day = np.sort(rng.uniform(0, 1500, n))
-    share = np.exp(rng.normal(1.75, 0.45, n)) * np.where(day < 800, 1.0, 0.5)
+    share = np.clip(rng.normal(24, 4, n) - 9 * (day >= 800), 0.1, None)
     return pd.DataFrame({"day": pd.Timestamp("2020-01-01") + pd.to_timedelta(day, "D"),
                          "Gen\nZ": [f"{q:.1f}%" for q in share]})
 
