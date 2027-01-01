@@ -561,7 +561,8 @@ def test_a_finding_about_an_average():
     assert f.effect.left == pytest.approx(20, abs=1.5)
     assert {c.name: c.passed for c in f.checks} == {
         "placebo dates": True, "window": True, "back afterwards": True, "not every year": True,
-        "held-out halves": True, "no single group": True, "mix of rows": True, "clear size": True}
+        "held-out halves": True, "no single group": True, "mix of rows": True, "clear size": True,
+        "no single day": True, "same number of rows": True}
     assert grade_of(f.checks, comparison=False) == "moderate"  # never strong without a comparison
 
 
