@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.records import nobody_knows
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, relations
 from natex.sweep.report import sweep_page
@@ -93,6 +94,47 @@ def test_a_cell_that_is_filled_in_is_never_strong_evidence():
     assert all(c.passed for c in f.checks if c.passed is not None)
     check = _check(f, "the world, not the table")
     assert check.passed is None and check.needed
+
+
+def _holes(rng, *, graded=False, worse=False, months=48, at=24):
+    """Security holes per month and grade. ``graded``: from one month on somebody grades all that
+    nobody had looked at. ``worse``: from then on there are more critical ones."""
+    rows = []
+    for m in range(months):
+        unknown, critical, low = 60.0, 40.0, 90.0
+        if graded and m >= at:
+            unknown, critical, low = 6.0, 58.0, 126.0
+        if worse and m >= at:
+            critical *= 2
+        day = (pd.Timestamp("2021-01-01") + pd.DateOffset(months=m)).date().isoformat()
+        for grade, mean in (("unknown", unknown), ("critical", critical), ("low", low)):
+            rows += [(day, grade)] * int(rng.poisson(mean))
+    return pd.DataFrame(rows, columns=["month", "severity"])
+
+
+def test_a_group_of_which_nobody_knows_anything_says_something_about_the_table():
+    r = sweep(_holes(np.random.default_rng(1), graded=True), rng=np.random.default_rng(0))
+    told = [f for f in r.findings if "unknown" in f.headline]
+    assert told and all(f.grade != "strong" for f in told)
+    for f in told:
+        assert _check(f, "the world, not the table").passed is None
+    # the others gain what the unknown ones lose: a reason to doubt them
+    others = [f for f in r.findings if "unknown" not in f.headline and f.test.group is not None]
+    assert all(_check(f, "table kept alike").passed is False for f in others)
+
+
+def test_more_critical_ones_are_no_change_of_the_unknown_ones():
+    r = sweep(_holes(np.random.default_rng(1), worse=True), rng=np.random.default_rng(0))
+    f = next(f for f in r.findings if "critical" in f.headline)
+    assert f.grade != "weak" and all(c.passed for c in f.checks if c.name == "table kept alike")
+
+
+@pytest.mark.parametrize("word, unknown", [
+    ("UNKNOWN", True), ("Not disclosed", True), ("unspecified", True), ("Unclear", True),
+    ("not classified", True), ("TBD", True), ("(unknown)", True), ("Unknown soldier", False),
+    ("Don't know", False), ("other", False), ("none", False), ("refused", False)])
+def test_words_for_what_nobody_knows(word, unknown):
+    assert nobody_knows(word) is unknown
 
 
 def test_a_category_that_names_a_period_is_no_outcome():

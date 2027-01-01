@@ -19,6 +19,12 @@ import numpy as np
 import pandas as pd
 
 NOTE, PRECISION = "note", "precision"
+_NOBODY_KNOWS = re.compile(
+    r"unknown|unclear|unspecified|undisclosed|unreported|unrecorded|unavailable|undetermined"
+    r"|unclassified|uncategori[sz]ed|unassigned|unconfirmed|unidentified|to be determined|tbd"
+    r"|no information"
+    r"|not (?:known|specified|disclosed|reported|recorded|determined|classified|stated|assigned"
+    r"|identified|yet known)")
 # words about the row itself, wherever they stand in a name
 _NOTES = {
     "note", "notes", "footnote", "footnotes", "comment", "comments", "remark", "remarks",
@@ -61,6 +67,12 @@ _WEIGHTS = re.compile(
     r"|wgts?)$")
 _NUMBERED = re.compile(r"\b(?:question|item|row|line|page|record|entry|serial|sequence) "
                        r"(?:number|no|num|nr|index|id|order)\b")
+
+
+def nobody_knows(level: str | None) -> bool:
+    """Does the name of a category say that nobody knows, or wrote down, what a row belongs to?
+    "Other" is an answer, and in a poll so is "don't know"."""
+    return level is not None and _NOBODY_KNOWS.fullmatch(_plain(str(level))) is not None
 
 
 def _plain(name: str) -> str:

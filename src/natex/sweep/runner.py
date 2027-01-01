@@ -37,6 +37,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import date_in, plain_columns, read_value
+from natex.data.records import nobody_knows
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.again import (
@@ -109,6 +110,7 @@ from natex.sweep.findings import (
     in_step,
     kept_alike,
     known_rule,
+    looked_up,
     name_of,
     one_sided,
     only_there,
@@ -791,6 +793,24 @@ def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
         table, t, rng.spawn(1)[0], 99, between=part, outside=out).p_value <= 0.05
 
 
+def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
+    """Events in the order in which one may hide the next. The units that changed together may be
+    those with a new law. It says why they changed, so it comes before them, however clear they
+    are; whether it is told depends on its own checks."""
+    laws = {id(e): _leavers(table, e.lead) for e in events if e.lead.design in ("policy", "dose")}
+    p = {id(e): e.lead.p_value for e in events}
+    for e in events:
+        if e.lead.design != "did" or not laws:
+            continue
+        mine = _leavers(table, e.lead)
+        for o in [o for o in events if id(o) in laws and o.lead.running == e.lead.running
+                  and not {m.target for m in o.members}.isdisjoint(m.target for m in e.members)]:
+            both, law = (mine & laws[id(o)]).sum(), laws[id(o)].sum()
+            if both >= 0.95 * max(mine.sum(), law) and _same_time(o.lead, e.lead):
+                p[id(o)] = min(p[id(o)], e.lead.p_value)
+    return sorted(events, key=lambda e: (e.lead.design != "within", p[id(e)], id(e) not in laws))
+
+
 def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
     """Report the break of a group once, not again from every other point of view.
 
@@ -807,7 +827,7 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
     """
     kept: list[Event] = []
     gone = 0
-    for e in sorted(events, key=lambda e: (e.lead.design != "within", e.lead.p_value)):
+    for e in _clearest_first(table, events):
         t, drop = e.lead, False
         if t.design == "rd":
             left = [m for m in e.members if not _of_a_group(table, m, kept, rng)]
@@ -1191,8 +1211,10 @@ def sweep(
                      "side (the other groups, a part of the group, or the total): only listed in "
                      "tests.csv")
     events += quiet
-    findings = _examine_events(table, rel, events, [*ruled, *named, *signs, *linked], rng, workers,
-                               max_findings, notes, targets)
+    findings = _examine_events(
+        table, rel, events, [*ruled, *named, *signs, *linked],
+        [t for t in (*searched, *further) if t.clear and _nobody_knows(table, t)], rng, workers,
+        max_findings, notes, targets)
     tests = pd.DataFrame([{**t.row(), "stage": stage, "moved": () if t.design == "corner" else
                            t.moved} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
@@ -1230,6 +1252,12 @@ def _keys(
     return list(dict.fromkeys(out))
 
 
+def _nobody_knows(table: ColumnTable, t: Test) -> str | None:
+    """The category that says that nobody knows, if the question is about the rows in it."""
+    return next((k for k in (t.group, t.target.removeprefix(f"{ROWS}: "))
+                 if k in table and nobody_knows(table[k].level)), None)
+
+
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
     """The break of ``t``, looked for in the notes, links and sources at the same place."""
     design = {"arrivals": "its", "density": "rd"}.get(t.design, t.design)
@@ -1245,11 +1273,14 @@ def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
     return [a for a in run_job(table, job, rng, replicas=199) if a.kind == t.kind]
 
 
-def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked) -> list[Finding]:
+def _examine_events(
+    table, rel, events, tests, unknown, rng, workers, most, notes, asked,
+) -> list[Finding]:
     """Examine the best few variables of every event; one finding leads each event.
 
-    ``tests`` are those made at cutoffs that were fixed before. ``asked`` are the only columns
-    that may lead (None: all of them); a yes/no column that switches there can be the reason."""
+    ``tests`` are those made at cutoffs that were fixed before, and ``unknown`` the clear changes
+    among rows of which nobody knows what they are. ``asked`` are the only columns that may lead
+    (None: all of them); a yes/no column that switches there can be the reason."""
     def wanted(t: Test) -> bool:  # the number of rows is no column: it was asked for by design
         return asked is None or t.target in asked or t.target not in table
 
@@ -1295,10 +1326,16 @@ def _examine_events(table, rel, events, tests, rng, workers, most, notes, asked)
             if t.design == "within" and (more := other_edge(table, rel.two, e, result, g)):
                 result.add(more)
             filled = t.target in table and table[t.target].transform == "reported"
-            if filled:
-                result.add(FILLED_IN)
-            if seen := noted.get((id(e), t.kind)):
-                result.add(kept_alike([a.target for a in seen], [a.p_value for a in seen], filled,
+            nobody = _nobody_knows(table, t)
+            if filled or nobody:
+                result.add(FILLED_IN if filled else looked_up(nobody))
+            seen = {a.target: a.p_value for a in noted.get((id(e), t.kind), ())}
+            for o in unknown if nobody is None else ():
+                if o.running == t.running and _same_time(o, t):
+                    k = _nobody_knows(table, o)
+                    seen[k] = min(o.p_value, seen.get(k, 1.0))
+            if seen:
+                result.add(kept_alike([*seen], [*seen.values()], filled,
                                       table[t.running].kind == "time", t.kind == SPELL))
             if t.design in (*ALONG, "density"):
                 result.add(rule, first=True)

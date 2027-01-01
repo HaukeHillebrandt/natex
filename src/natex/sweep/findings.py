@@ -847,6 +847,15 @@ def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
 
 FILLED_IN = Check(FILLED, None, "that a cell is filled in can say something about the world, or "
                   "only about the people who kept the table: look up how they did it", needed=True)
+
+
+def looked_up(group: str) -> Check:
+    """``group`` holds the rows of which nobody knows what they are."""
+    return Check(FILLED, None, f"{group} says that nobody knows: there are fewer such rows as soon "
+                 "as somebody looks them up, so this may be the work on the table and not the world",
+                 needed=True)
+
+
 CURVED = ("nothing in this table says why the trend should change at this value, and most curves "
           "bend somewhere: look for a law, a limit or a rule there")
 
