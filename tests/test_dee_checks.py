@@ -10,6 +10,8 @@ from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.checks import check_places
 from natex.dee.vknn import Cutoff, VKNNResult, honest_experiments, places_along, strong_experiments
 
+ALONG = [("x0 = 0", [])]  # a known cutoff; no column jumps there when all its rows are compared
+
 
 def table(seed=0, n=3000, trait=0.0, where=-1.0, moved=0.0):
     """T is likelier from x0 = 0 on. ``trait`` jumps there by this much where x1 >= ``where``;
@@ -33,7 +35,7 @@ def test_sound_places_stay():
     kept = dropped = 0
     for seed in range(12):
         ds, found, rng = table(seed)
-        checked = check_places(ds, found, rng)
+        checked = check_places(ds, found, rng, whole=ALONG)
         kept, dropped = kept + checked.kept.n_places, dropped + len(checked.dropped)
         assert checked.n == len(found.experiments) == checked.kept.n_places + len(checked.dropped)
         assert checked.bare == 0 and not checked.rest
@@ -50,7 +52,7 @@ def test_a_column_that_bends_does_not_jump(name):
         curve = np.sin(3 * x0) + jump * (x0 >= 0)
         ds.df["trait"] = 1.5 * curve + noise
         ds.df["group"] = np.where(2 * curve + noise > 0, "a", "b")
-        return check_places(ds, found, rng, columns=[name], whole=[("x0 = 0", [])])
+        return check_places(ds, found, rng, columns=[name], whole=ALONG)
 
     sound = [checked(seed, 0.0) for seed in range(4)]
     assert sum(c.moved.get(name, 0) for c in sound) <= 0.15 * sum(c.n for c in sound)
@@ -62,7 +64,7 @@ def test_a_column_that_bends_does_not_jump(name):
 @pytest.mark.parametrize("fault", [{"trait": 1.5}, {"moved": 0.8}])
 def test_no_place_stays_when_most_fail(fault):
     ds, found, rng = table(**fault)
-    checked = check_places(ds, found, rng)
+    checked = check_places(ds, found, rng, whole=ALONG)
     assert checked.kept.experiments == [] and len(checked.dropped) == checked.n
     said = " ".join(checked.sentences("T"))
     if "trait" in fault:
@@ -77,7 +79,7 @@ def test_no_place_stays_when_most_fail(fault):
 
 def test_a_fault_at_a_few_places_costs_only_these():
     ds, found, rng = table(trait=2.0, where=0.4)
-    checked = check_places(ds, found, rng)
+    checked = check_places(ds, found, rng, whole=ALONG)
     bad = [d["place"] for d in checked.dropped]
     assert checked.moved["trait"] >= 2 and not checked.rest
     assert checked.kept.n_places >= 4
@@ -93,7 +95,7 @@ def test_one_bad_cutoff_does_not_cost_the_other():
         e.cutoff = 1
     both = VKNNResult([*found.experiments, *other], np.arange(len(found.experiments) + len(other)),
                       np.empty(0, int), 0, 0)
-    checked = check_places(ds, both, rng)
+    checked = check_places(ds, both, rng, whole=[*ALONG, ("x0 = 0.5", [])])
     kept = checked.kept
     assert kept.experiments and {e.cutoff for e in kept.experiments} == {1}
     left = checked.rest["most others along the same cutoff failed"]
@@ -104,7 +106,7 @@ def test_one_bad_cutoff_does_not_cost_the_other():
 def test_a_fault_of_the_whole_cutoff_is_one_of_all_its_places():
     """A small jump of a trait shows at none to two of eight places, but with all rows together."""
     ds, found, _ = table(trait=0.2)
-    alone = check_places(ds, found, np.random.default_rng(0))
+    alone = check_places(ds, found, np.random.default_rng(0), whole=ALONG)
     assert alone.kept.n_places >= 3
     checked = check_places(ds, found, np.random.default_rng(0), whole=[("x0 = 0", ["trait"])])
     assert checked.kept.experiments == [] and len(checked.dropped) == checked.n
@@ -122,6 +124,32 @@ def test_a_fault_of_the_whole_cutoff_is_one_of_all_its_places():
     assert {e.cutoff for e in kept.experiments} == {1}
 
 
+def test_a_fault_of_all_places_of_a_scan_shows_when_they_are_taken_together():
+    """A scan knows no whole cutoff to test, and its small places miss much. Where a trait jumped
+    by one standard deviation, 10 of 12 tables got an answer, 1.9 on average instead of 1."""
+    rng = np.random.default_rng(4)
+    x, noise = rng.uniform(-1, 1, (2000, 2)), rng.normal(size=2000)
+    above = x[:, 0] >= 0
+    ds = Dataset(pd.DataFrame({
+        "x0": x[:, 0], "x1": x[:, 1], "trait": noise,
+        "T": (rng.random(2000) < np.where(above, 0.95, 0.05)) * 1.0,
+    }), DatasetSpec(treatment="T", outcome="T", forcing=["x0", "x1"],
+                    covariates=["x0", "x1", "trait"]))
+    found = strong_experiments(ds, honest_experiments(
+        ds, k=50, k_prime=250, t_side=15, m_prime=25, max_centers=300, rng=rng))
+    assert check_places(ds, found, rng).kept.n_places >= 3
+    for column in (noise + 0.9 * above, np.where(noise + 0.9 * above > 0, "yes", "no")):
+        ds.df["trait"] = column
+        checked = check_places(ds, found, rng)
+        assert checked.moved["trait"] < checked.n / 4  # single places miss most of it
+        assert checked.kept.experiments == [] and checked.whole == ["trait"]
+        said = " ".join(checked.sentences("T"))
+        left = checked.rest["trait jumps when the places that passed are taken together"]
+        assert (f"{left} because trait jumps when the places that passed are taken together, so "
+                "the same fault may only have been missed there") in said
+        assert "is a result of T, leave it out; if not, it may be what moves" in said
+
+
 def test_columns_that_cannot_be_tested_are_counted():
     ds, found, rng = table()
     checked = check_places(ds, found, rng, columns=["x0"])  # it says itself where a row lies
@@ -131,8 +159,9 @@ def test_columns_that_cannot_be_tested_are_counted():
 
 def test_a_single_failure_among_many_places_is_called_chance():
     ds, found, _ = table()
-    checked = replace(check_places(ds, found, np.random.default_rng(0)), n=16, chosen=1, moved={},
-                      rest={}, dropped=[{"place": "a", "reason": "rows may have chosen their side"}])
+    checked = replace(check_places(ds, found, np.random.default_rng(0), whole=ALONG), n=16,
+                      chosen=1, moved={}, rest={},
+                      dropped=[{"place": "a", "reason": "rows may have chosen their side"}])
     assert "1 of 16 places was left out" in checked.sentences("T")[0]
     assert "By chance alone, this happens" in checked.sentences("T")[0]
     many = replace(checked, chosen=0, moved={"trait": 4, "age": 1}, dropped=checked.dropped * 5)
@@ -143,17 +172,18 @@ def test_a_single_failure_among_many_places_is_called_chance():
 
 def test_many_columns_that_jump_do_not_fill_the_page():
     ds, found, _ = table()
-    checked = replace(check_places(ds, found, np.random.default_rng(0)), n=8, chosen=0, rest={},
-                      moved={f"c{i}": i for i in range(1, 9)}, dropped=[{}] * 8)
+    checked = replace(check_places(ds, found, np.random.default_rng(0), whole=ALONG), n=8,
+                      chosen=0, rest={}, moved={f"c{i}": i for i in range(1, 9)}, dropped=[{}] * 8)
     said = " ".join(checked.sentences("T"))
-    assert "at 8 c8 jumps, too; at 7 c7 jumps, too; at 6 c6 jumps, too; at some 5 more columns" in said
+    assert ("at 8 c8 jumps, too; at 7 c7 jumps, too; at 6 c6 jumps, too; at some 5 more columns"
+            in said)
     assert "c5 jumps" not in said and "If c8, c7, c6 and 3 more are results of T" in said
 
 
 def test_one_place_is_not_called_places():
     ds, found, _ = table()
-    checked = replace(check_places(ds, found, np.random.default_rng(0)), n=1, chosen=1, moved={},
-                      rest={}, few=1, dropped=[{}])
+    checked = replace(check_places(ds, found, np.random.default_rng(0), whole=ALONG), n=1,
+                      chosen=1, moved={}, rest={}, few=1, dropped=[{}])
     said = " ".join(checked.sentences("T"))
     assert "1 of 1 place was left out" in said and "At 1 of 1 place there are too few rows" in said
 
@@ -171,7 +201,7 @@ def test_a_column_that_mostly_states_the_rule_may_be_left_out():
 def test_the_tests_never_read_the_outcome():
     ds, found, rng = table()
     assert np.isnan(ds.y).all()
-    assert check_places(ds, found, rng).kept.n_places >= 3
+    assert check_places(ds, found, rng, whole=ALONG).kept.n_places >= 3
 
 
 def test_the_scan_can_tell_a_jump_from_a_steep_curve():

@@ -61,15 +61,42 @@ def _shares(s, x: np.ndarray) -> np.ndarray:
                      for level in top]).reshape(len(top), len(s)).T
 
 
-def straight_width(x: np.ndarray, covariate, c: float) -> float:
-    """How far from the cutoff a column still follows a straight line on both sides; for a text,
-    the shares of its values."""
+def _numbers(covariate, x: np.ndarray) -> np.ndarray:
+    """A column as numbers: itself, or for a text the share of every frequent value."""
     import pandas as pd
 
     s = pd.Series(covariate).reset_index(drop=True)
-    columns = s.to_numpy(dtype=float, na_value=np.nan)[:, None] if (
+    return s.to_numpy(dtype=float, na_value=np.nan)[:, None] if (
         pd.api.types.is_numeric_dtype(s)) else _shares(s, x)
-    return float(np.median([pick_bandwidth(x, v, c, "jump") for v in columns.T] or [np.nan]))
+
+
+def straight_width(x: np.ndarray, covariate, c: float) -> float:
+    """How far from the cutoff a column still follows a straight line on both sides; for a text,
+    the shares of its values."""
+    return float(np.median(
+        [pick_bandwidth(x, v, c, "jump") for v in _numbers(covariate, x).T] or [np.nan]))
+
+
+def common_jump(
+    places: list[tuple[np.ndarray, float, float]], covariate, treatment: np.ndarray,
+) -> float:
+    """p-value that a column jumps at ``places`` (distances, cutoff and window of each), all of
+    them taken together, in the direction of the treatment (Stouffer's test); NaN if none can
+    tell. What is too small to show at one of ten places shows at all of them."""
+    from natex.estimate.local2sls import jumps  # that module imports this one
+
+    columns, z = _numbers(covariate, np.zeros(len(treatment))), []
+    for x, c, window in places:
+        fit, of_t = (jumps(x, v, c, window, 1, flat=True) for v in (columns, treatment[:, None]))
+        if fit is not None and of_t is not None:
+            d, V, dof = fit
+            se = np.sqrt(np.where(np.diag(V) > 1e-16, np.diag(V), np.nan))  # not a constant
+            z.append(np.sign(of_t[0] * d) * stats.norm.isf(stats.t.sf(np.abs(d) / se, dof)))
+    n = np.isfinite(z).sum(axis=0) if z else np.zeros(1)
+    if not n.any():
+        return float("nan")
+    total = np.abs(np.nansum(z, axis=0)[n > 0]) / np.sqrt(n[n > 0])
+    return float(min(1.0, total.size * 2 * stats.norm.sf(total.max())))  # one test per value
 
 
 def covariate_jump(
