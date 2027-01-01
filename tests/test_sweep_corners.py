@@ -240,6 +240,34 @@ def test_a_date_of_adoption_is_no_cutoff_in_what_grows():
     assert _rules(twice)[2] == []
 
 
+def test_what_grows_from_term_to_term_has_no_cutoff_for_every_student():
+    """Each student has one row per term, and more hours in the second. One row on either side says
+    nothing about a limit, however many students there are."""
+    rng = np.random.default_rng(4)
+    first, n = rng.integers(0, 110, 300), 600
+    df = pd.DataFrame({
+        "student": np.repeat(rng.permutation(np.arange(1000, 1300)), 2), "term": np.tile([1, 2], 300),
+        "hours": np.column_stack([first, first + rng.integers(9, 18, 300)]).ravel(),
+        "sat": np.repeat(rng.normal(1000, 100, 300).round(-1), 2)})
+    df["grade"] = np.round(2.5 - 0.5 * (df.term == 2) + rng.normal(0, 0.5, n), 2)
+    assert _rules(df)[2] == []
+    df["student"] = "s" + df.student.astype(str)
+    assert _rules(df)[2] == []
+
+
+def test_a_switch_at_a_turn_of_its_own_is_not_told_as_a_limit_of_what_has_grown_by_then():
+    """Each player gets help from some turn on. Points add up from turn to turn, so there is a
+    "limit" in them as well."""
+    rng = np.random.default_rng(5)
+    player, turn = (a.ravel() for a in np.meshgrid(np.arange(40), np.arange(1, 41), indexing="ij"))
+    points = rng.uniform(5, 15, (40, 40)).cumsum(axis=1).ravel().round(1)
+    df = pd.DataFrame({"player": [f"p{i}" for i in player], "turn": turn, "points": points,
+                       "help": turn >= rng.integers(8, 34, 40)[player]})
+    _, _, (rule,) = _rules(df)
+    assert rule.of == ("turn", "player")
+    assert rule.words.startswith("help is yes exactly where turn reaches a value that depends on")
+
+
 def test_missing_values_and_text_do_not_hide_a_rule():
     df = _applicants(n=1800)
     rng = np.random.default_rng(7)
