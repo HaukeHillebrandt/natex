@@ -1017,7 +1017,8 @@ def without_codes(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
             continue
         df = with_columns(df, {c: df[c].where(df[c] != u) for c in rare})
         others = "no other number there is below 0" if u < 0 else "all others there are far smaller"
-        notes.append(f"read as no answer: {u:g} in {len(rare)} columns ({any_of(rare)}); {others}")
+        named = f"{', '.join(rare[:3])} and {len(rare) - 3} more"  # of five, one may be left out
+        notes.append(f"read as no answer: {u:g} in {len(rare)} columns ({named}); {others}")
     return df, notes
 
 

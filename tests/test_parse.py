@@ -153,7 +153,7 @@ def test_a_code_in_many_columns_is_no_answer_in_all_of_them():
     assert read_as["'-1' in q0, q1, q2 or 10 more"] == "missing"
     table = build_table(df)
     assert [v.kind for v in table.variables if v.source[0] == "q"] == ["binary"] * 12
-    assert table.notes[0].startswith("read as no answer: -1 in 13 columns (q0, q1, q2 or 10 more)")
+    assert table.notes[0].startswith("read as no answer: -1 in 13 columns (q0, q1, q2 and 10 more)")
     few, _ = typed_frame(df[["age", "q0", "q1", "q2", "q3"]])  # four columns prove nothing
     assert few["q0"].min() == -1
     far = _poll().replace(-1, 1)
