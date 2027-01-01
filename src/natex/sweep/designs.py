@@ -407,8 +407,11 @@ def relations(table: ColumnTable) -> Relations:
             levels = np.unique(y).size
             if levels < 2 or x.min() == x.max():
                 continue
+            exact = a.kind == "time" or table.series is not None
+            # 100 for every year above 60 goes in steps of one size, too, but has a corner
             if a.kind == b.kind == "numeric" and levels <= 0.2 * n and \
-                    table.series in (None, a.key) and in_classes(raw(a), raw(b)):
+                    table.series in (None, a.key) and in_classes(raw(a), raw(b)) and \
+                    schedule(raw(a)[ok], raw(b)[ok], exact=exact, bends=True) is None:
                 rel.same.add((a.key, b.key))
                 continue
             if b.kind != "binary":
@@ -421,7 +424,6 @@ def relations(table: ColumnTable) -> Relations:
                 if b.kind == "numeric" and (b.key, a.key) not in rel.rules and \
                         table.series in (None, a.key):
                     u, v = raw(a)[ok], raw(b)[ok]
-                    exact = a.kind == "time" or table.series is not None
                     even = even_dates(u) if a.transform == "date" else u
                     bends = schedule(even, v, exact=exact)
                     if bends is not None:

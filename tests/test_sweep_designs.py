@@ -540,6 +540,19 @@ def test_the_classes_of_a_variable_are_no_rule_of_it(classes):
     assert ("age", "band") in rel.same and ("band", "age") not in rel.same
 
 
+@pytest.mark.parametrize("paid, corners", [
+    (lambda age: 100 * np.clip(age - 60, 0, None), [60]), (lambda age: np.minimum(age, 50), [50]),
+    (lambda age: 50 * np.clip(age - 55, 0, 10), [55, 65])])
+def test_the_same_sum_for_every_whole_year_is_an_amount_with_a_corner(paid, corners):
+    """It rises in steps of one size, as the numbers of age groups do."""
+    rng = np.random.default_rng(1)
+    age = rng.integers(40, 81, 1500)
+    df = pd.DataFrame({"age": age, "paid": paid(age), "health": rng.normal(50, 9, 1500)})
+    rel = relations(build_table(df))
+    assert rel.rules == {("age", "paid"): pytest.approx(corners)}
+    assert ("age", "paid") in rel.schedules and ("age", "paid") not in rel.same
+
+
 @pytest.mark.parametrize("names, slips", [
     ([1, 3, 4, 5, 6, 7, 30, 31, 32, 33, 34, 13, 14, 15, 16], 3), ([3, 1, 7, 2, 6, 4, 5], 0),
     ([3, 1, 7, 2, 6, 4, 5], 2), ([1, 2, 5, 6, 3, 4], 0), ([10, 20, 30, 40, 50, 60], 3)])
