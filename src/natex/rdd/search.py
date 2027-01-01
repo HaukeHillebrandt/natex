@@ -30,6 +30,7 @@ from scipy import sparse
 from scipy.special import comb, expit, gammaln
 from sklearn.neighbors import NearestNeighbors
 
+from natex.estimate.held import Held
 from natex.rdd.roles import MIN_UNITS, WORTH, between, loss, steady
 from natex.sweep.breaks import (
     FEWEST,
@@ -52,7 +53,7 @@ MOST_CUTOFFS = 6  # per configuration
 BENDS = (1, 2, 3, 4)  # of the S-curve
 RAMP = 0.2  # share of the range over which a smooth curve may climb from 10% to 90% of its rise
 SHRINK = 1e-6  # of logistic coefficients, in units of standard deviations
-MOST_ROWS = 5000  # the several-variable search looks at a random sample of larger tables
+MOST_ROWS = 5000  # the several-variable search takes a random sample of larger tables, by default
 DIRECTIONS = 12  # per neighbourhood, besides the coordinate axes
 CENTRES = 10  # neighbourhoods that cover a row, on average and per size
 
@@ -97,6 +98,8 @@ class Search:
     reason: str | None = None  # why nothing could be tested
     note: str | None = None  # why nothing was left to test
     unit: np.ndarray | None = None  # rows with the same label were counted as one observation
+    looked: int | None = None  # rows in the random sample that was searched, if not all were
+    held: tuple[str, ...] = ()  # older columns: what they say about the treatment was taken out
 
 
 # ---------------------------------------------------------------------------------------
@@ -351,12 +354,32 @@ def _scan(
     return refined(test, x, t, bins.start, bins.end)
 
 
+def _freed(
+    t: np.ndarray, held: Held | None, z: np.ndarray, ok: np.ndarray, unit: np.ndarray | None,
+) -> tuple[np.ndarray, tuple[str, ...]]:
+    """The treatment without what the columns ``held`` say about it, which were fixed before it,
+    and the names of these columns.
+
+    The rest scatters less, so a cutoff shows more clearly. Whatever goes along smoothly with the
+    running variables ``z`` stays in the treatment: the search has a background for it.
+    """
+    held = None if held is None else held.among(ok, z, unit)
+    if held is None:
+        return t, ()
+    smooth = _surface(z[ok], [8] * z.shape[1], 2, np.zeros((int(ok.sum()), 0)))
+    rest = t - held.say(t, smooth, ok, unit=unit)
+    # the treatment in other words is not older than itself: the checks of the place will tell
+    return (t, ()) if rest[ok].var() <= 1e-6 * t[ok].var() else (rest, held.names)
+
+
 def search_along(
     v: Variable, t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
-    replicas: int = 199,
+    replicas: int = 199, held: Held | None = None,
 ) -> Search:
     """Cutoffs of treatment ``t`` along one running variable.
 
+    ``held`` are columns that were fixed before the treatment; what they say about it is taken
+    out, unless the treatment follows a rule without exception.
     Units that stand still along the variable are one observation each, however many rows
     they have. Most move a little, like a firm whose staff changes from year to year. If its
     treatment changes, too, that may go with the staff of the year or with the usual staff:
@@ -365,12 +388,12 @@ def search_along(
     ok = np.isfinite(v.values) & np.isfinite(t) & (True if unit is None else unit >= 0)
     still = steady(v.values, unit)
     if still is None or _rule_steps(v.values[ok], t[ok], unit[ok])[0].size:
-        return _cutoffs(v, v.values, t, unit, rng, replicas)
-    usual = _cutoffs(v, still, t, unit, rng, replicas, average=True)
+        return _cutoffs(v, v.values, t, unit, rng, replicas, held)
+    usual = _cutoffs(v, still, t, unit, rng, replicas, held, average=True)
     if any(b.rule for b in usual.tests) or not (
             _differ(v.values[ok], unit[ok]) and _differ(t[ok], unit[ok])):
         return usual
-    best = min(usual, _cutoffs(v, v.values, t, unit, rng, replicas),
+    best = min(usual, _cutoffs(v, v.values, t, unit, rng, replicas, held),
                key=lambda s: min((b.p_value for b in s.tests), default=np.inf))
     best.tests = [replace(b, p_value=min(1.0, 2 * b.p_value), p_sharp=min(1.0, 2 * b.p_sharp))
                   for b in best.tests]
@@ -385,7 +408,7 @@ def _differ(y: np.ndarray, unit: np.ndarray) -> bool:
 
 def _cutoffs(
     v: Variable, x: np.ndarray, t: np.ndarray, unit: np.ndarray | None,
-    rng: np.random.Generator, replicas: int, average: bool = False,
+    rng: np.random.Generator, replicas: int, held: Held | None = None, average: bool = False,
 ) -> Search:
     """Cutoffs of ``t`` along ``x``, which is ``v`` or, with ``average``, its mean by unit.
 
@@ -410,6 +433,10 @@ def _cutoffs(
     if np.ptp(ts) == 0:
         return Search([], n, "the treatment is the same in every complete row")
     steps, mixed = _rule_steps(xs, ts, group)
+    taken: tuple[str, ...] = ()
+    if not steps.size:
+        t, taken = _freed(t, held, x[:, None], ok, unit)
+        ts = np.bincount(ids, t[ok]) / np.bincount(ids) if average else t[ok]
     found: list[tuple] = []  # (cutoff, interval, gap, llr, p, p_sharp, rule)
     share = np.unique(ts, return_counts=True)[1] / xs.size
     weight = xs.size if group is None else np.unique(group).size
@@ -477,7 +504,7 @@ def _cutoffs(
                             strength, (v,), np.ones(1), np.ones(1), np.array([c]), rule,
                             few=None if rule else _few(xs, c, v.key),
                             mixed=here if here.any() else None))
-    return Search(out, n, None if out else reason, unit=unit)
+    return Search(out, n, None if out else reason, unit=unit, held=taken)
 
 
 # ---------------------------------------------------------------------------------------
@@ -632,14 +659,17 @@ def _gains(sizes: list[_Size], y: np.ndarray, floor: float) -> list[np.ndarray]:
 def search_across(
     vs: list[Variable], t: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
     replicas: int = 199, k: int = 50, known: dict[str, list[float]] | None = None,
-    groups: Sequence[np.ndarray] = (),
+    groups: Sequence[np.ndarray] = (), most_rows: int = MOST_ROWS,
+    held: Held | None = None,
 ) -> Search:
     """Boundaries of treatment ``t`` in the space of several running variables.
 
     ``known`` lists the cutoffs already found along single variables; they belong to the
     background, so that only what they do not explain is reported here. When no ``unit`` is
     given, the rows that share one of the labels in ``groups`` or a value of a running
-    variable are checked for something in common.
+    variable are checked for something in common. Of more than ``most_rows`` rows a random
+    sample is searched, and ``looked`` tells how many; the place itself, and everything that
+    is measured there, uses all of them. ``held`` is taken out as in :func:`search_along`.
     """
     z = np.stack([v.values for v in vs], axis=1)
     ok = np.isfinite(z).all(axis=1) & np.isfinite(t) & (True if unit is None else unit >= 0)
@@ -661,9 +691,12 @@ def search_across(
         return Search([], n, "the treatment is the same in every complete row")
     middle, sd = z[ok].mean(axis=0), z[ok].std(axis=0)
     z = (z - middle) / np.where(sd > 0, sd, 1.0)
-    if rows.size > MOST_ROWS:
-        some = np.sort(rng.choice(rows.size, MOST_ROWS, replace=False))
+    done, some = Search, slice(None)
+    if rows.size > most_rows:
+        some = np.sort(rng.choice(rows.size, most_rows, replace=False))
         rows, ts = rows[some], ts[some]
+        done = partial(Search, looked=most_rows if alone else
+                       int(np.isin(unit[ok], unit[rows]).sum()))
     m, zs = rows.size, z[rows]
     group = None if unit is None or not alone else unit[rows]
     yes_no = _yes_no(ts)
@@ -676,7 +709,8 @@ def search_across(
         normal, offset, llr, p = straight
         needed = _needed(zs, ts, normal)
         if len(needed) < d:
-            fewer = search_across([vs[j] for j in needed], t, unit, rng, replicas, k, known, groups)
+            fewer = search_across([vs[j] for j in needed], t, unit, rng, replicas, k, known, groups,
+                                  most_rows, held)
             if fewer.tests and fewer.tests[0].decides:
                 b = fewer.tests[0]
                 fewer.tests = [replace(b, p_value=max(p, b.p_value), p_sharp=max(p, b.p_sharp),
@@ -684,10 +718,14 @@ def search_across(
                 return fewer
         found = boundary(ok, offset * normal, normal, llr, (p, p), decides=True)
         if found is None:
-            return Search([], n, "a rule decides the treatment, but on one side of it the "
-                                 "running variables hardly vary")
+            return done([], n, "a rule decides the treatment, but on one side of it the "
+                               "running variables hardly vary")
         if found.rule:
-            return Search([found], n, unit=unit)
+            return done([found], n, unit=unit)
+    else:
+        t, taken = _freed(t, held, z, ok, unit)
+        ts = (t[ok] if alone else np.bincount(ids, t[ok]) / np.bincount(ids))[some]
+        yes_no, done = _yes_no(ts), partial(done, held=taken)
     steps = np.array([(v.values[rows] >= c).astype(float) for v in vs
                       for c in (known or {}).get(v.key, [])]).reshape(-1, m).T
     background = partial(_background, zs, ts, steps)
@@ -706,10 +744,10 @@ def search_across(
                                 for size in least * 2 ** np.arange(12) if size <= m / 2]
     if not any(s.centre.size for s in sizes):
         if known and nothing:
-            return Search([], n, note="cutoffs in single variables explain every row, so "
-                                      "nothing is left for several together")
-        return Search([], n, f"no neighbourhood of {least} rows has {MIN_SIDE} rows and "
-                             f"{MIN_VALUES} distinct values on both sides of a split")
+            return done([], n, note="cutoffs in single variables explain every row, so "
+                                    "nothing is left for several together")
+        return done([], n, f"no neighbourhood of {least} rows has {MIN_SIDE} rows and "
+                           f"{MIN_VALUES} distinct values on both sides of a split")
     floor = 4.0 * float(ts.var())
 
     def null(share: np.ndarray, b: int) -> np.ndarray:
@@ -750,7 +788,7 @@ def search_across(
         found = boundary(near, centre, normal, g / 2, (p, max(p, tail_p_value(steep, g))))
         if found is not None:
             out.append(found)
-    return Search(out, n, unit=unit)
+    return done(out, n, unit=unit)
 
 
 def plane(z: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, float, float, float] | None:

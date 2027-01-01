@@ -112,9 +112,14 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "t0": top.get("t0"),
             "window": top.get("window"),
             "null_kind": scan.get("null_kind"),
+            "not_tested": scan.get("not_tested"),
             "composition_passed": validation.get("composition_passed"),
             "anticipation_passed": anticipation,
+            "side_passed": validation.get("side_passed"),
+            **{k: v for k, v in validation.items() if k == "placebo_passed"},  # without units
             "check_notes": validation.get("check_notes") or {},
+            "search_complete": (did.get("searched") or {}).get("complete"),
+            "search_notes": (did.get("searched") or {}).get("notes") or [],
             "effects": did.get("effects") or {},
         }
     elif isinstance(payload.get("scan"), dict):
@@ -141,6 +146,7 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "placebo_note": validation.get("placebo_note"),
             "placebo_holm": validation.get("placebo_holm"),
             "density_p": validation.get("density_p"),
+            "places": payload.get("places") or [],
             "effects": payload.get("effects") or {},
         }
         if payload.get("coarse") is not None:

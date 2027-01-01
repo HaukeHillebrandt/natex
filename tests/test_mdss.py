@@ -17,11 +17,18 @@ orderings (greedy / WCC rho-draws / single-Delta both signs, audit 15):
 import numpy as np
 import pytest
 
-from natex.did.mdss import SingleDeltaPriority, SubsetState, mdss_optimize
+from natex.did.mdss import (
+    SingleDeltaPriority,
+    SubsetState,
+    _nonempty_value_subsets,
+    _single_delta_prefixes,
+    mdss_optimize,
+)
 from natex.did.panel import CategoricalPanel
 from natex.did.statistics import (
     double_beta_llr_masks,
     single_delta_llr,
+    split_llr,
     window_stats,
 )
 
@@ -195,6 +202,25 @@ def test_exact_branch_equals_brute_force(model, seed):
     )
     assert llr <= best + 1e-12  # states are conjunctive, can never exceed the enumeration
     assert abs(llr - best) <= 1e-10  # reaches the global optimum
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_best_set_of_values_is_a_run_from_one_end_of_their_order(seed):
+    # Two values are never seen on both sides of the date, and other groups have changed too.
+    rng = np.random.default_rng(seed)
+    k, relaxed = 9, rng.random(90) < 0.7
+    codes = np.repeat(np.arange(k), 10)
+    B = np.repeat(rng.gamma(1.0, 5.0, k) * (np.arange(k) > 1), 10) / 10
+    prio = SingleDeltaPriority(np.arange(90), rng.normal(0.0, 1.0, 90) * np.sqrt(B) + 0.3 * B, B)
+    all_c, all_b = prio.C_tilde.sum() + 2.0, prio.B_tilde.sum() + 9.0
+
+    def best(value_sets):
+        inside = (relaxed[:, None] & value_sets[:, codes].T).T.astype(float)
+        c, b = inside @ prio.C_tilde, inside @ prio.B_tilde
+        return max(single_delta_llr(c, b)), max(split_llr(c, b, all_c, all_b))
+
+    runs = best(_single_delta_prefixes(prio, codes, k, relaxed))
+    assert runs == pytest.approx(best(_nonempty_value_subsets(k)), abs=1e-9)
 
 
 # ---------------------------------------------------------------------------

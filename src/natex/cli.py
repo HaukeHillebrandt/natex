@@ -24,11 +24,11 @@ from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.vknn import honest_experiments, strong_experiments
 from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel
+from natex.did.panel import all_of, build_panel, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
-from natex.discover import DiscoverReport
+from natex.discover import DiscoverReport, placebo_dimension_tests
 from natex.discover import discover as run_discover
-from natex.estimate.local2sls import local_2sls, wald_estimate
+from natex.estimate.local2sls import EffectEstimate, average_effect, local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
 from natex.intake.analyst import study as run_study
 from natex.intake.prep import PrepPlan
@@ -37,7 +37,8 @@ from natex.iv.pipeline import discover_instruments
 from natex.jsonutil import jsonable
 from natex.kink import difference_in_kinks, regression_kink
 from natex.llm import AgentBackend, AnthropicBackend, GeminiBackend, GuidanceBackend
-from natex.rdd.lord3 import lord3_scan
+from natex.rdd.evidence import ALPHA, RowJump
+from natex.rdd.lord3 import Discovery, lord3_scan, separate_places
 from natex.report.bundle import ResultsBundle
 from natex.report.paper import did_check, render_paper
 from natex.report.research_brief import research_brief
@@ -54,8 +55,9 @@ from natex.validate.panel import (
     anticipation_test,
     composition_test,
     panel_randomization_test,
+    side_test,
 )
-from natex.validate.placebo import placebo_tests
+from natex.validate.placebo import PlaceboReport, placebo_tests
 from natex.validate.randomization import randomization_test
 from natex.words import any_of
 
@@ -625,6 +627,29 @@ def _dataset(csv: Path, **roles) -> Dataset:
         raise typer.Exit(code=2) from None
 
 
+def _effect_block(est: EffectEstimate) -> dict:
+    return {"tau": est.tau, "se": est.se, "ci": list(est.ci),
+            "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
+            **({"held_constant": list(est.held)} if est.held else {}),
+            **({"reason": est.reason} if est.reason else {})}
+
+
+def _speaks_against(
+    placebo: PlaceboReport, dens: RowJump, effect: EffectEstimate | None,
+) -> str | None:
+    """Why a place of the paper's scan tells nothing about the treatment; None if it may."""
+    if dens.passed is False:
+        return "the number of rows jumps there, so rows may have chosen their side"
+    if placebo.passed is False:
+        jumping = [c for c, p in placebo.p_holm.items() if p <= ALPHA]
+        return f"{all_of(jumping)} {'jumps' if len(jumping) == 1 else 'jump'} there, too"
+    if effect is not None and not np.isfinite(effect.tau):
+        return "no effect can be measured there"
+    if effect is not None and effect.weak_instrument:
+        return "the treatment jumps too little there to measure an effect"
+    return None
+
+
 def _spread_ties(ds: Dataset, rng: np.random.Generator) -> Dataset:
     """Let the paper's scan cut between rows of the same age or mark, and say so."""
     ds = ds.spread_ties(rng)
@@ -688,15 +713,16 @@ def _finish_discover(
         f"scanned {s['n_scanned']}/{s['n_total']} configs "
         f"({s['n_skipped_budget']} skipped by budget)"
     )
+    for note in s.get("notes", []):
+        typer.echo(note)
     best = rep.best()
     if best is None:
         typer.echo("no configuration scanned successfully")
     else:
         corrected = "" if best.p_corrected is None else f"  corrected p={best.p_corrected:.2g}"
-        typer.echo(
-            f"best: {_candidate_line(best.candidate)}  "
-            f"llr={best.llr:.2f}  p={best.p_value:.2g}{corrected}"
-        )
+        why = best.summary.get("not_tested")
+        p = f"named, not tested: {why}" if why else f"p={best.p_value:.2g}{corrected}"
+        typer.echo(f"best: {_candidate_line(best.candidate)}  llr={best.llr:.2f}  {p}")
     if rep.status is not None:
         typer.echo(f"{rep.status}: {rep.reason}")
     typer.echo(f"report: {path}")
@@ -717,20 +743,24 @@ def discover(
     covariates: str = typer.Option(
         None, "--covariates", "--dims",
         help="comma-separated columns to use besides treatment and outcome: where to look for "
-             "cutoffs (rdd, lord3), which groups to compare (did); default: every one that fits",
+             "cutoffs (rdd, lord3), which groups to compare (did); default: every one that fits. "
+             "The effect of lord3 is measured with those that are not in --forcing held constant, "
+             "so name none that the treatment may have changed",
     ),
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
     seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
     degree: int = typer.Option(
-        1, help="background polynomial degree of the treatment model (did, lord3)"
+        None, help="background polynomial degree of the treatment model (did, lord3); default 1, "
+                   "and 0 for a yes/no treatment in did, which moves by a step only"
     ),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
                                 help="coarse-to-fine scan of large tables (--design lord3)"),
     n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size (lord3)"),
     design: str = typer.Option(
         "rdd", help="rdd (cutoffs, with the verdict of `natex survey`) | did (SuDDDS panel "
-                    "scan) | lord3 (the scan of the LoRD3 paper with fixed --k, one test)"
+                    "scan) | lord3 (the scan of the LoRD3 paper with fixed --k, every place that "
+                    "stands out checked and measured by itself)"
     ),
     time: str = typer.Option(None, help="panel time column (required for --design did)"),
     unit: str = typer.Option(None, help="panel unit column (optional; --design did)"),
@@ -838,6 +868,7 @@ def discover(
             fallback_inference=fallback,
         )
         return
+    degree = 1 if degree is None else degree
     ds = _dataset(
         csv, treatment=treatment, outcome=outcome,
         forcing=forcing.split(",") if forcing else None,
@@ -882,9 +913,22 @@ def discover(
         raise typer.Exit(code=1)
     rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
                               geometry=geometry, search=search)
-    top = res.discoveries[0]
-    placebo = placebo_tests(ds, top)
-    dens = density_test(ds, top, rng)
+    bar = rand.threshold()
+    places = separate_places([d for d in res.discoveries if d.llr > bar])
+    shown = places or res.discoveries[:1]  # the best one is described even if it does not stand out
+    checks = [(placebo_tests(ds, d), density_test(ds, d, rng)) for d in shown]
+
+    def where(d: Discovery) -> dict:
+        return {"center_z": ds.recorded.Z[d.center_index].tolist(), "llr": d.llr,
+                "normal": d.normal.tolist(),
+                "forcing_influence": dict(zip(ds.spec.forcing, np.abs(d.normal).tolist()))}
+
+    def checked(placebo: PlaceboReport, dens: RowJump) -> dict:
+        # Issue #34: a vacuous battery records null + a note, never true with an empty Holm dict.
+        return {"placebo_holm": placebo.p_holm, "placebo_passed": placebo.passed,
+                "placebo_note": placebo.note, "density_p": dens.p_value, "density_se": dens.se,
+                "density_passed": dens.passed}
+
     payload = _clean(
         {
             # Issue #29: record the run's roles (the RESOLVED spec forcing, so
@@ -896,25 +940,12 @@ def discover(
                        "k": k, "q": q, "seed": seed, "degree": degree,
                        "coarse": coarse, "n_coarse": n_coarse, "csv": str(csv)},
             "scan": {"model": res.model, "p_value": rand.p_value,
-                     "observed_max_llr": rand.observed_max_llr},
-            "discoveries": [
-                {
-                    "center_z": ds.recorded.Z[d.center_index].tolist(),
-                    "llr": d.llr,
-                    "normal": d.normal.tolist(),
-                    "forcing_influence": dict(
-                        zip(ds.spec.forcing, np.abs(d.normal).tolist())
-                    ),
-                }
-                for d in res.top(20)
-            ],
-            "validation": {
-                # Issue #34: a vacuous battery records null + a note, never
-                # true with an empty Holm dict.
-                "placebo_holm": placebo.p_holm, "placebo_passed": placebo.passed,
-                "placebo_note": placebo.note,
-                "density_p": dens.p_value, "density_se": dens.se,
-            },
+                     "observed_max_llr": rand.observed_max_llr, "threshold": bar},
+            "discoveries": [where(d) for d in res.top(20)],
+            # neighbourhoods above the threshold, one per place
+            "places": [{**where(d), "p_value": rand.p_of(d.llr), "validation": checked(*c)}
+                       for d, c in zip(places, checks)],
+            "validation": checked(*checks[0]),  # of the best place, like the effects
             "effects": {},
             **({"coarse": coarse_block} if coarse_block is not None else {}),
         }
@@ -925,30 +956,57 @@ def discover(
     if coarse_block is not None:
         typer.echo(
             f"coarse-to-fine: scanned {coarse_block['frac_centers_scanned']:.1%} of centers "
-            f"(n_coarse={n_coarse}, top_m={coarse_block['top_m']})"
+            f"(n_coarse={n_coarse}, top_m={coarse_block['top_m']}); "
+            "the others may hold more cutoffs"
         )
-    typer.echo(f"top center (raw z): {ds.recorded.Z[top.center_index]}")
-    placebo_txt = (
-        "— (no non-forcing covariate was testable; battery vacuous)"
-        if placebo.passed is None
-        else str(placebo.passed)
-    )
-    typer.echo(f"placebo passed: {placebo_txt}   density p: {dens.p_value:.3f}")
-    if ds.y is not None:
-        slopes, wald = local_2sls(ds, top), wald_estimate(ds, top)
-        payload["effects"] = _clean({
-            est.method: {
-                "tau": est.tau, "se": est.se, "ci": list(est.ci),
-                "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
-                **({"reason": est.reason} if est.reason else {}),
-            } for est in (slopes, wald)})
-        (out / "results.json").write_text(json.dumps(payload, indent=1))
-        name, est = "2SLS", slopes
-        if slopes.reason:
-            typer.echo(f"2SLS: {slopes.reason}")
-            name, est = "Wald", wald
-        typer.echo(f"{name} tau={est.tau:.3f} CI=({est.ci[0]:.3f},{est.ci[1]:.3f}) "
-                   f"weak_iv={est.weak_instrument}")
+    if np.isnan(bar):
+        typer.echo(f"{q} drawn tables are too few to call any place significant at 5%; --q 19 is "
+                   "the least")
+    else:
+        found = {0: "no place stands out", 1: "1 place stands out"}.get(
+            len(places), f"{len(places)} places stand out, no two of which share a row")
+        typer.echo(f"{found} (95% of {q} tables drawn without a cutoff score at most {bar:.2f})")
+    # Only columns that the user names: another one may be a result of the treatment.
+    held = [c for c in ds.spec.covariates if c not in ds.spec.forcing] if covariates else []
+    measured = []
+    for i, (d, (placebo, dens)) in enumerate(zip(shown, checks)):
+        name = f"place {i + 1}" if len(shown) > 1 else "top center"
+        score = f"  LLR={d.llr:.2f} p={rand.p_of(d.llr):.3f}" if len(shown) > 1 else ""
+        typer.echo(f"{name} (raw z): {ds.recorded.Z[d.center_index]}{score}")
+        placebo_txt = (
+            "— (no non-forcing covariate was testable; battery vacuous)"
+            if placebo.passed is None
+            else str(placebo.passed)
+        )
+        typer.echo(f"placebo passed: {placebo_txt}   density p: {dens.p_value:.3f}")
+        effect = None
+        if ds.y is not None:
+            slopes, wald = local_2sls(ds, d, held), wald_estimate(ds, d)
+            effects = _clean({est.method: _effect_block(est) for est in (slopes, wald)})
+            if i == 0:
+                payload["effects"] = effects
+            name, effect = "2SLS", slopes
+            if slopes.reason:
+                typer.echo(f"2SLS: {slopes.reason}")
+                name, effect = "Wald", wald
+            same = f" with {all_of(list(effect.held))} held constant" if effect.held else ""
+            typer.echo(f"{name} tau={effect.tau:.3f} CI=({effect.ci[0]:.3f},{effect.ci[1]:.3f}) "
+                       f"weak_iv={effect.weak_instrument}{same}")
+        why = _speaks_against(placebo, dens, effect)
+        if why is not None:
+            typer.echo(f"this place does not count: {why}")
+        elif effect is not None:
+            measured.append(effect)
+        if places:
+            payload["places"][i] |= {"left_out": why, **({"effects": effects} if effect else {})}
+    if len(places) > 1 and measured:
+        mean, m = average_effect(measured), len(measured)
+        payload["effects"]["average"] = _clean({**_effect_block(mean), "n_places": m})
+        which = "the one place that counts" if m == 1 else f"average of the {m} places that count"
+        typer.echo(f"{which}: tau={mean.tau:.3f} CI=({mean.ci[0]:.3f},{mean.ci[1]:.3f})")
+    elif len(places) > 1 and ds.y is not None:
+        typer.echo("no place counts, so there is no effect to report")
+    (out / "results.json").write_text(json.dumps(payload, indent=1))
     typer.echo(f"results: {out / 'results.json'}")
 
 
@@ -1604,7 +1662,7 @@ def _discover_did(
     covariates: str | None,
     q: int,
     seed: int,
-    degree: int,
+    degree: int | None,
     time: str | None,
     unit: str | None,
     bins: int,
@@ -1619,12 +1677,12 @@ def _discover_did(
 
     Runs :func:`natex.did.suddds.suddds_scan`, calibrates the max-LLR with
     :func:`natex.validate.panel.panel_randomization_test` (Q=``--q``), runs
-    the composition and anticipation checks on the top discovery, and — when
+    the composition, anticipation and side checks on the top discovery, and — when
     an outcome column is given — :func:`natex.did.effects.did_effect` plus the
     studentized :func:`natex.did.effects.tau_randomization_test` for each of
     the dd/synthetic/gess controls. The results bundle always reports what was
     searched (windows grid, restarts, method, model, dims, bin counts —
-    spec 6b obligation).
+    spec 6b obligation) and what was left out.
     """
     if time is None:
         typer.echo("--design did requires --time COLUMN (the panel time variable)")
@@ -1640,7 +1698,13 @@ def _discover_did(
     )
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
     rng = np.random.default_rng(seed)
+    if degree is None:  # as in natex.discover: a trend would take part of a yes/no step away
+        degree = 0 if ds.treatment_is_binary else 1
     panel = build_panel(ds, bins=bins)
+    if not covariates:  # the file has columns that never became covariates
+        used = {*ds.spec.covariates, treatment, outcome, time, unit}
+        panel.left_out |= why_left_out(
+            ds.df_input, [c for c in ds.df_input if c not in used], time, unit)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's
     # Gaussian profile GLR on binary treatments — resolve the default
     # combination exactly as natex.discover does (shared helper, 405a7ae);
@@ -1650,6 +1714,8 @@ def _discover_did(
         ds, windows=_widths(windows), restarts=restarts, model=model, method=method,
         bins=bins, degree=degree, rng=rng, panel=panel,
     )
+    for note in res.notes:
+        typer.echo(note)
     if not res.discoveries:
         typer.echo("no qualifying discovery (no cutoff had two-sided support); nothing to report")
         raise typer.Exit(code=1)
@@ -1658,13 +1724,13 @@ def _discover_did(
     )
     top = res.discoveries[0]
     comp = composition_test(panel, top)
-    # anticipation_test refits its own nuisance on the pre-period sub-panel
-    # (issue #12): a full-panel background would leak the real jump into the
-    # trend coefficients and fail clean discoveries.
-    antic = anticipation_test(panel, top, model=res.model, degree=degree)
-    checks = {"composition_passed": comp.passed, "anticipation_passed": antic.passed,
-              "check_notes": {name: check.note for name, check in
-                              (("composition", comp), ("anticipation", antic)) if check.note}}
+    antic, side = anticipation_test(panel, top), side_test(panel, top)
+    # what describes a unit never changes; without units the mix of the rows in a group can
+    mix = None if panel.unit_name else placebo_dimension_tests(panel, top, rng=rng)
+    run = {"composition": comp, "anticipation": antic, "side": side} | (
+        {"placebo": mix} if mix else {})
+    checks = {f"{name}_passed": check.passed for name, check in run.items()} | {
+        "check_notes": {name: check.note for name, check in run.items() if check.note}}
     effects = {}
     if ds.y is not None:
         for control in ("dd", "synthetic", "gess"):
@@ -1698,6 +1764,7 @@ def _discover_did(
             "did": {
                 "scan": {"model": res.model, "method": res.method,
                          "p_value": rand.p_value,
+                         "not_tested": rand.note or None,
                          "observed_max_llr": rand.observed_max_llr,
                          "null_kind": rand.null_kind},
                 "discoveries": [
@@ -1709,6 +1776,7 @@ def _discover_did(
                     "composition_p": comp.p_value,
                     "anticipation_shifts": list(antic.shifts),
                     "anticipation_p_holm": antic.p_holm.tolist(),
+                    **({"placebo_p_holm": mix.p_holm} if mix else {}),
                     **checks,
                 },
                 "effects": effects,
@@ -1718,16 +1786,21 @@ def _discover_did(
                     "method": res.method, "model": res.model,
                     "dims": list(panel.dim_names),
                     "bin_counts": dict(zip(panel.dim_names, panel.dim_sizes)),
+                    "left_out": panel.left_out,
+                    "complete": res.complete, "notes": res.notes,
                 },
             },
         }
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(payload, indent=1))
-    typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  scan p={rand.p_value:.3f}")
+    p = f"named, not tested: {rand.note}" if rand.note else f"scan p={rand.p_value:.3f}"
+    typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  {p}")
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
     typer.echo("; ".join(f"{name} check {did_check(checks, name)}"
-                         for name in ("composition", "anticipation")))
+                         for name in run if name != "side"))
+    if side.passed is False:
+        typer.echo(f"not clear who changed: {side.note}")
     if effects:
         e = effects["dd"]
         # Issue #37: a bare 'p=nan' hid the randomization-test refusal; name

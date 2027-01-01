@@ -107,9 +107,15 @@ configuration & source & status & max LLR & p-value & discoveries & verdict \\
 \item Cutoff center (raw forcing coordinates): {{ best.center | texesc }}.
 \item Forcing-variable influence (absolute normal components): {{ best.forcing_influence | texesc }}.
 \item Density falsification p (frozen discovered geometry): {{ best.density_p | texesc }}.
+{% for line in best.places %}
+\item Stands out ({{ loop.index }} of {{ best.places | length }}): {{ line | texesc }}.
+{% endfor %}
 {% else %}
 \item {{ best.subset_label }}: {{ best.subset | texesc }}.
 \item Intervention time $T_0$ = {{ best.t0 | texesc }}; scan window = {{ best.window | texesc }}.
+{% for note in best.search_notes %}
+\item {{ note | texesc }}.
+{% endfor %}
 {% endif %}
 \end{itemize}
 {% endif %}
@@ -179,6 +185,9 @@ as a falsification check, not a confirmation.
 No unit switches its treatment more than once, and all switch in the same direction. If the
 treated periods of each unit came in random order, this would happen with probability
 p = {{ validation.p_value | texesc }} (exact, no simulation).
+{% elif validation.not_tested %}
+The group is named, not tested: {{ validation.not_tested | texesc }}. That is no evidence
+against a change of treatment, and none for it.
 {% else %}
 The scan max-LLR was calibrated by randomization against replicas without a policy, of kind
 ``{{ validation.null_kind | texesc }}'' (+1-rank Monte Carlo
@@ -187,7 +196,12 @@ audit item 1).
 {% endif %}
 Composition check (pre/post unit-mix independence inside the window):
 {{ validation.composition | texesc }}. Anticipation placebo jumps before $T_0$ (Holm
-across shifts): {{ validation.anticipation | texesc }}. These checks replace
+across shifts): {{ validation.anticipation | texesc }}.
+{% if validation.placebo %}
+Mix of the rows in the group by the columns that do not describe it (Holm across columns):
+{{ validation.placebo | texesc }}.
+{% endif %}
+These checks replace
 McCrary-in-time, which is information-free when record times are design-determined
 (audit item 18).
 {% endif %}
@@ -208,6 +222,10 @@ Configurations not scanned:
 {% else %}
 Every enumerated configuration was scanned.
 {% endif %}
+{% for note in coverage.notes %}
+
+{{ note | texesc }}.
+{% endfor %}
 {% endif %}
 
 \begin{thebibliography}{9}

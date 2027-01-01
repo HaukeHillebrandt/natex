@@ -6,6 +6,9 @@ test (audit item 5: +1-rank p, matched placebo shapes, negative-effect
 regression), and the per-dimension placebo tests with Holm correction.
 """
 
+from dataclasses import replace
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -536,16 +539,39 @@ def test_placebo_dimensions_vacuous_when_all_dims_define_s_tau():
 
 
 def test_placebo_dimensions_clean_composition_passes():
-    # Null calibration (seeds 0-15): p_holm in [0.1, 1.0] (0.1 is the +1-rank
-    # floor with the 9-placebo pool), none anti-conservative; seed 8 pinned.
+    # Null calibration with 10 values of g (seeds 0-15): p_holm in [0.1, 1.0] (0.1
+    # is the +1-rank floor with the 9-placebo pool), none anti-conservative.
     # With FULL-profile placebos (pre-repair) the null was anti-conservative:
     # 5/16 seeds below 0.06 — the reduced-profile matching fixed it.
-    panel, disc = two_dim_panel(jump_h=False)
+    panel, disc = two_dim_panel(jump_h=False, n_g=25)  # enough other groups for a rejection
     rep = placebo_dimension_tests(panel, disc, control="dd")
     assert set(rep.p_values) == {"h"}
     assert rep.p_holm["h"] >= rep.p_values["h"]
     assert rep.p_holm["h"] > 0.05
     assert rep.passed is True
+
+
+def test_placebo_dimensions_without_enough_other_groups_are_no_pass():
+    """With nine other groups no p-value is below 1/10, however much the mix jumps."""
+    for jump_h in (False, True):
+        panel, disc = two_dim_panel(jump_h=jump_h, n_g=10)
+        rep = placebo_dimension_tests(panel, disc, control="dd")
+        assert rep.p_holm["h"] >= 0.1 and rep.passed is None
+        assert rep.note == "there are too few other groups to compare the mix of the rows with"
+
+
+def test_few_other_groups_do_not_make_a_group_look_special():
+    """Nothing happened in these four tables. Three of nine groups are taken for the treated ones,
+    in all 84 ways. Sets of three out of the other six say little about how far such sets stray:
+    taken at face value, 36 of the 336 p-values were at most .05. Now 22 are."""
+    low = 0
+    for seed in range(4):
+        panel, disc = two_dim_panel(n_g=9, seed=seed)
+        for three in combinations(range(9), 3):
+            group = replace(disc, subset_values={"g": [f"g{v}" for v in three]},
+                            mask=np.isin(panel.codes[:, 0], three))
+            low += placebo_dimension_tests(panel, group).p_values["h"] <= 0.05
+    assert low <= 0.08 * 336
 
 
 def test_placebo_dimensions_time_invariant_composition_passes():
@@ -914,3 +940,25 @@ def test_two_periods_are_enough_for_a_standard_error():
     df["y"] += np.random.default_rng(0).normal(0, 0.5, len(df))
     eff = did_effect(*unit_discovery(df, range(6), 8.0))
     assert eff.tau == pytest.approx(3.0, abs=1.0) and 0.1 < eff.se < 0.6
+
+
+@pytest.mark.parametrize("control", ["dd", "synthetic", "gess"])
+@pytest.mark.parametrize("treated,rows", [
+    (6, lambda d: d),
+    (6, lambda d: d.sort_values(["t", "unit"])),
+    (6, lambda d: d.sample(frac=1, random_state=0)),
+    (1, lambda d: d[(d["unit"] > 0) | (d["t"] >= 5)]),
+], ids=["by unit", "by period", "shuffled", "a single unit that enters late"])
+def test_the_order_of_the_rows_changes_neither_the_dose_nor_the_drawn_gap(treated, rows, control):
+    """An amount that rises by 4 in the group, on top of a level per unit. With a synthetic
+    control one value per record was read as one value per period: doses of 2.9 to 4.9 instead
+    of 4, gaps of 3 before the date, and an IndexError for the unit that enters late."""
+    df = staircase(treated=treated)
+    df["theta"] = 0.5 * df["unit"] + 4.0 * df["theta"]
+    panel, disc = unit_discovery(rows(df), range(treated), 8.0)
+    eff = did_effect(panel, disc, control=control)
+    assert eff.dose == pytest.approx(4.0, abs=1e-6) and eff.tau == pytest.approx(0.75, abs=1e-6)
+    drawn = period_gaps(panel, disc, control=control)
+    before = drawn.times < 8.0
+    np.testing.assert_allclose(drawn.gap[before], 0.0, atol=1e-6)
+    np.testing.assert_allclose(drawn.gap[~before], 3.0, atol=1e-6)

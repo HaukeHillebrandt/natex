@@ -29,9 +29,10 @@ import pandas as pd
 from natex.data.levels import in_other_words, made_from, other_values
 from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.did.controls import gess_control
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import build_panel, fixed_attributes
+from natex.did.effects import did_effect, placebo_dimension_tests, tau_randomization_test
+from natex.did.panel import build_panel, fixed_attributes, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
+from natex.estimate.held import as_numbers
 from natex.intake.plans import DesignCandidate, SearchPlan
 from natex.intake.profiler import IntakeProfile, mechanical_step_column
 from natex.jsonutil import jsonable
@@ -46,14 +47,24 @@ from natex.rdd.roles import (
     units,
     variable,
 )
-from natex.rdd.search import ALPHA, Boundary, Search, corrected, search_across, search_along
+from natex.rdd.search import (
+    ALPHA,
+    MOST_ROWS,
+    Boundary,
+    Search,
+    corrected,
+    search_across,
+    search_along,
+)
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.designs import benjamini_hochberg
 from natex.validate.panel import (
     anticipation_test,
     composition_test,
     panel_randomization_test,
+    side_test,
 )
+from natex.words import all_of
 
 # report_top_m (issue #36): length of the per-discovery localization table in
 # every scanned config's summary. For discontinuities k is the smallest neighbourhood of
@@ -69,9 +80,12 @@ _BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse"
 
 _DESIGNS = ("auto", "rdd", "did")
 
-# With more running variables than this, pairs are searched among the first ones only;
-# every variable is still searched alone and in the joint search over all of them.
-MOST_PAIRED = 4
+# With more running variables than this (45 pairs), only those that go most with the treatment
+# are searched in pairs; every one is still searched alone and in the search over all of them.
+MOST_PAIRED = 10
+# Rows that all searches over several running variables of a run look at together, for about a
+# minute: few searches use every row of a large table, many a random sample of MOST_ROWS or more.
+ROWS_IN_ALL = 100_000
 
 # Per-config failures that are isolated (status="failed", sweep continues);
 # never a bare except — programming errors still propagate.
@@ -235,6 +249,7 @@ class DiscoverReport:
                 f"{s['n_scanned']} of {s['n_total']} configurations "
                 f"({s['n_failed']} could not be tested, {s['n_invalid']} invalid, "
                 f"{s['n_skipped_budget']} beyond the budget).", ""]
+        out += [f"- {note}" for note in s.get("notes", [])]
         out += [f"- {r.candidate.treatment} along {', '.join(r.candidate.forcing) or 'time'}: "
                 f"{r.error}" for r in self.configs if r.error]
         out += [f"- not used as {e['role']}: {e['column']} ({e['reason']})" for e in s["excluded"]]
@@ -282,13 +297,14 @@ def enumerate_role_configs(
     """Every configuration that the roles of the columns allow (spec 6b made literal).
 
     rdd: every treatment (the declared ones, else the bound one and every 0/1 column) x
-    every running variable alone, x pairs of the first ``MOST_PAIRED`` of them, x all of
-    them together. A variable that is missing in most rows is only searched alone: together
-    with others it would cost them these rows. So is one that may only number the rows
-    (:func:`natex.rdd.roles.numbers_rows`): in a file sorted by treatment it would leave the
-    others nothing to decide. did: every treatment x every profiled ``(unit, time)`` panel with
-    one row per unit and time (groups of rows only when there is no such panel). The outcome is
-    the bound spec's unless the candidate uses that column in another role.
+    every running variable alone, x every pair of them (of at most ``MOST_PAIRED``, see
+    :func:`_go_most_with`), x all of them together. A variable that is missing in most rows is
+    only searched alone: together with others it would cost them these rows. So is one that may
+    only number the rows (:func:`natex.rdd.roles.numbers_rows`): in a file sorted by treatment
+    it would leave the others nothing to decide. did: every treatment x every profiled
+    ``(unit, time)`` panel with one row per unit and time (groups of rows only when there is no
+    such panel). The outcome is the bound spec's unless the candidate uses that column in
+    another role.
 
     ``roles`` maps columns to their declared role (a prep plan's ``column_roles``);
     ``known_outcomes`` are further declared outcomes (default: the bound spec's). A
@@ -383,11 +399,15 @@ def enumerate_role_configs(
         return spec.outcome if spec.outcome not in taken else None
 
     out: list[DesignCandidate] = []
+    not_paired: dict[str, list[str]] = {}
     for t in treatments if design in ("auto", "rdd") else []:
         singles = along[t]
         full = [z for z in singles if z not in numbers and df[z].notna().mean() > 0.5]
+        paired = _go_most_with(df, t, full)
+        if len(paired) < len(full):
+            not_paired[t] = [z for z in full if z not in paired]
         sets = [[z] for z in singles]
-        sets += [list(pair) for pair in combinations(full[:MOST_PAIRED], 2)]
+        sets += [list(pair) for pair in combinations(paired, 2)]
         if len(full) > 2:
             sets.append(full)
         out += [DesignCandidate(
@@ -413,9 +433,31 @@ def enumerate_role_configs(
         "treatments": treatments,
         "forcing": forcing,
         "panels": [list(p) for p in panels],
+        "not_paired": not_paired,  # treatment -> running variables that no pair was formed of
         "excluded": excluded,
     }
     return out, role_space
+
+
+def _go_most_with(df: pd.DataFrame, treatment: str, forcing: list[str]) -> list[str]:
+    """The running variables to search in pairs: at most ``MOST_PAIRED``, whatever the order of
+    the columns. They are those that explain most of the treatment by a smooth curve in their
+    ranks: a boundary across two of them mostly shows in each, and a smooth curve says nothing
+    about the jump that is tested later. The outcome is not looked at."""
+    if len(forcing) <= MOST_PAIRED:
+        return forcing
+
+    def explained(z: str) -> float:
+        both = df[[z, treatment]].apply(pd.to_numeric, errors="coerce").dropna()
+        t = both[treatment].to_numpy(dtype=float)
+        if len(t) < 10 or np.ptp(t) == 0:
+            return 0.0
+        curve = np.vander(both[z].rank(pct=True), 4)
+        left = t - curve @ np.linalg.lstsq(curve, t, rcond=None)[0]
+        return 1.0 - left.var() / t.var()
+
+    best = sorted(forcing, key=lambda z: (-explained(z), z))[:MOST_PAIRED]
+    return [z for z in forcing if z in best]
 
 
 def _effective_budget(search_plan: SearchPlan | None, budget: dict | None) -> dict:
@@ -490,27 +532,38 @@ def _dataset_for(data: Dataset, c: DesignCandidate, known_outcomes: set[str]) ->
         return Dataset(data.df_input, DatasetSpec(
             treatment=c.treatment, outcome=None, forcing=list(c.forcing),
             covariates=list(c.forcing)))
-    spec = data.spec
-    foreign_outcomes = known_outcomes - {c.time, c.unit, c.outcome}
-    if (c.treatment, c.outcome, c.time, c.unit) == (
-        spec.treatment, spec.outcome, spec.time, spec.unit,
-    ):
-        kept = [col for col in spec.covariates if col not in foreign_outcomes]
-        if c.unit is not None:
-            kept = fixed_attributes(data.df_input, c.unit, kept)
+    spec, (kept, _) = data.spec, _did_columns(data, c, known_outcomes)
+    if _is_bound(c, spec):
         if kept == list(spec.covariates):
             return data
         forcing = [col for col in spec.forcing if col in kept]
         return Dataset(data.df_input,
                        spec.model_copy(update={"covariates": kept, "forcing": forcing}))
-    reserved = {c.treatment, c.outcome} | foreign_outcomes
-    covariates = group_columns(data.df_input, [
-        col for col in data.df_input.columns if col not in reserved], c.time, c.unit)
-    if c.unit is not None:
-        covariates = fixed_attributes(data.df_input, c.unit, covariates)
     return Dataset(data.df_input, DatasetSpec(
-        treatment=c.treatment, outcome=c.outcome, forcing=[], covariates=covariates,
+        treatment=c.treatment, outcome=c.outcome, forcing=[], covariates=kept,
         time=c.time, unit=c.unit))
+
+
+def _is_bound(c: DesignCandidate, spec: DatasetSpec) -> bool:
+    return (c.treatment, c.outcome, c.time, c.unit) == (
+        spec.treatment, spec.outcome, spec.time, spec.unit)
+
+
+def _did_columns(
+    data: Dataset, c: DesignCandidate, known_outcomes: set[str]
+) -> tuple[list[str], dict[str, str]]:
+    """The columns that can describe the group of a did configuration, and why others cannot."""
+    df, reserved = data.df_input, {c.treatment, c.outcome} | known_outcomes - {c.time, c.unit}
+    if _is_bound(c, data.spec):
+        columns = kept = [col for col in data.spec.covariates
+                          if col not in known_outcomes - {c.time, c.unit, c.outcome}]
+    else:
+        columns = [col for col in df.columns if col not in reserved]
+        kept = group_columns(df, columns, c.time, c.unit)
+    if c.unit is not None:
+        kept = fixed_attributes(df, c.unit, kept)
+    return kept, why_left_out(df, [col for col in columns if col not in {*kept, c.time, c.unit}],
+                              c.time, c.unit)
 
 
 def best_dataset(data: Dataset, report: DiscoverReport) -> Dataset:
@@ -534,8 +587,9 @@ class _Discontinuities:
 
     def __init__(self, frame: pd.DataFrame, budget: dict, rng: np.random.Generator,
                  roles: dict[str, str], first: set[str], declared: set[str],
-                 guesses: set[str], unit: str | None, shared: dict[str, str]):
+                 guesses: set[str], unit: str | None, shared: dict[str, str], joint: int = 1):
         self.frame, self.rng, self.roles, self.unit = frame, rng, roles, unit
+        self.most_rows = max(MOST_ROWS, ROWS_IN_ALL // max(joint, 1))  # of ``joint`` searches
         self.shared = shared  # columns with one value per date for all rows -> the clock
         self.k, self.replicas = int(budget["k"]), max(int(budget["q"]), 199)
         self.first = first  # known to be older than the treatment
@@ -588,8 +642,10 @@ class _Discontinuities:
     def _search(self, treatment: str, forcing: list[str]) -> Search:
         t, unit = self._column(treatment), self._unit(treatment, forcing)
         vs = [self._variable(z) for z in forcing]
+        fixed = self._fixed(treatment, *forcing)
+        held = as_numbers(self.frame[fixed]) if fixed else None
         if len(vs) == 1:
-            return search_along(vs[0], t, unit, self.rng, self.replicas)
+            return search_along(vs[0], t, unit, self.rng, self.replicas, held)
         known = {z: [b.cutoff for b in self.search(treatment, [z]).tests if b.p_value <= ALPHA]
                  for z in forcing}
         rules = [b for (other, _), done in self.searches.items() if other == treatment
@@ -599,7 +655,34 @@ class _Discontinuities:
             return Search(note=f"{place(rules[0])[0]} alone decides {treatment}, so nothing is "
                                "left for several variables together")
         return search_across(vs, t, unit, self.rng, self.replicas, self.k, known,
-                             [ids for _, ids in self.groups[treatment]])
+                             [ids for _, ids in self.groups[treatment]], self.most_rows, held)
+
+    def _fixed(self, *used: str) -> list[str]:
+        """Columns that somebody declared as fixed before the treatment, but for those in use."""
+        return [c for c, role in self.roles.items() if role == "covariate" and c not in used]
+
+    def notes(self) -> list[str]:
+        """Which treatments were not searched in all rows, or not as they are in the table."""
+        rows: dict[str, tuple[int, int]] = {}
+        held: dict[str, dict[str, None]] = {}
+        silent: dict[str, list[str]] = {}  # an age group along the age
+        for (treatment, along), s in self.searches.items():
+            if s.looked is not None:
+                rows[treatment] = max(rows.get(treatment, (0, 0)), (s.n_rows, s.looked))
+            if s.held:
+                held.setdefault(treatment, {}).update(dict.fromkeys(s.held))
+                rest = [c for c in self._fixed(treatment, *along) if c not in s.held]
+                if rest and len(along) == 1:
+                    silent.setdefault(treatment, []).append(
+                        f"not {all_of(rest)} along {', '.join(along)}, beside which "
+                        f"{'it says' if len(rest) == 1 else 'they say'} nothing")
+        return [f"{treatment}: the searches over several running variables together looked at "
+                f"{looked:,} of {n:,} rows, drawn at random, so a small jump may have been missed"
+                for treatment, (n, looked) in rows.items()] + [
+            f"cutoffs of {treatment} were searched with {all_of(list(names))} held constant: "
+            "declared as fixed before the treatment"
+            + (f" (but {'; '.join(silent[treatment])})" if treatment in silent else "")
+            for treatment, names in held.items()]
 
     def examine(self) -> list[Design]:
         """Pass 2: correct over every place tested, then examine the places that survive.
@@ -638,7 +721,7 @@ class _Discontinuities:
     def _examine(self, treatment: str, b: Boundary, unit: np.ndarray | None,
                  rule: str | None) -> Design:
         running = [v.key for v in b.running]
-        fixed = [c for c, role in self.roles.items() if role == "covariate" and c not in running]
+        fixed = self._fixed(treatment, *running)
         outcomes, others, repeats, said = [], [], {}, {}
         apart = other_values(self.frame, treatment)
         category = made_from(treatment, self.frame.columns)
@@ -688,7 +771,8 @@ def _effects(d: Design) -> dict:
         out[o.outcome] = {"error": o.reason} if o.reason is not None else {
             "jump": {"estimate": o.estimate, "se": o.se, "ci": [o.low, o.high], "p": o.p_value,
                      "p_corrected": o.p_corrected, "below": o.below, "above": o.above,
-                     "moved": o.moved, **({"note": o.note} if o.note else {})},
+                     "moved": o.moved, **({"note": o.note} if o.note else {}),
+                     **({"held_constant": list(o.held)} if o.held else {})},
             "2sls": {"tau": o.per_treated, "se": o.per_treated_se,
                      "ci": [o.per_treated_low, o.per_treated_high],
                      "first_stage_t": b.first_stage_t, "weak_instrument": False},
@@ -752,8 +836,10 @@ def _rdd_summary(c: DesignCandidate, tests: list[Boundary], designs: dict[int, D
 
 
 def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
-             hooks: _GuidanceHooks, outcome_candidates=()) -> tuple:
-    """SuDDDS scan + panel randomization/composition/anticipation + effects."""
+             hooks: _GuidanceHooks, outcome_candidates=(), left_out: dict | None = None) -> tuple:
+    """SuDDDS scan + panel randomization/composition/anticipation + effects.
+
+    ``left_out`` says why columns that ``ds`` no longer has cannot describe a group."""
     q, bins = int(budget["q"]), int(budget["bins"])
     # a yes/no policy is a step: a fitted trend would absorb part of it
     degree = 0 if ds.treatment_is_binary else int(budget["degree"])
@@ -768,19 +854,23 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     method = budget["method"]
     model = resolve_default_model(budget["model"], method)
     panel = build_panel(ds, bins=bins)
+    panel.left_out |= left_out or {}
     res = suddds_scan(ds, windows=windows, restarts=int(budget["restarts"]),
                       model=model, method=method,
                       bins=bins, degree=degree, rng=rng, panel=panel)
     if not res.discoveries:
-        raise ValueError("no group whose treatment changed differently from the others'")
+        raise ValueError("; ".join(["no group whose treatment changed differently from the others'",
+                                    *res.notes]))
     rand = panel_randomization_test(ds, res, Q=q, rng=rng,
                                     scan_kwargs={"bins": bins, "degree": degree})
     top = res.discoveries[0]
     comp = composition_test(panel, top)
-    # anticipation_test refits its own nuisance on the pre-period sub-panel
-    # (issue #12): a full-panel background would leak the real jump into the
-    # trend coefficients and fail clean discoveries.
-    antic = anticipation_test(panel, top, model=res.model, degree=degree)
+    antic, side = anticipation_test(panel, top), side_test(panel, top)
+    checks = [("composition", comp), ("anticipation", antic), ("side", side)]
+    # what describes a unit never changes; without units the mix of the rows in a group can
+    mix = None if panel.unit_name else placebo_dimension_tests(panel, top, rng=rng)
+    checks += [("placebo", mix)] if mix else []
+    placebo = {"placebo_passed": mix.passed} if mix else {}
     summary = {
         "design": "did",
         "subset_values": top.subset_values,
@@ -789,16 +879,19 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         "llr": top.llr,
         "p_value": rand.p_value,
         "null_kind": rand.null_kind,
+        **({"not_tested": rand.note} if rand.note else {}),
         "composition_passed": comp.passed,
         "anticipation_passed": antic.passed,
+        **placebo,
         "searched_windows": list(res.windows),
         "restarts": res.restarts,
     }
     # Advisory hooks after validation, before effects (spec 6c) — see _run_rdd.
     hooks.interpret(summary)
     hooks.audit({"p_value": rand.p_value, "null_kind": rand.null_kind,
+                 **({"not_tested": rand.note} if rand.note else {}),
                  "composition_passed": comp.passed,
-                 "anticipation_passed": antic.passed}, summary)
+                 "anticipation_passed": antic.passed, **placebo}, summary)
     # Issue #36: per-discovery localization table — see _run_rdd (appended
     # after the hooks so their payloads stay byte-stable).
     summary["top_discoveries"] = [
@@ -806,9 +899,10 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
         for d in res.top(int(budget["report_top_m"]))
     ]
     summary["degree"] = degree
+    summary["search_complete"], summary["search_notes"] = res.complete, res.notes
+    summary["side_passed"] = side.passed
     # what a check says beyond passed / failed / None (not computable)
-    summary["check_notes"] = {name: check.note for name, check in
-                              (("composition", comp), ("anticipation", antic)) if check.note}
+    summary["check_notes"] = {name: check.note for name, check in checks if check.note}
     effects: dict = {}
     if ds.y is not None:
         # gess control precomputed ONCE: review_control_group slots between
@@ -997,9 +1091,11 @@ def discover(
         guesses |= {r.candidate.outcome for r in records if r.candidate.outcome is not None}
 
     # -- pass 1: search, within budget -----------------------------------------
+    joint = {(r.candidate.treatment, frozenset(r.candidate.forcing))
+             for r in records if len(r.candidate.forcing) > 1}
     rdd = _Discontinuities(frame, eff_budget, rng, roles, first, declared, guesses,
                            next((c for c, role in roles.items() if role == "unit"), spec.unit),
-                           shared)
+                           shared, joint=len(joint))
     all_outcomes = {r.candidate.outcome for r in records} | {spec.outcome} | declared
     max_configs = eff_budget["max_configs"]
     datasets: dict[int, Dataset] = {}
@@ -1032,7 +1128,8 @@ def discover(
         if c.design == "did":
             try:
                 rec.llr, rec.p_value, rec.n_discoveries, rec.summary = _run_did(
-                    datasets[id(rec)], eff_budget, rng, hooks, outcome_candidates or ())
+                    datasets[id(rec)], eff_budget, rng, hooks, outcome_candidates or (),
+                    _did_columns(data, c, all_outcomes - {None})[1])
                 rec.status = "scanned"
             except _CONFIG_EXCEPTIONS as exc:
                 rec.status, rec.error = "failed", str(exc)
@@ -1060,9 +1157,11 @@ def discover(
         for b in tests:
             home.setdefault(id(rdd.designs.get(id(b))), i)
     panels = [r for r in records if r.status == "scanned" and r.candidate.design == "did"]
-    for rec, p in zip(panels, benjamini_hochberg(np.array([r.p_value for r in panels])),
-                      strict=True):
-        rec.p_corrected = float(p)
+    p = np.array([r.p_value for r in panels], dtype=float)
+    # a treatment that was searched counts, even where nothing can be said about its group
+    q = benjamini_hochberg(np.where(np.isnan(p), 1.0, p))
+    for rec, value in zip(panels, np.where(np.isnan(p), np.nan, q), strict=True):
+        rec.p_corrected = float(value)
 
     def rank(i: int) -> tuple[float, float, float]:
         r = records[i]
@@ -1082,7 +1181,12 @@ def discover(
         "plan_candidates": len(ranked),
         "exhaustive_candidates": n_exhaustive,
         "n_places_tested": sum(len(s.tests) for s in rdd.searches.values()),
-        "pairs_of_first": MOST_PAIRED,  # running variables that are also searched in pairs
+        # what a reader would take for searched, in plain sentences
+        "notes": [
+            f"{t}: pairs were formed of the {MOST_PAIRED} running variables that go most with it. "
+            f"Searched only alone and all together: {all_of(rest)}"
+            for t, rest in (role_space or {}).get("not_paired", {}).items()
+        ] + rdd.notes(),
         # Role-space coverage (always present): what was enumerated beyond the
         # bound spec and what was excluded, with reasons, never silent.
         "role_space": (

@@ -51,6 +51,30 @@ def test_wald_close_to_2sls():
     assert abs(a.tau - b.tau) < 1.5
 
 
+@pytest.mark.parametrize("n, held", [(300, ("income", "region")), (30, ())])
+def test_columns_fixed_before_the_treatment_are_held_constant(n, held):
+    """The paper holds every column constant, natex only the distance to the cutoff. Where income
+    explains most of the outcome, that made the effect three times as uncertain."""
+    rng = np.random.default_rng(3)
+    z, income = rng.uniform(-1.0, 1.0, n), rng.normal(50, 10, n)
+    region = rng.choice(["north", "south", "west"], n)
+    T = (rng.random(n) < np.where(z >= 0, 0.9, 0.1)).astype(float)
+    y = T + 0.3 * income + 2.0 * (region == "north") + rng.normal(size=n)
+    df = pd.DataFrame({"z": z, "T": T, "y": y, "income": income, "region": region,
+                       "name": [f"person {i}" for i in range(n)], "over": z >= 0})
+    df.loc[3, "income"] = np.nan  # a gap costs no row
+    ds = Dataset(df, DatasetSpec(treatment="T", outcome="y", forcing=["z"], covariates=["z"]))
+    d = Discovery(0, n, 0.0, np.array([1.0]), np.arange(n), ds.df["z"].to_numpy() >= 0)
+    alone, together = (local_2sls(ds, d, names)  # "over" is only another name for z
+                       for names in ([], ["income", "region", "name", "over"]))
+    assert (alone.held, together.held) == ((), held) and alone.n_used == together.n_used == n
+    if held:
+        assert together.se < 0.4 * alone.se and abs(together.tau - 1.0) < 2 * together.se
+        assert together.ar_ci[1] - together.ar_ci[0] < 0.4 * (alone.ar_ci[1] - alone.ar_ci[0])
+    else:  # thirty rows are too few for four more numbers
+        assert (together.tau, together.se) == (alone.tau, alone.se)
+
+
 def test_no_outcome_raises():
     ds, d = _discovered(seed=5)
     ds.spec.outcome = None

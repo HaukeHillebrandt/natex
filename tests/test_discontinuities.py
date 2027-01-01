@@ -680,6 +680,52 @@ def test_only_a_declared_covariate_can_reject_a_design(tmp_path):
     assert "family_income, fixed before the treatment, jumps there, too" in declared.reason
 
 
+@pytest.mark.parametrize("role", ["covariate", "ignore"])
+def test_a_declared_covariate_is_held_constant(role, tmp_path):
+    """Talent explains nearly all of the grades and hid an effect of one standard deviation."""
+    df = scholarship(1.0, n=1000).drop(columns="graduated")
+    df["talent"] = np.random.default_rng(1).normal(size=1000)
+    df["gpa"] += 4.0 * df["talent"]
+    drawn = {}
+    found = look(df, tmp_path, roles={"talent": role}, artifacts=drawn)
+    said = "with talent held constant" in found.reason
+    assert said == (role == "covariate") == (found.status == "credible"), found.reason
+    held = designs(found)["scholarship", "score = 70"]["outcomes"][0]["held"]
+    assert list(held) == ["talent"] * said
+    shown = {o["name"]: o["values"] for o in drawn["designs"][0]["outcomes"]}
+    # the figure shows what was measured
+    assert (np.std(shown["gpa" + " (talent held constant)" * said]) < 1.0) == said
+
+
+@pytest.mark.parametrize("role", ["covariate", "ignore"])
+def test_an_older_column_enters_the_background_of_the_search(role, tmp_path):
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"size": rng.uniform(0, 100, 900).round(2), "need": rng.normal(size=900)})
+    df["grant"] = 2 * df["need"] + 0.8 * (df["size"] >= 60) + 0.5 * rng.normal(size=900)
+    df["result"] = df["grant"] + rng.normal(size=900)
+    found = look(df, tmp_path, roles={"size": "forcing", "need": role}, treatment="grant",
+                 outcomes=("result",))
+    said = any("cutoffs of grant were searched with need held constant" in c
+               for c in found.diagnostics["caveats"])
+    assert said == (role == "covariate") == (found.status == "credible"), found.reason
+    assert found.diagnostics["designs"][0]["where"].startswith("size = 60") or not said
+
+
+def test_an_age_group_is_not_held_constant_along_the_age(tmp_path):
+    """It changes exactly where the pension starts and would take its jump away."""
+    rng = np.random.default_rng(0)
+    age, own = rng.uniform(0, 100, 900).round(1), rng.normal(size=900)
+    df = pd.DataFrame({"age": age, "own": own, "group": np.digitize(age, [20, 40, 70])})
+    df["pension"] = (rng.random(900) < np.where(age >= 70, 0.8, 0.2)).astype(int)
+    df["spending"] = 0.03 * age + 2 * df["pension"] + own + rng.normal(size=900)
+    found = look(df, tmp_path, roles={"age": "forcing", "own": "covariate", "group": "covariate"},
+                 treatment="pension", outcomes=("spending",))
+    assert found.status == "credible" and "with own held constant" in found.reason, found.reason
+    assert ("cutoffs of pension were searched with group, own held constant: declared as fixed "
+            "before the treatment (but not group along age, beside which it says nothing)"
+            ) in found.diagnostics["caveats"]
+
+
 def income_limit(effect, seed, n=500):
     """A subsidy below an income of 45, with the columns that people compute from incomes."""
     rng = np.random.default_rng(seed)

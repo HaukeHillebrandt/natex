@@ -24,12 +24,14 @@ columns) and makes the reported first-stage jump nonnegative; relevance
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from scipy import stats
 
 from natex.data.spec import Dataset
+from natex.estimate.held import Held, as_numbers
 from natex.estimate.iv2sls import iv_2sls
 from natex.rdd.lord3 import Discovery
 from natex.rdd.roles import determined
@@ -60,6 +62,8 @@ class OutcomeJump:
     reason: str | None = None  # why it could not be measured
     note: str | None = None  # what the interval had to allow for
     p_corrected: float = float("nan")  # over all outcomes and designs, set by the caller
+    held: tuple[str, ...] = ()  # columns fixed before the treatment that were held constant
+    taken_out: np.ndarray | None = field(default=None, repr=False)  # what they say, per row
 
     @property
     def moved(self) -> bool:
@@ -154,11 +158,14 @@ def _at_worst(fit: LocalFit, over: float, under: float) -> LocalFit | None:
 
 def outcome_jump(
     name: str, x: np.ndarray, y: np.ndarray, t: np.ndarray, c: float,
-    unit: np.ndarray | None = None,
+    unit: np.ndarray | None = None, held: Held | None = None,
 ) -> OutcomeJump:
     """Jump of outcome ``y`` at the frozen cutoff ``c`` of treatment ``t``.
 
-    Never raises for data reasons: what cannot be computed is NaN, with the reason.
+    ``held`` are columns that were fixed before the treatment (:func:`as_numbers`). They do not
+    jump at the cutoff, so what they say about outcome and treatment is no part of the jump, and
+    without it the interval is as much narrower as they explain the outcome (Calonico et al.
+    2019). Never raises for data reasons: what cannot be computed is NaN, with the reason.
     """
     nan = float("nan")
     x = np.where(np.isfinite(t), x, np.nan)
@@ -176,6 +183,18 @@ def outcome_jump(
         reason = "too few distinct values around the cutoff to correct for a bend"
     if reason is not None:
         return unmeasured(name, reason, fit)
+    raw, constant, part = (y, t), (), None
+    if held is not None and split is None:
+        u = (x - c) / fit.bandwidth
+        near = np.isfinite(y) & (np.abs(u) < 1)
+        held = held.among(near, x[:, None], unit)
+    if held is not None and split is None:
+        both = held.say(
+            np.c_[y, t], _design(u[near], "jump", 1)[0], near, 1.0 - np.abs(u[near]), unit)
+        better = local_fit(x, y - both[:, 0], c, "jump", unit=unit)
+        if better.reason is None and np.isfinite(better.robust_p):
+            part, fit, constant = both[:, 0], better, held.names
+            y, t = y - part, t - both[:, 1]
     over, under, known = _unknown(x, y, c, unit, fit) or (0.0, 0.0, None)
     note = known and f"{known}; the interval allows for the worst case"
     if known is not None:
@@ -193,6 +212,7 @@ def outcome_jump(
         ends = [ratio_interval(bent[0] + np.array([shift, 0.0]), *bent[1:])
                 for shift in (-over, under)]
         low, high = min(e[0] for e in ends), max(e[1] for e in ends)
+        y, t = raw
         near = np.isfinite(y) & (np.abs(x - c) < fit.bandwidth)
         up = near & (x >= c)
         down = near & (x < c)
@@ -201,7 +221,7 @@ def outcome_jump(
     return OutcomeJump(
         name, fit.estimate, fit.se, *fit.robust_ci, fit.robust_p, fit.left, fit.right,
         fit.bandwidth, fit.n_left + fit.n_right, per, per_se, low, high, wald, fit.lines,
-        note=note)
+        note=note, held=constant, taken_out=part)
 
 
 @dataclass
@@ -217,6 +237,7 @@ class EffectEstimate:
     ar_ci: tuple[float, float] | None = None  # weak-IV-robust AR/Fieller interval (2SLS only)
     ar_kind: str | None = None  # "interval" | "empty" | "disjoint" | "unbounded"
     reason: str | None = None  # why there is no estimate, where that is known
+    held: tuple[str, ...] = ()  # columns that were held constant beside the distance
 
 
 ONE_VALUE = (
@@ -287,6 +308,18 @@ def _nan_estimate(method, fs_jump, fs_t, n_used, reason=None):
     )
 
 
+def average_effect(estimates: Sequence[EffectEstimate]) -> EffectEstimate:
+    """The plain average over places, as in the paper of LoRD3. The places must have no row in
+    common (``natex.rdd.lord3.separate_places``): then their errors are independent."""
+    m = len(estimates)
+    if not m:
+        return _nan_estimate("average", float("nan"), float("nan"), 0, "no place to average")
+    return _package(
+        np.mean([e.tau for e in estimates]), np.sqrt(np.sum([e.se**2 for e in estimates])) / m,
+        "average", float(np.mean([abs(e.first_stage_jump) for e in estimates])),
+        float(min(abs(e.first_stage_t) for e in estimates)), sum(e.n_used for e in estimates))
+
+
 def _wald_first_stage(Tm: np.ndarray, g: np.ndarray):
     n1, n0 = int(g.sum()), int((~g).sum())
     dt = Tm[g].mean() - Tm[~g].mean()
@@ -321,7 +354,9 @@ def _fallback_first_stage(T_all: np.ndarray, s_all: np.ndarray, group1: np.ndarr
     return _first_stage(Tt, np.c_[np.ones(Tt.size), st, st * gf], gf)
 
 
-def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
+def local_2sls(dataset: Dataset, d: Discovery, held: Sequence[str] = ()) -> EffectEstimate:
+    """2SLS inside one neighbourhood. The distance to the cutoff is held constant, and so are the
+    columns ``held``, which must have been fixed before the treatment; the paper holds all."""
     if dataset.y is None:
         raise ValueError("dataset has no outcome column")
     m = d.members
@@ -341,7 +376,11 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     if min(np.unique(far[side]).size for side in (g, ~g)) < 2:
         return _nan_estimate("2sls", float("nan"), float("nan"), n_used, ONE_VALUE)
     gf = g.astype(float)
+    fixed = as_numbers(dataset.df[list(held)].iloc[m][keep]).among(
+        np.ones(n_used, dtype=bool), s[:, None]) if held else None
     controls = np.c_[np.ones(n_used), s, s * gf]
+    if fixed is not None:
+        controls = np.c_[controls, fixed.values]
     Zmat = np.c_[controls, gf]
     Xmat = np.c_[controls, Tm]
     n, p = Xmat.shape
@@ -355,8 +394,8 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
     # oriented side indicator as the instrument and [1, s, s*g] as the controls, on the same
     # finite-y rows. Either side may be the noisier one. With two distances on both sides the
     # controls do not say it all about the instrument, so the set is always defined here.
-    robust = iv_2sls(ym, Tm, gf, controls=np.c_[s, s * gf])
-    return _package(
+    robust = iv_2sls(ym, Tm, gf, controls=controls[:, 1:])
+    return replace(_package(
         beta[-1],
         np.sqrt(max(cov[-1, -1], 0.0)),
         "2sls",
@@ -365,7 +404,7 @@ def local_2sls(dataset: Dataset, d: Discovery) -> EffectEstimate:
         n_used,
         ar_ci=robust.ar_ci,
         ar_kind=robust.ar_kind,
-    )
+    ), held=() if fixed is None else fixed.names)
 
 
 def wald_estimate(dataset: Dataset, d: Discovery) -> EffectEstimate:

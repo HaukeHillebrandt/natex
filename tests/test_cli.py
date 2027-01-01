@@ -10,10 +10,15 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from natex.cli import app
+from natex.cli import _finish_discover, app
 from natex.data.registry import REGISTRY
+from natex.data.spec import Dataset
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_did import make_did_synthetic
+from natex.discover import discover as run_discover
+from natex.report.bundle import ResultsBundle
+from natex.report.paper import render_paper
+from natex.report.research_brief import research_brief
 
 
 def test_every_command_has_help_text():
@@ -464,6 +469,87 @@ def test_lord3_finds_a_cutoff_in_whole_numbers(tmp_path):
     assert "Wald tau=" in result.output
 
 
+def _three_cutoffs(path, moved=0.8, effect=2.0):
+    """Help is likely from .25 to .5 and again from .75 on. Rows just above .5 moved below it."""
+    rng = np.random.default_rng(11)
+    z = rng.random(1600)
+    cheats = (z > 0.5) & (z < 0.54) & (rng.random(z.size) < moved)
+    z[cheats] = 1.0 - z[cheats]
+    likely = np.where((z >= 0.25) & (z < 0.5) | (z >= 0.75), 0.9, 0.1)
+    helped = (rng.random(z.size) < likely).astype(int)
+    y = effect * helped + 3.0 * cheats + rng.normal(size=z.size)
+    pd.DataFrame({"z": z, "helped": helped, "y": y}).to_csv(path, index=False)
+    return ["discover", str(path), "--design", "lord3", "--treatment", "helped", "--outcome", "y",
+            "--forcing", "z", "--k", "120"]
+
+
+def test_lord3_checks_and_measures_every_place_that_stands_out(tmp_path):
+    """Only the best neighbourhood was checked and measured; two more cutoffs went unmentioned,
+    and the one that was shown could be the one that rows had chosen their side of."""
+    args = [*_three_cutoffs(tmp_path / "d.csv"), "--q", "19", "--out", str(tmp_path)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    found = json.loads((tmp_path / "results.json").read_text())
+    places = {round(4 * p["center_z"][0]) / 4: p for p in found["places"]}
+    assert sorted(places) == [0.25, 0.5, 0.75] and len(found["places"]) == 3
+    for cutoff, place in places.items():
+        assert place["center_z"][0] == pytest.approx(cutoff, abs=0.04 if cutoff == 0.5 else 0.01)
+        assert place["llr"] > found["scan"]["threshold"] and place["p_value"] == 0.05
+        assert (place["left_out"] is None) == (cutoff != 0.5)
+    assert "rows may have chosen their side" in places[0.5]["left_out"]
+    assert not places[0.5]["validation"]["density_passed"]
+    mean, single = found["effects"]["average"], [
+        places[c]["effects"]["2sls"] for c in (0.25, 0.75)]
+    assert mean["n_places"] == 2
+    assert mean["tau"] == pytest.approx(np.mean([e["tau"] for e in single]))
+    assert mean["se"] == pytest.approx(np.hypot(*(e["se"] for e in single)) / 2)
+    assert abs(mean["tau"] - 2.0) < 3 * mean["se"] < 2.0
+    assert "3 places stand out, no two of which share a row" in result.output
+    assert "average of the 2 places that count: tau=" in result.output
+    bundle = ResultsBundle.load(tmp_path)
+    for page in (render_paper(bundle, "md").markdown, research_brief(bundle, tmp_path)):
+        text = page.read_text(encoding="utf-8")
+        assert "average of 2 places" in text and "rows may have chosen their side" in text
+
+
+def test_lord3_says_when_no_place_stands_out(tmp_path):
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"z": rng.random(400), "t": rng.integers(0, 2, 400), "y": rng.random(400)})
+    df.to_csv(tmp_path / "d.csv", index=False)
+    for q, said in (
+            ("19", "no place stands out (95% of 19 tables drawn without a cutoff score at "),
+            ("9", "9 drawn tables are too few to call any place significant at 5%")):
+        result = CliRunner().invoke(app, [
+            "discover", str(tmp_path / "d.csv"), "--design", "lord3", "--treatment", "t",
+            "--outcome", "y", "--k", "50", "--q", q, "--out", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        found = json.loads((tmp_path / "results.json").read_text())
+        assert said in result.output and found["places"] == [] and "average" not in result.output
+        assert found["discoveries"] and set(found["effects"]) == {"2sls", "wald"}
+
+
+def test_lord3_holds_only_named_columns_constant(tmp_path):
+    """The paper holds every column constant, but one that the user did not name may be a result."""
+    rng = np.random.default_rng(3)
+    z, income = rng.random(400), rng.normal(size=400)
+    helped = (rng.random(400) < np.where(z > 0.5, 0.9, 0.1)) * 1
+    y = helped + 3.0 * income + rng.normal(size=400)
+    pd.DataFrame({"z": z, "helped": helped, "income": income, "y": y}).to_csv(
+        tmp_path / "d.csv", index=False)
+    errors = []
+    for named in ([], ["--covariates", "income"]):
+        result = CliRunner().invoke(app, [
+            "discover", str(tmp_path / "d.csv"), "--design", "lord3", "--treatment", "helped",
+            "--outcome", "y", "--forcing", "z", "--k", "100", "--q", "1", "--out", str(tmp_path),
+            *named])
+        assert result.exit_code == 0, result.output
+        effect = json.loads((tmp_path / "results.json").read_text())["effects"]["2sls"]
+        assert effect.get("held_constant") == (["income"] if named else None)
+        assert ("with income held constant" in result.output) == bool(named)
+        errors.append(effect["se"])
+    assert errors[1] < 0.6 * errors[0]
+
+
 def test_a_scan_outlives_an_error_in_its_effects(tmp_path, monkeypatch):
     def broken(ds, d):
         raise RuntimeError("no effect today")
@@ -591,6 +677,27 @@ def test_discover_did_is_not_stopped_by_a_column_that_tells_the_period(group, co
     assert did["effects"]["dd"]["tau"] == pytest.approx(3.0, abs=1.0)
 
 
+@pytest.mark.parametrize("column, given, degree", [
+    ("law", [], 0), ("dose", [], 1), ("law", ["--degree", "1"], 1), ("dose", ["--degree", "0"], 0)])
+def test_discover_did_fits_no_trend_to_a_yes_no_treatment(column, given, degree, tmp_path):
+    """A yes/no policy moves only by the step that is searched. The command fitted a trend as
+    well, unlike natex.discover and the survey, which takes part of the step away."""
+    rng, csv, out = np.random.default_rng(0), tmp_path / "laws.csv", tmp_path / "out"
+    state, year = np.repeat(np.arange(12), 16), np.tile(np.arange(2001, 2017), 12)
+    share = 0.05 + 0.9 * ((state < 3) & (year >= 2009))
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year,
+                  "law": (rng.random(192) < share) * 1,
+                  "dose": 9 * share + rng.normal(size=192)}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", column, "--covariates", "state",
+        "--time", "year", "--unit", "state", "--q", "4", "--out", str(out), *given])
+    assert result.exit_code == 0, result.output
+    results = json.loads((out / "results.json").read_text())
+    top = results["did"]["discoveries"][0]
+    assert results["params"]["degree"] == degree
+    assert (top["subset_values"], top["t0"]) == ({"state": ["s00", "s01", "s02"]}, 2009)
+
+
 @pytest.mark.parametrize("ends", [False, True])
 def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
     """8 of 24 states start, or end, a law that adds 3. The command and the paper reported -3 for
@@ -626,6 +733,140 @@ def test_discover_did_reports_the_effect_of_having_the_policy(ends, tmp_path):
         # Each state switches once, so the p-value of the search is counted, not simulated.
         assert "exact" in text and "never an exact test" not in text
         assert "Monte Carlo p =" not in text and "MC p-value =" not in text
+
+
+@pytest.mark.parametrize("shared", [0.0, 2.0])
+def test_discover_did_says_when_it_is_not_clear_who_changed(shared, tmp_path):
+    """A dose jumps by 3 in four of 16 states. With good and bad years of that size for everybody
+    it looks the same as a fall in the twelve others, and one of the two was simply named."""
+    pytest.importorskip("jinja2")
+    rng, csv, out = np.random.default_rng(0), tmp_path / "doses.csv", tmp_path / "out"
+    state, year = np.repeat(np.arange(16), 20), np.tile(np.arange(2000, 2020), 16)
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year, "dose": (
+        rng.normal(0, 3, 16)[state] + shared * rng.normal(size=20)[year - 2000]
+        + 3.0 * ((state < 4) & (year >= 2010)) + rng.normal(size=320))}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "dose", "--time", "year",
+        "--unit", "state", "--q", "9", "--seed", "0", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    checks = json.loads((out / "results.json").read_text())["did"]["validation"]
+    assert checks["side_passed"] is (shared == 0)
+    assert ("side" in checks["check_notes"]) == bool(shared)
+    assert ("not clear who changed: the treatment moved by" in result.output) == bool(shared)
+    for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+        assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
+        text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+        assert ("or all the others the other way round (not clear)" in text) == bool(shared)
+
+
+def test_discover_did_names_a_single_unit_without_a_p_value(tmp_path, capsys):
+    """Its change stays in all draws of the simulation test, so p = .4 would look like a no."""
+    pytest.importorskip("jinja2")
+    rng, csv = np.random.default_rng(0), tmp_path / "doses.csv"
+    state, year = np.repeat(np.arange(14), 18), np.tile(np.arange(2000, 2018), 14)
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year,
+                  "dose": rng.normal(0, 3, 14)[state] + rng.normal(size=252)
+                  + 8.0 * ((state == 0) & (year >= 2004))}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "dose", "--time", "year",
+        "--unit", "state", "--q", "19", "--seed", "0", "--out", str(tmp_path / "direct")])
+    assert result.exit_code == 0, result.output
+    ds = Dataset.from_csv(csv, treatment="dose", outcome=None, time="year", unit="state")
+    rep = run_discover(ds, design="did", rng=rng, budget={"q": 19})
+    capsys.readouterr()
+    _finish_discover(rep, tmp_path / "plan", ds, None, 0)  # the last words of --plan
+    for out, said in (("direct", result.output), ("plan", capsys.readouterr().out)):
+        assert "named, not tested: only one unit changed" in said and "p=nan" not in said
+        for page, file in (("paper", "paper.md"), ("brief", "research-brief.md")):
+            done = CliRunner().invoke(app, [page, "--bundle", str(tmp_path / out)])
+            assert done.exit_code == 0, done.output
+            text = next((tmp_path / out).rglob(file)).read_text(encoding="utf-8")
+            assert "named, not tested: only one unit changed" in text
+
+
+def test_discover_did_says_which_columns_could_not_describe_the_group(tmp_path):
+    pytest.importorskip("jinja2")
+    rng, csv, out = np.random.default_rng(0), tmp_path / "stops.csv", tmp_path / "out"
+    county, year = np.repeat(np.arange(20), 12), np.tile(np.arange(2000, 2012), 20)
+    pd.DataFrame({"county": [f"c{i:02d}" for i in county], "year": year,
+                  "region": np.where(county < 6, "north", "south"),
+                  "share": rng.normal(size=240) + 5.0 * ((county < 6) & (year >= 2006)),
+                  "search_basis": rng.choice(["consent", "warrant"], 240),
+                  "sheriff": np.where(county == 3, None, "yes"),
+                  "note": [f"entry {i}" for i in range(240)]}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "share", "--time", "year",
+        "--unit", "county", "--q", "4", "--seed", "0", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    said = "not used to describe the group, because "
+    for why in ("the values change within a unit: search_basis, note",
+                "some values are missing: sheriff"):
+        assert said + why in result.output
+    searched = json.loads((out / "results.json").read_text())["did"]["searched"]
+    assert set(searched["left_out"]) == {"search_basis", "note", "sheriff"} and searched["complete"]
+    assert CliRunner().invoke(app, ["paper", "--bundle", str(out)]).exit_code == 0
+    assert said[1:] in (out / "paper" / "paper.md").read_text(encoding="utf-8")
+
+
+def test_discover_did_says_when_it_could_not_try_every_group(tmp_path):
+    """Three columns of 16 values can describe more groups than anybody can try. Random starts
+    took over without a word, and "nothing found" looked like a complete answer."""
+    pytest.importorskip("jinja2")
+    rng, csv, out = np.random.default_rng(0), tmp_path / "doses.csv", tmp_path / "out"
+    shop, year = np.repeat(np.arange(48), 8), np.tile(np.arange(2000, 2008), 48)
+    table = pd.DataFrame({"shop": [f"s{i:02d}" for i in shop], "year": year,
+                          "dose": rng.normal(size=384) + 4.0 * ((shop < 6) & (year >= 2004)),
+                          **{c: [f"{c}{v:02d}" for v in rng.permutation(48)[shop] % 16]
+                             for c in ("chain", "town", "owner")}})
+    for few, columns in ((False, "chain,town,owner,shop"), (True, "chain,shop")):
+        table.to_csv(csv, index=False)
+        result = CliRunner().invoke(app, [
+            "discover", str(csv), "--design", "did", "--treatment", "dose", "--time", "year",
+            "--unit", "shop", "--covariates", columns, "--q", "4", "--seed", "0",
+            "--out", str(out)])
+        assert result.exit_code == 0, result.output
+        searched = json.loads((out / "results.json").read_text())["did"]["searched"]
+        assert searched["complete"] is few and len(searched["notes"]) == (not few)
+        words = "search not complete: chain, town, owner can describe too many groups"
+        assert (words in result.output) == (not few)
+        for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
+            assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
+            text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
+            assert (words[1:] in text) == (not few)
+
+
+@pytest.mark.parametrize("units, moved_in", [(False, True), (False, False), (True, False)])
+def test_did_asks_whether_the_mix_of_a_group_jumps_at_its_date(tmp_path, units, moved_in):
+    """New people every year, and help from 2005 on in the north. If women move there at the same
+    time, the share of women jumps there and nowhere else. The test existed but was never run."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"year": rng.integers(2000, 2010, 3000),
+                       "region": rng.choice(["north", "east", "south", "west"], 3000),
+                       "sex": rng.choice(["m", "f"], 3000), "age": rng.choice(list("123"), 3000)})
+    after = (df["region"] == "north") & (df["year"] >= 2005)
+    if moved_in:
+        df.loc[after & (rng.random(3000) < 0.5), "sex"] = "f"
+    df["help"], df["wage"] = 3.0 * after + rng.normal(size=3000), rng.normal(size=3000)
+    named = [] if not units else ["--unit", "region"]
+    df.to_csv(tmp_path / "d.csv", index=False)
+    done = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "d.csv"), "--design", "did", "--treatment", "help",
+        "--outcome", "wage", "--time", "year", "--q", "19", "--out", str(tmp_path), *named])
+    assert done.exit_code == 0, done.output
+    checks = json.loads((tmp_path / "results.json").read_text())["did"]["validation"]
+    said = ("placebo check failed (at the date the group's share of rows with sex = f jumps, "
+            "unlike in other groups)")
+    bundle = ResultsBundle.load(tmp_path)
+    paper, brief = render_paper(bundle, "md").markdown, research_brief(bundle, tmp_path)
+    if units:  # what describes a unit never changes
+        assert "placebo check" not in done.output and "placebo_passed" not in checks
+        assert "Mix of the rows" not in paper.read_text(encoding="utf-8")
+        return
+    assert checks["placebo_passed"] == (not moved_in)
+    assert (checks["placebo_p_holm"]["sex"] <= 0.05) == moved_in
+    assert (said if moved_in else "placebo check passed") in done.output
+    assert ("failed (at the date" in paper.read_text(encoding="utf-8")) == moved_in
+    assert ("placebo check failed" in brief.read_text(encoding="utf-8")) == moved_in
 
 
 def test_a_did_check_without_a_p_value_says_why(tmp_path):

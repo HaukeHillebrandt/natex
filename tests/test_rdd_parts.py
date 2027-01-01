@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from scipy.special import expit
 
+from natex.estimate.held import as_numbers
 from natex.estimate.local2sls import outcome_jump, ratio_interval
 from natex.rdd.evidence import STRONG, _apart, _maybe_a_result, place
 from natex.rdd.roles import (
@@ -276,6 +277,64 @@ def test_the_effect_and_its_interval_are_right():
     assert np.median(plain) > 1.5
 
 
+def test_columns_fixed_before_the_treatment_narrow_the_interval():
+    """Income explains 90% of the outcome. Held constant, it no longer hides the effect."""
+    inside, narrower, moved = 0, [], np.zeros(2)
+    for rng, x in draws(600, 30):
+        t = (rng.random(600) < np.where(x >= 70, 0.8, 0.2)).astype(float)
+        fixed = pd.DataFrame({"income": rng.normal(size=600),
+                              "region": rng.choice(["n", "s"], 600)})
+        y = 0.03 * x + t + 3.0 * fixed["income"].to_numpy() + rng.normal(size=600)
+        alone, held = (outcome_jump("y", x, y, t, 70.0, held=h) for h in (None, as_numbers(fixed)))
+        assert (alone.held, held.held) == ((), ("income", "region"))
+        inside += (held.low <= 0.6 <= held.high
+                   and held.per_treated_low <= 1 <= held.per_treated_high)
+        narrower.append((held.high - held.low) / (alone.high - alone.low))
+        moved += [alone.p_value <= 0.05, held.p_value <= 0.05]
+    assert inside >= 25 and np.median(narrower) < 0.45 and moved[1] > moved[0] + 5
+
+
+@pytest.mark.parametrize("n_units", [None, 90])
+def test_the_error_of_an_effect_includes_that_of_the_columns_held_constant(n_units):
+    """Eight slopes follow the 90 rows, or units, that they are fitted to: what is left scatters
+    less than it should. The squared error of an effect came out 17% too small."""
+    seen = []
+    for seed in range(150):
+        rng = np.random.default_rng(seed)
+        unit = np.arange(90) if n_units is None else np.repeat(np.arange(n_units), 3)
+        x, W, own = rng.uniform(-1, 1, 90), rng.normal(size=(90, 8)), rng.normal(size=90)
+        rows, X = np.ones(unit.size, dtype=bool), np.c_[np.ones(90), x]
+        label = None if n_units is None else unit
+        held = as_numbers(pd.DataFrame(W[unit])).among(rows, x[unit, None], label)
+        y = (x + W.sum(axis=1) + own)[unit]
+        rest = y - held.say(y, X[unit], rows, unit=label)
+        left = rest - X[unit] @ np.linalg.lstsq(X[unit], rest, rcond=None)[0]
+        both = np.c_[X, W]
+        true = np.linalg.inv(both.T @ both)[1, 1]  # with an own deviation of variance one
+        seen.append((left**2).mean() * 90 / 88 * np.linalg.inv(X.T @ X)[1, 1] / true)
+    assert np.mean(seen) == pytest.approx(1.0, abs=0.05)
+
+
+@pytest.mark.parametrize("groups", [[-1, 70, 101], [-1, 20, 40, 70, 101]])
+def test_an_age_group_does_not_take_the_jump_at_an_age_limit_away(groups):
+    """It is only another name for the age, and changes exactly where the rule starts. Held
+    constant, it doubled one jump and hid the next one from the search."""
+    rng = np.random.default_rng(0)
+    age, own = rng.uniform(0, 100, 900), rng.normal(size=900)
+    t = (rng.random(900) < np.where(age >= 70, 0.8, 0.2)).astype(float)
+    y = 0.03 * age + t + own + rng.normal(size=900)
+    group = pd.cut(age, groups, labels=False)
+    fixed = pd.DataFrame({"group": group, "name": group.astype(str), "own": own})
+    found = search_along(numeric("age", age), t, None, rng, 99, held=as_numbers(fixed))
+    best = min(found.tests, key=lambda b: max(b.p_value, b.p_sharp))
+    assert found.held == ("own",) and max(best.p_value, best.p_sharp) < 0.01
+    assert best.cutoff == pytest.approx(70, abs=1.5)
+    alone, both = (outcome_jump("y", age, y, t, 70.0, held=as_numbers(fixed[names]))
+                   for names in (["own"], ["group", "name", "own"]))
+    assert alone.held == both.held == ("own",)
+    assert (both.estimate, both.per_treated) == (alone.estimate, alone.per_treated)
+
+
 def with_a_job(seed, raise_by):
     """A training for all scores from 70 on. One in three gets a job by it, mostly people who
     earn less, and every wage rises by ``raise_by`` (3 is about one standard deviation)."""
@@ -352,6 +411,38 @@ def test_groups_that_differ_in_several_columns_are_recognised():
 
 
 # -- the search -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("columns, jump", [(1, 0.5), (1, 0.0), (2, 1.1)])
+def test_a_column_older_than_the_treatment_no_longer_hides_a_cutoff(columns, jump):
+    """The paper lets every column into the background. When an older column explained most of a
+    treatment, natex found 0 of 24 cutoffs without it, and 15 with it held constant."""
+    right, clear = np.zeros(2), np.zeros(2)
+    for rng, _ in draws(700, 12):
+        z, older = rng.random((700, columns)), rng.normal(size=700)
+        t = older + jump * (z.sum(axis=1) >= columns / 2) + 0.5 * rng.normal(size=700)
+        vs = [numeric(f"z{j}", v) for j, v in enumerate(z.T)]
+        search = search_along if columns == 1 else search_across
+        for i, held in enumerate((None, as_numbers(pd.DataFrame({"older": older})))):
+            found = search(*(vs if columns == 1 else [vs]), t, None, rng, 99, held=held)
+            assert found.held == (("older",) if held else ())
+            best = min(found.tests, key=lambda b: max(b.p_value, b.p_sharp), default=None)
+            if best is not None and max(best.p_value, best.p_sharp) <= 0.05:
+                clear[i] += 1
+                right[i] += abs(best.normal @ (best.center - 0.5)) < 0.1
+    if jump:
+        assert right[1] >= 6 and right[1] >= right[0] + 5
+    else:
+        assert clear[1] <= 1
+
+
+def test_a_rule_and_a_small_table_are_searched_as_they_are():
+    rng = np.random.default_rng(0)
+    x, older = rng.uniform(0, 100, 300), pd.DataFrame(rng.normal(size=(300, 40)))
+    rule = search_along(numeric("x", x), (x >= 60) * 1.0, None, rng, held=as_numbers(older[[0]]))
+    assert rule.held == () and rule.tests[0].rule and rule.tests[0].above == 1.0
+    t = older[0].to_numpy() + (x >= 60)
+    assert search_along(numeric("x", x), t, None, rng, held=as_numbers(older)).held == ()
 
 
 def test_a_fuzzy_cutoff_is_found_where_it_is():

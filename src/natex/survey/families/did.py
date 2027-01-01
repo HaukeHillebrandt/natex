@@ -49,7 +49,7 @@ from natex.did.adoption import (
     unit_changes,
     unit_columns,
 )
-from natex.did.panel import fixed_attributes
+from natex.did.panel import all_of, fixed_attributes, left_out_notes, why_left_out
 from natex.discover import discover
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
@@ -487,7 +487,8 @@ def _searched_policies(
             caveats.append(f"{any_of(columns)} goes on and off in single values of {unit}: their "
                            "own decision, so no treated group was searched for")
             columns = []
-    attributes = fixed_attributes(df, unit, [c for c in s.units if c != unit]) if columns else []
+    describing = [c for c in s.units if c != unit] if columns else []
+    attributes = fixed_attributes(df, unit, describing)
     columns = [c for c in columns if c not in attributes]  # nobody ever changes there
     not_scanned, columns = columns[MAX_SCANS:], columns[:MAX_SCANS]
     if not columns:
@@ -501,6 +502,8 @@ def _searched_policies(
     if not_scanned:
         caveats.append(f"take-up was searched in the first {MAX_SCANS} columns only, not in "
                        f"{', '.join(not_scanned)}")
+    notes = dict.fromkeys(left_out_notes(why_left_out(
+        df, [c for c in describing if c not in attributes], s.time, unit)), columns)
     scans, found = [], {}
     for column in columns:
         frame = df[[*attributes, unit, column]].assign(**{s.time: s.t})
@@ -517,14 +520,25 @@ def _searched_policies(
         scans.append({"column": column, "group": where, "date": b["t0"],
                       "p_value": best.p_value, "composition": b["composition_passed"],
                       "quiet_before": b["anticipation_passed"]})
+        if "not_tested" in b:
+            scans[-1]["not_tested"] = b["not_tested"]
+            caveats.append(f"{column}: changed in {where} in {s.when(b['t0'])}. This is named, "
+                           f"not tested: {b['not_tested']}")
+        if b["side_passed"] is False:
+            caveats.append(f"{column} in {where}: {b['check_notes']['side']}")
+        for note in b["search_notes"]:
+            notes[note] = [*notes.get(note, []), column]
         inside = np.ones(len(df), dtype=bool)
         for k, vs in b["subset_values"].items():
             inside &= df[k].isin(vs).to_numpy()
         on = np.where(df[unit].notna(), (inside & (s.t >= b["t0"])).astype(float), np.nan)
         found[column] = Policy(f"change in {column}", column, unit, on)
-    corrected, _ = holm({r["column"]: r["p_value"] for r in scans if "p_value" in r})
+    caveats += [f"{all_of(searched, 4)}: {note}" for note, searched in notes.items()]
+    # a column that was searched counts, even where nothing can be said about its group
+    corrected, _ = holm({r["column"]: 1.0 if "not_tested" in r else r["p_value"]
+                         for r in scans if "p_value" in r})
     for r in scans:
-        r["corrected_p"] = corrected.get(r["column"])
+        r["corrected_p"] = None if "not_tested" in r else corrected.get(r["column"])
     keep = [found[r["column"]] for r in scans if r.get("corrected_p") is not None
             and r["corrected_p"] <= ALPHA and r["composition"] is not False
             and r["quiet_before"] is not False]
@@ -1220,8 +1234,11 @@ def _one_date_each(pairs: list[Pair]) -> None:
 def _about_take_up(s: Setting, scans: list[dict]) -> str:
     """What became of the search for a change of take-up when it led to no policy."""
     tested = [r for r in scans if r.get("corrected_p") is not None]
-    if not tested:
-        return ""
+    named = next((r for r in scans if "not_tested" in r), None)
+    if not tested or named and min(r["corrected_p"] for r in tested) > ALPHA:
+        return "" if named is None else (
+            f"take-up of {named['column']} changed in {named['group']} in "
+            f"{s.when(named['date'])}, but this is named, not tested ({named['not_tested']}), and ")
     r = min(tested, key=lambda r: r["corrected_p"])
     p = f"corrected p = {r['corrected_p']:.2g}"
     if r["corrected_p"] > ALPHA:

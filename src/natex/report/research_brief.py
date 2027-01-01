@@ -26,11 +26,13 @@ from natex.report.paper import (
     _fmt,
     _full,
     _p_value,
+    _place_lines,
     _side_unknown,
     _subset,
     _subset_label,
     _validation_block,
 )
+from natex.words import capitalized
 
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
@@ -152,12 +154,14 @@ def _design_lines(cfg: dict) -> list[str]:
         lines += [
             f"- Cutoff center (raw forcing coordinates): {_center(cand, summ)}",
             f"- Top forcing influence: {_top_influence(summ)}",
+            *(f"- Place {i}: {line}" for i, line in enumerate(_place_lines(cand, summ), start=1)),
         ]
     else:
         lines += [
             f"- {_subset_label(summ)}: {_subset(summ)}",
             f"- Onset T0 = {_full(summ.get('t0'), clock=True)}; "
             f"window = {_full(summ.get('window'))}",
+            *(f"- {capitalized(note)}" for note in summ.get("search_notes") or []),
         ]
     kind = ("Exact p" if _exact_p(summ) else
             "Monte Carlo p" if cfg.get("p_corrected") is None else "p")
@@ -201,10 +205,12 @@ def _validation_lines(reported: list[dict]) -> list[str]:
                 f"{v['placebo_holm']}); density test p = {v['density_p']}"
             )
         else:
+            p = "named, not tested" if v["not_tested"] else (
+                f"{'exact' if v['exact'] else 'Monte Carlo'} p = {v['p_value']}")
             lines.append(
-                f"- {label}: {'exact' if v['exact'] else 'Monte Carlo'} p = {v['p_value']} "
-                f"(null: {v['null_kind']}); composition check {v['composition']}; "
+                f"- {label}: {p} (null: {v['null_kind']}); composition check {v['composition']}; "
                 f"anticipation check {v['anticipation']}"
+                + (f"; placebo check {v['placebo']}" if v["placebo"] else "")
             )
     return lines
 

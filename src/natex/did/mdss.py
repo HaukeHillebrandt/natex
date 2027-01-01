@@ -9,21 +9,24 @@ records, and **retain the incumbent explicitly** — a candidate replaces the
 current constraint only when its LLR strictly exceeds the current state's.
 The LLR is therefore weakly increasing by construction.
 
-Candidate generation per dimension (audit item 16): when the dimension's
-cardinality ``k_j`` is small (``k_j <= exhaustive_max_values``), all
-``2^k_j - 1`` nonempty value subsets are enumerated and scored in one
-vectorized evaluator call — exact for the printed statistic, and the natex
-default. At larger cardinality one of three heuristic priority orderings is
-used, and the LLR is evaluated at every prefix of the ordering:
+Candidate generation per dimension (audit item 16):
 
-* ``"greedy"`` — start from the best single value, iteratively add the value
-  maximizing the combined ``q1 - q2`` of the union (the thesis's greedy
-  remedy for the Simpson's-paradox failure of naive ``q1 - q2`` ordering);
-* ``"wcc"`` — weighted convex combinations: draw ``n_rho`` values of
-  ``rho ~ U(0, 1)`` from ``rng`` and order values by
-  ``rho * q1 + (1 - rho) * (-q2)`` for each draw;
 * ``"single_delta"`` — order values by ``gamma_k = C_tilde_k / B_tilde_k``
-  both descending **and** ascending (both signs of Delta, audit item 15).
+  both descending **and** ascending (both signs of Delta, audit item 15) and
+  evaluate the LLR at every prefix. Its root is quasi-convex in the two sums
+  (C, B), so the best of all value subsets is one of these prefixes;
+* the double-beta model has no such ordering. When the dimension's cardinality
+  ``k_j`` is small (``k_j <= exhaustive_max_values``), all ``2^k_j - 1``
+  nonempty value subsets are scored in one vectorized evaluator call, which is
+  exact for the printed statistic. At larger cardinality the LLR is evaluated
+  at every prefix of one of two heuristic orderings:
+
+  * ``"greedy"`` — start from the best single value, iteratively add the value
+    maximizing the combined ``q1 - q2`` of the union (the thesis's greedy
+    remedy for the Simpson's-paradox failure of naive ``q1 - q2`` ordering);
+  * ``"wcc"`` — weighted convex combinations: draw ``n_rho`` values of
+    ``rho ~ U(0, 1)`` from ``rng`` and order values by
+    ``rho * q1 + (1 - rho) * (-q2)`` for each draw.
 
 Undefined (empty-slice) priorities sort last — they still appear in the
 trailing prefixes, so no value subset is silently unreachable. Discovery
@@ -34,7 +37,8 @@ treated as 0.0 — they are simply never selected.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
@@ -88,15 +92,20 @@ class SingleDeltaPriority:
     profile_id: np.ndarray  # (n,) record -> profile id
     C_tilde: np.ndarray  # (P,) per-profile
     B_tilde: np.ndarray  # (P,) per-profile
-    c_rec: np.ndarray = field(init=False, repr=False)  # (n,) record-distributed C_tilde
-    b_rec: np.ndarray = field(init=False, repr=False)  # (n,) record-distributed B_tilde
 
-    def __post_init__(self) -> None:
+    def _per_record(self, stat: np.ndarray) -> np.ndarray:
         pid = np.asarray(self.profile_id)
-        counts = np.bincount(pid, minlength=self.C_tilde.shape[0]).astype(float)
-        per = counts[pid]  # >= 1 for every present profile
-        self.c_rec = self.C_tilde[pid] / per
-        self.b_rec = self.B_tilde[pid] / per
+        return stat[pid] / np.bincount(pid, minlength=stat.size)[pid]
+
+    @cached_property
+    def c_rec(self) -> np.ndarray:
+        """(n,) record-distributed C_tilde."""
+        return self._per_record(self.C_tilde)
+
+    @cached_property
+    def b_rec(self) -> np.ndarray:
+        """(n,) record-distributed B_tilde."""
+        return self._per_record(self.B_tilde)
 
     @classmethod
     def from_window_stats(
@@ -211,25 +220,31 @@ def mdss_optimize(
     max_sweeps: int = 25,
     tol: float = 1e-12,
     *,
+    cost: Callable[[int, np.ndarray], np.ndarray] | None = None,
     trace: list[float] | None = None,
 ) -> tuple[SubsetState, float]:
     """Repaired Algorithm 8: conditionally optimize the subset for a fixed (T0, W).
 
-    Each sweep shuffles the dimension order via ``rng`` (Alg 8 line 3). Per
+    Each sweep shuffles the dimension order via ``rng`` (Alg 8 line 3), or
+    with ``"single_delta"`` begins with the dimension that adds most. Per
     dimension j (audit-13 repair): relax dimension j, generate candidate
-    value subsets on the relaxed records — exhaustively when
-    ``k_j <= exhaustive_max_values`` (audit 16), else prefixes of the chosen
-    priority ordering — and accept the best candidate only when its LLR
-    exceeds the current state's by more than ``tol``; otherwise the current
-    constraint for dimension j is retained. Converged when a full sweep
-    accepts no update (or after ``max_sweeps``). Returns ``(state, llr)``;
-    the LLR trace is weakly increasing by construction (appended to
-    ``trace``, when given, after the initial evaluation and after every
-    dimension step).
+    value subsets on the relaxed records — prefixes of the chosen priority
+    ordering, or with the double-beta priorities all subsets when
+    ``k_j <= exhaustive_max_values`` (audit 16) — and accept the best
+    candidate only when its LLR exceeds the current state's by more than
+    ``tol``; otherwise the current constraint for dimension j is retained.
+    Converged when a full sweep accepts no update (or after ``max_sweeps``).
+    Returns ``(state, llr)``; the LLR trace is weakly increasing by
+    construction (appended to ``trace``, when given, after the initial
+    evaluation and after every dimension step).
 
     ``priority_stats`` must be a :class:`WindowStats` for ``"greedy"`` /
     ``"wcc"`` and a :class:`SingleDeltaPriority` for ``"single_delta"``;
     ``init=None`` starts from ``s = D``. ``init`` is copied, never mutated.
+
+    ``cost(k, n)`` is what it takes to name n of a dimension's k values. The LLR
+    of every state is then net of it, so that a dimension which only fits noise
+    is left alone.
     """
     if not isinstance(rng, np.random.Generator):
         raise TypeError(f"rng must be a numpy Generator, got {type(rng).__name__}")
@@ -269,45 +284,53 @@ def mdss_optimize(
                 )
             included.append(inc.copy())
 
+    paid = np.array([0.0 if cost is None else float(cost(inc.size, inc.sum())) for inc in included])
     cur_llr = float(np.asarray(evaluator(panel.subset_mask(included)[:, None]), dtype=float)[0])
+    cur_llr -= paid.sum()
     if trace is not None:
         trace.append(cur_llr)
 
+    def step(j: int) -> tuple[float, np.ndarray, float]:
+        """The best value set of dimension j given all the others: ``(net llr, set, cost)``."""
+        k, codes_j = sizes[j], panel.codes[:, j]
+        # Relaxed state: dimension j unconstrained, all other dims as-is.
+        relaxed = np.ones(panel.n, dtype=bool)
+        for jj in range(m):
+            if jj != j:
+                relaxed &= included[jj][panel.codes[:, jj]]
+        if priority == "single_delta":
+            V = _single_delta_prefixes(priority_stats, codes_j, k, relaxed)
+        elif k <= exhaustive_max_values:
+            if k > _MAX_EXACT_VALUES:
+                raise ValueError(
+                    f"refusing exhaustive enumeration over 2^{k} - 1 subsets "
+                    f"(dim {panel.dim_names[j]}); lower exhaustive_max_values"
+                )
+            V = _nonempty_value_subsets(k)
+        elif priority == "greedy":
+            sums = _value_side_sums(priority_stats, codes_j, k, relaxed)
+            V = _prefix_masks(_greedy_order(*sums))
+        else:  # wcc
+            sums = _value_side_sums(priority_stats, codes_j, k, relaxed)
+            V = _wcc_prefixes(*sums, rng=rng, n_rho=n_rho)
+
+        M = relaxed[:, None] & V[:, codes_j].T
+        price = np.zeros(len(V)) if cost is None else cost(k, V.sum(axis=1))
+        llrs = np.asarray(evaluator(M), dtype=float) - price - (paid.sum() - paid[j])
+        llrs = np.where(np.isnan(llrs), -np.inf, llrs)  # failed columns never win
+        best = int(np.argmax(llrs))
+        return float(llrs[best]), V[best].copy(), float(price[best])
+
     for _sweep in range(max_sweeps):
         improved = False
-        for j in rng.permutation(m):
-            j = int(j)
-            k = sizes[j]
-            codes_j = panel.codes[:, j]
-            # Relaxed state: dimension j unconstrained, all other dims as-is.
-            relaxed = np.ones(panel.n, dtype=bool)
-            for jj in range(m):
-                if jj != j:
-                    relaxed &= included[jj][panel.codes[:, jj]]
-            if k <= exhaustive_max_values:
-                if k > _MAX_EXACT_VALUES:
-                    raise ValueError(
-                        f"refusing exhaustive enumeration over 2^{k} - 1 subsets "
-                        f"(dim {panel.dim_names[j]}); lower exhaustive_max_values"
-                    )
-                V = _nonempty_value_subsets(k)
-            elif priority == "greedy":
-                sums = _value_side_sums(priority_stats, codes_j, k, relaxed)
-                V = _prefix_masks(_greedy_order(*sums))
-            elif priority == "wcc":
-                sums = _value_side_sums(priority_stats, codes_j, k, relaxed)
-                V = _wcc_prefixes(*sums, rng=rng, n_rho=n_rho)
-            else:  # single_delta
-                V = _single_delta_prefixes(priority_stats, codes_j, k, relaxed)
-
-            M = relaxed[:, None] & V[:, codes_j].T
-            llrs = np.asarray(evaluator(M), dtype=float)
-            llrs = np.where(np.isnan(llrs), -np.inf, llrs)  # failed columns never win
-            best = int(np.argmax(llrs))
+        order = rng.permutation(m)
+        if priority == "single_delta":  # what adds most first, before chance fills in for it
+            order = order[np.argsort([-step(int(j))[0] for j in order], kind="stable")]
+        for j in order:
+            llr, values, price = step(int(j))
             # Audit-13 incumbent retention: accept only a strict improvement.
-            if llrs[best] > cur_llr + tol:
-                included[j] = V[best].copy()
-                cur_llr = float(llrs[best])
+            if llr > cur_llr + tol:
+                included[j], cur_llr, paid[j] = values, llr, price
                 improved = True
             if trace is not None:
                 trace.append(cur_llr)

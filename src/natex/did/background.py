@@ -33,7 +33,9 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import sparse
 from scipy.optimize import OptimizeWarning
+from scipy.sparse.linalg import lsqr
 from scipy.special import logit
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
@@ -71,6 +73,16 @@ def _least_squares(theta: np.ndarray, powers: np.ndarray, unit: np.ndarray) -> n
     x = x - np.column_stack([np.bincount(unit, weights=c) / np.maximum(size, 1) for c in x.T])[unit]
     y, z = x[:, 0], np.where(np.abs(x[:, 1:]) > 1e-10, x[:, 1:], 0.0)  # rounding is no trend
     return y - z @ np.linalg.lstsq(z, y, rcond=None)[0]
+
+
+def levels_by_value(x: np.ndarray, columns: list[np.ndarray]) -> np.ndarray:
+    """What is left of ``x`` after a level for every value of every column.
+
+    A level with few rows is drawn to zero, as if ten rows of the average (``_N0``) belonged to it.
+    """
+    rows, y = np.arange(x.size), x - x.mean()
+    A = sparse.hstack([sparse.csr_matrix((np.ones(x.size), (rows, c))) for c in columns]).tocsr()
+    return y - A @ lsqr(A, y, damp=np.sqrt(_N0), atol=1e-8, btol=1e-8)[0]
 
 
 def _profile_sigma2(
@@ -137,6 +149,10 @@ def fit_did_background(
     powers = _time_powers(np.asarray(panel.t, dtype=float), degree)
     unit = panel.unit if unit_effects else np.zeros(panel.n, dtype=np.int64)
 
+    if model == "normal" and unit_effects and panel.thin:
+        r = levels_by_value(theta, [*panel.codes.T, np.unique(panel.t, return_inverse=True)[1]])
+        sigma2 = np.full(panel.n, max(float(np.var(r)), np.finfo(float).tiny))
+        return DiDBackground(kind="normal", fitted=theta - r, r=r, sigma2=sigma2, eta=None)
     if model == "normal":
         r = _least_squares(theta, powers, unit)
         sigma2 = _profile_sigma2(r, panel.profile_id, shrink)

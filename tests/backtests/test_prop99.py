@@ -16,7 +16,9 @@ What the run says (deterministic; measured on the real panel 2026-12-30):
 
 * Every method names the group by its state, ``state = California``, 1989, with
   a net log-likelihood ratio of 10.16 (Bernoulli 10.20): the ratio itself, 13.8,
-  minus log 39 for the choice among 39 states.
+  minus log 39 for the choice among 39 states. ``single_delta``, which tries more
+  groups, gets 11.05: a class of the sales of 1975 and one of 1980, of four each,
+  fit California alone and are cheaper to name.
 * Difference-in-differences -27.35 (standard error 17.3), synthetic control
   -11.11, GESS -13.65 (control: Montana, Colorado, Nevada and Connecticut, four
   of the five donors ADH publish). Synthetic control and GESS follow the
@@ -215,9 +217,7 @@ def test_validation_battery(ds, panel, discovery):
 
     # Anticipation: the policy dummy is 0 in every state before 1988, so
     # nobody can have moved early. Nothing to estimate (NaN), passed.
-    ant = anticipation_test(
-        panel, discovery, shifts=(1, 2, 3), model="normal", degree=DEGREE
-    )
+    ant = anticipation_test(panel, discovery)
     assert ant.passed is True
     assert np.all(np.isnan(ant.estimates))
     assert np.all(np.isnan(ant.p_holm))

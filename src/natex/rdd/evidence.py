@@ -25,6 +25,7 @@ import pandas as pd
 from scipy import stats
 
 from natex.data.parse import dates_to_decimal_years, decimal_year_to_date
+from natex.estimate.held import as_numbers
 from natex.estimate.local2sls import OutcomeJump, outcome_jump, unmeasured
 from natex.rdd.roles import numbers_rows, one_measure, steady
 from natex.rdd.search import ALPHA, MIN_SIDE, MOST_ROWS, Boundary, plane
@@ -33,7 +34,7 @@ from natex.sweep.designs import benjamini_hochberg
 from natex.sweep.findings import round_number_in
 from natex.validate.density import RowJump, heaps, lattice_step, row_jump, stretches
 from natex.validate.placebo import _holm, covariate_jump
-from natex.words import value_text
+from natex.words import all_of, value_text
 
 STRONG = 10**0.5  # t-statistic of the treatment jump; below it effects are unreliable
 TELLING = 60  # fewer rows (or units) cannot tell a running variable from a result
@@ -84,8 +85,8 @@ class Design:
                 "running_variable_may_be_a_result": self.doubt,
                 "fixed_before": self.balance,
             },
-            "outcomes": [{k: v for k, v in asdict(o).items() if k != "lines"} | {"moved": o.moved}
-                         for o in self.outcomes],
+            "outcomes": [{k: v for k, v in asdict(o).items() if k not in ("lines", "taken_out")}
+                         | {"moved": o.moved} for o in self.outcomes],
             "also_changes": self.also_changes,
         }
 
@@ -216,7 +217,8 @@ def examine(
 ) -> Design:
     """Ask the five questions at one boundary.
 
-    ``fixed`` were declared as fixed before the treatment; ``others`` are only reported.
+    ``fixed`` were declared as fixed before the treatment. They must not jump, and they are held
+    constant when the outcomes are compared; ``others`` are only reported.
     ``repeats`` are the treatment or a running variable in other words, with the reason.
     ``first`` says that the running variables are known to be older than the treatment.
     ``rule`` names another place that decides the treatment of every row.
@@ -239,9 +241,10 @@ def examine(
     for name, p in _holm({k: v["p_value"] for k, v in design.balance.items()}).items():
         design.balance[name]["p_corrected"] = p
     if _objection(design) is None:
+        held = as_numbers(frame[fixed]) if fixed else None
         design.outcomes = [
             outcome_jump(name, x, pd.to_numeric(frame[name], errors="coerce")
-                         .to_numpy(dtype=float, na_value=np.nan), t, c, unit)
+                         .to_numpy(dtype=float, na_value=np.nan), t, c, unit, held)
             for name in outcomes] + [unmeasured(*r) for r in (repeats or {}).items()]
     p = np.array([covariate_jump(x, frame[name], c, unit)[0] for name in others], dtype=float)
     design.also_changes = [
@@ -370,8 +373,9 @@ def _change(o: OutcomeJump, share: bool) -> str:
     scale, unit = (100.0, " percentage points") if share else (1.0, "")
     size = f"{abs(100 * o.estimate):.0f}" if share else format_number(abs(o.estimate))
     side = "higher" if o.estimate > 0 else "lower"
+    held = f", with {all_of(list(o.held), 4)} held constant" if o.held else ""
     return (f"{o.outcome} is {size}{unit} {side} just above (95% interval "
-            f"{format_number(scale * o.low)} to {format_number(scale * o.high)})")
+            f"{format_number(scale * o.low)} to {format_number(scale * o.high)}{held})")
 
 
 def _sentence(d: Design, shares: set[str]) -> str:

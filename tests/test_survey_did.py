@@ -1400,6 +1400,55 @@ def test_groups_that_drift_apart_are_not_an_effect():
     assert "drifting away before" in r.reason
 
 
+def test_bad_years_for_everybody_leave_open_whose_take_up_changed():
+    """Vouchers rise by half in six states, on top of ups and downs of that size everywhere."""
+    d, rng = panel(effect=0.0), np.random.default_rng(1)
+    for size in (0.0, 0.5):
+        d["voucher"] = (0.5 * d["law"] + rng.normal(0, 0.05, len(d))
+                        + size * rng.normal(size=16)[d["year"] - 1995])
+        r = run_family(d[["state", "year", "voucher", "wage"]], "did", treatment="voucher", q=19)
+        doubts = [c for c in r.diagnostics["caveats"] if "it may be the others that changed" in c]
+        assert len(doubts) == (size > 0)
+        assert all(c.startswith("voucher in state = ") for c in doubts)
+
+
+def test_a_single_state_that_took_up_more_is_named_not_tested():
+    """Its change stays in all draws of the simulation test, whose p-value looked like a no."""
+    d, rng = panel(effect=0.0), np.random.default_rng(1)
+    d["voucher"] = (rng.normal(0.4, 0.05, len(d))
+                    + 0.5 * ((d["state"] == "s05") & (d["year"] >= 1999)))
+    r = run_family(d[["state", "year", "voucher", "wage"]], "did", treatment="voucher", q=39)
+    words = "named, not tested"
+    assert "take-up of voucher changed in state = s05 in 1999, but this is " + words in r.reason
+    assert any(c.startswith("voucher: changed in state = s05 in 1999. This is " + words)
+               for c in r.diagnostics["caveats"])
+    scan, = r.diagnostics["searched"]["take_up_scans"]
+    assert "only one unit changed" in scan["not_tested"] and scan["corrected_p"] is None
+
+
+def test_a_column_that_could_not_describe_who_took_up_says_so():
+    d, rng = panel(effect=0.0), np.random.default_rng(1)
+    d["voucher"] = 0.5 * d["law"] + rng.normal(0, 0.05, len(d))
+    d["paid_by"] = rng.choice(["state", "city", "nobody"], len(d))
+    r = run_family(d[["state", "year", "voucher", "wage", "paid_by"]], "did",
+                   treatment="voucher", q=19)
+    assert [c for c in r.diagnostics["caveats"] if "to describe the group" in c] == [
+        "voucher: not used to describe the group, because the values change within a unit: paid_by"]
+
+
+def test_a_take_up_that_could_not_be_searched_completely_says_so():
+    d, rng = panel(effect=0.0), np.random.default_rng(1)
+    d["voucher"] = 0.5 * d["law"] + rng.normal(0, 0.05, len(d))
+    names = d["state"].unique()
+    for column in ("river", "party", "coast"):  # with twelve values each for the 24 states
+        values = rng.permutation(24) % 12
+        d[column] = d["state"].map({s: f"{column}{v:02d}" for s, v in zip(names, values)})
+    r = run_family(d[["state", "year", "voucher", "wage", "river", "party", "coast"]], "did",
+                   treatment="voucher", q=19)
+    said = [c for c in r.diagnostics["caveats"] if "search not complete" in c]
+    assert len(said) == 1 and said[0].startswith("voucher: search not complete: ")
+
+
 @pytest.mark.parametrize("n_units, words", [(12, "with so few units"), (6, "too few units")])
 def test_too_few_units_say_nothing_either_way(n_units, words):
     """One of 12 units: the largest effect of all is still only p = 1/12. The size of the

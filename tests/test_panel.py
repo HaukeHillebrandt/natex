@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
-from natex.did.panel import build_panel, fixed_attributes, quantile_bins
+from natex.did.panel import build_panel, fixed_attributes, quantile_bins, why_left_out
 
 # ---------------------------------------------------------------------------
 # quantile_bins
@@ -101,8 +101,12 @@ def test_the_treated_group_is_named_by_lasting_attributes_or_by_unit():
     df["T"] = ((df["state"] == "CA") & (df["year"] >= 3)).astype(float)
     spec = DatasetSpec(treatment="T", outcome=None, forcing=[], time="year", unit="state",
                        covariates=["year", "coast", "income_1990", "sales"])
-    assert build_panel(Dataset(df, spec)).dim_names == ["coast", "income_1990", "state"]
+    panel = build_panel(Dataset(df, spec))
+    assert panel.dim_names == ["coast", "income_1990", "state"]
+    assert panel.left_out == {"sales": "the values change within a unit"}
     assert fixed_attributes(df, "state", ["coast", "sales", "rain"]) == ["coast"]
+    assert why_left_out(df, ["rain", "sales"], "year", "state") == {
+        "rain": "some values are missing", "sales": "the values change within a unit"}
 
 
 def test_a_column_that_only_tells_the_date_names_no_group():
@@ -113,7 +117,12 @@ def test_a_column_that_only_tells_the_date_names_no_group():
                        "T": np.arange(24) % 2})
     columns = ["region", "post", "era", "gdp"]
     spec = DatasetSpec(treatment="T", outcome=None, forcing=[], time="year", covariates=columns)
-    assert build_panel(Dataset(df, spec)).dim_names == ["region"]
+    panel = build_panel(Dataset(df, spec))
+    assert panel.dim_names == ["region"]
+    assert panel.left_out == dict.fromkeys(columns[1:], "the values tell only the period")
+    named = df.assign(note=[f"row {i}" for i in range(24)])
+    assert why_left_out(named, ["note"], "year", None) == {
+        "note": "the values name single rows or tell the time"}
     # with one row per date every column has one value per date, and it says nothing
     assert build_panel(Dataset(df.assign(year=np.arange(24)), spec)).dim_names == columns
 

@@ -24,6 +24,7 @@ from natex.survey.families.common import (
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
 from natex.sweep.local import local_fit
+from natex.words import all_of
 
 
 def rdd_dataset(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> Dataset:
@@ -100,7 +101,9 @@ def _figure_data(d: Design, frame: pd.DataFrame) -> dict:
         "line": {"values": [v.values for v in b.running], "normal": b.normal, "scale": b.scale,
                  "center": b.center} if len(b.running) == 2 else None,
         "outcomes": [{
-            "name": o.outcome, "values": values(o.outcome), "lines": o.lines,
+            "name": o.outcome + (f" ({all_of(list(o.held), 3)} held constant)" if o.held else ""),
+            "values": values(o.outcome) - (0.0 if o.taken_out is None else o.taken_out),
+            "lines": o.lines,
             "bandwidth": o.bandwidth, "effect": o.estimate, "low": o.low, "high": o.high,
             "p_corrected": o.p_corrected, "moved": o.moved, "note": o.note,
         } for o in d.outcomes if o.reason is None],
@@ -157,14 +160,15 @@ def run_rdd(
     left_out = len(df) - len(frame)
     plan_rows = [f"the plan for this table keeps {len(frame)} of {len(df)} rows"]
     diagnostics = {
-        "caveats": [FAMILIES["rdd"].caveat, *(plan_rows if left_out else [])],
+        "caveats": [FAMILIES["rdd"].caveat, *(plan_rows if left_out else []),
+                    *rep.searched["notes"]],
         "searched": rep.searched,
         "designs": [d.to_dict() for d in rep.designs],
         "effects": [
             {"treatment": d.treatment, "running": d.running, "where": d.where,
              "design_status": d.status, "outcome": o.outcome, "effect": o.estimate,
              "low": o.low, "high": o.high, "p_value": o.p_value, "p_corrected": o.p_corrected,
-             "moved": o.moved, "reason": o.reason, "note": o.note}
+             "moved": o.moved, "reason": o.reason, "note": o.note, "held_constant": list(o.held)}
             for d in rep.designs for o in d.outcomes],
         "not_tested": [{"treatment": r.candidate.treatment, "running": r.candidate.forcing,
                         "reason": r.error} for r in rep.configs if r.error],
