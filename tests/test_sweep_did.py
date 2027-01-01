@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from natex.sweep import did
+from natex.sweep.columns import build_table
 from natex.sweep.did import (
     adoption_effect,
     apart,
@@ -604,3 +605,70 @@ def test_few_cells_without_the_policy_are_no_proof_that_nothing_moves():
     r = adoption_effect(unit, year, (unit < 4) & (year > 0), rng.normal(size=12) + (unit < 4) * year,
                         np.random.default_rng(0))
     assert "never changes by itself" not in (r.reason or "")
+
+
+def _grants(seed=0, later=0.0, units=90, years=6, known=0.9, noise=6.0):
+    """Firms train their people 30 hours more in the year of a grant, and ``later`` more after it.
+    ``grant`` is 1 in that year only, and ``cgrant`` says whether there has been one."""
+    rng = np.random.default_rng(seed)
+    firm, year = np.repeat(np.arange(units), years), np.tile(np.arange(2001, 2001 + years), units)
+    start = np.where(rng.random(units) < 0.5, rng.choice([2003, 2004], units), 9999)[firm]
+    hours = (20 + rng.normal(0, 5, units)[firm] + rng.normal(0, 1, years)[year - 2001]
+             + np.where(year == start, 30, np.where(year > start, later, 0))
+             + rng.normal(0, noise, firm.size))
+    df = pd.DataFrame({"firm": [f"F{i:03d}" for i in firm], "year": year,
+                       "cgrant": (year >= start).astype(int), "hours": hours.round(1)})
+    return df.assign(grant=(year == start).astype(int))[rng.random(firm.size) < known]
+
+
+def _effect(df, policy="cgrant"):
+    return adoption_effect(df.firm, df.year, df[policy], df.hours, np.random.default_rng(0),
+                           permutations=199, spells=True)
+
+
+@pytest.mark.parametrize("later", [0.0, 30.0, 70.0])
+def test_the_first_period_of_a_policy_and_the_later_ones(later):
+    for seed in range(3):
+        e = _effect(_grants(seed, later))
+        for (size, se), true in ((e.start, 30), (e.later, later)):
+            assert abs(size - true) < 3 * se and 0.5 < se < 5
+        assert (e.differ_p <= 0.05) is (later != 30)
+        assert e.levels[0] - e.start[0] == pytest.approx(20, abs=4)
+    assert np.isnan(_effect(_grants(0, later), "grant").later[0])  # never for more than one year
+
+
+def _law(df, **more):
+    out = sweep(df, rng=np.random.default_rng(0), designs=["policy"], targets=["hours"],
+                replicas=199, **more)
+    f, = [f for f in out.findings if f.grade != "weak"]
+    return f, {c.name: c for c in f.checks}
+
+
+def test_an_effect_of_one_year_is_not_told_as_one_that_stays():
+    """An average of 30 hours in the first year and of none in two later ones is neither."""
+    f, checks = _law(_grants().drop(columns="grant"))
+    assert checks["lasts"].passed is False and f.grade == "moderate"
+    assert "% of the change is left" in checks["lasts"].detail
+    assert f.headline == "A rise in hours in the first year after cgrant switches on, and not later"
+    assert f.effect.estimate == pytest.approx(30, abs=4)
+    assert "In the first year the average of hours is" in f.sentence
+    assert ", and later " in f.sentence and "Afterwards" not in f.sentence
+
+
+def test_an_effect_that_stays_is_told_as_before():
+    f, checks = _law(_grants(later=30.0).drop(columns="grant"))
+    assert checks["lasts"].passed is True and f.grade == "strong"
+    assert f.headline == "A rise in hours once cgrant switches on"
+    assert "Afterwards the average of hours is" in f.sentence and "later" not in f.sentence
+
+
+def test_of_a_grant_and_its_running_maximum_the_better_one_is_told():
+    df = _grants()
+    f, checks = _law(df)
+    assert f.test.group == "grant" and f.grade == "strong"
+    assert f.headline == "A rise in hours while grant is in force"
+    assert checks["gone afterwards"].passed is True and "lasts" not in checks
+    assert _law(_grants(later=30.0))[0].test.group == "cgrant"
+    # a column whose name says that it is the change of another one is a mark and no more
+    table = build_table(df.rename(columns={"grant": "ccgrant"}))
+    assert table.skipped["ccgrant"] == "the change in cgrant"

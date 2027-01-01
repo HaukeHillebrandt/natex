@@ -529,7 +529,7 @@ def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = Fal
 
     A temporary policy switches twice, and a lockdown may come back. What tells it from an
     attribute is the calendar: it starts and ends in the same periods wherever it applies, or
-    somebody has named it.
+    somebody has named it, or another column says from then on that it has been in force.
     """
     ok = np.isfinite(t.values) & np.isfinite(column.values)
     when, period = np.unique(t.values[ok], return_inverse=True)
@@ -565,7 +565,8 @@ def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = Fal
             (ups if suspended else downs) <= 1)
         if np.mean(once[moved]) >= 0.8:
             twice = once & (ups + downs == 2)
-            known = named or _same_dates(seen, on != suspended, when.size, twice)
+            known = named or column.once is not None or _same_dates(
+                seen, on != suspended, when.size, twice)
         else:  # more than once, or it ends in some units and starts in others
             suspended &= always > never
             others = always if suspended else never

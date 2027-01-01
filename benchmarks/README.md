@@ -142,7 +142,7 @@ uv run python benchmarks/run_published.py --only drinking injury
 | A party that just wins a Senate seat gets 7.4 points more in the next election | strong: 7.26 [4.95, 9.58] |  | Cattaneo, Frandsen and Titiunik 2015 |
 | 4.5 more deaths in car accidents per 100,000 from the legal drinking age on | moderate: 4.56 [2.82, 6.31] | strong: 4.56 [2.82, 6.31] | Carpenter and Dobkin 2009 |
 | High earners stay away from work 21% longer after Kentucky raised their benefits | moderate, next to another outcome | moderate: 20.7% [6.64, 36.7] | Meyer, Viscusi and Durbin 1995 |
-| A training grant adds about 34 hours of training per employee in its year | strong: 20.8 [15.9, 25.7] |  | Holzer, Block, Cheatham and Knott 1993 |
+| A training grant adds about 34 hours of training per employee in its year | strong: 33.7 [28.4, 39] |  | Holzer, Block, Cheatham and Knott 1993 |
 | More people die on the roads where the speed limit rises to 70 mph or more | moderate: 19.8% [12.8, 27.1] |  | Farmer, Retting and Lund 1999 |
 | California: more accidents, but fewer deaths per accident, after the seat belt law (month 61) | moderate: 3800 [2640, 4970] |  | McCarthy 1994 |
 | California: more accidents after the speed limit rose (month 65) | moderate: 1010 [660, 1350] |  | McCarthy 1994 |

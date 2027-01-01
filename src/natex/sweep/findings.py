@@ -2244,6 +2244,18 @@ def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.n
     return Check("no single group", True, f"remains without any one of {e.n_treated} {mine}{others}")
 
 
+def _period(r: Variable, e: AdoptionEffect) -> str:
+    """What one period of a panel is called: year, month."""
+    return step_name(float(np.median(np.diff(e.trajectories["time"]))), r)
+
+
+def _in_part(size: tuple[float, float], level: float) -> Effect:
+    """What a policy does in some of the periods, in which the average outcome is ``level``."""
+    estimate, se = size
+    return Effect(estimate, se, (estimate - 1.96 * se, estimate + 1.96 * se), level - estimate,
+                  level)
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
@@ -2256,13 +2268,17 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         raise ValueError(e.reason)
     end, n = e.trajectories["end"], e.n_treated + e.n_control
     often = len(e.stretches) > 0  # it comes and goes
-    passing = end.size >= (0.2 if often else 0.8) * e.n_treated
+    passing = end.size >= 0.2 * e.n_treated and (often or end.size >= 0.8 * (
+        e.trajectories["adoption"] < e.trajectories["time"][-1]).sum())  # others just began
     larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())
     lowest = f"; with {n} units p cannot be lower than {e.smallest_p:.2g}" \
         if e.smallest_p > CLEAR else ""
     path_k, path_gap = e.path["event_time"], e.path["gap"]
     before = path_gap[path_k < 0]
     adopters = "adopting units" if e.n_control else "early adopters"
+    start, later, period = e.start[0], e.later[0], _period(r, e)
+    differ, fades = e.differ_p <= 0.05, e.fades
+    parts = [_in_part(*x) for x in zip((e.start, e.later), e.levels, strict=True)]
     checks = [
         replace(_verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
                          f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
@@ -2275,7 +2291,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                  "no earlier period shows a gap as large as the effect",
                  "an earlier period already shows a gap as large as the effect",
                  "no earlier periods"),
-        _size(e.ci),
+        _size(parts[0].ci if fades else e.ci),
     ]
     if often or np.isfinite(e.left):
         ends = "after each end" if often else "after the end"
@@ -2285,11 +2301,23 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
             f"{ends} {100 * e.left:.0f}% of the change is still there: something that stays "
             "explains it as well",
             "no unit was seen before its first start and again after an end"), needed=often))
+    if np.isfinite(later) or not passing:
+        stays = "about as large as in it" if not differ else "larger" if (
+            later * np.sign(start) > abs(start)) else "smaller, but at least half of it is left"
+        checks.append(_verdict(
+            "lasts", e.differ_p, not fades,
+            f"after the first {period} the change is {stays} (p = {e.differ_p:.2g} for a "
+            "difference)",
+            f"after the first {period} {max(100 * later / start, 0) if start else 0:.0f}% of the "
+            f"change is left (p = {e.differ_p:.2g} for a difference)",
+            f"no unit was seen for more than one {period} with it"))
     after = e.trajectories["time"] >= e.trajectories["adoption"][0]
     if passing:
         after &= e.trajectories["time"] < end[-1]
     actual = e.level if often else float(np.nanmean(e.trajectories["treated"][after]))
     eff = Effect(e.estimate, e.se, e.ci, actual - e.estimate, actual)
+    if fades:  # an average of a year with an effect and of years without one is neither
+        eff = parts[0]
     told, way = _told(v, eff), "rise" if e.estimate > 0 else "fall"
     first = r.show(float(e.trajectories["adoption"][0]))
     rows = table.rows_are
@@ -2314,6 +2342,17 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     levels = f"{average} there is {told.right}, and the units without {others} imply {told.left}"
     much = (f"{average} is {told.size} there {than(told.size)} the units without {others} imply"
             + ("" if told.rough else f" (95% interval {told.interval})"))
+    if fades:
+        then = f"In the first {period}"
+        headline = _title(t, f"A {way} in {_the(v, rows)} in the first {period} "
+                          f"{when if passing else f'after {what} {turns}'}, and not later",
+                          f"change in {_the(v, rows)} {when}")
+    ages = [_told(v, q) for q in parts] if differ else []
+    if differ and told.size and all(q.size for q in ages):
+        then = f"In the first {period}"
+        much = (f"{average} is {ages[0].size} there {than(ages[0].size)} the units without "
+                f"{others} imply (95% interval {ages[0].interval}), and later {ages[1].size} "
+                f"({ages[1].interval})")
     sentence = _answer(t, eff, told, f"{where} {then} {much if told.size else levels}.",
                        f"{capitalized(when)}, {levels}", "change")
     if not t.clear:  # the answer comes first

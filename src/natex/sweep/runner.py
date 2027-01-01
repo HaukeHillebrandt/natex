@@ -464,6 +464,18 @@ def _elsewhere(tests: list[Test], searched: list[Test]) -> set[int]:
     return out
 
 
+def _says_it_better(table: ColumnTable, o: Test, t: Test) -> bool:
+    """A grant for one year, and whether there has been one so far, are two columns for one
+    treatment (``Variable.once``). The second says it better if its effect stays, and the first if
+    hardly anything is left after that year. Is ``o`` the better one, and ``t`` the other?"""
+    if not o.design == t.design == "policy" or (o.target, o.running, o.unit) != (
+            t.target, t.running, t.unit):
+        return False
+    if table[o.group].once == t.group:
+        return t.adoption.fades
+    return table[t.group].once == o.group and not o.adoption.fades
+
+
 def _events(hits: list[Test], known: Sequence[Event] = ()) -> list[Event]:
     """Merge breaks at the same place, with those of ``known`` events too; the strongest leads."""
     events = list(known)
@@ -1459,7 +1471,8 @@ def sweep(
         free = [*searched, *further]
         off = _elsewhere(tests, free) | ended_again(tests, [*ruled, *named, *free])
         hits = [t for i, t in enumerate(tests) if t.clear and i not in off]
-        return [t for t in hits if not _told_by_a_pile(t, hits)]
+        return [t for t in hits if not _told_by_a_pile(t, hits) and not any(
+            _says_it_better(table, o, t) for o in hits)]
 
     def echo(t: Test) -> bool:
         """Is this only the switch nearby, seen from the place that somebody named for it?"""
@@ -1489,7 +1502,8 @@ def sweep(
     clear = [t for t in searched if t.clear and t.design != "corner"]
     others, asked_again = other_groups(clear, jobs, ask)
     clear = _as_groups(table, clear + others, rng)
-    clear = [t for t in clear if not _told_by_a_pile(t, clear)]
+    clear = [t for t in clear if not _told_by_a_pile(t, clear) and not any(
+        _says_it_better(table, o, t) for o in clear)]
     places = [*ruled, *named, *signs]
     fixed = [t for tests in (ruled, named, signs) for t in held(tests)
              if tests is not named or not echo(t)]

@@ -191,7 +191,12 @@ end is a check of its own ("gone afterwards"). If it comes back, as a second loc
 effect is the average over all its stretches. Every period without it is then a comparison, which
 is right only if the effect ends with the rule, and the check is called "back after each end". A
 column that comes and goes at dates of its own in every unit (employed, at war, a party in office)
-is no rule unless somebody names it with `groups`, and a note says so. On 6,000 made-up panels without an
+is no rule unless somebody names it with `groups`, and a note says so. An effect may also end by
+itself: a grant buys training in its own year. So the first period in force is compared with the
+later ones. If they clearly differ the text gives both numbers, and if less than half is left the
+finding is about the first period ("lasts"). Where one column marks the year of a grant and another
+one all years since then, both are asked about, and the one that describes the outcome better is
+told. On 6,000 made-up panels without an
 effect 3.3% of the p-values are at most .05 and 0.4% at most .01
 (`benchmarks/run_test_calibration.py`). An outcome that never moves by itself where no policy is
 in force cannot show an effect either: executions per head are zero wherever nobody is executed,
@@ -553,6 +558,7 @@ policies, amounts and feasts are corrected as families of their own.
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |
+| lasts | the effect is there in the first period, and less than half of it in the later ones. Open if no unit was seen for more than one period | `policy` |
 | back after each end | the same for a rule that applies more than once: after its ends, half of the change or more is still there, compared with the time before its first start. Open if no unit was seen at both times | `policy`, rules that come and go |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a

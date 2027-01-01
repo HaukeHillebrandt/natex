@@ -123,6 +123,7 @@ class Variable:
     members: tuple[str, ...] = ()  # the units or categories that were put together to this group
     without: tuple[str, ...] = ()  # those that are neither in it nor compared with it
     rows: int = 0  # that stand behind the values, where those of one event count for less
+    once: str | None = None  # 1 in the first of the periods that this yes/no column marks
 
     @property
     def n(self) -> int:
@@ -1396,6 +1397,8 @@ def _set_copies_aside(table: ColumnTable, keep) -> None:
     for name, opposite in found.opposites.items():
         by_key[opposite].aliases.append(name)
         by_key[opposite].pairs.update({k: pair[::-1] for k, pair in by_key[name].pairs.items()})
+    for name, since in found.once.items():
+        by_key[name].once = since
     table.products = found.products
     gone = {*found.reasons, *found.opposites}
     # earlier values and changes are missing at the start: that says nothing about anybody
