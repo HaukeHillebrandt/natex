@@ -134,7 +134,7 @@ def test_the_printed_interval_counts_units(rng):
     df["jobs"] += np.repeat(rng.normal(0, 6, 40), 24) * (df["year"] >= 2002)
     f = finding(df, rng, "jobs", "low wage share", "year", unit="county", at=2002.0)
     periods = gap_effect(f.evidence["series"], 2002.0, "jump", drift=f.test.df > 0, own=True)
-    assert f.effect.se > 1.5 * periods.se * f.evidence["dose"].step
+    assert f.effect.se > 1.5 * periods.se * f.evidence["portion"].step
 
 
 # ---------------------------------------------------------------------------------------
@@ -197,7 +197,7 @@ def test_a_bend_is_told_by_what_a_step_adds_every_year(rng):
 
 def test_no_is_an_answer(rng):
     f = finding(sold(rng), rng, "price", "size", "sold", at=2016.0)
-    assert not f.test.clear and f.headline.startswith("No clear jump in price in Jan 2016 where ")
+    assert not f.test.clear and f.headline.startswith("No clear jump in price on 2016-01-01 where ")
     assert "nan" not in f.sentence and "size" in f.sentence
 
 

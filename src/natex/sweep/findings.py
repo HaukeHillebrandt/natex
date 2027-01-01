@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.data.parse import name_parts, name_words, tells_age
+from natex.data.parse import decimal_year_to_date, name_parts, name_words, tells_age
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, steps_at
@@ -268,9 +268,13 @@ def cut_words(r: Variable, t: Test) -> str:
 
 
 def _to_the_day(r: Variable, t: Test) -> bool:
-    """Whether the data say within two weeks when it happened, and not only in which month."""
+    """Whether the data say within two weeks when it happened, and not only in which month. Rows
+    may be counted by the month."""
+    if r.transform != "date" or t.kind != "jump" or not np.isfinite(t.cutoff):
+        return False
     first, last = min(t.cutoff_ci[0], t.gap[0]), max(t.cutoff_ci[1], t.gap[1])
-    return r.transform == "date" and t.kind == "jump" and last - first <= 14.5 / 365
+    whole = t.design == "arrivals" and decimal_year_to_date(t.cutoff).day == 1
+    return last - first <= 14.5 / 365 and not whole
 
 
 def _where(r: Variable, t: Test) -> str:

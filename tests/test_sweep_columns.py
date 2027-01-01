@@ -10,7 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.columns import build_table, even_scales
+from natex.sweep.columns import _wants_log, build_table, even_scales
+from natex.sweep.derived import raw
 from natex.sweep.designs import plan
 from natex.sweep.runner import sweep
 
@@ -275,6 +276,106 @@ def test_growth_with_little_noise_stays_a_level():
     table = build_table(_months(staff=(level + 20 * (np.arange(96) >= 60)).round(2)))
     assert table["staff"].key == "staff"
     assert "staff" in next(j.targets for j in plan(table) if j.design == "its")
+
+
+def _countries(rng, *, size=(3, 8), weeks=60, steps=None, each=1.0):
+    """Cases per week in twelve countries of very different size that a wave reaches together."""
+    t = np.arange(weeks)
+    rate = np.exp(rng.uniform(*size, 12))[:, None] * np.exp(0.9 * np.sin(t / 8)) * np.ones((12, 1))
+    if steps is not None:
+        rate[3, steps:] *= each
+    new = rng.negative_binomial(20, 20 / (20 + rate)).astype(float)
+    return new, pd.DataFrame({
+        "country": np.repeat([f"C{k:02d}" for k in range(12)], weeks),
+        "week": np.tile(pd.date_range("2020-02-03", periods=weeks, freq="W-MON"), 12)})
+
+
+def test_countries_that_move_alike_in_percent_are_compared_in_percent():
+    """In cases every country leaves the path of the others whenever a wave comes."""
+    new, df = _countries(np.random.default_rng(4), size=(4.6, 5.6))
+    low, high = np.quantile(new, [0.02, 0.98])
+    assert high / low < 20 and not _wants_log(new[:, :20].ravel())  # one look at all rows says no
+    table = build_table(df.assign(cases=new.ravel()))
+    assert table["cases"].transform == "log10"
+    points = df.assign(rate=(5 + np.arange(12)[:, None] + 2 * np.sin(np.arange(60) / 8)
+                             + np.random.default_rng(1).normal(0, 0.5, (12, 60))).ravel())
+    assert build_table(points)["rate"].transform == "identity"  # up by two points everywhere
+
+
+def test_a_week_without_cases_does_not_keep_a_country_from_being_compared():
+    new, df = _countries(np.random.default_rng(4))
+    new[0, [3, 17, 40]] = 0
+    table = build_table(df.assign(cases=new.ravel()))
+    v, least = table["cases"], new[new > 0].min() / 2
+    assert v.transform == "log10" and np.allclose(10.0**v.values, np.maximum(new.ravel(), least))
+    assert any(n.startswith("cases is compared in percent") and "0 counts as" in n
+               for n in table.notes)
+
+
+def test_a_change_in_one_of_the_countries_is_found_in_cases_and_in_their_total():
+    new, df = _countries(np.random.default_rng(6), size=(5, 7), steps=35, each=2.0)
+    for name, values in (("cases", new), ("total_cases", new.cumsum(axis=1))):
+        r = sweep(df.assign(**{name: values.ravel()}), rng=np.random.default_rng(0), replicas=99)
+        f, = [f for f in r.findings if f.grade != "weak"]
+        what = "cases" if name == "cases" else "weekly rise of total_cases"
+        assert f.headline == (f"A jump in {what} for country = C03 on 2020-10-05, but not for the "
+                              "others")
+        assert f.effect.percent_ci[0] < 100 < f.effect.percent_ci[1]
+    assert any("total_cases adds something up in every country" in n for n in r.notes)
+
+
+def _sold(rng, units=8, quarters=16):
+    """Chips sold so far, of eight kinds that come to the market at different times."""
+    new = np.round(np.exp(rng.normal(6, 1, (units, 1)) + 0.1 * np.arange(quarters)
+                          + rng.normal(0, 0.3, (units, quarters))))
+    return new, pd.DataFrame({
+        "chip": np.repeat([f"chip {k}" for k in range(units)], quarters),
+        "until": np.tile(pd.date_range("2021-03-31", periods=quarters, freq="QE"), units),
+        "units": new.cumsum(axis=1).ravel()})
+
+
+def test_the_names_of_the_rows_can_say_that_a_column_adds_up():
+    new, df = _sold(np.random.default_rng(0))
+    df["name"] = [f"{c} cumulative until {d:%B %Y}" for c, d in zip(df.chip, df.until, strict=True)]
+    df["units"] += 50_000  # they were sold for years before, so the column does not begin small
+    for told in (df, df.drop(columns="name").rename(columns={"until": "cumulative until"})):
+        v = build_table(told)["units"]
+        assert v.key == "quarterly rise of units"
+        assert np.allclose(raw(v).reshape(new.shape)[:, 1:], new[:, 1:])
+    assert build_table(df.drop(columns="name"))["units"].key == "units"
+
+
+def test_a_total_that_is_corrected_later_is_one_all_the_same():
+    new, df = _sold(np.random.default_rng(1))
+    df = df.rename(columns={"units": "cumulative units"})
+    df.loc[20, "cumulative units"] = df.loc[19, "cumulative units"] - 5
+    table = build_table(df)
+    v = table["cumulative units"]
+    assert v.key == "quarterly rise of cumulative units" and np.isnan(v.values[20])
+    assert any("It falls in 1 of 120 periods, which no total does; they are left out." in n
+               for n in table.notes)
+
+
+def test_what_begins_small_and_never_falls_adds_up_whatever_its_name():
+    """Unless a high value is followed by a small step, as in a level that grows and is noisy."""
+    rng = np.random.default_rng(2)
+    _, df = _sold(rng)
+    assert build_table(df)["units"].key == "quarterly rise of units"
+    level = 10 + 30 * np.arange(16) + rng.uniform(-14, 14, (8, 16))
+    assert np.diff(level, axis=1).min() > 0 and np.median(level[:, 0] / level[:, -1]) < 0.25
+    assert build_table(df.assign(units=level.ravel()))["units"].key == "units"
+
+
+def test_what_a_law_lifts_once_is_no_total():
+    """Wages of a state hardly ever fall either. Their name does not say that they add up."""
+    rng = np.random.default_rng(3)
+    wage = 10 + np.cumsum(rng.gamma(4, 0.1, (12, 40)), axis=1) + rng.uniform(0, 5, (12, 1))
+    df = pd.DataFrame({"state": np.repeat([f"S{k:02d}" for k in range(12)], 40),
+                       "year": np.tile(np.arange(1980, 2020), 12), "wage": wage.ravel(),
+                       "total_staff": (1000 + 1000 * wage + 100 * np.cumsum(
+                           rng.gamma(4, 1, (12, 40)), axis=1)).ravel()})
+    table = build_table(df)
+    assert {"wage", "total_staff"} <= {v.key for v in table.variables}
 
 
 def test_a_clock_is_no_total():

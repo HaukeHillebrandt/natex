@@ -23,6 +23,7 @@ change where an outcome does, the table was probably filled in differently from 
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
@@ -62,7 +63,7 @@ from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
 from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
 from natex.sweep.season import Cycle, cycles_of, seasonal
-from natex.words import any_of, format_number
+from natex.words import any_of, format_number, value_text
 
 if TYPE_CHECKING:
     from natex.sweep.trial import Arms
@@ -530,6 +531,8 @@ def even_scales(table: ColumnTable, axis: str) -> ColumnTable:
     return replace(table, variables=variables, _along={}, _cycles={})
 
 
+ADDED_UP = {"cum", "cumul", "cumsum", "cumulative", "cumulated", "accumulated", "aggregate"}
+SUMS = {"total", "totals"}
 PERIODS = {1 / 365.25: "daily", 7 / 365.25: "weekly", 1 / 12: "monthly", 0.25: "quarterly",
            0.5: "half-yearly", 1.0: "yearly"}
 
@@ -575,6 +578,151 @@ def _read_totals(table: ColumnTable) -> None:
         table.notes.append(
             f"{v.key} never {'falls, so it adds something up' if rises else 'rises, so it is used up'}"
             f". It is examined by how much {'comes on top' if rises else 'goes'} in every period.")
+
+
+def _read_totals_of_units(df: pd.DataFrame, table: ColumnTable) -> None:
+    """The same for every unit of a panel: cases so far by country, capacity installed by firm.
+
+    Wages hardly ever fall in any state either, and a law lifts their level once but not their
+    yearly rise. So the name has to say that something is added up, or the names of the rows do.
+    Without such a word a total is what begins small and never falls in any of many units, and
+    "total" may be the sum of several kinds as well: it has to begin small too.
+    """
+    place = _place_in_panel(table)
+    if place is None:
+        return
+    order, unit, when = place
+    near = np.diff(unit) == 0
+    gap = np.diff(when)
+    if not near.any() or gap[near].min() <= 0:
+        return  # several rows for one unit and period
+    usual = float(np.median(gap[near]))
+    near &= np.abs(gap / usual - 1) < 0.5
+    first = np.r_[True, np.diff(unit) != 0]
+    last = np.r_[first[1:], True]
+    clock = next(v for v in table.of_kind("time") if v.source == table.panel.time)
+    every = next((w for size, w in PERIODS.items() if abs(usual / size - 1) < 0.1), "") if (
+        clock.transform == "date" or "year" in clock.key.lower()) else ""
+    told = "cumulat" in clock.source.lower() or any(  # "Cumulative through", "A100 cumulative to"
+        df[c].dropna().astype(str).str.contains("cumulat", case=False).mean() > 0.9
+        for c in df.columns if df[c].dtype.kind in "OTU")
+    for i, v in enumerate(table.variables):
+        words = set(re.findall("[a-z]+", v.key.lower()))
+        x = raw(v)[order]
+        step = np.where(near, np.diff(x), np.nan)
+        seen = step[np.isfinite(step)]
+        if v.kind != "numeric" or not v.outcome or seen.size < 20 or np.mean(seen != 0) < 0.2 or (
+                is_clock(seen)):
+            continue
+        named, falls = told or bool(words & ADDED_UP), int(np.sum(seen < 0))
+        if falls > 0.05 * named * seen.size:  # some totals are corrected later
+            continue
+        step[step < 0] = np.nan
+        if not named:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                small = np.nanmedian(x[first] / x[last]) < 0.25
+            if not small or not (words & SUMS or _carries_on(step, unit[1:])):
+                continue
+        values = np.full(table.n, np.nan)
+        values[order[1:]] = step
+        logs = _wants_log(step[np.isfinite(step)])
+        with np.errstate(divide="ignore"):
+            table.variables[i] = Variable(
+                f"{every} rise of {v.key}".strip(), v.source, "numeric",
+                np.log10(values) if logs else values, "log10" if logs else "identity",
+                aliases=[v.key, *v.aliases])
+        table.notes.append(
+            f"{v.key} adds something up in every {table.panel.unit}. It is examined by how much "
+            "comes on top in every period." + (
+                f" It falls in {falls} of {seen.size} periods, which no total does; they are left out."
+                if falls else ""))
+
+
+def _carries_on(step: np.ndarray, unit: np.ndarray, units: int = 5, steps: int = 60) -> bool:
+    """Whether many units show that each period adds to the last one: a high value is then not
+    followed by a small step, as it is in a level that grows with some noise."""
+    now, before = [], []
+    for u in np.unique(unit):
+        mine = step[(unit == u) & np.isfinite(step)]
+        if mine.size < 6 or not mine.any():
+            continue
+        left = mine - median_filter(mine, min(13, mine.size), mode="reflect")
+        left = left / (np.abs(left).mean() or 1.0)
+        now.append(left[1:])
+        before.append(left[:-1])
+    if len(now) < units or sum(map(len, now)) < steps:
+        return False
+    r = spearmanr(np.concatenate(now), np.concatenate(before)).statistic
+    return bool(r >= -0.27)  # a level has -0.46, a total -0.08
+
+
+def _place_in_panel(table: ColumnTable) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """The rows of a panel in the order of their units and periods, and both of every row."""
+    unit = table.units.get(table.panel.unit)
+    clock = next((v for v in table.of_kind("time") if v.source == table.panel.time), None)
+    if unit is None or clock is None:
+        return None
+    rows = np.flatnonzero((unit >= 0) & np.isfinite(clock.values))
+    order = rows[np.lexsort((clock.values[rows], unit[rows]))]
+    return (order, unit[order], clock.values[order]) if order.size else None
+
+
+def _even_scales_of_units(table: ColumnTable, share: float = 0.15) -> None:
+    """Amounts of a panel in logarithms where its units move alike by shares of their size, and in
+    units of the table where they move alike by those.
+
+    A wave doubles the cases in every country: 50 more in a small one, 5,000 in a large one.
+    Counted in cases each of them leaves the path of the others, in logarithms none does. The
+    better scale is the one that leaves less over once every unit and every period has a level of
+    its own, by the likelihood of Box and Cox (1964). It has to be clearly better, by ``share`` per
+    row, and matters little where the largest values are less than three times the smallest.
+    """
+    place = _place_in_panel(table)
+    if place is None:
+        return
+    order, unit, when = place
+    for i, v in enumerate(table.variables):
+        if v.kind != "numeric" or not v.outcome or v.law or v.top is not None or (
+                v.base is not None or v.source == table.panel.time):
+            continue
+        y = raw(v)[order]
+        ok = np.isfinite(y)
+        y, a, b = y[ok], unit[ok], when[ok]
+        none = y == 0
+        if y.size < 50 or y.min() < 0 or none.mean() > 0.1:
+            continue
+        least = float(y[~none].min()) / 2
+        y = np.where(none, least, y)
+        low, high = np.quantile(y, [0.02, 0.98])
+        better = _better_in_logs(y, a, b) if high > 3 * low else 0.0
+        if v.transform == "identity" and better > max(share, 10 / y.size):
+            values = np.full(table.n, np.nan)
+            values[order[ok]] = np.log10(y)
+            table.variables[i] = replace(v, values=values, transform="log10")
+            if none.any():
+                table.notes.append(
+                    f"{v.key} is compared in percent, since that is how much its "
+                    f"{table.panel.unit} groups move alike. There 0 counts as {value_text(least)}, half "
+                    "of the smallest other value.")
+        elif v.transform == "log10" and better < -max(share / 3, 10 / y.size):
+            table.variables[i] = replace(v, values=raw(v), transform="identity")
+
+
+def _better_in_logs(y: np.ndarray, unit: np.ndarray, when: np.ndarray, rounds: int = 30) -> float:
+    """By how much logarithms describe a row better than amounts do, as a difference of two
+    log-likelihoods: with a level for every unit and every period and even noise around them."""
+    groups = [np.unique(g, return_inverse=True)[1].ravel() for g in (unit, when)]
+    size = [np.bincount(g) for g in groups]
+    left = []
+    for z in (y / y.mean(), np.log(y)):
+        z = z - z.mean()
+        for _ in range(rounds):
+            for g, n in zip(groups, size, strict=True):
+                z = z - (np.bincount(g, z) / n)[g]
+        left.append(float(np.mean(z**2)))
+    if min(left) <= 1e-12:  # nothing is left in one of the scales: a formula
+        return 0.0 if max(left) <= 1e-12 else float(np.sign(left[0] - left[1]) * np.inf)
+    return 0.5 * np.log(left[0] / left[1]) + np.log(y.mean()) - float(np.log(y).mean())
 
 
 def is_clock(steps: np.ndarray) -> bool:
@@ -1086,6 +1234,10 @@ def build_table(
     _set_copies_aside(table, keep)
     if table.series is None:
         _read_amounts(table, numbers, keep)
+        if table.panel is not None:
+            if totals:
+                _read_totals_of_units(df, table)
+            _even_scales_of_units(table)
     elif totals:
         _read_totals(table)
         table = even_scales(table, table.series)
