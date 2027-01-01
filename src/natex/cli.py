@@ -2065,7 +2065,7 @@ def _discover_did(
     )
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(payload, indent=1))
-    p = f"named, not tested: {rand.note}" if rand.note else f"scan p={rand.p_value:.3f}"
+    p = f"named, not tested: {rand.note}" if rand.note else f"scan p={rand.p_value:.2g}"
     typer.echo(f"model={res.model}  max LLR={rand.observed_max_llr:.2f}  {p}")
     typer.echo(f"top subset: {top.subset_values}  t0={top.t0:g}  W={top.window:g}")
     typer.echo("; ".join(f"{name} check {did_check(checks, name)}"

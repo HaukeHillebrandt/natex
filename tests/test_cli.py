@@ -801,6 +801,19 @@ def test_discover_did_names_a_single_unit_without_a_p_value(tmp_path, capsys):
             assert "named, not tested: only one unit changed" in text
 
 
+def test_discover_did_prints_no_p_value_of_zero(tmp_path):
+    """Eight of twelve states get a law in the same year. Chance does that once in 1e42 times, and
+    the command said p=0.000."""
+    (state, year), csv = np.divmod(np.arange(240), 20), tmp_path / "laws.csv"
+    east = state < 8
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "side": np.where(east, "east", "west"),
+                  "year": 2000 + year, "law": (east & (year >= 10)) * 1}).to_csv(csv, index=False)
+    said = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "law", "--time", "year",
+        "--unit", "state", "--q", "19", "--seed", "0", "--out", str(tmp_path / "out")]).output
+    assert re.search(r"scan p=\d\.\d+e-\d\d", said), said
+
+
 def test_discover_did_says_which_columns_could_not_describe_the_group(tmp_path):
     pytest.importorskip("jinja2")
     rng, csv, out = np.random.default_rng(0), tmp_path / "stops.csv", tmp_path / "out"
