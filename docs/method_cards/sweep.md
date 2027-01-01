@@ -142,6 +142,16 @@ to compare. So another law is told as well if it shows while the wage of a state
 it shows nothing then, the report only names it next to the finding, and where both always came
 together it says that these data cannot tell the two apart.
 
+In 1,000 made-up panels of each of 17 kinds without an effect p ≤ .05 comes up in 3.5% to 5.5% and
+p ≤ .01 in 1.4% at most: years that carry on, a trend of its own for every state, eight states,
+steps that all come at one date, gaps, states that come late, a wage that rises a little every year
+once it has moved. The 95% interval holds the truth in 94% to 97% of them. One kind does worse: if
+the states that take steps are also the restless ones, the more so the larger their steps, it is
+8.4% and 1.8%, and the interval holds in 91%. An effect of half a standard deviation for every
+dollar has p ≤ .05 in 55% of 500 panels of 24 states over 15 years, ten of which take steps of 0.25
+to 2 dollars; in 37% where years carry on, in 26% where all steps come at one date, in 14% with
+eight states and in 11% where every state has a trend of its own.
+
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
 somebody added cities, and nothing happened to anyone. `natex.data.cells` recognises such a table
@@ -435,6 +445,8 @@ one, planted at a place the search is not told.
 | new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 100 | 97% | 0% | 97% | 97% |
 | new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
 | adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 78% | 93% | 92% |
+| tax in steps | 40 states change a tax in steps, −0.6 SD for every point | 60 | 178 | 100% | 93% | 100% | 100% |
+| capped benefit | a benefit of 40% of earlier pay stops rising at 2,400, +0.7 SD per 100 of it | 60 | 370 | 98% | 93% | 98% | 98% |
 | threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
 
 What follows from these numbers:
