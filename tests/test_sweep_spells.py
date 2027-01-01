@@ -84,6 +84,18 @@ def test_a_spell_is_found_with_both_of_its_ends():
     assert (t.n, t.n_left, t.n_right) == (800, 730, 70)
 
 
+def test_the_last_period_is_no_change_that_is_over():
+    """Nothing follows it. The search in all rows leaves it out, and so must the one in half of
+    them: it asked for the time after the end of the table."""
+    y, any_period = np.random.default_rng(0).normal(0, 1, 60), np.ones(60, dtype=bool)
+    y[30:33] += 4
+    for odd in (-1, 0):
+        z = y.copy()
+        z[odd] += 9
+        first, stop, sign = _scanner(60).locate(z, any_period)
+        assert (first, stop, sign) == (30, 33, 1.0)
+
+
 @pytest.mark.parametrize("part, ends", [
     ([0.5, 1, 1, 0.5], [(40, 43), (40, 44), (41, 43), (41, 44)]),  # nobody can tell which
     ([0.1, 1, 1, 1, 0.2], [(41, 44)]), ([0.9, 1, 0.8], [(40, 43)])])

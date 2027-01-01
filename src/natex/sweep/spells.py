@@ -710,9 +710,7 @@ class SpellScanner:
         if scaled is None:
             return untestable(SPELL, "constant outcome", int(s.n))
         y, more, center, spread = scaled
-        alone = None if noise is None else noise.alone & self._open[:-1] & self._open[1:]
-        if alone is not None and not alone.any():
-            alone = None  # no period can be judged by itself
+        alone = self._by_itself(None if noise is None else noise.alone)
         self._least = 0.0 if noise is None else LEAST_NOISE * float(
             (noise.variance * (s.root_w / spread) ** 2).sum())
         s._inside = None  # what the last outcome of this scanner had
@@ -755,6 +753,14 @@ class SpellScanner:
             gain = min(gain, 0.0)  # what two lasting changes do as well speaks against neither
         return replace(self._result(y, more, ground, pair, gain, p), lone=min(lone, gain))
 
+    def _by_itself(self, alone: np.ndarray | None) -> np.ndarray | None:
+        """The periods that may be a spell each: their rows tell their noise, and the table goes on
+        before and after them. None: there is none."""
+        if alone is None:
+            return None
+        alone = alone & self._open[:-1] & self._open[1:]
+        return alone if alone.any() else None
+
     def locate(self, ybar: np.ndarray, alone: np.ndarray | None = None
                ) -> tuple[int, int, float] | None:
         """(first position, first one after it, sign) of the best spell, without a p-value."""
@@ -763,7 +769,7 @@ class SpellScanner:
             return None
         self.scanner._inside, self._least = None, 0.0
         y = ((y - y.mean()) / np.ptp(y) * self.scanner.root_w)[:, None]
-        look = self._look(y, 0.0, alone)
+        look = self._look(y, 0.0, self._by_itself(alone))
         kind = min((k for k in ("spell", "single") if k in look.bic),
                    key=lambda k: look.best(k)[0])
         ground, pair = look.first(kind)
