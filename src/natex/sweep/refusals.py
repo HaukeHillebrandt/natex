@@ -171,8 +171,10 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
                           f"{AXIS} distinct values, and a second column", *_few_dates(table),
                           *unused[:3]))
     if named:
-        return f"{NOTHING} with {any_of(list(designs))}: " + "; ".join(
-            n.removeprefix(f"{NO_ANSWER} for ") for n in named)
+        said = [n.removeprefix(f"{NO_ANSWER} for ") for n in named]
+        return f"{NOTHING} with {any_of(list(designs))}: " + "; ".join(  # its name once is enough
+            why if who in why.partition(";")[0] else n
+            for n in said for who, _, why in [n.partition(": ")])
     needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
              no_design(d) for d in designs]
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
