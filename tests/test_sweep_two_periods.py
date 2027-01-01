@@ -139,7 +139,7 @@ def test_the_one_of_a_period_column_is_later_or_earlier(name, one):
     df = _houses()
     df[name] = (df.pop("year") == one).astype(int)
     lead = next(f for f in sweep(df, replicas=99, designs=["waves"]).findings if f.test.group == "near")
-    assert lead.headline == "A drop in price for near afterwards, compared with the others"
+    assert lead.headline == "A smaller rise in price for near afterwards than for the others"
     assert lead.effect.ci[0] < -14 < lead.effect.ci[1] and "is taken for" not in lead.assumption
 
 
@@ -153,3 +153,76 @@ def test_a_trait_with_a_word_of_time_in_its_name_is_no_period(name):
     jobs = [j for j in plan(build_table(df)) if j.design == "waves"]
     assert {j.running for j in jobs} == {"year = 1981"}
     assert name in next(j.targets for j in jobs if j.group == "near")
+
+
+def _surveys(seed, names=("public", "private"), share=(0.35, 0.65), changes=(2.5, 0.3), n=1000,
+             years=(2010, 2014)):
+    """Two surveys; the days absent change by another amount in every sector."""
+    g = np.random.default_rng(seed)
+    late, sector = np.repeat([0, 1], n // 2), g.choice(len(names), n, p=share)
+    df = pd.DataFrame({
+        "survey": np.array(years, dtype=object)[late], "sector": np.array(names)[sector],
+        "absent": np.round(8 + late * np.array(changes)[sector] + g.normal(0, 2, n), 1),
+        "age": g.integers(20, 64, n)})
+    return df.infer_objects().sample(frac=1, random_state=seed).reset_index(drop=True)
+
+
+@pytest.mark.parametrize("changes, headline", [
+    ((2.5, 0.3), "A jump in absent for public"), ((-0.2, 2.5), "A jump in absent for private"),
+    ((-2.5, -0.3), "A drop in absent for public"), ((2.5, -0.5), "A jump in absent for public")])
+@pytest.mark.parametrize("seed", range(2))
+def test_public_against_private_is_told_once_and_for_who_changed(changes, headline, seed):
+    df = _surveys(seed, changes=changes)
+    jobs = [j for j in plan(build_table(df)) if j.design == "waves"]
+    assert len(jobs) == 1 and len({j.group for j in jobs}) == 1
+    out = sweep(df.rename(columns={"survey": "survey_year"}), replicas=99, designs=["waves"],
+                rng=np.random.default_rng(seed))
+    found = [f.headline for f in out.findings if f.test.clear]
+    assert found == [f"{headline} in 2014, compared with the others"]
+
+
+def test_whoever_names_a_group_gets_the_answer_for_that_group():
+    df = _surveys(0).rename(columns={"survey": "survey_year"})
+    out = sweep(df, replicas=99, designs=["waves"], groups=["sector = private"])
+    assert set(out.tests["group"]) == {"sector = private"}
+    assert [f.headline for f in out.findings] == [
+        "No rise in absent for private in 2014, unlike for the others"]
+
+
+@pytest.mark.parametrize("changes, headline", [
+    ((0.0, 3.0, 3.0), "No rise in absent for public in 2014, unlike for the others"),
+    ((3.0, 9.0, 9.0), "A smaller rise in absent for public in 2014 than for the others"),
+    ((-2.0, -6.0, -6.0), "A smaller drop in absent for public in 2014 than for the others"),
+    ((0.0, -3.0, -3.0), "No drop in absent for public in 2014, unlike for the others"),
+    ((3.0, 0.5, 0.5), "A jump in absent for public in 2014, compared with the others")])
+def test_a_group_that_did_not_move_has_no_jump(changes, headline):
+    """The others rose, and the headline said that there was a drop."""
+    df = _surveys(1, ("public", "private", "charity"), (0.4, 0.3, 0.3), changes, 1500)
+    out = sweep(df.rename(columns={"survey": "survey_year"}), replicas=99, designs=["waves"],
+                groups=["sector = public"])
+    assert [f.headline for f in out.findings] == [headline]
+
+
+@pytest.mark.parametrize("years, when", [
+    (("1992-02-15", "1992-11-15"), "in Nov 1992"), (("1992-02", "1992-11"), "in Nov 1992"),
+    (("1992-11-02", "1992-11-23"), "on 23 Nov 1992"), (("15/02/1992", "23/11/1993"), "in Nov 1993")])
+@pytest.mark.parametrize("stamps", [False, True])
+def test_two_dates_are_two_periods_like_two_years(years, when, stamps):
+    df = _surveys(2, years=years)
+    if stamps:
+        df["survey"] = pd.to_datetime(df["survey"], dayfirst="/" in years[0])
+    table = build_table(df)
+    assert table.of_kind("time") == [] and "survey" not in table.skipped
+    assert {j.design for j in plan(table)} >= {"waves"}
+    out = sweep(df, replicas=99, designs=["waves"])
+    assert [f.headline for f in out.findings] == [
+        f"A jump in absent for public {when}, compared with the others"]
+
+
+def test_two_dates_next_to_a_calendar_stay_dates():
+    """The day of a visit is the time here, and the version of the form has two dates."""
+    g = np.random.default_rng(0)
+    df = _surveys(3, years=("2020-02-15", "2020-11-15"))
+    df["visit"] = pd.Timestamp("2020-01-01") + pd.to_timedelta(g.integers(0, 600, len(df)), "D")
+    table = build_table(df)
+    assert {v.key for v in table.of_kind("time")} == {"survey", "visit"}

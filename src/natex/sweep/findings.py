@@ -1953,10 +1953,15 @@ def _is_time(table: ColumnTable, late: Variable) -> bool:
         late.key != late.source or bool(named) or table.pairs is None)
 
 
+_DAY = re.compile(r"(\d\d? )?[A-Z][a-z]{2} \d{4}")  # Nov 1992, 15 Nov 1992
+
+
 def _later(late: Variable, timed: bool = True) -> str:
-    """The second of two periods in words: "in 1981", "in wave 2", "afterwards". Of two settings:
+    """The second of two periods in words: "in 1981", "in Nov 1992", "afterwards". Of two settings:
     "where examples = yes". Of what may be either: "afterwards (after = yes)"."""
     level = late.key.partition(" = ")[2]
+    if timed and _DAY.fullmatch(level):
+        return f"{'on' if level[0].isdigit() else 'in'} {level}"
     if timed and level[:1].isdigit():
         year = name_words(late.source) & {"year", "yr"}
         return f"in {level}" if year else f"in {late.source} {level}"
@@ -1986,6 +1991,18 @@ def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
     return _verdict("other variables", ratio, ratio > 0.4,
                     f"remains when {k} other variables are held fixed",
                     f"mostly gone when {k} other variables are held fixed", "")
+
+
+def _who_moved(means: np.ndarray, jump: str, there: str) -> str:
+    """The headline for two groups, before and after. A group that stays as it was, or moves the
+    other way, has no drop because the others rise."""
+    rest, own = means[:, 1] - means[:, 0]
+    if not np.isfinite(own - rest) or own * (own - rest) >= 0.25 * (own - rest) ** 2:
+        return f"A {jump} {there}, compared with the others"
+    others = "rise" if rest > 0 else "drop"
+    if own * rest >= 0.25 * (own - rest) ** 2:
+        return f"A smaller {others} {there} than for the others"
+    return f"No {others} {there}, unlike for the others"
 
 
 def _waves(table: ColumnTable, t: Test) -> Finding:
@@ -2028,10 +2045,10 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))
     told, when = _told(v, eff), _later(late, timed)
     seen = f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {told.right}"
-    there = f"in {_the(v, rows_are)} for {who(g)} {when}, compared with the others"
+    there = f"in {_the(v, rows_are)} for {who(g)} {when}"
     return Finding(
         t, eff, checks, grade_of(checks, comparison=False),
-        _title(t, f"A {_jump(eff, told)} {there}", f"jump {there}"),
+        _title(t, _who_moved(m, _jump(eff, told), there), f"jump {there}, compared with the others"),
         _answer(t, eff, told, f"{seen} instead of {told.the_left} that the change among the "
                 f"others implies{told.both}.",
                 f"{seen}, and the change among the others implies {told.left}", "jump"),

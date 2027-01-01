@@ -922,6 +922,21 @@ def _read_cells(df: pd.DataFrame, table: ColumnTable) -> pd.DataFrame:
     return df
 
 
+def _before_and_after(table: ColumnTable) -> None:
+    """Two surveys are two periods, whether their years are given or their dates."""
+    clocks = table.of_kind("time")
+    days = [np.unique(v.values[np.isfinite(v.values)]) for v in clocks]
+    if any(d.size > 2 for d in days):
+        return
+    for v, (first, last) in [(v, d) for v, d in zip(clocks, days, strict=True) if d.size == 2]:
+        said = v.show(first), v.show(last)
+        if said[0] == said[1]:  # of one month
+            said = tuple(f"{d.day} {d:%b %Y}" for d in map(decimal_year_to_date, (first, last)))
+        v.values = np.where(np.isfinite(v.values), (v.values == last).astype(float), np.nan)
+        v.key, v.other = f"{v.source} = {said[1]}", said[0]
+        v.kind, v.transform, v.after = "binary", "flag", True
+
+
 def _mark_total(table: ColumnTable, column: str, names: pd.Series, others: np.ndarray,
                 measures: list[np.ndarray], total: np.ndarray) -> bool:
     """Is one of the ``names`` the sum or the average of the others? Then its rows are marked in
@@ -1334,6 +1349,7 @@ def build_table(
         table.categories.pop(date, None)
         table.skipped[date] = f"the date at which something starts, read as {name}"
     _one_clock(table)
+    _before_and_after(table)
     take_apart(table, support, _measured)
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():

@@ -690,6 +690,14 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
     return list({(a.key, g.key): (a, g) for a, g in out}.values())
 
 
+def _the_other(table: ColumnTable, g: Variable) -> Variable | None:
+    """The second of two values of a column, as "private" next to "public"."""
+    rest = [v for v in table.of_kind("binary")
+            if v.source == g.source and v.key != g.key and v.transform == g.transform == "level"]
+    return rest[0] if len(rest) == 1 and np.array_equal(
+        rest[0].values, 1 - g.values, equal_nan=True) else None
+
+
 # the same question along a measured variable and along time
 ON_A_MAP = {"lat", "latitude", "lon", "lng", "longitude", "easting", "northing"}  # towns pile up
 A_RANK = {"rank", "ranks", "ranking"}  # everybody has a place: who is missing says how rows were chosen
@@ -821,14 +829,19 @@ def plan(
                          and (targets is not None or v.outcome and not _tells_time(v)))
             if keys and (wanted is None or "trial" in wanted):
                 jobs.append(Job("trial", arms.on.key, keys, unit=arms.whole))
+        halves: set[str] = set()  # public against private is private against public
         for late, g in _waves(table, rel):
+            if groups is None and g.key in halves:
+                continue
+            if (other := _the_other(table, g)) is not None:
+                halves.add(other.key)
             if groups is None or g in flags:
                 keys = tuple(v.key for v in goal if v.key not in declared
                              and (targets is not None or v.outcome and not _tells_time(v))
                              and v.source not in (late.source, g.source)
                              and not rel.linked(v.key, g.key))
                 if keys and (wanted is None or "waves" in wanted):
-                    jobs.append(Job("waves", late.key, keys, group=g.key))
+                    jobs.append(Job("waves", late.key, keys, group=g.key, named=groups is not None))
     for r in (*axes, *short):
         timed = r.kind == "time"
         named = set() if groups is None else {v.key for v in flags}
@@ -1618,8 +1631,11 @@ def _waves_test(table, job, key) -> Test:
     late, group = table[job.running], table[job.group]
     e = two_periods(table[key].values, late.values, group.values, table.pairs,
                     table.made_of(group, late))
-    nan = float("nan")
-    return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
+    nan, other = float("nan"), None if job.named else _the_other(table, group)
+    rest, own = np.abs(e.means[:, 1] - e.means[:, 0])
+    if other is not None and rest > own:  # the answer is the same, and is told for who changed
+        group = other
+    return Test("waves", job.running, key, "jump", group.key, None, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
                 int(e.counts[:, 1].sum()), job.label, e.reason, rows=int(e.counts.sum()))
 
