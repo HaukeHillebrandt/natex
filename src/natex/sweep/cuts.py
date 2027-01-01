@@ -446,9 +446,10 @@ def corner_tests(table: ColumnTable, job, rng: np.random.Generator, replicas: in
                            group=cut(rows, z.key, sign, limit).key)
             (_, _, y, ready), = _series(rows, some, LOOK_BINS)
             t = _scan(y, ready, rng, min(short, replicas), ("jump",))["jump"]
-            if np.isfinite(t.p_value):
-                seen.append((t, g, rows, some))
-            if not t.p_value <= enough:
+            if not np.isfinite(t.p_value):
+                continue  # too few rows with the rarer value
+            seen.append((t, g, rows, some))
+            if t.p_value > enough:
                 break  # what the clearest group does not show, the others do not show either
         if seen:  # the clearest one is searched closely, and pays for all of them
             best, group, rows, some = min(seen, key=lambda s: s[0].p_value)

@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from natex import sweep
+from natex.sweep.breaks import untestable
 from natex.sweep.columns import build_table
 from natex.sweep.cuts import (
     Cut,
@@ -279,6 +280,20 @@ def test_the_question_pays_for_every_group_that_was_looked_at():
     alone = next(q for q in run_job(table, job, np.random.default_rng(0), replicas=199)
                  if q.kind == "jump")
     assert alone.cutoff == 65 and t.p_value > 10 * alone.p_value
+
+
+def test_a_group_that_cannot_answer_does_not_end_the_search(monkeypatch):
+    designs, asked = sys.modules["natex.sweep.designs"], []
+    scan = designs._scan
+
+    def scans(y, *more):
+        asked.append(y.size)
+        return scan(y, *more) if len(asked) > 1 else {
+            "jump": untestable("jump", "only 11 rows with the rarer value", y.size)}
+
+    monkeypatch.setattr(designs, "_scan", scans)
+    t = _corner(_people())
+    assert t.p_value <= 0.01 and t.moved[:2] == ("income", "<=")
 
 
 def test_no_group_breaks_where_nothing_happens():
