@@ -7,6 +7,7 @@ rows are between which the change lies.
 
 from __future__ import annotations
 
+from dataclasses import replace
 
 import numpy as np
 
@@ -17,14 +18,18 @@ from natex.sweep.designs import Test, part_of
 from natex.sweep.findings import (
     Finding,
     _told,
+    _where,
     name_of,
     who,
 )
+from natex.sweep.nearest import LONGEST, steps_of
 from natex.words import capitalized
 
 SPANS = ((1 / 12, "month"), (0.25, "3 months"), (1.0, "12 months"))  # along a calendar
 ENOUGH = 10  # rows on each side of a date that a count needs
 NEAREST_ROWS = 20  # where there is no calendar
+FAR = 4.0  # times the usual distance between two rows: nobody knows what happened in between
+MONTHS = 45 / 365  # and no shorter than that: the name of one month says enough then
 TOLD = ("its", "rd", "within", "did")  # designs with rows before and after, or below and above
 
 
@@ -47,6 +52,62 @@ def _with(v: Variable, rows: str, yes: bool = True) -> str:
     if v.transform == "reported":
         return f"{rows} that {'' if yes else 'do not '}report {v.source}"
     return f"{rows} {'with' if yes else 'without'} {v.key}"
+
+
+def in_between(table: ColumnTable, f: Finding) -> None:
+    """Where no row lies for long, or where everything hangs on the rows of one day, nobody knows
+    the date: then both ends are named between which the change lies."""
+    t, r, rows = f.test, table[f.test.running], table.rows_are
+    if t.kind != "jump" or t.design not in ("its", "did") or t.label is not None or (
+            "climb" in f.evidence or r.kind != "time" or tells_age(r.key)):
+        return
+    x, _ = _rows(table, t)
+    before, after = x[x < t.cutoff], x[x >= t.cutoff]
+    if min(before.size, after.size) < LAST:
+        return
+    first, last, usual = before.max(), after.min(), np.median(np.diff(np.unique(x)))
+    whose = "" if t.group is None else f" for {who(table[t.group])}"
+    if last - first > max(FAR * usual, MONTHS if r.transform == "date" else 0.0):
+        why = (f"No {rows.removesuffix('s')}{whose} lies between {r.place(first)} and "
+               f"{r.place(last)}: the change may have come at any time in between.")
+    else:
+        moved = _without_a_day(table, f)
+        if moved is None:
+            return
+        first, last, days = moved
+        day = " to ".join(dict.fromkeys(map(r.place, days)))
+        why = (f"The date hangs on the {rows} of {day}: without them the change lies between "
+               f"{r.place(first)} and {r.place(last)}.")
+        first, last = min(first, *days), max(last, *days)
+    if (x_ := r.show(first)) == (y_ := r.show(last)):
+        return
+    f.evidence["between"] = (float(first), float(last))
+    f.headline = f.headline.replace(_where(r, t), f"between {x_} and {y_}", 1)
+    f.sentence += f" {why}"
+
+
+def _without_a_day(table: ColumnTable, f: Finding) -> tuple | None:
+    """(last place before, first place after, (first, last place left out)), if the change lies
+    elsewhere as soon as the day right after it, or right before it, is left out. Many days are
+    compared as averages of a few. Not in a series: there every value is a day of its own."""
+    s, c = steps_of(table, f, f.test), f.test.cutoff
+    if s is None or s.weight.max() <= 1:
+        return None
+    j, u = int(np.searchsorted(s.start, c - 1e-9)), s.center - c
+    # how much worse the line of the time before describes each value than that of the time after
+    off = [s.y - level - slope * u for level, slope in s.lines]
+    worse = s.weight * (off[0] ** 2 - off[1] ** 2)
+    for out, same in ((j, j), (j - 1, j - 1)):
+        keep = np.arange(s.y.size) != out
+        q = replace(s, **{k: getattr(s, k)[keep] for k in ("start", "end", "center", "y", "weight")})
+        near = range(max(1, same - LONGEST), min(q.y.size, same + LONGEST + 1))
+        fits = {b: float(worse[keep][:b].sum()) for b in near}
+        b, (lo, hi) = min(fits, key=fits.get), f.test.cutoff_ci
+        # a place inside the interval of the date is no news: the noise may move it that far
+        if b > same and out == j and q.end[b - 1] >= hi - 1e-9 or (
+                b < same and out == j - 1 and q.start[b] <= lo + 1e-9):
+            return float(q.end[b - 1]), float(q.start[b]), (float(s.start[out]), float(s.end[out]))
+    return None
 
 
 def _one_sided(t: Test, x: np.ndarray, yes: np.ndarray, left: np.ndarray, right: np.ndarray
@@ -107,8 +168,12 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
         return
     here = x[(right if exact[0] else left) & yes]
     what, which = _with(v, rows, only), "first" if exact[0] else "last"
-    day = r.place(float(here.min() if exact[0] else here.max()))
-    named = f"the {which} {what}{whose} are from {day}"
+    if "between" in f.evidence:
+        x_, y_ = map(r.show, f.evidence["between"])
+        named = f"the {which} {what}{whose} come between {x_} and {y_}"
+    else:
+        day = r.place(float(here.min() if exact[0] else here.max()))
+        named = f"the {which} {what}{whose} are from {day}"
     size = _told(f.evidence["values"], f.effect)
     f.headline, rest = capitalized(named), f.sentence.partition(f"{size.both}.")[2]
     f.sentence = f"{capitalized(named)}: {counts}."

@@ -1070,8 +1070,10 @@ def examine(
         test = found.test
     if test.clear and test.design in ("its", "did"):
         _same_number(table, found, rng.spawn(1)[0])
-    from natex.sweep.beside import in_counts
+    from natex.sweep.beside import in_between, in_counts
 
+    if test.clear:
+        in_between(table, found)
     in_counts(table, found)
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, test)

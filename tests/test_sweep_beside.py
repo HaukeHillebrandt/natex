@@ -109,6 +109,45 @@ def test_the_group_is_counted_and_not_the_others():
     assert "Compared with all other rows, the share of rows with sure is" in f.sentence
 
 
+def test_without_a_row_for_half_a_year_both_ends_are_named():
+    """"In Apr 2026" was only the first row after 170 days without any."""
+    rng = np.random.default_rng(1)
+    day = np.sort(rng.integers(0, 3000, 300))
+    day += 180 * (day >= 1500)
+    df = pd.DataFrame({"date": _dates(day),
+                       "price": (50 + 20 * (day > 1600) + rng.normal(0, 6, 300)).round(1)})
+    f = _found(df, "its", "price")
+    last, first = df.date[day < 1600].max(), df.date[day > 1600].min()
+    assert f.headline == "A jump in price between Feb 2018 and Aug 2018"
+    assert f"No row lies between {last} and {first}: the change may have come at any time in " \
+           "between." in f.sentence
+    f = _found(df.assign(open=np.where(day < 1600, "no", rng.choice(["yes", "no"], 300))),
+               "its", "open")
+    assert f.headline == "The first rows with open come between Feb 2018 and Aug 2018"
+
+
+def test_a_date_that_hangs_on_the_rows_of_one_day():
+    """30 Nov 2022 was the date of four rows of one model. Without them the step lies in Feb 2023."""
+    rng = np.random.default_rng(1)
+    day = np.sort(rng.integers(0, 2000, 400))
+    day = day[(day < 1000) | (day >= 1080)]
+    told = np.where(day >= 1080, rng.random(day.size) < 0.9, False)
+    df = pd.DataFrame({"date": _dates(np.r_[day, [1000] * 6, 1020, 1040, 1060]),
+                       "told": np.where(np.r_[told, [True] * 6, [False] * 3], "yes", "no")})
+    f = _found(df, "its", "told")
+    assert f.headline == "The first rows with told come between Sep 2016 and Dec 2016"
+    assert "The date hangs on the rows of 2016-09-27: without them the change lies " in f.sentence
+
+
+def test_a_jump_among_rows_of_every_day_has_one_date():
+    rng = np.random.default_rng(0)
+    day = np.sort(rng.integers(0, 1000, 500))
+    df = pd.DataFrame({"date": _dates(day),
+                       "score": (10 + 6 * (day >= 500) + rng.normal(0, 2, 500)).round(1)})
+    f = _found(df, "its", "score")
+    assert f.headline.startswith("A jump in score on 2015-05-1") and "between" not in f.sentence
+
+
 def test_no_level_of_a_share_lies_outside_of_what_can_be():
     from natex.sweep.columns import Variable
     from natex.sweep.findings import Effect, _told
