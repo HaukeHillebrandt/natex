@@ -172,6 +172,12 @@ def why_left_out(
                          "the values name single rows or tell the time") for c in columns}
 
 
+def told_again(dataset: Dataset) -> dict[str, str]:
+    """The covariates that only tell the treatment or the outcome once more -> how."""
+    return {c: why if why.startswith(("it is", "the ")) else f"it is {why}"
+            for c, why in dataset.repeats.items() if made_from(c, dataset.df.columns) is None}
+
+
 def left_out_notes(left_out: dict[str, str]) -> list[str]:
     """A sentence for every reason of :func:`why_left_out`."""
     return [f"not used to describe the group, because {why}: "
@@ -207,8 +213,8 @@ def build_panel(
         else:
             period = only_dates(dataset.df, spec.time, columns)
             dims = [c for c in columns if c not in period]
-        left_out = why_left_out(dataset.df, [c for c in columns if c not in dims], spec.time,
-                                spec.unit)
+        left_out = told_again(dataset) | why_left_out(
+            dataset.df, [c for c in columns if c not in dims], spec.time, spec.unit)
         dims += [spec.unit] * (spec.unit is not None)
     missing = [c for c in dims if c not in dataset.df.columns]
     if missing:

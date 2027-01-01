@@ -30,7 +30,7 @@ from natex.data.levels import in_other_words, made_from, other_values
 from natex.data.spec import Dataset, DatasetSpec, group_columns
 from natex.did.controls import gess_control
 from natex.did.effects import did_effect, placebo_dimension_tests, tau_randomization_test
-from natex.did.panel import build_panel, fixed_attributes, why_left_out
+from natex.did.panel import build_panel, fixed_attributes, told_again, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
 from natex.estimate.held import as_numbers
 from natex.intake.plans import DesignCandidate, SearchPlan
@@ -557,7 +557,9 @@ def _did_columns(
 ) -> tuple[list[str], dict[str, str]]:
     """The columns that can describe the group of a did configuration, and why others cannot."""
     df, reserved = data.df_input, {c.treatment, c.outcome} | known_outcomes - {c.time, c.unit}
+    why = {}
     if _is_bound(c, data.spec):
+        why = told_again(data)
         columns = kept = [col for col in data.spec.covariates
                           if col not in known_outcomes - {c.time, c.unit, c.outcome}]
     else:
@@ -565,8 +567,8 @@ def _did_columns(
         kept = group_columns(df, columns, c.time, c.unit)
     if c.unit is not None:
         kept = fixed_attributes(df, c.unit, kept)
-    return kept, why_left_out(df, [col for col in columns if col not in {*kept, c.time, c.unit}],
-                              c.time, c.unit)
+    return kept, why | why_left_out(
+        df, [col for col in columns if col not in {*kept, c.time, c.unit}], c.time, c.unit)
 
 
 def best_dataset(data: Dataset, report: DiscoverReport) -> Dataset:

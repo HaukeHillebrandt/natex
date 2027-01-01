@@ -1940,7 +1940,7 @@ def _discover_did(
         degree = 0 if ds.treatment_is_binary else 1
     panel = build_panel(ds, bins=bins)
     if not covariates:  # the file has columns that never became covariates
-        used = {*ds.spec.covariates, treatment, outcome, time, unit}
+        used = {*ds.spec.covariates, *panel.left_out, treatment, outcome, time, unit}
         panel.left_out |= why_left_out(
             ds.df_input, [c for c in ds.df_input if c not in used], time, unit)
     # Issue #10: audit-19 Bernoulli auto-matching conflicts with single_delta's

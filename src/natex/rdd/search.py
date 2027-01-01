@@ -10,10 +10,10 @@ all rows, a smooth background of data-driven flexibility, tied values kept toget
 :func:`search_across` for several running variables is LoRD3 itself, because only
 neighbourhoods find boundaries that are oblique, curved or merely local. Neighbourhoods
 come in sizes k, 2k, 4k, ... so that power grows with the table; inside each one a step
-in many directions competes with a local quadratic surface, after a flexible background
-has been taken out of the whole table. The statistic is the paper's log-likelihood ratio
-in its Gaussian form, and the maximum over centres, sizes and directions is calibrated
-in the same replicas.
+in many directions competes with a local surface (squares, products and cubes), after a
+flexible background has been taken out of the whole table. The statistic is the paper's
+log-likelihood ratio in its Gaussian form, and the maximum over centres, sizes and
+directions is calibrated in the same replicas.
 
 Neither function is given the outcome. Every test, also the unsuccessful ones, is
 returned, so that the caller can correct over all configurations.

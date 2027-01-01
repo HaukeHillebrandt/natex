@@ -127,6 +127,20 @@ def test_a_column_that_only_tells_the_date_names_no_group():
     assert build_panel(Dataset(df.assign(year=np.arange(24)), spec)).dim_names == columns
 
 
+def test_the_treatment_in_other_words_is_left_out_with_that_reason():
+    """People without units: "arm" neither names single rows nor tells the time."""
+    year, arm = np.repeat([2000, 2001, 2002, 2003], 9), np.arange(36) % 3
+    df = pd.DataFrame({"year": year, "town": list("aabbccaab") * 4} | {
+        f"drug_{name}": (arm == i) * 1 for i, name in enumerate("abc")})
+    df["label"] = np.where(arm == 0, "drug a", "no drug a")
+    spec = DatasetSpec(treatment="drug_a", outcome=None, forcing=[], time="year",
+                       covariates=["town", "drug_b", "drug_c", "label"])
+    panel = build_panel(Dataset(df, spec))
+    another = "it is another answer to the same question as drug_a (no row has both)"
+    assert panel.dim_names == ["town"] and panel.left_out == {
+        "drug_b": another, "drug_c": another, "label": "it is drug_a in other words"}
+
+
 def test_build_panel_binary_column_not_quantile_split():
     panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
     j = panel.dim_names.index("flag")
