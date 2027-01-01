@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import csv
 import gzip
+import re
 import statistics
 import warnings
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import partial
 from pathlib import Path
 
@@ -39,11 +40,16 @@ def _head(path: Path) -> bytes:
         return f.read(HEAD)
 
 
-def _reads(cell: str) -> bool:
-    """Is this a number or a date? "2019 sales" is a name."""
-    cell = pd.Series([cell])
-    return parse_dates(cell) is not None or (
-        parse_numbers(cell) is not None and not cell.str.contains(r"[^\W\d_]{3}").any())
+def _letters(cell: str) -> str:
+    return re.sub(r"[\W\d_]", "", cell)
+
+
+def _reads(cell: str, units: Collection[str] = ()) -> bool:
+    """Is this a number or a date? "2019 sales" is a name, but not in a column where sales are among
+    the ``units``, which are the letters behind the other numbers."""
+    s, unit = pd.Series([cell]), _letters(cell)
+    return parse_dates(s) is not None or (
+        parse_numbers(s) is not None and (len(unit) < 3 or unit in units))
 
 
 def _with_numbers(rows: list[list[str]], size: int) -> list[int]:
@@ -68,9 +74,11 @@ def _below_titles(rows: list[list[str]], size: int, prose: list[bool]) -> int:
     alone = [n == 1 and bool(r[0].strip()) for r, n in zip(rows, filled, strict=True)]
     told = _with_numbers(rows, size)
 
+    units = {c: {_letters(r[c]) for r in rows[len(rows) // 2:] if len(r) >= size} for c in told}
+
     def numbers(i: int) -> list[bool]:
-        cells = [rows[i][c] for c in told] if len(rows[i]) >= size else []
-        return [_reads(cell) for cell in cells if not no_value(cell)]
+        cells = [(rows[i][c], units[c]) for c in told] if len(rows[i]) >= size else []
+        return [_reads(*cell) for cell in cells if not no_value(cell[0])]
 
     def names(i: int) -> bool:
         words = {(c, cell) for c, cell in enumerate(rows[i]) if c in told}
