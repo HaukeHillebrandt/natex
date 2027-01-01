@@ -37,7 +37,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import date_in, decimal_comma, plain_columns, read_value, spelled_out
+from natex.data.parse import (
+    date_in,
+    decimal_comma,
+    plain_columns,
+    read_value,
+    spelled_out,
+    without_codes,
+)
 from natex.data.records import nobody_knows
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
@@ -985,9 +992,10 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
-    turned = None
+    turned, read = None, []
     if not isinstance(df, ColumnTable):
-        df = plain_columns(df)
+        df, read = without_codes(plain_columns(df))
+        read = [*df.attrs.get("notes", []), *read]  # the first ones are from the reader of the file
         df, turned = longer(df) if units is None else (stacked(df, units), None)
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(
@@ -995,7 +1003,6 @@ def sweep(
         keep=[*(running or ()), *(targets or ()), *(groups or ()), *assigned])
     lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
-    read = list(getattr(df, "attrs", {}).get("notes", []))  # what the reader of the file has to say
     known = _cutoffs(df, table, at, read)
     running, targets = (_keys(table, names, None if df is table else df)
                         for names in (running, targets))

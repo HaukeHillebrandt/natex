@@ -20,6 +20,7 @@ from natex.data.parse import (
     read_value,
     spelled_out,
     typed_frame,
+    without_codes,
 )
 from natex.data.spec import Dataset, DatasetSpec
 from natex.intake.analyst import IntakeReport, study
@@ -130,6 +131,53 @@ def test_a_named_date_is_read_as_its_column_is(form, name, day):
     assert group.limit == at[0][1] and group.key == f"sold < {day}"
     assert _spelled_out(df, {"sold": name, "price": 1.231}) == {
         "sold": [name if day == "2016-10-01" or name == day else day], "price": [1.231]}
+
+
+def _poll(n=400, **more):
+    """Six questions with the answers 1 and 2, six with 0 and 1, and -1 from a few people each."""
+    r = np.random.default_rng(4)
+    df = pd.DataFrame({"age": r.integers(18, 90, n)} | {
+        f"q{i}": r.integers(i % 2, i % 2 + 2, n) for i in range(12)})
+    for i in range(12):
+        df.loc[r.choice(n, 1 + i % 5, replace=False), f"q{i}"] = -1
+    return df.assign(**more)
+
+
+def test_a_code_in_many_columns_is_no_answer_in_all_of_them():
+    """-1 in 75 questions of one poll was a number: yes/no questions had three answers."""
+    df = _poll(week=np.arange(400) % 12 - 1, naics=np.where(np.arange(400) % 90, 111010, -1))
+    out, read_as = typed_frame(df)
+    for c in [f"q{i}" for i in range(12)]:
+        assert set(out[c].dropna()) == {0.0, 1.0} and (out[c].isna() == (df[c] == -1)).all(), c
+    assert out["week"].min() == -1 and out["naics"].isna().sum() == 5
+    assert read_as["'-1' in q0, q1, q2 or 10 more"] == "missing"
+    table = build_table(df)
+    assert [v.kind for v in table.variables if v.source[0] == "q"] == ["binary"] * 12
+    assert table.notes[0].startswith("read as no answer: -1 in 13 columns (q0, q1, q2 or 10 more)")
+    few, _ = typed_frame(df[["age", "q0", "q1", "q2", "q3"]])  # four columns prove nothing
+    assert few["q0"].min() == -1
+    far = _poll().replace(-1, 1)
+    for i in range(1, 12, 2):  # one or two people each
+        far.loc[[i, 5 * i], f"q{i}"] = 99
+    out, _ = typed_frame(far)
+    assert all(set(out[f"q{i}"].dropna()) == {0.0, 1.0} for i in range(12))
+
+
+def test_votes_scales_and_changes_keep_their_minus_one():
+    r = np.random.default_rng(5)
+
+    def table(values, p, **more):
+        return pd.DataFrame({f"c{i}": r.choice(values, 500, p=p) for i in range(12)}).assign(**more)
+
+    for df in (table([-1, 0, 1], [0.03, 0.17, 0.8]), table([-1, 1], [0.04, 0.96]),
+               table([-2, -1, 0, 1, 2], [0.01, 0.04, 0.3, 0.35, 0.3]),
+               table([-2, -1, 1, 2], [0.01, 0.04, 0.5, 0.45]),
+               table([-1, 0, 1, 2, 3], [0.06, 0.6, 0.2, 0.1, 0.04]),
+               table([-1, 1, 2, 3], [0.3, 0.3, 0.3, 0.1]),
+               table([-1, 0, 1], [0.03, 0.17, 0.8], a=r.choice([-1, 1, 2], 500, p=[0.01, 0.5, 0.49]),
+                     b=r.choice([-1, 1, 2], 500, p=[0.01, 0.5, 0.49]))):
+        kept, notes = without_codes(df)
+        assert kept is df and notes == []
 
 
 @pytest.mark.parametrize("name, cells, at, after", [

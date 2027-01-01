@@ -973,6 +973,54 @@ def _below_zero(codes: np.ndarray, often: np.ndarray, v: np.ndarray, count: np.n
     return codes[-1] >= 3 * v[-1] and codes.size < codes[-1] and often[-1] >= max(5, often[0])
 
 
+def _codes_alone(name: str, x: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Numbers that could mean "no answer" in this column, and whether others are missing between
+    them and the answers: one of -1 to -9 or -99 as the only number below 0, or 97 to 99 (997 ...)
+    far above all others. Week -1 and week 99 are weeks."""
+    x, none = x[np.isfinite(x)], (np.zeros(0), False)
+    under = x[x < 0]
+    if under.size and under.min() == (u := under.max()):
+        codes = np.array([u]) if u in range(-9, 0) or -u in _NO_ANSWER else none[0]
+    elif x.size and not under.size and x.max() > 90:
+        codes = np.unique(x[(x > 90) & np.isin(x, _NO_ANSWER)])
+    else:
+        return none
+    v = np.unique(x[~np.isin(x, codes)]) if codes.size else none[0]
+    if v.size == 0 or v[0] < 100 and _time_words(name) is not None:
+        return none
+    if codes[0] > 0:
+        return (codes, True) if codes[0] - v[-1] >= 3 * np.ptp(v) else none
+    return codes, v.size > 1 and v[0] - codes[0] >= 2 * np.diff(v).min()
+
+
+def without_codes(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """The table without the numbers that mean "no answer" in many of its columns, and a note.
+
+    Beside 0 and 1 a rare -1 may be a vote against. One column cannot tell (:func:`_no_answer`),
+    but the table can. -1 has to be the only number below 0 in five columns or more, and in a tenth
+    of those with numbers. In three quarters of them it has to be rare (a tenth of the rows at
+    most), and in a quarter it has to stand beside 1 and 2, without a 0. Then it is no answer
+    wherever it is rare, also beside 0 and 1.
+    """
+    found: dict[float, list[tuple[str, bool, bool]]] = {}
+    numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    for c in numeric:
+        x = df[c].to_numpy(dtype=float, na_value=np.nan)
+        codes, gap = _codes_alone(c, x)
+        for u in codes:
+            found.setdefault(float(u), []).append((c, np.mean(x[np.isfinite(x)] == u) <= 0.1, gap))
+    notes = []
+    for u, where in found.items():
+        rare = [c for c, seldom, _ in where if seldom]
+        if len(where) < max(5, len(numeric) / 10) or len(rare) < 0.75 * len(where) or (
+                sum(gap for *_, gap in where) < max(3, len(where) / 4)):
+            continue
+        df = with_columns(df, {c: df[c].where(df[c] != u) for c in rare})
+        others = "no other number there is below 0" if u < 0 else "all others there are far smaller"
+        notes.append(f"read as no answer: {u:g} in {len(rare)} columns ({any_of(rare)}); {others}")
+    return df, notes
+
+
 def no_value(cell: str) -> bool:
     """Whether a cell says that there is no value: an empty one, "..", "-" or "n.a."."""
     return re.fullmatch(_NOTHING, cell.strip(), re.IGNORECASE) is not None
@@ -1165,9 +1213,9 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     categories: dict[str, pd.Series] = {}
     two_numbers: dict[str, np.ndarray] = {}
     dates: dict[str, np.ndarray] = {}  # 2005, 2008 and "never"
-    comma = decimal_comma(df)
+    comma, answers = decimal_comma(df), without_codes(df)[0]
     for name in df.columns:
-        s = blanks_missing(df[name])
+        s = blanks_missing(answers[name])
         if pd.api.types.is_datetime64_any_dtype(s):
             stamp = s.dt.tz_localize(None) if getattr(s.dt, "tz", None) is not None else s
             out[name], read_as[str(name)] = dates_to_decimal_years(stamp), "date"
