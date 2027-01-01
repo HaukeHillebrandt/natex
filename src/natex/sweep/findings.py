@@ -464,7 +464,7 @@ class Told:
     @property
     def the_left(self) -> str:
         """The level on the left behind "instead of"."""
-        return f"the {'value of ' if self.left[:4] in ('less', 'more') else ''}{self.left}"
+        return f"the {self.left}"
 
 
 @dataclass(frozen=True)
@@ -512,7 +512,7 @@ def _agree(a: float, b: float, digits: int) -> tuple[float, float, int]:
 def _told_share(v: Variable, e: Effect, s: _Ends) -> Told:
     """A change of a share. A straight line may expect less than nothing, or more than everything.
     What is printed are shares that can be: both levels, their difference, and the ends of the
-    interval as changes from the level on the left."""
+    interval as changes from the level on the left. A note says so."""
 
     def held(x: float) -> float:
         return min(max(x, 0.0), s.all)
@@ -534,8 +534,8 @@ def _told_share(v: Variable, e: Effect, s: _Ends) -> Told:
     nothing, everything = s.show(0, 0), s.show(s.all, 0)
     beyond = {f"less than {nothing}": min(left, right) < -slack,
               f"more than {everything}": max(left, right) > s.all + slack}
-    shown = [f"less than {nothing}" if x < -slack else f"more than {everything}"
-             if x > s.all + slack else s.show(y, digits) for x, y in ((left, a), (right, b))]
+    shown = [nothing if x < -slack else everything if x > s.all + slack else s.show(y, digits)
+             for x, y in ((left, a), (right, b))]
     size, never = s.differ(b - a, digits), " or ".join(k for k, there in beyond.items() if there)
     if never:
         size = "" if a == b else f"at most {size}"
@@ -1070,6 +1070,9 @@ def examine(
         test = found.test
     if test.clear and test.design in ("its", "did"):
         _same_number(table, found, rng.spawn(1)[0])
+    from natex.sweep.beside import in_counts
+
+    in_counts(table, found)
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, test)
     if not test.clear:  # the checks ask what else could explain a change: there is none

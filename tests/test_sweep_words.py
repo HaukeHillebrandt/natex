@@ -369,8 +369,8 @@ def test_the_difference_of_two_shares_fits_the_numbers_beside_it(name, top):
         assert ("%" in told.left) == ("point" in told.size) == (name != "share_open")
         beyond = [q for q in (left, right) if not -0.005 <= q <= 1.005]
         assert bool(told.note) == bool(beyond) == ("at most" in told.size), told
-        assert ("less than 0" in told.left) == (left < -0.005) and (
-            "more than" in told.right) == (right > 1.005)
+        assert ("less than 0" in told.note) == (min(left, right) < -0.005) and (
+            "more than" in told.note) == (max(left, right) > 1.005)
         for end in _numbers(told.interval):  # the interval too, for what stands on the left
             assert -0.011 * printed <= a + end <= 1.011 * printed, told
 
@@ -386,18 +386,18 @@ def test_a_share_that_a_line_would_make_negative():
                        "sold": (rng.random(n) < chance).astype(int)})
     f = sweep(df, designs=["waves"], targets=["sold"], groups=["near"], fdr=1.0).findings[0]
     assert f.effect.left < -0.05 and f.test.clear
-    assert re.search(r"is \d+% instead of the value of less than 0% that the change among the "
-                     r"others implies \(at most \d+ percentage points higher\)", f.sentence)
+    assert re.search(r"is \d+% instead of the 0% that the change among the others implies "
+                     r"\(at most \d+ percentage points higher\)", f.sentence)
     assert "A share cannot be less than 0%" in f.sentence and "to +" not in f.sentence
     no = examine(build_table(df), replace(f.test, p_value=0.4, q_value=float("nan")),
                  np.random.default_rng(0))
-    assert "and the change among the others implies less than 0%" in no.sentence
+    assert "and the change among the others implies 0%" in no.sentence
     assert "A share cannot be less than 0%" in no.sentence
 
 
 def test_no_size_where_both_lines_leave_the_scale():
     yes = _told(OPEN, Effect(-0.05, 0.02, (-0.09, -0.01), -0.01, -0.06))
-    assert (yes.left, yes.right, yes.size) == ("less than 0%", "less than 0%", "")
+    assert (yes.left, yes.right, yes.size) == ("0%", "0%", "")
     month = np.arange(120)
     share = np.clip(np.where(month < 60, 24 - 0.6 * month, 0.0), 0, None)
     rng = np.random.default_rng(0)
@@ -419,7 +419,7 @@ def test_which_columns_are_shares(name, share):
     """A share price or a growth rate may be anything, also where all values lie below 100."""
     v = _column(name, np.random.default_rng(1).uniform(5, 60, 80).round(1))
     told = _told(v, Effect(20.0, 2.0, (16.0, 24.0), -3.0, 17.0))
-    assert (told.left == "less than 0%") == share
+    assert ("cannot be less than 0%" in told.note) == share
     assert told.size == ("at most 17.0 percentage points higher" if share else "20 higher")
 
 

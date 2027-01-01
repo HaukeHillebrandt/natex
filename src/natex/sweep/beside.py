@@ -1,0 +1,120 @@
+"""What the rows next to a date or a cutoff say, in numbers that stand in the table.
+
+A level "just before" is the end of a line through many rows. Beside it belongs what everybody can
+count: of how many rows a share is a share, whether something begins there, and how far apart the
+rows are between which the change lies.
+"""
+
+from __future__ import annotations
+
+
+import numpy as np
+
+from natex.data.parse import tells_age
+from natex.sweep.breaks import LAST
+from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.designs import Test, part_of
+from natex.sweep.findings import (
+    Finding,
+    _told,
+    name_of,
+    who,
+)
+from natex.words import capitalized
+
+SPANS = ((1 / 12, "month"), (0.25, "3 months"), (1.0, "12 months"))  # along a calendar
+ENOUGH = 10  # rows on each side of a date that a count needs
+NEAREST_ROWS = 20  # where there is no calendar
+TOLD = ("its", "rd", "within", "did")  # designs with rows before and after, or below and above
+
+
+def _rows(table: ColumnTable, t: Test) -> tuple[np.ndarray, np.ndarray]:
+    """Place and outcome of the rows that changed: all, or those of the group."""
+    part = part_of(table, t)
+    x, y = part[t.running].values, part[t.target].values
+    ok = np.isfinite(x) & np.isfinite(y)
+    if t.group is not None:
+        ok &= table[t.group].values == 1
+    return x[ok], y[ok]
+
+
+def _calendar(r: Variable) -> bool:
+    return r.kind == "time" and r.transform == "date" and not tells_age(r.key)
+
+
+def _with(v: Variable, rows: str, yes: bool = True) -> str:
+    """"rows that report price", "rows without kind = a"."""
+    if v.transform == "reported":
+        return f"{rows} that {'' if yes else 'do not '}report {v.source}"
+    return f"{rows} {'with' if yes else 'without'} {v.key}"
+
+
+def _one_sided(t: Test, x: np.ndarray, yes: np.ndarray, left: np.ndarray, right: np.ndarray
+               ) -> tuple[np.ndarray, np.ndarray, list[bool]]:
+    """Rows before and after, and on which side all are the same. The first rows that differ may
+    lie a few rows before the day that was found: then that is where it begins."""
+    places = np.unique(x)
+    j = int(np.searchsorted(places, x[right].min()))
+    lo = min(t.cutoff_ci[0], places[max(j - ENOUGH, 0)])
+    hi = max(t.cutoff_ci[1], places[min(j + ENOUGH, places.size) - 1])
+    odd = x[left & (yes != yes[x.argmin()])], x[right & (yes != yes[x.argmax()])]
+    if not odd[0].size or odd[0].min() >= lo:
+        start = odd[0].min() if odd[0].size else np.inf
+        left, right = left & (x < start), right | (left & (x >= start))
+    elif not odd[1].size or odd[1].max() <= hi:
+        start = odd[1].max() if odd[1].size else -np.inf
+        left, right = left | (right & (x <= start)), right & (x > start)
+    return left, right, [side.sum() > LAST and np.unique(yes[side]).size == 1
+                         for side in (left, right)]
+
+
+def in_counts(table: ColumnTable, f: Finding) -> None:
+    """Of how many rows is a share a share? 0% of 27 rows and 77% of 374 is an answer that
+    everybody can judge. And where one side has none of them, or all, something begins or ends
+    there: that is told, and no jump."""
+    t = f.test
+    if t.kind != "jump" or t.design not in TOLD or table[t.target].kind != "binary":
+        return
+    v, r = table[t.target], table[t.running]
+    x, y = _rows(table, t)
+    yes, rows = y == 1, table.rows_are
+    left, right = x < f.evidence.get("climb", (t.cutoff,))[0], x >= t.cutoff
+    if min(left.sum(), right.sum()) <= LAST:
+        return
+    left, right, exact = _one_sided(t, x, yes, left, right)
+    timed = r.kind == "time" and not tells_age(r.key)
+    switch = t.clear and any(exact) and timed and "climb" not in f.evidence
+    only = not yes[left if exact[0] else right][0]  # on one side only: with it, or without it
+    yes = yes == (only if switch else True)
+    c = x[right].min()
+    sides = list(zip((left, right), exact, ("before", "after") if timed else ("below", "above")))
+    span = next(((width, name) for width, name in SPANS if _calendar(r) and all(
+        (np.abs(x[side] - c) < width).sum() >= ENOUGH for side, all_, _ in sides
+        if not all_)), None)
+    told = []
+    for side, all_, way in sides:
+        away, mine = np.abs(x[side] - c), yes[side]
+        if not all_ and span is not None:
+            mine, way = mine[away < span[0]], f"in the {span[1]} {way}"
+        elif not all_ and mine.size > NEAREST_ROWS:
+            mine, way = mine[np.argsort(away, kind="stable")[:NEAREST_ROWS]], f"just {way}"
+        told.append((f"{mine.sum():,} of {mine.size:,}", way))
+    (a, before), (b, after) = told
+    counts, whose = f"{a} {rows} {before} and {b} {after}", "" if t.group is None else (
+        f" for {who(table[t.group])}")
+    if not switch:
+        f.sentence += f" In the table that is{whose} {counts}."
+        return
+    here = x[(right if exact[0] else left) & yes]
+    what, which = _with(v, rows, only), "first" if exact[0] else "last"
+    day = r.place(float(here.min() if exact[0] else here.max()))
+    named = f"the {which} {what}{whose} are from {day}"
+    size = _told(f.evidence["values"], f.effect)
+    f.headline, rest = capitalized(named), f.sentence.partition(f"{size.both}.")[2]
+    f.sentence = f"{capitalized(named)}: {counts}."
+    if size.size:
+        against = f"Compared with all other {rows}" if t.design == "did" else (
+            f"By lines through the {rows} on both sides")
+        f.sentence += f" {against}, the {name_of(v, rows)} is {size.size} afterwards" + (
+            "" if size.rough else f" (95% interval {size.interval})") + "."
+    f.sentence += rest
