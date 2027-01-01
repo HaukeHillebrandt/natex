@@ -43,13 +43,17 @@ OFF = 0.25  # of a jump: if the nearest rows lie further from the lines than tha
 TOLD = ("its", "rd", "within", "did")  # designs with rows before and after, or below and above
 
 
-def _rows(table: ColumnTable, t: Test) -> tuple[np.ndarray, np.ndarray]:
-    """Place and outcome of the rows that changed: all, or those of the group."""
+def _rows(table: ColumnTable, t: Test, units: bool = False) -> tuple[np.ndarray, ...]:
+    """Place and outcome of the rows that changed: all, or those of the group. With ``units`` also
+    whose they are, if the table follows several units; else all are of one."""
     part = part_of(table, t)
     x, y = part[t.running].values, part[t.target].values
     ok = np.isfinite(x) & np.isfinite(y)
     if t.group is not None:
         ok &= table[t.group].values == 1
+    if units:
+        whose = np.zeros(x.size, int) if table.panel is None else table.units[table.panel.unit]
+        return x[ok], y[ok], whose[ok]
     return x[ok], y[ok]
 
 

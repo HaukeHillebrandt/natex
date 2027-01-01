@@ -60,6 +60,37 @@ def test_a_number_that_is_looked_up_often_enough_keeps_its_grade():
         True]
 
 
+def _shops(years: int, one_price: bool = False) -> pd.DataFrame:
+    """Sixteen shops. The eight in the East keep their prices, and raise them by 10 in the same
+    year. Those in the West change theirs now and then."""
+    g, rows = np.random.default_rng(0), []
+    for k in range(16):
+        price = 21.1 if one_price and k < 8 else 20 + g.normal(0, 3)
+        for i in range(years):
+            if k >= 8 and g.random() < 0.4:
+                price += g.normal(0, 1)
+            rows.append((f"shop {k:02d}", "East" if k < 8 else "West", 1990 + i,
+                         round(price + 10 * (k < 8 and i >= years // 2), 1)))
+    return pd.DataFrame(rows, columns=["shop", "region", "year", "price"])
+
+
+@pytest.mark.parametrize("years", [6, 9, 14])
+def test_the_prices_of_eight_shops_are_eight_numbers(years):
+    """For few years the search stopped with an error, because there is no window. For many it
+    took the eight prices for one number, since their average never moves."""
+    best = sweep(_shops(years), rng=np.random.default_rng(0), replicas=199).found[0]
+    assert best.headline.startswith(f"A jump in price for East in {1990 + years // 2}, ")
+    assert best.grade != "weak" and [c.passed for c in best.checks if c.name == CARRIED] == [True]
+
+
+@pytest.mark.parametrize("years", [6, 14])
+def test_one_price_in_eight_shops_is_one_number(years):
+    best = sweep(_shops(years, True), rng=np.random.default_rng(0), replicas=199).found[0]
+    said = next(c for c in best.checks if c.name == CARRIED)
+    assert best.grade == "weak" and not said.passed
+    assert "one and the same number, 21.1, stands in" in said.detail
+
+
 def test_one_firm_whose_number_is_carried_on_did_not_leave_the_others():
     """Seven firms report every quarter, the eighth is looked up twice."""
     g = np.random.default_rng(1)

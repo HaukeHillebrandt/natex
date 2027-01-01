@@ -9,12 +9,14 @@ same as well: its step is a cause to look at, and no effect.
 What is measured anew may come out the same, too, if it is rounded or a small count, and nothing
 stays nothing. So a series only counts as carried on if more than half of its steps are none at
 all although the others are large. Then every number counts once, and a change needs as many of
-them on both sides as any other one needs periods.
+them on both sides as any other one needs periods. The prices of eight shops are eight numbers, also
+if their average never moves; one price that all eight of them show is one.
 """
 
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 from scipy.special import ive
 from scipy.stats import binom
 
@@ -62,6 +64,17 @@ def _in_the_table(v: Variable, y: np.ndarray) -> np.ndarray:
     return y if base is None else np.array([float(f"{x:.9g}") for x in base**y])
 
 
+def _different(period: np.ndarray, y: np.ndarray, unit: np.ndarray, side: np.ndarray) -> int:
+    """How many numbers there are in the periods of one ``side``: for every unit its first one and
+    each that is not the one before. What several units show at the same time is one number."""
+    rows = side[period]
+    each = pd.Series(y[rows]).groupby([unit[rows], period[rows]]).mean()  # sorted by both
+    last = each.groupby(level=0).shift().to_numpy()
+    new = ~(np.abs(each.to_numpy() - last) <= 1e-9 * np.abs(last))
+    when = each.index.get_level_values(1).to_numpy()[new]
+    return len({(k, f"{q:.9g}") for k, q in zip(when, each.to_numpy()[new])})
+
+
 def counted_once(table: ColumnTable, f: Finding) -> Check | None:
     """Where the numbers of a series are carried on: are there enough of them on both sides of the
     date, or within and beside the time that was different? (A whole number that seldom moves in a
@@ -69,9 +82,9 @@ def counted_once(table: ColumnTable, f: Finding) -> Check | None:
     t = f.test
     if t.design not in ("its", "did") or t.kind not in ("jump", SPELL) or t.target not in table:
         return None
-    v, (x, y) = table[t.target], _rows(table, t)
+    v, (x, each, unit) = table[t.target], _rows(table, t, units=True)
     when, row = np.unique(x, return_inverse=True)
-    y = _in_the_table(v, np.bincount(row, y) / np.bincount(row))
+    y = _in_the_table(v, np.bincount(row, each) / np.bincount(row))
     at = int(np.searchsorted(when, t.cutoff - 1e-9))
     top = 1.0 if v.kind == "binary" and not v.pairs else v.top  # a share of the rows
     new = readings(y, top, at) if 0 < at < when.size else None
@@ -81,11 +94,12 @@ def counted_once(table: ColumnTable, f: Finding) -> Check | None:
         inside = (when >= t.cutoff - 1e-9) & (when < t.end - 1e-9)
         sides = ((inside, 2, "at that time"), (~inside, LAST + 1, "before and after it"))
     else:
-        near = np.abs(when - t.cutoff) < f.effect.bandwidth
+        wide = f.effect.bandwidth  # unknown where the units are compared, each with itself
+        near = np.abs(when - t.cutoff) < (wide if np.isfinite(wide) else np.inf)
         before = when < f.evidence.get("climb", (t.cutoff,))[0] - 1e-9
         sides = ((near & before, LAST + 1, "before that date"),
                  (near & (when >= t.cutoff - 1e-9), LAST + 1, "after that date"))
-    counts = [1 + int(new[side][1:].sum()) for side, _, _ in sides]
+    counts = [_different(row, _in_the_table(v, each), unit, side) for side, _, _ in sides]
     for (side, few, where), n in zip(sides, counts):
         if n < few:
             what = (f"one and the same number, {format_number(float(y[side][0]))}, stands"
