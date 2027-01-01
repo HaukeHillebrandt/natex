@@ -261,6 +261,19 @@ def test_a_drift_before_is_told_in_full(starts):
     assert abs(np.mean([r.drift for r in runs]) / np.mean([r.estimate for r in runs]) - 1) < 0.15
 
 
+def test_a_gap_that_closes_by_itself_has_no_break():
+    """Who lags behind catches up, quickly at first and then more slowly. No law did that."""
+    clear = 0
+    for seed in range(40):
+        rng = np.random.default_rng([seed, 5])
+        who, year = np.repeat(np.arange(64), 60), np.tile(np.arange(60), 64)
+        y = rng.normal(size=64)[who] + rng.normal(0, 0.3, 60).cumsum()[year] + rng.normal(
+            size=who.size) - 3 * (who < 16) * np.exp(-year / 12)
+        tests = group_break(year, y, who < 16, rng, replicas=99).tests
+        clear += sum(t.p_value <= 0.05 for t in tests.values())
+    assert clear <= 6  # of 80 questions; 21 while only straight and bent gaps counted as smooth
+
+
 @pytest.mark.parametrize("starts", [(12,), (6, 9, 12, 15)])
 def test_a_large_effect_is_no_drift_before_it(starts):
     """The drift was compared with that of units in new roles, whose data still held the effect.

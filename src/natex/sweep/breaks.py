@@ -63,6 +63,7 @@ import numpy as np
 DF_GRID = (0, 1, 2, 3, 4, 5, 6, 8, 10, 12)
 RHO_GRID = (0.0, 0.3, 0.6, 0.8, 0.95)
 EDGE = 0.02  # how close to an edge the steep shapes bend, as a share of the range
+CATCH_UP = (4.0, 10.0)  # a gap that closes by the same share every year loses this many e-folds
 RHO_MARGIN = 30.0  # below this many positions the autocorrelation is rounded up, see below
 FEWEST = 10  # positions: with fewer, a jump and a slope look the same
 LAST = 3  # periods at an end of a series in which no jump can be told
@@ -323,7 +324,8 @@ class BreakScanner:
 
         ``max_df`` caps the background flexibility used for discovery; ``p_sharp``
         always uses the full range (a difference-in-differences assumes a nearly
-        parallel gap, so it caps at 2, but should say whether a smooth path would do).
+        parallel gap, so it caps at 2, but should say whether a smooth path would do). Who lags
+        behind catches up, quickly at first, so such a gap may also close by itself.
 
         ``cluster`` = (bin of every row, unit of every row) for tables that
         observe the same units repeatedly: replicas then flip whole units, so
@@ -392,6 +394,8 @@ class BreakScanner:
         rw = self.root_w[:, None]
         most = max(2, m // per_df)
         menu = smooth_bases(u, w, most)
+        if max_df <= 2:
+            menu += [(1, np.exp(-k * u)[:, None]) for k in CATCH_UP]
         curves = s_curves(w) * self.root_w
         for rho in RHO_GRID if serial else (0.0,):
             for df, basis in menu:
