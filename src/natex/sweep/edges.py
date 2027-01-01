@@ -49,10 +49,15 @@ def cutoffs_of(r: Variable) -> str:
     return f": at values {words}" if words.startswith("from") else f": at {words}"
 
 
+def _begins_at(rule: TwoColumns, t: Test) -> bool:
+    """Is this break an edge of the rule? The same rows may have a second limit further on."""
+    return any((e.running, e.group) == (t.running, t.group) and min(t.cutoff_ci[0], t.gap[0]) <= (
+        e.at) <= max(t.cutoff_ci[1], t.gap[1]) for e in rule.edges)
+
+
 def rule_words(two: Sequence[TwoColumns], columns: Sequence[str], t: Test) -> str:
     """The rule behind an edge that only some rows have: along one column it is only half told."""
-    rule = next((r for r in two if r.column in columns and any(
-        (e.running, e.group) == (t.running, t.group) for e in r.edges if e.group)), None)
+    rule = next((r for r in two if r.column in columns and t.group and _begins_at(r, t)), None)
     return "" if rule is None else f" That is a rule in this table: {rule.words}."
 
 
@@ -121,8 +126,7 @@ def other_edge(table: ColumnTable, two: Sequence[TwoColumns], e, f: Finding,
     t = f.test
     if t.design != "within" or t.kind != "jump" or not t.clear:
         return None
-    rule = next((q for q in two if q.column in e.rule and any(
-        (o.running, o.group) == (t.running, t.group) for o in q.edges)), None)
+    rule = next((q for q in two if q.column in e.rule and _begins_at(q, t)), None)
     if rule is not None and len(rule.edges) == 2:
         here = next(o for o in rule.edges if (o.running, o.group) == (t.running, t.group))
         there = next(o for o in rule.edges if o is not here)

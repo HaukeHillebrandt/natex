@@ -29,8 +29,8 @@ from natex.report.style import SIDES, SOFT_INK
 from natex.sweep.amounts import Step
 from natex.sweep.breaks import bin_series
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.derived import raw, straight_lines
-from natex.sweep.designs import Relations, Test
+from natex.sweep.derived import amount_of, raw, straight_lines
+from natex.sweep.designs import Relations, Test, _steps
 from natex.sweep.dose import only_kinds
 from natex.sweep.findings import (
     SWITCH,
@@ -95,7 +95,8 @@ def by_rule(table: ColumnTable, r: Variable, a: Variable, c: float, kind: str) -
     lines = _either_side(table, r, x, y, c)
     if lines is None:  # it only takes steps
         below, above = (np.unique(y[x == q]) for q in (x[x < c].max(), x[x >= c].min()))
-        if kind == "kink" or below.size > 1 or above.size > 1 or below[0] == above[0]:
+        if kind == "kink" or below.size > 1 or above.size > 1 or below[0] == above[0] or (
+                _steps(x, y) is None):  # what one row gets there is not what all get
             return None
         return Turn(a, float(below[0]), float(above[0]))
     (left, right), together, scale, shown = lines
@@ -204,8 +205,17 @@ def _switching(rows: ColumnTable, f: Finding, members: Sequence[Test]) -> list[V
 
 
 def treatments(table: ColumnTable, rule: Sequence[str], given: str) -> tuple[str, ...]:
-    """The columns that a rule changes at a cutoff, or after which somebody named it."""
-    return (*rule, *(v.key for v in table.variables if given and given in (v.key, v.source)))
+    """The columns that a rule changes at a cutoff, or after which somebody named it, and what
+    those are worth who have it."""
+    known = (*rule, *(v.key for v in table.variables if given and given in (v.key, v.source)))
+    return (*known, *paid(table, known))
+
+
+def paid(table: ColumnTable, columns: Sequence[str]) -> list[str]:
+    """The amounts that go with these yes/no columns, where not everybody gets the same."""
+    flags = [table[k] for k in columns if k in table and table[k].kind == "binary"]
+    return [v.key for v in table.of_kind("numeric") if any(
+        amount_of(v.values, b.values) for b in flags)]
 
 
 def is_treatment(table: ColumnTable, f: Finding, given: str) -> bool:
@@ -244,8 +254,11 @@ def add_per_unit(
         other = "" if switch is None else rows[switch.test.target].source
         _tell_rule(rows, f, turns[0], r, "" if other == turns[0].amount.source else other)
     elif t.kind == "jump" and t.design != "its" and not (named and there):
-        taken = [rows[k] for k in named] or _switching(rows, f, members)
-        if len(taken) == 1 and (named or switch is not None and taken[0].key == switch.test.target
+        amounts = [k for k in rule if k in rows and rows[k].kind == "numeric"] or paid(rows, rule)
+        amounts = [k for k in amounts if (t.running, k) not in rel.schedules]  # it only bends there
+        taken = [rows[k] for k in named or amounts] or _switching(rows, f, members)
+        if len(taken) == 1 and (named or amounts or switch is not None and taken[0].key == (
+                switch.test.target)
                                 and (given or rule or one_sided(rows, switch))):
             _tell_part(rows, f, taken[0], r, known=switch is not None and (
                 switch.test.target == taken[0].key))

@@ -38,7 +38,7 @@ from scipy.special import gammaln
 from natex.data.parse import name_words
 from natex.sweep.columns import ColumnTable, Variable, _wants_log, rows_needed
 from natex.sweep.cuts import OTHER, SIGNS, as_written, cut, limit_between, meets, roundest
-from natex.sweep.derived import raw, schedule
+from natex.sweep.derived import amount_of, raw, schedule
 from natex.words import any_of, exact_number, value_text
 
 RARE = 1e-6  # how likely a rule may be by chance, all those that were tried counted
@@ -147,7 +147,9 @@ def _digits(x: float) -> int:
 
 
 def _yes(v: Variable) -> str:
-    """The column and its yes: "helped is yes", "status is admitted"."""
+    """The column and its yes: "helped is yes", "status is admitted", "paid is more than 0"."""
+    if v.transform == "amount":
+        return f"{v.source} is more than 0"
     if v.transform == "level":
         return f"{v.source} is {v.level}"
     return f"{v.source} is {v.key.removeprefix(f'{v.source} = ')}" if v.other else f"{v.key} is yes"
@@ -211,11 +213,29 @@ def _parts(table: ColumnTable, rel) -> _Parts:
                   None if panel is None else table.units[panel.unit])
 
 
-def _treatments(table: ColumnTable, rel) -> list[Variable]:
+def _centred(table: ColumnTable, rel) -> set[str]:
+    """Columns that count from a limit of each group and say by it who is above: the points above
+    what a region asks for. Take the right other column away from such a one and few values are
+    left. Whoever looks for the limits themselves finds them in two columns."""
+    values = {v.key: as_written(v) for v in table.of_kind("numeric")}
+    return {k for k in {a for a, b in rel.rules if a in values and table[b].kind == "binary"}
+            if any(_few_between(values[k], x, 2) for q, x in values.items() if q != k)}
+
+
+def _few_between(x: np.ndarray, z: np.ndarray, least: int = 1) -> bool:
+    """Do two columns differ by one of a few values, fewer than the first one has itself? They may
+    run in opposite directions: points above a limit, and points that are missing."""
+    return any(least <= np.unique(d[np.isfinite(d)]).size < np.unique(x[np.isfinite(x)]).size
+               for d in (np.round(x - z, 9), np.round(x + z, 9)))
+
+
+def _treatments(table: ColumnTable, rel, centred: set[str]) -> list[Variable]:
     """Yes/no columns that may follow a rule of two others: not those that already follow one
-    column, or that were found to be another name for it."""
-    axes = {v.key for v in table.of_kind("time", "numeric")}
-    done = {b for a, b in rel.rules if a in axes} | {b for a, b in rel.same if a in axes}
+    column, or that were found to be another name for it. What was paid is no reason for having
+    got it, so an amount explains nothing. Where only the amount is known, who gets any is asked."""
+    axes = {v.key for v in table.of_kind("time", "numeric")} - centred
+    done = {b for a, b in (*rel.rules, *rel.same) if a in axes and not (
+        table[b].kind == "binary" and amount_of(table[a].values, table[b].values))}
     out = []
     for v in table.of_kind("binary"):
         two = v.transform == "flag" or v.transform == "level" and v.source in table.categories and \
@@ -225,7 +245,23 @@ def _treatments(table: ColumnTable, rel) -> list[Variable]:
         if two and v.key not in done and (v.outcome or v.law) and v.after is None and (
                 known.size >= ROWS_OF_A_RULE and few >= rows_needed(table.n)):
             out.append(v)
+    flags = table.of_kind("binary")
+    for v in table.of_kind("numeric"):
+        x = v.values[np.isfinite(v.values)]
+        if v.key not in done and v.transform == "identity" and (v.outcome or v.law) and (
+                x.size >= ROWS_OF_A_RULE and x.min() == 0) and min(
+                (x == 0).sum(), (x > 0).sum()) >= rows_needed(table.n) and not any(
+                amount_of(v.values, b.values) for b in flags):
+            out.append(replace(v, kind="binary", transform="amount", aliases=[], values=np.where(
+                np.isfinite(v.values), (v.values > 0) * 1.0, np.nan)))
     return out
+
+
+def _amounts(table: ColumnTable, column: str) -> list[Variable]:
+    """How much the yes/no column ``column`` is worth, if the table says so as well."""
+    y = table[column]
+    return [] if y.kind != "binary" else [
+        v for v in table.of_kind("numeric") if amount_of(v.values, y.values)]
 
 
 def _spread_out(rows: np.ndarray, most: int) -> np.ndarray:
@@ -861,17 +897,21 @@ def two_columns(table: ColumnTable, rel) -> list[TwoColumns]:
     p = _parts(table, rel)
     if not p.measured.any():
         return []
-    columns = _treatments(table, rel)
+    centred = _centred(table, rel)
+    columns = _treatments(table, rel, centred)
     k, m, g = len(p.axes), int(p.measured.sum()), len(p.places)
     tried = max(len(columns), 1) * (k * (k - 1) / 2 * 5 + 2 * m * g + (2 * k + g) ** 2)
     out = []
+    once_more: dict[str, TwoColumns] = {}
     for v in columns:
-        own = {v.source}
+        counts = [c for c in sorted(centred) if (c, v.key) in rel.rules]
+        own = {v.source, *(a.source for a in _amounts(table, v.key)), *(
+            table[c].source for c in counts)}
         if p.unit is None and _adopted(table, v, p):
             continue
         use = {"margin": _use_margin, "own": _use_own, "both": _use_conditions,
                "either": _use_conditions, "sum": _use_sum}
-        for search in (_margins, _own, _at_once, _sums):
+        for search in (_margins, _own) if counts else (_margins, _own, _at_once, _sums):
             found = [f for f in search(v.values, p, own) if f.log_chance + np.log(tried)
                      <= np.log(RARE)]
             rule = None
@@ -884,10 +924,19 @@ def two_columns(table: ColumnTable, rel) -> list[TwoColumns]:
                     break
             if rule is not None:
                 out.append(rule)
+                once_more.update((c, rule) for c in counts if _few_between(
+                    as_written(table[c]), table[rule.edges[0].running].values))
                 break
     out += _own_bends(table, rel, p)
     for rule in out:
         _note_down(table, rel, rule)
+    for c, rule in once_more.items():  # the same rule in one column: told once, with the limits
+        says = [b for a, b in rel.rules if a == c]
+        of = [k for k in (*rule.of, rule.edges[0].running) if k in table and (
+            table[k].kind != "binary")]
+        rel.same |= {(k, b) for k in of for b in (c, *says) if b != k}
+        for b in says:
+            del rel.rules[c, b]
     rel.two = out
     return out
 
@@ -925,15 +974,29 @@ def without_luck(table: ColumnTable, rel, tried: float) -> None:
 
 
 def _note_down(table: ColumnTable, rel, rule: TwoColumns) -> None:
-    """A treatment is no outcome of what decides about it, and a score none of its own parts."""
+    """A treatment is no outcome of what decides about it, nor is its amount, and a score is none
+    of its own parts."""
     parents = [k for k in rule.of if k in table and table[k].kind != "binary"]
-    rel.same |= {(k, rule.column) for k in parents}
+    amounts = [a.key for a in _amounts(table, rule.column)]
+    rel.same |= {(k, c) for k in parents for c in (rule.column, *amounts)}
     for e in rule.edges:
         if e.group is None:
-            rel.same |= {(e.running, k) for k in parents}
+            rel.same |= {(e.running, k) for k in (*parents, *amounts)}
             rel.rules[e.running, rule.column] = [e.at]
             if rule.bends:
                 rel.schedules.add((e.running, rule.column))
+
+
+def without_amounts(table: ColumnTable, hits: Sequence) -> list:
+    """Breaks without those of an amount at a place where more rows get any of it: they get more
+    because more of them get something. It is looked up there like every other column."""
+    def paid(t) -> bool:
+        return t.target in table and table[t.target].kind == "numeric" and any(
+            o.running == t.running and o.target in table and table[o.target].kind == "binary"
+            and o.cutoff_ci[0] <= t.cutoff_ci[1] and t.cutoff_ci[0] <= o.cutoff_ci[1]
+            and amount_of(table[t.target].values, table[o.target].values) for o in hits)
+
+    return [t for t in hits if not paid(t)]
 
 
 def parents(v: Variable) -> tuple[str, ...]:
@@ -1004,12 +1067,30 @@ def _without_effect(table: ColumnTable, target: str, rule: TwoColumns) -> Column
     return _with_values(table, target, y)
 
 
+def _without_corner(table: ColumnTable, target: str, rule: TwoColumns) -> ColumnTable:
+    """The same for a rule with two conditions: its effect is measured at the edge with more rows."""
+    from natex.sweep.local import local_fit
+
+    v, d = table[target], table[rule.column]
+    yes = np.where(np.isfinite(d.values), (d.values > np.nanmin(d.values)) * 1.0, np.nan)
+    fits = []
+    for e in rule.edges:
+        x = np.where(table[e.group].values == 1, table[e.running].values, np.nan)
+        fit = local_fit(x, v.values, e.at, "jump")
+        way = np.nanmean(yes[x >= e.at]) - np.nanmean(yes[x < e.at])  # who has it: 1 above, or -1
+        fits.append((min(fit.n_left, fit.n_right), fit.estimate * np.sign(way)))
+    size = max(fits)[1]
+    return _with_values(table, target, v.values - size * np.nan_to_num(yes)) if (
+        np.isfinite(size)) else table
+
+
 def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) -> tuple[list, int]:
     """A rule that needs two columns also shows along each of them alone: the average of all
     schools bends between the lowest and the highest cutoff, and every school jumps at its own.
     Such breaks are dropped if nothing is left of them once the effect of the rule is taken out,
     or without the rows that it concerns. Of two edges of one rule the clearer one is told; the
-    other one is a check (:mod:`natex.sweep.edges`). Also returns how many were dropped."""
+    other one is a check (:mod:`natex.sweep.edges`). What else happens to the same rows, at a value
+    of its own, is a second story. Also returns how many were dropped."""
     from natex.sweep.runner import _ask_at
 
     gone = 0
@@ -1017,25 +1098,28 @@ def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) 
         edges = {(e.running, e.group) for e in rule.edges}
         mine = [e for e in events if rule.column in e.rule and
                 (e.lead.running, e.lead.group) in edges]
-        if len(mine) == 2:
-            for m in list(mine[0].members):
-                other = next((o for o in mine[1].members if o.target == m.target), None)
-                if other is not None:
-                    worse, t = (mine[1], other) if m.p_value <= other.p_value else (mine[0], m)
-                    worse.members = [o for o in worse.members if o is not t]
+        for k in dict.fromkeys(m.target for e in mine for m in e.members):
+            at = [(e, m) for e in mine for m in e.members if m.target == k]
+            best = min(at, key=lambda q: q[1].p_value)[0].lead
+            for e, m in at:
+                if (e.lead.running, e.lead.group) != (best.running, best.group):
+                    e.members = [o for o in e.members if o is not m]
                     gone += 1
         told = {m.target for e in mine for m in e.members}
         for e in events:
             t = e.lead
             if e in mine or t.label is not None or t.design not in ("rd", "within") or (
-                    t.running not in rule.of):
+                    t.running not in rule.of) or (t.running, t.group) in edges:
                 continue
             for m in [m for m in e.members if m.target in told]:
+                here = [q for q in rule.edges if q.running == t.running]
                 if rule.edges[0].group is None:
                     rest = _without_effect(table, m.target, rule)
+                elif any(min(m.cutoff_ci[0], m.gap[0]) <= q.at <= max(m.cutoff_ci[1], m.gap[1])
+                         for q in here):
+                    rest = table.blank(m.target, table[here[0].group].values == 1)
                 else:
-                    rows = [table[q.group].values == 1 for q in rule.edges if q.running == t.running]
-                    rest = table.blank(m.target, rows[0]) if rows else table
+                    rest = _without_corner(table, m.target, rule)
                 if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
                     e.members = [o for o in e.members if o is not m]
                     if m.group is not None and rule.edges[0].group is None:  # one of the schools
@@ -1050,4 +1134,4 @@ def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) 
 
 
 __all__: Sequence[str] = ["Edge", "Made", "TwoColumns", "edges_of", "parents", "rule_jobs",
-                          "told_once", "two_columns", "without_luck"]
+                          "told_once", "two_columns", "without_amounts", "without_luck"]

@@ -1398,6 +1398,14 @@ def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[C
         f"too few other {rows} on both sides of that point"), rest
 
 
+def _others_break(table: ColumnTable, t: Test, rng: np.random.Generator) -> bool:
+    """Do the rows outside the group of ``t`` break at its cutoff, more than a curve would?"""
+    from natex.sweep.runner import _ask_at
+
+    rest = table.blank(t.target, table[t.group].values == 1)
+    return bool(_ask_at(rest, t, rng.spawn(1)[0], design="rd", group=None).p_value <= 0.01)
+
+
 def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool,
             treatment: Sequence[str] = ()) -> Finding:
     """A break among the rows of one group. They are a table of their own for every check, and
@@ -1415,6 +1423,8 @@ def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool,
         still = abs(share) < 0.01 or rest.ci[0] <= 0 <= rest.ci[1]
         if isinstance(g, Cut):  # most columns are related to many others: a little is not nothing
             still = nothing_like_it(rest, f.effect)
+        if not still and share < 0:  # limits of their own, nearby, bend the curve of the others
+            still = not _others_break(table, t, rng)
         where = ", and only there" if still else (
             ", and less elsewhere" if share > 0 else ", and the other way elsewhere")
     f.headline += f" {whom(g, table.rows_are)}{where}"

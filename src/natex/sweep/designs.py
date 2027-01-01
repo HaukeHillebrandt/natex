@@ -67,7 +67,7 @@ from natex.sweep.columns import (
     steps_at,
 )
 from natex.sweep.cuts import columns_to_cut, corner_tests
-from natex.sweep.derived import raw, schedule
+from natex.sweep.derived import amount_of, raw, schedule
 from natex.sweep.did import (
     AdoptionEffect,
     adoption_effect,
@@ -424,6 +424,10 @@ def relations(table: ColumnTable) -> Relations:
             elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
                 rel.same.add((a.key, b.key))
     _whole_classes(table, rel)
+    for a, b in list(rel.rules):  # what those get who are given something is no outcome either
+        if table[b].kind == "binary":
+            rel.same |= {(a, v.key) for v in table.of_kind("numeric") if a != v.key and (
+                a, v.key) not in rel.rules and amount_of(v.values, table[b].values)}
     for when, column in _names_of_periods(table):
         rel.same |= {(when, v.key) for v in table.variables if v.source == column
                      and v.transform == "level" and (when, v.key) not in rel.rules}

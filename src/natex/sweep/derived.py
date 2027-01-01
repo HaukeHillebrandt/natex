@@ -202,15 +202,43 @@ def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False, bends: bool =
     if found is None or len(found[1]) < 2 or \
             np.unique(y[np.isfinite(x) & np.isfinite(y)]).size < 5:
         return None
-    ux, lines, _ = found
+    ux, lines, wide = found
     out = []
     for (_, end, a1, b1), (start, _, a2, b2) in zip(lines, lines[1:]):
         corner = (a1 - a2) / (b2 - b1) if b1 != b2 else np.nan
-        near = ux[max(end - 2, 0)] <= corner <= ux[min(start + 1, ux.size - 1)]
+        slack = wide / abs(b2 - b1) if b1 != b2 else 0.0  # the first cents are rounded away
+        near = ux[max(end - 2, 0)] - slack <= corner <= ux[min(start + 1, ux.size - 1)] + slack
         if bends and not near:
             return None
         out.append(float(corner if near else ux[start]))
     return out
+
+
+def corner_slack(x: np.ndarray, y: np.ndarray, at: float, *, exact: bool = False) -> float:
+    """How far rounding may have moved the corner of an amount nearest to ``at``: two lines cross
+    there, and the less they differ in slope the less sure is where."""
+    found = straight_lines(x, y, exact=exact)
+    if found is None:
+        return 0.0
+    _, lines, wide = found
+    off = [(abs((a1 - a2) / (b2 - b1) - at), wide / abs(b2 - b1))
+           for (_, _, a1, b1), (_, _, a2, b2) in zip(lines, lines[1:]) if b1 != b2]
+    return min(off, default=(0.0, 0.0))[1]
+
+
+def amount_of(x: np.ndarray, y: np.ndarray) -> bool:
+    """Is x how much the yes/no column y is worth: a pension next to "retired", the size of a loan
+    next to "approved"?
+
+    All who go without have 0. Nearly all of the others have more or less, and not all of them the
+    same. An outcome that is often 0 is no such amount, what only the old in the North get is not
+    how much the North is worth, and neither is the number of a region."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    for side in (0, 1):
+        none, some = np.unique(x[ok & (y == side)]), x[ok & (y == 1 - side)]
+        if none.size == 1 and none[0] == 0 and np.unique(some).size > 1 and np.mean(some != 0) > 0.9:
+            return True
+    return False
 
 
 def _equal(a: np.ndarray, b: np.ndarray, blur, least: int, scaled: bool = False) -> bool:
