@@ -513,6 +513,19 @@ def test_different_errors_are_named_only_when_they_are_no_noise():
         assert ("wrong by different amounts" in said) is named
 
 
+def test_of_six_cutoffs_one_looks_odd_by_chance():
+    """With six cutoffs and one error everywhere, the page called it different on the two sides of
+    one of them in a tenth of the tables."""
+    def said(odd):
+        return where_it_differs([
+            {"cutoff": f"score = {i}", "effect": 1.0, "plain_error_just_below": 1.4,
+             "plain_error_just_above": 2.1 + 0.1 * i, "p_same_error": odd if i == 3 else 0.4}
+            for i in range(6)], 0.5, None, 2.4, False)
+
+    assert "wrong by different amounts" not in said(0.03)
+    assert "wrong by different amounts on the two sides of score = 3" in said(0.005)
+
+
 def test_an_error_of_the_plain_comparison_may_jump_at_the_cutoff():
     """Below the cutoff the driven get the grant, above it chance decides. The plain comparison is
     wrong by 3.1 below and right above; corrected by one smooth surface, the answer was 1.27 on
