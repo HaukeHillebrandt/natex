@@ -525,3 +525,54 @@ def test_a_group_that_only_follows_the_others_less_is_no_finding():
 def test_a_group_is_called_by_its_name_where_that_says_enough(column, level, said):
     assert who(Variable(f"{column} = {level}", column, "binary", np.ones(3), "level")) == said
     assert who(Variable("urban", "urban", "binary", np.ones(3), "flag")) == "urban"
+
+
+# ---------------------------------------------------------------------------------------
+# what a change of one kind alone, or of the table, is worth
+# ---------------------------------------------------------------------------------------
+
+
+def _chips(seed=0, makers=7):
+    """Output of seven makers by month; only the first one doubles in January 2020."""
+    rng = np.random.default_rng(seed)
+    month = np.tile(np.arange(72), makers)
+    maker = np.repeat(list("ABCDEFG")[:makers], 72)
+    y = rng.normal(10, 1, month.size) + 9.0 * ((maker == "A") & (month >= 36))
+    when = pd.to_datetime("2017-01-15") + pd.to_timedelta(30.44 * month, "D")
+    return pd.DataFrame({"month": when.strftime("%Y-%m"), "maker": maker, "output": y})
+
+
+def test_what_only_one_of_the_others_does_says_nothing_about_a_group():
+    """Against the average of the others, every chip that nobody bought any more "rose" in the month
+    in which the output of one new chip took off."""
+    table = build_table(_chips())
+    job = Job("did", "month", ("output",), "maker = C", label="named", at=2020.0)
+    rng = np.random.default_rng(0)
+    t = next(t for t in run_job(table, job, rng, replicas=199) if t.kind == "jump")
+    f = examine(table, t, rng)
+    one = {c.name: c for c in f.checks}["no single group"]
+    assert one.passed is False and one.decisive and "maker = A" in one.detail
+    assert f.grade == "weak"
+
+
+def test_a_third_of_the_rows_may_carry_much_of_an_effect():
+    """Women are half of all people. An effect that is lost in the noise without them is no fault."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-1, 1, 1500)
+    half = np.where(rng.random(1500) < 0.5, "a", "b")
+    y = x + 2.0 * ((half == "a") & (x >= 0)) + rng.normal(0, 0.5, 1500)
+    table, _, f = _find(pd.DataFrame({"x": x, "half": half, "y": y}), design="rd", target="y",
+                        running="x")
+    one = {c.name: c for c in f.checks}["no single group"]
+    assert one.passed is False and not one.decisive
+
+
+def test_an_unexplained_jump_that_nothing_repeats_is_weak():
+    ok = [Check(n, True, "") for n in ("sharp", "window", "clear size", "other variables")]
+    rule, lucky = Check("known rule", None, "", needed=True), Check("clear after the search", True, "")
+    missing = [Check("placebo cutoffs", None, ""), Check("held-out halves", None, "")]
+    assert grade_of([rule, *ok, *missing, lucky], comparison=True) == "weak"
+    once = [Check("placebo cutoffs", True, ""), missing[1]]
+    assert grade_of([rule, *ok, *once, lucky], comparison=True) == "moderate"
+    known = replace(rule, passed=True)
+    assert grade_of([known, *ok, *missing, lucky], comparison=True) == "moderate"

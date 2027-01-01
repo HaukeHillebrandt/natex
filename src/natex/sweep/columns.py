@@ -100,6 +100,7 @@ class Variable:
     aliases: list[str] = field(default_factory=list)
     level: str | None = None
     season: str | None = None  # "year" when what repeats every year has been taken out
+    taken: np.ndarray | None = None  # what was taken out: the table holds ``values + taken``
     outcome: bool = True  # False for rules, codes and the units of a panel: nothing moves them
     law: bool = False  # a rule recorded per unit and period: a policy, and no group of units
     after: bool | None = None  # of two periods, 1 is the later (True) or the earlier one (False)
@@ -150,6 +151,19 @@ class Panel:
     time: str
     n_units: int
     n_times: int
+
+
+def _during(season: np.ndarray, y: np.ndarray, x: np.ndarray, flag: np.ndarray | None,
+            first: float, end: float) -> np.ndarray:
+    """What the season adds during a spell, for every row of the same side of ``flag``.
+
+    The level of the spell is then the one that anybody finds in the table, and the time around it
+    is shown as it would be at that time of the year: ice cream in a January without snow."""
+    out, inside = np.zeros(season.size), np.isfinite(y) & (x >= first) & (x < end)
+    for rows in (np.ones(x.size, dtype=bool),) if flag is None else (flag == 0, flag == 1):
+        if (inside & rows).any():
+            out[rows] = season[inside & rows].mean()
+    return out
 
 
 @dataclass
@@ -224,8 +238,12 @@ class ColumnTable:
                     v.source not in (self.panel.unit, *self.cells)):
                 v = _follow(v, self.units[self.panel.unit], r.values, flag)
             s = seasonal(v.values, self._cycles[r.key], flag, shape)
-            self._along[asked] = v if s is None else replace(
-                v, values=v.values - s.values, season=s.every)
+            if s is None:
+                self._along[asked] = v
+            else:
+                out = s.values - (_during(s.values, v.values, r.values, flag, *break_at[::2])
+                                  if break_at is not None and len(break_at) > 2 else 0.0)
+                self._along[asked] = replace(v, values=v.values - out, season=s.every, taken=out)
         return self._along[asked]
 
     def dependent(self, x: str, y: str) -> np.ndarray | None:
@@ -698,14 +716,18 @@ def _even_scales_of_units(table: ColumnTable, share: float = 0.15) -> None:
         if v.transform == "identity" and better > max(share, 10 / y.size):
             values = np.full(table.n, np.nan)
             values[order[ok]] = np.log10(y)
-            table.variables[i] = replace(v, values=values, transform="log10")
+            now = replace(v, values=values, transform="log10")
             if none.any():
                 table.notes.append(
                     f"{v.key} is compared in percent, since that is how much its "
                     f"{table.panel.unit} groups move alike. There 0 counts as {value_text(least)}, half "
                     "of the smallest other value.")
         elif v.transform == "log10" and better < -max(share / 3, 10 / y.size):
-            table.variables[i] = replace(v, values=raw(v), transform="identity")
+            now = replace(v, values=raw(v), transform="identity")
+        else:
+            continue
+        table.variables[i] = now
+        table.amounts = [now if a is v else a for a in table.amounts]
 
 
 def _better_in_logs(y: np.ndarray, unit: np.ndarray, when: np.ndarray, rounds: int = 30) -> float:
@@ -1211,7 +1233,7 @@ def build_table(
     _one_clock(table)
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():
-        table.units[name] = _level_ids(cat)
+        table.units[name] = level_ids(cat)
     if table.panel is None:
         table.cells = _find_cells(df, table, words)
         if table.cells:
@@ -1325,7 +1347,7 @@ def _drop_unit_numbers(table: ColumnTable, keep) -> None:
         table.skipped[unit] = "names the units of the panel"
 
 
-def _level_ids(values: np.ndarray) -> np.ndarray:
+def level_ids(values: np.ndarray) -> np.ndarray:
     known = np.array([v is not None for v in values])
     ids = np.full(values.size, -1)
     ids[known] = np.unique(values[known].astype(str), return_inverse=True)[1]
@@ -1337,7 +1359,7 @@ def _add_units(df: pd.DataFrame, table: ColumnTable, most: int = 200) -> None:
     name = table.panel.unit
     column = next(c for c in df.columns if str(c) == name)
     values = np.array([None if pd.isna(v) else str(v) for v in df[column]], dtype=object)
-    table.units[name] = _level_ids(values)
+    table.units[name] = level_ids(values)
     mine = [v for v in table.variables if v.source == name and v.kind == "binary"]
     for v in mine:
         v.outcome = False  # one row per year: its share of the rows cannot change

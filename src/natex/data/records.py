@@ -24,7 +24,9 @@ _NOBODY_KNOWS = re.compile(
     r"|unclassified|uncategori[sz]ed|unassigned|unconfirmed|unidentified|to be determined|tbd"
     r"|no information"
     r"|not (?:known|specified|disclosed|reported|recorded|determined|classified|stated|assigned"
-    r"|identified|yet known)")
+    r"|identified|yet known)"
+    r"|(?:unknown|unspecified|undisclosed|unclear)[,;]? (?:or )?(?:unreleased|unpublished|private"
+    r"|proprietary|closed|not public)")
 # words about the row itself, wherever they stand in a name
 _NOTES = {
     "note", "notes", "footnote", "footnotes", "comment", "comments", "remark", "remarks",

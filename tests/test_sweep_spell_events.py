@@ -629,3 +629,92 @@ def test_the_usual_level_between_two_changes_that_hide_each_other():
     (t,), _ = hide_each_other(first, set(), ask, lambda *_: True)
     assert ((t.cutoff, t.end), t.outside) == (long, (between,)) and t.clear
     assert hide_each_other(first, set(), ask, lambda *_: False)[0] == []
+
+
+# ---------------------------------------------------------------------------------------
+# one event that fills many rows, and one event with two dates
+# ---------------------------------------------------------------------------------------
+
+
+def _releases(seed=0, many=14, one_day=True, months=60):
+    """Products of five makers by the day of their release. Maker A brings out ``many`` more in
+    April 2020: all sizes of one product on one day, or as many products."""
+    rng = np.random.default_rng(seed)
+    day, maker = [], []
+    for k, per_month in enumerate((1.0, 3.0, 4.0, 5.0, 6.0)):
+        n = rng.poisson(per_month * months)
+        day += list(rng.integers(0, 30 * months, n))
+        maker += ["ABCDE"[k]] * n
+    day += [1201] * many if one_day else list(1187 + rng.integers(0, 29, many))
+    maker += ["A"] * many
+    when = pd.Timestamp("2017-01-01") + pd.to_timedelta(np.array(day), "D")
+    return pd.DataFrame({"released": when, "maker": maker, "size": rng.normal(10, 2, len(day))})
+
+
+@pytest.mark.parametrize("one_day, grade", [(True, "weak"), (False, "moderate")])
+def test_all_sizes_of_one_product_are_one_event(one_day, grade):
+    """16 rows about one model that came out on one day were told as a rush of models."""
+    r = sweep(_releases(one_day=one_day), rng=np.random.default_rng(0), replicas=199)
+    f = next(f for f in r.findings if f.test.kind == "spell" and "maker = A" in f.headline)
+    assert "Apr 2020" in f.headline and f.grade == grade, f.headline
+    told = {c.name: c for c in f.checks}["no single day"]
+    assert told.passed is not one_day
+    assert ("14 of the" in told.detail and "carry one date, 2020-04-16" in told.detail) is one_day
+
+
+def test_waves_of_a_survey_are_days_by_design():
+    """All answers of a week carry its Monday. That says nothing about the answers."""
+    rng = np.random.default_rng(1)
+    week = np.repeat(np.arange(120), 40)
+    df = pd.DataFrame({"asked": pd.Timestamp("2018-01-01") + pd.to_timedelta(7 * week, "D"),
+                       "mood": rng.normal(50, 10, week.size) + 9 * ((week >= 60) & (week < 64))})
+    r = sweep(df, rng=np.random.default_rng(0), replicas=199)
+    f = next(f for f in r.findings if f.test.kind == "spell")
+    assert "no single day" not in {c.name for c in f.checks} and f.grade != "weak"
+
+
+def test_one_event_with_two_dates_is_told_once():
+    """The day of a release and the day of the paper about it: two headlines said the same."""
+    df = _releases(one_day=False, many=20)
+    late = np.random.default_rng(5).integers(0, 4, len(df))
+    df["announced"] = df.released - pd.to_timedelta(late, "D")
+    r = sweep(df, rng=np.random.default_rng(0), replicas=199)
+    about = [f for f in r.findings if "maker = A" in f.headline and "number of rows" in f.headline]
+    assert len(about) == 1, [f.headline for f in about]
+    assert any(a == "the same along announced" or a == "the same along released"
+               for a in about[0].also)
+
+
+# ---------------------------------------------------------------------------------------
+# a time that lacks its usual season
+# ---------------------------------------------------------------------------------------
+
+
+def _visitors(seed=0, years=9, missing=5, peak=8.0):
+    """Visitors per month, many more from June to August, but not in one year."""
+    rng = np.random.default_rng(seed)
+    month = np.arange(12 * years)
+    summer = np.isin(month % 12, (5, 6, 7))
+    y = 20 + rng.normal(0, 0.7, month.size) + peak * (summer & (month // 12 != missing))
+    day = pd.date_range("2010-01-01", periods=month.size, freq="MS")
+    return pd.DataFrame({"month": day.strftime("%Y-%m"), "visitors": y})
+
+
+def _spell_of(df):
+    r = sweep(df, rng=np.random.default_rng(0), replicas=199, designs=["its"])
+    return next(f for f in r.findings if f.test.kind == "spell")
+
+
+def test_a_summer_without_its_peak_is_told_as_it_was():
+    """It was told as less than nothing: the level without the peak of other years."""
+    f = _spell_of(_visitors())
+    assert "from Jun 2015 to Aug 2015" in f.headline and f.effect.right == pytest.approx(20, abs=2)
+    assert f.effect.left == pytest.approx(28, abs=2) and f.effect.estimate < -5
+    told = {c.name: c for c in f.checks}["not only a season"]
+    assert told.passed and f.grade == "moderate", f.checks
+
+
+def test_few_other_years_do_not_say_what_is_usual():
+    f = _spell_of(_visitors(years=4, missing=2))
+    told = {c.name: c for c in f.checks}["not only a season"]
+    assert told.passed is False and told.decisive and f.grade == "weak", told.detail

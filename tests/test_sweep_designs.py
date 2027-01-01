@@ -531,3 +531,12 @@ def test_quarters_and_half_years_begin_on_their_first_day():
         step = np.searchsorted(count_grid(x, True), x, side="right") - 1
         number = (12 * (days.dt.year - 1900) + days.dt.month - 1).to_numpy() // months
         np.testing.assert_array_equal(step, number)
+
+
+def test_towns_are_no_pile_at_a_longitude():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"latitude": rng.normal(40, 8, 400), "price": rng.lognormal(3, 1, 400),
+                       "longitude": np.r_[rng.uniform(-120, 140, 200), np.full(200, 102.0)]})
+    table = build_table(df)
+    assert {j.running for j in plan(table, designs=None) if j.design == "density"} == {"price"}
+    assert {j.running for j in plan(table, designs=["density"])} >= {"latitude", "longitude"}

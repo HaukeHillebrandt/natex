@@ -53,6 +53,13 @@ def test_blanks_beside_the_separator_belong_to_no_cell(tmp_path):
     assert list(df["wage"][:2]) == ["1,200", "1,300"] and df["wage"].isna()[2]
 
 
+def test_a_name_over_two_lines_is_one_name(tmp_path):
+    """It broke the headline of a finding into three lines."""
+    path = tmp_path / "poll.csv"
+    path.write_text('"Question","Age:\n18-34","No \n college"\n"a",1,2\n"b",3,4\n')
+    assert list(read_table(path).columns) == ["Question", "Age: 18-34", "No college"]
+
+
 def test_the_header_is_found_below_the_titles_of_a_statistical_office(tmp_path):
     path = tmp_path / "gdp.csv"
     path.write_text('"Data Source","World Indicators",\n\n"Last Updated Date","2024-01-02",\n\n'

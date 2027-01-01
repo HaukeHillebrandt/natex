@@ -546,6 +546,7 @@ class LeaveOut:
     worst: tuple[str, str] | None  # NaN in ``smallest``: without it nothing is left to compare
     stable: bool
     n_checked: int
+    share: float = float("nan")  # of the rows: how many are in the group ``worst``
 
 
 ITSELF = "(the group itself)"  # among the groups that it is compared with
@@ -578,7 +579,7 @@ def drop_groups(effect, near: np.ndarray, categories: dict[str, np.ndarray]) -> 
     ref = effect(np.ones(near.size, dtype=bool))
     if not np.isfinite(ref) or ref == 0:
         return LeaveOut(nan, None, False, 0)
-    worst, small, checked, alone = None, ref, 0, None
+    worst, small, checked, alone, share = None, ref, 0, None, nan
     for name, cat in categories.items():
         text = np.array([str(v) for v in cat])
         levels, counts = np.unique(text[near], return_counts=True)
@@ -597,9 +598,10 @@ def drop_groups(effect, near: np.ndarray, categories: dict[str, np.ndarray]) -> 
             checked += 1
             if without / ref < small / ref:
                 small, worst = without, (name, str(lv))
+                share = float(np.mean(text[near] == lv))
     if not checked:
         return LeaveOut(nan, alone, False, 0)
-    return LeaveOut(small, worst, bool(small / ref > 0.4), checked)
+    return LeaveOut(small, worst, bool(small / ref > 0.4), checked, share)
 
 
 def with_categories(

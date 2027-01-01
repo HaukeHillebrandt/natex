@@ -190,3 +190,25 @@ def test_the_page_counts_what_a_deciding_check_refutes_and_does_not_list_it(tmp_
     listed = {h for h, _ in page["doubtful"]}
     assert not listed & {f.headline for f in refuted}
     assert any(line.startswith(f"{len(refuted)} ") and "refuted" in line for line in page["how"])
+
+
+def test_more_rows_from_a_new_source_are_no_event():
+    """A table of two archives in which the second begins three years later."""
+    rng = np.random.default_rng(0)
+    rows = [(f"{2018 + m // 12}-{m % 12 + 1:02d}", s, f"{s}{k}")
+            for m in range(72) for s, first, n in (("bio", 0, 12), ("arx", 36, 30))
+            for k in range(n) if m >= first]
+    df = pd.DataFrame(rows, columns=["month", "source", "field"])
+    df["papers"] = rng.poisson(40, len(df))
+    r = sweep(df, rng=np.random.default_rng(0), replicas=199)
+    told = [f for f in r.findings if f.headline.startswith("The number of")]
+    assert all(f.grade == "weak" for f in told), [(f.grade, f.headline) for f in told]
+
+
+def test_a_kind_of_which_nobody_knows_anything_follows_no_rule():
+    """Six long runs that hold a pile at 90 days were said to do so by a rule about the data."""
+    rng = np.random.default_rng(0)
+    hours = np.r_[rng.uniform(10, 1900, 50), np.full(6, 2160.0), rng.uniform(2200, 4000, 10)]
+    data = np.where(hours >= 2160, "Unspecified, unreleased", "Common Crawl")
+    table = build_table(pd.DataFrame({"hours": hours, "data": data, "y": rng.normal(size=66)}))
+    assert not [k for k in relations(table).rules if "Unspecified" in k[1]]

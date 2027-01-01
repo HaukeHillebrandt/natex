@@ -113,6 +113,7 @@ CLOCKS = {"minute", "hour", "day", "week", "month", "quarter", "period", "round"
 UNITS = {"seconds", "minutes", "hours", "days", "weeks", "months", "quarters", "years", "km", "miles",
          "meters", "metres", "cm", "mm", "kg", "tons", "dollars", "euros"}
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
+A_QUARTER = 0.25  # a group with this share of the rows, or less, is not what "the rows" do
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 # A curve bends everywhere a little. At 19 in 20 other points the trend may change by half of a
 # bend at most, and by a fifth where a rise turns into a fall or the reverse: the top of every
@@ -848,12 +849,13 @@ def after_search(t: Test) -> Check:
 
 
 def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
-               ends: bool = False) -> Check:
+               ends: bool = False, counted: bool = False) -> Check:
     """Do notes, links and sources change at the same place? An event in the world leaves them
     alone, but not a person who begins to fill in the table in another way.
 
     ``p``: one p-value per variable in ``notes``. ``filled``: the outcome itself is that a cell
-    is filled in. Then nothing is left of it. ``ends``: the change was over after a while."""
+    is filled in. Then nothing is left of it, and neither of a number of rows (``counted``): that is
+    what such a person changes first. ``ends``: the change was over after a while."""
     seen = [(q, k) for q, k in zip(p, notes) if np.isfinite(q)]
     changed = [k for q, k in sorted(seen) if q * len(seen) <= 0.05]
     some = ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
@@ -865,7 +867,7 @@ def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
         f"what the table says about its own rows changes there too ({some}): it was probably "
         f"filled in differently {where}",
         "too few rows with notes, links or sources to see whether the table was kept alike",
-    ), decisive=filled)
+    ), decisive=filled or counted)
 
 
 FILLED_IN = Check(FILLED, None, "that a cell is filled in can say something about the world, or "
@@ -967,15 +969,17 @@ def _held_out(share: float, k: int, effect: float) -> Check:
 
 
 def _one_group(result: LeaveOut) -> Check:
+    """Chance halves an effect without half of the rows, but hardly ever without a quarter of them:
+    then only that group changed, and the story is about the others or about everybody by mistake."""
     who = "" if result.worst is None else f"{result.worst[0]} = {result.worst[1]}"
     if result.n_checked and np.isnan(result.smallest):
         return Check("no single group", False, f"nothing is left to compare with without {who}")
-    return _verdict(
+    return replace(_verdict(
         "no single group", result.smallest if result.n_checked else None, result.stable,
         f"remains without any one of {result.n_checked} groups",
         f"mostly gone without {who}",
         "only one group to compare with" if who else "no categories to leave out",
-    )
+    ), decisive=result.share <= A_QUARTER)
 
 
 def _against(table: ColumnTable, g: Variable) -> np.ndarray | None:
@@ -1008,12 +1012,15 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
     if any(c.decisive and c.passed is False for c in checks):
         return "weak"
     repeated = any(c.passed for c in checks if c.name.startswith(("placebo", "held-out")))
+    unexplained = any(c.name == RULE and not c.passed for c in checks)
+    if unexplained and not repeated:
+        return "weak"
     if failed == 0 and ran >= 4 and comparison and repeated and all(
             c.passed for c in checks if c.needed):
         return "strong"
     lucky = any(c.name == SEARCHED and not c.passed for c in checks)
     # where nothing says why it should happen, a fault is the likelier explanation
-    allowed = 0 if any(c.name == RULE and not c.passed for c in checks) else 1
+    allowed = 0 if unexplained else 1
     return "moderate" if failed <= allowed and failed + lucky <= 1 and ran >= 2 else "weak"
 
 

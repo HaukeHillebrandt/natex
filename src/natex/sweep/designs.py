@@ -45,6 +45,7 @@ import numpy as np
 import pandas as pd
 
 from natex.data.parse import dates_to_decimal_years, even_dates, name_words
+from natex.data.records import nobody_knows
 from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
     LR_CRIT_95,
@@ -56,7 +57,14 @@ from natex.sweep.breaks import (
     row_scanner,
     untestable,
 )
-from natex.sweep.columns import ColumnTable, Variable, is_clock, rows_needed, steps_at
+from natex.sweep.columns import (
+    ColumnTable,
+    Variable,
+    is_clock,
+    level_ids,
+    rows_needed,
+    steps_at,
+)
 from natex.sweep.cuts import columns_to_cut, corner_tests
 from natex.sweep.derived import raw, schedule
 from natex.sweep.did import (
@@ -71,7 +79,7 @@ from natex.sweep.dose import DoseEffect, dose_effect, unit_of
 from natex.sweep.exposure import exposure_break, exposures, held, outcome_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.season import cycles_of, seasonal
-from natex.sweep.spells import SPELL, Scanners, counted, exact_ends, in_series
+from natex.sweep.spells import SPELL, Scanners, by_counting, counted, exact_ends, in_series
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
 from natex.sweep.trial import compare
 
@@ -376,7 +384,7 @@ def relations(table: ColumnTable) -> Relations:
             if steps is None:
                 continue
             if steps.size <= MAX_STEPS and b.kind != "time":
-                if b.transform == "level" and not (b.outcome or b.law):
+                if b.transform == "level" and (not (b.outcome or b.law) or nobody_knows(b.level)):
                     continue  # where the schools of district 82010 lie is no rule
                 if a.kind == "numeric" and steps.size > 2 * (levels - 1):
                     continue  # a rule goes up and down again at most, and not back and forth
@@ -606,6 +614,7 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
 
 
 # the same question along a measured variable and along time
+ON_A_MAP = {"lat", "latitude", "lon", "lng", "longitude", "easting", "northing"}  # towns pile up
 TWIN = {"rd": "its", "its": "rd", "density": "arrivals", "arrivals": "density", "within": "did",
         "did": "within"}
 
@@ -775,7 +784,8 @@ def plan(
             if one_series or table.cells or targets is not None and wanted is None:
                 pass
             elif not timed:
-                add("density", r, [ROWS])
+                if wanted is not None or not name_words(r.source) & ON_A_MAP:
+                    add("density", r, [ROWS])
             else:
                 add("arrivals", r, [ROWS, *(f"{ROWS}: {g.key}" for g in _apart_from(rel, r, [
                     g for g in flags if table.panel is None and g.key not in policies]))])
@@ -827,10 +837,24 @@ def plan(
                 if any(rel.linked(r.key, v.key) for v in table.variables if v.source in
                        column.split(" × ")):
                     continue
+                ids = level_ids(table.labels(column))
                 add("subset", r, [*[ROWS] * events, *[
                     v.key for v in ys if v.source not in column.split(" × ")
-                    and (single is None or v.kind != "binary")]], unit=column)
+                    and (single is None or v.kind != "binary")
+                    and not _kept_by(ids, v.values)]], unit=column)
     return jobs
+
+
+def _kept_by(ids: np.ndarray, x: np.ndarray, least: float = 0.98) -> bool:
+    """Whether every unit has a value of its own that stays: a firm its country, a town its region.
+    What several units have on average can only change because others of them are in the table."""
+    ok = (ids >= 0) & np.isfinite(x)
+    pairs, rows = np.unique(np.stack([ids[ok], np.unique(x[ok], return_inverse=True)[1].ravel()]),
+                            axis=1, return_counts=True)
+    size, most = np.bincount(pairs[0], rows), np.zeros(pairs[0].max(initial=-1) + 1)
+    np.maximum.at(most, pairs[0], rows)
+    twice = size > 1  # a unit with one row says nothing
+    return bool(twice.any()) and most[twice].sum() >= least * size[twice].sum()
 
 
 def _apart_from(rel: Relations, r: Variable, groups: list[Variable]) -> list[Variable]:
@@ -1134,9 +1158,15 @@ def run_job(
                     # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)
                     of = np.isfinite(x) & np.isfinite(own)
-                    t = with_rows(exact_ends(t, x[of], own[of], s) if t.kind == SPELL else
-                                  t.each(lambda a: refined(a, x, own, s.start, s.end)),
-                                  s, x, y, g)
+                    if t.kind == SPELL:
+                        ends = exact_ends(t, x[of], own[of], s)
+                        rest = x[np.isfinite(y) & (g == 0)]
+                        if ((rest >= ends.cutoff) & (rest < ends.end)).any():
+                            t = ends  # else there is nobody to compare those days with
+                        t = by_counting(t, x[of], table[key].values[of])
+                    else:
+                        t = t.each(lambda a: refined(a, x, own, s.start, s.end))
+                    t = with_rows(t, s, x, y, g)
                 out += _told(job, key, t, rows=used.sum(), timed=timed)
         return out
     return [a for key, tests in _break_tests(table, job, rng, replicas).items()
@@ -1202,8 +1232,9 @@ def _break_tests(
             tests["jump"] = jump.each(lambda t: refined(
                 t, x, y, ready[1].start, ready[1].end))
         if SPELL in asked:
-            tests[SPELL] = in_series(ready, x, y, made, own, replicas=replicas,
-                                     independent=table.dependent(job.running, key) is None)
+            tests[SPELL] = by_counting(
+                in_series(ready, x, y, made, own, replicas=replicas, independent=table.dependent(
+                    job.running, key) is None), table[job.running].values, table[key].values)
     return out
 
 

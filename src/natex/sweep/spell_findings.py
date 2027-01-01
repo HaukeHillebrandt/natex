@@ -2,15 +2,20 @@
 
 Its size is the level during the spell against a straight line through the time before and
 after it. The checks are those of a jump, asked about a stretch of time and not about a date,
-and two of its own:
+and three of its own:
 
 ``back afterwards``  is the level afterwards where it would have been anyway?
 ``not every year``   does the same happen at this time of other years? That is a season, and in
                      a table of two years nothing else tells it from an event
+``no single day``    is it still there without the day that brought the most rows? All sizes of a
+                     new model and all tables of one paper are one event and not many
+``not only a season``  is it there with the season left in, too? Else it is the lack of a usual
+                     peak, and one has to know from several years that it is usual
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -35,6 +40,7 @@ from natex.sweep.did import (
     group_series,
     in_space_placebo,
 )
+from natex.sweep.feasts import days_of
 from natex.sweep.findings import (
     CAUSAL,
     Check,
@@ -106,6 +112,7 @@ class _Seen:
     course: Course
     size: SpellSize
     checks: list[Check]
+    others: list[float] | None  # its size at the same time of other years
     evidence: dict
 
 
@@ -121,9 +128,9 @@ def _seen(c: Course, r: Variable, t: Test, x: np.ndarray | None = None) -> _Seen
         replace(_placebo(fake.p_value, k, "stretches of the same length"), name="placebo dates"),
         _window({1.0: s.estimate, **widths},
                 bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
-        _back(s), *_not_every_year(c, r, t, s, x),
+        _back(s), *_not_every_year(r, others := _other_years(c, r, t, s, x), s),
     ]
-    return _Seen(c, s, checks, {
+    return _Seen(c, s, checks, others, {
         "placebo": fake.effects, "placebo_own": fake.own, "widths": widths | {1.0: s.estimate},
         "course": c, "size": s})
 
@@ -151,14 +158,12 @@ def _turn(r: Variable) -> float | None:
     return next((n for k, n in CYCLES.items() if k in words), None)
 
 
-def _not_every_year(c: Course, r: Variable, t: Test, s: SpellSize, x: np.ndarray | None
-                    ) -> list[Check]:
-    """Ice cream sells in summer. Where the table holds the same time of other years, the level
-    must not change like this in them."""
+def _other_years(c: Course, r: Variable, t: Test, s: SpellSize, x: np.ndarray | None
+                 ) -> list[float] | None:
+    """The same change, measured at the same time of other years; None if there are no years."""
     turn = _turn(r)
     if turn is None or t.end - t.cutoff > 0.75 * turn or np.median(np.diff(c.at)) > 0.3 * turn:
-        return []
-    name = "not every year" if r.transform == "date" else "not in every cycle"
+        return None
     beside, seen = c.part(~c.inside), []
     slack = 0.004 * turn  # the first of September is not always the same share of a year
 
@@ -177,6 +182,15 @@ def _not_every_year(c: Course, r: Variable, t: Test, s: SpellSize, x: np.ndarray
             e = spell_size(replace(beside, inside=there), width=s.width).estimate
             if np.isfinite(e):
                 seen.append(e)
+    return seen
+
+
+def _not_every_year(r: Variable, seen: list[float] | None, s: SpellSize) -> list[Check]:
+    """Ice cream sells in summer. Where the table holds the same time of other years, the level
+    must not change like this in them."""
+    if seen is None:
+        return []
+    name = "not every year" if r.transform == "date" else "not in every cycle"
     alike = _over(float(np.mean(seen)), s.estimate) if seen else float("nan")
     n, years = len(seen), "years" if r.transform == "date" else "cycles"
     others = f"{n} other {years.removesuffix('s') if n == 1 else years}"
@@ -189,6 +203,25 @@ def _not_every_year(c: Course, r: Variable, t: Test, s: SpellSize, x: np.ndarray
         decisive=True)]
 
 
+def _not_only_a_season(r: Variable, seen: _Seen, left_in: SpellSize | None) -> list[Check]:
+    """A summer without the usual peak looks like any other time of the year. That it lacks
+    something is only known from other summers, and two or three may have been odd themselves.
+    ``left_in``: the same change with the season left in the data."""
+    share, others = _over(left_in.estimate, seen.size.estimate) if left_in else 1.0, seen.others
+    if share > 0.5 or others is None:
+        return []
+    known = len(others) >= 4 and max(map(abs, others)) < 0.5 * abs(seen.size.estimate)
+    n, year = len(others), "year" if r.transform == "date" else "cycle"
+    return [replace(_verdict(
+        "not only a season", 1.0, known,
+        f"this time is unlike {n} other {year}s, which are all alike, and not unlike the time around "
+        "it",
+        f"next to the time around it there is no such change: it is only the lack of what {n} other "
+        f"{year}s have at this time, and they are too few or too different to say what is usual"
+        if n else f"next to the time around it there is no such change, and there is no other {year} "
+        "that says what is usual at this time", ""), decisive=True)]
+
+
 def _again(
     x: np.ndarray, inside: np.ndarray, unit: np.ndarray | None, independent: bool, rng, look,
     measure,
@@ -196,6 +229,39 @@ def _again(
     """Found in one half of the data, and there in the other half?"""
     whole = parts(x, inside, rng, unit=unit, independent=independent)
     return found_again(whole, look, measure)
+
+
+def _single_day(
+    r: Variable, known: np.ndarray, mine: np.ndarray, inside: np.ndarray, period: np.ndarray,
+    remains: Callable[[np.ndarray], float], rows: str,
+) -> list[Check]:
+    """Is the change one event with many rows? Nothing is asked where the dates know no day, or
+    where a period usually is a single day. ``known``: the rows of the table that the others
+    describe. ``mine`` are those whose number or average changed, ``inside`` those of the spell,
+    and ``remains(keep)`` is the part of the change that is left with the rows ``keep``."""
+    day = days_of(r)
+    if day is None or _one_day_each(day := day[known], ~inside, period):
+        return []
+    days, n = np.unique(day[mine & inside], return_counts=True)
+    if not n.size or n.max() < 3:
+        return []
+    left = remains(~(mine & inside & (day == days[n.argmax()])))
+    return [replace(_verdict(
+        "no single day", left if np.isfinite(left) else 0.0, np.isfinite(left) and left > 0.5,
+        f"remains without the day that has the most {rows}",
+        f"{n.max()} of the {n.sum()} {rows} carry one date, {np.datetime64(int(days[n.argmax()]), 'D')}"
+        ", and without them it is mostly gone: this may be one event that fills many rows", ""),
+        decisive=True)]
+
+
+def _one_day_each(day: np.ndarray, rows: np.ndarray, period: np.ndarray) -> bool:
+    """Do most periods with four rows or more have more than half of them on one day?"""
+    share = []
+    for k in np.unique(period[rows]):
+        n = np.unique(day[rows & (period == k)], return_counts=True)[1]
+        if n.sum() >= 4:
+            share.append(n.max() / n.sum())
+    return bool(share) and float(np.median(share)) > 0.5
 
 
 # ---------------------------------------------------------------------------------------
@@ -245,7 +311,11 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     checks = [
         *seen.checks, _held_out(held.confirmed, held.n_halves, held.effect),
         _one_group(drop_groups(without, near, others)),
-        _others("mix of rows", kept, "categories")[0], _size(s.ci),
+        _others("mix of rows", kept, "categories")[0],
+        *(_single_day(r, ok, np.ones(x.size, dtype=bool), inside, b.index, lambda keep: _over(
+            without(keep), s.estimate), table.rows_are) if alone else ()),
+        *_not_only_a_season(r, seen, None if v.taken is None else spell_size(Course.of(
+            b, y + v.taken[ok], first, end), width=s.width)), _size(s.ci),
     ]
     e = Effect(s.estimate, s.se, s.ci, s.level - s.estimate, s.level, bandwidth=s.width)
     rows, time, told = table.rows_are, when(r, t), _told(v, e)
@@ -307,6 +377,8 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         return Course(q.center, q.difference, q.weights, (q.start >= a) & (q.start < z),
                       q.noise[0] if alone and q.noise is not None else None)
 
+    if not course(s).inside.any():
+        raise ValueError("no rows of the group, or none of the others, at that time")
     seen = _seen(course(s), r, t, x[flag == 1])
     n, inside = seen.size, (x >= first) & (x < end)
     if not np.isfinite(n.estimate):
@@ -365,7 +437,12 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                  f"all other {rows} change at the same time ({common}): something happened to "
                  "everybody", f"too few periods to see what all other {rows} do"),
         _sharp(t, True), *seen.checks,
-        _held_out(held.confirmed, held.n_halves, held.effect), _one_group(drop), _size(n.ci),
+        _held_out(held.confirmed, held.n_halves, held.effect), _one_group(drop),
+        *(_single_day(r, everyone, flag == 1, inside, bin_series(x).index, lambda keep: _over(
+            without(keep), n.estimate), rows) if alone else ()),
+        *_not_only_a_season(r, seen, None if v.taken is None else spell_size(course(group_series(
+            x, y + v.taken[everyone], flag, split=borders(t, first, end), panel=panel)),
+            width=n.width)), _size(n.ci),
     ]
     during_it = course(s).inside
     level = float(np.average(s.treated[during_it], weights=s.n_treated[during_it]))
@@ -413,11 +490,13 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     inside = (edges[:-1] >= t.cutoff - 1e-9) & (edges[:-1] < t.end - 1e-9)
     there, middle = periods_of(edges, t), (edges[:-1] + edges[1:]) / 2
 
-    def course(keep: np.ndarray | None) -> tuple[Course, np.ndarray, str | None]:
-        z, season = without_season(
-            r, edges, np.where(periods_out(edges, t), np.nan, counts(x, edges, keep)),
-            shape=np.stack([*(steps_at(middle, t.between) if t.between else []),
-                            inside.astype(float)]))
+    def course(keep: np.ndarray | None, left_in: bool = False
+               ) -> tuple[Course, np.ndarray, str | None]:
+        z, season = np.where(periods_out(edges, t), np.nan, counts(x, edges, keep)), None
+        if not left_in:
+            z, season = without_season(
+                r, edges, z, shape=np.stack([*(steps_at(middle, t.between) if t.between else []),
+                                             inside.astype(float)]))
         return Course(edges[:-1] + np.diff(edges) / 2, z, np.ones(z.size), inside,
                       counted(z.size).variance).part(there), z, season
 
@@ -440,7 +519,14 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
             f"the number of all other {rows} changes less at that time, or not at all",
             f"the number of all other {rows} changes at the same time, too ({size})",
             f"too few periods to see what all other {rows} do"))
-    checks.append(_size(s.ci))
+    these = np.ones(x.size, dtype=bool) if mine is None else mine
+    during = (x >= t.cutoff - 1e-9) & (x < t.end - 1e-9)
+    usual = max((e.left / 2) ** 2 - 3 / 8, 0.0) * inside.sum() if e.left > 0 else 0.0
+    checks += [*_single_day(
+        r, known, these, during, np.searchsorted(edges, x, side="right"), lambda keep: _over(
+            (these & during & keep).sum() - usual, (these & during).sum() - usual), rows),
+        *_not_only_a_season(r, seen, None if season is None else spell_size(
+            course(mine, left_in=True)[0], width=s.width)), _size(s.ci)]
     step = step_name(float(edges[1] - edges[0]), r)
     unit = "" if inside.sum() == 1 else f" per {step}"
     seen_then = f"{capitalized(time)} there are {told.right} {of}{unit}"

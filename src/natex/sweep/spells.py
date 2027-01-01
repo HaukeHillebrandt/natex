@@ -730,6 +730,32 @@ def exact_ends(t: BreakTest, x: np.ndarray, y: np.ndarray, b: Bins | GroupSeries
         n_left=t.n - inside, n_right=inside)
 
 
+def by_counting(t: BreakTest, x: np.ndarray, y: np.ndarray, most: int = 100) -> BreakTest:
+    """``t`` with a p-value that no chance can beat where hardly any row is unlike the others.
+
+    If 335 of 337 rows say yes, two with a no on one day are infinitely far from a series without
+    any scatter. But two rows out of so many meet by chance once in a hundred tables. Fisher's exact
+    test of the rows in the spell against the nearest ones, times the stretches that hold as many.
+    The same for amounts of which nine in ten near it are one and the same."""
+    known = np.isfinite(x) & np.isfinite(y)
+    x, y = x[known], y[known]
+    inside = (x >= t.cutoff) & (x < t.end)
+    b = int(inside.sum())
+    if not np.isfinite(t.p_value) or not 0 < b < x.size:
+        return t
+    far = np.where(inside, -1.0, np.where(x < t.cutoff, t.cutoff - x, x - t.end))
+    near = np.argsort(far, kind="stable")[:b + max(most, 10 * b)]
+    values, which, count = np.unique(y[near], return_inverse=True, return_counts=True)
+    odd, there = which != count.argmax(), inside[near]
+    if values.size > 2 and odd.mean() > 0.1:
+        return t
+    if values.size == 2 and odd[there].mean() < odd[~there].mean():
+        odd = ~odd
+    p = stats.hypergeom.sf(odd[there].sum() - 1, odd.size, odd.sum(), b) * x.size / b
+    return replace(t, p_value=max(t.p_value, min(1.0, float(p))),
+                   p_sharp=max(t.p_sharp, min(1.0, float(p))))
+
+
 # ---------------------------------------------------------------------------------------
 # how large it is
 # ---------------------------------------------------------------------------------------

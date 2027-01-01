@@ -194,6 +194,32 @@ def test_one_kind_of_case_in_one_state_is_a_group_of_its_own():
     assert "nothing else changed for Arizona · theft" in counted.assumption
 
 
+def _by_firm(rng, later=1.0):
+    """Products of 14 firms. A firm has one country, and from 2019 on those of the last seven bring
+    out ``later`` times as many."""
+    firm, month = np.repeat(np.arange(14), 84), np.tile(np.arange(84), 14)
+    often = 0.9 * np.where((firm >= 7) & (month >= 48), later, 1.0)
+    n = rng.poisson(often)
+    firm, month = np.repeat(firm, n), np.repeat(month, n)
+    day = pd.Timestamp("2015-01-01") + pd.to_timedelta(
+        30.4 * month + rng.integers(0, 30, month.size), "D")
+    return pd.DataFrame({"firm": np.array([f"firm {k}" for k in range(14)])[firm],
+                         "country": np.where(firm % 2, "Chile", "Peru"),
+                         "shops": 3 + firm % 5, "day": day.strftime("%Y-%m-%d"),
+                         "price": rng.normal(50, 5, firm.size).round(2)})
+
+
+def test_what_a_unit_keeps_is_no_outcome_of_a_group_of_units(rng):
+    """26 firms were told to be more often from China from some day on, because of the firms among
+    them that brought out more by then."""
+    df = _by_firm(rng, later=3.0)
+    for country, asked in ((df.country, False), (rng.permutation(df.country), True)):
+        table = build_table(df.assign(country=country))
+        of_firms, = (j.targets for j in plan(table) if j.design == "subset" and j.unit == "firm")
+        assert {ROWS, "price"} <= set(of_firms) and "shops" not in of_firms
+        assert any(k in table and table[k].source == "country" for k in of_firms) is asked
+
+
 def test_cases_are_counted_per_group_only_where_rows_are_events():
     rng = np.random.default_rng(1)
     counted = [j for j in plan(build_table(cases(rng))) if j.design == "subset"]

@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from natex.data.parse import dates_to_decimal_years
-from natex.sweep.breaks import BreakScanner, bin_series
+from natex.sweep.breaks import BreakScanner, BreakTest, bin_series
 from natex.sweep.columns import build_table
 from natex.sweep.designs import ROWS, Job, failed_tests, plan, run_job
 from natex.sweep.did import apart, gap_effect, group_series, movers
@@ -18,6 +18,7 @@ from natex.sweep.spells import (
     Course,
     Noise,
     SpellScanner,
+    by_counting,
     counted,
     during,
     lengths,
@@ -457,6 +458,51 @@ def test_the_gap_between_two_groups_during_a_spell():
                        end=36.0)
     assert drift.pretrend_p < 0.001 and drift.estimate == pytest.approx(e.estimate, abs=0.05)
     assert drift.pretrend_slope == pytest.approx(0.1, abs=0.02)
+
+
+def _odd(y, i, j, p):
+    x = np.arange(float(y.size))
+    return BreakTest("spell", x[i], (x[i - 1], x[i]), (x[i - 1], x[i]), 9.0, p, p, 1, 0.0, y.size,
+                     y.size - j + i, j - i, end=x[j])
+
+
+@pytest.mark.parametrize("usual, other", [(1.0, 0.0), (5.0, 25.0)])
+def test_two_odd_rows_on_one_day_are_no_wonder(usual, other):
+    """In a table of models two variants of one model lacked a country. Nothing else scatters there,
+    and p was 5e-49."""
+    p = []
+    for odd in (1, 2, 8):
+        y = np.full(337, usual)
+        y[200:200 + odd] = other
+        p.append(by_counting(_odd(y, 200, 200 + odd, 5e-49), np.arange(337.0), y).p_value)
+    assert p[0] == 1 and 0.005 < p[1] < 0.1 and p[2] < 1e-8
+
+
+@pytest.mark.parametrize("share", [0.1, 0.5])
+def test_counting_changes_nothing_where_shares_scatter(share):
+    rng = np.random.default_rng(3)
+    y = (rng.random(2000) < share).astype(float)
+    y[1000:1040] = rng.random(40) < 0.95
+    assert by_counting(_odd(y, 1000, 1040, 1e-4), np.arange(2000.0), y).p_value == 1e-4
+    y = rng.normal(size=2000)
+    assert by_counting(_odd(y, 1000, 1040, 1e-4), np.arange(2000.0), y).p_value == 1e-4
+
+
+def test_a_group_without_rows_during_the_spell_has_no_gap():
+    """Seven of 287 real tables stopped with "index 0 is out of bounds"."""
+    rng = np.random.default_rng(2)
+    t, g = np.tile(np.arange(60.0), 2), np.repeat([1.0, 0.0], 60)
+    y = rng.normal(size=120)
+    kept = ~((g == 1) & (t >= 30) & (t < 36))
+    s = group_series(t[kept], y[kept], g[kept], split=(30.0, 36.0), panel=True)
+    e = gap_effect(s, 30.0, "spell", end=36.0)
+    assert np.isnan(e.estimate) and np.isnan(e.p_value) and np.isnan(e.parallel)
+    town = np.array(["a", "b", "c", "d"])[rng.integers(0, 4, 400)]
+    when = rng.integers(0, 60, 400).astype(float)
+    rows = ~((town == "a") & (when >= 30) & (when < 36))
+    high = rng.normal(size=400) + 4.0 * ((town == "b") & (when >= 30) & (when < 36))
+    far = apart(when[rows], high[rows], town[rows], 30.0, "spell", end=36.0)
+    assert far is None or "a" not in far.moved
 
 
 # ---------------------------------------------------------------------------------------

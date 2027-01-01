@@ -68,7 +68,7 @@ def read_table(path: str | Path) -> pd.DataFrame:
         try:
             df = pd.read_csv(path, encoding=encoding, low_memory=False, skipinitialspace=True,
                              **_layout(head.decode(encoding, errors="ignore")))
-            return df.rename(columns=str.strip)
+            return df.rename(columns=lambda name: " ".join(name.split()))  # "18-34\n(%)"
         except UnicodeDecodeError:
             continue
     raise ValueError(f"cannot decode {path.name}")

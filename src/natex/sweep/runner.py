@@ -171,6 +171,7 @@ class Event:
     rule: tuple[str, ...] = ()  # columns that switch exactly here
     parts: list[Test] = field(default_factory=list)  # the same break in a part of the group
     given: str = ""  # what happened there, for a cutoff that somebody named in advance
+    calendars: list[str] = field(default_factory=list)  # other date columns that show it as well
 
 
 @dataclass
@@ -615,8 +616,8 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
             if not near and axes(one) & moved(all_) and _gone_without(
                     table, all_.lead, one.lead, rng):
                 return e is all_
-            if cut_by_search(table, one.lead.group):  # what all rows show is told about all rows
-                return e is one
+            if cut_by_search(table, one.lead.group) and g.source != table[all_.lead.running].source:
+                return e is one  # what all rows show is told about all rows, unless it is the edge
         return o.lead.p_value < e.lead.p_value
 
     def changed_by(e: Event, o: Event) -> bool:
@@ -1204,7 +1205,7 @@ def sweep(
                     continue
                 e.members = [m for m in e.members if m.target != t.target]
             e.members.append(t)
-    events = _ended_together(events)
+    events = _once_per_calendar(table, _ended_together(events))
 
     events = _who_moved(table, events, rng)
     events, mirrored = _without_mirrors(table, events, rng)
@@ -1252,6 +1253,35 @@ def _ended_together(events: list[Event]) -> list[Event]:
         if not (e.rule or e.given):
             e.members = [t for t in e.members if lasts(t)]
     return [e for e in events if e.members]
+
+
+def _once_per_calendar(table: ColumnTable, events: list[Event]) -> list[Event]:
+    """One event where a table has two date columns, such as the day of a release and that of the
+    paper about it. It is told along the one in which it is clearest."""
+    def same(a: Test, b: Test) -> bool:
+        return (a.design, a.kind, a.group, a.target) == (b.design, b.kind, b.group, b.target) and (
+            same_spell(a, b) if a.kind == SPELL else _near_place(a, b.cutoff) or _near_place(
+                b, a.cutoff))
+
+    def dated(e: Event) -> bool:
+        return table[e.lead.running].kind == "time" and not (e.rule or e.given)
+
+    kept: list[Event] = []
+    for e in sorted(events, key=lambda e: (dated(e), e.lead.p_value)):
+        others = [o for o in kept if dated(e) and table[o.lead.running].kind == "time"
+                  and o.lead.running != e.lead.running]
+        for o in others:
+            left = [m for m in e.members if not any(same(m, q) for q in o.members)]
+            if len(left) == len(e.members):
+                continue
+            o.calendars.append(e.lead.running)
+            e.members = left
+            if not left:
+                break
+            e.lead = min(left, key=lambda m: m.p_value)
+        if e.members:
+            kept.append(e)
+    return [e for e in events if any(e is k for k in kept)]
 
 
 def _near_place(t: Test, at: float) -> bool:
@@ -1371,7 +1401,8 @@ def _examine_events(
                     seen[k] = min(o.p_value, seen.get(k, 1.0))
             if seen:
                 result.add(kept_alike([*seen], [*seen.values()], filled,
-                                      table[t.running].kind == "time", t.kind == SPELL))
+                                      table[t.running].kind == "time", t.kind == SPELL,
+                                      t.design in ("arrivals", "density")))
             if t.design in (*ALONG, "density"):
                 result.add(rule, first=True)
             firm = min((m for m in e.members if m.target != t.target and m.p_sharp <= SETTLED),
@@ -1518,6 +1549,8 @@ def _on_firm_ground(tests: list[Test]) -> list[Test]:
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
           switch: Finding | None) -> list[str]:
     out = [f.headline for f in rest]
+    if e.calendars:
+        out.append("the same along " + " and ".join(dict.fromkeys(e.calendars)))
     for amount, start, end in ((False, "the same break within ", ""),
                                (True, "it also goes with ", ", but less clearly")):
         names = list(dict.fromkeys(t.group for t in e.parts if t.group is not None and (
