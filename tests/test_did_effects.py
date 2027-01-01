@@ -339,6 +339,16 @@ def test_near_zero_dose_gives_nan_never_zero():
     assert np.isnan(eff.tau) and np.isnan(eff.se)
 
 
+@pytest.mark.parametrize("control", ["dd", "synthetic", "gess"])
+def test_an_amount_in_a_small_unit_of_measurement_is_no_small_dose(control):
+    # The same table in other units: the effect was NaN beside a p-value of .005.
+    df = staircase()
+    df["theta"] = 1e-15 * (df["unit"] + 4.0 * df["theta"])
+    eff = did_effect(*unit_discovery(df, range(6), 8.0), control=control)
+    assert eff.dose == pytest.approx(4e-15, rel=1e-6)
+    assert eff.tau == pytest.approx(0.75e15, rel=1e-6)
+
+
 def test_dose_normalize_bad_value_raises():
     panel, disc = toy_panel()
     with pytest.raises(ValueError, match="dose_normalize"):

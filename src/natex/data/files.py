@@ -204,7 +204,8 @@ def _points(df: pd.DataFrame, again: Callable[..., pd.DataFrame]) -> pd.DataFram
     """
     def thousandths(x: np.ndarray) -> bool:
         x = 1000 * x[~np.isnan(x)]
-        return x.size > 0 and bool(np.all((np.abs(x) < 1e6) & (np.abs(x - np.round(x)) < 1e-6)))
+        small = x.size > 0 and np.abs(x).max() < 1e6  # and so none is infinite
+        return bool(small and np.all(np.abs(x - np.round(x)) < 1e-6))
 
     doubt = [c for c in df.columns if pd.api.types.is_float_dtype(df[c]) and thousandths(
         df[c].to_numpy(dtype=float))]

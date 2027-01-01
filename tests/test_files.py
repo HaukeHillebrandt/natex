@@ -220,6 +220,13 @@ def test_a_file_that_does_not_tell_what_a_point_means_gets_a_note(tmp_path):
         assert list(df["x"]) == [float(c) for c in cells.split(",")] and "notes" not in df.attrs
 
 
+def test_infinite_values_are_read_without_a_warning(tmp_path, recwarn):
+    path = tmp_path / "t.csv"
+    path.write_text("a,b\n1.5,2\ninf,3\n-inf,4\n")
+    assert read_table(path)["a"].tolist() == [1.5, np.inf, -np.inf]
+    assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+
 def test_the_survey_reads_a_file_as_all_other_commands_do(tmp_path):
     """It took a file with semicolons for a table with one column, "date;price"."""
     (tmp_path / "t.csv").write_text("date;price\n" + "".join(f"2018-01-{d:02d};{d},5\n"

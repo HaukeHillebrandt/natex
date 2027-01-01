@@ -266,6 +266,19 @@ def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):
         assert (rep.p_value <= 0.05) == bool(steps)
 
 
+def test_a_table_without_units_is_not_told_about_units():
+    """Rows are people of nine regions, and one region changes. It is no "unit" that changed."""
+    ds = units_that_step([([0], 4, 8.0)], n_units=9)
+    people = ds.df_input.loc[np.repeat(np.arange(len(ds.df_input)), 3)].reset_index(drop=True)
+    people = people.rename(columns={"unit": "region"})
+    ds = Dataset(people, DatasetSpec(treatment="theta", outcome=None, forcing=[],
+                                     covariates=["region"], time="time"))
+    res = suddds_scan(ds, rng=np.random.default_rng(0))
+    note = panel_randomization_test(ds, res, Q=39, rng=np.random.default_rng(1)).note
+    assert res.discoveries[0].subset_values == {"region": ["u00"]}
+    assert note.startswith("only one combination of values changed") and "unit" not in note
+
+
 @pytest.mark.parametrize("dates", ["pairs", "each its own"])
 def test_the_clear_steps_of_units_are_told_from_slow_moves(dates):
     """Some units step up or down, two rise or fall in a straight line, two wander, others do
