@@ -64,7 +64,8 @@ Run any command as `uv run natex <command> --help` for the full option list.
 ## Plan files for `natex sweep`
 
 What the data cannot say about themselves goes into a plan: a JSON list with one entry per
-table, run with `uv run natex sweep plan.json`. Only `file` is required.
+table, run with `uv run natex sweep plan.json`. Only `file` is required. Where a list is needed, a
+single name or a single cutoff will do.
 
 ```json
 [

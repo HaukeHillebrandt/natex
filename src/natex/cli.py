@@ -133,7 +133,7 @@ def fetch_data(
 
 _BACKEND_HELP = (
     "null|agent|anthropic|gemini. 'null' (default) needs no network or API key; "
-    "anthropic/gemini require: pip install 'natex-discovery[llm]'"
+    "anthropic/gemini require: pip install 'natex-discovery\\[llm]'"
 )
 
 

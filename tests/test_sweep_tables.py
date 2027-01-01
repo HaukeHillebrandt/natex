@@ -1,6 +1,7 @@
-"""Which files of a folder are tables of the user."""
+"""Which files of a folder are tables of the user, and what a plan may say."""
 
 import gzip
+import json
 
 import numpy as np
 import pandas as pd
@@ -111,3 +112,71 @@ def test_a_folder_without_tables_says_what_it_has(tmp_path):
     (tmp_path / "old.xls").write_bytes(b"\xd0\xcf")
     r = _run(tmp_path)
     assert r.exit_code == 2 and "left out: old.xls" in r.output and "no tables found" in r.output
+
+
+# ---------------------------------------------------------------------------------------
+# a plan
+# ---------------------------------------------------------------------------------------
+
+
+def _plan(folder, **entry):
+    _sales().to_csv(folder / "sales.csv", index=False)
+    path = folder / "plan.json"
+    path.write_text(json.dumps([{"file": "sales.csv", **entry}]))
+    return path
+
+
+def test_a_single_word_or_cutoff_in_a_plan_is_a_list_of_one(tmp_path):
+    (t,) = find_tables([_plan(tmp_path, at=["year", 2000, "a law"], ignore="employee_id",
+                              targets="sales", groups="town = Ash", assigned="arm within town",
+                              designs="its", running="year", about="Sales.", units=None)])
+    assert t.options == {
+        "at": [("year", 2000, "a law")], "ignore": ["employee_id"], "targets": ["sales"],
+        "groups": ["town = Ash"], "assigned": ["arm within town"], "designs": ["its"],
+        "running": ["year"], "about": "Sales."}
+    for at in (["year", 2000], [["year", 2000]], [["year", 2000, None]]):
+        assert find_tables([_plan(tmp_path, at=at)])[0].options["at"] == [("year", 2000, None)]
+    assert find_tables([_plan(tmp_path, at=["year", 2000, 7])])[0].options["at"][0][2] == "7"
+    spell = ["date", ["2020-03-16", "2020-05-31"], "lockdown"]
+    for at in (spell, [spell]):
+        assert find_tables([_plan(tmp_path, at=at)])[0].options["at"] == [tuple(spell)]
+    assert find_tables([_plan(tmp_path, ignore=[2001, "x"])])[0].options["ignore"] == ["2001", "x"]
+    assert find_tables([_plan(tmp_path, designs=[], at=[], targets=[])])[0].options == {}
+
+
+@pytest.mark.parametrize("entry, said", [
+    ({"at": 2000}, '"at" has to be a list of cutoffs'), ({"at": [["year"]]}, '"at" has to be'),
+    ({"at": [[1, 2000]]}, '"at" has to be'), ({"at": [["year", None]]}, '"at" has to be'),
+    ({"at": "year=2000"}, '"at" has to be'), ({"at": [["year", 2000, ["a"]]]}, '"at" has to be'),
+    ({"ignore": {"a": 1}}, '"ignore" has to be a list of names'),
+    ({"targets": [["sales"]]}, '"targets" has to be a list of names'),
+    ({"about": ["Sales."]}, '"about" has to be a text'), ({"rows": 3}, '"rows" has to be a text'),
+    ({"file": 3}, '"file" has to be a text'), ({"name": ["a"]}, '"name" has to be a text')])
+def test_a_plan_says_which_of_its_entries_is_wrong(tmp_path, entry, said):
+    r = _run(_plan(tmp_path, **entry), "--out", tmp_path / "out")
+    assert r.exit_code == 2 and isinstance(r.exception, SystemExit), r.output
+    assert said in r.output and "plan.json" in r.output and not (tmp_path / "out").exists()
+
+
+def test_a_plan_that_is_no_json_is_said_to_be_none(tmp_path):
+    (tmp_path / "plan.json").write_text('[{"file": "a.csv" "name": "A"}]')
+    r = _run(tmp_path / "plan.json")
+    assert r.exit_code == 2 and "plan.json: this is no valid JSON: " in r.output
+
+
+# ---------------------------------------------------------------------------------------
+# options and help
+# ---------------------------------------------------------------------------------------
+
+
+def test_an_unknown_design_is_reported_beside_a_known_one(tmp_path):
+    _sales().to_csv(tmp_path / "sales.csv", index=False)
+    r = _run(tmp_path / "sales.csv", "--design", "its", "--design", "foo", "--out", tmp_path / "o")
+    assert r.exit_code == 0
+    assert "no answer: natex has no design 'foo', only rd, " in " ".join(r.output.split())
+
+
+@pytest.mark.parametrize("command", ["study", "survey", "discover"])
+def test_the_help_names_the_extra_that_has_to_be_installed(command):
+    r = CliRunner().invoke(app, [command, "--help"], env={"COLUMNS": "200"})
+    assert "natex-discovery[llm]" in r.output and "\\[" not in r.output

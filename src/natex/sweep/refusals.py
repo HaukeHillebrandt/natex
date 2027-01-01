@@ -150,14 +150,14 @@ def no_answers(
 
 def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
     """Why a search has no question at all."""
-    if designs is None:
+    if not designs:
         unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
                   if "ignored" not in why]
         return "; ".join((f"{NOTHING}: a sweep needs a date or a measured variable with at least "
                           f"{AXIS} distinct values, and a second column", *_few_dates(table),
                           *unused[:3]))
     needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
-             f"natex has no design {d!r}, only {', '.join(NEEDS)}" for d in designs]
+             no_design(d) for d in designs]
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
              for v in table.of_kind("time" if d in ("rd", "density", "within") else "numeric")
              if np.unique(v.values[np.isfinite(v.values)]).size >= AXIS]
@@ -166,6 +166,10 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
         other += [f" {v.key}: {no_steps(table, v, named=False)}" for v in table.of_kind("numeric")[:3]]
     return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
         f".{'.'.join(other)}" if other else "")
+
+
+def no_design(name: str) -> str:
+    return f"natex has no design {name!r}, only {', '.join(NEEDS)}"
 
 
 def unanswered(table: ColumnTable, tests: Sequence[Test], designs: Sequence[str] | None) -> str:
@@ -542,5 +546,5 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "no_steps",
-           "not_asked", "nothing_to_test", "unanswered", "unusable"]
+__all__ = ["INSTEAD", "NEEDS", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers",
+           "no_design", "no_steps", "not_asked", "nothing_to_test", "unanswered", "unusable"]

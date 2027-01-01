@@ -133,11 +133,13 @@ from natex.sweep.local import local_fit, pick_bandwidth
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, treatments
 from natex.sweep.refusals import (
     INSTEAD,
+    NEEDS,
     NO_ANSWER,
     NOTHING,
     explained,
     fitted,
     left_out,
+    no_design,
     no_steps,
     no_answers,
     not_asked,
@@ -1119,6 +1121,9 @@ def sweep(
                     f"column, such as 'town = Ash', nor a side of a value, such as "
                     f"{f'{g} < 10'!r}, and no amount that units change in steps: "
                     f"{no_steps(table, table[g])}")
+    odd = [d for d in designs or () if d not in NEEDS]
+    if odd and len(odd) < len(designs):  # none of them known: that is the answer further on
+        designs = [d for d in designs if d in NEEDS]
     if groups and designs is not None:  # who names the rows on one side has cut already
         designs = list(dict.fromkeys("within" if d == "corner" else d for d in designs))
     two = two_columns(table, rel) if search and (
@@ -1128,6 +1133,8 @@ def sweep(
     asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
         if known else []
     notes = [*([turned] if turned else []), *lots, *table.notes]
+    if designs is not None and not set(odd) & set(designs):
+        notes += [f"{NO_ANSWER}: {no_design(d)}" for d in odd]
     if not assigned:
         notes += [f"if {c} was assigned, by lot or by an experimenter, say so with --assigned "
                   f"{shlex.quote(c)}: its effect on every other column is then measured directly"

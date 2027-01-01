@@ -40,23 +40,57 @@ class TableFile:
     options: dict = field(default_factory=dict)  # keyword arguments of ``sweep``
 
 
+def _options(entry: dict) -> dict:
+    """What an entry of a plan says, as ``sweep`` takes it. A single word is a list of one, and so
+    is a single cutoff. What is null or empty was not said."""
+    out = {}
+    for k in ("file", "name", *PLAN_KEYS):
+        v = entry.get(k)
+        if v is None or v == []:
+            continue
+        if k in ("file", "name", "about", "rows", "units"):
+            need, fits = "a text", isinstance(v, str)
+        elif k == "at":
+            need = ('a list of cutoffs, each of them [column, value] or '
+                    '[column, value, "what happened"]')
+            v = [v] if isinstance(v, list) and v and isinstance(v[0], str) else v
+            fits = isinstance(v, list) and all(
+                isinstance(a, list) and len(a) in (2, 3) and isinstance(a[0], str) and
+                a[1] is not None and not isinstance(a[-1] if len(a) > 2 else "", (list, dict))
+                for a in v)
+            v = [(a[0], a[1], str(a[2]) if len(a) > 2 and a[2] is not None else None)
+                 for a in v] if fits else v
+        else:
+            need, v = "a list of names", [v] if isinstance(v, (str, int)) else v
+            fits = isinstance(v, list) and all(isinstance(q, (str, int)) for q in v)
+            v = [str(q) for q in v] if fits else v
+        if not fits:
+            raise ValueError(f'"{k}" has to be {need}')
+        out[k] = v
+    return out
+
+
 def _from_plan(path: Path) -> list[TableFile]:
-    entries = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path.name}: this is no valid JSON: {exc}") from None
     if not isinstance(entries, list):
         raise ValueError(f"{path.name}: a plan is a JSON list with one entry per table")
     out = []
     for e in entries:
-        if not isinstance(e, dict) or "file" not in e:
+        if not isinstance(e, dict) or e.get("file") is None:
             raise ValueError(f"{path.name}: every entry needs a 'file'")
         unknown = set(e) - {"file", "name", *PLAN_KEYS}
         if unknown:
             raise ValueError(f"{path.name}: unknown keys {sorted(unknown)}; "
                              f"known: {['file', 'name', *PLAN_KEYS]}")
-        options = {k: e[k] for k in PLAN_KEYS if k in e}
-        if "at" in options:
-            options["at"] = [(a[0], a[1], a[2] if len(a) > 2 else None) for a in options["at"]]
-        file = path.parent / e["file"]
-        out.append(TableFile(file, e.get("name", file.name), options))
+        try:
+            options = _options(e)
+        except ValueError as exc:
+            raise ValueError(f"{path.name}: {e['file']}: {exc}") from None
+        file = path.parent / options.pop("file")
+        out.append(TableFile(file, options.pop("name", file.name), options))
     return out
 
 
