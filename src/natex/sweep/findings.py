@@ -1071,13 +1071,15 @@ def examine(
     if test.clear and test.design in ("its", "did"):
         _same_number(table, found, rng.spawn(1)[0])
     from natex.sweep.beside import in_between, in_counts, in_the_table
+    from natex.sweep.lasts import gone_again
 
+    gone = gone_again(table, found) if test.clear else ""
     if test.clear:
         in_between(table, found)
         in_the_table(table, found)
     in_counts(table, found)
     found.effect = _on_a_scale(table, found)
-    found.sentence += _left_aside(table, found)
+    found.sentence += _left_aside(table, found) + gone
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
