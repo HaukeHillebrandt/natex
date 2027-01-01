@@ -314,7 +314,7 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
             for k, a in others.items() if np.unique([str(q) for q in a[near]]).size > 1}
     checks = [
         *seen.checks, _held_out(held.confirmed, held.n_halves, held.effect),
-        _one_group(drop_groups(without, near, others)),
+        _one_group(drop_groups(without, near, others), s),
         _others("mix of rows", kept, "categories")[0],
         *(_single_day(r, ok, np.ones(x.size, dtype=bool), inside, b.index, lambda keep: _over(
             without(keep), s.estimate), table.rows_are) if alone else ()),
@@ -441,7 +441,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                  f"all other {rows} change at the same time ({common}): something happened to "
                  "everybody", f"too few periods to see what all other {rows} do"),
         _sharp(t, True), *seen.checks,
-        _held_out(held.confirmed, held.n_halves, held.effect), _one_group(drop),
+        _held_out(held.confirmed, held.n_halves, held.effect), _one_group(drop, n),
         *(_single_day(r, everyone, flag == 1, inside, bin_series(x).index, lambda keep: _over(
             without(keep), n.estimate), rows) if alone else ()),
         *_not_only_a_season(r, seen, None if v.taken is None else spell_size(course(group_series(

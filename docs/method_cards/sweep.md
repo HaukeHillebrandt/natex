@@ -521,11 +521,12 @@ policies, amounts and feasts are corrected as families of their own.
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. Decides on its own if that group has a quarter of the rows or less: then the change is the story of that group. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. If the group has a quarter of the rows or less, the change is the story of that group, and the page only counts it. It stays open where the group is so large that chance can do as much without it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | same number of rows | the number of rows jumps, or is different for a while, at the same date as their average, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
+| possible levels | one of the two levels is a share below 0% or above 100%, and more than a fifth of the change lies there (a straight line may end a little beyond) | shares and percentages |
 | parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `exposure`, `policy`, `dose` |
 | no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
 | all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
@@ -541,8 +542,17 @@ policies, amounts and feasts are corrected as families of their own.
 placebo or held-out rows), none of the first two is open, and there is a comparison.
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
 after the search, or one failed at a value that nothing explains, or nothing repeated the result
-there, or one failed that decides on its own; weak findings appear only in the list "Did not hold
-up".
+there, or one failed that decides on its own or names another explanation; weak findings appear
+only in the list "Did not hold up".
+
+Five checks name another explanation when they fail: "others stay calm" (it happened to everybody),
+"table kept alike" (the table was filled in differently), "no single group" (one group did it all),
+"mix of rows" (other kinds of rows came in) and "possible levels" (the comparison expects a share
+below 0% or above 100%). Of 14 findings in real tables about language models that independent
+checkers tried to refute, five had failed one of the first four, and none of the five was an
+effect. "Sharp" is none of these checks: people act before a deadline, so a true change need not
+be abrupt. Neither is "clear size", as long as the search itself is clear: that banks failed in
+December 1930 is sure, and how many more than usual is not (−27, interval −79 to 25).
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree

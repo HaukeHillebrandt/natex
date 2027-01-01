@@ -68,11 +68,11 @@ def test_what_changes_together_with_the_notes_is_how_the_table_was_filled_in():
     assert check.passed is False and check.decisive and "Notes is reported" in check.detail
 
 
-def test_an_effect_that_comes_with_other_notes_is_not_strong():
+def test_an_effect_that_comes_with_other_notes_is_weak():
     r = sweep(_models(filled=True, notes_change=True, effect=2), rng=np.random.default_rng(1),
               replicas=199)
     size = _of(r, "size")
-    assert size.grade == "moderate" and _check(size, "table kept alike").passed is False
+    assert size.grade == "weak" and _check(size, "table kept alike").passed is False
     assert not _check(size, "table kept alike").decisive
 
 
