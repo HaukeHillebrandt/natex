@@ -38,6 +38,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.drawn import still_to_come, without_drawn
 from natex.data.parse import (
     date_in,
     decimal_comma,
@@ -146,7 +147,9 @@ from natex.sweep.findings import (
     switches,
     while_words,
 )
+from natex.sweep.listed import who_is_listed
 from natex.sweep.local import local_fit, pick_bandwidth
+from natex.sweep.news import always_there, filled_in, tell, under_what_was_measured
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, treatments
 from natex.sweep.refusals import (
     INSTEAD,
@@ -179,6 +182,7 @@ from natex.sweep.spell_events import (
     without_the_others,
 )
 from natex.sweep.spells import SPELL, Course, pick_width
+from natex.sweep.stocks import more_than_its_usual_steps
 from natex.sweep.trial import assign, perhaps_assigned
 from natex.words import all_of, any_of, capitalized
 
@@ -230,9 +234,12 @@ class SweepResult:
 
     @property
     def count(self) -> str:
-        """How many findings there are, in words. A break that did not hold up is none."""
-        weak = sum(f.grade == "weak" for f in self.found)
-        return _count(len(self.found) - weak, "finding", "findings") + (
+        """How many findings there are, in words. A break that did not hold up is none, and neither
+        is news about the table."""
+        news = sum(f.news for f in self.found)
+        weak = sum(f.grade == "weak" for f in self.found) - news
+        return _count(len(self.found) - weak - news, "finding", "findings") + (
+            f", {news} about the table itself" if news else "") + (
             f", {weak} that did not hold up" if weak else "")
 
     @property
@@ -271,7 +278,7 @@ class SweepResult:
         places = {k: _in_units(self.table, f.test.running, t[k]) for k in PLACES}
         return {
             "headline": f.headline, "clear": f.test.clear,
-            "grade": f.grade if f.test.clear else NONE,
+            "grade": f.grade if f.test.clear else NONE, "about_the_table": f.news,
             "sentence": f.sentence,
             "assumption": f.assumption, "also": f.also,
             "test": {**t, **places, "scanned": _scanned(self.table, t)},
@@ -1349,9 +1356,14 @@ def sweep(
             turned = [by_date, by_kind]
         ignore = [c for c in ignore if c in df or c not in before]  # the yearly mean has gone by now
     workers = max(1, min(int(workers), os.cpu_count() or 1))
+    drawn: list[str] = []
+    if not isinstance(df, ColumnTable):
+        df, drawn = without_drawn(df)
     table = df if isinstance(df, ColumnTable) else build_table(
         df, ignore=list(ignore), rows=rows,
         keep=[*(running or ()), *(targets or ()), *(groups or ()), *assigned])
+    table.notes += drawn + [n for v in table.of_kind("time") for n in still_to_come(
+        v.key, v.values, v.transform != "date", pd.Timestamp.now())]
     with _said_in("assigned"):
         lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
@@ -1854,8 +1866,11 @@ def _examine_events(
         if asked is not None:
             some = [t for t in some if wanted(t)][:3] + [
                 t for t in some if not wanted(t) and table[t.target].kind == "binary"][:2]
-        picks += [(e, _with_members(table, t))
-                  for t in _on_firm_ground(some[: 3 if asked is None else 5])]
+        first = some[: 3 if asked is None else 5]
+        for news in (True, False):  # a filled cell does not crowd out what was measured, or hide
+            first += [t for t in some if (filled_in(table, t) is not None) == news][
+                : not any((filled_in(table, t) is not None) == news for t in first)]
+        picks += [(e, _with_members(table, t)) for t in _on_firm_ground(first)]
     own = rng.spawn(len(picks))
     tasks = [("examine", t, g, (bool(_schedules(rel, e)), treatments(table, e.rule, e.given)))
              for (e, t), g in zip(picks, own)]
@@ -1888,17 +1903,24 @@ def _examine_events(
             result.add(lucky)
             if t.design == "within" and (more := other_edge(table, rel.two, e, result, g)):
                 result.add(more)
-            filled = t.target in table and table[t.target].transform == "reported"
-            nobody = _nobody_knows(table, t)
+            for check in (who_is_listed(table, t, g), more_than_its_usual_steps(
+                    table, t, result.effect, g)) if t.clear else ():
+                if check is not None:
+                    result.add(check)
+            filled, nobody = filled_in(table, t) is not None, _nobody_knows(table, t)
             if filled or nobody:
                 result.add(FILLED_IN if filled else looked_up(nobody))
+            if result.news:
+                tell(table, result)
+                if (kind := always_there(table, result)) is not None:
+                    result.add(kind)
             seen = {a.target: a.p_value for a in noted.get((id(e), t.kind), ())}
             for o in unknown if nobody is None else ():
                 if o.running == t.running and _same_time(o, t):
                     k = _nobody_knows(table, o)
                     seen[k] = min(o.p_value, seen.get(k, 1.0))
             if seen:
-                result.add(kept_alike([*seen], [*seen.values()], filled,
+                result.add(kept_alike([*seen], [*seen.values()],
                                       table[t.running].kind == "time", t.kind == SPELL,
                                       t.design in ("arrivals", "density")))
             if t.design in (*ALONG, "density"):
@@ -1925,7 +1947,8 @@ def _examine_events(
                       f"few {table.rows_are} next to it to say by how much"
                       for t in (f.test for f in every[:1]) if t.clear and t.target in table]
             continue
-        mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
+        # a measured column that holds up leads, then a cell that is filled in from then on
+        mine.sort(key=lambda f: (GRADES.index(f.grade), not f.news, f.test.p_value))
         switch = next((f for f in mine if f.test.clear and (
             switches(table, f) or is_treatment(table, f, e.given))), None)
         if switch is not None and one_sided(
@@ -1963,6 +1986,10 @@ def _examine_events(
                     point_named(lead.test, e.given, tests)))
             lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
         add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
+        if lead.news:  # what was measured did not hold up: that is told on its own, with the reason
+            weak = next((f for f in mine if not f.news), None)
+            findings += [f for f in mine if f is weak]
+            mine = [f for f in mine if f is not weak]
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
     if back:
@@ -1970,6 +1997,7 @@ def _examine_events(
                                     asked)
         events += back
     findings = _moved_in_time(_with_their_number(table, findings))
+    findings = under_what_was_measured(findings, _same_time)
     said = {e.given for e in events if e.given}
     axes: dict[str, set[str]] = {}
     for f in findings:
@@ -1977,7 +2005,7 @@ def _examine_events(
     for f in findings:  # two dates of the same rows
         f.headline += f" (along {f.test.running})" if len(axes[f.headline]) > 1 else ""
     return sorted(findings, key=lambda f: (  # of the same grade, what somebody asked about is first
-        not f.test.clear, GRADES.index(f.grade), np.isnan(f.test.named) and
+        not f.test.clear, GRADES.index(f.grade), not f.news, np.isnan(f.test.named) and
         f.test.label not in said, f.test.p_value))[:most]
 
 
@@ -2116,6 +2144,9 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False)
     if rule:
         bends = len(_bending(table, rel, e)) == len(e.rule)
         one = len(rule) == 1
+        if all(table[k].transform == "reported" for k in rule):
+            return (f"the rows that report {' and '.join(table[k].source for k in rule[:3])} begin "
+                    "or end exactly there")
         return " and ".join(rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
             (" switches" if one else " switch")) + " exactly there"

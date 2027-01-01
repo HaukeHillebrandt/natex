@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 MINUS = "\u2212"
@@ -119,3 +121,15 @@ def one_of(things: str) -> str:
 def capitalized(s: str) -> str:
     """The sentence with a capital letter; the rest stays as it is."""
     return s[:1].upper() + s[1:]
+
+
+def name_first(name: str) -> str:
+    """The name of a column at the start of a sentence. It is written as in the table, and marked
+    where it begins small: “cgrant” switches on."""
+    return f"“{name}”" if name[:1].islower() else name
+
+
+def are_many(name: str) -> bool:
+    """Does a name stand for several things: "sanctions are", but "the tax is", "status is"?"""
+    return " = " not in name and not name.lower().endswith("news") and (
+        re.search("[a-z][^aius]s$", name) is not None)

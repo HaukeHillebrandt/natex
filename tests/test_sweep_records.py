@@ -7,6 +7,7 @@ import pytest
 from natex.data.records import nobody_knows
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, relations
+from natex.sweep.findings import Check
 from natex.sweep.report import sweep_page
 from natex.sweep.runner import sweep
 
@@ -63,16 +64,16 @@ def _check(f, name):
 def test_what_changes_together_with_the_notes_is_how_the_table_was_filled_in():
     r = sweep(_models(filled=True, notes_change=True), rng=np.random.default_rng(1), replicas=199)
     filled = _of(r, "price is reported")
-    assert filled.grade == "weak"
+    assert filled.grade == "weak" and filled.news
     check = _check(filled, "table kept alike")
-    assert check.passed is False and check.decisive and "Notes is reported" in check.detail
+    assert check.passed is False and "Notes is reported" in check.detail
 
 
-def test_an_effect_that_comes_with_other_notes_is_not_strong():
+def test_an_effect_that_comes_with_other_notes_is_weak():
     r = sweep(_models(filled=True, notes_change=True, effect=2), rng=np.random.default_rng(1),
               replicas=199)
     size = _of(r, "size")
-    assert size.grade == "moderate" and _check(size, "table kept alike").passed is False
+    assert size.grade == "weak" and _check(size, "table kept alike").passed is False
     assert not _check(size, "table kept alike").decisive
 
 
@@ -82,7 +83,7 @@ def test_notes_that_stay_as_they_were_speak_for_the_event():
     assert check.passed and "Notes is reported" in check.detail and "7 looked at" in check.detail
 
 
-def test_a_cell_that_is_filled_in_is_never_strong_evidence():
+def test_a_cell_that_is_filled_in_is_news_about_the_table():
     rng = np.random.default_rng(5)
     df = _models(n=2400, seed=2).drop(columns=["Notes", "Source type", "Confidence"])
     # one maker only, so that the others are a comparison
@@ -90,7 +91,7 @@ def test_a_cell_that_is_filled_in_is_never_strong_evidence():
     known = rng.random(len(df)) < np.where(mine, 0.95, 0.3)
     df["price"] = np.where(known, 20 + rng.normal(size=len(df)), np.nan)
     f = _of(sweep(df, rng=np.random.default_rng(1), replicas=199), "price is reported")
-    assert f.test.group == "maker = Ada" and f.grade == "moderate"
+    assert f.test.group == "maker = Ada" and f.news and f.grade == "weak"
     assert all(c.passed for c in f.checks if c.passed is not None)
     check = _check(f, "the world, not the table")
     assert check.passed is None and check.needed
@@ -115,7 +116,7 @@ def _holes(rng, *, graded=False, worse=False, months=48, at=24):
 def test_a_group_of_which_nobody_knows_anything_says_something_about_the_table():
     r = sweep(_holes(np.random.default_rng(1), graded=True), rng=np.random.default_rng(0))
     told = [f for f in r.findings if "unknown" in f.headline]
-    assert told and all(f.grade != "strong" for f in told)
+    assert told and all(f.news and f.grade == "weak" for f in told)
     for f in told:
         assert _check(f, "the world, not the table").passed is None
     # the others gain what the unknown ones lose: a reason to doubt them
@@ -183,7 +184,8 @@ def test_a_running_total_repeats_what_was_added():
 
 
 def test_the_page_counts_what_a_deciding_check_refutes_and_does_not_list_it(tmp_path):
-    r = sweep(_models(filled=True, notes_change=True), rng=np.random.default_rng(1), replicas=199)
+    r = sweep(_models(effect=2), rng=np.random.default_rng(1), replicas=199)
+    _of(r, "size").add(Check("not by definition", False, "it is computed from it", decisive=True))
     refuted = [f for f in r.findings if any(c.decisive and c.passed is False for c in f.checks)]
     assert refuted
     page = sweep_page([r], tmp_path, figures=False)

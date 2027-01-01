@@ -317,8 +317,13 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
     went = _went(told.size) if told.size else f"went from {told.left} to {told.right}"
     interval = "" if told.rough else f" (95% interval {told.interval})"
     first = r.show(float(e.trajectories["adoption"][0]))
-    facts = (f"{e.n_treated} of {n} {many} changed {amount.key}, first in {first}: "
-             f"{how_far(amount, change)}.")
+    there = known & np.all([np.isfinite(x.values) for x in (r, amount, v)], axis=0)
+    seen, last = np.unique(ids[there]).size, float(e.trajectories["time"][-1])
+    later = r.values[there][r.values[there] > last]  # when nobody was left to compare with
+    facts = (f"Until {r.show(last)}, {e.n_treated} of {n} {many} had changed {amount.key}, the first "
+             f"in {first}: " if later.size else
+             f"{e.n_treated} of {n} {many} changed {amount.key}, first in {first}: ") + (
+        f"{how_far(amount, change)}.")
     doubt = {True: "", None: " Whether larger steps do more cannot be told from these data.",
              False: " Larger steps did not do more: it may count that it changed, not how far."}[sure]
     sentence = _answer(
@@ -331,11 +336,10 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
     if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "
                      "change is.")
-    there = known & np.all([np.isfinite(x.values) for x in (r, amount, v)], axis=0)
-    seen, last = np.unique(ids[there]).size, e.trajectories["time"][-1]
-    if last < r.values[there].max():
-        sentence += (f" After {r.show(float(last))} no {one.partition(' ')[2]} was left that had kept "
-                     f"its {amount.key}, so what came later is not used.")
+    if later.size:
+        rest = "last one" if e.n_control == 1 else f"other {e.n_control}"
+        sentence += (f" The {rest} followed in {r.show(float(later.min()))}, so what came later can be "
+                     "compared with nobody and is not used.")
     sentence += _left_out(seen - n, seen, many, "no before and after can be compared there")
     return Finding(
         t, eff, checks, grade_of(checks, comparison=True),

@@ -574,7 +574,7 @@ def test_two_columns_that_break_at_once_need_not_have_moved_for_the_same_rows():
         "published": day.date, "sector": sector, "open": (rng.random(n) < 0.2 + 0.6 * late) * 1,
         "size": np.where(secret, np.nan, np.exp(rng.normal(3, 1, n)))})
     out = sweep(df, rng=np.random.default_rng(0), workers=1)
-    found = {f.test.target: f for f in out.findings if f.grade in ("strong", "moderate")}
+    found = {f.test.target: f for f in out.findings if f.grade != "weak" or f.news}
     assert found["open"].test.design == "its"
     size = found["size is reported"]
     assert size.test.design == "did" and size.test.group.startswith("sector = Industry")

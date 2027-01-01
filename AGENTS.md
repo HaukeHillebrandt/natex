@@ -103,7 +103,9 @@ single name or a single cutoff will do.
 - `running`, `designs`: restrict the search further; leave them out by default.
 
 Reading the result: `strong` and `moderate` findings are breaks that survived the checks;
-`weak` ones are listed under "Did not hold up". A break at a value that nothing in the table
+`weak` ones are listed under "Did not hold up". Findings with `about_the_table` say that a column
+is filled in from some date on: no evidence about the world, but perhaps somebody stopped to tell
+something. They stand in a section of their own. A break at a value that nothing in the table
 explains is `moderate` at best: look for the law, limit or price list that names this value,
 then run again with `at`. Before you tell anyone that a finding is causal, ask what else
 happened at that point, whether the outcome is partly computed from the running variable, and

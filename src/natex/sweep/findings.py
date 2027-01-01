@@ -8,9 +8,11 @@ summarises them:
               result was repeated (placebo or held-out rows), is clear after the search,
               and something says why it happens there (``Check.needed``)
 ``moderate``  at most one check failed, or nothing failed but one of these is missing
-``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``),
-              or one failed and the result could be luck among so many questions; or the answer
-              is no (``Test.clear``), and the finding says how large a change could still be
+``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``), or
+              one that names another explanation (``EXPLAINED``), or one failed and the result
+              could be luck among so many questions; or the answer is no (``Test.clear``), and
+              the finding says how large a change could still be; or it is news about the table
+              (``Finding.news``), which the page tells in a section of its own
 
 "Strong" means the pattern is real, abrupt and not explained by the usual
 artefacts. Whether it is causal rests on the assumption printed with it.
@@ -91,7 +93,17 @@ from natex.sweep.local import (
 )
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
-from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
+from natex.words import (
+    MINUS,
+    any_of,
+    apart,
+    are_many,
+    capitalized,
+    format_number,
+    name_first,
+    one_of,
+    value_text,
+)
 
 GRADES = ("strong", "moderate", "weak")
 NONE = "none"  # what is printed in place of a grade when the answer is no
@@ -99,6 +111,16 @@ CLEAR = 0.01  # share of false alarms among findings this clear that "strong" al
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 KEPT, FILLED = "table kept alike", "the world, not the table"
 SAME_NUMBER = "same number of rows"
+CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of rows",
+                                  "possible levels")
+LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
+USUAL = "more than its usual steps"  # see :mod:`natex.sweep.stocks`
+# What these say when they fail is another explanation: it happened to everybody, the table was
+# kept in another way, one group did it all, other kinds of rows came in, or the size cannot be.
+# The best of such findings is weak, whatever else speaks for it. ``SIZE`` is not among them: a
+# search can be sure that something changes at a date, and not by how much (banks that fail in a
+# panic). Where the search is not clear either, ``grade_of`` says weak anyway
+EXPLAINED = (CALM, KEPT, ONE_GROUP, MIX, POSSIBLE, LISTED, USUAL)
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
 NARROW = " and rule out larger changes."  # how the sentence goes on that says what they allow
@@ -184,6 +206,12 @@ class Finding:
 
     def regrade(self) -> None:
         self.grade = grade_of(self.checks, self.comparison) if self.test.clear else "weak"
+
+    @property
+    def news(self) -> bool:
+        """Is it news about the table: from then on a cell is filled in, or somebody knows what
+        nobody knew? That is no evidence about the world, but worth telling."""
+        return self.test.clear and any(c.name == FILLED and not c.passed for c in self.checks)
 
     @property
     def paragraph(self) -> str:
@@ -811,6 +839,21 @@ def _size(ci: tuple[float, float]) -> Check:
     )
 
 
+def _possible(table: ColumnTable, f: Finding) -> list[Check]:
+    """Shares end at 0% and at 100%, but a straight line or a comparison carried on does not know
+    that. A line may end a little beyond; where more than a fifth of the change is there, the
+    change is no such change."""
+    v, e = table[f.test.target] if f.test.target in table else None, f.effect
+    ends = None if v is None else _ends(v)
+    if ends is None or f.test.kind == "kink" or "per_step" in f.evidence:  # these are no levels
+        return []
+    low, high = sorted((ends.times * e.left, ends.times * e.right))
+    if not max(-low, high - ends.all) > max(ends.all / 200, ends.times * abs(e.estimate) / 5):
+        return []
+    never = _told(v, e).note.removeprefix("A share cannot be ").partition(",")[0]
+    return [Check(POSSIBLE, False, f"the comparison expects {never}, and no share can be that")]
+
+
 def other_columns(table: ColumnTable, t: Test, there: list[Test], known) -> Check:
     """How many other columns change at the cutoff of this one?
 
@@ -863,14 +906,13 @@ def after_search(t: Test) -> Check:
                  f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
 
 
-def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
-               ends: bool = False, counted: bool = False) -> Check:
+def kept_alike(notes: list[str], p: list[float], dated: bool, ends: bool = False,
+               counted: bool = False) -> Check:
     """Do notes, links and sources change at the same place? An event in the world leaves them
     alone, but not a person who begins to fill in the table in another way.
 
-    ``p``: one p-value per variable in ``notes``. ``filled``: the outcome itself is that a cell
-    is filled in. Then nothing is left of it, and neither of a number of rows (``counted``): that is
-    what such a person changes first. ``ends``: the change was over after a while."""
+    ``p``: one p-value per variable in ``notes``. Of a number of rows (``counted``) nothing is left
+    then: that is what such a person changes first. ``ends``: the change was over after a while."""
     seen = [(q, k) for q, k in zip(p, notes) if np.isfinite(q)]
     changed = [k for q, k in sorted(seen) if q * len(seen) <= 0.05]
     some = ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
@@ -882,7 +924,7 @@ def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
         f"what the table says about its own rows changes there too ({some}): it was probably "
         f"filled in differently {where}",
         "too few rows with notes, links or sources to see whether the table was kept alike",
-    ), decisive=filled or counted)
+    ), decisive=counted)
 
 
 FILLED_IN = Check(FILLED, None, "that a cell is filled in can say something about the world, or "
@@ -983,14 +1025,22 @@ def _held_out(share: float, k: int, effect: float) -> Check:
     )
 
 
-def _one_group(result: LeaveOut) -> Check:
+def _one_group(result: LeaveOut, size=None) -> Check:
     """Chance halves an effect without half of the rows, but hardly ever without a quarter of them:
-    then only that group changed, and the story is about the others or about everybody by mistake."""
+    then only that group changed, and the story is about the others or about everybody by mistake.
+
+    ``size`` is the estimate with all rows, and its error. Without a part p of the rows it moves by
+    about the error times the root of p / (1 - p), whoever was in that part."""
     who = "" if result.worst is None else f"{result.worst[0]} = {result.worst[1]}"
     if result.n_checked and np.isnan(result.smallest):
-        return Check("no single group", False, f"nothing is left to compare with without {who}")
+        return Check(ONE_GROUP, False, f"nothing is left to compare with without {who}")
+    p = result.share
+    if size is not None and not result.stable and A_QUARTER < p < 1 and (
+            abs(size.estimate - result.smallest) < 2 * size.se * np.sqrt(p / (1 - p))):
+        return Check(ONE_GROUP, None, f"mostly gone without {who}, but that is {p:.0%} of the rows: "
+                     "chance can do as much")
     return replace(_verdict(
-        "no single group", result.smallest if result.n_checked else None, result.stable,
+        ONE_GROUP, result.smallest if result.n_checked else None, result.stable,
         f"remains without any one of {result.n_checked} groups",
         f"mostly gone without {who}",
         "only one group to compare with" if who else "no categories to leave out",
@@ -1024,7 +1074,8 @@ def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str 
 def grade_of(checks: list[Check], comparison: bool) -> str:
     failed = sum(c.passed is False for c in checks)
     ran = sum(c.passed is not None for c in checks)
-    if any(c.decisive and c.passed is False for c in checks):
+    if any(c.passed is False and (c.decisive or c.name in EXPLAINED) or (
+            c.name == FILLED and not c.passed) for c in checks):
         return "weak"
     repeated = any(c.passed for c in checks if c.name.startswith(("placebo", "held-out")))
     unexplained = any(c.name == RULE and not c.passed for c in checks)
@@ -1060,6 +1111,8 @@ def examine(
     found = _by_design(part_of(table, test), test, rng, rule, treatment)
     if test.clear and test.design in ("its", "did"):
         _same_number(table, found, rng.spawn(1)[0])
+    for check in _possible(table, found) if test.clear else ():
+        found.add(check)
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, test, rule)
     if not test.clear:  # the checks ask what else could explain a change: there is none
@@ -1259,12 +1312,12 @@ def _along(
         each = by_group(r, v, fit, t.kind)
         checks.append(in_most_groups(r, each, fit.estimate))
         others.setdefault(r.by, r.groups())
-    checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
+    checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others), fit))
     raw, kept = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan)), {}
     if timed:
         kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
                 if np.unique([str(q) for q in a[near]]).size > 1}
-        checks.append(_others("mix of rows", kept, "categories")[0])
+        checks.append(_others(MIX, kept, "categories")[0])
     elif not alone:  # in a series every other column is an outcome of its own
         axes = [a for a in table.of_kind("time", "numeric") if a.source not in own
                 and np.isfinite(a.values[near]).mean() > 0.7]
@@ -1576,7 +1629,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  "too few earlier periods to check the trend"),
         # "but not for the others": the others have to stay calmer than this group
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
-        _verdict("others stay calm", both.p_value, not together,
+        _verdict(CALM, both.p_value, not together,
                  f"all other {rows} change less at that moment, or not at all",
                  f"all other {rows} change at the same moment"
                  f"{f' ({common})' if t.kind == 'jump' else ''}: something happened to everybody",
@@ -1584,7 +1637,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
-        _one_group(drop), _size(gap.ci),
+        _one_group(drop, gap), _size(gap.ci),
     ]
     treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
     right = treated.right
@@ -1714,7 +1767,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         own, others = (np.log(_times(None, f, f.estimate)) for f in (fit, rest))
         calm = not (rest.p_value <= 0.01 and _over(others, own) > 0.5)
         checks.insert(1, _verdict(
-            "others stay calm", rest.p_value, calm,
+            CALM, rest.p_value, calm,
             f"the number of all other {rows} changes less at that moment, or not at all",
             f"the number of all other {rows} changes at the same moment, too ({size})",
             f"too few periods to see what all other {rows} do"))
@@ -1793,7 +1846,7 @@ def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         rest = around(day, when, values=values, keep=table[group].values == 0)
         calm = not (rest.p_value <= 0.01 and _over(rest.size, m.size) > 0.5)
         checks.append(_verdict(
-            "others stay calm", rest.p_value, calm,
+            CALM, rest.p_value, calm,
             f"among all other {rows} the change is less than half as large, or none",
             f"among all other {rows} the same happens on these days",
             f"too few other {rows} on these days"))
@@ -2015,7 +2068,7 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
               "in parallel before" if timed else "only two settings: nobody can see whether the "
               "groups would have changed alike"),
         replace(_placebo(p, others.size, "groups"), decisive=e.others.size >= 3),
-        _one_group(drop),
+        _one_group(drop, e),
         same,
         _size(e.ci),
     ]
@@ -2071,7 +2124,7 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
     alone = without_one(c)
     who_is = arms.block or arms.whole or "row"
     single = _one_group(drop) if drop.stable is False and drop.n_checked else _verdict(
-        "no single group", alone, alone > 0.4,
+        ONE_GROUP, alone, alone > 0.4,
         f"remains without any one {who_is}" + (
             f" and without any one of {drop.n_checked} groups" if drop.n_checked else ""),
         f"mostly gone without one {who_is}", "nothing to leave out")
@@ -2158,10 +2211,12 @@ def _missing(v: Variable, c: Contrast) -> Check:
 
 
 def policy_words(v: Variable) -> tuple[str, str]:
-    """(name, verb): "indoor ban", "switches on". A limit that moves: "minage", "rises"."""
-    if v.key in (f"{v.source} rises", f"{v.source} falls"):
-        return v.source, v.key.removeprefix(f"{v.source} ")
-    return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
+    """(name, verb): "indoor ban", "switches on". A limit that moves: "minage", "rises". More than
+    one thing: "sanctions", "switch on"."""
+    what, verb = (v.source, v.key.removeprefix(f"{v.source} ")) if v.key in (
+        f"{v.source} rises", f"{v.source} falls") else (
+        v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
+    return what, {"switches on": "switch on"}.get(verb, verb[:-1]) if are_many(what) else verb
 
 
 def settings(v: Variable, other: str = "") -> tuple[str, str]:
@@ -2217,14 +2272,14 @@ def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.n
     whose = mine if worst in e.trajectories["treated_units"] else "units they are compared with"
     who = f"one of the {whose}" if name is None else f"{name}, one of the {whose}"
     if np.isnan(left[worst]):
-        return Check("no single group", False, f"nothing is left to compare with without {who}")
+        return Check(ONE_GROUP, False, f"nothing is left to compare with without {who}")
     if left[worst] <= 0.4:
-        return Check("no single group", False, f"mostly gone without {who}")
+        return Check(ONE_GROUP, False, f"mostly gone without {who}")
     if e.n_treated == 1:
         did = "adopts" if mine == "adopting units" else mine.removeprefix("units that ")
-        return Check("no single group", None, f"only one unit {did}")
+        return Check(ONE_GROUP, None, f"only one unit {did}")
     others = f" and {e.n_control} others" if e.n_control else ""
-    return Check("no single group", True, f"remains without any one of {e.n_treated} {mine}{others}")
+    return Check(ONE_GROUP, True, f"remains without any one of {e.n_treated} {mine}{others}")
 
 
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
@@ -2287,12 +2342,13 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         to = _until(r, times, float(end[-1]))
         span = f"for a while, first in {first}" if not same or end[0] != end[-1] else (
             f"in {first}" if to == first else f"from {first} to {to}")
-        when = f"while {what} is {state}"
+        state = f"{'are' if are_many(what) else 'is'} {state}"
+        when = f"while {what} {state}"
         then = "During these times" if often else "During that time"
-        where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {times_of_it or span}"
+        where = f"{state} in {e.n_treated} of {n} units ({t.unit}) {times_of_it or span}"
     if e.repeated and (e.repeated < e.n_treated or "different" in times_of_it):
         where += f", and more than once in {e.repeated} of them"
-    average, where = _average(v, rows), f"{capitalized(what)} {where}."
+    average, where = _average(v, rows), f"{name_first(what)} {where}."
     headline = _title(t, f"A {way} in {_the(v, rows)} {when}", f"change in {_the(v, rows)} {when}")
     levels = f"{average} there is {told.right}, and the units without {others} imply {told.left}"
     much = (f"{average} is {told.size} there {than(told.size)} the units without {others} imply"

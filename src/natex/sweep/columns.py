@@ -59,7 +59,7 @@ from natex.data.parse import (
     yes_no,
 )
 from natex.data.cells import find_cells, total_rows
-from natex.data.records import NOTE, record_columns
+from natex.data.records import NOTE, only_repeats, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
 from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
@@ -154,6 +154,11 @@ class Variable:
     def along(self, v: Variable) -> Variable:
         """``v`` as it is compared along this variable (see :mod:`natex.sweep.corners`)."""
         return v
+
+    def take(self, rows: np.ndarray) -> Variable:
+        """The variable in some rows only."""
+        return replace(self, values=self.values[rows],
+                       taken=None if self.taken is None else self.taken[rows])
 
 
 @dataclass(frozen=True)
@@ -547,13 +552,15 @@ def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | Non
     return replace(v, values=values)
 
 
-def _top(name: str, v: np.ndarray) -> float | None:
+def _top(name: str, v: np.ndarray, signs: bool = False) -> float | None:
     """The largest value that a column can hold because it is a share or a percentage of something.
-    The smallest is 0. The growth of a price in percent has no such limits, a share price neither."""
+    The smallest is 0. The growth of a price in percent has no such limits, a share price neither.
+    ``signs``: its cells say "13.8%"."""
     words = name_words(name)
-    if v.min() < 0 or v.max() > 100 or words & NO_SHARE or not words & (PERCENT | SHARE):
+    if v.min() < 0 or v.max() > 100 or words & NO_SHARE or not (
+            signs or words & (PERCENT | SHARE)):
         return None
-    return 1.0 if v.max() <= 1 and not words & PERCENT else 100.0
+    return 1.0 if v.max() <= 1 and not signs and not words & PERCENT else 100.0
 
 
 def _base(name: str, v: np.ndarray) -> float | None:
@@ -1121,6 +1128,8 @@ def build_table(
     about = {c: what for c, what in record_columns(df).items() if not any(
         k == c or k.startswith((f"{c} is reported", f"{c} = ")) for k in keep)}
 
+    echoes = only_repeats(df)
+
     def add(v: Variable) -> None:
         sig = np.nan_to_num(v.values, nan=-9.87e99).tobytes()
         twin = seen.get(sig)
@@ -1154,6 +1163,11 @@ def build_table(
             continue
 
         reported = present.astype(float)
+        if name in echoes:
+            other, same = echoes[name]
+            reported[same] = 0.0
+            table.notes.append(f"{name}: a cell that only repeats {other} counts as not filled in "
+                               f"({int(same.sum()):,} of {n_present:,})")
         if enough(reported):
             add(Variable(f"{name} is reported", name, "binary", reported, "reported"))
             made += 1
@@ -1216,12 +1230,15 @@ def build_table(
                 dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
                 add(Variable(name, name, "time", number, "date" if dated else "identity"))
                 continue
-            if _wants_log(v):
+            signs = not pd.api.types.is_numeric_dtype(s) and bool(
+                values.astype(str).str.strip().str.endswith("%").mean() > 0.9)
+            top = _top(name, v, signs)
+            if _wants_log(v) and not (signs and top == 100):  # from 5.7% to 3.4% are points
                 with np.errstate(divide="ignore", invalid="ignore"):
                     add(Variable(name, name, "numeric", np.log10(number), "log10",
-                                 top=_top(name, v)))
+                                 top=top))
             else:
-                add(Variable(name, name, "numeric", number, "identity", top=_top(name, v),
+                add(Variable(name, name, "numeric", number, "identity", top=top,
                              base=_base(name, v)))
             continue
 
@@ -1316,8 +1333,10 @@ def build_table(
         if not table.cells and table.series is None and table.of_kind("time"):
             _join_categories(table)
     _set_copies_aside(table, keep)
+    _set_answers_aside(table, keep)
     if table.series is None:
         _read_amounts(table, numbers, keep)
+        _set_zero_flags_aside(table, keep)
         if table.panel is not None:
             if totals:
                 _read_totals_of_units(df, table)
@@ -1398,6 +1417,48 @@ def _set_copies_aside(table: ColumnTable, keep) -> None:
     for name, why in found.reasons.items():
         table.skipped[name] = why
     table.variables = [v for v in table.variables if v.key not in gone]
+
+
+def _set_answers_aside(table: ColumnTable, keep, groups: int = 6) -> None:
+    """A poll in print: a row for every answer, a column for every group of people, all in percent.
+
+    All groups prefer about the same answers, so each column rises with each other one. An answer
+    that 6.5% of the young give is no place at which that of the old could jump."""
+    numbers = table.of_kind("numeric")
+    shares = [v for v in numbers if v.top is not None and v.key not in keep]
+    if table.panel is not None or table.of_kind("time") or len(shares) < max(
+            groups, 0.5 * len(numbers)):
+        return
+    some = shares[::max(1, len(shares) // 12)]  # a dozen show it as well as a hundred
+    alike = pd.DataFrame(np.column_stack([v.values for v in some])).corr(
+        "spearman", min_periods=12).to_numpy()[np.triu_indices(len(some), 1)]
+    if not np.isfinite(alike).any() or np.nanmedian(alike) < 0.9:
+        return
+    gone = dict.fromkeys(v.source for v in shares)
+    for name in gone:
+        table.skipped[name] = (f"one of {len(shares)} columns in percent that all rise and fall "
+                               "together: the rows look like the answers of a poll, and answers "
+                               "cannot be compared like cases")
+    table.variables = [v for v in table.variables if v.source not in gone]
+
+
+def _set_zero_flags_aside(table: ColumnTable, keep) -> None:
+    """A yes/no column that only says where another one is 0, and is called after it, changes with
+    it, and by nobody's decision: who publishes something is no longer one without publications. An
+    amount that somebody sets is another matter, and so is a shop that is closed: it has no visitors,
+    but somebody closed it."""
+    given = {v.key for v in table.amounts}
+    numbers = [v for v in table.of_kind("numeric") if not v.law and v.key not in given]
+    for f in [v for v in table.of_kind("binary") if v.transform == "flag" and v.key not in keep]:
+        known = np.isfinite(f.values)
+        x = next((v for v in numbers if v.key.lower() in f.key.lower()
+                  and (np.isfinite(v.values) >= known).all()
+                  and np.array_equal(f.values[known] == 1, raw(v)[known] == 0)), None)
+        if x is not None:
+            table.skipped[f.key] = f"says where {x.key} is 0, so it goes with {x.key} by definition"
+            table.notes.append(f"{f.key} says where {x.key} is 0. It is no cause and no group of its "
+                               f"own: whatever changes with it goes with {x.key}")
+            table.variables.remove(f)
 
 
 def _drop_unit_numbers(table: ColumnTable, keep) -> None:

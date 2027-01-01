@@ -11,6 +11,7 @@ linked). Nothing is computed here.
                ``also``, ``checks`` ([passed or None, name, detail]), ``p``,
                and the files ``figure`` and ``more`` (relative to the page, or None)
 ``nothing``    what to say when there are no findings
+``news``       dicts like those of ``findings``, about the table and not about the world
 ``doubtful``   [headline, what speaks against it] of breaks that failed the checks
 ``methods``    one dict per method family: ``name``, ``title``, ``about``, ``status``,
                ``label``, ``reason``, ``figures`` ({path, caption}), ``numbers`` ([name,
@@ -35,6 +36,11 @@ VERDICTS = {
 NOT_HELD = "Did not hold up"
 NOT_HELD_NOTE = ("Each of these breaks failed a check, or too few checks could confirm it. The "
                  "reason stands behind its headline.")
+NEWS = "What the table itself does from some date on"
+NEWS_NOTE = ("Here cells are filled in, or somebody knows what nobody knew before. First of all that "
+             "says how the table was made: whoever keeps it may have begun to look something up, or "
+             "the first thing came out that has an entry there. People may also have stopped to tell "
+             "something, which is news. It is no evidence about the world by itself.")
 METHODS = "What each method says"
 HOW = "How this was searched"
 
@@ -162,6 +168,9 @@ def _html(page: dict, folder: Path) -> str:
     body = "\n".join(_article(f, i, folder) for i, f in enumerate(findings))
     if not findings:
         body = f"<p>{escape(page.get('nothing', ''))}</p>"
+    if page.get("news"):
+        body += f"<section><h2>{NEWS}</h2><p>{NEWS_NOTE}</p></section>" + "\n".join(
+            _article(f, i, folder) for i, f in enumerate(page["news"], len(findings)))
     if page.get("doubtful"):
         items = "".join(f'<li>{escape(what)}. <span class="soft">{escape(why)}.</span></li>'
                         for what, why in page["doubtful"])
@@ -201,21 +210,27 @@ def _link(alt: str, path: str) -> str:
     return f"![{alt.replace('[', '(').replace(']', ')')}]({path})"
 
 
+def _blocks(f: dict, level: str) -> list[str]:
+    """One finding: its figure, the paragraph, what else happens there, and the checks."""
+    out = [_link(f["headline"], f["figure"]) if f["figure"] else f"{level} {f['headline']}",
+           f["paragraph"]]
+    if f.get("members"):
+        out.append(f["members"])
+    if f["also"]:
+        out.append("At the same point: " + "; ".join(f["also"]) + ".")
+    return [*out, f"{f['verdict']}.\n\n" + "\n".join(
+        f"- {PASSED[ok]} {name}: {detail}" for ok, name, detail in f["checks"])]
+
+
 def _markdown(page: dict) -> str:
     parts = [f"# {page['title']}", page["summary"]]
     if page.get("note"):
         parts.append(page["note"])
-    for f in page["findings"]:
-        parts.append(_link(f["headline"], f["figure"]) if f["figure"] else f"## {f['headline']}")
-        parts.append(f["paragraph"])
-        if f.get("members"):
-            parts.append(f["members"])
-        if f["also"]:
-            parts.append("At the same point: " + "; ".join(f["also"]) + ".")
-        parts.append(f"{f['verdict']}.\n\n" + "\n".join(
-            f"- {PASSED[ok]} {name}: {detail}" for ok, name, detail in f["checks"]))
+    parts += [p for f in page["findings"] for p in _blocks(f, "##")]
     if not page["findings"]:
         parts.append(page.get("nothing", ""))
+    if page.get("news"):
+        parts += [f"## {NEWS}", NEWS_NOTE, *(p for f in page["news"] for p in _blocks(f, "###"))]
     if page.get("doubtful"):
         parts += [f"## {NOT_HELD}", NOT_HELD_NOTE,
                   "\n".join(f"- {what}. {why}." for what, why in page["doubtful"])]

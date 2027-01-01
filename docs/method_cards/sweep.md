@@ -284,6 +284,28 @@ called only "weight" says how much a row counts if its average is 1 (`natex.data
 and links have a use all the same. An event in the world leaves them alone; if they change on the
 day of a finding, a check fails, because the table was probably filled in differently from then on.
 
+**What the table itself does from some date on.** That more rows report a price from 2022 on, or
+that fewer rows say "unknown", tells first of all how the table was made: somebody began to look
+prices up, or the first product came out that has one. Of 35 findings in real tables ten were of
+this kind, and all ten were about the table. So these findings have a section of their own on the
+page, after the others, and are weak as evidence about the world. They stay visible, because
+people may also have stopped to tell something. Where a measured column of the same rows breaks at
+the same date and holds up, that one leads, and the filled cells are listed under it. If a column
+is filled in for all rows of one kind (at least 98%), the question is asked again among the other
+rows: where at most 40% of the change is left there, a check says that only more rows of that kind
+are listed. In 40 made-up tables in which one study fills in every cell for its own rows it said so
+38 times, and never in 40 tables in which all others began to report, too. A place that
+only repeats the country beside it ("China" in both columns) counts as not filled in.
+
+**Points of drawn lines.** The table behind a chart often holds the chart as well: next to 236 data
+centres stand 1,200 points of a fitted line, of its extrapolation and of its interval. They are no
+observations, and as "all other rows" they outweigh the real ones. They are left out of every
+question, with a note, if the series is called a fit, trend, interval, bound, projection, forecast
+or extrapolation and follows one smooth curve (within 3% of its range), or if all that is measured
+in its rows lies on one straight line (within 0.1%), on some scale, while another series of the same
+column scatters (`natex.data.drawn`). Rows with a date after today, and rows that are marked as
+planned or projected, stay in, and a note names them.
+
 **Totals.** Users so far, installed capacity and cases to date never fall. Every period carries on
 from the last one, so chance never cancels out, and a rate that doubles only bends the total. Such
 a column of a single series is examined by what comes on top in every period ("monthly rise of
@@ -299,7 +321,8 @@ one. Counted in cases every country leaves the path of the others, in percent no
 are taken where the units of a panel move alike in percent, and not where they move alike in units of
 the table: the better scale leaves less over once every unit and every period has a level of its own
 (the likelihood of Box and Cox 1964). If one value in ten or fewer is zero, it counts as half of the
-smallest other value, and a note says so.
+smallest other value, and a note says so. A column whose cells end in a percent sign stays as it is:
+its changes are told in percentage points.
 
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.
@@ -311,6 +334,10 @@ date of a row as the effect of anything. Units and codes are compared with each 
 never an outcome: every state has one row per year, whatever happens. Two yes/no columns that are
 never both yes, though chance would make it happen often, are alternatives (a primary and a
 secondary seat belt law, one column per brand): where one begins the other ends by definition. A
+yes/no column that is called after another one and says where that is 0 (`papers0` and `papers`)
+goes with it by definition, too. In a poll in print (a row per answer, a column per group of people,
+all in percent, and nearly the same order of answers in all groups) no answer can be compared with
+another one; its columns are set aside. A
 single series (one row per month, or per year of age) has one axis, the series itself: prices that
 rise together "jump" along each other wherever one of them jumps in time. A column that no
 question is about for another reason is listed in the report together with that reason.
@@ -576,11 +603,14 @@ discoveries they would make the other designs less careful.
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. Decides on its own if that group has a quarter of the rows or less: then the change is the story of that group. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. If the group has a quarter of the rows or less, the change is the story of that group, and the page only counts it. It stays open where the group is so large that chance can do as much without it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
+| who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
+| more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough | jumps in a single series in `its`, or of some units of a panel in `did` |
 | same number of rows | the number of rows jumps, or is different for a while, at the same date as their average, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
+| possible levels | one of the two levels is a share below 0% or above 100%, and more than a fifth of the change lies there (a straight line may end a little beyond) | shares and percentages |
 | parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `exposure`, `policy`, `dose` |
 | no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
 | all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
@@ -596,8 +626,18 @@ discoveries they would make the other designs less careful.
 placebo or held-out rows), none of the first two is open, and there is a comparison.
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
 after the search, or one failed at a value that nothing explains, or nothing repeated the result
-there, or one failed that decides on its own; weak findings appear only in the list "Did not hold
-up".
+there, or one failed that decides on its own or names another explanation; weak findings appear
+only in the list "Did not hold up".
+
+Seven checks name another explanation when they fail: "others stay calm" (it happened to everybody),
+"table kept alike" (the table was filled in differently), "no single group" (one group did it all),
+"mix of rows" (other kinds of rows came in), "who is listed" (nobody changed, others were listed),
+"more than its usual steps" (the number moves by as much now and then) and "possible levels" (the
+comparison expects a share below 0% or above 100%). Of 14 findings in real tables about language models that independent
+checkers tried to refute, five had failed one of the first four, and none of the five was an
+effect. "Sharp" is none of these checks: people act before a deadline, so a true change need not
+be abrupt. Neither is "clear size", as long as the search itself is clear: that banks failed in
+December 1930 is sure, and how many more than usual is not (−27, interval −79 to 25).
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree
@@ -717,7 +757,7 @@ What follows from these numbers:
   change in one of several groups, where only the rows of that group speak: an unknown date
   and a trend of its own cost about three quarters of what they could show.
 - A date found from the data has a confidence interval. The headline gives the best single
-  month, the table in the report gives the interval.
+  month, the paragraph gives the interval. Above the checks stands what speaks against the finding.
 - "Strong" means real, abrupt and not explained by the usual artefacts. It does not mean
   causal. That rests on the assumption printed under every finding, and on knowing what else
   happened at that point.
