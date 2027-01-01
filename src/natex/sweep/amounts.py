@@ -90,8 +90,10 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
 
     def column(e) -> tuple[str, str] | None:
         t = e.lead
-        return (t.running, twin.get(t.group, table[t.group].source)) if t.design in (
-            "dose", "policy") else None
+        if t.design not in ("dose", "policy"):
+            return None
+        v = table[t.group]
+        return t.running, twin.get(v.key, v.key if _one_of_several_laws(table, v) else v.source)
 
     known = {(column(e), t.target) for e in said if column(e) for t in e.members}
     out, homes = [], {}
@@ -110,6 +112,14 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
             e.lead = min(e.members, key=lambda t: t.p_value)
         out.append(e)
     return out
+
+
+def _one_of_several_laws(table: ColumnTable, v: Variable) -> bool:
+    """Is it one kind of a law that is compared with no law at all? Then it is not known where
+    another kind is in force. Kinds that are compared with each other say one thing together."""
+    others = [o for o in table.variables if o.source == v.source and None not in (
+        o.level, v.level) and o is not v]
+    return bool(others) and all(np.isnan(v.values[o.values == 1]).all() for o in others)
 
 
 def _has_moved(table: ColumnTable, t: Test) -> np.ndarray:

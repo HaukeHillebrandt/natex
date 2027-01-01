@@ -937,6 +937,18 @@ def _goes_with(table: ColumnTable, v: Variable, keys: list[str]) -> bool:
     return False
 
 
+def _one_kind_each(moves: list[tuple[float, set[float]]]) -> tuple[float, list[float]]:
+    """(the number for no law, those for its kinds) if units go from the same number to one of
+    several others and do not pass from there to the next: 1 for a fine and 2 for a warning are two
+    laws, and no law that rises. ``moves``: the first number of every unit that changed it, and the
+    others. No kinds if it is not like that."""
+    none = Counter(first for first, _ in moves).most_common(1)[0][0]
+    direct = Counter(next(iter(then)) for first, then in moves if first == none and len(then) == 1)
+    kinds = sorted(q for q, n in direct.items() if n > 1)
+    fine = len(kinds) > 1 and sum(direct.values()) >= 0.8 * len(moves)
+    return none, kinds if fine else []
+
+
 def _read_laws(table: ColumnTable, keep) -> None:
     """Columns of a panel that hardly ever change within a unit are rules, not measurements.
 
@@ -972,16 +984,26 @@ def _read_laws(table: ColumnTable, keep) -> None:
         levels = np.unique(known)
         if levels.size > LEVELS_OF_A_LIMIT:
             continue
-        flag, change = np.full(table.n, np.nan), {}
+        flag, change, moves = np.full(table.n, np.nan), {}, []
         for u in np.unique(who[who >= 0]):
             rows = order[who == u]
             path = raw(v)[rows]
             path = path[np.isfinite(path)]
+            if (np.diff(path) != 0).any():
+                moves.append((path[0], {*path} - {path[0]}))
             if path.size and (np.diff(path) >= 0).all() | (np.diff(path) <= 0).all():
                 change[u] = path[0], path[-1] - path[0]
         up = sum(d > 0 for _, d in change.values())
         down = sum(d < 0 for _, d in change.values())
         at, note = table.variables.index(v), f"{v.key} hardly ever changes within a unit: it is "
+        none, kinds = _one_kind_each(moves) if only_kinds(v.key, raw(v)) else (0, [])
+        if kinds:  # a state that has another kind by then is no comparison: it is left out
+            table.variables[at: at + 1] = [Variable(
+                f"{v.key} = {format_number(q)}", v.source, "binary",
+                np.where(np.isin(raw(v), (none, q)), (raw(v) == q) * 1.0, np.nan), "level",
+                level=format_number(q), law=True, outcome=False) for q in kinds]
+            table.notes.append(note + "read as kinds of a rule, not as an outcome")
+            continue
         if len(change) < 0.8 * np.unique(who[who >= 0]).size or max(up, down) < 0.8 * (up + down):
             if levels.size <= KINDS_OF_A_LAW and np.all(levels == np.round(levels)):
                 table.variables[at: at + 1] = [Variable(

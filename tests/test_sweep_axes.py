@@ -103,6 +103,42 @@ def test_a_law_with_kinds_that_come_and_go_is_one_policy_per_kind():
     assert all(v.law for v in kinds) and "seatbelt" not in table
 
 
+def _two_kinds(codes=(0, 1, 2), does=(0, -4, 4), seed=0):
+    """14 of 36 states pass a law of the first kind and 10 one of the second, and nobody goes on."""
+    rng = np.random.default_rng(seed)
+    kind = np.zeros((36, 18), dtype=int)
+    for i in range(24):
+        kind[i, rng.integers(4, 14):] = 1 if i < 14 else 2
+    y = (rng.normal(50, 3, 36)[:, None] + rng.normal(0, 0.5, 18).cumsum()
+         + rng.normal(size=kind.shape) + np.array(does)[kind])
+    u, t = (x.ravel() for x in np.indices(y.shape))
+    return pd.DataFrame({"state": [f"S{i:02d}" for i in u], "year": 1990 + t,
+                         "beltlaw": np.array(codes)[kind].ravel(), "deaths": y.ravel().round(2)})
+
+
+@pytest.mark.parametrize("codes", [(0, 1, 2), (1, 2, 3)])
+def test_two_kinds_of_a_law_are_no_limit_that_rises(codes):
+    """One saves four lives and the other one costs four. "Once beltlaw rises" they were 1.2 fewer."""
+    df = _two_kinds(codes)
+    table = build_table(df)
+    kinds = [v for v in table.variables if v.source == "beltlaw"]
+    assert [v.key for v in kinds] == [f"beltlaw = {q}" for q in codes[1:]]
+    other = df["beltlaw"].to_numpy() == codes[2]
+    assert np.isnan(kinds[0].values[other]).all() and np.isfinite(kinds[0].values[~other]).all()
+    found = sweep(df, designs=["policy"], replicas=199, rng=np.random.default_rng(0)).findings
+    assert {f.test.group: f.effect.estimate for f in found if f.grade != "weak"} == {
+        f"beltlaw = {codes[1]}": pytest.approx(-4, abs=1),
+        f"beltlaw = {codes[2]}": pytest.approx(4, abs=1)}
+
+
+def test_a_number_that_units_raise_step_by_step_still_rises():
+    """Most states go from none over the first level to the second, and nobody goes back."""
+    df = _two_kinds()
+    late = df.groupby("state")["beltlaw"].cumsum() > 4
+    df["beltlaw"] = np.where(df["beltlaw"] > 0, 1 + late, 0)
+    assert [v.key for v in build_table(df).variables if v.source == "beltlaw"] == ["beltlaw rises"]
+
+
 def test_the_effect_of_such_a_law_is_found():
     """In one draw of twenty the states drift apart before by chance (p = .05 in the first of
     these), and that costs a grade."""
