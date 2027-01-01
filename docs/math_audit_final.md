@@ -37,13 +37,17 @@ in its §1 table (which softens ~14 items without overturning them — read both
    T* = 1{p̂ + σ̂Z > U}, which has success probability E[clip(p̂+σ̂Z,0,1)] ≠ p̂ (≈.176 vs .1 at
    p̂=.1, σ̂=.3). natex: draw T* ~ Bernoulli(p̂) directly.
 3. **Placebo tests as printed mechanically reject valid RDDs** (Codex new #4, subsumes the
-   Claude finding): side-mean contrasts are nonzero for the running variable even under a valid
-   design. natex: local intercept-continuity placebo (side-specific trends, cutoff intercept
-   equality), joint/multiplicity-correct, categorical covariates via distributional tests
+   Claude finding): the paper tests every column, also the running variable, which differs between
+   the sides by construction, so every valid design fails. With plain averages (Eq 5.13) 46% of
+   valid designs also fail on a column with a trend; with 2SLS they do not (4.5%). natex: no test of
+   the running variables, and a local intercept-continuity placebo (side-specific trends, cutoff
+   intercept equality), joint/multiplicity-correct, categorical covariates via distributional tests
    (Codex new #18).
 4. **Group-instrument estimator (Eq 5.14/KDD 14) inconsistent**: W = T − μ strips the exogenous
    jump and keeps the endogenous residual; plim τ̂ = τ + Var(u)/(Var(εᵀ)+Var(u)) under the
-   paper's own DGP. natex: frozen side-indicator 2SLS (primary), f+μ̂ generated-regressor form
+   paper's own DGP. Eq 5.15, the instrument for yes/no treatments, does not have this fault, but its
+   effect is too large when the smooth background has swallowed part of the jump.
+   natex: frozen side-indicator 2SLS (primary), f+μ̂ generated-regressor form
    only with proper first-stage inference.
 5. **τ̂ placebo test (ch.6)**: one-sided 95th-percentile rule can't detect negative effects and
    placebo subsets aren't exchangeable with the selected treated subset. natex: two-sided

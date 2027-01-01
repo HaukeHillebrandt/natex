@@ -10,8 +10,10 @@ search selects instruments and synthetic-control donors, and user-specified
 sharp/fuzzy regression-kink and difference-in-kinks designs are evaluated at known
 policy cutoffs. Every discovered candidate passes a validation battery before it may
 be called a finding. The implementation follows the corrections in
-`docs/math_audit_final.md`, and three guarantees hold everywhere: discovery
-never reads the outcome variable; every stochastic step is driven by one
+`docs/math_audit_final.md`, and three guarantees hold everywhere: the scans for a
+treatment (LoRD3, SuDDDS, DEE) never read the outcome, and in the sweep, which reads
+every column, the column that located a break is never the evidence for what else
+changed there; every stochastic step is driven by one
 seeded `numpy.random.Generator` (identical seed, identical output); and a
 failed or underpowered computation is reported as `null`/`NaN`, never as 0.
 
@@ -52,7 +54,7 @@ Run any command as `uv run natex <command> --help` for the full option list.
 | `fetch-data` | Download a dataset with a public direct URL into the data root (atomic rename + verify). Login-gated datasets print instructions and exit 1. | `NAME`, `--root`, `--force` | dataset file under the data root |
 | `sweep` | The exhaustive search: every column against every date and measured variable, for all rows and each group, with every design (regression discontinuity and kink, interrupted time series, difference-in-differences, dates from which an amount matters more or less, policies that units adopt or end, amounts that units change in steps, comparisons of two periods, limits that hold in one group or only for rows below or above a value of a second column, units that change together, changes that last only for a while, bunching, arrivals, feasts whose date moves). Needs no roles. Best first command for any table. | `TABLES...` (files, folders or a plan), `--about`, `--rows`, `--units` (what every column is, in tables like `Year, Ohio, Iowa, ...`), `--ignore COL`, `--outcome COL`, `--group COL` (only this treatment: a yes/no column, `COL = VALUE`, `COL < VALUE`, or an amount such as a minimum wage), `--at COL=VALUE[=LABEL]` (a column's name as label: this is the treatment; `COL=FIRST..LAST[=LABEL]` for something that ended), `--assigned COL` (set by lot or on purpose), `--design`, `--fdr`, `--workers`, `--seed`, `--out` (default `out/sweep`) | `OUT/report.html`, `OUT/report.md`, `OUT/<table>/` with `findings.json`, `tests.csv`, `figures/` |
 | `study` | Stage-0 analyst pass: profile -> understand -> prep plan -> search plan. Fully offline with the default `--backend null`. | `CSV`, `--context`, `--backend null\|agent\|anthropic\|gemini`, `--workdir` (default `OUT/guidance`), `--seed`, `--out` | `out/intake_report.json`, `out/prep_plan.json`, `out/guidance_log.jsonl` |
-| `discover` | Where does a treatment you know switch? Its cutoffs along every number and pairs of them (`rdd`, with the verdict of `survey`), the group and date at which a policy starts (`did`, SuDDDS), or the scan of the LoRD3 paper (`lord3`). `--plan` consumes an intake report and tries every treatment. | `CSV` + `--treatment` (or `--plan intake_report.json`, optionally `--prep-plan prep_plan.json`), `--outcome`, `--forcing`, `--design rdd\|did\|lord3`, `--time`/`--unit`, `--k`, `--q`, `--seed`, `--out` | `out/results.json`; for `rdd` and with `--plan` also `out/discover_report.json` and `.md` |
+| `discover` | Where does a treatment you know switch? Its cutoffs along every number, every pair of up to ten of them, and all together (`rdd`, with the verdict of `survey`), the group and date at which a policy starts (`did`, SuDDDS), or the scan of the LoRD3 paper (`lord3`), which checks and measures every place that stands out. `--plan` consumes an intake report and tries every treatment. | `CSV` + `--treatment` (or `--plan intake_report.json`, optionally `--prep-plan prep_plan.json`), `--outcome`, `--forcing`, `--design rdd\|did\|lord3`, `--time`/`--unit`, `--k`, `--q`, `--degree` (default 1, and 0 for a yes/no treatment in `did`), `--seed`, `--out` | `out/results.json`; for `rdd` and with `--plan` also `out/discover_report.json` and `.md` |
 | `survey` | The search of `sweep` for one CSV, plus a verdict from each of the seven method families (rdd, did, kink, iv, sc, bunching, dee): credible / design / null / inconclusive / skipped / needs_input / failed. `design` = a usable natural experiment without a clear effect; `inconclusive` = could not be tested properly, never a negative finding. Failed families are a recorded outcome, not a CLI failure. | `CSV`, `--context`, `--backend null\|agent\|anthropic\|gemini`, `--time`/`--unit`, `--cutoff COL=VALUE`/`--instrument COL`/`--threshold COL=VALUE` (repeatable), `--treatment`/`--outcome`, `--k`, `--q`, `--workers`, `--seed`, `--out` (default `out/survey`) | `OUT/report.html`, `OUT/report.md`, `OUT/survey.json`, `OUT/families/`, `OUT/figures/`, `OUT/intake/` |
 | `kink` | Known-cutoff sharp/fuzzy RKD or difference-in-kinks local-polynomial estimation with HC1/CR1 and Fieller inference. | `CSV`, `--design rkd\|dik`, `--outcome`, `--running`, `--bandwidth`, plus `--treatment` or a known policy kink | `out/kink.json` |
 | `debias` | DEE debiasing: scan -> VKNN repair -> local 2SLS -> GP debiasing of the observational T-learner. | `CSV`, `--treatment`, `--outcome`, `--forcing`, `--m-prime` | `out/dee_result.json` |
@@ -216,7 +218,8 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 ## Where things live
 
 - `docs/method_cards/sweep.md` — the exhaustive search: what is asked, how p-values are made, checks, grades, error rates.
-- `docs/method_cards/lord3.md` — LoRD3 RDD scan: LLR score, validation battery, honest split.
+- `docs/method_cards/lord3.md` — where a treatment switches: the search of `natex discover`, its
+  checks, effects and error rates, and the scan of the LoRD3 paper.
 - `docs/method_cards/suddds.md` — SuDDDS DiD discovery: GESS control-group expansion, event effects.
 - `docs/method_cards/dee.md` — DEE: VKNN repair, local 2SLS, GP debiasing, BMA mixture.
 - `docs/method_cards/iv_sc.md` — instrument selection (Belloni/AR) and synthetic-control donors.

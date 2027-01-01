@@ -1,8 +1,8 @@
 # Method card — LoRD3 (Local Regression Discontinuity Design Discovery)
 
 **Source:** Herlands, McFowland III, Wilson & Neill, "Automated Local Regression
-Discontinuity Design Discovery" (KDD 2018) + thesis ch. 5 (Herlands 2019, the extended
-version with the full LLR derivations and the effect-estimation section).
+Discontinuity Design Discovery" (KDD 2018) + thesis ch. 5 (Herlands 2020), which says in a
+footnote that it was published as this paper.
 **Governing math:** [docs/math_audit_final.md](../math_audit_final.md): the audit wins
 every conflict with the printed papers and the released code. **Modules:** `natex.discover`,
 `natex.rdd` (roles, search, evidence), `natex.validate` (density, placebo),
@@ -42,7 +42,7 @@ the others are listed, so a bad design never hides a good one.
 | treatment | the declared columns | every yes/no column |
 | running variable | role `forcing`, searched in addition to the others | every numeric column with at least 6 different values (a usable cutoff needs 10 of them, and 4 on both sides) |
 | outcome | the declared columns, always measured | the columns that the intake takes for outcomes, and every yes/no column |
-| fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason |
+| fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason, and nothing is held constant |
 
 Not searched, and listed with the reason under `searched.excluded`: declared outcomes; rounded
 or rescaled copies of another running variable; and, unless declared as running variable,
@@ -87,15 +87,47 @@ look the same. When nothing else is found these places are searched, too, down t
 a side, and the answer is `inconclusive` with the place and the reason. A single value on one
 side is never named: it is often the zero of everybody without a loan.
 
-**Along several variables together** (`search_across`): LoRD3 itself, because only
-neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
-border on a map) or present in one corner only. Different from the paper: neighbourhoods of
-k, 2k, 4k, ... rows instead of one size, so that larger tables show smaller jumps; a
-background of curves and their products instead of a plane, chosen by AICc, and a curved
-surface inside each neighbourhood; one calibration for the best of all centres, sizes and
-directions. Cutoffs of single variables belong to the background, so a second variable
-cannot find them again. Tried are all pairs of the first four running variables and all
-variables together.
+**Along several variables together** (`search_across`): this follows the idea of LoRD3, because
+only neighbourhoods find a boundary that is oblique (reading plus maths above 120), curved (a
+border on a map) or present in one corner only. As in the paper, one calibration covers all
+centres, sizes and directions. Different are:
+
+* the statistic: a Gaussian likelihood ratio with one spread per neighbourhood, also for yes/no
+  treatments, after a curved surface has been taken out of each neighbourhood (squares, cubes,
+  and products for up to four variables). The paper compares two levels, with a spread for every
+  row, and has a likelihood of its own for yes/no treatments;
+* the background: curves of the running variables and their products, chosen by AICc. The paper
+  leaves the choice to the user and lets all columns in;
+* the sizes: k, 2k, 4k, ... rows, so that larger tables show smaller jumps. The paper runs over
+  all sizes up to a limit;
+* the places: random centres, so many that a row lies in about ten neighbourhoods of each size,
+  with twelve directions and the axes. The paper puts a neighbourhood around every row, with one
+  plane for each neighbour.
+
+This misses moderate jumps that the paper's recipe signals. But with a straight background the
+paper's recipe takes nearly every smooth hump for a cutoff. In 12 tables of 1,000 rows each, a jump
+from 35 to 65% across an oblique line was found at the right place in 1 by natex and in 3 by the
+paper's scan (k = 200). A smooth hump without a jump was called a cutoff in 1 and in 12.
+
+Cutoffs of single variables belong to the background, so a second variable cannot find them again.
+Tried are all pairs of up to ten running variables and all variables together. With more than ten,
+pairs are formed of the ten that go most with the treatment (a smooth curve in their ranks; the
+outcome is never looked at), and the others are named. These searches share 100,000 rows, with at
+least 5,000 for each. A larger table is represented by a random sample; the output, the results and
+the reports then say how many rows were looked at.
+
+**Columns that were fixed before the treatment** (role `covariate`) are held constant in both
+searches: what they say about the treatment, a straight line for each number beside a smooth
+surface of the running variables, is taken out first, and the drawn tables are drawn from what is
+left. The paper lets every other column into the background; natex only those that somebody
+declared, because a column that is a result of the treatment would take a part of its jump away. For
+the same reason a column that is only another name for a running variable is left out: an age group
+changes exactly where a rule for an age starts, and rows that are neighbours along the age agree in
+it. A rule without exception, and a table with fewer than ten rows (or units) for every number held
+constant, are searched as they are. The notes of the search name the columns. In 100 simulated
+tables of 800 rows, in which such a column drives the amount of the treatment, the right cutoff was
+found in 65 with the column held constant and in 4 without. In 100 tables without a cutoff none was
+found either way.
 
 **A rule without exception** needs no background: the cutoff, or the straight boundary, is read
 off, and p is the chance that treated and untreated rows in random order separate that cleanly.
@@ -161,6 +193,15 @@ a bend that straight lines miss. Where the treatment only becomes more likely, `
 divides the jump of the outcome by that of the treatment, with the Anderson-Rubin interval,
 which stays right when the treatment jump is imprecise (audit item 10). The ratio of plain
 means (Wald) ignores every trend; it is kept as a diagnostic without an error.
+
+`effect_per_treated` is the effect on those whom the rule moved. It assumes that the rule works only
+through the treatment and moved nobody the other way.
+
+Columns declared as fixed before the treatment are held constant for the outcome and for the
+treatment (Calonico et al. 2019), which narrows the interval as far as they explain the outcome. The
+verdict and the tables say which ones. In simulated tables of 1,000 rows the interval was 30%
+narrower for a column that explains half of the outcome, and 69% for one that explains nine tenths.
+It covered the truth in .955 to .960 of 200 tables.
 
 **Unknown values.** Wages are known for people with a job. A training that gives people a job
 changes the mean of the known wages, although nobody's wage has to change. So the share of
@@ -244,8 +285,15 @@ minute.
 * **Few units.** A rule for whole schools that raises results by two standard deviations of
   the school means is noticed in 22, 59 and 87% of tables with 40, 80 and 160 schools; with
   fewer than 60 schools only if the running variable is declared (see below).
+* **Many variables at once.** The search over all variables together needs more rows with every
+  further variable, like the scan of the paper (thesis, Fig 5.5). In 12 tables of 1,000 rows each,
+  an oblique line in two of 2, 4, 6 and 8 variables (treated share 10 to 90%) was found in 12, 9, 9
+  and 1. So with eight variables an empty result of this search says nothing. Every pair of up to
+  ten variables is searched by itself as well.
 * **Cutoffs that differ between groups** (another threshold in every state) are not found in
-  the pooled table. Search each group by itself.
+  the pooled table. Search each group by itself. `natex sweep` does that for groups of at least 100
+  rows, and it finds a yes/no column that follows a threshold of its own in every group without
+  exception.
 * **Columns that nobody declared.** An outcome can then be searched as a running variable. The
   check for this needs rows: it doubts an honest rule in all tables with fewer than 60 rows (or
   schools, if whole schools are treated), in up to 31% with 60, 19% with 100 and 6% with 200,
@@ -266,14 +314,24 @@ minute.
 
 ## The paper's own scan
 
-`lord3_scan` with `randomization_test`, `local_2sls` and `wald_estimate` is the method as
-published, with the corrections below. It serves the replications in `tests/backtests/`,
-DEE, and `natex discover --design lord3` (with `--degree`, `--coarse`, `--n-coarse`). It
-uses one neighbourhood size k and one global model of the treatment. Therefore more rows do
-not show smaller jumps, and a wavy background can pass for a cutoff. The logistic background
-is shrunk (ridge penalty): without that it would follow a rule without exceptions exactly, so
-that every drawn table would be a copy of the data. The price is a gap that can look like a
-cutoff when selection is steep.
+`lord3_scan` with `randomization_test`, `local_2sls` and `wald_estimate` uses the statistic, the
+neighbourhoods and the simulation of the paper, with the corrections below. It serves the
+replications in `tests/backtests/`, DEE, and `natex discover --design lord3` (with `--degree`,
+`--coarse`, `--n-coarse`). The command joins the neighbourhoods that score above 95% of the drawn
+tables into places that share no row, checks and measures each of them, and gives the plain average
+of those that pass their checks. Three things differ from the paper:
+
+* The paper runs over all sizes. `lord3_scan` takes one neighbourhood size k that you choose, and
+  with a fixed size more rows do not show smaller jumps.
+* The paper averages all neighbourhoods that pass. The command takes one for each place.
+* The paper holds all other columns constant when it measures the effect. `local_2sls` holds the
+  distance to the cutoff and the columns named in `--covariates` (and not in `--forcing`), because
+  any other column may be a result of the treatment.
+
+There is one global model of the treatment, so a wavy background can pass for a cutoff. The
+logistic background is shrunk (ridge penalty): without that it would follow a rule without
+exceptions exactly, so that every drawn table would be a copy of the data. The price is a gap that
+can look like a cutoff when selection is steep.
 
 The scan cuts between rows. Where many rows share a value of the running variable (age in
 years, exam marks) there is little to cut, and the cutoff stays hidden. This command and
@@ -292,14 +350,19 @@ stays empty and says why: no slope was recorded there.
 * **Yes/no treatments are drawn with their own chance p̂** (item 2): the released generator
   thresholds a Gaussian at a uniform draw, whose success probability is not p̂ (about .176
   instead of .1 at p̂ = .1, σ̂ = .3).
-* **Placebo tests compare intercepts, not means** (item 3): the printed side means differ
-  for any smooth covariate even under a valid design; here both sides have a trend.
+* **Placebo tests leave out the running variables and compare intercepts** (item 3): the paper
+  tests every column, also the running variable, which differs between the sides by construction, so
+  every valid design fails. With plain averages (Eq 5.13) 46% of valid designs also fail on a column
+  with a trend; with 2SLS they do not (4.5%). Here both sides have a trend.
 * **The frozen side of the cutoff is the instrument** (item 4): `W = T − μ` of Eq 5.14
   removes the exogenous jump and keeps the endogenous residual, so it is inconsistent in the
-  paper's own model. The strength of the treatment jump is measured, never inferred from a
-  high LLR (item 10).
-* **The row count check uses the frozen boundary** (item 6): an oblique projection can hide
-  or create jumps in the number of rows, so it can only speak against a design.
+  paper's own model. That is the instrument for numeric treatments. The one for yes/no treatments
+  (Eq 5.15) does not have this fault, but its effect is too large when the smooth background has
+  swallowed part of the jump. natex uses neither. The strength of the treatment jump is measured,
+  never inferred from a high LLR (item 10).
+* **The row count check has a test of its own, an interval and the answer "cannot tell"** (item 6).
+  As in the paper, rows are counted across the boundary and can only speak against a design. An
+  oblique projection can hide or create jumps in the number of rows.
 * **Old outputs are no ground truth** (items 20–24): the released code takes *reverse*
   neighbours for the residual spread of a point (20), drops splits with a pure side (natex
   scores them with the supremum of the likelihood, 21), lets its root search run away when a
@@ -320,8 +383,8 @@ stays empty and says why: no slope was recorded there.
 | `k` | 50 | smallest neighbourhood of the search over several variables; the only size of `lord3_scan` |
 | `q` | 99 | drawn tables of `lord3_scan`; the other searches draw at least 199, and four times as many when p is small |
 | places tested per configuration | up to 18, 6 | along one variable, along several |
-| pairs | first 4 running variables | all variables are still searched alone and all together |
-| rows of a search over several variables | 5000 | larger tables are represented by a random sample |
+| pairs | up to 10 running variables | of more, those that go most with the treatment; all are still searched alone and all together |
+| rows of a search over several variables | 100,000 for all of them together, at least 5,000 each | larger tables are represented by a random sample, and the notes say so |
 | `max_configs` | no limit | configurations beyond it are listed as `skipped_budget` |
 | `degree`, `coarse` | 1, off | `lord3_scan` only |
 

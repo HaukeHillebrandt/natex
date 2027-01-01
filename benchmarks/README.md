@@ -1,7 +1,7 @@
 # Synthetic benchmarks (KDD-2018 ch.5 evaluation curves)
 
-`run_nig_curve.py` reproduces the LoRD3 paper's synthetic evaluation protocol
-on natex's implementation. Outputs land in `benchmarks/out/` (gitignored).
+`run_nig_curve.py` follows the LoRD3 paper's evaluation on synthetic tables, with
+natex's implementation. Outputs land in `benchmarks/out/` (gitignored).
 
 ```sh
 uv run python benchmarks/run_nig_curve.py --kind both --label-noise
@@ -12,21 +12,25 @@ CSV outputs: `nig_curve_real.csv`, `nig_curve_binary.csv`, `label_noise.csv`
 is installed (`uv sync --extra plot`), PNG line charts are also written;
 without it, plotting is silently skipped — matplotlib stays an optional extra.
 
-## Paper protocol
+## Protocol, and where it differs from the paper
 
 - 50 experiments per zeta, each on a fresh synthetic dataset with n = 1000,
   k = 50, tau = 5, unobserved confounder u ~ U(0, 1), heteroskedastic noise,
   random axis-aligned corner region (Eqs 17–22 with the audit's log-odds
   correction for binary T).
-- zeta swept over [0, 2.5] for real-valued T and up to ~5 for binary T;
-  background polynomial orders 1, 2, 4; for binary T both the Normal and
+- zeta swept over [0, 2.5] for real-valued T and [0, 5] for binary T (there the
+  paper goes to 8); background polynomial orders 1, 2, 4; for binary T both the Normal and
   Bernoulli observation models are scanned (Fig 7 comparison).
 - p-values are +1-rank fitted-null Monte Carlo (Q = 99 here; a parametric
   bootstrap, never "exact"); power = fraction of experiments with p <= alpha
   at alpha = 0.05.
-- Label-noise protocol: sharp-ish binary synthetic (T = D via large zeta),
+- Label noise: sharp-ish binary synthetic (T = D via large zeta) with k = 50,
   T replaced by T_rho with P(T_rho = T) = rho in [0.5, 1]; 25 experiments per
-  rho on n = 2000 points; top-1 NIG reported.
+  rho on n = 2000 points; top-1 NIG reported. The paper flips the labels in two
+  real data sets instead (test scores, college grades), with k = 100.
+- NIG is the information gain divided by the entropy of the neighbourhood. The
+  paper divides by the largest gain that k rows can have. Where 3 of 50 rows are
+  cut off exactly, its value is .33 and natex's is 1.0.
 
 ## Expected qualitative shapes (read_kdd2018.md)
 
@@ -35,10 +39,14 @@ without it, plotting is silently skipped — matplotlib stays an optional extra.
   comparable — robustness to background misspecification.
 - On binary T, the Bernoulli model dominates the Normal model on NIG for all
   specifications (Fig 7); the Normal model produces spurious high-LLR regions.
-- tau-hat is overestimated at low zeta (no real discontinuity to exploit) and
-  converges to the true tau = 5 as zeta grows (Figs 4, 8).
-- Label-noise NIG rises with rho: ~no signal at rho = 0.5, near-sharp
-  recovery well before rho = 1 (Figs 12–13).
+  natex does not reproduce this gap (.871 against .873 at zeta = 5). One reason is
+  that it corrects the data generator (Eq 21).
+- tau-hat converges to the true tau = 5 as zeta grows (Figs 4, 8). At low zeta
+  (no real discontinuity to exploit) it is overestimated for numeric treatments
+  (Fig 4); for yes/no treatments it can also start too low (Fig 8, order 4).
+- Label-noise NIG rises with rho, from ~no signal at rho = 0.5. In the paper the
+  test scores are recovered almost perfectly well before rho = 1 (Fig 12), the
+  college grades only to .7 to .8 (Fig 13).
 
 Small seeded slices of these curves run in default CI:
 `tests/test_benchmarks_small.py`.

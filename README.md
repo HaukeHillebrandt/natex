@@ -32,7 +32,7 @@ it errs: [docs/method_cards/sweep.md](docs/method_cards/sweep.md).
 
 `natex survey` adds to this search a verdict from seven method families for one table, among
 them the methods natex started from (Herlands, McFowland, Wilson and Neill, KDD 2018;
-Herlands, PhD thesis, CMU 2019; Jakubowski et al., JMLR 2023): the LoRD3 scan for places where
+Herlands, PhD thesis, CMU 2020; Jakubowski et al., JMLR 2023): the LoRD3 scan for places where
 a treatment jumps, the SuDDDS scan for difference-in-differences, and DEE.
 
 It is not a port. A mathematical audit of the source papers and their released code
@@ -191,11 +191,12 @@ If you know the treatment and only want its cutoffs, use `natex discover`:
 uv run natex discover data.csv --treatment T --outcome y --seed 0 --out out/
 ```
 
-It looks along every number, and along pairs and larger sets of them, for places where the
+It looks along every number, every pair of up to ten of them, and all together, for places where the
 treatment switches, and gives the same verdict as the survey. `--forcing score,age` limits
 where it looks. `--design did` searches a panel for the group and the date at which a policy
 starts (SuDDDS), and `--design lord3` runs the scan of the original paper, with one window
-size `--k` and one test; `--coarse` makes it fast on large tables.
+size `--k`. There every place that stands out is checked and measured by itself, and those that
+pass are averaged; `--coarse` makes it fast on large tables.
 
 `out/discover_report.md` lists every place found with its verdict, `discover_report.json`
 the same with all numbers (treated share on both sides, checks, the effect on every outcome,
@@ -474,9 +475,10 @@ Does it work on tables whose answer is known? Three scripts say how often:
 | `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
 | `run_sweep_calibration.py` | 22 kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
 
-Older ones reproduce the KDD-2018 evaluation protocol for the LoRD3 scan (power against
+Older ones follow the KDD-2018 evaluation protocol for the LoRD3 scan (power against
 discontinuity strength across polynomial orders, estimator convergence, Bernoulli against
-Normal on binary treatment, label noise):
+Normal on binary treatment). The paper flips treatment labels in two real data sets;
+`--label-noise` repeats the idea on synthetic tables:
 
 ```bash
 uv run python benchmarks/run_nig_curve.py --kind real
@@ -492,19 +494,24 @@ natex deviates from the published LoRD3 papers and their released code wherever 
 found errors. [docs/math_audit_final.md](docs/math_audit_final.md) governs every conflict.
 
 - **Randomization test stated as what it is**: a fitted-null parametric bootstrap with
-  add-one Monte Carlo p-values, plus an honest discovery/estimation split.
+  add-one Monte Carlo p-values. `natex discover` searches and measures on the same rows, as the
+  paper does; `natex.validate.honest` splits them for whoever wants that.
 - **Bernoulli null replicas** are drawn as `Bernoulli(p̂)`; the legacy thresholded-Gaussian
   draw has the wrong success probability.
-- **Placebo tests** are local intercept-continuity contrasts with Holm correction; the
-  papers' side-mean contrasts reject valid designs mechanically.
-- **Effect estimation** is frozen side-indicator 2SLS with HC1 errors; the papers' group
-  instrument is inconsistent as printed. First-stage diagnostics are always on.
+- **Placebo tests** are local intercept-continuity contrasts with Holm correction, without the
+  running variables. The paper tests every column, also the running variable, which differs
+  between the sides by construction, so every valid design fails. With plain averages (Eq 5.13)
+  46% of valid designs also fail on a column with a trend; with 2SLS they do not (4.5%).
+- **Effect estimation** takes the frozen side of the cutoff as the instrument. The group
+  instrument for numeric treatments (Eq 5.14) is inconsistent. The one for yes/no treatments
+  (Eq 5.15) does not have this fault, but its effect is too large when the smooth background has
+  swallowed part of the jump. natex uses neither. First-stage diagnostics are always on.
 - **Variance estimation** uses each point's own neighbourhood residuals with a data-scaled
   floor; the legacy code indexed reverse neighbours with an absolute floor.
 - **Sharp splits** are scored by boundary likelihood suprema instead of dropped.
 - **Hyperplane ties**: signed distance at or above zero is group 1, the centre included.
-- **Density falsification** runs on the signed distance along the frozen discovered normal
-  and is documented as a falsification test only.
+- **Density falsification**: as in the paper, rows are counted across the boundary and can only
+  speak against a design. New are the test itself, its interval and the answer "cannot tell".
 
 Legacy scan outputs are not ground truth in parity tests.
 

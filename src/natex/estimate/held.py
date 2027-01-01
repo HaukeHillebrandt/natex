@@ -1,8 +1,8 @@
 """Columns that were fixed before the treatment, held constant in the search and the estimates.
 
-The papers let every other column into the background of the search and into both stages of the
-estimate. A column that is a result of the treatment would take a part of the effect with it, so
-natex only holds those constant that somebody declared as older than the treatment.
+The LoRD3 paper lets every other column into the background of the search and into both stages of
+the estimate. A column that is a result of the treatment would take a part of the effect with it,
+so natex only holds those constant that somebody declared as older than the treatment.
 """
 
 from __future__ import annotations

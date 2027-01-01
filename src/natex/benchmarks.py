@@ -5,8 +5,8 @@ per (zeta, degree, model) cell: NIG of the top-scoring neighborhood against the
 known region D, power at level alpha under the fitted-null Monte Carlo test
 (+1-rank p-values — a parametric bootstrap, never "exact"; audit item 1), and
 NaN-safe medians of the 2SLS/Wald effect estimates. ``label_noise_curve``
-implements the KDD fuzzification protocol P(T_rho = T) = rho on a sharp-ish
-binary synthetic.
+flips treatment labels so that P(T_rho = T) = rho, on a sharp-ish binary
+synthetic; the paper does this in two real data sets, with k = 100.
 
 Reproducibility contract: every experiment draws from child generators spawned
 from ``default_rng(seed)`` keyed by fixed (sweep-point, experiment) indices, so
@@ -182,7 +182,7 @@ def label_noise_curve(
     zeta_sharp: float = 8.0,
     seed: int = 0,
 ) -> pd.DataFrame:
-    """KDD noise-injection protocol on a sharp-ish binary synthetic.
+    """The label noise of the paper, on a sharp-ish binary synthetic (not on its real data).
 
     ``zeta_sharp`` makes T essentially equal to the region indicator D; each
     experiment then replaces T with T_rho such that P(T_rho = T) = rho and
