@@ -116,6 +116,21 @@ def test_a_date_at_which_many_others_jump_up_and_down_is_no_news_of_one():
     assert "but not for the others" not in f.headline
 
 
+def test_groups_that_are_left_out_count_among_those_that_jump():
+    """The search compares a group only with those that it has not seen changing. That so many
+    others change is the point here, so they are counted all the same."""
+    df = _recounted(0.5)
+    table, year = build_table(df), df["year"] >= 1985
+    moved = [q for q, d in df.groupby("state") if q != "S00" and abs(
+        d["y"][year].mean() - d["y"][~year].mean()) > 1.2]
+    g = table.beside("state = S00", df["state"].isin(moved[:-2]).to_numpy(), moved[:-2])
+    test = next(t for t in run_job(table, Job("did", "year", ("y",), group=g.key, at=1985.0),
+                                   np.random.default_rng(0), replicas=199) if t.kind == "jump")
+    f = examine(table, replace(test, q_value=0.001), np.random.default_rng(0))
+    assert "of 29 other groups jump at that moment" in _check(f, "others stay calm").detail
+    assert f.grade == "weak"
+
+
 def test_few_others_that_jump_are_no_other_way_of_counting():
     f = _examined(_recounted(0.07))
     assert _check(f, "others stay calm").passed

@@ -1634,8 +1634,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     # the others no longer show what would have happened
     drifting = drift and gap.pretrend_p <= 0.05
     sides = who_moved(s, c, t.kind, gap.estimate, rng.spawn(1)[0])
-    many = restless(s, x, y, own, ITSELF, c, gap.estimate) if own is not None and (
-        t.kind == "jump") else Restless()
+    many = Restless() if own is None or t.kind != "jump" else restless(  # also those left out
+        s, x, y, np.where(flag == 1, ITSELF, table.labels(g.source)), ITSELF, c, gap.estimate)
     both, story = sides.others, sides.story
     common = _change(v, Effect(both.estimate, both.se, both.ci, both.left, both.right))[0]
     where, rows = _where(r, t), table.rows_are
