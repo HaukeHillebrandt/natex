@@ -14,9 +14,14 @@ or ``["date", ["2020-03-16", "2020-05-31"], "lockdown"]`` for something that end
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from natex.data.files import read_table
+from natex.data.parse import plain_columns
+from natex.data.shape import longer, stacked
 
 SUFFIXES = (".csv", ".tsv", ".csv.gz", ".tsv.gz", ".csv.zip", ".parquet", ".xlsx", ".dta")
 PLAN_KEYS = ("about", "rows", "units", "ignore", "at", "assigned", "running", "targets", "groups",
@@ -67,3 +72,38 @@ def find_tables(paths: Sequence[str | Path]) -> list[TableFile]:
         else:
             out.append(TableFile(p, p.name))
     return out
+
+
+_MORE = re.compile(r"\s*[<>=\u2264\u2265+]| within | is reported$")  # "town = Ash", "effort within model"
+
+
+def lacking(files: Sequence[TableFile], said: Mapping[str, Sequence[str]], units: str | None = None
+            ) -> list[dict[str, list[str]]]:
+    """What ``said`` names and a table does not have although another one does: for every table
+    the names in each of the arguments of ``sweep``.
+
+    A name that no table has is no matter of the table. It stays, and whoever reads it says so."""
+    columns = [_columns(f, units) for f in files]
+    has = [{k: [n for n in names if k in f.options or c is None or n in c or any(
+                n.startswith(a) and _MORE.match(n[len(a):]) for a in c)]
+            for k, names in said.items()} for f, c in zip(files, columns)]
+    known = {k: {n for h, c in zip(has, columns) if c is not None for n in h[k]} for k in said}
+    return [{k: gone for k, names in said.items()
+             if (gone := [n for n in names if n in known[k] and n not in h[k]])} for h in has]
+
+
+def column_of(name: str) -> str:
+    """The column in "town = Ash", "income < 20000" and "effort within model"."""
+    return _MORE.split(name, maxsplit=1)[0]
+
+
+def _columns(f: TableFile, units: str | None) -> set[str] | None:
+    """The names of the columns, before and after a wide table is turned; None if it cannot be
+    read, which is said where it is searched."""
+    try:
+        df = plain_columns(read_table(f.path))
+        units = f.options.get("units", units)
+        turned = longer(df)[0] if units is None else stacked(df, units)
+    except (OSError, ValueError, ImportError):
+        return None
+    return {*df.columns, *turned.columns}

@@ -135,8 +135,10 @@ search), `--group "income < 20000"` looks only into these rows and compares them
 effect on every other column is measured; no table shows that by itself), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
 columns computed from others, and `--units state` reads a table with one column per state. CSV,
 TSV, Parquet and Excel files are read; dates, "$1,200", Yes/No and lists in a cell are
-understood. For several tables with different settings, write a plan
-([format](AGENTS.md#plan-files-for-natex-sweep)).
+understood. `natex sweep data/` searches every table in a folder. One that cannot be used is named
+in the report and stops nothing. `--ignore`, `--at` and `--assigned` count in the tables that have
+the column, and a table without the column of `--outcome` or `--group` is left out. For several
+tables with different settings, write a plan ([format](AGENTS.md#plan-files-for-natex-sweep)).
 `out/sweep/` holds `report.html` (one self-contained file), `report.md`, and per table the
 figures, `findings.json` and `tests.csv` with every question that was asked and its answer.
 

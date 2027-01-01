@@ -60,7 +60,7 @@ from natex.sweep.again import (
 )
 from natex.sweep.amounts import told_once as amount_or_switch
 from natex.sweep.breaks import SHARP, bin_series
-from natex.sweep.columns import ColumnTable, Variable, build_table
+from natex.sweep.columns import ColumnTable, Variable, WrongName, build_table
 from natex.sweep.corners import (
     TwoColumns,
     edges_of,
@@ -246,6 +246,15 @@ def _one_thread():
         return
     with threadpool_limits(1):
         yield
+
+
+@contextlib.contextmanager
+def _said_in(argument: str):
+    """An error in here is about what the caller said in this argument."""
+    try:
+        yield
+    except ValueError as exc:
+        raise WrongName(argument, str(exc)) from exc
 
 
 def _start(table: ColumnTable) -> None:
@@ -978,24 +987,38 @@ def sweep(
     turned = None
     if not isinstance(df, ColumnTable):
         df = plain_columns(df)
-        df, turned = longer(df) if units is None else (stacked(df, units), None)
+        if not len(df):
+            return SweepResult(ColumnTable(0, [], {c: "empty" for c in df.columns}, []),
+                               pd.DataFrame(), [], [], {}, [f"{NOTHING}: the table has no {rows}"],
+                               name, about)
+        if units is None:
+            df, turned = longer(df)
+        else:
+            with _said_in("units"):
+                df = stacked(df, units)
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(
         df, ignore=list(ignore), rows=rows,
         keep=[*(running or ()), *(targets or ()), *(groups or ()), *assigned])
-    lots = assign(df, table, assigned) if assigned else []
+    with _said_in("assigned"):
+        lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
-    known = _cutoffs(df, table, at)
-    running, targets = (_keys(table, names, None if df is table else df)
-                        for names in (running, targets))
-    groups = _keys(table, groups, None if df is table else df, rel)
-    for g in groups or ():
-        if table[g].kind != "binary" and table[g] not in table.amounts and not can_be_amount(
-                table, table[g], designs):
-            raise ValueError(f"{g!r} is no group: it is neither a yes/no column nor one value of a "
-                             f"column, such as 'town = Ash', nor a side of a value, such as "
-                             f"{f'{g} < 10'!r}, and no amount that units change in steps: "
-                             f"{no_steps(table, table[g])}")
+    with _said_in("at"):
+        known = _cutoffs(df, table, at)
+    with _said_in("running"):
+        running = _keys(table, running, None if df is table else df)
+    with _said_in("targets"):
+        targets = _keys(table, targets, None if df is table else df)
+    with _said_in("groups"):
+        groups = _keys(table, groups, None if df is table else df, rel)
+        for g in groups or ():
+            if table[g].kind != "binary" and table[g] not in table.amounts and not can_be_amount(
+                    table, table[g], designs):
+                raise ValueError(
+                    f"{g!r} is no group: it is neither a yes/no column nor one value of a "
+                    f"column, such as 'town = Ash', nor a side of a value, such as "
+                    f"{f'{g} < 10'!r}, and no amount that units change in steps: "
+                    f"{no_steps(table, table[g])}")
     if groups and designs is not None:  # who names the rows on one side has cut already
         designs = list(dict.fromkeys("within" if d == "corner" else d for d in designs))
     two = two_columns(table, rel) if search and (

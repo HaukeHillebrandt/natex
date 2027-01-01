@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import tempfile
 import urllib.request
@@ -46,8 +45,9 @@ from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
 from natex.survey import survey as run_survey
 from natex.sweep.report import write_report
+from natex.sweep.runner import WrongName
 from natex.sweep.runner import sweep as run_sweep
-from natex.sweep.tables import find_tables
+from natex.sweep.tables import column_of, find_tables, lacking
 from natex.validate.density import density_test
 from natex.validate.panel import (
     anticipation_test,
@@ -56,6 +56,7 @@ from natex.validate.panel import (
 )
 from natex.validate.placebo import placebo_tests
 from natex.validate.randomization import randomization_test
+from natex.words import any_of
 
 app = typer.Typer(add_completion=False)
 
@@ -362,6 +363,12 @@ def _echo_findings(findings: Iterable[tuple[str, str]]) -> None:
         typer.echo(f"  [{grade}] {headline}")
 
 
+def _option(argument: str) -> str:
+    """The option of ``natex sweep`` behind an argument of :func:`natex.sweep.sweep`."""
+    return {"targets": "--outcome", "groups": "--group", "designs": "--design"}.get(
+        argument, f"--{argument}")
+
+
 def _parse_known_cutoffs(items: list[str] | None) -> list[tuple[str, str, str | None]]:
     """``COL=VALUE`` or ``COL=VALUE=LABEL`` -> (column, value, label).
 
@@ -442,12 +449,22 @@ def sweep(
         raise typer.Exit(code=2)
     workers = _cpus(workers)
     results, failed = [], {}
-    for f in files:
-        options = {"about": about, "rows": rows, "units": units, "ignore": list(ignore or []),
-                   "at": known, "assigned": list(assigned or []),
-                   "targets": list(outcome) if outcome else None,
-                   "groups": list(group) if group else None,
+    named = {"ignore": list(ignore or []), "at": [c for c, _, _ in known],
+             "assigned": list(assigned or []), "targets": list(outcome or []),
+             "groups": list(group or [])}
+    several = len(files) > 1
+    for f, gone in zip(files, lacking(files, named, units) if several and any(named.values())
+                       else [{}] * len(files)):
+        said = {k: [x for x in names if x not in gone.get(k, ())] for k, names in named.items()}
+        options = {"about": about, "rows": rows, "units": units, **said,
+                   "at": [a for a in known if a[0] in said["at"]],
+                   "targets": said["targets"] or None, "groups": said["groups"] or None,
                    "designs": list(design) if design else None, **f.options}
+        if empty := [k for k in ("targets", "groups") if k in gone and not said[k]]:
+            missing = dict.fromkeys(map(column_of, gone[empty[0]]))
+            failed[f.name] = f"it has no column {any_of([*missing])}"
+            typer.echo(f"{f.name}: left out, {failed[f.name]}")
+            continue
         try:
             df = read_table(f.path)
         except (OSError, ValueError, ImportError) as exc:  # pandas parser errors are ValueErrors
@@ -457,20 +474,26 @@ def sweep(
         try:
             res = run_sweep(df, rng=np.random.default_rng(seed), fdr=fdr, replicas=replicas,
                             max_findings=max_findings, workers=workers, name=f.name, **options)
-        except ValueError as exc:  # a column that does not exist, no dates
-            wrong = any(f"{g!r} is no group" in str(exc) or f"named {name!r}" in str(exc)
-                        for g in options["groups"] or () for name in (g, re.split(" *[<>=]", g)[0]))
-            option = "--group" if wrong else (
-                "--units" if "dates" in str(exc) else
-                "--outcome" if "no usable column" in str(exc) else
-                "--assigned" if options["assigned"] and "cutoff" not in str(exc) else "--at")
-            typer.echo(f"{f.name}: {option}: {exc}")
-            raise typer.Exit(code=2) from None
+        except WrongName as exc:  # a column that does not exist, no dates
+            where = f'"{exc.argument}" in the plan' if exc.argument in f.options else (
+                _option(exc.argument))
+            failed[f.name] = f"{where}: {exc}"
+            typer.echo(f"{f.name}: {failed[f.name]}")
+            continue
+        except Exception as exc:  # noqa: BLE001 - a fault in one table costs the others nothing
+            if not several:
+                raise
+            failed[f.name] = f"natex stopped with {type(exc).__name__}: {exc}"
+            typer.echo(f"{f.name}: {failed[f.name]}")
+            continue
+        unused = [f"{_option(k)} {name} was not used: the table has no such column"
+                  for k, names in gone.items() for name in names]
+        res.notes += unused
         results.append(res)
         typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
                    f"{len(res.found)} findings")
         _echo_findings((f.grade if f.test.clear else "none", f.headline) for f in res.findings)
-        for line in res.remarks:
+        for line in (*unused, *res.remarks):
             typer.echo(fill(line, 110, initial_indent="  ", subsequent_indent="    "))
     if not results:
         raise typer.Exit(code=2)

@@ -88,6 +88,15 @@ PLACES = {
 }
 
 
+class WrongName(ValueError):
+    """What somebody said about a table does not fit it. ``argument`` is the one of
+    :func:`natex.sweep.sweep` in which they said it."""
+
+    def __init__(self, argument: str, why: str) -> None:
+        super().__init__(why)
+        self.argument = argument
+
+
 @dataclass
 class Variable:
     """One scannable variable: values aligned with the table's rows (NaN = missing)."""
@@ -1048,7 +1057,7 @@ def build_table(
     df = plain_columns(df).reset_index(drop=True)
     unknown = [c for c in ignore if c not in df.columns]
     if unknown:
-        raise ValueError(f"ignored columns not in the table: {unknown}")
+        raise WrongName("ignore", f"ignored columns not in the table: {unknown}")
     words = {str(c) for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])}
     n = len(df)
     support = rows_needed(n) if min_level_rows is None else int(min_level_rows)
