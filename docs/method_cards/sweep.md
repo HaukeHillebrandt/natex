@@ -779,7 +779,7 @@ discoveries they would make the other designs less careful.
 | placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well. Of other dates one in ten may change by as much, of other groups one in twenty. Among fewer than nine other groups the check stays open although the change is larger than in all of them, and the finding is moderate at best: one of five groups has the largest change whatever happens | all |
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and the group does not, or they change by as much, or in the other direction. Decides on its own if a fifth of the other groups or more have their largest jump at that moment and chance does not explain that (p ≤ 0.001): probably something is counted in another way since then. The same if neither side breaks when one looks at it alone: then the distance between them may have grown slowly. At a feast: by half as much or more. Also if a group was found only because it changed, and the others change the same way by half of its lead or more: then something happened to everybody, and this group may just feel more of it. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
-| only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
+| only there | at the same cutoff the other rows move the same way by half as much or more, or clearly move the same way at all if the group is four fifths of all rows; or the two changes do not differ clearly | `within` |
 | in most groups | in fewer than two thirds of the groups the change goes the same way, or in one of them it clearly goes the other way | cutoffs that every group has for itself |
 | the other edge | where the second condition ends, the change does not turn back. Stays open if too few rows show it, or if a corner that no column records fades out there instead of stopping | rules with two conditions, corners |
 | same days without it | these days are unusual in years without the feast too: by more than half of the effect, or for numbers of rows by more than 1.4 times | `feast` |
@@ -1020,8 +1020,9 @@ in it (2 of the allies), or all rows instead of one kind (1 of the moving holida
 false alarms. In 6 of the 480 tables with daily dates a strong finding was about a feast at which
 nothing was planted: that is the 1% which q ≤ 0.01 allows.
 
-A break that is only just clear after the search counts as weak, on purpose, and weak findings are
-not in this table. With them the planted break stands in the report in 46 of the 60 tables of the
+A lasting break that is only just clear after the search counts as weak, on purpose, and weak
+findings are not in this table. (A change that ended again has to pass a stricter measure anyway and
+may stay moderate.) With them the planted break stands in the report in 46 of the 60 tables of the
 wage floor, and not in 27 only, and in 55 instead of 27 of those with a rule for one region. In
 return there are 0.3 to 0.9 weak findings per table in the five kinds that were counted (wage floor,
 rule for one region, new rule for one kind, for a while, rush), the planted ones included.

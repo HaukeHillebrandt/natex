@@ -449,6 +449,22 @@ def test_the_other_rows_must_stay_or_move_clearly_less():
     assert check.passed is None
 
 
+def test_nearly_all_rows_are_no_group_if_the_few_others_clearly_move_too():
+    """Who is given pills from a pressure of 140 on has fewer strokes. So among the few with a
+    stroke pills are rare, and jump less. "In stroke = no, and less elsewhere" is true of such a
+    table, and hides that the rule is for all."""
+    df = _people(n=6000, pay=6.0, share=None, regions=["North"] * 9 + ["South"])
+    check, rest = _asked(df)
+    assert check.passed and rest.ci[0] < 0 < rest.ci[1]
+    (f,) = _at_sixty(_sweep(df))
+    assert f.headline.endswith("in region = North, and only there")
+    df.loc[(df["region"] == "South") & (df["score"] >= 60), "pay"] += 2.0  # a third of it
+    check, rest = _asked(df)
+    assert check.passed is False and rest.ci[0] > 0
+    (f,) = _at_sixty(_sweep(df))
+    assert f.headline == "A jump in pay at score = 60" and f.test.group is None
+
+
 def test_what_the_others_do_less_is_not_called_only_there():
     df = _people(pay=8.0, share=None)
     df.loc[(df["region"] != "North") & (df["score"] >= 60), "pay"] += 2.0

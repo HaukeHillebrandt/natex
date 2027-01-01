@@ -153,6 +153,7 @@ UNITS = {"seconds", "minutes", "hours", "days", "weeks", "months", "quarters", "
          "miles", "meters", "metres", "cm", "mm", "kg", "tons", "dollars", "euros"}
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 A_QUARTER = 0.25  # a group with this share of the rows, or less, is not what "the rows" do
+NEARLY_ALL = 0.8  # a group with this share of the rows: all rows move by nearly as much as it does
 FEW_THERE = 0.05  # of all rows on one side of a jump in their number: a list begins or ends there
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 # A curve bends everywhere a little. At 19 in 20 other points the trend may change by half of a
@@ -1591,7 +1592,9 @@ def _by_itself(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
 
 def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
     """Is a break in one group its own? At the same cutoff all other rows must not move the same
-    way, or less than half as much, and the two must differ clearly. Also what the others do."""
+    way, or less than half as much, and the two must differ clearly. Nearly all rows are no group,
+    though: where the few others clearly move the same way too, it is true of all. Also what the
+    others do."""
     r, v, inside = table[t.running], table[t.target], table[t.group].values
     unit, rows = table.dependent(r.key, v.key), table.rows_are
     own, rest = (measure(r.values, np.where(inside == side, v.values, np.nan), t.cutoff, t.kind,
@@ -1599,13 +1602,16 @@ def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[C
     way = np.sign(own.estimate)
     apart = way * (own.estimate - rest.estimate)
     clear = apart > np.hypot(np.ptp(own.ci) / 2, np.ptp(rest.ci) / 2)
+    everybody = (inside == 1).sum() >= NEARLY_ALL * np.isfinite(inside).sum() and (
+        way * np.array(rest.ci) > 0).all()
     if t.kind == "jump":
         size, interval = _change(v, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))
         told = f"it is {size} beyond that point (95% interval {interval})"
     else:
         told = f"the slope changes by {_slope(v, r, rest.estimate, rest.bandwidth)}"
     return _verdict(
-        "only there", apart, clear and way * rest.estimate < abs(own.estimate) / 2,
+        "only there", apart,
+        clear and not everybody and way * rest.estimate < abs(own.estimate) / 2,
         f"among the other {rows} {told}",
         f"among the other {rows} {told}: this may be true of all {rows}",
         f"too few other {rows} on both sides of that point"), rest
