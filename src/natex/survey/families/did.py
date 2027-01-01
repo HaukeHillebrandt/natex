@@ -68,6 +68,7 @@ from natex.sweep.columns import ColumnTable, Variable, any_of, build_table
 from natex.sweep.designs import COLUMNS, Job, Test, benjamini_hochberg, run_job
 from natex.sweep.did import AdoptionEffect, _gaps, adoption_effect, whole_gaps
 from natex.sweep.findings import (
+    CALM,
     Check,
     Effect,
     Finding,
@@ -594,7 +595,7 @@ class Pair:
             return [c for c in bad if c.name == "parallel before"]
         names = ("parallel before", "drift continued", "placebo groups")
         if self.policy == UNRECORDED:  # it may just feel more, or less, of what hit everybody
-            names += ("others stay calm",)
+            names += (CALM,)
         serious = [c for c in bad if c.name in names]
         return serious or (bad if self.finding.grade == "weak" else [])
 

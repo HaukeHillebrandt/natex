@@ -72,7 +72,7 @@ from natex.sweep.again import (
     two_in_one,
     without_odd_periods,
 )
-from natex.sweep.amounts import told_once as amount_or_switch
+from natex.sweep.amounts import amount_or_switch
 from natex.sweep.breaks import AT_AN_END, SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, WrongName, build_table
 from natex.sweep.comparable import parts_notes, whole
@@ -121,7 +121,7 @@ from natex.sweep.designs import (
     run_job,
 )
 from natex.sweep.did import apart, came_back, group_series, movers
-from natex.sweep.exposed import told_once as amount_or_group
+from natex.sweep.exposed import amount_or_group
 from natex.sweep.exposure import can_be_amount, not_followed
 from natex.sweep.findings import (
     CURVED,

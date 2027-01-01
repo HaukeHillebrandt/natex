@@ -17,11 +17,11 @@ from natex.sweep.exposed import (
     _in_thirds,
     _reader,
     _told_step,
+    amount_or_group,
     dose_of,
     examine_exposure,
     side_by_side,
     thirds_of,
-    told_once,
 )
 from natex.sweep.exposure import slopes_of
 from natex.sweep.findings import Effect
@@ -477,7 +477,7 @@ def test_mirror_images_are_told_once(rng):
         def __init__(self, lead):
             self.lead, self.members, self.parts = lead, [lead], []
 
-    kept, gone = told_once(table, [Event(back), Event(t)], None)
+    kept, gone = amount_or_group(table, [Event(back), Event(t)], None)
     assert gone == 1 and [e.lead.target for e in kept] == ["jobs"]
     assert [p.target for p in kept[0].parts] == ["low wage share"]
 
@@ -507,7 +507,7 @@ def test_what_goes_with_a_wage_floor_is_not_told_once_more(seed, per_point, told
         Job("dose", "year", ("jobs",), "minwage", "state"),
         Job("exposure", "year", ("jobs",), "poverty", "state", at=2009.0))]
     assert all(t.p_value < 0.01 for t in tests)
-    kept, gone = told_once(table, [Event(t, [t]) for t in tests], None)
+    kept, gone = amount_or_group(table, [Event(t, [t]) for t in tests], None)
     assert sorted(e.lead.group for e in kept) == told and gone == 2 - len(told)
 
 

@@ -139,11 +139,11 @@ was 32,768 points for five columns, and their covariance matrix 8.6 GB. Only var
 What the interval leaves out: the error of the learner itself, and whether the correction holds far
 from the places. The latter is an assumption no table can test.
 
-**Whose effect.** A jump shows the effect for those who follow the rule. The paper assumes that it is
-the same for everybody alike in the columns (its Assumption 4). Where half decline and those who
-gain most accept, the two differ: the interval contained the effect for those who follow the rule
-(1.33 on average) in 14 of 15 tables, and the effect for all (1.00) in 9. Part of the gap to the
-plain comparison is then a gain of those who took the treatment, not another cause.
+**Whose effect.** A jump shows the effect for those who follow the rule. The paper assumes that it
+is the same for everybody alike in the columns (its Assumption 4). Where half decline and those
+who gain most accept, the two differ: the interval contained the effect for those who follow the
+rule (1.33 on average) in 14 of 15 tables, and the effect for all (1.00) in 9. Part of the gap to
+the plain comparison is then a gain of those who took the treatment, not another cause.
 
 ## What the survey concludes
 

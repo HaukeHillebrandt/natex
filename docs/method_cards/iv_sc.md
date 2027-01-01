@@ -2,16 +2,16 @@
 
 **Sources:** Belloni, Chen, Chernozhukov & Hansen (2012, Econometrica) for Lasso instrument
 selection ("BCCH"); Abadie, Diamond & Hainmueller (2010, JASA) for synthetic-control donor
-selection and in-space placebo inference ("ADH"). The Chen et al. (2026) Springer-roadmap
-chapter that motivates this phase is **conceptual only** (its own notes warn it "cannot
-adjudicate implementation details") — see [Out of scope](#out-of-scope-springer-roadmap-and-deviations).
+selection and in-space placebo inference ("ADH"). The Chen et al. (2026) Springer-roadmap chapter
+that motivates this phase is **conceptual only** (its own notes warn it "cannot adjudicate
+implementation details") — see [Out of scope](#out-of-scope-springer-roadmap-and-deviations).
 **Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the audit wins every
 conflict. **Modules:** `natex.iv.*` (assignment, search, pipeline, study, donors),
 `natex.estimate.iv2sls`, `natex.estimate.simplex` (shared with `did/controls`),
 `natex.survey.families.iv`, `natex.survey.families.sc`, `natex.data.synthetic_iv`,
 `natex.data.synthetic_sc`. **Benchmark:** `benchmarks/run_iv_selection.py` (CI-small slices in
-`tests/test_iv_benchmarks_small.py`). **Backtest:** `tests/backtests/test_prop99_donors.py`
-(run of record in [docs/status/phase-5.md](../status/phase-5.md)).
+`tests/test_iv_benchmarks_small.py`). **Backtest:** `tests/backtests/test_prop99_donors.py` (run
+of record in [docs/status/phase-5.md](../status/phase-5.md)).
 
 ## What it does
 
@@ -93,16 +93,17 @@ instrument varies between rows of the same date, only those are compared (each d
 mean). Rain that is partly the same everywhere, in a table with national ups and downs, was credible
 in 5 to 18% of tables without an effect, and its interval contained the truth in 75 to 78%.
 
-**Neighbours.** Counties of one region share the rain of a year, and often its unrest. From ten dates
-on, rows of the same date may therefore move together as well as rows of the same draw: an effect also
-has to be clear with the covariance by county plus by year minus by county and year (Cameron, Gelbach
-and Miller 2011), and the fewer of the two are counted. With sixty counties in ten regions that share
-most of both, 32% of tables without an effect were credible, and the interval covered the truth in
-0.68 (now 2% and 0.98). Where counties share nothing, the interval is 10% wider, and an effect that
-was found in 78% of tables is found in 72%. States differ in rain only if they do so year after year;
-before, a column for the state made all of these tables inconclusive. With fewer than ten dates this
-is not possible (4 to 8 years: 18 to 30% false alarms if neighbours share most of their rain); the
-caveats of the result say so. With one row per county nothing shows what neighbours share.
+**Neighbours.** Counties of one region share the rain of a year, and often its unrest. From ten
+dates on, rows of the same date may therefore move together as well as rows of the same draw: an
+effect also has to be clear with the covariance by county plus by year minus by county and year
+(Cameron, Gelbach and Miller 2011), and the fewer of the two are counted. With sixty counties in
+ten regions that share most of both, 32% of tables without an effect were credible, and the
+interval covered the truth in 0.68 (now 2% and 0.98). Where counties share nothing, the interval
+is 10% wider, and an effect that was found in 78% of tables is found in 72%. States differ in rain
+only if they do so year after year; before, a column for the state made all of these tables
+inconclusive. With fewer than ten dates this is not possible (4 to 8 years: 18 to 30% false alarms
+if neighbours share most of their rain); the caveats of the result say so. With one row per county
+nothing shows what neighbours share.
 
 **Gaps.** A column can name the draws when half of the rows report it, whatever the value of the
 instrument (a counselor whom only winners have names nothing). Of two names for the same groups the
@@ -185,33 +186,34 @@ attended without winning, or not even then; a caveat says so with every estimate
 outcome produces them, but so does a treatment that goes to the worst cases, or a price that strong
 demand has raised: a true demand elasticity of −2.5 was refuted in 96% of tables.
 
-*The other columns.* Every column of the table is tested against the instrument along a straight line
-and value by value (the best odds may go to the youngest and the oldest, or differ from village to
-village), and so is whether a column is reported at all; the tests of a pair are corrected together
-(Benjamini–Hochberg). A lottery that is related to the parents' education was not drawn blindly. The
-verdict names the column and adds the estimate among rows that share its value. If the column is a
-consequence of the treatment, declaring it as an outcome resolves it. Columns that restate the
-treatment or the outcome (other units, a logarithm, passed for a score) are nothing else that moved.
-A column that is known for too few rows is named as unchecked. One that follows from a handful of arms
-in every row cannot be tested either and is named too: it may be the arm in other words, or a second
-law that came into force in the same states. If one arm of several is declared, the others move
-against it, and the reason asks for all of them.
+*The other columns.* Every column of the table is tested against the instrument along a straight
+line and value by value (the best odds may go to the youngest and the oldest, or differ from
+village to village), and so is whether a column is reported at all; the tests of a pair are
+corrected together (Benjamini–Hochberg). A lottery that is related to the parents' education was
+not drawn blindly. The verdict names the column and adds the estimate among rows that share its
+value. If the column is a consequence of the treatment, declaring it as an outcome resolves it.
+Columns that restate the treatment or the outcome (other units, a logarithm, passed for a score)
+are nothing else that moved. A column that is known for too few rows is named as unchecked. One
+that follows from a handful of arms in every row cannot be tested either and is named too: it may
+be the arm in other words, or a second law that came into force in the same states. If one arm of
+several is declared, the others move against it, and the reason asks for all of them.
 
-*A second treatment.* What nobody has together with the treatment cannot be its consequence. An offer
-that raises training and also counselling, of which people take only one, has a second way to the
-outcome, and the effect of training alone came out twice as large as it was. The verdict is then
-`inconclusive`, even if counselling was declared as an outcome. If counselling falls where training
-rises, the offer moves people from one to the other; the verdict stands and names the alternative.
+*A second treatment.* What nobody has together with the treatment cannot be its consequence. An
+offer that raises training and also counselling, of which people take only one, has a second way
+to the outcome, and the effect of training alone came out twice as large as it was. The verdict is
+then `inconclusive`, even if counselling was declared as an outcome. If counselling falls where
+training rises, the offer moves people from one to the other; the verdict stands and names the
+alternative.
 
 *Undeclared roles.* Without a declared treatment, a yes/no column counts as the treatment of a
 measured one, and between two of a kind the treatment is the one that moves more. If the outcome
 moves more than the treatment, the verdict asks for the treatment instead of guessing. Without
 declared outcomes exactly one other column may move; with two, the verdict asks which of them were
-measured after the treatment. The order of the columns never matters. Of many columns one moves with
-any lottery by chance: in tables with 20, 50, 100 and 300 columns that have nothing to do with it, one
-reached F = 10 in 2, 7, 16 and 39% of the tables, and was then called the way in which the lottery
-raised the outcome. Corrected for all columns that were tried it is 1% everywhere. A treatment that is
-declared is the only one that is tried, and needs no correction.
+measured after the treatment. The order of the columns never matters. Of many columns one moves
+with any lottery by chance: in tables with 20, 50, 100 and 300 columns that have nothing to do
+with it, one reached F = 10 in 2, 7, 16 and 39% of the tables, and was then called the way in
+which the lottery raised the outcome. Corrected for all columns that were tried it is 1%
+everywhere. A treatment that is declared is the only one that is tried, and needs no correction.
 
 *What no table can show* is that the treatment is the only way from the instrument to the outcome.
 Every verdict about an effect says so, and a credible one states the direct effect that would be

@@ -43,6 +43,7 @@ from natex.sweep.did import (
 )
 from natex.sweep.feasts import days_of
 from natex.sweep.findings import (
+    CALM,
     CAUSAL,
     Check,
     Effect,
@@ -445,7 +446,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                  "the gap to the others was not drifting before and after (p = "
                  f"{gap.pretrend_p:.2g})", "", "too few other periods to check the trend"),
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
-        _verdict("others stay calm", both.p_value, not together,
+        _verdict(CALM, both.p_value, not together,
                  f"all other {rows} " + (
                      f"change as well at that time, but less ({common})" if as_well else
                      "hardly change at that time" if still else
@@ -541,7 +542,7 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
         size = _told(None, other).size
         calm = not (rest.p_value <= 0.01 and _over(_growth(other), _growth(e)) > 0.5)
         checks.insert(1, _verdict(
-            "others stay calm", rest.p_value, calm,
+            CALM, rest.p_value, calm,
             f"the number of all other {rows} changes less at that time, or not at all",
             f"the number of all other {rows} changes at the same time, too ({size})",
             f"too few periods to see what all other {rows} do"))

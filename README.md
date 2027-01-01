@@ -131,19 +131,20 @@ uv run natex sweep pay.csv --rows employees \
   --at hired=2019-04-01="new pay scale" --ignore employee_id
 ```
 
-Nothing after the file name is required. `--rows` and `--about` are used in the sentences,
-`--at` names a cutoff or date you know in advance (tested as such, without the price of a
-search), `--group "income < 20000"` looks only into these rows and compares them with the
-others, `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
-effect on every other column is measured; no table shows that by itself), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
-columns computed from others, and `--units state` reads a table with one column per state (one
-column per year, month, week or day is understood without it). CSV, TSV and Stata files are read,
-.txt files with as many cells in one line as in the next, and with `natex-discovery[files]` also
-Excel (.xlsx) and Parquet; dates, "$1,200", Yes/No and lists in a cell are understood.
-`natex sweep data/` searches every table in a folder, except what natex wrote there, and says which
-files it left out. One that cannot be used is named in the report and stops nothing. `--ignore`,
-`--at` and `--assigned` count in the tables that have the column, and a table without the column of
-`--outcome` or `--group` is left out. For several tables with different settings, write a plan
+Nothing after the file name is required. `--rows` and `--about` are used in the sentences, `--at`
+names a cutoff or date you know in advance (tested as such, without the price of a search),
+`--group "income < 20000"` looks only into these rows and compares them with the others,
+`--assigned arm` names a column that was drawn by lot or set by an experimenter (its effect on
+every other column is measured; no table shows that by itself), `--outcome` asks only about the
+outcomes you care about, `--ignore` leaves out ids and columns computed from others, and
+`--units state` reads a table with one column per state (one column per year, month, week or day
+is understood without it). CSV, TSV and Stata files are read, .txt files with as many cells in one
+line as in the next, and with `natex-discovery[files]` also Excel (.xlsx) and Parquet; dates,
+"$1,200", Yes/No and lists in a cell are understood. `natex sweep data/` searches every table in a
+folder, except what natex wrote there, and says which files it left out. One that cannot be used
+is named in the report and stops nothing. `--ignore`, `--at` and `--assigned` count in the tables
+that have the column, and a table without the column of `--outcome` or `--group` is left out. For
+several tables with different settings, write a plan
 ([format](AGENTS.md#plan-files-for-natex-sweep)). What is found in one table is asked again in the
 others that have the same columns; where it is missing in a table as large, it is weak.
 `out/sweep/` holds `report.html` (one self-contained file), `report.md`, and per table the
@@ -466,7 +467,7 @@ Does it work on tables whose answer is known? Three scripts say how often:
 |---|---|---|
 | `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | 8 of 13 found, two of them graded strong; [table](benchmarks/README.md) |
 | `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
-| `run_sweep_calibration.py` | Eighteen kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
+| `run_sweep_calibration.py` | 22 kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
 
 Older ones reproduce the KDD-2018 evaluation protocol for the LoRD3 scan (power against
 discontinuity strength across polynomial orders, estimator convergence, Bernoulli against

@@ -48,6 +48,7 @@ from natex.sweep.figures import (
     value_axis,
 )
 from natex.sweep.findings import (
+    CALM,
     CAUSAL,
     UNITS,
     Check,
@@ -773,8 +774,9 @@ def _better(table: ColumnTable, t: Test, o: Test, ask: Callable[[ColumnTable, Te
     return None if max(p, q) <= 0.05 or steps and p < q else t if q <= p else o
 
 
-def told_once(table: ColumnTable, events: list, ask: Callable[[ColumnTable, Test], Test]
-              ) -> tuple[list, int]:
+def amount_or_group(
+    table: ColumnTable, events: list, ask: Callable[[ColumnTable, Test], Test],
+) -> tuple[list, int]:
     """Tell a change once that was found along an amount and also in another way, and as what
     explains it better; and how many breaks go for that. ``ask`` repeats a test at its own date.
 
@@ -956,7 +958,7 @@ def examine_exposure(
         _shuffled(p_null, null.size),
         *([_bends_most(fake, "dates", most_elsewhere(fit))] if t.kind == "kink" else [
             _placebo(fake.p_value, fake.effects.size, "dates"), _no_wave(case, s)]),
-        _verdict("others stay calm", calm.p_value, not together,
+        _verdict(CALM, calm.p_value, not together,
                  f"the {rows} at the other end change less at that moment, or not at all",
                  f"{rows} with little and with much of it all change at that moment ({least}): "
                  "something happened to everybody",
@@ -1147,5 +1149,5 @@ def draw_slopes(plt, table: ColumnTable, f: Finding):
     return fig
 
 
-__all__ = ["Dose", "Thirds", "dose_of", "draw_exposure", "draw_slopes", "examine_exposure",
-           "handed_out", "held_fixed", "held_out", "side_by_side", "thirds_of", "told_once"]
+__all__ = ["Dose", "Thirds", "amount_or_group", "dose_of", "draw_exposure", "draw_slopes",
+           "examine_exposure", "handed_out", "held_fixed", "held_out", "side_by_side", "thirds_of"]

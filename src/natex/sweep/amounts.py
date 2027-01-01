@@ -6,7 +6,7 @@ units took. Two checks are for amounts only. Larger steps should do more, which 
 can show, and where the amount goes the other way the outcome should, too.
 
 An amount with a few values is also a yes/no column ("minage rises"). Both are asked, and
-:func:`told_once` keeps the version that says more for every outcome.
+:func:`amount_or_switch` keeps the version that says more for every outcome.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def same_as(part: Part, whole: float) -> bool | None:
     return True if low > 0 else False if high < 0.5 else None
 
 
-def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list:
+def amount_or_switch(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list:
     """An amount and the yes/no column that was made of it are one event, and every outcome is told
     in one of the two versions.
 
