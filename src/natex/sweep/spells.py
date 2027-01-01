@@ -14,10 +14,12 @@ The curves are those of :class:`natex.sweep.breaks.BreakScanner`. A jump and a b
 parameter, a spell for a second one because its end is free, and a hump for its width. A slow wave
 is a hump, and a spell has to beat it by its two edges.
 
-One period. The smallest spell is a single value, and so is an outlier. Where nothing says how
-uncertain a value is, one odd period is no event but noise, and a spell has to last for two at
-least. Counts and the averages of many independent rows tell their own noise. There one period can
-be enough, if no other one stands out as much.
+One period. The smallest spell is a single value, and so is an outlier. Counts and the averages of
+many independent rows tell their own noise. There one period can be enough, if no other one stands
+out as much. Where nothing says how uncertain a value is, only the other values do, and one of
+them is always the largest. If the largest ones follow a power law of index a, one is r times as
+large as the next with probability r^-a (Renyi 1953). So an odd period counts there only if it is
+far beyond every other one: 6.3 times for p = 0.05, more where the others have heavy tails as well.
 
 Null distribution. New series are drawn from the best description without a spell, and the whole
 search with every start, length and curve is repeated on each. Permuted residuals would never put
@@ -431,6 +433,9 @@ class SpellScanner:
         # of two: how far a single period may stray says nothing about several that stray together
         kind = max(lead, key=lead.get)
         r, pair = look.first(kind)
+        if kind == "single" and not self._open[pair.astype(int)].all():
+            kind = "spell"  # no period can be judged by itself
+            r, pair = look.first(kind)
         i, p = self.models[r], 1.0  # something else is as good a description
         if lead[kind] > (WORTH if self.ends is None else 0.0):
             null = _Null(self, y, look, i, pair, noise, center, spread)
@@ -449,8 +454,8 @@ class SpellScanner:
                 look.best("odd")[0] + np.log(s._size) < look.best("spell")[0]):
             one, both = look.first("odd")
             if self._open[both.astype(int)].all():
-                # one odd period: a change that ends again, though nobody can tell it from noise
-                kind, r, pair = "odd", one, both
+                # one odd period, or several in a row: the clearer of two answers
+                kind, r, pair, p = "odd", one, both, min(1.0, 2 * self._stray(y, one, int(both[0])))
         extra = 2 - EXTRA[kind] - (self.ends is not None)
         gain = float((look.best("smooth") - look.best(kind))[0]) - extra * np.log(s._size)
         return self._result(y, more, r, pair, gain, p)
@@ -470,6 +475,23 @@ class SpellScanner:
         score, gains = self._explains(y, r)
         a, b = _whole(pair, gains)
         return a, b, float(np.sign(score[a] - score[b]))
+
+    def _stray(self, y: np.ndarray, r: int, j: int) -> float:
+        """How often one period is as far beyond all others as period ``j`` is by chance alone.
+
+        The others are looked at without it. The tail is as heavy as they show it (Hill 1975), and
+        never lighter than where the variance is only just finite."""
+        one, m = np.arange(y.size), y.size
+        size = _inverse(_apart(self._left[r], one, one + 1), self._size[r])
+        score, _ = self._explains(y, r)
+        step = score[:-1] - score[1:]
+        rest = y - (step[j] * size[j] * self.scanner.root_w * (one == j))[:, None]
+        score, _ = self._explains(rest, r)
+        others = np.sort(np.abs(np.delete((score[:-1] - score[1:]) * np.sqrt(size), j)))
+        top = max(5, m // TOP)
+        beyond = np.log(np.maximum(others[-top:], 1e-300) / max(others[-top - 1], 1e-300))
+        index = min(2.0, (top - 1) / max(float(beyond.sum()), 1e-9))
+        return float((others[-1] / max(abs(step[j]) * np.sqrt(size[j]), 1e-300)) ** index)
 
     def _explains(self, y: np.ndarray, r: int) -> tuple[np.ndarray, Callable]:
         """The products of the steps from every position on with what background ``r`` leaves over,

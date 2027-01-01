@@ -110,12 +110,12 @@ def test_noise_is_seldom_a_spell(noise):
     assert wrong <= 7  # one time in 600 there are more by chance
 
 
-def test_one_odd_period_is_an_event_only_where_its_noise_is_known():
+def test_one_odd_period_is_an_event_where_its_noise_is_known():
     rng, scan = np.random.default_rng(3), _scanner(72)
     odd = _during(72, 40, 1)
     values = rng.normal(size=72) + 12 * odd
     t = scan.scan(values, rng)
-    assert t.p_value == 1.0 and (t.cutoff, t.end) == (40, 41)
+    assert t.p_value > 0.05 and (t.cutoff, t.end) == (40, 41)  # four times as far as the next one
     assert t.gain > 20  # it is there, and no lasting change is told in its place
     rows = 2 * np.sqrt(rng.poisson(np.where(odd, 160, 60)) + 3 / 8)
     t = scan.scan(rows, rng, noise=counted(72))
@@ -565,3 +565,33 @@ def test_a_change_that_stays_is_not_back_afterwards():
     df = _visits(wait=9, during=("2020-03-16", "2021-12-31"))
     f = _finding(df, "its", "minutes", at=_year("2020-03-16"), end=_year("2020-06-01"), label="x")
     assert _check(f, "back afterwards").passed is False
+
+
+def test_one_odd_period_that_nobody_can_judge_is_no_answer():
+    """Three rows a period are too few to say that one is odd, and in the third nothing may begin."""
+    rng = np.random.default_rng(0)
+    y = rng.normal(0, 0.3, 14)
+    y[2] += 9
+    noise = Noise("averages", np.full(14, 0.09), np.full(14, 3))
+    t = _scanner(14).scan(y, rng, replicas=99, noise=noise)
+    assert t.kind == "spell" and t.p_value == 1 and 4 <= t.cutoff < t.end <= 10
+
+
+def test_one_period_far_beyond_all_others_is_an_event():
+    """The month before a deadline, with seven times as many registrations as any other month."""
+    rng = np.random.default_rng(0)
+    y = 600 + np.linspace(0, 200, 240) + rng.normal(0, 40, 240)
+    y[70] += 3500
+    t = _scanner(240).scan(y, rng, replicas=99)
+    assert t.p_value < 0.01 and (t.cutoff, t.end) == (70, 71)
+    y[150] -= 2000  # a second one that strays nearly as far: nobody knows what is usual
+    assert _scanner(240).scan(y, rng, replicas=99).p_value > 0.1
+
+
+@pytest.mark.parametrize("tail", [1.0, 2.0, 5.0])
+def test_the_largest_of_many_wild_values_is_no_event(tail):
+    """Even without a variance (one degree of freedom) it is 6% of 300 series."""
+    rng = np.random.default_rng(int(tail))
+    scan = _scanner(60)
+    p = [scan.scan(rng.standard_t(tail, 60), rng, replicas=99).p_value for _ in range(120)]
+    assert np.mean(np.array(p) <= 0.05) <= 0.11
