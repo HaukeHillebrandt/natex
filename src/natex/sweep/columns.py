@@ -63,6 +63,7 @@ from natex.data.records import NOTE, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
 from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
+from natex.sweep.quantities import OF_ITS_OWN, take_apart
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number, value_text
 
@@ -583,6 +584,16 @@ def _wants_log(v: np.ndarray) -> bool:
     return bool((hi / lo > 20 and logged < raw) or (hi / lo > 4 and raw > 1 and logged < raw / 2))
 
 
+def _measured(key: str, column: str, number: np.ndarray) -> Variable:
+    """A variable of numbers, in logarithms if that suits them."""
+    v = number[np.isfinite(number)]
+    if _wants_log(v):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return Variable(key, column, "numeric", np.log10(number), "log10", top=_top(key, v))
+    return Variable(key, column, "numeric", number, "identity", top=_top(key, v),
+                    base=_base(key, v))
+
+
 def _noise_grows(y: np.ndarray) -> float:
     """How the ups and downs from one row to the next go with the level around them."""
     return spearmanr(np.abs(np.diff(y, 2)), y[2:] + y[1:-1] + y[:-2]).statistic
@@ -835,7 +846,8 @@ def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
     comes once in every year as a country does, but it is a part of the date, and no unit."""
     parts = {part for v in table.of_kind("time") for part in v.key.split(" + ")[1:]}
     used = df[[c for c in df.columns if str(c) not in parts
-               and "ignored" not in table.skipped.get(str(c), "")]]
+               and "ignored" not in table.skipped.get(str(c), "")
+               and OF_ITS_OWN not in table.skipped.get(str(c), "")]]
     for p in find_panels(used, {v.source: v.values for v in table.of_kind("time")}):
         if p.per_cell <= PER_CELL:
             return Panel(p.unit, p.time, p.n_units, p.n_times)
@@ -1251,13 +1263,7 @@ def build_table(
                 dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
                 add(Variable(name, name, "time", number, "date" if dated else "identity"))
                 continue
-            if _wants_log(v):
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    add(Variable(name, name, "numeric", np.log10(number), "log10",
-                                 top=_top(name, v)))
-            else:
-                add(Variable(name, name, "numeric", number, "identity", top=_top(name, v),
-                             base=_base(name, v)))
+            add(_measured(name, name, number))
             continue
 
         # ---- text: categories, lists of categories, or free text / names ----
@@ -1328,6 +1334,7 @@ def build_table(
         table.categories.pop(date, None)
         table.skipped[date] = f"the date at which something starts, read as {name}"
     _one_clock(table)
+    take_apart(table, support, _measured)
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():
         table.units[name] = level_ids(cat)

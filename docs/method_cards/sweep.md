@@ -2,7 +2,7 @@
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
 `subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`by_date`, `local`, `per_unit`, `findings`, `refusals`, `runner`), figures in
+`by_date`, `quantities`, `local`, `per_unit`, `findings`, `refusals`, `runner`), figures in
 `natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
@@ -43,8 +43,11 @@ is turned into one row per year, month, week or day first, and a note says so; w
 so is a table with one column per state. Where one column holds the numbers and another says what
 they are (`indicator`, `value`, as the World Bank, Eurostat and the WHO hand them out), every
 indicator gets a column of its own, which a note says too; one number for each region or product
-stays one outcome. Columns that cannot be used (free text, constants, row numbers) are listed with
-the reason. `designs.plan` then writes down every question:
+stays one outcome. Where several columns hold numbers and another one their units of measurement (a
+low, a middle and a high estimate in dollars, in tons or as a share), each is taken apart by unit:
+`estimate (tons)` is examined by itself, and no unit is a group that is compared with the others.
+The units of a hospital, whose numbers are alike, stay groups. Columns that cannot be used (free
+text, constants, row numbers) are listed with the reason. `designs.plan` then writes down every question:
 
 | Design | Question | Compared with |
 |---|---|---|

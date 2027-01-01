@@ -92,7 +92,7 @@ def unusable(table: ColumnTable, df: pd.DataFrame | None, name: str) -> str:
         if n == 0:
             return "no row has this value" + _or_rather(level, values.unique(), f"{column} = ")
         few, what = (n, "this") if n < least else (rest, "another")
-        return why if few >= least else (
+        return table.skipped.get(column, why) if few >= least else (
             f"only {few} {f'{rows} have' if few > 1 else f'{one_of(rows)} has'} {what} value "
             f"(need {least})")
     if name not in columns:
