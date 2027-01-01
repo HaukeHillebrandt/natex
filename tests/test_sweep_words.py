@@ -955,6 +955,38 @@ def test_an_open_search_for_the_wrong_design_names_the_right_one():
                            "distinct values. For a jump along year ask for its")
 
 
+def test_a_named_column_under_the_wrong_design_gets_the_right_one():
+    """"Minwage: it is set aside" was said about the amount that the same table has an effect for,
+    and "it needs a date with at least 10 distinct values" in a table of twenty years."""
+    year, unit = np.tile(np.arange(2000, 2020), 24), np.repeat(np.arange(24), 20)
+    law = (unit < 12) & (year >= 2005 + unit % 6)
+    df = pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": year, "law": law.astype(int),
+                       "minwage": (5 + 0.05 * unit + law * (0.5 + unit % 4)).round(2),
+                       "north": (unit % 2).astype(int),
+                       "jobs": np.random.default_rng(0).normal(50, 2, year.size).round(2)})
+    asked = {("dose", "law"): "law is a yes/no column; ask for policy",
+             ("dose", "north"): "north is a yes/no column; ask for did",
+             ("policy", "minwage"): "minwage is an amount; ask for dose",
+             ("policy", "north"): "no state changes from one side of north to the other; ask for did",
+             ("did", "law"): "state changes from one side of law to the other, so it is no fixed "
+                             "group; ask for policy"}
+    for (design, group), why in asked.items():
+        r = sweep(df, designs=[design], groups=[group], replicas=9)
+        assert r.asked == 0 and r.notes[-1] == f"nothing to test with {design}: {why}"
+
+
+def test_a_column_that_follows_two_others_is_not_said_to_repeat_one_of_them():
+    """"Helped was not examined: it says no more than age does" stood next to its own rule."""
+    rng = np.random.default_rng(0)
+    age, income = rng.integers(40, 91, 900), rng.lognormal(np.log(21000), 0.45, 900).round(-1)
+    helped = (age >= 60) & (income <= 20000)
+    df = pd.DataFrame({"age": age, "income": income, "helped": np.where(helped, "yes", "no"),
+                       "visited": np.where(rng.random(900) < 0.3 + 0.3 * helped, "yes", "no")})
+    notes = sweep(df, replicas=9, rng=rng).notes
+    assert any("helped is yes exactly where age is 60 or more and income is " in n for n in notes)
+    assert not any(n.startswith("helped was not examined") for n in notes)
+
+
 def test_a_named_question_that_cannot_be_asked_gets_the_reason():
     def told(df, designs=None, **options):
         r = sweep(df, designs=designs, search=False, replicas=9, fdr=1.0, **options)

@@ -56,7 +56,7 @@ text, constants, row numbers) are listed with the reason. `designs.plan` then wr
 | `within` | Does y jump or bend at some value of a measured variable x in one of the groups of a column (one region, the insured or the uninsured)? | rows of the same group on the other side of the value, then all other rows at the same value |
 | `corner` | Does y jump at some value of a measured variable x among the rows below or above some value of another one (help from 65 on, for low incomes)? | rows of the same group on the other side of the value, then all other rows at the same value |
 | `its` | Does y jump or bend at some date? | the time before |
-| `did` | Does the gap between one group and all others jump or bend at some date? A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
+| `did` | Does the gap between one group and all others jump or bend at some date? Where the same units come back, three periods are enough for a jump if two units or more are in the group. A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
 | `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while, once or more often? Three periods are enough. | units that never switch or switch later; if it comes and goes, also the same units without it |
@@ -102,6 +102,23 @@ checks and the grade are those of `within`, and as long as nobody knows of the r
 *moderate* at best. In 20 made-up tables with 4,000 people, where those of 65 or more with a low
 income see a doctor 70% more often and no column says why, the sweep found it in 9. Whoever knows
 the group names it: `--at "age=65=Medicare" --group "income < 20000"` asks a single question.
+
+**A group of units that has a name.** Firms, years, and a column that says which firms were treated,
+in all years alike: the plainest table of all. The gap between both averages is one number per year,
+and with six years its ups and downs do not show what is chance. The firms do. Each has a change of
+its own from before a date to after it, and the question is whether these changes differ between the
+two groups by more than they differ within them. Every date is tried and the largest difference
+counts. Then the group is drawn again among the firms, with their whole histories, and all dates are
+tried again. So the p-value pays for the dates, it does not matter how much of a year carries on to
+the next one, and with few firms in the group it cannot get lower than one in the number of ways to
+draw it. Two things that no draw shows are held against a date: a gap that goes up and down by more
+than its firms explain, and a gap that grows steadily or bends slowly, if that describes it as well
+as a jump. From ten periods on both questions are asked, of the gap and of the units, and the
+clearer answer is told; its p-value pays for the other one. If nearly the same units are found by
+the search described next, they go by the name of the column. In 1,000 made-up panels of each of
+three kinds, 30 units over 3 to 16 years with 2, 4 or 10 of them in a group to which nothing happens,
+p ≤ .05 comes up in 5.2% (independent years), 3.4% (years that carry on) and 4.2% (random walks), and
+p ≤ .01 in 0.9%, 0.8% and 0.7% (`benchmarks/run_test_calibration.py`).
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
 out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does:
@@ -195,7 +212,10 @@ said so, a note in the report asks.
 A law that starts in October is often recorded as 0, 0, 0.25, 1, 1; it becomes the yes/no column
 that it stands for. If only the year of its start is recorded, `first.treat = 2004` in all rows of
 a county, it becomes `first.treat = reached`. A limit that moves, such as a drinking age of 18,
-then 21, becomes "minage rises", and it stays an amount as well (below). A yes/no column is a law where the units are places (states,
+then 21, becomes "minage rises", and it stays an amount as well (below). Numbers such as 0, 1 and 2
+may stand for two kinds of a law, and one of them may save lives while the other one costs some. If
+most states go from none to one of the kinds and stay there, each kind is a law of its own, compared
+with states that have none of them. A yes/no column is a law where the units are places (states,
 counties, countries) and at most one step in seven changes it; people and firms also choose such
 things for themselves. All of these are treatments for the `policy` design and never outcomes, and
 they are no groups for `did`: a group is made of units that belong to it all the time. A tax
@@ -219,18 +239,28 @@ for kinds of something (0, 1, 2, or 1 to 8 where the name does not say how much,
 income`). The amount belongs to the units that set it: where all shops of a state share one wage,
 states are compared. Set by places it is a law, and so no outcome. A firm sets its price itself, so
 its price can also respond to something. What moves only because the amount does is set aside: a
-real wage, a price with tax, the rank of a state, what the wage was a year ago, or its change. If
-higher values take larger steps, as prices do, the effect is told for every doubling or every 10%,
-and otherwise for every unit: a tax goes up by a point wherever it was before. A unit that has
-taken a step serves as a comparison no more. So a step that all take together, such as a federal
-minimum wage, ends the comparison, and the sentence says after when. Both "minage rises" and the
-amount are asked about, and every outcome is told once: per unit if larger steps did more, as a
-mere switch if they did not, and in the clearer version if the data cannot tell. Once every state
-has raised its wage, the states with any other law are among them, and without them nobody is left
-to compare. So another law is asked about once more while the wage of a state stays as it is,
-corrected for the number of outcomes, and told as well if it shows then. If not, the report only
-names it next to the finding, and where both always came together it says that these data cannot
-tell the two apart.
+real wage, a price with tax, the rank of a state, what the wage was a year ago, or its change, and
+also what is the amount times or divided by another column, to within rounding, such as a minimum
+wage as a share of the median wage. If higher values take larger steps, as prices do, the effect is
+told for every doubling or every 10%, and otherwise for every unit: a tax goes up by a point
+wherever it was before. A unit that has taken a step serves as a comparison no more. So a step that
+all take together, such as a federal minimum wage, ends the comparison, and the sentence says after
+when. Both "minage rises" and the amount are asked about, and every outcome is told once: per unit
+if larger steps did more, as a mere switch if they did not, and in the clearer version if the data
+cannot tell. A yes/no column that says whether a state has left its first amount is that switch
+too, and goes by its own name. Once every state has raised its wage, the states with any other law
+are among them, and without them nobody is left to compare. So another law is asked about once more while the wage of a state stays as it is, corrected for the number of outcomes, and told as well if it shows then. If not, the report only names it
+next to the finding, and where both always came together it says that these data cannot tell the
+two apart.
+
+Two laws that the same states passed some years apart would each have a part of the other one's
+effect in its number. So if a fifth of the states with one of them got the other one as well, both
+are fitted in one regression with a level for every state and every year, and each is measured
+again after the effect of the other one is taken out of the outcome. The finding names the other
+law and the number of states that got both. In 20 made-up panels with laws one to six years apart
+that cost 2 and 3 standard deviations, the sizes were 4.1 and 4.0 on average one by one, and 2.0
+and 3.0 like this. The regression gives a law the same effect in every year, so what grows with
+time may still go to the wrong one.
 
 In 1,000 made-up panels of each of 17 kinds without an effect p ≤ .05 comes up in 3.5% to 5.5% and
 p ≤ .01 in 1.4% at most: years that carry on, a trend of its own for every state, eight states,
@@ -610,10 +640,14 @@ discoveries they would make the other designs less careful.
    it has "from then on" is the average of the group in the table, and the level "instead of" which
    it has that is this average minus the effect.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves the
-   others, all others leave it. Such mirror images are dropped, and a note names them. Counties with
-   low wages are also poor and in the South: if a group moved, or all rows, or if two amounts go
-   together, the change is told as what explains it better when both are measured at once, and the
-   other one is named beside it.
+   others, all others leave it. Such mirror images are dropped, and a note names them. Counties with low wages are also
+   poor and in the South: if a group moved, or all rows, or if two amounts go together, the change
+   is told as what explains it better when both are measured at once, and the other one is named
+   beside it. Each is told only if it has something of its own to say: next to the other one a
+   third of its change has to be left, in the same direction, and half of it for a set of units
+   that the search put together because they changed most. If a wage floor lifts all low wages,
+   poor states lose jobs because of the wage, and the counties that lost most are those with most
+   of what matters, with some luck added.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
    rows, the finding is what else changed there; the flip is its reason.
 5. **Check and grade.**
@@ -622,7 +656,7 @@ discoveries they would make the other designs less careful.
 |---|---|---|
 | known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `within`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
-| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` and `exposure` |
+| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect. Of a group that is judged by its units: open where a gap that grows steadily describes the data almost as well | jumps, and bends in `did` and `exposure` |
 | window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
 | placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well. Of other dates one in ten may change by as much, of other groups one in twenty | all |
 | as round | other values that are as round hold as many rows | piles at one value |
@@ -653,7 +687,7 @@ discoveries they would make the other designs less careful.
 | not another label | what one label of a column loses in the periods next to the date, the other labels get (three quarters of it or more, and more than they usually change by), while all together stay within a tenth: 800 records that were "unknown" are "low" or "high" from then on. The same if one label goes and nearly the same one comes. The sentence says from where to where they moved. Listed only where it fails. Decides on its own | `did`, `arrivals`, for numbers of rows and amounts that add up |
 | in percent, too | the group gains more in numbers, and the others more in percent: which side gains more depends on how one counts. Listed only where it fails. Decides on its own | `did`, `waves`, for positive plain numbers |
 | in percent, too; in odds, too | all change by the same percentage. That is more where the values are larger anyway, and has nothing to do with the amount. Shares are compared in odds: near 0% or 100% there is no room to move | `exposure`, not for logarithms or where values are negative |
-| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose` |
+| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose`, and `did` where the units decide |
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |

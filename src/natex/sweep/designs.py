@@ -83,6 +83,7 @@ from natex.sweep.exposure import exposure_break, exposures, held, outcome_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
 from natex.sweep.lots import LEAST, Arrivals, arrivals
 from natex.sweep.season import cycles_of, seasonal
+from natex.sweep.since import clearer, parted, since_then
 from natex.sweep.spells import SPELL, Scanners, by_counting, counted, exact_ends, in_series
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
 from natex.sweep.trial import compare
@@ -194,6 +195,8 @@ class Test:
     lone: float = float("nan")  # the gain of the best one without such a lasting change
     adoption: AdoptionEffect | DoseEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
+    beside: tuple[tuple[str, int, int], ...] = field(default=(), repr=False)
+    # laws whose effect is taken out: how many units got both, and at most so many periods apart
 
     @property
     def clear(self) -> bool:
@@ -205,7 +208,7 @@ class Test:
         return {k: getattr(self, k) for k in COLUMNS}
 
 
-COLUMNS = tuple(f.name for f in fields(Test) if f.name != "adoption")
+COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "beside"))
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -919,7 +922,7 @@ def plan(
                 unit, policy = policies[g.key]
                 add("policy", r, [k for k in keys if table[k].source != unit], unit=unit,
                     group=policy)
-            elif r not in short and not g.law and table.fixed(g):
+            elif (r not in short or table.periods(r.key)) and not g.law and table.fixed(g):
                 add("did", r, [k for k in keys if is_rate(table[k], g)], group=g.key)
         if r not in short and asked("exposure") and (chosen is None or chosen):
             compared = {j.group for j in jobs if (j.design, j.running) == ("did", r.key)}
@@ -1378,7 +1381,16 @@ def run_job(
             s = result.series
             used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
                 s.n_treated + s.n_control)
-            for t in result.tests.values():
+            tests, by_units = dict(result.tests), False
+            if "jump" in tests and table.periods(r.key) and job.ends is None:
+                tests["jump"], by_units = clearer(tests["jump"], parted(
+                    table.units[table.panel.unit], x, y, g, rng, at=job.at, replicas=replicas))
+            for t in tests.values():
+                if by_units and t.kind == "jump":
+                    found = _record(job, key, t, rows=used.sum(), timed=timed)
+                    out.append(found if t.p_value > REFINE_BELOW else replace(
+                        found, adoption=since_then(table, found, rng)))
+                    continue
                 if t.kind in ("jump", SPELL) and t.p_value <= REFINE_BELOW and job.at is None:
                     # date the group's own rows, common movement removed
                     own = np.where(g == 1, y - np.interp(x, s.center, s.control), np.nan)

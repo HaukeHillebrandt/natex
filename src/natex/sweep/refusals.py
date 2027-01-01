@@ -50,6 +50,7 @@ from natex.sweep.findings import (
     who,
 )
 from natex.sweep.per_unit import turning
+from natex.sweep.since import FEWEST_PERIODS
 from natex.sweep.spells import SPELL, during
 from natex.sweep.subset import FEWEST_UNITS
 from natex.sweep.trial import ARM
@@ -66,7 +67,7 @@ NEEDS = {
     "corner": f"an outcome, a measured variable {_VALUES} and another one with at least "
               f"{ROWS_NEEDED['within']} rows on both sides of some value",
     "its": f"a date {_VALUES}", "arrivals": f"a date {_VALUES}",
-    "did": f"a date {_VALUES} and a column of groups",
+    "did": f"a date {_VALUES}, or 3 if the same units come back, and a column of groups",
     "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units",
     "exposure": f"a date {_VALUES} and an amount: a measured column that says how much of "
                 "something a row or a unit has",
@@ -152,14 +153,19 @@ def no_answers(
     return out
 
 
-def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
-    """Why a search has no question at all."""
+def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
+                    named: Sequence[str] = ()) -> str:
+    """Why a search has no question at all. ``named``: what is said about the groups that were
+    named. Then it is their fault and that of no other column."""
     if not designs:
         unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
                   if "ignored" not in why]
         return "; ".join((f"{NOTHING}: a sweep needs a date or a measured variable with at least "
                           f"{AXIS} distinct values, and a second column", *_few_dates(table),
                           *unused[:3]))
+    if named:
+        return f"{NOTHING} with {any_of(list(designs))}: " + "; ".join(
+            n.partition(": ")[2] for n in named)
     needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
              no_design(d) for d in designs]
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
@@ -281,6 +287,23 @@ def not_asked(
     return list(dict.fromkeys(out))
 
 
+def _other_design(table: ColumnTable, g: Variable, d: str | None) -> str | None:
+    """Why ``d`` asks nothing about a column that somebody named, and which design does."""
+    if table.series is not None or d not in ("policy", "dose") or not table.grouping():
+        return None
+    if not table.of_kind("time"):
+        return "the table has no date"
+    unit = table.panel.unit if table.panel is not None else table.grouping()[0]
+    if g.kind != "binary":
+        amount = any(g.source == a.source for a in table.amounts)
+        return no_steps(table, g) if d == "dose" else f"{g.key} is an amount; ask for dose" if (
+            amount) else f"{g.key} is no yes/no column"
+    if d == "policy":  # had it changed, there would be a question or another reason
+        return f"no {unit} changes from one side of {g.key} to the other; ask for did"
+    stays = table.panel is not None and table.fixed(g)
+    return f"{g.key} is a yes/no column; ask for {'did' if stays else 'policy'}"
+
+
 def unasked_groups(
     table: ColumnTable, rel: Relations, jobs: Sequence[Job], groups: Sequence[str] | None,
     designs: Sequence[str] | None,
@@ -306,7 +329,7 @@ def unasked_groups(
             {k for k in groups if table[k].source == g.source}) > 1
         why = [w for d in designs or [None] if (w := (
             no_rule(table, g, named=True) if g.kind == "binary" and d in (None, "policy") else None)
-            or (_no_way(table, rel, axes[0], None, g, d or (
+            or _other_design(table, g, d) or (_no_way(table, rel, axes[0], None, g, d or (
                 None if g.kind == "binary" else "exposure")) if axes else None)) is not None]
         out.append(f"{NO_ANSWER} for {g.source if many else g.key}: " + (
             "; ".join(dict.fromkeys(why)) or "the table has no date and no measured variable"))
@@ -532,6 +555,11 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     crowded = periods.size > DID_BINS  # several dates are one period then, with three rows each
     panel = table.periods(r.key)
     out = []
+    if panel and periods.size < SHARED:  # so few periods can only be judged by the units
+        ids = table.units[table.panel.unit][ok]
+        for side, more in ((on, f"with {g.key}"), (~on, f"without {g.key}")):
+            out += _few(np.unique(ids[side]).size, "units", more, 2)
+        return out + _few(periods.size, "periods", "", FEWEST_PERIODS)
     for n, what, more in ((on.sum(), rows, f"with {g.key}"), ((~on).sum(), f"other {rows}", "")):
         out += _few(int(n), what, more, 30 if crowded else SHARED if panel else MIN_GROUP)
     own, rest = (np.bincount(at[side], minlength=periods.size) for side in (on, ~on))

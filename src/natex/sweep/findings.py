@@ -95,6 +95,7 @@ from natex.sweep.local import (
     with_control,
 )
 from natex.sweep.sides import Restless, Sides, restless, who_moved
+from natex.sweep.since import few_periods
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import (
@@ -1302,6 +1303,10 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
 
         return about_an_amount(table, test, r, rng)
     if test.design == "did":
+        if test.adoption is not None or test.kind == "jump" and few_periods(table, test):
+            from natex.sweep.since_findings import tell_since  # it needs the words of this module
+
+            return tell_since(table, test, r, rng)
         return _did(table, test, r, rng)
     if test.design == "exposure":
         from natex.sweep.exposed import examine_exposure  # needs the words and checks of this file
@@ -2433,6 +2438,17 @@ def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.n
     return Check(ONE_GROUP, True, f"remains without any one of {e.n_treated} {mine}{others}")
 
 
+def with_other_laws(table: ColumnTable, t: Test, r: Variable) -> str:
+    """Which other laws the same units got, and that their effect is no part of this one."""
+    step, said = "year" if r.key.lower() in ("year", "yr") else "period", []
+    for other, n, most in t.beside:
+        law = table[other]
+        what = " ".join(policy_words(law)) if law.kind == "binary" else f"{other} changes"
+        said.append(f"{what} in {n} of these units as well, at most {most} "
+                    f"{step}{'s' if most != 1 else ''} earlier or later")
+    return f" {capitalized(', and '.join(said))}: what that did is taken out here." if said else ""
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
@@ -2508,6 +2524,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                        f"{capitalized(when)}, {levels}", "change")
     if not t.clear:  # the answer comes first
         sentence += f" {where}"
+    sentence += with_other_laws(table, t, r)
     least = e.smallest_p
     if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "

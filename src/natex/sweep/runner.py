@@ -152,6 +152,7 @@ from natex.sweep.findings import (
 from natex.sweep.listed import who_is_listed
 from natex.sweep.local import local_fit, pick_bandwidth
 from natex.sweep.news import always_there, filled_in, tell, under_what_was_measured
+from natex.sweep.other_laws import each_alone
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, paid, treatments
 from natex.sweep.refusals import (
     INSTEAD,
@@ -810,11 +811,20 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
 
 def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
     """Units that changed together become one group, compared with all that never changed; the rows
-    of a group are counted. The date is that of the group's own test, if it finds a break there."""
+    of a group are counted. The date is that of the group's own test, if it finds a break there.
+    Units that a column names are told under that name, give or take one in five."""
+    def named(t: Test, o: Test) -> bool:
+        if o.design != "did" or o.target != t.target or not _near(t, o):
+            return False
+        mine, theirs = np.isin(table.labels(t.unit).astype(str), t.moved), table[o.group].values == 1
+        return (mine & theirs).sum() >= 0.8 * (mine | theirs).sum()
+
     out = []
     for t in hits:
         if t.design != "subset":
             out.append(t)
+            continue
+        if any(named(t, o) for o in hits):
             continue
         names = {str(v) for v in table.labels(t.unit) if v is not None} - {*t.moved}
         away = {u for o in hits if o.design == "subset" and (o.running, o.unit, o.target) == (
@@ -1030,6 +1040,16 @@ def _by_law(table: ColumnTable, t: Test, law: Test) -> bool:
     return abs(moved(y - law.adoption.estimate * x)) < abs(moved(y)) / 3
 
 
+def _nearly_those_with(table: ColumnTable, t: Test, law: Test) -> bool:
+    """Are units that the search put together those that got a law at that time, give or take one in
+    five? Chance adds a few to them and leaves others out."""
+    if t.design != "did" or law.design not in LAWS or not table[t.group].members or (
+            not _same_time(t, law)):
+        return False
+    mine, theirs = _leavers(table, t), _leavers(table, law)
+    return bool((mine & theirs).sum() >= 0.8 * (mine | theirs).sum())
+
+
 def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
     """Events in the order in which one may hide the next. The units that changed together may be
     those with a new law, or some of them. It says why they changed, so it comes before them,
@@ -1043,9 +1063,10 @@ def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
         for o in [o for o in events if id(o) in laws and o.lead.running == e.lead.running]:
             both, law = (mine & laws[id(o)]).sum(), laws[id(o)].sum()
             same = [m for m in o.members for t in e.members if m.target == t.target]
-            if same and both >= 0.95 * mine.sum() and (
+            if same and _nearly_those_with(table, e.lead, o.lead) or (
+                    same and both >= 0.95 * mine.sum() and (
                     both >= 0.95 * law and _same_time(o.lead, e.lead)
-                    or any(_by_law(table, e.lead, m) for m in same if m.target == e.lead.target)):
+                    or any(_by_law(table, e.lead, m) for m in same if m.target == e.lead.target))):
                 p[id(o)] = min(p[id(o)], e.lead.p_value)
     return sorted(events, key=lambda e: (e.lead.design != "within", p[id(e)], id(e) not in laws))
 
@@ -1082,7 +1103,8 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
                     continue
                 theirs = _leavers(table, o.lead)
                 inside = (mine & theirs).sum()
-                if t.group is not None and inside >= 0.95 * mine.sum():  # a part of their group
+                if t.group is not None and (inside >= 0.95 * mine.sum()  # a part of their group
+                                            or _nearly_those_with(table, t, o.lead)):
                     left = [m for m in e.members if not _told_by(table, m, o, rng)]
                     if not left and t.group != o.lead.group:
                         o.parts.append(t)
@@ -1450,13 +1472,14 @@ def sweep(
                      f"{any_of(left, 12)}: so many groups would take long (name one with groups=, such "
                      f"as {f'{left[0]} < 10'!r})")
     if (running, targets, groups, designs) == (None,) * 4:
-        notes += left_out(table, rel, jobs)
+        ruled = {table[r.column].source for r in two}  # their rule is told, and it says more
+        notes += [n for n in left_out(table, rel, jobs) if n.partition(" was not ")[0] not in ruled]
     if search and groups is None and (designs is None or "exposure" in designs):
         notes += not_followed(table, rel, dict.fromkeys(j.running for j in jobs))
     if not jobs and not known and not two:
-        notes.append(nothing_to_test(table, designs))
-        notes += [n for n in unasked_groups(table, rel, jobs, groups, designs)
-                  if n.partition(": ")[2] not in notes[-1]]
+        mine = unasked_groups(table, rel, jobs, groups, designs)
+        notes.append(nothing_to_test(table, designs, mine))
+        notes += [n for n in mine if n.partition(": ")[2] not in notes[-1]]
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about, only=only)
 
     level = LEVEL if fdr >= 1 else fdr
@@ -1703,8 +1726,10 @@ def sweep(
     events, no_more = _without_each_other(table, events, rng)
     shadowed += no_more
     events, once_more = amount_or_group(table, events, lambda other, t: _still(other, t, rng))
+    events, no_law = each_alone(table, events, lambda other, t: _ask_at(
+        other, t, rng.spawn(1)[0], 299))
     told = sum(_told_by_all(t, events) for t in common)
-    shadowed += len(common) - told + once_more
+    shadowed += len(common) - told + once_more + no_law
     if told:
         notes.append(f"{_count(told, 'break was', 'breaks were')} found in one group of rows, "
                      "but all rows show it: told as a break of all rows")

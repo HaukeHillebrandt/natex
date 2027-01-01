@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from textwrap import fill
 
 import numpy as np
+import pandas as pd
 
 from natex.data.parse import name_parts
 from natex.report.raincloud import rain_offsets, raincloud
@@ -46,6 +47,7 @@ from natex.sweep.findings import (
     _told,
     _verdict,
     grade_of,
+    with_other_laws,
 )
 from natex.words import format_number
 
@@ -76,11 +78,22 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
 
     Per unit of the amount if larger steps did more, as a mere switch if they did not. If nobody
     can tell, the version with the lower p-value counts, and the amount if both are as clear.
-    Nothing is told that events in ``said`` tell already.
+    Nothing is told that events in ``said`` tell already. A yes/no column of its own that says
+    whether a unit has left its first amount is that switch as well, and goes by its own name.
     """
+    events, said = list(events), list(said)
+    laws = {e.lead.group: e.lead for e in (*events, *said) if e.lead.design == "policy"}
+    moved = {e.lead.group: _has_moved(table, e.lead) for e in (*events, *said)
+             if e.lead.design == "dose"}
+    twin = {law: table[amount].source for law, t in laws.items() for amount, on in moved.items()
+            if _same_switch(table[law].values, on)}
+
     def column(e) -> tuple[str, str] | None:
         t = e.lead
-        return (t.running, table[t.group].source) if t.design in ("dose", "policy") else None
+        if t.design not in ("dose", "policy"):
+            return None
+        v = table[t.group]
+        return t.running, twin.get(v.key, v.key if _one_of_several_laws(table, v) else v.source)
 
     known = {(column(e), t.target) for e in said if column(e) for t in e.members}
     out, homes = [], {}
@@ -92,7 +105,7 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
                 continue
             home = homes.setdefault(mine, e)
             if home is not e:
-                home.members = _one_version(home.members + e.members)
+                home.members = _one_version(table, home.members + e.members)
                 home.given = home.given or e.given
                 home.lead = min(home.members, key=lambda t: t.p_value)
                 continue
@@ -101,8 +114,36 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
     return out
 
 
-def _one_version(tests: list[Test]) -> list[Test]:
-    """For every outcome what the amount did, or what the switch did."""
+def _one_of_several_laws(table: ColumnTable, v: Variable) -> bool:
+    """Is it one kind of a law that is compared with no law at all? Then it is not known where
+    another kind is in force. Kinds that are compared with each other say one thing together."""
+    others = [o for o in table.variables if o.source == v.source and None not in (
+        o.level, v.level) and o is not v]
+    return bool(others) and all(np.isnan(v.values[o.values == 1]).all() for o in others)
+
+
+def _has_moved(table: ColumnTable, t: Test) -> np.ndarray:
+    """Whether a unit has another amount than at first, row by row; NaN where nobody knows."""
+    d = pd.DataFrame({"u": table.units[t.unit], "t": table[t.running].values,
+                      "x": table[t.group].values})
+    d = d[d["u"] >= 0].sort_values("t", kind="stable")
+    first = d.groupby("u")["x"].transform("first")
+    on = np.full(table.n, np.nan)
+    on[d.index] = np.where(d["x"].notna(), ~np.isclose(d["x"], first), np.nan)
+    return on
+
+
+def _same_switch(x: np.ndarray, on: np.ndarray) -> bool:
+    """Are two switches on in the same rows, give or take one in ten? Most rows are off in both."""
+    known = np.isfinite(x) & np.isfinite(on)
+    a, b = x[known] == 1, on[known] == 1
+    return bool(a.any() and (a & b).sum() >= 0.9 * (a | b).sum())
+
+
+def _one_version(table: ColumnTable, tests: list[Test]) -> list[Test]:
+    """For every outcome what the amount did, or what the switch did. A column of the table comes
+    before one that was made of the amount."""
+    tests = sorted(tests, key=lambda t: table[t.group].source == t.group)
     dose, switch = ({t.target: t for t in tests if t.design == d} for d in ("dose", "policy"))
     for target in dose.keys() & switch.keys():
         a, b = dose[target], switch[target]
@@ -332,6 +373,7 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
         f"{step.with_it}, {average} is {told.right}, and {others} imply {told.left}", "change")
     if not t.clear:  # the answer comes first
         sentence += f" {facts}"
+    sentence += with_other_laws(table, t, r)
     least = e.smallest_p
     if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "

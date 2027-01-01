@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
 import numpy as np
+import pandas as pd
 from scipy import stats
 
 from natex.data.parse import name_parts
@@ -99,6 +100,8 @@ from natex.words import capitalized, format_number
 
 HAND_OUTS = 199  # times that the amounts are handed out at random
 REMAINS = 0.4  # as much of a change has to be left when something else is held fixed
+STAYS = 1 / 3  # as much has to be left next to what happened at the same time
+HALF = 1 / 2  # and of a set of units that was put together because they changed most
 ALIKE = 0.8  # share of its variance from which on another column is the same amount once more
 MOST_OTHERS, MOST_LEVELS = 8, 12  # other columns that are held fixed, and levels of each
 ROUNDER = 3.0  # times as many different amounts on one side of a date: they are rounded on the other
@@ -742,6 +745,11 @@ def _better(table: ColumnTable, t: Test, o: Test, ask: Callable[[ColumnTable, Te
         z = held(table, o.running, o.group, o.unit)
     else:
         z = table[o.group].values
+        if o.design == "dose":  # how far every unit moved it from before that date to after it
+            d = pd.DataFrame({"u": table.units[o.unit], "z": z})
+            after = table[o.running].values >= t.cutoff
+            means = [d[side].groupby("u")["z"].mean() for side in (after, ~after)]
+            z = d["u"].map(means[0] - means[1]).where(d["u"] >= 0).to_numpy(dtype=float)
         if o.design == "policy":  # everybody who ever takes it up
             ids = table.units[o.unit]
             z = np.where(ids >= 0, np.isin(ids, np.unique(ids[(z == 1) & (ids >= 0)])), np.nan)
@@ -749,7 +757,20 @@ def _better(table: ColumnTable, t: Test, o: Test, ask: Callable[[ColumnTable, Te
     if both is None:  # they say the same
         return t if o.design != "exposure" or o.p_value <= t.p_value else o
     p, q = (e.p_value if np.isfinite(e.p_value) else 1.0 for e in both)
-    return None if max(p, q) <= 0.05 else t if q <= p else o
+
+    def left(i: int, case: _Case, s: SlopeSeries | None) -> float:
+        """The share of its change that one of them has next to the other."""
+        alone = np.nan if s is None else case.effect(s, rho=t.rho).estimate
+        return both[i].estimate / (alone * np.nanstd(case.a[case.known]))
+
+    if p <= 0.05 and o.design == "did" and table[o.group].members:
+        moved = replace(case, a=z)  # the search put together units that changed most, some by luck
+        if not left(1, moved, moved.slopes()) >= HALF:
+            return o
+    if q <= 0.05 and not left(0, case, s) >= STAYS:
+        return t  # a small rest, or one with the opposite sign, is what the two do not share by luck
+    steps = o.design == "dose"  # each unit took them at its own date: more than z can say
+    return None if max(p, q) <= 0.05 or steps and p < q else t if q <= p else o
 
 
 def told_once(table: ColumnTable, events: list, ask: Callable[[ColumnTable, Test], Test]
@@ -777,7 +798,7 @@ def told_once(table: ColumnTable, events: list, ask: Callable[[ColumnTable, Test
     for e in sorted((e for e in events if e.lead.design == "exposure"),
                     key=lambda e: e.lead.p_value):
         for o in list(kept):
-            if o.lead.design not in ("its", "did", "policy", "exposure"):
+            if o.lead.design not in ("its", "did", "policy", "dose", "exposure"):
                 continue
             for t in list(e.members):
                 for x in [x for x in o.members if same_time(t, x) and x.group != t.group]:
