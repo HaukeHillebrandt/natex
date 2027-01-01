@@ -219,8 +219,8 @@ def test_nobody_is_made_alike_in_something_that_the_grant_moves():
     assert r.status == "design", r.reason
     # the other possibility is no less real: with a trait that jumps by half a standard deviation
     # the corrected effect was off by 0.6
-    assert ("Rows were not made alike in training, because that may be an effect of grant. If it is "
-            "not, it may be what moves income.") in r.reason
+    assert ("Rows were not made alike in training, because that may be an effect of grant. If it "
+            "is not, it may be what moves income.") in r.reason
     assert r.diagnostics["alike_in"] == ["score", "distance", "mood", "region"]
 
 
@@ -230,9 +230,9 @@ def test_who_is_eligible_is_the_rule_and_no_effect_of_the_grant():
     df = typed_frame(df)[0]
     r, _ = _run(df, _given(df, also=["eligible"]), treatment="grant", outcomes=["income"])
     assert r.status == "design" and "Rows were not made alike" not in r.reason, r.reason
-    assert ("eligible only tells on which side of score = 0.2 a row lies, so nothing can be compared "
-            "in it. If it is more than the rule, such as another benefit from the same point on, that "
-            "may be what moves income.") in r.reason
+    assert ("eligible only tells on which side of score = 0.2 a row lies, so nothing can be "
+            "compared in it. If it is more than the rule, such as another benefit from the same "
+            "point on, that may be what moves income.") in r.reason
     assert r.diagnostics["alike_in"] == ["score", "distance", "mood"]
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"]
 
@@ -325,6 +325,8 @@ def _repeated(kind, rng):
             for unit in ("days", "weeks", "months")},
         "round sums and a few exact ones": (dict(score=np.where(
             np.arange(2000) % 40 == 0, np.round(income), 500 * np.round(income / 500))), t, 2000),
+        "logarithms of thousands": (  # the search takes those of a skewed amount
+            dict(score=np.log10(1000 * np.round(30 * np.exp(0.8 * x) + 1))), t, 2000),
         "a third at zero": (dict(score=np.where(x < -0.5, 0, x)), t, 2000),
         "people": (dict(score=fixed, person=[f"p{i}" for i in person]), t, 400),
         "people without a name": (dict(score=fixed), t, 400),
@@ -335,7 +337,7 @@ def _repeated(kind, rng):
 
 @pytest.mark.parametrize("kind", ["whole numbers", "their names", "bands of them",
                                   "days of birth", "weeks of birth", "months of birth",
-                                  "round sums and a few exact ones",
+                                  "round sums and a few exact ones", "logarithms of thousands",
                                   "a third at zero", "people", "people without a name",
                                   "people with whole numbers"])
 def test_what_counts_as_one_observation(kind):
@@ -525,8 +527,8 @@ def test_an_error_of_the_plain_comparison_may_jump_at_the_cutoff():
     assert r.status == "design", r.reason
     assert k["plain"] > 3 and k["ci_low"] < 1 < k["ci_high"]
     assert abs(k["debiased"] - 1) < 0.35 and abs(k["effect"] - 1) < 0.35
-    said = re.search(r"wrong by different amounts on the two sides of score = 1 \((\S+) just below, "
-                     r"(\S+) just above\), so each side was corrected by its own", r.reason)
+    said = re.search(r"wrong by different amounts on the two sides of score = 1 \((\S+) just "
+                     r"below, (\S+) just above\), so each side was corrected by its own", r.reason)
     below, above = (float(x.replace("−", "-")) for x in said.groups())
     assert below > 2.4 and abs(above) < 0.8
 
@@ -534,15 +536,16 @@ def test_an_error_of_the_plain_comparison_may_jump_at_the_cutoff():
 def _at(design, df, column, cutoff):
     """The same design for a cutoff in another column."""
     x = df[column].to_numpy(dtype=float)
-    return SimpleNamespace(**{**vars(design), "running": [column], "where": f"{column} = {cutoff:g}",
-                              "boundary": SimpleNamespace(
-                                  position=x, cutoff=cutoff, interval=(cutoff, cutoff),
-                                  running=(Variable(column, column, "numeric", x),))})
+    boundary = SimpleNamespace(position=x, cutoff=cutoff, interval=(cutoff, cutoff),
+                               running=(Variable(column, column, "numeric", x),))
+    return SimpleNamespace(**{**vars(design), "running": [column], "boundary": boundary,
+                              "where": f"{column} = {cutoff:g}"})
 
 
 def test_cutoffs_in_two_columns_are_used_together():
-    """Every place along score = 1 shows about 1.6. Only the other cutoff crosses all scores. With
-    the best cutoff alone the interval held the average effect in 7 of 19 tables, with both in 15."""
+    """Every place along score = 1 shows about 1.6. Only the other cutoff crosses all scores. In
+    19 tables the interval held the average effect 7 times with the best cutoff alone, and 15 times
+    with both."""
     df = _two_rules(np.random.default_rng(200))
     given = _given(df, cutoffs=(1.0,))
     given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "age", 0.0))
@@ -550,7 +553,8 @@ def test_cutoffs_in_two_columns_are_used_together():
     k = r.key_numbers
     assert r.status == "design", r.reason
     assert r.diagnostics["cutoffs"] == ["score = 1", "age = 0"]
-    assert f"The jumps at {k['n_places']} places along the cutoffs score = 1 and age = 0" in r.reason
+    assert (f"The jumps at {k['n_places']} places along the cutoffs score = 1 and age = 0"
+            in r.reason)
     assert {label.split(", ")[0] for label in art["labels"]} == {"score = 1", "age = 0"}
     assert any("score = 1, age near" in label for label in art["labels"])
     assert k["ci_low"] < 0.95 < k["ci_high"] < 1.6

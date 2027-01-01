@@ -88,6 +88,62 @@ def test_ten_rows_of_one_firm_are_a_unit_and_an_age_band_is_none():
     assert units(groupings(build_table(band), band, old), old, [age]) is None
 
 
+def waves(rng, people=300, years=5):
+    """A panel person by person: each has a score of their own and got the treatment or not."""
+    who = np.repeat(np.arange(people), years)
+    score = rng.normal(size=people)
+    treated = rng.random(people) < np.where(score >= 0, 0.9, 0.1)
+    return pd.DataFrame({"person": [f"p{i}" for i in who], "score": score[who],
+                         "points": np.round(50 + 20 * score[who]), "treated": treated[who] * 1.0,
+                         "year": 2000.0 + np.tile(np.arange(years), people)})
+
+
+def units_of(df, *along):
+    treated = df["treated"].to_numpy()
+    return units(groupings(build_table(df), df, treated), treated,
+                 [df[name].to_numpy(dtype=float) for name in along])
+
+
+@pytest.mark.parametrize("order", [["person"], ["year", "person"], ["points", "year"]])
+def test_people_with_a_score_of_their_own_are_units_in_any_order(order):
+    """Every score belongs to one person, as every age belongs to one age band. So people were
+    no units unless the file happened to list them one by one, and in a file sorted by year no
+    outcome was measured: it followed from the score."""
+    df = waves(np.random.default_rng(0)).sort_values(order, kind="stable").reset_index(drop=True)
+    for along in (["score"], ["points"], ["score", "points"]):
+        assert np.unique(units_of(df, *along)).size == 300
+    grade = df.assign(name=df["points"].astype(str)).drop(columns="person")
+    assert units_of(grade.sample(frac=1, random_state=0), "points") is None  # a label of a value
+
+
+@pytest.mark.parametrize("order", [["treated"], ["treated", "score"], ["town", "score"],
+                                   ["town", "treated", "score"]])
+def test_a_sorted_file_does_not_consist_of_a_few_people(order):
+    """Where ids are lost, neighbours with one treatment and nearly one score pass for one
+    person. Neighbours in a sorted file are close, too: 3,000 rows passed for 2, 669 or 167
+    people, and a clear cutoff was lost."""
+    rng = np.random.default_rng(1)
+    score, skewed = rng.normal(size=3000), np.exp(rng.normal(size=3000))
+    for x in (score, -score, skewed, np.round(50 + 20 * score)):
+        above = x >= np.median(x)
+        df = pd.DataFrame({"score": x, "town": rng.integers(0, 40, 3000),
+                           "treated": (rng.random(3000) < np.where(above, 0.9, 0.1)) * 1.0})
+        for t in (df["treated"], 1 - df["treated"], above * 1.0):
+            one = df.assign(treated=t).sort_values(order)
+            assert units_of(one[["score", "treated"]], "score") is None
+
+
+def test_people_who_lost_their_ids_are_still_found():
+    rng = np.random.default_rng(2)
+    for years in (3, 5, 20):
+        df = waves(rng, 1500 // years, years)
+        moves = df["score"] + 0.05 * rng.normal(size=len(df))
+        ages = np.round(45 + 17 * df["score"]) + np.tile(np.arange(years), 1500 // years)
+        for x in (df["score"], df["points"], moves, ages):
+            found = units_of(pd.DataFrame({"score": x, "treated": df["treated"]}), "score")
+            assert 0.6 * 1500 / years < np.unique(found).size < 1.4 * 1500 / years
+
+
 @pytest.mark.parametrize("compute", [
     lambda x: 32 + 1.8 * x, np.log, np.square, lambda x: np.abs(x - 70),
     lambda x: np.maximum(x - 70, 0), lambda x: np.floor(x / 10) * 10])

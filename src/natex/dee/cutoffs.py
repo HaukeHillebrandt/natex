@@ -31,7 +31,15 @@ from natex.dee.vknn import (
 )
 from natex.estimate.local2sls import local_2sls
 from natex.rdd.evidence import Design
-from natex.rdd.roles import determined, groupings, not_measured, numbers_rows, steady, units
+from natex.rdd.roles import (
+    determined,
+    evenly_spaced,
+    groupings,
+    not_measured,
+    numbers_rows,
+    steady,
+    units,
+)
 from natex.sweep.columns import ColumnTable
 from natex.sweep.local import pick_bandwidth
 from natex.validate.placebo import hc1_ols, perfect_split
@@ -492,16 +500,6 @@ def _second(columns: dict[str, np.ndarray], t: np.ndarray, x: np.ndarray) -> str
     return max(told, key=told.get) if told else None
 
 
-def _evenly_spaced(values: np.ndarray) -> bool:
-    """Do most values lie one step apart, like points, months of birth or round sums? Those
-    repeat among strangers."""
-    gaps = np.diff(values)
-    if gaps.size == 0:
-        return True
-    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1]
-    return alike.max() >= gaps.size / 2
-
-
 def one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.ndarray,
                  rng: np.random.Generator) -> np.ndarray:
     """Five visits of one patient are one patient: keep one row of each, drawn at random.
@@ -515,7 +513,7 @@ def one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.nda
     values, spot, count = np.unique(x, return_inverse=True, return_counts=True)
     if unit in frame.columns:
         ids = groups[0][1]
-    elif np.median(count) >= 2 and not _evenly_spaced(values[count > 1]):
+    elif np.median(count) >= 2 and not evenly_spaced(values[count > 1]):
         ids = spot
     else:
         ids = next((g for _, g in groups if steady(x, g) is not None

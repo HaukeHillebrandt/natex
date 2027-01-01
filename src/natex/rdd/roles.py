@@ -147,21 +147,46 @@ def _known(ids: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _blocks(t: np.ndarray, x: np.ndarray) -> np.ndarray | None:
-    """Units of a file that lost their ids: neighbouring rows with one treatment and nearly one x."""
+    """Units of a file that lost their ids: neighbouring rows with one treatment and nearly one x.
+
+    Neighbours in a sorted file are close as well. But there ``x`` runs from one end to the
+    other again and again, or the blocks lie no farther apart than the rows within them, or
+    ``x`` is the same as next door only because the treatment is.
+    """
     ok = np.isfinite(t) & np.isfinite(x)
-    a, b = x[ok], t[ok]
-    if a.size < 40 or not np.ptp(a) > 0 or not np.ptp(b) > 0:
+    if ok.sum() < 40 or not np.ptp(x[ok]) > 0 or not np.ptp(t[ok]) > 0:
         return None
-    step = np.abs(np.diff(a))
-    if np.all(np.diff(a) >= 0) or np.all(np.diff(a) <= 0):  # sorted along x: neighbours are close
+    place, b = stats.rankdata(x[ok]) / ok.sum(), t[ok]  # from 0 to 1, whatever the units of x
+    own = place - np.polyval(np.polyfit(b, place, 1), b)
+    if not np.min([np.corrcoef(v[1:], v[:-1])[0, 1] for v in (own, b) if np.ptp(v) > 0]) >= STEADY:
         return None
-    order = np.argsort(np.argsort(a, kind="stable"), kind="stable").astype(float)
-    if min(np.corrcoef(order[1:], order[:-1])[0, 1], np.corrcoef(b[1:], b[:-1])[0, 1]) < STEADY:
+    step = np.diff(place)
+    new = (np.diff(b) != 0) | (np.abs(step) > 1 / 8)
+    size, width = _stretches(place, new)
+    if size.size < MIN_UNITS or not (size > 1).any() or max(
+            np.median(_stretches(place, back)[1]) for back in (step < 0, step > 0)) > 0.6:
         return None
-    new = (np.diff(b) != 0) | (step > 0.25 * float(np.subtract(*np.quantile(a, [0.75, 0.25]))))
+    if not np.median(np.abs(step[new])) > 1.1 * np.median(width[size > 1]):
+        return None
     ids = np.full(t.size, -1)
     ids[ok] = np.r_[0, np.cumsum(new)]
     return ids
+
+
+def _stretches(v: np.ndarray, new: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The rows of every stretch of ``v`` between two marks, and from where to where it goes."""
+    start = np.r_[0, np.flatnonzero(new) + 1]
+    return np.diff(np.r_[start, v.size]), np.maximum.reduceat(v, start) - np.minimum.reduceat(
+        v, start)
+
+
+def evenly_spaced(values: np.ndarray) -> bool:
+    """Do most of the sorted values lie one step apart, like points, months of birth, round
+    sums or the logarithms of such sums? Those repeat among strangers."""
+    bases = (np.e, 10.0) if np.abs(values).max(initial=0) < 300 else ()
+    gaps = [np.diff(v) for v in (values, *(base**values for base in bases))]
+    return values.size < 2 or any(
+        np.mean(np.abs(g / np.median(g) - 1) < 0.05) >= 0.5 for g in gaps)
 
 
 def groupings(
@@ -250,10 +275,12 @@ def _irregular(ids: np.ndarray, t: np.ndarray) -> bool:
 
 def _groups_values(ids: np.ndarray, x: np.ndarray) -> bool:
     """Do the groups merely cut ``x`` into separate stretches? Every value of ``x`` then
-    belongs to one group; clinics that were founded in the same year are no such groups."""
+    belongs to one group; clinics that were founded in the same year are no such groups. Nor
+    are people with a finely measured score each: that belongs to one group because it is hers."""
     ok = np.isfinite(x) & (ids >= 0)
     ids, x = ids[ok], x[ok]
     order = np.lexsort((ids, x))
     change, step = np.diff(ids[order]) != 0, np.diff(x[order]) != 0
-    return (change.sum() < 1.1 * np.unique(ids).size
-            and (change | step).sum() < 1.1 * np.unique(x).size)
+    groups, values = np.unique(ids).size, np.unique(x)
+    return (change.sum() < 1.1 * groups and (change | step).sum() < 1.1 * values.size
+            and (groups < 0.9 * values.size or evenly_spaced(values)))
