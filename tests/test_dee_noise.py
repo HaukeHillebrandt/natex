@@ -5,6 +5,8 @@ shrinkage, exact scipy digamma/polygamma constants, df=None fallback,
 data-scaled floor, NaN propagation (never 0.0), rng discipline.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 from scipy.special import digamma, polygamma
@@ -97,6 +99,17 @@ def test_zero_se2_floored_and_nan_propagates():
 
 
 # --------------------------------------------------------------- rng discipline
+
+
+def test_an_outcome_that_never_varies_at_a_place_says_nothing_about_the_noise():
+    """Rows that are all 0 leave an SE^2 of 0, rows that are all 1 one of 1e-31. The second was
+    taken for a measurement: the surface through it gave the first place an infinite noise."""
+    X = np.array([[0.0], [-0.06], [-0.03], [0.05]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = smooth_noise(X, np.array([0.0, 0.066, 4e-31, 0.071]), np.full(4, 120.0),
+                           np.random.default_rng(0))
+    assert np.all((out > 0.03) & (out < 0.14)), out
 
 
 def test_requires_explicit_generator():
