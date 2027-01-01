@@ -6,9 +6,11 @@ import numpy as np
 import pandas as pd
 
 from natex.sweep.columns import build_table
-from natex.sweep.designs import Job, run_job
-from natex.sweep.findings import examine
+from natex.sweep.designs import Job, Test, run_job
+from natex.sweep.findings import Effect, Finding, examine
 from natex.sweep.lasts import gone_again
+from natex.sweep.runner import sweep
+from natex.sweep.story import one_story
 
 
 def _months(n, start="2010-01-01"):
@@ -42,3 +44,47 @@ def test_a_jump_that_is_gone_later_says_so():
 def test_a_short_time_after_a_jump_says_nothing_about_its_end():
     table, f = _jump(_output(fades=False).iloc[:52])
     assert gone_again(table, f) == ""
+
+
+def _finding(table, at, ci=None, grade="moderate", p=1e-4, target="output", **kw):
+    t = Test(design="its", running="date", target=target, kind=kw.pop("kind", "jump"), group=None,
+             unit=None, cutoff=at, cutoff_ci=ci or (at, at), gap=(at, at), gain=9.0, p_value=p,
+             p_sharp=p, rho=0.0, df=3, n=90, n_left=45, n_right=45, label=None, reason="", **kw)
+    return Finding(t, Effect(1.0, 0.1, (0.8, 1.2), 0.0, 1.0), [], grade,
+                   f"A jump in {target} at {at}", "", "")
+
+
+def test_two_hits_next_to_each_other_are_one_story():
+    """Two jumps of one series a month apart were told as two findings."""
+    table = build_table(_output(False).assign(other=np.random.default_rng(0).normal(size=90)))
+    one, two = _finding(table, 2013.75, p=1e-5), _finding(table, 2013.83)
+    far, other = _finding(table, 2015.0), _finding(table, 2013.75, target="other")
+    told = one_story(table, [two, one, far, other])
+    assert told == [one, far, other] and one.also == [two.headline]
+    weak = _finding(table, 2013.75, grade="weak", p=1e-9)  # the better one leads
+    assert one_story(table, [weak, two]) == [two]
+    wide = _finding(table, 2014.9, ci=(2013.7, 2015.1))  # its date may be that of the other
+    assert one_story(table, [one, wide]) == [one]
+
+
+def test_what_somebody_asked_for_is_always_told():
+    table = build_table(_output(False))
+    asked = _finding(table, 2013.83, named=2013.83)
+    found = [_finding(table, 2013.75, p=1e-5), asked]
+    assert one_story(table, found) == found
+
+
+def test_a_lasting_and_a_temporary_change_of_one_date_are_one():
+    table = build_table(_output(False))
+    spell = _finding(table, 2013.75, kind="spell", end=2014.5)
+    assert one_story(table, [_finding(table, 2013.75, p=1e-6), spell])[0].also == [spell.headline]
+
+
+def test_a_sweep_tells_neighbours_once():
+    """A step in two halves, one month after the other."""
+    rng, k = np.random.default_rng(3), np.arange(120) - 60
+    df = pd.DataFrame({"date": _months(120), "output": (
+        50 + 6 * (k >= 0) + 6 * (k >= 3) + rng.normal(0, 0.5, 120)).round(2)})
+    out = sweep(df, designs=["its"], replicas=99)
+    near = [f for f in out.findings if 2014.8 < f.test.cutoff < 2015.6]
+    assert len(near) == 1
