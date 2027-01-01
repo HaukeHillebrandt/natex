@@ -785,10 +785,18 @@ def _size_of(v: Variable, d: float) -> str:
         " less", " lower")
 
 
+def _two_slopes(v: Variable, a: float, b: float) -> tuple[str, str]:
+    """Both in the same form: −0.6% and +19%, or 0.99x and 2.1x."""
+    base = logs_of(v)
+    if base is not None and max(base**a, base**b) >= 2:
+        return tuple(_factors(base**a, base**b))
+    return _slopes(v, a, b)
+
+
 def _told_step(v: Variable, e: Effect, kind: str, per: str) -> Told:
     """A change of a slope in words, for one step of the amount."""
     if kind == "kink":
-        left, right = _slopes(v, e.left, e.right)
+        left, right = _two_slopes(v, e.left, e.right)
         low, high = (_steepness(v, e.left + q) for q in e.ci)
         return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}", low,
                     f"{high} {per}", f"{low} to {high}", of="second slope", note=log_note(v).strip())
@@ -800,7 +808,7 @@ def _told_step(v: Variable, e: Effect, kind: str, per: str) -> Told:
     else:
         interval = " to ".join(map(format_number, e.ci))
     known = np.isfinite(e.left)
-    left, right = _slopes(v, e.left, e.right) if known else ("", "")
+    left, right = _two_slopes(v, e.left, e.right) if known else ("", "")
     return Told(left, right, _more(v, e.estimate), *(_more(v, q) for q in e.ci),
                 interval if np.isfinite(e.ci).all() else "not known", note=log_note(v).strip())
 
@@ -955,7 +963,7 @@ def examine_exposure(
         comparison=not drifting,
         evidence={"placebo": dose.step * null, "widths": {m: dose.step * q for m, q in
                                                           estimates.items()},
-                  "series": s, "scatter": scatter, "portion": dose, "thirds": th, "end": end,
+                  "series": s, "scatter": scatter, "per_step": dose, "thirds": th, "end": end,
                   "held_out": halved.cutoffs,
                   "held_out_effect": halved.effect, "parallel": gap.parallel,
                   "gap_line": gap.line, "values": v, "season": v.season, "pace": (pace, per),
@@ -969,7 +977,7 @@ def examine_exposure(
 
 def _slopes_at(f: Finding, u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """What goes with one step of the amount, as fitted: as before the date, and as it is."""
-    level, drift = (f.evidence["portion"].step * q for q in f.evidence["gap_line"])
+    level, drift = (f.evidence["per_step"].step * q for q in f.evidence["gap_line"])
     level = 0.0 if f.evidence["series"].cells is not None else level  # units: against before
     usual = level + drift * u
     return usual, usual + f.effect.estimate * (
@@ -979,14 +987,14 @@ def _slopes_at(f: Finding, u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def _per_step(f: Finding, v: Variable, rows: str, more: str = "") -> str:
     """What is drawn: "Rent for each additional 10 units of size"."""
     against = "" if f.evidence["series"].cells is None else ", compared with before"
-    return f"{capitalized(name_of(v, rows))} for {f.evidence['portion'].words}{more}{against}"
+    return f"{capitalized(name_of(v, rows))} for {f.evidence['per_step'].words}{more}{against}"
 
 
 def draw_exposure(plt, table: ColumnTable, f: Finding):
     """The course of the outcome where there is little of the amount and where there is much."""
     t, e, c = f.test, f.evidence, f.test.cutoff
     r, v, amount, s, th = (table[t.running], e["values"], table[t.group], e["series"], e["thirds"])
-    after, u, dose = s.start >= c, s.center - c, e["portion"]
+    after, u, dose = s.start >= c, s.center - c, e["per_step"]
     whose = "" if s.cells is None else f" of {s.cells.amount.size:,} units ({t.unit})"
     note = f"Difference-in-differences with an amount · {int(s.rows.sum()):,} {table.rows_are}{whose}"
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
@@ -1052,7 +1060,7 @@ def draw_slopes(plt, table: ColumnTable, f: Finding):
     """What goes with one step of the amount in every period, with its noise; and the same change
     when the amounts are handed out at random."""
     t, e = f.test, f.evidence
-    r, v, s, dose = table[t.running], e["values"], e["series"], e["portion"]
+    r, v, s, dose = table[t.running], e["values"], e["series"], e["per_step"]
     fig, (ax, side) = plt.subplots(1, 2, figsize=(10.4, 3.1), width_ratios=(1.7, 1.0))
     fig.subplots_adjust(left=0.085, right=0.985, bottom=0.17, top=0.8, wspace=0.2)
     after, u = s.start >= t.cutoff, s.center - t.cutoff

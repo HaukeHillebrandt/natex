@@ -861,6 +861,16 @@ def _unexplained(a: np.ndarray, some: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return left.reshape(some.shape[1:]), whole.reshape(some.shape[1:])
 
 
+def _beside(v: np.ndarray, apart: int) -> np.ndarray:
+    """The smallest value ``apart`` steps away along any axis; NaN where there is none."""
+    out = np.full(v.shape, np.nan)
+    for axis in range(v.ndim):
+        x, near = np.moveaxis(v, axis, 0), np.moveaxis(out, axis, 0)
+        near[:-apart] = np.fmin(near[:-apart], x[apart:])
+        near[apart:] = np.fmin(near[apart:], x[:-apart])
+    return out
+
+
 def computed_from(t: np.ndarray, y: np.ndarray, a: np.ndarray, unit: np.ndarray, *,
                   most: int = 60, known: dict | None = None) -> bool:
     """Was the amount that units keep computed from the outcome, as its value in some year, its
@@ -891,10 +901,7 @@ def computed_from(t: np.ndarray, y: np.ndarray, a: np.ndarray, unit: np.ndarray,
             noise[logs] = float(np.median(left[there])) if there.any() else np.inf
             if there.any() and noise[logs] <= 1e-9 * float(np.median(whole[there])):
                 return False  # nothing is left to luck
-        grid = np.pad(left, apart, constant_values=np.nan)
-        near = np.fmin.reduce([np.roll(grid, k, axis) for axis in range(left.ndim)
-                               for k in (-apart, apart)])[(slice(apart, -apart),) * left.ndim]
-        near = np.fmin(near, noise[logs] * share)
+        near = np.fmin(_beside(left, apart), noise[logs] * share)
         if ((left <= KNOWS * near) & (left <= 0.01 * whole) & np.isfinite(near) & (
                 near > 1e-9 * whole)).any():
             return True
