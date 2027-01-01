@@ -1,6 +1,7 @@
 """DEE step 1: repair overlapping LoRD3 discoveries into disjoint quasi-experiments.
 
-Corrected Algorithm 1 (Jakubowski et al., JMLR 2023) per docs/math_audit_final.md:
+Algorithm 1 of Jakubowski et al. (JMLR 2023) as printed, without the errors of the
+released code (docs/math_audit_final.md):
 
 - repo risk 1: every input is explicit (dataset, discoveries, m_prime, k_prime,
   t_side) -- no module-level ``train_data`` or other global state.
@@ -190,11 +191,12 @@ def voronoi_knn_repair(
 def select_m_prime(
     scan_result: LoRD3Result, null_max_llrs: np.ndarray, level: float = 0.95
 ) -> int:
-    """M' = number of per-center max LLRs STRICTLY above the null-max quantile.
+    """The number of candidates: per-center max LLRs STRICTLY above the null-max quantile.
 
     ``null_max_llrs`` comes from the phase-1 fitted-null Monte Carlo
     (``validate.randomization.RandomizationReport.null_max_llrs``); this is the
-    paper's rural-roads M' rule. Zero is a legal answer (empty candidate list).
+    paper's rule for its road data. The paper calls the number M; its M' counts the
+    places left after the repair. Zero is a legal answer (empty candidate list).
     """
     llrs = np.asarray([d.llr for d in scan_result.discoveries], dtype=float)
     if llrs.size == 0:

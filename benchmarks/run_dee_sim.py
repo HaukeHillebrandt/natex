@@ -6,17 +6,21 @@ fresh ``make_dee_synthetic`` draw (GP-sampled CATE and bias surfaces), a
 LoRD3 scan, the full ``dee_debias`` pipeline, and truth-grid MSEs of the four
 estimators -- raw observational T-learner, GP-debiased, direct
 CATE-extrapolation GP, and the stacked mixture. The full run is 20 seeds x
-lengthscales {0.2, 0.5}^2 at n=4000 and reproduces the qualitative sim-1
-claim: debiased/mixture beats the raw observational estimator in median grid
-MSE.
+lengthscales {0.2, 0.5}^2 at n=4000. In median grid MSE the mixture beats the raw
+observational estimator in all four settings, the debiased and the direct surface
+in three each. In the paper every method that uses the jumps beats its causal
+forest in all four.
 
-Documented deviations from the paper defaults:
+Documented deviations from the paper:
 
-- ``type_probs`` defaults to (0.1, 0.4, 0.4, 0.1) -- 0.4 compliers per
-  boundary. The uniform (0.25,)*4 types leave the local 2SLS too weak at
-  these scaled-down n to separate tau from the confounded contrast
-  (calibration table in tests/test_dee_debias.py); the harness exposes the
-  knob so the paper's uniform mix can still be run.
+- The paper: 20,000 rows, 200 neighbors, degree 4, 400 candidates, k' = 1,000,
+  t = 30, 50 repetitions, variance 5, noise 1, cutoffs .25 and .65. Here: 4,000
+  rows, 100 neighbors, degree 1, 40 candidates, k' = 400, t = 25, 20 seeds,
+  variance 1, noise .5, cutoffs 1/3 and 2/3.
+- ``type_probs`` is (0.1, 0.4, 0.4, 0.1) as in the paper -- 0.4 compliers per
+  boundary. Equal shares, the default of ``make_dee_synthetic``, leave the local
+  2SLS too weak at these scaled-down n to separate tau from the confounded
+  contrast (see tests/test_dee_debias.py).
 - The row dict carries ``m_prime`` (the VKNN candidate count actually used)
   in addition to the plan's keys, so the ``q_null`` path is auditable:
   ``q_null > 0`` replaces the fixed ``m_prime`` with ``select_m_prime`` on
@@ -99,7 +103,7 @@ def run_dee_replication(
 ) -> dict:
     """One seeded sim-1 replication; returns the RESULT_COLUMNS row dict.
 
-    ``q_null > 0`` switches M' selection to the randomization-test null
+    ``q_null > 0`` takes the number of candidates from the randomization-test null
     (``select_m_prime``; the ``m_prime`` argument is then ignored); the
     Q=q_null replica scans share the observed scan's geometry. MSEs are
     truth-grid MSEs against ``DEETruth.cate_query``; a degenerate pipeline
@@ -240,7 +244,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--k", type=int, default=100)
     parser.add_argument("--m-prime", type=int, default=40)
     parser.add_argument("--q-null", type=int, default=0,
-                        help="> 0 selects M' from a Q=q_null randomization-test null")
+                        help="> 0 chooses --m-prime by a Q=q_null randomization-test null")
     parser.add_argument("--k-prime", type=int, default=400)
     parser.add_argument("--t-side", type=int, default=25)
     parser.add_argument("--grid", type=int, default=25)

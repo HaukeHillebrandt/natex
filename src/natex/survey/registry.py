@@ -356,7 +356,7 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
     ),
     MethodFamily(
         name="dee",
-        title="Discovered-experiment ensemble debiasing (DEE)",
+        title="Discover-Estimate-Extrapolate (DEE)",
         description=(
             "Rows with and without a treatment that look alike can still differ in something that "
             "nobody recorded. At the places where a treatment jumps, the jump in the outcome shows "

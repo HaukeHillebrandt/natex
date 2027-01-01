@@ -39,7 +39,7 @@ class CausalForestEstimator:
     ----------
     seed : pins econml's ``random_state`` (callers derive it from the pipeline
         Generator as ``int(rng.integers(2**32))``).
-    n_estimators : forest size (paper-scale default 1000; tests use fewer).
+    n_estimators : number of trees (1000; tests use fewer; the paper names no number).
     min_treated : per-arm minimum for binary T (mirrors ``TLearner``); for
         continuous T at least ``2 * min_treated`` usable rows are required.
     **cf_kwargs : forwarded verbatim to ``CausalForestDML`` (e.g. ``model_y``,

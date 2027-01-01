@@ -37,8 +37,8 @@ uv sync --extra dev
 
 Core dependencies are exactly numpy/scipy/pandas/scikit-learn/typer/pydantic;
 everything else is an optional extra: `plot` (matplotlib figures), `report`
-(jinja2 LaTeX paper), `paperbanana` (diagram generation), `ml` (econml
-T-learner), `gp` (torch/gpytorch/botorch surfaces for `natex.dee` on large data), `llm` (anthropic +
+(jinja2 LaTeX paper), `paperbanana` (diagram generation), `ml` (econml causal
+forest), `gp` (torch/gpytorch/botorch surfaces for `natex.dee` on large data), `llm` (anthropic +
 google-genai API backends). All features degrade gracefully when an extra is
 missing.
 
@@ -218,7 +218,7 @@ uv run natex discover --plan out/intake_report.json --seed 0 --out out/
 - `docs/method_cards/sweep.md` — the exhaustive search: what is asked, how p-values are made, checks, grades, error rates.
 - `docs/method_cards/lord3.md` — LoRD3 RDD scan: LLR score, validation battery, honest split.
 - `docs/method_cards/suddds.md` — SuDDDS DiD discovery: GESS control-group expansion, event effects.
-- `docs/method_cards/dee.md` — DEE: VKNN repair, local 2SLS, GP debiasing, BMA mixture.
+- `docs/method_cards/dee.md` — DEE: disjoint places, local 2SLS, two GP surfaces mixed by stacking.
 - `docs/method_cards/iv_sc.md` — instrument selection (Belloni/AR) and synthetic-control donors.
 - `docs/method_cards/kink.md` — known-cutoff sharp/fuzzy RKD and DiK estimands, assumptions, inference, and fuzzy-composition caveat.
 - `docs/method_cards/llm_analyst.md` — the analyst pass and guidance backends (null/agent/API).

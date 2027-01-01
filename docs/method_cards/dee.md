@@ -1,9 +1,10 @@
-# Method card — DEE (Debiased Effect Estimation)
+# Method card — DEE (Discover-Estimate-Extrapolate)
 
-**Source:** Jakubowski, Chattopadhyay et al., "Exploiting Discovered Regression Discontinuities
-to Debias Conditioned-on-observable Estimators" (JMLR 2023) and its released R/Python repo.
+**Source:** Jakubowski, Somanchi, McFowland III and Neill, "Exploiting Discovered Regression
+Discontinuities to Debias Conditioned-on-observable Estimators" (JMLR 2023) and its released
+R/Python repo.
 **Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the audit wins every
-conflict with the printed paper. **Modules:** `natex.dee.*` (vknn, gp, noise, bma,
+conflict with the printed paper. **Modules:** `natex.dee.*` (cutoffs, checks, vknn, gp, noise, bma,
 observational, debias; optional `forest`, `gp_torch`), `natex.survey.families.dee`,
 `natex.data.synthetic_dee`.
 **Benchmark:** `benchmarks/run_dee_sim.py` (scaled simulation-1 replication; run of record in
@@ -254,7 +255,7 @@ them) cannot be used either. And three places have to be clear: a jump of 0.86 i
 is from about 600 rows on (93% of tables), one of 0.25 to 0.4 not even with 1,500.
 
 **`natex debias`** takes its places from the calibrated search of `natex discover`. The scan of the
-paper with a fixed number of candidates, its only route before, took steep smooth rises for jumps
+paper with a fixed number of candidates, its default before, took steep smooth rises for jumps
 and answered all of 66 tables without any cutoff. At every place the command tests whether the
 number of rows jumps and whether another column jumps, leaves out the places that fail, counts them
 and those that could not be tested, and gives a reason instead of an answer when fewer than three
@@ -285,7 +286,7 @@ in two columns at once is not counted along one of them; there the command says 
 tell. The scan cuts between rows, so equal values of a running variable, like the age in years, are
 first moved apart by less than half a step (`Dataset.spread_ties`; see the LoRD3 card).
 
-## Corrected Algorithm 1 (Voronoi–KNN repair)
+## Algorithm 1 as printed (Voronoi–KNN repair)
 
 Forward-stepwise over LLR-ranked candidates: tentatively add a candidate, reassign every
 accepted center's members to its k′-NN ball ∩ Voronoi cell (over accepted centers only,
@@ -309,8 +310,8 @@ mismatch).
 
 ## Pinned sign convention (Codex #30)
 
-The paper's appendices drift on the bias sign. natex pins, with a regression test
-(`test_sign_convention_regression`):
+The main text and Appendix D of the paper use opposite signs for the bias. natex pins that of
+Appendix D, with a regression test (`test_sign_convention_regression`):
 
 ```
 bias_u           = cate_obs_u − tau_hat_u        (cate_obs_u: averaged over the rows of place u)
@@ -328,8 +329,9 @@ Theorem 1 explains why the neighbours of a left-out place must be left out too w
 are compared. One step of Lemma 2 (`Z₁ ≤ E[q]`) is false but can be repaired (`E[q²] ≤ 2ρ²`), and
 the best buffer is √2 times the printed one. Lemma 1 is exact for evenly spread places. The theorem
 says nothing about the error of an effect; the radii that natex reports
-(`DEEResult.diagnostics["radii"]`) only describe how large the places are. natex uses the median
-distance between neighbouring places as the buffer, not the formula.
+(`DEEResult.diagnostics["radii"]`) only describe how large the places are. Neither the paper nor
+natex takes its buffer from the formula: the paper takes it from the distances of rows to their
+nearest place, natex from the distances between neighbouring places (their median).
 
 ### Item 8 — mixture posterior
 
@@ -376,9 +378,11 @@ plain comparison.
 
 ## Model weighting: buffered stacking replaces softmax-PLP
 
-The paper combines models by softmax of posterior-log-prob scores, including an **unseeded
-1-MC "random dist" buffered-LOOCV strategy** (repo risk 8: `np.random.choice` with no seed —
-the published 1-MC numbers are not reproducible). natex:
+The paper scores each surface by itself, by its marginal likelihood or by how well it predicts
+left-out places, and turns the scores into weights (softmax). With a buffer around the left-out
+place it has two such scores: a quick one with one random buffer per place (1-MC), and an exact
+one, which it uses for the road data. The released code draws the random buffer without a seed
+(repo risk 8), so the published 1-MC numbers are not reproducible. natex:
 
 - **default = buffered predictive stacking** (audit §3 adopted): both GPs' hyperparameters are
   refit within spatially buffered folds (train centers within `buffer` of any held-out center
@@ -387,8 +391,8 @@ the published 1-MC numbers are not reproducible). natex:
   proper 1-D optimization, not softmax-PLP;
 - MLL and closed-form-LOO softmax weights are kept as comparison strategies
   (`weighting="mll" | "loo"`);
-- the 1-MC strategy is **not reimplemented** (superseded; a seeded version would still be a
-  1-sample estimate of the stacking objective);
+- the two buffered scores of the paper are **not reimplemented**: buffered stacking takes their
+  place;
 - a NaN stacking weight (fewer than 3 usable centers, or no jointly-scored fold) falls back to
   `loo_weights`, with the stacking detail preserved under `detail["stacking_fallback"]`.
 
@@ -453,38 +457,46 @@ as known, so its intervals are too narrow in the way described under "The interv
 
 ## Deviations from the paper / repo (investigated, not silently dropped)
 
-1. **Scale**: the simulation-1 replication runs at n = 4000, k = 100, M′ = 40, k′ = 400,
-   t_side = 25, 20 seeds (the paper: n = 20,000, k = 200 NN, 200 replications) — CI-viable
-   while reproducing the qualitative claim; the harness exposes every knob.
-2. **Exact conditional-bias DGP**: the paper's complier-shift calibration is repo code, not
-   printed math; `make_dee_synthetic` instead constructs the confound `c` so that the
+1. **Scale**: the simulation-1 replication runs at n = 4000, k = 100, degree 1, 40 candidates,
+   k′ = 400, t_side = 25 and 20 seeds, with surfaces of variance 1, noise .5 and cutoffs 1/3 and
+   2/3. The paper has n = 20,000, k = 200, degree 4, 400 candidates, k′ = 1,000, t = 30 and 50
+   repetitions, with variance 5, noise 1 and cutoffs .25 and .65. Here the mixture beats the
+   plain comparison in all four settings, and each surface alone in three of them. In the paper,
+   whose plain comparison is a causal forest, every method that uses the jumps does so in all four.
+2. **Exact conditional-bias DGP**: the paper prints group shifts (Appendix D.1) that make the bias
+   exactly `beta(x)` for its own group shares. `make_dee_synthetic` uses another formula, which
+   holds for any shares: it constructs the confound `c` so that the
    conditional-on-observables contrast is exactly `tau(X) + beta(X)` (closed form from the
    complier-type probabilities), making the sampled bias surface the observational bias by
    construction. GP surfaces are one exact anchor-lattice draw kriged to the data points
    (documented in the module).
-3. **type_probs default (0.1, 0.4, 0.4, 0.1)** in the benchmark harness: the paper-uniform
-   (0.25,)⁴ leaves the local 2SLS too weak at the scaled-down n (calibration table in
-   `tests/test_dee_debias.py`); the knob accepts the uniform mix.
+3. **Default group shares**: the paper has .1/.4/.4/.1, and the benchmark uses them. The default
+   of `make_dee_synthetic` is (0.25,)⁴. It leaves the local 2SLS too weak at the scaled-down n
+   (see `tests/test_dee_debias.py`).
 4. **No Cattaneo/Kallus R benchmarks**: the paper's comparison arms need rdrobust/rdmulti/grf —
    treated as paper artifacts, not natex features.
-5. **Rural-roads application deferred**: no local data (PMGSY microdata is access-controlled);
-   candidate future backtest per the phase-3 follow-up style.
-6. **M vs M′ notation**: the paper uses both for the candidate count; natex uses `m_prime`
-   everywhere, selected either fixed or by `select_m_prime` (count of per-center max-LLRs
-   strictly above the fitted-null 95% quantile — the paper's rural-roads rule).
-7. **Weighted-BLOOCV mixture weights**: the paper's weighted-BLOOCV scoring drops the mixture
-   weights from the predictive density; natex's stacking objective scores the full two-model
-   mixture density directly.
+5. **Rural-roads application not repeated yet**: the replication data of Asher and Novosad are on
+   OpenICPSR, like the data of several natex backtests.
+6. **M and M′**: in the paper M counts the candidates and M′ the places left after the repair.
+   natex's `m_prime` is the paper's M, either fixed or chosen by `select_m_prime` (count of
+   per-center max-LLRs strictly above the fitted-null 95% quantile — the paper's rule for the
+   road data).
+7. **One weight for the mixture**: the paper scores each surface by itself and turns the scores
+   into weights. natex looks for the weight with which the mixture predicts left-out places best.
+   The printed sum of the weighted BLOOCV has its weights; only its upper limit is a slip (M − 1
+   for M′ − 1).
 8. **Places**: the paper finds and measures places in the same rows. The survey and `natex debias`
    use places along cutoffs that the calibrated search has found with all rows; the scan route of
    `natex debias` uses halves (see above). The paper tests every neighbourhood for a jump in the
-   covariates before it measures; natex tests the whole cutoff, and the command every place as well.
+   number of rows or in the covariates before it measures; natex tests the whole cutoff, and the
+   command every place as well.
    Places of a scan belong to no cutoff, so those that passed are taken together instead, and the
    rows are counted along one column of the whole table. The benchmark replicates the paper and
    keeps its procedure.
-9. **One number for the table**: the paper reports surfaces; natex adds the average over the
-   observed rows with a counterpart, because a reader wants to know whether the plain comparison
-   can be trusted, and a surface from six places does not say more than that.
+9. **One number for the table**: the paper reports surfaces and, for the road data, averages with
+   intervals. natex leads with the average, taken over the observed rows with a counterpart,
+   because a reader wants to know whether the plain comparison can be trusted, and a surface from
+   six places does not say more than that.
 
 ### Paper typos absorbed (audit typo list, no code impact)
 
@@ -494,8 +506,10 @@ as known, so its intervals are too narrow in the way described under "The interv
 * **Algorithm 2 return type (Codex #34)** — Algorithm 2 inserts `(s_{i,k}, v_{i,k}, LLR)`
   into the candidate list, but Algorithm 1 needs the CENTER `x_i` to form `K[x]` and `V[x]`;
   natex candidates carry both the center index and the member set (`Discovery`).
-* **Assumption 4 (Codex #35)** — the printed `E[Y(1)−Y(0)] ⊥ T | X` is ill-typed (the
-  left-hand side is an unconditional scalar); the intended assumption is conditional mean
-  independence, `E[Y(1)−Y(0) | X, T] = E[Y(1)−Y(0) | X]`, which the bias derivation relies on.
+* **Assumption 4 (Codex #35)** — the assumption itself is stated correctly, as conditional mean
+  independence of the compliance type G: `E[Y(1)−Y(0) | X, G] = E[Y(1)−Y(0) | X]`. Only the
+  shorthand in the sentence after it and in Section 6.1, `E[Y(1)−Y(0)] ⊥ T | X`, is ill-typed
+  (the left-hand side is an unconditional scalar). It means
+  `E[Y(1)−Y(0) | X, T] = E[Y(1)−Y(0) | X]`, which the bias derivation relies on.
 * **Appendix F.2 α_Y → α_B (Codex #36)** — the balance regression for a baseline covariate B
   prints the outcome intercept `α_Y`; it should be `α_B` (or a generic intercept).
