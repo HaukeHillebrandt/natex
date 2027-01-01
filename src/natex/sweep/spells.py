@@ -347,7 +347,7 @@ class SpellScanner:
         gains *= single
         yield "odd", gains
         if alone is not None:
-            yield "single", gains * (alone & self._open[:-1] & self._open[1:])
+            yield "single", gains * alone
 
     def _refined(self, r: np.ndarray, score: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """The best spell on every background ``r``, one per row of ``score``, and its ends: the
@@ -425,7 +425,9 @@ class SpellScanner:
         if scaled is None:
             return untestable(SPELL, "constant outcome", int(s.n))
         y, more, center, spread = scaled
-        alone = None if noise is None else noise.alone
+        alone = None if noise is None else noise.alone & self._open[:-1] & self._open[1:]
+        if alone is not None and not alone.any():
+            alone = None  # no period can be judged by itself
         self._least = 0.0 if noise is None else LEAST_NOISE * float(
             (noise.variance * (s.root_w / spread) ** 2).sum())
         if gap is not None:
@@ -437,9 +439,6 @@ class SpellScanner:
         # of two: how far a single period may stray says nothing about several that stray together
         kind = max(lead, key=lead.get)
         r, pair = look.first(kind)
-        if kind == "single" and not self._open[pair.astype(int)].all():
-            kind = "spell"  # no period can be judged by itself
-            r, pair = look.first(kind)
         i, p = self.models[r], 1.0  # something else is as good a description
         if lead[kind] > (WORTH if self.ends is None else 0.0):
             null = _Null(self, y, look, i, pair, noise, center, spread)
