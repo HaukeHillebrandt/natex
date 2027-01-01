@@ -289,3 +289,16 @@ def test_a_wave_describes_a_wave_and_no_jump():
         assert gain > 10 and over > 5
     assert better >= 10
     assert np.isnan(scanner.against_waves(np.ones(60), "jump")).all()
+
+
+def test_a_date_that_is_known_is_answered_though_an_end_may_be_odd():
+    """Of 80 series that jump in the middle, three got no answer "because it changes in the last
+    three periods": among six such dates one often fits by chance."""
+    refused = 0
+    for seed in range(80):
+        rng = np.random.default_rng([seed, 20])
+        y, t = rng.normal(size=50)[30:], np.arange(20.0)
+        found = scan_breaks(t, y + 2.0 * (t >= 10), rng, kinds=("jump",), at=10.0, replicas=99,
+                            serial=True)["jump"]
+        refused += bool(found.reason)
+    assert refused <= 1

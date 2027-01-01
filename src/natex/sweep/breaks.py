@@ -362,6 +362,7 @@ class BreakScanner:
         self.regressors: dict[str, np.ndarray] = {}  # kind -> one row per admissible position
         self.position = np.zeros(0, dtype=int)
         self.most = most if at is None else 1
+        self.known = at is not None
         self.reason: str | None = None
         self._rows: np.ndarray | None = None
         if m < fewest:
@@ -789,7 +790,10 @@ class BreakScanner:
 
     def _near_an_end(self, y: np.ndarray, more: float) -> float:
         """How well a smooth curve describes a series with a jump so close to an end that nobody
-        can tell it from noise. To the search it looks like a bend or a jump a little earlier."""
+        can tell it from noise. To the search it looks like a bend or a jump a little earlier.
+
+        The search chooses among many places as well. A date that is known does not, so there the
+        choice among these has its price."""
         places = np.r_[1: LAST + 1, self.m - LAST: self.m]
         steps = (np.arange(self.m) >= places[:, None]).T * self.root_w[:, None]
         ssr = np.full((len(self.models), 1), np.inf)
@@ -798,7 +802,8 @@ class BreakScanner:
             v = _lag(y, mod.rho)
             jumps = _residualised(_lag(steps, mod.rho).T, mod.q, 1e-6) @ v
             ssr[i] = (v**2).sum() - ((mod.q.T @ v) ** 2).sum() - (jumps**2).max() + more
-        return float(self._ic(ssr, (y**2).sum(axis=0) + more, 1, "bic").min())
+        price = 2 * np.log(places.size) if self.known else 0.0
+        return float(self._ic(ssr, (y**2).sum(axis=0) + more, 1, "bic").min()) + price
 
     def size(
         self, ybar: np.ndarray, kind: str, rng: np.random.Generator, *,
