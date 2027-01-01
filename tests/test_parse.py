@@ -1,6 +1,7 @@
 """One reader for dates, numbers and yes/no answers, shared by every command."""
 
 import json
+import re
 from decimal import Decimal
 
 import numpy as np
@@ -17,6 +18,7 @@ from natex.data.parse import (
     parse_numbers,
     plain_columns,
     read_value,
+    spelled_out,
     typed_frame,
 )
 from natex.data.spec import Dataset, DatasetSpec
@@ -24,8 +26,10 @@ from natex.intake.analyst import IntakeReport, study
 from natex.intake.profiler import profile
 from natex.survey.applicability import resolve_applicability
 from natex.survey.registry import DeclaredInputs
-from natex.survey.runner import survey
+from natex.survey.runner import _spelled_out, survey
 from natex.sweep.columns import build_table
+from natex.sweep.cuts import named_cut
+from natex.sweep.designs import relations
 from natex.sweep.runner import _cutoffs
 from survey_helpers import run_family
 
@@ -103,6 +107,57 @@ def test_a_cutoff_is_declared_the_way_the_column_is_written():
     assert on_scale.thresholds == {"month": (2020.0,)}
     assert _cutoffs(df, build_table(df), [("month", "202001", None)]) == [
         ("month", 2020.0, "month = 202001")]
+
+
+@pytest.mark.parametrize("form, name, day", [
+    ("%d/%m/%Y", "05/10/2016", "2016-10-05"), ("%d/%m/%Y", "5-10-2016", "2016-10-05"),
+    ("%d-%m-%y", "05-10-16", "2016-10-05"), ("%m/%d/%Y", "05/10/2016", "2016-05-10"),
+    ("%d.%m.%Y", "05/10/2016", "2016-10-05"), ("%m/%d/%Y", "05.10.2016", "2016-10-05"),
+    ("%d/%m/%Y", "2016-10-05", "2016-10-05"), ("%d/%m/%Y", "Oct 2016", "2016-10-01"),
+    ("%Y-%m-%d", "05/10/2016", "2016-05-10"), ("01/%m/%Y", "05/10/2016", "2016-10-05")])
+def test_a_named_date_is_read_as_its_column_is(form, name, day):
+    """The prices rose on 5 October, --at sold=05/10/2016 asked about the tenth of May, and the
+    answer was no."""
+    sold = pd.Series(pd.date_range("2015-01-03", periods=300, freq="3D").strftime(form))
+    df = pd.DataFrame({"sold": sold, "price": np.random.default_rng(0).normal(0, 1, 300)})
+    table, notes = build_table(df), []
+    at = _cutoffs(df, table, [("sold", name, None), ("sold", f"{name}..25.12.2016", "tax")], notes)
+    assert decimal_year_to_date(at[0][1]) == pd.Timestamp(day)
+    assert decimal_year_to_date(at[1][1][0]) == pd.Timestamp(day)
+    told = {n for n in notes if name in n}
+    assert told == ({f"read as {day}: sold = {name}"} if re.match(r"\d\d?\D\d", name) else set())
+    group = named_cut(table, relations(table), f"sold < {name}", df)
+    assert group.limit == at[0][1] and group.key == f"sold < {day}"
+    assert _spelled_out(df, {"sold": name, "price": 1.231}) == {
+        "sold": [name if day == "2016-10-01" or name == day else day], "price": [1.231]}
+
+
+def test_a_named_value_is_written_as_its_column_is():
+    """Two cells of "May 18" are no day of May, 2010/11 is no November among seasons, 1,200 may be
+    one and a fifth, and 12.5 is not 125 where a comma marks decimals."""
+    months = pd.date_range("2010-01-01", periods=120, freq="MS")
+    seasons = [f"{y}/{(y + 1) % 100:02d}" for y in range(1985, 2019)]
+    for cells, name, value in (
+            (seasons, "2010/11", 2010.0), (seasons, "2010-11", 2010.0), (seasons, "2010", 2010.0),
+            (months.strftime("%Y/%m"), "2010/11", read_value("2010-11-01")),
+            (months.strftime("%b %y"), "May 18", read_value("2018-05-01")),
+            (months.strftime("%b %y"), "May 2018", read_value("2018-05-01")),
+            ([f"{d.year}:{d.month}" for d in months], "2018:3", read_value("2018-03-01")),
+            (months.year * 10 + months.quarter, "20183", read_value("2018-07-01")),
+            ([f"{x},5" for x in range(99)], "12,5", 12.5), ([f"{x},5" for x in range(99)], "12.5", 12.5),
+            ([f"{x}k" for x in range(99)], "20k", 20.0), (["950", "1.2k"] * 9, "1.5k", 1500.0),
+            (["yes", "no"] * 9, "1", 1.0), (range(99), "1,200", 1200.0)):
+        s = pd.Series(list(cells), name="quarter")
+        assert read_value(spelled_out(name, s), date=True) == value, name
+    assert read_value(spelled_out("1,200", pd.Series(["2,000", "1,500"]), comma=True)) == 1.2
+    assert read_value(spelled_out(1.2, pd.Series(["2,000", "1,500"]), comma=True)) == 1.2
+
+
+def test_a_year_in_front_is_never_turned_around():
+    """2016-10-05 became the tenth of May beside 25/10/2016."""
+    cells = ["25/10/2016", "26/10/2016", "2016-10-05", "05/10/2016", "2016/10/05 14:30"]
+    out = typed_frame(pd.DataFrame({"d": cells}))[0]["d"]
+    assert list(out[2:]) == [read_value("2016-10-05")] * 3
 
 
 def test_study_reads_dates_and_a_saved_report_replays(tmp_path):

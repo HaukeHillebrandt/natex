@@ -457,7 +457,7 @@ def _one_way(text: pd.Series) -> pd.Series:
     days = months.size > 0 and months.index.min() == 1 and months.index.max() >= 28
     if len(parts) > 0.85 * len(text) and np.ptp(months.index) == months.size - 1 > 0 \
             and months.median() >= 6 and not days:
-        return text.str.replace(r"\.?\s*(\d\d)\s*$", r"-\1", regex=True)
+        return text.str.replace(r"(?<=[^\W\d])\.?\s*(\d\d)\s*$", r"-\1", regex=True)
     return text
 
 
@@ -475,11 +475,12 @@ def _seasons(text: pd.Series) -> bool:
     return bool(first.nunique() >= 2 and years.between(1, digits.map({2: 1, 4: 10})).all())
 
 
-def parse_dates(s: pd.Series) -> np.ndarray | None:
+def parse_dates(s: pd.Series, day_first: bool | None = None) -> np.ndarray | None:
     """A column of dates, as text or as numbers like 202305, in decimal years; else None.
 
     Only one number in eight ends in a valid month, so three different ones that all do
-    are no accident.
+    are no accident. ``day_first`` says what 04/05/2023 is, if the column need not tell
+    (:func:`_day_first`).
     """
     s = s.mask(s.isin(_NO_DAY))
     if s.isna().all():
@@ -500,10 +501,13 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
         words = name_words(s.name)
         when = _coded_dates(x, words)
         return _counted_dates(x, words) if when is None else when
+    day_first = _day_first(text) if day_first is None else day_first
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True,
-                                dayfirst=_day_first(text))
+                                dayfirst=day_first)
+        if day_first and (year := clean.str.match(r"\s*\d{4}").fillna(False).astype(bool)).any():
+            parsed[year] = pd.to_datetime(clean[year], errors="coerce", format="mixed", utc=True)
     if parsed.notna().sum() < 0.85 * len(text):
         return None
     return dates_to_decimal_years(parsed.dt.tz_localize(None))
@@ -616,12 +620,19 @@ def _hours(s: pd.Series) -> np.ndarray | None:
     return x + 24 * np.nan_to_num(days)
 
 
+def _with_a_point(text: pd.Series, comma: bool) -> pd.Series:
+    """Numbers without what stands between thousands; ``comma`` says that it marks decimals."""
+    if comma:
+        text = text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    return text.str.replace(",", "", regex=False)
+
+
 def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
     """"$1,200", "12%", "12,5", "36 months", "14:35" (in hours) and "wave 2" as numbers, if
     nearly every cell is one; else None.
 
     ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
-    without it 2,000 is two thousand.
+    without it 2,000 is two thousand. 12.5 is no thousand even where a comma marks decimals.
     """
     if s.isna().all():
         return None
@@ -635,10 +646,10 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
     read = _comma(text[s.notna().to_numpy()])
     if read is None:
         return None
-    if read == "groups" or read == "either" and not comma:
-        text = text.str.replace(",", "", regex=False)
-    else:
-        text = text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    comma = read == "decimals" or read == "either" and comma
+    usual, rare = (_DECIMAL_COMMA, _NUMBER_TEXT) if comma else (_NUMBER_TEXT, _DECIMAL_COMMA)
+    odd = (text.str.fullmatch(rare) & ~text.str.fullmatch(usual)).fillna(False).astype(bool)
+    text = _with_a_point(text, comma).mask(odd, _with_a_point(text, not comma))
     x = pd.to_numeric(text, errors="coerce").to_numpy(dtype=float, na_value=np.nan) * factor
     return np.where(_no_answer(s.name, x), np.nan, x)
 
@@ -945,6 +956,11 @@ def _below_zero(codes: np.ndarray, often: np.ndarray, v: np.ndarray, count: np.n
     return codes[-1] >= 3 * v[-1] and codes.size < codes[-1] and often[-1] >= max(5, often[0])
 
 
+def no_value(cell: str) -> bool:
+    """Whether a cell says that there is no value: an empty one, "..", "-" or "n.a."."""
+    return re.fullmatch(_NOTHING, cell.strip(), re.IGNORECASE) is not None
+
+
 def blanks_missing(s: pd.Series) -> pd.Series:
     """Cells that hold no value as missing: empty ones, "..", "-", "*", "n.a." or "missing".
 
@@ -1197,10 +1213,43 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     return with_columns(out, level_flags(categories, names, measured(out))), read_as
 
 
+def spelled_out(raw: object, cells: pd.Series, comma: bool = False) -> object:
+    """A value that somebody names for a column, written so that it means the same without it.
+
+    The ``cells``, which are those of the file, say how it is read: 05/10/2016 is 5 October beside
+    25/10/2016, 2010/11 is a season among seasons, and "20k" is 20 where all cells end in k.
+    ``comma`` is the one of :func:`parse_numbers`. What the cells cannot explain stays as it is.
+    """
+    word, s = str(raw).strip(), blanks_missing(cells)
+    if isinstance(raw, datetime.date) or pd.api.types.is_datetime64_any_dtype(s) or (
+            yes_no(s) is not None or s.isna().all()):
+        return raw
+    more = pd.Series([word], index=[len(s)])
+    if pd.api.types.is_numeric_dtype(s):  # 20234 is a quarter, if the column says so
+        when = parse_dates(pd.concat([s, pd.to_numeric(more, errors="coerce")]).rename(s.name))
+        return raw if when is None or np.isnan(when[-1]) else float(when[-1])
+    if not isinstance(raw, str):
+        return raw
+    text = s.dropna().astype(str)
+    if parse_dates(s) is None:
+        x = parse_numbers(pd.concat([s, more]).rename(s.name), comma)
+        return raw if x is None or np.isnan(x[-1]) else float(x[-1])
+    if _seasons(text) and (season := re.match(_SPAN, word)):
+        return season[1]
+    word = _one_way(pd.concat([text, more])).iloc[-1]
+    if re.match(_TWO_THEN_YEAR, word, re.IGNORECASE) is None:
+        return word
+    alike = text[text.str.contains(r"\d\.\d")] if "." in word else text  # 5.10. is no 5/10
+    told = alike.str.match(_TWO_THEN_YEAR, flags=re.IGNORECASE).any()
+    when = parse_dates(more, _day_first(alike if told else more))
+    return raw if when is None else f"{decimal_year_to_date(when[0]):%Y-%m-%d}"
+
+
 def read_value(raw: object, date: bool = False) -> float:
     """A number or a date ("$1,200", "2022-11-30", "2023Q2") on the scale of the tables.
 
-    ``date`` says that the column holds dates, so that 202305 is May 2023 there as well.
+    ``date`` says that the column holds dates, so that 202305 is May 2023 there as well. What only
+    the column can tell, :func:`spelled_out` has to say before.
     """
     try:
         value = float(raw)  # type: ignore[arg-type]

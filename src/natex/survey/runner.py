@@ -20,7 +20,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import traceback
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +28,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import decimal_year_to_date, typed_frame
+from natex.data.files import read_table
+from natex.data.parse import (
+    decimal_comma,
+    decimal_year_to_date,
+    plain_columns,
+    spelled_out,
+    typed_frame,
+)
 from natex.intake.analyst import study
 from natex.jsonutil import jsonable
 from natex.llm import GuidanceBackend, GuidanceLog, LoggedBackend
@@ -126,6 +133,16 @@ def _natex_version() -> str:
     return natex.__version__
 
 
+def _spelled_out(df: pd.DataFrame, declared: dict | None) -> dict:
+    """Declared values as the cells of their columns say: see :func:`spelled_out`."""
+    df, out = plain_columns(df), dict(declared or {})
+    comma = bool(out) and decimal_comma(df)
+    for c in [c for c in out if c in df]:
+        several = isinstance(out[c], Iterable) and not isinstance(out[c], str)
+        out[c] = [spelled_out(v, df[c], comma) for v in (out[c] if several else [out[c]])]
+    return out
+
+
 def _dataset_meta(raw: pd.DataFrame, df: pd.DataFrame, source: str, declared: DeclaredInputs,
                   intake) -> dict:
     """What there was to work with. ``df`` is the typed ``raw``, with a column per category."""
@@ -196,7 +213,7 @@ def survey(
     out_dir = Path(out_dir)
     if isinstance(csv_or_df, (str, Path)):
         source = str(csv_or_df)
-        df = pd.read_csv(csv_or_df)
+        df = read_table(csv_or_df)
     else:
         source = "<dataframe>"
         df = csv_or_df
@@ -206,8 +223,8 @@ def survey(
         raise ValueError(f"declared columns not in the table: {unknown}")
     declared = DeclaredInputs(
         time=time, unit=unit, treatment=treatment, outcomes=tuple(outcomes or ()),
-        cutoffs=dict(cutoffs or {}), instruments=list(instruments or []),
-        thresholds=dict(thresholds or {}), bunching_window=bunching_window,
+        cutoffs=_spelled_out(raw, cutoffs), instruments=list(instruments or []),
+        thresholds=_spelled_out(raw, thresholds), bunching_window=bunching_window,
     )
 
     # ONE upfront spawn in registry order, BEFORE any other rng use: a skipped

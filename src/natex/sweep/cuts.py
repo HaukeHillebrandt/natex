@@ -33,7 +33,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.stats import chi2
 
-from natex.data.parse import date_in, read_value
+from natex.data.parse import date_in, decimal_comma, read_value, spelled_out
 from natex.sweep.breaks import INSIDE, LR_CRIT_95, Bins, bin_series, spline_basis, untestable
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw
@@ -168,9 +168,10 @@ def cut_name(v: Variable, sign: str, limit: float) -> str:
 _CONDITION = re.compile(r"\s*(.+?)\s*(<=|>=|<|>|\u2264|\u2265)\s*([^<>=]+?)\s*")
 
 
-def named_cut(table: ColumnTable, rel, name: str) -> Cut | str | None:
+def named_cut(table: ColumnTable, rel, name: str, df=None) -> Cut | str | None:
     """The group that somebody means with "income < 20000". None if that is no condition, and the
-    name of the column if the table has no such column."""
+    name of the column if the table has no such column. The cells in ``df``, the table as it came,
+    say what "sold < 05/10/2016" means."""
     found = _CONDITION.fullmatch(name)
     if found is None:
         column, _, value = name.partition(" = ")
@@ -185,17 +186,19 @@ def named_cut(table: ColumnTable, rel, name: str) -> Cut | str | None:
             return column
         raise ValueError(f"{name!r} is no group: {column} holds names and no numbers; name one of "
                          f"them, such as {names!r}")
+    value = found[3] if df is None or column not in df else spelled_out(
+        found[3], df[column], decimal_comma(df))
     try:
         if column in table.copies:  # a limit in log income is one in income
             of, own, other = table.copies[column]
             v, ok = table[of], np.isfinite(own) & np.isfinite(other)
             order = np.argsort(own[ok], kind="stable")
-            limit = float(np.interp(read_value(found[3]), own[ok][order], other[ok][order]))
+            limit = float(np.interp(read_value(value), own[ok][order], other[ok][order]))
             limit = float(10.0**limit) if v.transform == "log10" else limit
         else:
             v = table[column]
             dated = v.transform == "date"
-            limit = read_value(found[3], date=dated)
+            limit = read_value(value, date=dated)
             limit = date_in(v.values, limit) if dated else float(limit)
     except ValueError as exc:
         raise ValueError(f"{name!r} is no group: {exc}") from None

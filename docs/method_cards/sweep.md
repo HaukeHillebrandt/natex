@@ -245,11 +245,12 @@ question is about for another reason is listed in the report together with that 
 **Where the cutoff is known.** Some cutoffs are known without looking at an outcome, so nothing
 has to be paid for the search. They are tested as a family of their own:
 
-- *named in advance* with `--at`. A yes is held against all other places of the same series: if one
-  fits clearly better (6 BIC points), headline and sentence name it, and a bend is told with the
-  range in which it may lie. With `--fdr 1` every named question is answered, also with no. The
-  answer then reads "No clear jump …", carries the grade `none`, and says which changes the data
-  still allow;
+- *named in advance* with `--at`. The value is read as the column is: `sold=05/10/2016` is 5 October
+  where other cells say 25/10/2016, and the run prints that. A yes is held against all other places
+  of the same series: if one fits clearly better (6 BIC points), headline and sentence name it, and
+  a bend is told with the range in which it may lie. With `--fdr 1` every named question is
+  answered, also with no. The answer then reads "No clear jump …", carries the grade `none`, and
+  says which changes the data still allow;
 - *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
   a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
   where a kink design looks. Along time it must fit to the last digit, because a few lines

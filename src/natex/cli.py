@@ -19,7 +19,7 @@ import typer
 
 from natex.data.files import read_table
 from natex.data.levels import in_numbers
-from natex.data.parse import read_value, typed_frame
+from natex.data.parse import decimal_comma, plain_columns, read_value, spelled_out, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
@@ -226,7 +226,7 @@ def _given(ctx: typer.Context, name: str) -> bool:
 
 
 def _parse_col_value_pairs(
-    items: list[str] | None, option: str
+    items: list[str] | None, option: str, df: pd.DataFrame
 ) -> dict[str, list[float]]:
     """Repeatable ``COL=VALUE`` flags -> ``{col: [float(value), ...]}``.
 
@@ -234,18 +234,22 @@ def _parse_col_value_pairs(
     #48: repeated flags on one column used to collapse silently to the last
     value); exact duplicates deduplicate. A malformed item (no ``=``, empty
     column, non-numeric value) exits 2 naming the offending item, no
-    traceback.
+    traceback. 05/10/2016 is what the cells of the column in ``df`` say, and that is printed.
     """
     pairs: dict[str, list[float]] = {}
+    comma = bool(items) and decimal_comma(df)
     for item in items or []:
         col, sep, raw = item.partition("=")
         try:
             if not col or not sep:
                 raise ValueError(item)
-            value = read_value(raw)
+            plain = spelled_out(raw, df[col], comma) if col in df else raw
+            value = read_value(plain)
         except ValueError:
             typer.echo(f"{option} expects COL=VALUE with a numeric VALUE or a date, got {item!r}")
             raise typer.Exit(code=2) from None
+        if isinstance(plain, str) and plain != raw:
+            typer.echo(f"{option} {item} was read as {plain}")
         values = pairs.setdefault(col, [])
         if value not in values:
             values.append(value)
@@ -310,9 +314,10 @@ def survey(
     OUT/intake/. A family that stops with an error is recorded as such; the exit
     code is 0 whenever survey.json was written.
     """
-    cutoffs = _parse_col_value_pairs(cutoff, "--cutoff")
-    thresholds = _parse_col_value_pairs(threshold, "--threshold")
     header = _read(csv)  # survey() re-reads and records the path
+    cells = plain_columns(header)
+    cutoffs = _parse_col_value_pairs(cutoff, "--cutoff", cells)
+    thresholds = _parse_col_value_pairs(threshold, "--threshold", cells)
     named = {"--time": [time], "--unit": [unit], "--treatment": [treatment], "--outcome": outcome or []}
     for option, columns in named.items():
         for column in columns:
@@ -399,9 +404,9 @@ def sweep(
         "minimum wage (repeatable)"
     ),
     at: list[str] = typer.Option(
-        None, "--at", help="cutoff known in advance: COL=VALUE or COL=VALUE=LABEL; the name of a "
-        "column as LABEL says that this is the treatment; for something that ended again COL="
-        "FIRST..LAST=LABEL, as in 'date=2020-03-16..2020-05-31=lockdown' (repeatable)"
+        None, "--at", help="cutoff known in advance, written as in the column: COL=VALUE or COL=VALUE="
+        "LABEL; the name of a column as LABEL says that this is the treatment; for something that "
+        "ended again COL=FIRST..LAST=LABEL, as in 'date=2020-03-16..2020-05-31=lockdown' (repeatable)"
     ),
     assigned: list[str] = typer.Option(
         None, "--assigned", help="column that somebody set, by lot or on purpose: COL, or 'COL "
