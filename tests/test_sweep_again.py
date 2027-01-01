@@ -355,7 +355,8 @@ def test_a_part_of_a_group_may_break_once_more():
         (unit == 3) & (year >= 1996)) + np.random.default_rng(2).normal(0, 1, unit.size)
     out = sweep(pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": year, "y": y}),
                 designs=["did"])
-    assert ("state = S03", 1996) in {(f.test.group, f.test.cutoff) for f in out.findings}
+    assert ("state = S03, without S07", 1996) in {  # S07 changed at another date
+        (f.test.group, f.test.cutoff) for f in out.findings}
 
 
 def test_one_break_is_one_finding():

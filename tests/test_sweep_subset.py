@@ -297,3 +297,27 @@ def test_cases_are_counted_per_group_only_where_rows_are_events():
     assert all(j.targets[0] == ROWS for j in counted)
     of_states = [j for j in plan(build_table(by_state(rng))) if j.design == "subset"]
     assert [j.targets for j in of_states] == [("rate",)]
+
+
+def test_two_sets_are_each_measured_against_cities_that_never_changed():
+    """Eight cities rise from April to October 2018, six others for good in January 2019. Against all
+    others those six seemed to fall in April, and their rise was measured from there."""
+    rng = np.random.default_rng(3)
+    city, month = (a.ravel() for a in np.meshgrid(np.arange(24), np.arange(36), indexing="ij"))
+    brief, last = city % 3 == 0, np.isin(city, (1, 4, 7, 10, 13, 16))
+    y = rng.normal(40, 5, 24)[city] + np.cumsum(rng.normal(0, 0.4, 36))[month] + rng.normal(
+        0, 1.5, city.size)
+    y += 5 * (brief & (month >= 15) & (month <= 21)) + 5 * (last & (month >= 24))
+    df = pd.DataFrame({"city": [f"C{i:02d}" for i in city], "bookings": y,
+                       "month": pd.date_range("2017-01-01", periods=36, freq="MS")[month]})
+    out = sweep(df, designs=["subset"], replicas=199, rng=np.random.default_rng(0))
+    assert len(out.findings) == 2
+    found = {f.test.kind: f for f in out.findings}
+    for kind, mine, theirs in (("spell", brief, last), ("jump", last, brief)):
+        f, names = found[kind], df["city"]
+        group = out.table[f.test.group].values
+        assert {*names[group == 1]} == {*names[mine]} and f.test.between is None
+        assert {*names[group == 0]} == {*names[~brief & ~last]}
+        assert {*f.test.without} == {*names[theirs]} and not f.test.outside
+        assert f.effect.ci[0] < 5 < f.effect.ci[1] and f.effect.ci[1] - f.effect.ci[0] < 2.5
+        assert " of the others changed at another date and are left out: C" in f.sentence

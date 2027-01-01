@@ -619,6 +619,16 @@ def _beside(v: Variable | None, e: Effect) -> str:
             f". That is a lot: {seen}.")
 
 
+def changed_elsewhere(t: Test) -> str:
+    """Who is left out of the comparison, because something happened there at another date."""
+    n = len(t.without)
+    if not n:
+        return ""
+    names = ", ".join(t.without[:5]) + (f" and {n - 5} more" if n > 5 else "")
+    return (f" {n} of the others changed at another date and {'is' if n == 1 else 'are'} left out: "
+            f"{names}.")
+
+
 def _left_out(n: int, of: int, what: str, why: str) -> str:
     """Rows or units on which an answer does not rest."""
     return f" {n:,} of {of:,} {what} {'is' if n == 1 else 'are'} left out: {why}." if n > 0 else ""
@@ -1541,10 +1551,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         here = int((everyone & (flag == one)).sum())
         sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "
                               "period")
-    if t.without:
-        names = ", ".join(t.without[:5]) + (" ..." if len(t.without) > 5 else "")
-        sentence += (f" {len(t.without)} of the others changed at another date and are left out: "
-                     f"{names}.")
+    sentence += changed_elsewhere(t)
     if together and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "

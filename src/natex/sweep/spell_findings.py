@@ -60,6 +60,7 @@ from natex.sweep.findings import (
     _size,
     _the,
     _title,
+    changed_elsewhere,
     _told,
     _verdict,
     _window,
@@ -470,7 +471,8 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
             f"moving in parallel with the other {rows}")
     return Finding(
         t, e, checks, grade_of(checks, comparison=not drifting), headline,
-        sentence + season_words(v.season), f"{CAUSAL} {whom} would otherwise have kept {path}.",
+        sentence + changed_elsewhere(t) + season_words(v.season),
+        f"{CAUSAL} {whom} would otherwise have kept {path}.",
         comparison=not drifting,
         evidence=seen.evidence | {
             "placebo_groups": rivals, "series": s, "gap_line": n.line, "held_out": held.cutoffs,

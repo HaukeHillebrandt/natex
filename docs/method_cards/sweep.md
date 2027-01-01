@@ -75,12 +75,14 @@ is no group; that is a question of its own (`did`). The group that is found is t
 checked like one that somebody named. It goes by the name of a column that describes it ("region =
 East"), or else by the names of its units. A headline names four of them at most; below the
 paragraph the report lists all of them. Then the units that are left are asked again: a law
-often comes in waves. Units that changed at another date are no comparison for the others. Two
-waves of about the same size can hide each other, since a panel in which groups jump now and then
-has no quiet years to compare with. In 500 made-up panels each of 16 units over 20 years in which
-no group moves, p ≤ .05 comes up in 0.6% (independent years), 1.4% (years that carry on), 5.8%
-(random walks), 8.2% (half of the units jump, each at its own date) and 11.8% (three years with
-four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2% and 2.6%
+often comes in waves. Units that changed at another date are no comparison for the others: every
+group, a single unit too, is measured against those that never changed, as far as the search knows,
+and the sentence names who is left out. A change that is only there next to another group that
+changed is none. Two waves of about the same size can hide each other, since a panel in which
+groups jump now and then has no quiet years to compare with. In 500 made-up panels each of 16
+units over 20 years in which no group moves, p ≤ .05 comes up in 0.6% (independent years), 1.4%
+(years that carry on), 5.8% (random walks), 8.2% (half of the units jump, each at its own date) and
+11.8% (three years with four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2% and 2.6%
 (`benchmarks/run_test_calibration.py`).
 
 **Amounts.** Often there is no group but an amount that was there before. A minimum wage bites where

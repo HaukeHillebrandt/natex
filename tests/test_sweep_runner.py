@@ -172,7 +172,7 @@ def test_two_groups_with_effects_at_different_times_are_both_reported():
         late = (df["region"] == "West") & (df["sold"] >= "2014-06-01")
         df.loc[late, "price"] += 60
         out = sweep(df, rng=np.random.default_rng(1), replicas=199)
-        found = {(f.test.group, f.effect.estimate > 0) for f in out.findings
+        found = {(f.test.group.partition(",")[0], f.effect.estimate > 0) for f in out.findings
                  if f.test.target == "price"}
         both += found == {("region = East", False), ("region = West", True)}
     assert both >= 2
@@ -243,6 +243,47 @@ def _towns(effect, moved, towns=12):
                          "part": np.where(town < moved, "coast", "inland"),
                          "rate": town + effect * ((town < moved) & (year >= 2002))
                          + np.random.default_rng(0).normal(0, 1, town.size)})
+
+
+def _two_dates(first, second, until=99):
+    """Six towns. The first changes in 1998 and the fourth in 2005, perhaps for a while."""
+    town, t = (a.ravel() for a in np.meshgrid(np.arange(6), np.arange(24), indexing="ij"))
+    rng = np.random.default_rng(2)
+    rate = rng.normal(0, 3, 6)[town] + 0.3 * t + rng.normal(0, 1, town.size) + first * (
+        (town == 0) & (t >= 8)) + second * ((town == 3) & (t >= 15) & (t < until))
+    return pd.DataFrame({"town": [f"T{i:02d}" for i in town], "year": 1990 + t, "rate": rate})
+
+
+def test_two_towns_are_each_measured_without_the_other():
+    """Next to five others, one of which rises by 9, a rise by 9 seemed to be one by 7 or 11."""
+    out = sweep(_two_dates(9.0, 9.0), designs=["did"], replicas=199, rng=np.random.default_rng(0))
+    assert {(f.test.cutoff, f.test.without) for f in out.findings} == {
+        (1998, ("T03",)), (2005, ("T00",))}
+    for f in out.findings:
+        mine, other = ("T00", "T03") if f.test.cutoff == 1998 else ("T03", "T00")
+        assert f"for {mine} in" in f.headline.replace("town = ", "")
+        assert f"1 of the others changed at another date and is left out: {other}." in f.sentence
+        assert f.effect.ci[0] < 9 < f.effect.ci[1] and f.effect.ci[1] - f.effect.ci[0] < 5
+
+
+def test_what_is_only_there_next_to_another_group_is_no_finding():
+    """T03 rises for five years. When that is over, the others seem to rise, and if one of them is
+    clearer by chance than T03 itself, nothing was left to question it."""
+    table, rng = build_table(_two_dates(0.0, 9.0, until=20)), np.random.default_rng(0)
+    runner = importlib.import_module("natex.sweep.runner")
+
+    def event(town, p, **place):
+        job = Job("did", "year", ("rate",), f"town = {town}", **place)
+        kind = "spell" if "end" in place else "jump"
+        t = next(t for t in run_job(table, job, rng, replicas=99) if t.kind == kind)
+        t = replace(t, p_value=p, q_value=p)
+        return Event(t, [t])
+
+    seeming, real = event("T05", 1e-9, at=2010), event("T03", 1e-6, at=2005, end=2010)
+    left, gone = runner._without_each_other(table, [seeming, real], rng)
+    assert [e.lead.group for e in left] == ["town = T03"] and gone == 1
+    assert left[0].lead.p_value == 1e-6 and not left[0].lead.without  # T05 never changed
+    assert [e.lead.group for e in real.hides] == ["town = T05"]
 
 
 def _cannot_measure(monkeypatch, group):

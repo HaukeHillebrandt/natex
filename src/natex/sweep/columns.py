@@ -389,6 +389,14 @@ class ColumnTable:
             new.key += f", without {any_of(out, len(out))}"
         return self._made(new)
 
+    def beside(self, key: str, rows: np.ndarray, names: list[str]) -> Variable:
+        """The group ``key``, no longer compared with these ``rows``: those of ``names``."""
+        g, names = self[key], sorted({*names})
+        return self._made(replace(
+            g, key=f"{g.key}, without {any_of(names, len(names))}", aliases=[],
+            values=np.where(rows, np.nan, g.values), short=g.short or g.key,
+            without=tuple(sorted({*g.without, *names}))))
+
     def _made(self, new: Variable) -> Variable:
         """``new``, or the variable that was made for the same group before. No other rows go by
         its key: whoever asks for them by that key would get those of the first."""
