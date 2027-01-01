@@ -144,6 +144,7 @@ from natex.sweep.findings import (
     switches,
     while_words,
 )
+from natex.sweep.listed import who_is_listed
 from natex.sweep.local import local_fit, pick_bandwidth
 from natex.sweep.news import always_there, filled_in, tell, under_what_was_measured
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, treatments
@@ -1870,6 +1871,8 @@ def _examine_events(
             result.add(lucky)
             if t.design == "within" and (more := other_edge(table, rel.two, e, result, g)):
                 result.add(more)
+            if t.clear and (who := who_is_listed(table, t, g)) is not None:
+                result.add(who)
             filled, nobody = filled_in(table, t) is not None, _nobody_knows(table, t)
             if filled or nobody:
                 result.add(FILLED_IN if filled else looked_up(nobody))

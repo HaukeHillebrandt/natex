@@ -155,6 +155,11 @@ class Variable:
         """``v`` as it is compared along this variable (see :mod:`natex.sweep.corners`)."""
         return v
 
+    def take(self, rows: np.ndarray) -> Variable:
+        """The variable in some rows only."""
+        return replace(self, values=self.values[rows],
+                       taken=None if self.taken is None else self.taken[rows])
+
 
 @dataclass(frozen=True)
 class Panel:

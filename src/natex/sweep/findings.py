@@ -103,12 +103,13 @@ KEPT, FILLED = "table kept alike", "the world, not the table"
 SAME_NUMBER = "same number of rows"
 CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of rows",
                                   "possible levels")
+LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
 # What these say when they fail is another explanation: it happened to everybody, the table was
 # kept in another way, one group did it all, other kinds of rows came in, or the size cannot be.
 # The best of such findings is weak, whatever else speaks for it. ``SIZE`` is not among them: a
 # search can be sure that something changes at a date, and not by how much (banks that fail in a
 # panic). Where the search is not clear either, ``grade_of`` says weak anyway
-EXPLAINED = (CALM, KEPT, ONE_GROUP, MIX, POSSIBLE)
+EXPLAINED = (CALM, KEPT, ONE_GROUP, MIX, POSSIBLE, LISTED)
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
 NARROW = " and rule out larger changes."  # how the sentence goes on that says what they allow
