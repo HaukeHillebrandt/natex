@@ -1110,3 +1110,25 @@ def test_a_survey_with_hundreds_of_questions_is_read_without_complaint(recwarn):
     for question, answer in flags:
         np.testing.assert_array_equal(out[f"{question} = {answer}"], df[question] == answer)
     assert not [w for w in recwarn if issubclass(w.category, pd.errors.PerformanceWarning)]
+
+
+@pytest.mark.parametrize("years, full", [
+    ([81, 82, 83], [1981, 1982, 1983]), ([98, 99, 0, 1], [1998, 1999, 2000, 2001]),
+    ([38, 39, 60, 99], [1938, 1939, 1960, 1999]), ([11, 12, 24], [2011, 2012, 2024]),
+    ([1, 2, 3], [1, 2, 3]), ([1981, 1982], [1981, 1982])])
+def test_years_with_two_digits_are_of_a_century(years, full):
+    from natex.data.parse import full_years
+
+    assert full_years(np.array([*years, np.nan], dtype=float))[:-1].tolist() == full
+
+
+@pytest.mark.parametrize("month", ["month", "mo", "mth", "mnth"])
+@pytest.mark.parametrize("first", [1981, 81])
+def test_a_year_with_two_digits_and_its_month_are_one_clock(month, first):
+    """Without it a monthly series of the eighties had no clock at all, and nothing was asked."""
+    from natex.data.parse import joined_clocks
+
+    df = pd.DataFrame({"yr": np.repeat(first + np.arange(3), 12), month: np.tile(range(1, 13), 3),
+                       "deaths": np.arange(36.0)})
+    clock = joined_clocks(df)[f"yr + {month}"]
+    assert clock[0] == 1981 and clock[13] == pytest.approx(1982 + 31 / 365)

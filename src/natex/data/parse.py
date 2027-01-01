@@ -51,7 +51,8 @@ _AFTER_TIME = {"elapsed", "step", "point", "trend", "decimal", "frac", "fraction
 _OVER = {  # hours worked last week, grade in the first year
     "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third", "final",
 }
-_PARTS = {"month": 12, "mon": 12, "quarter": 4, "qtr": 4, "week": 53, "wk": 53}
+_PARTS = {"month": 12, "mon": 12, "mo": 12, "mth": 12, "mnth": 12, "quarter": 4, "qtr": 4,
+          "week": 53, "wk": 53}
 _CYCLE = _PARTS | {"semester": 2, "week": 52, "day": 31}  # the last one, counted from 1
 _UNITS = {"day", "week", "month", "quarter", "of", "year"}  # nothing else: day, week of year
 _SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
@@ -1154,6 +1155,21 @@ def first_days(year: np.ndarray, part: np.ndarray, per_year: int) -> pd.Series:
     return when
 
 
+def full_years(y: np.ndarray) -> np.ndarray:
+    """78 is 1978, and where the years go on from 99 to 0, 3 is 2003. Years that only count from
+    the first one on stay as they are."""
+    some = np.unique(y[np.isfinite(y)])
+    if not some.size or some[0] < 0 or some[-1] > 99 or (some != np.round(some)).any() or (
+            some[0] < 10 and some[-1] < 50):
+        return y
+    between = np.diff(some)
+    if some[-1] < 50:
+        return y + (2000 if some[-1] <= 35 else 1900)
+    if between.size and between.max() > some[0] + 100 - some[-1]:
+        return y + np.where(y > some[between.argmax()], 1900, 2000)
+    return y + 1900
+
+
 def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
     """A year column and its month, quarter or week column as one clock, "year + month", or
     "year + month + day" if there is a column for the day of the month.
@@ -1167,7 +1183,8 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
              for c, some in words.items()}  # epi_year and week_number are a year and a week
     made: dict[str, np.ndarray] = {}
     for year in [c for c, w in words.items() if w and w[-1] in {"year", "yr", "fy"}]:
-        y = pd.to_numeric(df[year], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        y = full_years(
+            pd.to_numeric(df[year], errors="coerce").to_numpy(dtype=float, na_value=np.nan))
         for part in [c for c, w in words.items() if w and w[-1] in _PARTS]:
             name, most = f"{year} + {part}", _PARTS[words[part][-1]]
             if words[part][:-1] != words[year][:-1] or name in df.columns:
