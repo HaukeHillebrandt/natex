@@ -38,6 +38,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.drawn import still_to_come, without_drawn
 from natex.data.parse import (
     date_in,
     decimal_comma,
@@ -1345,9 +1346,14 @@ def sweep(
             turned = [by_date, by_kind]
         ignore = [c for c in ignore if c in df or c not in before]  # the yearly mean has gone by now
     workers = max(1, min(int(workers), os.cpu_count() or 1))
+    drawn: list[str] = []
+    if not isinstance(df, ColumnTable):
+        df, drawn = without_drawn(df)
     table = df if isinstance(df, ColumnTable) else build_table(
         df, ignore=list(ignore), rows=rows,
         keep=[*(running or ()), *(targets or ()), *(groups or ()), *assigned])
+    table.notes += drawn + [n for v in table.of_kind("time") for n in still_to_come(
+        v.key, v.values, v.transform != "date", pd.Timestamp.now())]
     with _said_in("assigned"):
         lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)

@@ -269,6 +269,15 @@ are listed. In 40 made-up tables in which one study fills in every cell for its 
 38 times, and never in 40 tables in which all others began to report, too. A place that
 only repeats the country beside it ("China" in both columns) counts as not filled in.
 
+**Points of drawn lines.** The table behind a chart often holds the chart as well: next to 236 data
+centres stand 1,200 points of a fitted line, of its extrapolation and of its interval. They are no
+observations, and as "all other rows" they outweigh the real ones. They are left out of every
+question, with a note, if the series is called a fit, trend, interval, bound, projection, forecast
+or extrapolation and follows one smooth curve (within 3% of its range), or if all that is measured
+in its rows lies on one straight line (within 0.1%), on some scale, while another series of the same
+column scatters (`natex.data.drawn`). Rows with a date after today, and rows that are marked as
+planned or projected, stay in, and a note names them.
+
 **Totals.** Users so far, installed capacity and cases to date never fall. Every period carries on
 from the last one, so chance never cancels out, and a rate that doubles only bends the total. Such
 a column of a single series is examined by what comes on top in every period ("monthly rise of
