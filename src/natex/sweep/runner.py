@@ -91,6 +91,7 @@ from natex.sweep.cuts import (
     named_cut,
     without_other_axis,
 )
+from natex.sweep.derived import corner_slack, raw
 from natex.sweep.edges import cutoffs_of, other_edge, rule_words
 from natex.sweep.designs import (
     COLUMNS,
@@ -514,12 +515,31 @@ def _answers_of_no(
     return _events(list(best.values()))
 
 
-def _rule_points(rel: Relations) -> dict[tuple[str, float], tuple[str, ...]]:
-    """(running variable, cutoff) -> columns that switch there, for every assignment rule."""
+def _rule_points(rel: Relations, table: ColumnTable) -> dict[tuple[str, float], tuple[str, ...]]:
+    """(running variable, cutoff) -> columns that switch there, for every assignment rule.
+
+    An amount that starts to rise where a yes/no column switches has its corner there, and that is
+    one place. But two lines cross at the corner, so rounding has moved it a little, and it may be
+    at either end of the gap between the last row without and the first one with it."""
+    def span(r: Variable, column: str, c: float) -> tuple[float, float]:
+        if (r.key, column) not in rel.schedules:
+            below = r.values[r.values < c]
+            return float(below.max()) if below.size else c, c
+        known = 10**c if r.transform == "log10" else c
+        slack = corner_slack(raw(r), raw(table[column]), known, exact=r.kind == "time")
+        if r.transform == "log10":
+            slack /= known * np.log(10)
+        return c - slack, c + slack
+
+    spans = {(running, column, c): span(table[running], column, c)
+             for (running, column), steps in rel.rules.items() for c in steps}
+    switch_first = sorted(spans.items(), key=lambda q: q[0][:2] in rel.schedules)
     at: dict[tuple[str, float], tuple[str, ...]] = {}
-    for (running, column), steps in rel.rules.items():
-        for s in steps:
-            at[running, s] = (*at.get((running, s), ()), column)
+    for (running, column, c), (low, high) in spans.items():
+        if (running, column) in rel.schedules:
+            c = next(o for (r, _, o), (a, b) in switch_first
+                     if r == running and a <= high and low <= b)
+        at[running, c] = (*at.get((running, c), ()), column)
     return at
 
 
@@ -689,7 +709,7 @@ def _inside(table: ColumnTable, e: Event, part: ColumnTable, rel: Relations) -> 
 
     A column that switches there exactly is a rule. It fixes the cutoff, for the columns
     that were found by the search as well."""
-    t, points = e.lead, _rule_points(rel)
+    t, points = e.lead, _rule_points(rel, part)
     near = [c for r, c in points if r == t.running and
             min(t.cutoff_ci[0], t.gap[0]) <= c <= max(t.cutoff_ci[1], t.gap[1])]
     taken = {table[m.target].source for m in e.members}
@@ -1403,7 +1423,7 @@ def sweep(
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about, only=only)
 
     level = LEVEL if fdr >= 1 else fdr
-    points = _rule_points(rel) if search else {}
+    points = _rule_points(rel, table) if search else {}
     brief = stretches(table, rel) if search else {}  # columns that are different for a while
     switches = [*((r, c, names) for (r, c), names in points.items()),
                 *((r, (a, b), names) for (r, a, b), names in brief.items())]

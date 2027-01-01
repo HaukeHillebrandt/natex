@@ -312,7 +312,8 @@ has to be paid for the search. They are tested as a family of their own:
   get the help is part of the treatment, no outcome of it. Where the table has only the amount, the
   rule is sought for who gets any. The same rows may have a second limit: then both are told, and
   the rule explains only the one at its own value. A column that counts from the limit of each
-  region, the points above what was needed, is the same rule once more, and told once;
+  region, the points above what was needed, is the same rule once more, and told once. So is an
+  amount that starts to rise where a yes/no column switches: that is one place with two reasons;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).

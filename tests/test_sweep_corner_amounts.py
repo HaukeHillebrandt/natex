@@ -8,6 +8,7 @@ from natex import sweep
 from natex.sweep.columns import build_table
 from natex.sweep.corners import two_columns
 from natex.sweep.designs import relations
+from natex.sweep.runner import _rule_points
 
 
 def _sweep(df, seed=0, **more):
@@ -120,3 +121,59 @@ def test_where_some_do_not_follow_the_cutoff_the_amount_does_not_lead_either(eff
     assert "A jump in paid at age = 60" in lead.also or "also changing here: paid" in lead.also
     if effect:
         assert "helped" in lead.sentence
+
+
+# ---------------------------------------------------------------------------------------
+# an amount that starts to rise where a yes/no column switches
+# ---------------------------------------------------------------------------------------
+
+
+def _pupils(seed=0, n=1500, per=0.004, slope=50.0, digits=0):
+    """From a score of 60 on a pupil is treated, and gets more for every further point."""
+    rng = np.random.default_rng(seed)
+    score = rng.uniform(20, 100, n).round(1)
+    stipend = (slope * np.clip(score - 60, 0, None)).round(digits)
+    later = 30 + 0.1 * score + per * 50 / slope * stipend + rng.normal(0, 3, n)
+    return pd.DataFrame({"score": score, "treated": np.where(score >= 60, "yes", "no"), "stipend":
+                         stipend, "age": rng.integers(18, 40, n), "later": later.round(2)})
+
+
+@pytest.mark.parametrize("slope, digits", [(50.0, 0), (7.3, 0), (0.37, 1), (1000 / 3, 2)])
+def test_an_amount_that_starts_to_rise_at_a_switch_is_one_place_with_it(slope, digits):
+    table, rel, _ = _rules(_pupils(slope=slope, digits=digits))
+    (corner,) = rel.rules["score", "stipend"]
+    assert abs(corner - 60) < 0.1  # rounding hides where the amount begins, not where it points to
+    assert _rule_points(rel, table) == {("score", 60.0): ("treated", "stipend")}
+
+
+def test_an_amount_that_starts_to_rise_elsewhere_is_a_place_of_its_own():
+    df = _pupils()
+    df["stipend"] = (50 * np.clip(df.score - 60.3, 0, None)).round()
+    table, rel, _ = _rules(df)
+    places = _rule_points(rel, table)
+    assert places["score", 60.0] == ("treated",) and len(places) == 2
+    rng = np.random.default_rng(0)  # a pension from 62 on, a supplement that rises above 63
+    age = rng.integers(40, 91, 1500)
+    df = pd.DataFrame({"age": age, "retired": np.where(age >= 62, "yes", "no"), "supplement": (
+        33.37 * np.clip(age - 63, 0, None)).round(), "health": rng.normal(size=1500)})
+    table, rel, _ = _rules(df)
+    places = _rule_points(rel, table)
+    assert places["age", 62.0] == ("retired",) and len(places) == 2
+    df["supplement"] = (33.37 * np.clip(age - 61, 0, None)).round()  # the first is paid at 62
+    table, rel, _ = _rules(df)
+    assert {c: q for (r, c), q in _rule_points(rel, table).items() if r == "age"} == {
+        62.0: ("retired", "supplement")}
+
+
+@pytest.mark.parametrize("seed", [4, 5])
+def test_a_rising_amount_is_told_once_whether_or_not_a_column_says_who_gets_it(seed):
+    df = _pupils(seed)
+    told = {}
+    for name, table in {"both": df, "amount": df.drop(columns="treated")}.items():
+        (told[name],) = [f for f in _sweep(table, seed).findings if f.test.target == "later"
+                         and f.test.running == "score"]
+    for f in told.values():
+        assert f.test.kind == "kink"
+        low, high = f.effect.per_unit.interval
+        assert f.effect.per_unit.of == "stipend" and low < 0.004 < high
+    assert "treated" in told["both"].test.label and "stipend" in told["both"].test.label
