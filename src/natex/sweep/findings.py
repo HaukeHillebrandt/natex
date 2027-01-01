@@ -89,6 +89,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
+from natex.sweep.lots import as_counted
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
@@ -1057,11 +1058,14 @@ def examine(
     the reason. They are neither held fixed nor left out: among people with the same benefit
     nothing is left of what the benefit does.
     """
-    found = _by_design(part_of(table, test), test, rng, rule, treatment)
+    part = part_of(table, test)
+    found = _by_design(part, test, rng, rule, treatment)
     if test.clear and test.design in ("its", "did"):
         _same_number(table, found, rng.spawn(1)[0])
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, test)
+    if test.target in part:  # rows of one launch are one event
+        found.sentence += as_counted(part[test.target], table.rows_are)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)

@@ -135,6 +135,18 @@ lists of launches in which nobody had a special month, 7 had a strong or moderat
 every row counted, and none has one now; a month with eight times as many launches as usual is found
 in 25 of 40 lists.
 
+**Averages of rows that come in lots.** Sixteen settings of one model all name the same lab, but
+their scores may differ as much as those of other rows do. So where rows come in lots, those with
+one date are compared with each other and with those of the dates next to it, a trend and the season
+aside. If they differ by a share r less, n of them count as n / (1 + (n − 1) r) rows (Kish 1965):
+all of them for r = 0, a single one for r = 1. That holds for the averages and shares of a series,
+of a group against the others, of units that change together, of two periods with dates and around
+feasts, and also where a question needs a least number of rows on both sides. The report says how
+many rows are left. Rows that arrive one by one all count. In a real table of 141 test results from
+47 release dates the dates were shuffled 20 times, and all rows of one date kept together: when every
+row counted, 3 of these tables had a strong or moderate finding about an average or a share, and none
+has one now.
+
 **Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
 New Year follow the moon, so the same day of the year comes with the feast and without it, and
 nobody chose the date. In every table with days in it that is a natural experiment which repeats

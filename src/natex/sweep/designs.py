@@ -79,7 +79,7 @@ from natex.sweep.did import (
 from natex.sweep.dose import DoseEffect, dose_effect, unit_of
 from natex.sweep.exposure import exposure_break, exposures, held, outcome_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
-from natex.sweep.lots import LEAST, Arrivals, arrivals
+from natex.sweep.lots import LEAST, Arrivals, arrivals, by_event
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.spells import SPELL, Scanners, by_counting, counted, exact_ends, in_series
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
@@ -1229,13 +1229,20 @@ def part_of(table: ColumnTable, t: Job | Test) -> ColumnTable:
     aside period by period (see ``periods_of``)."""
     if t.design in ("density", "arrivals"):
         return table
+    targets = t.targets if isinstance(t, Job) else (t.target,)
     if t.between is not None:
         table = table.between(t.running, *t.between)
     if t.outside:
         x = table[t.running].values
         gone = np.any([(x >= a) & (x < b) for a, b in t.outside], axis=0)
-        for key in t.targets if isinstance(t, Job) else (t.target,):
+        for key in targets:
             table = table.blank(key, gone)
+    along = [t.running] if t.design in ("its", "did", "subset", "feast") else [] if (
+        t.design != "waves" or table.pairs is not None) else [
+        v.key for v in table.of_kind("time") if v.transform == "date"][:1]
+    for key in along:  # rows of one launch are one event
+        table = by_event(table, key, targets, None if t.design == "subset" else t.group,
+                         t.unit if t.design == "subset" else None)
     return table
 
 

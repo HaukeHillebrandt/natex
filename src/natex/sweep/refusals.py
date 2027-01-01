@@ -33,6 +33,7 @@ from natex.sweep.designs import (
     _policy,
     count_edges,
     failed_tests,
+    part_of,
     switches_at,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, SHARED, group_series, shared_beside
@@ -123,7 +124,13 @@ def explained(table: ColumnTable, t: Test) -> Test:
     look = {"rd": _curve, "its": _curve, "within": _part, "did": _group, "density": _counted,
             "arrivals": _counted, "policy": _units, "dose": _movers, "waves": _cells,
             "trial": _arms, "exposure": _amount}.get(t.design)
-    return t if look is None else replace(t, reason="; ".join(look(table, t)) or t.reason)
+    if look is None:
+        return t
+    counted = part_of(table, t) if t.target in table else table
+    why = "; ".join(look(counted, t))
+    if why and t.target in table and counted[t.target].rows:
+        why += f" ({table.rows_are} of one day that are much alike count as one event)"
+    return replace(t, reason=why or t.reason)
 
 
 def no_answers(
