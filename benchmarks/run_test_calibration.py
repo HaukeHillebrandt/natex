@@ -5,7 +5,8 @@ very few pairs, whole villages with one setting, rare events, very skewed amount
 unequal shares of treated rows. Rules that are in force for a while, in three kinds of panels. The
 search for units that change together, in five (a quarter of the tables: it is slower). Feasts
 whose date moves, in three kinds of dated rows. And jumps of the rows below or above some value of
-another column, in four kinds of tables with four measured columns. And amounts that units change in
+another column, in four kinds of tables with four measured columns. And groups that a column names,
+in panels of 3 to 16 periods, in three kinds. And amounts that units change in
 steps, in five kinds of panels. And dates from which an amount matters more, in seven kinds of
 tables: rows with amounts of their own, and units that keep theirs.
 Usage: uv run python benchmarks/run_test_calibration.py [tables per kind, default 2000]
@@ -23,6 +24,7 @@ from natex.sweep.did import adoption_effect
 from natex.sweep.dose import dose_effect
 from natex.sweep.exposure import exposure_break
 from natex.sweep.feasts import FEASTS, around, calendars
+from natex.sweep.since import parted
 from natex.sweep.subset import subset_break
 from natex.sweep.trial import compare
 
@@ -30,6 +32,8 @@ RULES = ("a rule for a while, independent years", "a rule for a while, years tha
          "a rule for a while, outliers")
 TOGETHER = ("units, independent years", "units, years that carry on", "units, random walks",
             "units, three noisy years", "units, each with a jump at its own date")
+NAMED = ("a named group, independent years", "a named group, years that carry on",
+         "a named group, random walks")
 MOONS = ("a feast, one row in two days", "a feast, rows that come in lots",
          "a feast, ever more rows")
 CORNERS = ("a part of the rows, each with its own slope", "a part of the rows, each with its own scatter",
@@ -42,7 +46,7 @@ AMOUNTS = ("an amount, a curve and other rows later", "an amount, more noise wit
            "an amount of 12 units, very skewed")
 CASES = ("6 pairs", "15 pairs", "12 villages of 30", "rare events (1%)",
          "very skewed, 15 of 60", "3 sites, unequal shares", *RULES, *TOGETHER, *MOONS, *CORNERS,
-         *STEPS, *AMOUNTS)
+         *STEPS, *AMOUNTS, *NAMED)
 
 
 def for_a_while(case: str, rng: np.random.Generator) -> float:
@@ -80,6 +84,19 @@ def together(case: str, rng: np.random.Generator) -> float:
     y += rng.normal(0, 3, (units, 1)) + rng.normal(0, 0.5, (1, periods)).cumsum()
     unit, period = np.indices(y.shape)
     return subset_break(period.ravel().astype(float), y.ravel(), unit.ravel(), rng).p_value
+
+
+def named_group(case: str, rng: np.random.Generator) -> float:
+    """30 units over 3 to 16 years, 2, 4 or 10 of them in a group that never changes. Does it leave
+    the others at some date?"""
+    periods, part = int(rng.choice([3, 4, 6, 9, 16])), int(rng.choice([2, 4, 10]))
+    y, carry = rng.normal(size=(30, periods)), (0.0, 0.8, 1.0)[NAMED.index(case)]
+    for t in range(1, periods):
+        y[:, t] += carry * y[:, t - 1]
+    y += rng.normal(0, 4, (30, 1)) + rng.normal(0, 0.5, (1, periods)).cumsum()
+    unit, period = np.indices(y.shape)
+    return parted(*(x.ravel().astype(float) for x in (unit, period, y, unit < part)), rng,
+                  replicas=199).p_value
 
 
 def feast(case: str, rng: np.random.Generator) -> float:
@@ -177,7 +194,8 @@ def amount(case: str, rng: np.random.Generator) -> float:
 
 def p_value(case: str, rng: np.random.Generator) -> float:
     for cases, test in ((RULES, for_a_while), (TOGETHER, together), (MOONS, feast),
-                        (CORNERS, corner), (STEPS, in_steps), (AMOUNTS, amount)):
+                        (CORNERS, corner), (STEPS, in_steps), (AMOUNTS, amount),
+                        (NAMED, named_group)):
         if case in cases:
             return test(case, rng)
     block = cluster = None

@@ -771,11 +771,20 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
 
 def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
     """Units that changed together become one group, compared with all that never changed; the rows
-    of a group are counted. The date is that of the group's own test, if it finds a break there."""
+    of a group are counted. The date is that of the group's own test, if it finds a break there.
+    Units that a column names are told under that name, give or take one in five."""
+    def named(t: Test, o: Test) -> bool:
+        if o.design != "did" or o.target != t.target or not _near(t, o):
+            return False
+        mine, theirs = np.isin(table.labels(t.unit).astype(str), t.moved), table[o.group].values == 1
+        return (mine & theirs).sum() >= 0.8 * (mine | theirs).sum()
+
     out = []
     for t in hits:
         if t.design != "subset":
             out.append(t)
+            continue
+        if any(named(t, o) for o in hits):
             continue
         names = {str(v) for v in table.labels(t.unit) if v is not None} - {*t.moved}
         away = {u for o in hits if o.design == "subset" and (o.running, o.unit, o.target) == (

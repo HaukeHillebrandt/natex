@@ -2,7 +2,7 @@
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
 `subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`local`, `per_unit`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in
+`local`, `per_unit`, `since`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in
 `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
@@ -51,7 +51,7 @@ the reason. `designs.plan` then writes down every question:
 | `rd` | Does y jump or bend at some value of a measured variable x? | rows on the other side of the value |
 | `within` | Does y jump or bend at some value of a measured variable x in one of the groups of a column (one region, the insured or the uninsured)? | rows of the same group on the other side of the value, then all other rows at the same value |
 | `its` | Does y jump or bend at some date? | the time before |
-| `did` | Does the gap between one group and all others jump or bend at some date? A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
+| `did` | Does the gap between one group and all others jump or bend at some date? Where the same units come back, three periods are enough for a jump if two units or more are in the group. A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
 | `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while, once or more often? Three periods are enough. | units that never switch or switch later; if it comes and goes, also the same units without it |
@@ -73,6 +73,23 @@ asked again: each may have a limit of its own. In 40 made-up tables with 3,000 r
 rises from 15% to 55% in one of five regions, it is reported there in 19 and listed as weak in 13
 more (within 4 points of the cutoff), and never in a wrong region. Among all rows it was reported
 in 0 of 20. A jump of 0.9 SD in all rows was given to a group in 2 of 100 tables.
+
+**A group of units that has a name.** Firms, years, and a column that says which firms were treated,
+in all years alike: the plainest table of all. The gap between both averages is one number per year,
+and with six years its ups and downs do not show what is chance. The firms do. Each has a change of
+its own from before a date to after it, and the question is whether these changes differ between the
+two groups by more than they differ within them. Every date is tried and the largest difference
+counts. Then the group is drawn again among the firms, with their whole histories, and all dates are
+tried again. So the p-value pays for the dates, it does not matter how much of a year carries on to
+the next one, and with few firms in the group it cannot get lower than one in the number of ways to
+draw it. Two things that no draw shows are held against a date: a gap that goes up and down by more
+than its firms explain, and a gap that grows steadily or bends slowly, if that describes it as well
+as a jump. From ten periods on both questions are asked, of the gap and of the units, and the
+clearer answer is told; its p-value pays for the other one. If nearly the same units are found by
+the search described next, they go by the name of the column. In 1,000 made-up panels of each of
+three kinds, 30 units over 3 to 16 years with 2, 4 or 10 of them in a group to which nothing happens,
+p ≤ .05 comes up in 5.2% (independent years), 3.4% (years that carry on) and 4.2% (random walks), and
+p ≤ .01 in 0.9%, 0.8% and 0.7% (`benchmarks/run_test_calibration.py`).
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
 out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does:
@@ -507,7 +524,7 @@ policies, amounts and feasts are corrected as families of their own.
 |---|---|---|
 | known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `within`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
-| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` and `exposure` |
+| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect. Of a group that is judged by its units: open where a gap that grows steadily describes the data almost as well | jumps, and bends in `did` and `exposure` |
 | window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
 | placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
 | as round | other values that are as round hold as many rows | piles at one value |
@@ -531,7 +548,7 @@ policies, amounts and feasts are corrected as families of their own.
 | all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
 | same kind of rows | most of the change is gone when every period gets the same mix of amounts, or among the units that are there before and after | `exposure` |
 | in percent, too; in odds, too | all change by the same percentage. That is more where the values are larger anyway, and has nothing to do with the amount. Shares are compared in odds: near 0% or 100% there is no room to move | `exposure`, not for logarithms or where values are negative |
-| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose` |
+| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose`, and `did` where the units decide |
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |

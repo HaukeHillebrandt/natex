@@ -50,6 +50,7 @@ from natex.sweep.findings import (
     who,
 )
 from natex.sweep.per_unit import turning
+from natex.sweep.since import FEWEST_PERIODS
 from natex.sweep.spells import SPELL, during
 from natex.sweep.subset import FEWEST_UNITS
 from natex.sweep.trial import ARM
@@ -66,7 +67,7 @@ NEEDS = {
     "corner": f"an outcome, a measured variable {_VALUES} and another one with at least "
               f"{ROWS_NEEDED['within']} rows on both sides of some value",
     "its": f"a date {_VALUES}", "arrivals": f"a date {_VALUES}",
-    "did": f"a date {_VALUES} and a column of groups",
+    "did": f"a date {_VALUES}, or 3 if the same units come back, and a column of groups",
     "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units",
     "exposure": f"a date {_VALUES} and an amount: a measured column that says how much of "
                 "something a row or a unit has",
@@ -530,6 +531,11 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     crowded = periods.size > DID_BINS  # several dates are one period then, with three rows each
     panel = table.periods(r.key)
     out = []
+    if panel and periods.size < SHARED:  # so few periods can only be judged by the units
+        ids = table.units[table.panel.unit][ok]
+        for side, more in ((on, f"with {g.key}"), (~on, f"without {g.key}")):
+            out += _few(np.unique(ids[side]).size, "units", more, 2)
+        return out + _few(periods.size, "periods", "", FEWEST_PERIODS)
     for n, what, more in ((on.sum(), rows, f"with {g.key}"), ((~on).sum(), f"other {rows}", "")):
         out += _few(int(n), what, more, 30 if crowded else SHARED if panel else MIN_GROUP)
     own, rest = (np.bincount(at[side], minlength=periods.size) for side in (on, ~on))

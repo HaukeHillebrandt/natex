@@ -253,6 +253,7 @@ def lead_figure(
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts, "exposure": draw_exposure}.get(f.test.design, _draw_along)
     draw = _draw_pile if f.test.kind == "pile" else draw
+    draw = _draw_policy if "about" in f.evidence else draw  # the units of a named group
     if f.test.kind == SPELL:
         from natex.sweep.spell_figures import draw  # it is drawn with the tools of this module
     return _drawn(draw, table, f, out_dir, stem)
@@ -943,7 +944,8 @@ def _elsewhere(fig, ax, f: Finding, v: Variable | None) -> None:
         "trial": f"in {n} other draws of the lot", "feast": f"for {n} other calendars",
         "its": f"at {n} other dates", "arrivals": f"at {n} other dates",
     }.get(f.test.design, f"at {n} other cutoffs")
-    where = f"for {n} other stretches of the same length" if f.test.kind == SPELL else where
+    where = f"for {n} other stretches of the same length" if f.test.kind == SPELL else (
+        f"for {n} groups drawn at random") if "about" in f.evidence else where
     raincloud(ax, [fake], labels=[""], colors=[MUTED], orientation="horizontal")
     ax.axvline(real, color=VERMILLION, linewidth=2)
     ax.axvline(0, color=AXIS, linewidth=1)

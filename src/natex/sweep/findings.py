@@ -89,6 +89,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
+from natex.sweep.since import few_periods
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
@@ -1189,6 +1190,10 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
 
         return about_an_amount(table, test, r, rng)
     if test.design == "did":
+        if test.adoption is not None or test.kind == "jump" and few_periods(table, test):
+            from natex.sweep.since_findings import tell_since  # it needs the words of this module
+
+            return tell_since(table, test, r, rng)
         return _did(table, test, r, rng)
     if test.design == "exposure":
         from natex.sweep.exposed import examine_exposure  # needs the words and checks of this file
