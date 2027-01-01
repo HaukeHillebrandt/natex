@@ -10,10 +10,13 @@ from __future__ import annotations
 import csv
 import gzip
 import statistics
+import warnings
 import zipfile
 from pathlib import Path
 
 import pandas as pd
+
+from natex.data.parse import no_value, parse_dates, parse_numbers, read_value
 
 HEAD = 50_000  # bytes at the start of a file that show how it is laid out
 
@@ -26,13 +29,71 @@ def _head(path: Path) -> bytes:
         return f.read(HEAD)
 
 
+def _reads(cell: str) -> bool:
+    """Is this a number or a date?"""
+    try:
+        read_value(cell)
+    except ValueError:
+        return False
+    return True
+
+
+def _below_titles(rows: list[list[str]], size: int, prose: list[bool]) -> int:
+    """The header where titles and sources can fill as many cells as it does.
+
+    A title fills one cell, stands above an empty line, or is a sentence, with a blank after each
+    comma (``prose``), and the line below it holds names: no numbers or dates in the columns that
+    have them further down, and no "never" that comes again there.
+    """
+    filled = [sum(bool(cell.strip()) for cell in r) for r in rows]
+    alone = [n == 1 and bool(r[0].strip()) for r, n in zip(rows, filled, strict=True)]
+    body = [r for r in rows[len(rows) // 2:] if len(r) >= size][:40]
+    told = []
+    for c in range(min(size, 12)):
+        cells = pd.Series([r[c] for r in body if not no_value(r[c])], dtype=object)
+        if cells.size and (parse_dates(cells) is not None or parse_numbers(cells) is not None):
+            told.append(c)
+
+    def numbers(i: int) -> list[bool]:
+        cells = [rows[i][c] for c in told] if len(rows[i]) >= size else []
+        return [_reads(cell) for cell in cells if not no_value(cell)]
+
+    def names(i: int) -> bool:
+        words = {(c, cell) for c, cell in enumerate(rows[i]) if c in told}
+        return not any(numbers(i)) and not any(words & set(enumerate(r)) for r in rows[i + 1:])
+
+    first = next((i for i in range(len(rows)) if all(n := numbers(i)) and n and not (
+        alone[i] and 0 in filled[i + 1:i + 2])), len(rows))  # "2020" above an empty line: a title
+    above = [i for i in range(first) if filled[i]]
+    if not above or first < len(rows) and above[-1] < first - 1 and all(alone[i] for i in above):
+        return min(first, len(rows) - 1)  # no names at all, or "Country, 2001" below a title
+    header = above[0]
+    for i, after in zip(above, above[1:]):
+        gap = after > i + 1
+        if first == len(rows):  # only words: little tells a title from a name
+            title = alone[i] and (gap or alone[after] or header > above[0])
+        else:
+            title = (gap or i == header and (alone[i] or prose[i])) and names(after)
+        header = after if title else header
+    return header
+
+
+def _header(rows: list[list[str]], size: int, prose: list[bool]) -> int:
+    """The first line of full length with more than half as many filled cells as most lines; a
+    title or a source fills one or two. (R writes the names of the rows without a header, so a
+    first line can be one cell short.)"""
+    filled = [sum(bool(cell.strip()) for cell in r) for r in rows]
+    usual = statistics.median([n for n in filled if n] or [0])
+    found = next((i for i, (row, n) in enumerate(zip(rows, filled, strict=True))
+                  if n > usual / 2 and len(row) >= size - (i == 0)), 0)
+    return _below_titles(rows, size, prose) if size == 2 or prose[found] else found
+
+
 def _layout(head: str) -> dict:
-    """What separates the cells, and how many lines stand above the header.
+    """What separates the cells, and how many lines stand above the header (:func:`_header`).
 
     The separator gives the most lines the same number of cells; the comma comes last, because
-    names and numbers can contain one. The header is the first line of full length with more
-    than half as many filled cells as most lines; a title or a source fills one or two. (R
-    writes the names of the rows without a header, so a first line can be one cell short.)
+    names and numbers can contain one.
     """
     lines = head.splitlines()
     lines = lines[:-1] if len(lines) > 1 and not head.endswith(("\n", "\r")) else lines
@@ -43,12 +104,26 @@ def _layout(head: str) -> dict:
         size = statistics.mode(sizes) if sizes else 0
         fit = (size > 1, sizes.count(size) / max(len(sizes), 1))
         if fit > best:
-            filled = [sum(bool(cell.strip()) for cell in r) for r in rows]
-            usual = statistics.median([n for n in filled if n] or [0])
-            header = next((i for i, (row, n) in enumerate(zip(rows, filled, strict=True))
-                           if n > usual / 2 and len(row) >= size - (i == 0)), 0)
-            best, layout = fit, {"sep": sep, "skiprows": header if size > 2 else 0}
+            spaced = [sep == "," and ", " in line for line in lines]
+            rare = len(rows) == len(lines) and 2 * sum(spaced) < len(lines)
+            used = max((i for r in rows for i, cell in enumerate(r, 1) if cell.strip()), default=0)
+            size = min(size, used)  # a line can end with separators that the header does not have
+            header = _header(rows, size, spaced if rare else [False] * len(rows)) if size > 1 else 0
+            best, layout = fit, {"sep": sep, "skiprows": header}
     return layout
+
+
+def _all_columns(path: Path, **how) -> pd.DataFrame:
+    """Every cell below a name. pandas takes cells beyond the last name for the names of the rows,
+    and the first column with them, also where each line only ends with one more separator."""
+    df = pd.read_csv(path, **how)
+    if isinstance(df.index, pd.RangeIndex):
+        return df
+    if df.iloc[:, -1].isna().all():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", pd.errors.ParserWarning)  # only empty cells are lost
+            return pd.read_csv(path, index_col=False, **how)
+    return df.reset_index(names=[f"Unnamed: {i}" for i in range(df.index.nlevels)])
 
 
 def read_table(path: str | Path) -> pd.DataFrame:
@@ -66,8 +141,8 @@ def read_table(path: str | Path) -> pd.DataFrame:
     # latin-1 accepts every byte, but has no euro sign
     for encoding in ("utf-16",) if wide else ("utf-8-sig", "cp1252", "latin-1"):
         try:
-            df = pd.read_csv(path, encoding=encoding, low_memory=False, skipinitialspace=True,
-                             **_layout(head.decode(encoding, errors="ignore")))
+            df = _all_columns(path, encoding=encoding, low_memory=False, skipinitialspace=True,
+                              **_layout(head.decode(encoding, errors="ignore")))
             return df.rename(columns=lambda name: " ".join(name.split()))  # "18-34\n(%)"
         except UnicodeDecodeError:
             continue

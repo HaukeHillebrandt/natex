@@ -74,6 +74,54 @@ def test_the_header_is_found_below_the_titles_of_a_statistical_office(tmp_path):
     assert list(read_table(path)["x"]) == [1.5, 2.5]
 
 
+@pytest.mark.parametrize("above", [
+    "", "Category: All categories\n\n", "Deaths in Bavaria\n", "Deaths in Bavaria,\n,\n",
+    "Deaths in Bavaria, 1950 to 2020\n", "Deaths in Bavaria, 1950 to 2020\nSource: office\n\n",
+    "Deaths in Bavaria\n\nSource: office\n\n", '"Deaths, 1950 to 2020"\n"Source: office, 2021"\n'])
+@pytest.mark.parametrize("names, rows", [
+    ("Week,home office: (Worldwide)", [f"2018-{m:02d}-07,{40 + m}" for m in range(1, 13)]),
+    ("Region,flu: (2019)", [f"Land {c},{ord(c)}" for c in "ABCDEFGHIJKL"]),
+    ("year,deaths", ["1950,", "1951,n.a.", *(f"{y},{y - 950}" for y in range(1952, 1970))]),
+    ("state,since", ["Ohio,never", "Utah,never", *(f"State {c},{1900 + ord(c)}" for c in "ABCDEFG")]),
+    ("year,deaths,births", [f"{y},{y - 950},{y - 900}" for y in range(1950, 1970)])])
+def test_a_title_above_two_columns_is_no_header(above, names, rows, tmp_path):
+    """Google Trends writes "Category: All categories", an empty line, and then the weeks. They were
+    read as one column with the name "Category: All categories", and the weeks were gone."""
+    (tmp_path / "t.csv").write_text(above + "\n".join([names, *rows]) + "\n")
+    df = read_table(tmp_path / "t.csv")
+    assert list(df.columns) == names.split(",") and len(df) == len(rows)
+    (tmp_path / "t.csv").write_text(above + "\n".join([names, "", *rows]) + "\n")
+    assert len(read_table(tmp_path / "t.csv")) == len(rows) or names == "state,since"
+
+
+def test_names_that_are_numbers_or_missing_are_still_the_header(tmp_path):
+    for text, names in (("Population\n\nCountry,2001\nChad,8\nMali,11\nTogo,5\n", ["Country", "2001"]),
+                        (",x\n0,1.5\n1,2.5\n", ["Unnamed: 0", "x"]),
+                        ("name,colour\na,red\nb,blue\n\nSource: office\n", ["name", "colour"]),
+                        ("Colours\n\nname,colour\na,red\nb,blue\n", ["name", "colour"]),
+                        ("2020,\n,\nMonth,price\nJan 2020,5\nFeb 2020,6\n", ["Month", "price"]),
+                        ("state,since\n\nOhio,never\nUtah,never\nIowa,1990\nMaine,1994\n",
+                         ["state", "since"]),
+                        ("year,deaths\n,persons\n1950,10\n1951,11\n", ["year", "deaths"])):
+        (tmp_path / "t.csv").write_text(text)
+        assert list(read_table(tmp_path / "t.csv").columns) == names, text
+
+
+def test_one_more_separator_at_the_end_of_each_line_moves_no_name(tmp_path):
+    """The dates became the names of the rows, "date" held the prices, and "price" the rooms."""
+    rows = ["2018-01-07,50.1,3", "2018-01-14,51.2,4", "2018-01-21,49.9,2"]
+    path = tmp_path / "t.csv"
+    for more in ("", ",", ",,"):
+        path.write_text("date,price,rooms\n" + "".join(f"{r}{more}\n" for r in rows))
+        df = read_table(path)
+        assert list(df.columns) == ["date", "price", "rooms"] and list(df["rooms"]) == [3, 4, 2]
+        assert list(df["date"]) == ["2018-01-07", "2018-01-14", "2018-01-21"]
+    path.write_text("price,rooms\n" + "".join(f"{r}\n" for r in rows))  # R: dates name the rows
+    frame, read_as = typed_frame(read_table(path))
+    assert list(frame["price"]) == [50.1, 51.2, 49.9] and list(frame["rooms"]) == [3, 4, 2]
+    assert read_as == {"Unnamed: 0": "date"}
+
+
 @pytest.mark.parametrize("above, names", [
     ("a,b,c,,,,,,\n", ["a", "b", "c"]),  # nine columns, six of them empty
     (",Men,,Women,,,,,\ntown,n,share,n,share,,,,\n", ["town", "n", "share", "n.1", "share.1"])])
