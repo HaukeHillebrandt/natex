@@ -71,6 +71,70 @@ def test_a_climb_of_one_town_is_told_for_that_town():
     assert "for town = Ash rises from 20" in f.sentence and "all other rows imply" in f.sentence
 
 
+def _fields(steps, months=48, units=40, size=0.3, seed=0):
+    """Papers a month in 40 fields. Those of mathematics double within ``steps`` months."""
+    rng, t = np.random.default_rng(seed), np.arange(months)
+    maths = np.arange(units) < 0.3 * units
+    y = (rng.normal(2, 0.3, units)[:, None] + 0.003 * t + rng.normal(0, 0.05, (units, months))
+         + size * maths[:, None] * np.clip((t - 29) / steps, 0, 1))
+    u, k = (x.ravel() for x in np.indices(y.shape))
+    return pd.DataFrame({
+        "month": pd.period_range("2022-01", periods=months, freq="M").strftime("%Y-%m")[k],
+        "subfield": [f"F{i:02d}" for i in u], "field": np.where(maths, "maths", "other")[u],
+        "papers": (10 ** y.ravel()).round(1)})
+
+
+def test_a_climb_of_many_units_is_told_as_one():
+    """Mathematics papers rose from June to September 2026, and the finding said "a jump in August",
+    graded strong: with many fields to compare, nobody looked at the months next to the date."""
+    df = _fields(5)
+    f = _found(df, "did", "papers", running="month", group="field = maths")
+    assert "adoption" in f.evidence
+    assert f.headline == ("A gradual rise in papers for maths between Jun 2024 and Nov 2024, "
+                          "but not for the others")
+    assert "for field = maths rises from " in f.sentence and "step by step" in f.sentence
+    assert "than all other rows imply" in f.sentence and "12 of 40 units (subfield)" in f.sentence
+    assert f.grade == "moderate" and _check(f).passed is None and _check(f).needed
+    lo, hi = f.effect.ci
+    assert lo < 0.3 < hi  # all of it, and not what the middle of the climb leaves
+    level = df[df.field == "maths"].groupby("month").papers.apply(lambda q: np.log10(q).mean())
+    for month in ("2024-06", "2024-11"):  # as the table holds them
+        assert f"{10 ** level[month]:.0f}" in f.sentence.partition(", step by step")[0]
+
+
+def test_the_figure_shows_the_months_on_the_way_of_many_units(tmp_path):
+    plt = pytest.importorskip("matplotlib.pyplot")
+    from natex.sweep.figures import lead_figure
+
+    df, axes = _fields(5), []
+    table, f = build_table(df), _found(df, "did", "papers", running="month", group="field = maths")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(plt, "close", lambda fig: axes.extend(fig.axes))
+        lead_figure(table, f, tmp_path)
+    assert "step by step" in {t.get_text() for t in axes[0].texts}
+    (a, b), x = f.evidence["climb"], table["month"].values
+    level = np.log10(df.papers[df.field == "maths"]).groupby(x[df.field == "maths"]).mean()
+    on = level[(level.index >= a) & (level.index < b)]
+    dots = np.vstack([c.get_offsets() for c in axes[0].collections])
+    assert len(on) == 4 and all(np.isclose(dots, q).all(axis=1).any() for q in on.items())
+    lines = [q.get_xdata() for q in axes[0].lines if len(q.get_xdata()) > 2]
+    assert not any(q[0] < a and q[-1] >= b for q in lines)  # none runs across the way
+
+
+def test_a_jump_of_many_units_stays_one():
+    df = _fields(1, months=36, units=100)
+    f = _found(df, "did", "papers", running="month", group="field = maths")
+    assert f.headline == "A jump in papers for maths in Jul 2024, but not for the others"
+    assert "adoption" in f.evidence and _check(f).passed and f.grade == "strong"
+
+
+def test_few_periods_leave_nothing_to_say_about_the_nearest_ones():
+    """Three years on a side: their own ups and downs cannot be told from a climb."""
+    f = _found(_fields(1, months=33), "did", "papers", running="month", group="field = maths")
+    assert "adoption" in f.evidence and f.grade == "strong"
+    assert not [c for c in f.checks if c.name.endswith("itself") and c.passed is False]
+
+
 def test_a_number_of_rows_that_climbs_is_told_with_both_ends():
     rng = np.random.default_rng(1)
     many = rng.poisson(20 + 40 * np.clip((np.arange(60) - 29) / 4, 0, 1))

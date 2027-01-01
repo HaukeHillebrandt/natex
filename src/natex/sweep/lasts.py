@@ -51,7 +51,7 @@ def gone_again(table: ColumnTable, f: Finding) -> str:
     mean = np.convolve(left, np.ones(few) / few, mode="valid")  # of ``few`` values in a row
     at = np.convolve(u[after], np.ones(few) / few, mode="valid")
     error = np.sqrt(spread * (1 / few + 1 / before.sum() + (at - mid) ** 2 / wide))
-    there = f.effect.right if "climb" in f.evidence else s.lines[1][0]  # the level right after
+    there = s.lines[1][0]  # the level right after
     lower = np.sign(size) * (np.convolve(s.y[after], np.ones(few) / few, mode="valid") - there) < 0
     over = (mean < MOST * abs(size)) & (mean + 2 * error < abs(size)) & lower
     if not over[-1]:

@@ -121,5 +121,6 @@ def tell_since(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    f"{CAUSAL} {who(g)} would otherwise have kept moving in parallel with the other "
                    f"{rows}.",
-                   evidence={"placebo": e.placebo, "adoption": e, "about": (who(g), ""),
+                   evidence={"placebo": e.placebo, "adoption": e, "values": v,
+                             "about": (who(g), ""),
                              "beside": ("groups drawn at random", "The same effect elsewhere")})

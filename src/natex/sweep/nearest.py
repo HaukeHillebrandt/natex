@@ -7,6 +7,8 @@ the nearest ones after nearer to the level after. Where they do not, in this ord
 
 a climb        the values go from one level to the other in several steps in one direction. That is
                told with its first and its last day, and is never strong
+               (also where many units are compared with many others: then the values are the average
+               gap between them, period by period)
 another date   inside the interval of the date, where the values do lie at the two levels
 fewer values   lines through a shorter stretch end where the nearest values are
 none of these  the finding is weak
@@ -79,6 +81,12 @@ def steps_of(table: ColumnTable, f: Finding, t: Test) -> Steps | None:
         lines = (level, slope), (level + f.effect.estimate, slope)
         return Steps(s.start, s.end, s.center, s.difference, s.weights, lines, whole, True,
                      rho)
+    if "adoption" in seen:  # the average gap of the units in a group
+        path = seen["adoption"].trajectories
+        gap = path["treated"] - path["counterfactual"]
+        when, gap = path["time"][np.isfinite(gap)], gap[np.isfinite(gap)]
+        lines = (0.0, 0.0), (f.effect.estimate, 0.0)
+        return Steps(when, when, when, gap, np.ones(when.size), lines, whole, True, rho)
     if "lines" not in seen:
         return None
     lines = seen["lines"]["left"], seen["lines"]["right"]
@@ -240,6 +248,17 @@ def settled(table: ColumnTable, f: Finding, again: Callable[..., Finding]) -> Fi
     return f
 
 
+def _both(f: Finding, s: Steps) -> tuple[np.ndarray, np.ndarray] | None:
+    """The averages of a group and those of all others, behind every gap between them in ``s``."""
+    if "series" in f.evidence:
+        return f.evidence["series"].treated, f.evidence["series"].control
+    if "adoption" in f.evidence:
+        path = f.evidence["adoption"].trajectories
+        known = np.isin(path["time"], s.start)
+        return path["treated"][known], path["control"][known]
+    return None
+
+
 def _holds(table: ColumnTable, g: Finding, f: Finding) -> bool:
     """Does the finding, measured in another way, still say the same, and at the right place?"""
     if not g.effect.estimate * f.effect.estimate > 0:
@@ -271,7 +290,8 @@ def _as_climb(table: ColumnTable, f: Finding, s: Steps, a: int, b: int,
             _level(v, from_), _level(v, to)) if _ends(v) is not None else apart(
             _plain(v, from_), _plain(v, to))
 
-    own, where = f.evidence["series"].treated if "series" in f.evidence else s.y, _where(r, g.test)
+    both, where = _both(f, s), _where(r, g.test)
+    own, rest = both or (s.y, s.y)
     (was, now), way_of = levels(own), "rises" if e.estimate > 0 else "falls"
     moves = f"{way_of} from {was} {_on(x)} to {now} {_on(y)}, step by step and not at one date"
     if v is None:
@@ -281,9 +301,9 @@ def _as_climb(table: ColumnTable, f: Finding, s: Steps, a: int, b: int,
     else:
         what = capitalized(_average(v, table.rows_are))
         then, behind = f"At the end it is {told.size}", "the time before implies"
-    if "series" in f.evidence:
+    if both is not None:
         what += f" for {called(table[t.group])}"
-        behind, rest = f"all other {table.rows_are} imply", f.evidence["series"].control
+        behind = f"all other {table.rows_are} imply"
         if (own[b] - own[a]) / e.estimate < 0.5:  # most of it is what the others did
             them, then_them = levels(rest)
             moves = (f"is {was} {_on(x)} and {now} {_on(y)}, while that of all other "
@@ -300,6 +320,8 @@ def _as_climb(table: ColumnTable, f: Finding, s: Steps, a: int, b: int,
         g.headline = g.headline.replace(old, new, 1)
     g.assumption = g.assumption.replace("at that moment", "during that time")
     g.evidence["climb"] = way
+    if "adoption" in f.evidence:  # with the periods on the way
+        g.evidence["whole"] = f.evidence["adoption"].trajectories
     g.test = replace(g.test, outside=t.outside)  # nothing ended again on the way
     g.checks = [c for c in g.checks if c.name != "sharp"]  # a climb is not
     g.add(Check(NEAREST[0], None, f"the change takes from {x} to {y}, step by step: it "

@@ -1231,7 +1231,13 @@ def examine(
     nothing is left of what the benefit does.
     """
     def again(t: Test, window: float | None = None) -> Finding:
-        return _by_design(part_of(table, t), t, rng, rule, treatment, window)
+        part = part_of(table, t)
+        if test.design == "did" and t.adoption is not None and (
+                (t.cutoff, t.outside) != (test.cutoff, test.outside)):
+            from natex.sweep.since import since_then
+
+            t = replace(t, adoption=since_then(part, t, rng))  # what the units show there
+        return _by_design(part, t, rng, rule, treatment, window)
 
     found = again(test)
     if test.clear and test.kind == "jump":

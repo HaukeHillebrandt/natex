@@ -645,11 +645,21 @@ def _draw_policy(plt, table, f: Finding):
         note = f"{_design(f)} · {e.n_treated} units with it for a while and {e.n_control} others"
         after &= when < end[-1]
     fig, (ax, side) = canvas(plt, f.headline, f"{note}, {e.n_periods} periods")
-    ax.plot(when, path["control"], color=MUTED, linewidth=2, label=names[0])
-    ax.plot(when, path["counterfactual"], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
-            label=names[1])
-    ax.plot(when, path["treated"], color=SIDES[1], linewidth=2.4, label=names[2])
+    way = f.evidence.get("climb")
+    apart = [~after, after] if way else [np.ones(when.size, dtype=bool)]  # no line over the way
+    for m, label in zip(apart, (names, (None,) * 3), strict=False):
+        ax.plot(when[m], path["control"][m], color=MUTED, linewidth=2, label=label[0])
+        ax.plot(when[m], path["counterfactual"][m], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
+                label=label[1])
+        ax.plot(when[m], path["treated"][m], color=SIDES[1], linewidth=2.4, label=label[2])
     dots(ax, when, path["treated"], SIDES[1], 26)
+    if way:
+        whole = f.evidence["whole"]
+        on = (whole["time"] >= way[0]) & (whole["time"] < way[1])
+        for of, color in (("control", MUTED), ("treated", SIDES[1])):  # in no line, so open
+            ax.scatter(whole["time"][on], whole[of][on], s=24, color="white", edgecolors=color,
+                       linewidths=1.6, zorder=5)
+        not_used(ax, None, way=way)
     ax.fill_between(when, path["counterfactual"], path["treated"], where=after, color=SIDES[1],
                     alpha=0.12, linewidth=0)
     if often:  # where most of these units have it
@@ -664,7 +674,8 @@ def _draw_policy(plt, table, f: Finding):
         state = "suspended" if p.transform == "ended" else "in force"
         above_the_plot(ax, (first + end[-1]) / 2 - half, f"{p.level or p.key} {state}")
     else:
-        cut_line(ax, first - half, f"{event}, {r.show(first)}" if event else r.show(first))
+        cut_line(ax, first - (0.0 if way else half),
+                 f"{event}, {r.show(first)}" if event else r.show(first))
     ax.grid(True, axis="y")
     ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
               labelcolor=INK)
