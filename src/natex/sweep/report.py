@@ -21,7 +21,16 @@ import numpy as np
 from natex.report.page import write_page
 from natex.sweep.corners import Made
 from natex.sweep.figures import lead_figure, support_figure
-from natex.sweep.findings import FILLED, GRADES, NONE, RULE, SEARCHED, Finding, refuted
+from natex.sweep.findings import (
+    FILLED,
+    GRADES,
+    NEAREST,
+    NONE,
+    RULE,
+    SEARCHED,
+    Finding,
+    refuted,
+)
 from natex.sweep.per_unit import turning
 from natex.sweep.refusals import NOTHING
 from natex.sweep.runner import SweepResult
@@ -33,6 +42,10 @@ MISSING = {  # what a strong finding needs, when it is not there
     FILLED: "the table may have been filled in differently from then on",
     RULE: "nothing says why it should happen there",
     SEARCHED: "it may be luck among so many questions"}
+OPEN = {  # the same, where an answer is only missing and not no
+    "placebo groups": "there are too few other groups to rule out luck",
+    NEAREST[0]: "it takes several steps, so no single date points to one cause",
+    "sharp": "a gradual change would look much the same"}
 CAUSAL_NOTE = ("“Strong” means that the break is real, abrupt and not explained by the usual "
                "artefacts. Whether it is causal rests on the assumption at the end of each "
                "paragraph, which no test can prove.")
@@ -104,6 +117,8 @@ def _why_not_strong(f: Finding) -> str:
     missing = {c.name for c in f.checks if c.needed and not c.passed}
     why = [f"the check{'s' if len(failed) > 1 else ''} {all_of(failed)} failed"] if failed else []
     why += [words for name, words in MISSING.items() if name in missing]
+    why += [OPEN.get(c.name, c.detail) for c in f.checks if c.needed and c.passed is None and
+            c.name not in MISSING]
     if not f.comparison:
         why.append("there is no comparison group")
     if not any(c.passed for c in f.checks if c.name.startswith(("placebo", "held-out"))):

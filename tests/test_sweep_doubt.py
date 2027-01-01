@@ -40,7 +40,11 @@ def test_a_single_series_says_that_nothing_is_there_to_compare_with(births, tmp_
 @pytest.mark.parametrize("check, reason", [
     (Check("sharp", False, ""), "the check “sharp” failed; there is no comparison group ("),
     (Check("known rule", None, "", needed=True), "nothing says why it should happen there; "),
-    (Check("clear after the search", None, "", needed=True), "it may be luck among so many ")])
+    (Check("clear after the search", None, "", needed=True), "it may be luck among so many "),
+    (Check("placebo groups", None, "", needed=True), "there are too few other groups to rule out "),
+    (Check("at the date itself", None, "", needed=True), "it takes several steps, so no single "),
+    (Check("back after each end", None, "no unit was seen again", needed=True),
+     "no unit was seen again; ")])
 def test_the_verdict_names_what_is_missing(births, tmp_path, check, reason):
     told = _page(births, tmp_path, check)
     assert told["verdict"].startswith(f"Moderate evidence: {reason}")

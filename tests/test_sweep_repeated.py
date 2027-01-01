@@ -31,6 +31,13 @@ def test_what_comes_out_the_same_may_still_have_been_measured(y, at, top):
     assert readings(np.array(y, float), top, at) is None
 
 
+@pytest.mark.parametrize("unit", [1, 0.5, 2, 2.5, 0.25])
+def test_a_scale_of_halves_or_quarters_is_as_rough_as_one_of_whole_numbers(unit):
+    """The same ratings in points, half points and quarter points, measured anew every time."""
+    y = np.array([7, 7, 7, 8, 7, 7, 7, 7, 7, 13, 13, 12, 13, 13, 13, 13, 13, 13], float)
+    assert readings(y * unit, None, 9) is None
+
+
 def _quarters(**columns) -> pd.DataFrame:
     n = len(next(iter(columns.values())))
     days = pd.date_range("2018-01-01", periods=n, freq="QS").strftime("%Y-%m-%d")
@@ -47,6 +54,36 @@ def test_a_step_between_repeated_numbers_is_weak(robots, words):
     assert r.found and {f.grade for f in r.found} == {"weak"}
     said = [c for f in r.found for c in f.checks if c.name == CARRIED and not c.passed]
     assert any(words in c.detail for c in said), said
+
+
+@pytest.mark.parametrize("name", ["strength", "log10 strength"])
+def test_a_table_of_logarithms_is_rounded_as_it_is_printed(name):
+    """Measured every quarter and rounded to a tenth: what the column is called changes nothing."""
+    y = [6.1, 6.1, 6.1, 6.2, 6.1, 6.1, 6.1, 6.1, 6.1, 7.3, 7.3, 7.2, 7.3, 7.3, 7.3, 7.3, 7.3, 7.3]
+    r = sweep(_quarters(**{name: y}), rng=np.random.default_rng(0), replicas=199)
+    assert r.found[0].grade == "moderate"
+    assert CARRIED not in {c.name for c in r.found[0].checks}
+
+
+@pytest.mark.parametrize("days, weak", [("regular", True), ("random", False)])
+def test_what_appears_one_by_one_carries_nothing_on(days, weak):
+    """60 products, each with a price of its own. A law caps the price of the later ones."""
+    g, n = np.random.default_rng(0), 60
+    day = np.arange(n) * 30 if days == "regular" else np.sort(g.choice(n * 30, n, replace=False))
+    price = np.where(day >= 900, 35, g.choice([49, 59, 69, 79, 99], n, p=[.1, .1, .6, .1, .1]))
+    df = pd.DataFrame({"launched": pd.Timestamp("2015-01-01") + pd.to_timedelta(day, "D"),
+                       "price": price})
+    r = sweep(df, rng=g, replicas=199)
+    assert r.found[0].headline.startswith("A drop in price")
+    assert (r.found[0].grade == "weak") is weak
+
+
+def test_one_period_cannot_show_the_same_number_twice():
+    price = [41.5] * 4 + [43.0] * 3 + [44.5] * 2 + [45.0] * 3 + [99.5] + [45.0] * 4 + [46.5] * 7
+    r = sweep(_quarters(price=price), rng=np.random.default_rng(0), replicas=199)
+    said = [c.detail for f in r.found for c in f.checks if c.name == CARRIED]
+    assert said and all("in 1 periods" not in s for s in said)
+    assert any("at that time there is one number only, 99.5" in s for s in said), said
 
 
 def test_a_number_that_is_looked_up_often_enough_keeps_its_grade():

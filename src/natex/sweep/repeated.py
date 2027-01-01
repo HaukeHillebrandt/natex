@@ -25,11 +25,22 @@ from natex.sweep.breaks import LAST
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import _step
 from natex.sweep.designs import SPELL
-from natex.sweep.findings import Check, Finding, logs_of
+from natex.sweep.findings import Check, Finding
 from natex.words import format_number
 
 CARRIED = "measured again"
 BY_CHANCE = 0.001  # how often as many values that are measured anew would come out the same
+ROUGHER = (125, 25, 5, 2)  # eighths, quarters, halves and fifths: steps that are no power of ten
+
+
+def _rounded_to(y: np.ndarray) -> float:
+    """The step of a scale: one tenth, or one half if so many different values are halves that it
+    is no accident."""
+    step = _step(y)
+    if step == 0:
+        return step
+    n = np.unique(np.round(y[y != 0] / step))
+    return step * next((k for k in ROUGHER if k ** -float(n.size) <= 0.01 and not (n % k).any()), 1)
 
 
 def readings(y: np.ndarray, top: float | None = None, at: int | None = None) -> np.ndarray | None:
@@ -46,7 +57,7 @@ def readings(y: np.ndarray, top: float | None = None, at: int | None = None) -> 
     usual = np.median(moves) if moves.size else np.ptp(y)
     if 2 * again <= n or usual == 0:
         return None
-    unit = _step(y)
+    unit = _rounded_to(y)
     chance = unit / usual
     if unit >= 1 and y.min() >= 0:  # two counts that are both about 9 are equal in 1 of 11 cases
         chance = max(chance, float(ive(0, 2 * y[1:][asked]).mean()))
@@ -56,12 +67,11 @@ def readings(y: np.ndarray, top: float | None = None, at: int | None = None) -> 
 
 
 def _in_the_table(v: Variable, y: np.ndarray) -> np.ndarray:
-    """Values as they are printed: dollars and not their logarithm, and the two numbers that a
-    yes/no column stands for."""
+    """Values as they are printed: dollars, unless the table itself holds their logarithm, and the
+    two numbers that a yes/no column stands for."""
     for no, yes in v.pairs.values():
         return no + y * (yes - no)
-    base = logs_of(v)
-    return y if base is None else np.array([float(f"{x:.9g}") for x in base**y])
+    return y if v.transform != "log10" else np.array([float(f"{x:.9g}") for x in 10**y])
 
 
 def _different(period: np.ndarray, y: np.ndarray, unit: np.ndarray, side: np.ndarray) -> int:
@@ -78,12 +88,17 @@ def _different(period: np.ndarray, y: np.ndarray, unit: np.ndarray, side: np.nda
 def counted_once(table: ColumnTable, f: Finding) -> Check | None:
     """Where the numbers of a series are carried on: are there enough of them on both sides of the
     date, or within and beside the time that was different? (A whole number that seldom moves in a
-    series of 30 periods or more is a matter of :mod:`natex.sweep.stocks`.)"""
+    series of 30 periods or more is a matter of :mod:`natex.sweep.stocks`.) Things that appear on
+    any day, such as products, have a number each: none of them is carried on."""
     t = f.test
     if t.design not in ("its", "did") or t.kind not in ("jump", SPELL) or t.target not in table:
         return None
     v, (x, each, unit) = table[t.target], _rows(table, t, units=True)
     when, row = np.unique(x, return_inverse=True)
+    gaps = np.diff(when)
+    regular = gaps.size > 0 and (np.abs(gaps / np.median(gaps) - 1) < 0.2).mean() >= 0.75
+    if table.panel is None and not regular:
+        return None
     y = _in_the_table(v, np.bincount(row, each) / np.bincount(row))
     at = int(np.searchsorted(when, t.cutoff - 1e-9))
     top = 1.0 if v.kind == "binary" and not v.pairs else v.top  # a share of the rows
@@ -102,12 +117,13 @@ def counted_once(table: ColumnTable, f: Finding) -> Check | None:
     counts = [_different(row, _in_the_table(v, each), unit, side) for side, _, _ in sides]
     for (side, few, where), n in zip(sides, counts):
         if n < few:
-            what = (f"one and the same number, {format_number(float(y[side][0]))}, stands"
-                    if n == 1 else f"only {n} different numbers stand")
+            number, k = format_number(float(y[side][0])), int(side.sum())
+            what = (f"there is one number only, {number}" if k == 1 else
+                    f"one and the same number, {number}, stands in {k} periods" if n == 1 else
+                    f"only {n} different numbers stand in {k} periods")
             return Check(CARRIED, False, (
-                f"{where} {what} in {int(side.sum())} periods: most numbers of this series are "
-                "carried on from one period to the next, or set, and each of them counts once"),
-                decisive=True)
+                f"{where} {what}: most numbers of this series are carried on from one period to "
+                "the next, or set, and each of them counts once"), decisive=True)
     return Check(CARRIED, True, (
         "most numbers of this series are carried on from one period to the next, but there are "
         f"{counts[0]} of them {sides[0][2]} and {counts[1]} {sides[1][2]}"))
