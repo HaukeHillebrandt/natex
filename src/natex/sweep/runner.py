@@ -58,11 +58,13 @@ from natex.sweep.again import (
     Known,
     back_after_all,
     beyond,
+    both_or_none,
     clearest,
     ended_again,
     hide_each_other,
     in_stretches,
     look_again,
+    only_ended,
     other_groups,
     place_of,
     rows_of,
@@ -70,8 +72,10 @@ from natex.sweep.again import (
     strays,
     takes_nothing,
     two_in_one,
+    without_odd_ones,
     without_odd_periods,
 )
+from natex.sweep.agree import second_column
 from natex.sweep.amounts import amount_or_switch
 from natex.sweep.breaks import AT_AN_END, SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, WrongName, build_table
@@ -124,6 +128,7 @@ from natex.sweep.did import apart, came_back, group_series, movers
 from natex.sweep.exposed import amount_or_group
 from natex.sweep.exposure import can_be_amount, not_followed
 from natex.sweep.findings import (
+    CLEAR,
     CURVED,
     FILLED_IN,
     GRADES,
@@ -148,6 +153,7 @@ from natex.sweep.findings import (
     policy_words,
     switch_words,
     switches,
+    twice_at_one_place,
     while_words,
 )
 from natex.sweep.listed import who_is_listed
@@ -159,6 +165,7 @@ from natex.sweep.refusals import (
     INSTEAD,
     NEEDS,
     NO_ANSWER,
+    NOT_CLEAR,
     NOTHING,
     READ_AS,
     explained,
@@ -168,6 +175,7 @@ from natex.sweep.refusals import (
     no_steps,
     no_answers,
     not_asked,
+    nothing_clear,
     nothing_to_test,
     unanswered,
     unasked_groups,
@@ -250,8 +258,10 @@ class SweepResult:
     @property
     def remarks(self) -> list[str]:
         """The notes that whoever asked has to read: how a named date was understood, what was
-        asked in another way than named, and what these data cannot answer."""
-        return [n for n in self.notes if n.startswith((READ_AS, INSTEAD, NO_ANSWER, NOTHING))]
+        asked in another way than named, where nothing is clear, and what these data cannot
+        answer."""
+        return [n for n in self.notes if n.startswith((
+            READ_AS, INSTEAD, NOT_CLEAR, NO_ANSWER, NOTHING))]
 
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``. Places are in the units of the table there,
@@ -423,7 +433,7 @@ def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
     for f in set(names.tolist()):
         m = names == f
         q[m] = benjamini_hochberg(p[m], designs[m])
-    return [replace(t, q_value=float(v), level=level) for t, v in zip(tests, q)]
+    return both_or_none([replace(t, q_value=float(v), level=level) for t, v in zip(tests, q)])
 
 
 def _asked_again(tests: list[Test], searched: list[Test], level: float) -> list[Test]:
@@ -434,7 +444,7 @@ def _asked_again(tests: list[Test], searched: list[Test], level: float) -> list[
     not pay for a look at all other dates. It is never surer than it was at first."""
     found: dict[tuple, list[Test]] = {}
     for t in searched:
-        if t.clear and rows_of(t) == (None, ()):
+        if t.clear and t.between is None:
             found.setdefault((series_of(t), t.kind), []).append(t)
 
     def first(t: Test) -> float:
@@ -1591,7 +1601,9 @@ def sweep(
     signs = _with_q(_run(table, [j for j in plan(table, at=natural, **limits)
                                  if j.design != "corner"], rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
-    searched = _with_q(_run(table, jobs, rng, replicas, workers),
+    searched = _with_q(without_odd_ones(
+        _run(table, jobs, rng, replicas, workers),
+        lambda some: _ask(table, some, rng, replicas, workers)),
                        lambda t: t.design if t.design in (*LAWS, "trial", "corner") else
                        "search" if t.design != "feast" else f"feast, {t.target in table}", level)
     searched = back_after_all(searched)
@@ -1712,7 +1724,7 @@ def sweep(
         e.given = e.given or day_named(e.lead, named)
     changes = [*given, *hits]
     ended = {series_of(o) for o in changes if o.kind == SPELL} | odd.keys()
-    shadows = [t for t in clear if rows_of(t) == (None, ()) and t.design in AGAIN and not any(
+    shadows = [t for t in clear if t.between is None and t.design in AGAIN and not any(
         series_of(t) == series_of(o) and _same_place(t, o) for o in changes)]
     over = [t for t in shadows if t.kind != SPELL and series_of(t) in ended]
     shadows = [t for t in shadows if t.kind == SPELL or series_of(t) not in ended]
@@ -1814,12 +1826,18 @@ def sweep(
         notes.append(f"{_count(told, 'break was', 'breaks were')} found in one group of rows, "
                      "but all rows show it: told as a break of all rows")
     events += quiet
+    if fdr < 1:
+        notes += nothing_clear(
+            table, named, {(e.lead.running, e.given) for e in events if e.given}, targets)
     behind = [(e, len(e.hides)) for e in events]
     findings = _examine_events(
         table, rel, events, [*ruled, *named, *signs, *linked],
         [t for t in (*searched, *further) if t.clear and not table.cells  # nobody looks up a cell
          and _nobody_knows(table, t)], rng, workers,
         max_findings, notes, targets)
+    ends, more = only_ended([f.test for f in findings], [
+        f.test for f in findings if f.grade != "weak"], [e.members for e in events], of_series, ask)
+    findings, further = [f for f in findings if id(f.test) not in ends], further + more
     if shadowed := shadowed - sum(n for e, n in behind if not e.hides):  # it is no finding itself
         notes.append(_seen_otherwise(table, events, shadowed))
     members = {v.key: v.members for v in (*table.variables, *table.combined) if v.members}
@@ -2045,13 +2063,21 @@ def _examine_events(
         if t.clear and (id(e), t.kind) not in noted:
             noted[id(e), t.kind] = _notes_there(table, t, g)
     turns = rng.spawn(len(picks))  # not ``own``: other processes may have used those
+    agreed: dict[int, tuple[str, str, float] | None] = {}  # event -> what cannot both be luck
     for (e, t), g, result in zip(picks, turns, _map(table, tasks, workers)):
         if isinstance(result, str):
             whose = f" for {called(table[t.group])}" if t.design in ("did", "within") else ""
             notes.append(f"could not check {_listed(table, t.target)}{whose} along {t.running}: "
                          f"{result}")
         else:
-            why, lucky = _why_there(table, rel, e, t.kind == "pile"), after_search(t)
+            why = _why_there(table, rel, e, t.kind == "pile")
+            lucky = after_search(t, why is not None or bool(e.given or e.rule))
+            if lucky.passed is None and lucky.decisive:
+                if id(e) not in agreed:
+                    agreed[id(e)] = second_column(
+                        table, e.members, lambda other, o: _ask_at(other, o, g, 499),
+                        len({v.source for v in table.variables}) - 2, CLEAR)
+                lucky = twice_at_one_place(t, agreed[id(e)]) or lucky
             rule = known_rule(why)
             if t.kind == "pile" and why is None:  # round values are chosen for many reasons
                 lucky = lucky if lucky.passed else replace(lucky, passed=False)

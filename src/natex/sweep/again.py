@@ -46,6 +46,7 @@ from natex.sweep.spell_events import same_spell
 from natex.sweep.spells import SPELL
 
 AGAIN = ("rd", "within", "its", "did", "density", "arrivals")  # searched along one axis
+ODD_ONES = 4  # so many unusual stretches of a few periods are left out to see what lasts
 ROUNDS = 5  # so often the search goes on between the breaks it has found
 CLEARER = 6.0  # BIC points (20 times as likely) by which another place or shape must win
 MOST_SPELLS = 4  # of one series that hide each other; what happens more often is no event
@@ -53,6 +54,7 @@ PERHAPS = 0.3  # p-value up to which one that is not clear may still be two that
 APART = 3.5  # periods: two breaks that are nearer are not looked for, as no line fits in between
 Stretch = tuple[float, float]
 Rows = tuple[Stretch | None, tuple[Stretch, ...]]  # which count: ``between`` and ``outside``
+Ask = Callable[[list[Job]], list[list[Test]]]  # the answers to every job, and which are clear
 
 
 def series_of(t: Test) -> tuple:
@@ -78,6 +80,19 @@ def companions(a: Test, b: Test) -> bool:
     return a.kind == b.kind and beyond(a, b) and beyond(b, a)
 
 
+def both_or_none(tests: Sequence[Test]) -> list[Test]:
+    """Two breaks that were found together count together. If the smaller one may be luck, nothing
+    happened there, and the larger one is told by the single break, which has all rows."""
+    of: dict[tuple, list[Test]] = {}
+    for t in tests:
+        if t.between is not None:
+            of.setdefault((t.design, series_of(t), t.kind, t.outside, t.gain), []).append(t)
+    doubt = {id(t): o for some in of.values() for t in some for o in some
+             if companions(t, o) and t.clear and not o.clear}
+    return [t if id(t) not in doubt else replace(
+        t, p_value=doubt[id(t)].p_value, q_value=doubt[id(t)].q_value) for t in tests]
+
+
 # ---------------------------------------------------------------------------------------
 # which story a series tells
 # ---------------------------------------------------------------------------------------
@@ -99,8 +114,8 @@ def best_story(hits: list[Test]) -> list[Test]:
     spell = max((t for t in hits if t.kind == SPELL), key=lambda t: t.gain, default=None)
     if spell is None or len(lasting) > 1 and lasting[0].gain > spell.gain + CLEARER:
         return lasting
-    return [t for t in hits if t is spell or t.kind == SPELL and (spell.cutoff, spell.end) in
-            t.outside]  # the others hid it, and it hid them
+    return [t for t in hits if t is spell or (spell.cutoff, spell.end) in t.outside and (
+        t.kind == SPELL or any(t is o for o in lasting))]  # the others hid it, and it hid them
 
 
 def _by_series(tests: Iterable[Test]) -> dict[tuple, list[Test]]:
@@ -172,24 +187,76 @@ def back_after_all(tests: Sequence[Test]) -> list[Test]:
     return out
 
 
-def _odd(o: Test, lasting: float) -> bool:
-    """Do a few periods stand out by so much that they describe their series better by far than
-    what is ``lasting``, though nobody can say that they are an event? Where only the averages are
-    known, one odd month may be noise. A longer stretch has two ends that are looked for as such."""
+def _stands_out(o: Test, lasting: float) -> bool:
+    """Do a few periods describe their series better by far than what is ``lasting``? A longer
+    stretch has two ends that are looked for as such."""
     few = o.end - o.cutoff < APART * (o.gap[1] - o.gap[0])
-    return o.kind == SPELL and not o.clear and few and o.gain > lasting + CLEARER
+    return o.kind == SPELL and few and o.gain > lasting + CLEARER
+
+
+def _odd(o: Test, lasting: float) -> bool:
+    """And can nobody say that they are an event? Where only the averages are known, one odd month
+    may be noise."""
+    return not o.clear and _stands_out(o, lasting)
 
 
 def strays(clear: Iterable[Test], spells: Iterable[Test]) -> dict[tuple, Test]:
     """The ``_odd`` periods of every series in which something is clear. They say nothing about
-    what lasts, and must not make it look larger."""
-    best = {key: max(t.gain for t in mine) for key, mine in _by_series(clear).items()}
+    what lasts, and must not make it look larger. Some have been left out already."""
+    known = _by_series(clear)
+    best = {key: max(t.gain for t in mine) for key, mine in known.items()}
     out: dict[tuple, Test] = {}
     for o in spells:
         key = series_of(o)
-        if _odd(o, best.get(key, np.inf)) and not (key in out and out[key].gain >= o.gain):
+        if _odd(o, best.get(key, np.inf)) and not (key in out and out[key].gain >= o.gain) and not (
+                any((o.cutoff, o.end) in t.outside for t in known[key])):
             out[key] = o
     return out
+
+
+def without_odd_ones(tests: Sequence[Test], ask: Ask) -> list[Test]:
+    """The ``tests`` of a first search, where a series with a period far beyond all others is asked
+    once more what lasts in it without that one, and without the next one that shows up then.
+
+    A month with thirty times as many entries as usual makes everything else look small, and a level
+    that is four times as high from then on is not seen. It says nothing about what lasts, whatever
+    it is. Of the two answers the clearer one counts, and it pays for both of them. Where a clear
+    change that ended again is the better answer, nothing lasts (``hide_each_other``)."""
+    def best(some: Iterable[Test]) -> float:
+        return min((t.p_value for t in some if np.isfinite(t.p_value)), default=np.inf)
+
+    first: dict[tuple, list[Test]] = {}
+    last: dict[tuple, list[Test]] = {}
+    left: dict[tuple, Rows] = {}
+    still: dict[tuple, Test] = {}
+    ended: dict[tuple, bool] = {}
+    for key, mine in _by_series(t for t in tests if t.design in AGAIN).items():
+        first[key], o = _what_lasts(mine)
+        if o is not None:
+            still[key] = o
+    for _ in range(ODD_ONES):
+        for key, o in still.items():
+            left[key] = (None, tuple(sorted({*left.get(key, (None, ()))[1], (o.cutoff, o.end)})))
+        answers = ask([_about(o, left[key]) for key, o in still.items()]) if still else []
+        for key, found in zip(list(still), answers):
+            last[key], o = _what_lasts(found)
+            still = {k: v for k, v in still.items() if k != key} | ({} if o is None else {key: o})
+            brief = next((t for t in found if t.kind == SPELL and t.p_value <= LEVEL), None)
+            ended[key] = brief is not None and brief in best_story([*last[key], brief])
+    instead: dict[int, list[Test]] = {}
+    for key, found in last.items():
+        found = [replace(t, p_value=min(1.0, 2 * t.p_value), p_sharp=min(1.0, 2 * t.p_sharp))
+                 for t in found]
+        if first[key] and best(found) < best(first[key]) and not ended[key]:
+            instead |= {id(t): [] for t in first[key]} | {id(first[key][0]): found}
+    return [o for t in tests for o in instead.get(id(t), [t])]
+
+
+def _what_lasts(mine: Sequence[Test]) -> tuple[list[Test], Test | None]:
+    """The answers about lasting changes of one series, and the few periods that stand out more."""
+    lasting = [t for t in mine if t.kind != SPELL]
+    gain = max((t.gain for t in lasting if np.isfinite(t.gain)), default=np.inf)
+    return lasting, next((t for t in mine if _stands_out(t, gain)), None)
 
 
 # ---------------------------------------------------------------------------------------
@@ -250,15 +317,25 @@ class Known:
     def rows_for(self, t: Test) -> Rows:
         """Which rows count for this change, or for one at the same place. What was left out for a
         place that is known in advance stays so."""
-        part, out = self.rows(t.cutoff, t.end if t.kind == SPELL else None)
+        part, out = self.rows(t.cutoff, t.end if t.kind == SPELL else None, t.label is not None)
         return part, out if t.label is None else tuple(sorted({*out, *t.outside}))
 
-    def rows(self, first: float, end: float | None = None) -> Rows:
+    def rows(self, first: float, end: float | None = None, fixed: bool = False) -> Rows:
         """Which rows count for a break at ``first``, or for a change from there up to ``end``.
-        What shares its time with that is a part of it, unless it lies in the middle."""
+        What shares its time with that is a part of it, unless it lies in the middle.
+
+        A place that was ``fixed`` in advance may be the day on which a long temporary change was
+        over, or lie within it. Its level is then what came right before, and no time to leave out:
+        whether anything changes there is asked from the beginning of that change on."""
         part = neighbours(first, self.breaks, end)
-        return part, tuple((a, b) for a, b in self._left_out(part) if end is None or b <= first or
-                           a >= end or first < a and b < end)
+        long = [s for s in self.spells if fixed and end is None and _within(first, s)]
+        if long:
+            a, b = part or EVERYWHERE
+            part = (max([a, *(s.cutoff for s in long)]),
+                    min([b, *(s.end for s in long if first < s.end - _step(s) / 2)]))
+        mine = {(s.cutoff, s.end) for s in long}
+        return part, tuple((a, b) for a, b in self._left_out(part) if (a, b) not in mine and (
+            end is None or b <= first or a >= end or first < a and b < end))
 
     def questions(self) -> list[Rows]:
         """The rows in which something else may show, now that all of this is known."""
@@ -290,6 +367,47 @@ class Known:
         return bool(story)
 
 
+def _step(t: Test) -> float:
+    """How far apart the periods are where this change begins."""
+    return t.gap[1] - t.gap[0]
+
+
+def _within(c: float, s: Test) -> bool:
+    """Does ``c`` lie in the time of this temporary change, or right at its end, so that there is a
+    level of its own before it?"""
+    step = _step(s)
+    return s.end - s.cutoff >= APART * step and s.cutoff + step <= c < s.end + step
+
+
+def only_ended(tests: Sequence[Test], told: Iterable[Test], events: Iterable[Sequence[Test]],
+               known: dict[tuple, Known], ask: Ask) -> tuple[set[int], list[Test]]:
+    """Which of the ``tests`` (by id) are no more than the last day of a change that is ``told`` as
+    one that ended again, and all answers on the way there.
+
+    Somebody may have named that day, or a rule ends then. What came right before it is a level of
+    its own, so a drop from there is clear (``Known.rows``). It is a second story only if the level
+    is then another one than before all of it. ``events``: the tests that make up each event."""
+    brief = [t for t in told if t.kind == SPELL]
+
+    def over(t: Test) -> bool:
+        return t.kind != SPELL and t.between is not None and any(
+            t.between[0] == s.cutoff and abs(t.cutoff - s.end) < 0.5 * _step(s)
+            for s in known.get(series_of(t), Known()).spells
+            if any((o.running, o.group) == (s.running, s.group) and same_spell(o, s)
+                   for o in brief))
+
+    def of_event(t: Test) -> list[Test]:
+        mine = next((e for e in events if any((series_of(o), o.kind, o.cutoff) == (
+            series_of(t), t.kind, t.cutoff) for o in e)), ())
+        return [o for o in mine if o.kind != SPELL] or [t]
+
+    ends = {id(t): of_event(t) for t in tests if over(t)}
+    ends = {i: mine for i, mine in ends.items() if all(map(over, mine))}
+    asked = [(i, t, known[series_of(t)].rows(t.cutoff)) for i, mine in ends.items() for t in mine]
+    answers = _asked_there([q[1:] for q in asked], ask)
+    return ends.keys() - {i for (i, *_), a in zip(asked, answers) if a.p_value <= LEVEL}, answers
+
+
 def _back_between(a: Test, b: Test) -> bool:
     """Was the series back between two temporary changes for as long as the shorter one?"""
     between = max(a.cutoff, b.cutoff) - min(a.end, b.end)  # negative where they overlap
@@ -310,7 +428,8 @@ def in_stretches(job: Job, known: dict[tuple, Known]) -> list[Job]:
     parts: dict[Rows, list[str]] = {}
     for k in job.targets:
         mine = known.get((job.running, job.group, k, None))
-        parts.setdefault((None, ()) if mine is None else mine.rows(job.at, job.end), []).append(k)
+        parts.setdefault((None, ()) if mine is None else mine.rows(job.at, job.end, True),
+                         []).append(k)
     return [replace(job, targets=tuple(keys), between=part, outside=out)
             for (part, out), keys in parts.items()]
 
@@ -318,9 +437,6 @@ def in_stretches(job: Job, known: dict[tuple, Known]) -> list[Job]:
 # ---------------------------------------------------------------------------------------
 # asking again
 # ---------------------------------------------------------------------------------------
-
-
-Ask = Callable[[list[Job]], list[list[Test]]]  # the answers to every job, and which are clear
 
 
 def _about(t: Test, rows: Rows, **more) -> Job:
@@ -367,8 +483,9 @@ def takes_nothing(questions: Iterable[Sequence[Test]], ask: Ask) -> tuple[set[in
 
 def without_odd_periods(tests: Sequence[Test], spells: Iterable[Test], ask: Ask) -> list[Test]:
     """``tests`` at a place that another column has shown, asked once more where the series has an
-    ``_odd`` period of its own. That says nothing about what it does there."""
-    odd = strays([t for t in tests if t.clear and t.kind != SPELL], spells)
+    ``_odd`` period of its own. That says nothing about what it does there, and next to it nothing
+    else may be clear."""
+    odd = strays([t for t in tests if t.kind != SPELL and np.isfinite(t.gain)], spells)
     some = [(i, (t, (t.between, tuple(sorted({*t.outside, (o.cutoff, o.end)})))))
             for i, t in enumerate(tests) if t.kind != SPELL
             for o in [odd.get(series_of(t))] if o is not None and rows_of(t) == rows_of(o)]

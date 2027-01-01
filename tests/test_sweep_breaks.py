@@ -13,9 +13,20 @@ from natex.sweep.breaks import (
     BreakScanner,
     bin_series,
     refine_jump,
+    row_scanner,
     scan_breaks,
     tail_p_value,
 )
+
+
+@pytest.mark.parametrize("n", [100, 250, 360, 361, 600, 1000])
+def test_all_positions_of_a_long_series_hold_as_many_periods(n):
+    """One of 120 positions held two months of a series of twenty years and the next one three."""
+    x = np.arange(n, dtype=float)
+    _, b = row_scanner(x, serial=True)
+    assert np.ptp(b.count) <= 1 and b.count.min() == 1 + (n > 360) + (n > 720)
+    _, b = row_scanner(np.repeat(x, 2), serial=True)  # two rows per period are no series
+    assert b.count.size <= 120
 
 
 def _jump(n=600, size=1.2, c=0.6, seed=0):

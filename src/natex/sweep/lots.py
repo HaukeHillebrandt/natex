@@ -43,6 +43,7 @@ APART = 3  # days between rows that may still belong to one event: a launch take
 WEEK, MONTH = 7, 28  # days that a period needs so that single days, or a few of them, can be seen
 VAGUE = 0.12  # share of the rows on the first day of the months (the 15th, the last one) from which
 # on that day stands for "some day of this month"
+LISTED = 2.5  # times as many such days in one month of every year as in others: days of a list
 LEAST = 20  # rows
 FROM = 1.25  # below that it is chance
 CROWDED = 1 / 3  # share of the days of a period that have rows: beyond, two events often share one
@@ -124,6 +125,7 @@ def rows_per_event(r: Variable, x: np.ndarray, edges: np.ndarray) -> float:
     chance = np.bincount(weekday, count + 1 / count.size)[weekday]
     for vague in (date == begins, date == begins + 14, date == next_ - 1):
         if count[vague].sum() > VAGUE * day.size:
+            vague &= ~_of_a_list(month, count, vague)
             count[vague], chance[vague] = 0.0, 0.0
     if count.sum() < LEAST:
         return 1.0
@@ -140,6 +142,22 @@ def rows_per_event(r: Variable, x: np.ndarray, edges: np.ndarray) -> float:
         most = max(most, more) if lag in (0, APART) else most
     each = 1 + most / rows.sum()
     return float(each) if each >= FROM else 1.0
+
+
+def _of_a_list(month: np.ndarray, count: np.ndarray, vague: np.ndarray) -> np.ndarray:
+    """Which days are those of a list that comes out at the same time of every year, as the 500
+    fastest computers do in June and in November? Everything new in it has one date then.
+
+    A first of June that stands for some day in June is as common as one of May, next to all other
+    days of these months. The first of January stands for some day of the year, and so does the last
+    of December."""
+    of, year = month.astype(int) % 12, month.astype("datetime64[Y]").astype(int)
+    here, others = (np.bincount(of[side], count[side], 12) for side in (vague, ~vague))
+    share, usual = here / here.sum(), (others + 1) / (others.sum() + 12)
+    years = np.array([np.unique(year[vague & (of == m) & (count > 0)]).size for m in range(12)])
+    listed = (share > LISTED * np.maximum(usual, 1 / 12)) & (years >= 3)
+    listed[[0, 11]] = False
+    return vague & listed[of]
 
 
 def alike(day: np.ndarray, part: np.ndarray, lot: np.ndarray, y: np.ndarray) -> tuple[float, float]:

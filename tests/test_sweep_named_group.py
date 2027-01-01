@@ -114,4 +114,5 @@ def test_a_design_for_all_rows_is_asked_of_the_named_group(df, design, own, plac
     group = "region = North" if design == "rd" else "east"
     for more in ({}, {"at": [place], "search": False}):
         r = sweep(df, designs=[design], groups=[group], **more, **ASK)
-        assert own in set(r.tests.design) and not len(_others(r, group)) and not r.remarks
+        assert own in set(r.tests.design) and not len(_others(r, group))
+        assert not [n for n in r.remarks if not n.startswith("nothing clear at year = 2007: ")]

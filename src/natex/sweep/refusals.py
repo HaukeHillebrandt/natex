@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import shlex
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from difflib import get_close_matches
 
@@ -55,10 +55,13 @@ from natex.sweep.since import FEWEST_PERIODS
 from natex.sweep.spells import SPELL, during
 from natex.sweep.subset import FEWEST_UNITS
 from natex.sweep.trial import ARM
-from natex.words import any_of, one_of, value_text
+from natex.words import all_of, any_of, one_of, value_text
 
 # how the notes begin that whoever asked has to read
 NO_ANSWER, INSTEAD, NOTHING = "no answer", "asked as", "nothing to test"
+NOT_CLEAR = "nothing clear"  # the answer to a question about a place that somebody named
+AS_WELL = "a curve without a break describes"
+LISTED = 6  # so many columns are named
 READ_AS = "read as"  # a value that only its column explains, such as 05/10/2016
 COUNTS = ("density", "arrivals")
 _VALUES = f"with at least {AXIS} distinct values"
@@ -157,6 +160,39 @@ def no_answers(
             f"{w} ({d})" for d, w in ways.items())
         target = ROWS if target is None and design in COUNTS else target
         out.append(f"{NO_ANSWER}{_question(table, some[0], target, group)}: {why}")
+    return out
+
+
+def nothing_clear(table: ColumnTable, tests: Sequence[Test], told: Collection[tuple] = (),
+                  targets: Sequence[str] | None = None) -> list[str]:
+    """One line per place that somebody named and where nothing is clear. Silence could also mean
+    that nobody has looked.
+
+    Where something else is ``told`` about the place (axis, label), this is only said of columns that
+    were named as well. How large an effect could still be is an answer of its own (``--fdr 1``)."""
+    asked: dict[tuple, dict[tuple, list[Test]]] = {}
+    for t in tests:
+        if np.isfinite(t.p_value):
+            asked.setdefault((t.running, t.label, t.kind == SPELL), {}).setdefault(
+                (t.target, t.group), []).append(t)
+    out = []
+    for (running, label, _), questions in asked.items():
+        quiet = sorted(((min(some, key=lambda t: t.p_value), *q) for q, some in questions.items()
+                        if not any(t.clear for t in some)), key=lambda q: q[0].p_value)
+        if not quiet or targets is None and (
+                len(quiet) < len(questions) or (running, label) in told):
+            continue
+        t, *q = quiet[0]
+        if len(quiet) == 1:
+            out.append(f"{NOT_CLEAR}{_question(table, t, *q)}: " + (
+                f"p = {t.p_value:.2g}" if t.p_value < 1 else f"{AS_WELL} it as well"))
+            continue
+        # no p-value is worked out where the break is not worth its parameter
+        parts = [[f"{_outcome(table, k)}{_whose(table, g)}" + (f" (p = {o.p_value:.2g})" if some
+                  else "") for o, k, g in quiet if (o.p_value < 1) == some] for some in (True, False)]
+        out.append(f"{NOT_CLEAR}{_question(table, t, None, None)}: " + "; ".join(
+            f"{before}{all_of(names, LISTED)}{after}" for names, before, after in zip(
+                parts, ("", f"{AS_WELL} "), ("", " as well")) if names))
     return out
 
 
@@ -466,8 +502,7 @@ def _question(table: ColumnTable, t: Test, target: str | None, group: str | None
     """" for births at year = 1974 (a law)"."""
     r = table[t.running]
     what = "" if target is None else f" for {_outcome(table, target)}"
-    mine = "" if group is None else f" for {who(table[group])}" if table[group].kind == "binary" \
-        else f" by {group}"
+    mine = _whose(table, group)
     if np.isfinite(t.named):
         label = f" ({t.label})" if t.label and not t.label.startswith(f"{r.key} = ") else ""
         if t.kind == SPELL:
@@ -484,6 +519,12 @@ def _question(table: ColumnTable, t: Test, target: str | None, group: str | None
     if t.design == "feast":
         return f"{what}{mine} {next(f.when for f in FEASTS if f.name == t.label)}"
     return f"{what}{mine} along {r.key}"
+
+
+def _whose(table: ColumnTable, group: str | None) -> str:
+    """" for region = North", or " by region" for all regions."""
+    return "" if group is None else f" for {who(table[group])}" if table[group].kind == "binary" \
+        else f" by {group}"
 
 
 def _outcome(table: ColumnTable, target: str) -> str:
@@ -670,6 +711,7 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NEEDS", "NOTHING", "NO_ANSWER", "READ_AS", "explained", "fitted",
-           "no_answers", "no_design", "no_rule", "no_steps", "not_asked", "nothing_to_test",
+__all__ = ["INSTEAD", "NEEDS", "NOTHING", "NOT_CLEAR", "NO_ANSWER", "READ_AS", "explained", "fitted",
+           "no_answers", "no_design", "no_rule", "no_steps", "not_asked", "nothing_clear",
+           "nothing_to_test",
            "unanswered", "unasked_groups", "unusable"]

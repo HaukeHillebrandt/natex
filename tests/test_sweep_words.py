@@ -864,7 +864,9 @@ def test_a_run_says_which_named_questions_it_could_not_answer():
     assert r.remarks == told
     more = sweep(_births().assign(deaths=lambda d: d.births.to_numpy()[::-1]), search=False,
                  at=[("year", 1990, "a law")], replicas=99)
-    assert not more.remarks  # the number of rows cannot be tested, but nobody asked for it
+    # the number of rows cannot be tested, but nobody asked for it
+    assert more.remarks == ["nothing clear at year = 1990 (a law): a curve without a break describes "
+                            "births, deaths as well"]
 
 
 def test_the_command_line_says_what_it_could_not_answer(tmp_path):
@@ -1606,3 +1608,43 @@ def test_a_named_date_that_fits_no_better_than_others_is_told_with_their_range()
     assert found, f.sentence
     first, last = pd.to_datetime(list(found.groups()), format="%b %Y")
     assert first < pd.Timestamp("2015-06-01") <= last and last - first > pd.Timedelta("80D")
+
+
+def _towns(jump=0.0, n=80):
+    """Three columns per month. Only the first one jumps in month 40. The last one jumps by so
+    little that nobody can be sure."""
+    rng, after = np.random.default_rng(5), np.arange(n) >= 40
+    return pd.DataFrame({
+        "month": pd.date_range("2015-01-01", periods=n, freq="MS"),
+        "visits": 30 + rng.normal(0, 1, n) + jump * after,
+        "rent": 9 + rng.normal(0, 1, n), "queue": 20 + rng.normal(0, 1, n) + 0.6 * after})
+
+
+def test_an_answer_of_no_is_told_to_whoever_named_the_place():
+    """Silence could also mean that natex has not looked."""
+    at = [("month", "2018-05-01", "strike")]
+    r = sweep(_towns(), at=at, rng=np.random.default_rng(0))
+    (line,) = [n for n in r.remarks if n.startswith("nothing clear")]
+    assert re.fullmatch(r"nothing clear at month = May 2018 \(strike\): queue \(p = 0\.\d+\); a curve "
+                        "without a break describes visits, rent as well", line), line
+    one = sweep(_towns(), at=at, targets=["rent"], rng=np.random.default_rng(0))
+    assert one.remarks == ["nothing clear for rent at month = May 2018 (strike): a curve without a "
+                           "break describes it as well"]
+    one = sweep(_towns(), at=at, targets=["queue"], rng=np.random.default_rng(0))
+    (line,) = one.remarks
+    assert re.fullmatch(r"nothing clear for queue at month = .*: p = 0\.\d+", line), line
+    # the report lists every answer of no by itself when it is asked for them
+    every = sweep(_towns(), at=at, fdr=1, rng=np.random.default_rng(0))
+    assert not any("nothing clear" in n for n in every.notes) and any(
+        not f.test.clear for f in every.findings)
+
+
+def test_a_place_about_which_something_is_told_is_not_called_quiet():
+    at = [("month", "2018-05-01", "strike")]
+    r = sweep(_towns(jump=5.0), at=at, rng=np.random.default_rng(0))
+    assert any(f.test.label == "strike" and f.test.clear for f in r.findings)
+    assert not any("nothing clear" in n for n in r.notes), r.notes
+    # who names a column wants an answer for this one
+    two = sweep(_towns(jump=5.0), at=at, targets=["visits", "rent"], rng=np.random.default_rng(0))
+    (line,) = [n for n in two.remarks if n.startswith("nothing clear")]
+    assert "for rent at month = " in line and "visits" not in line, line

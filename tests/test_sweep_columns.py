@@ -315,7 +315,7 @@ def test_a_week_without_cases_does_not_keep_a_country_from_being_compared():
 def test_a_change_in_one_of_the_countries_is_found_in_cases_and_in_their_total():
     new, df = _countries(np.random.default_rng(6), size=(5, 7), steps=35, each=2.0)
     for name, values in (("cases", new), ("total_cases", new.cumsum(axis=1))):
-        r = sweep(df.assign(**{name: values.ravel()}), rng=np.random.default_rng(0), replicas=99)
+        r = sweep(df.assign(**{name: values.ravel()}), rng=np.random.default_rng(0), replicas=299)
         f, = [f for f in r.findings if f.grade != "weak"]
         what = "cases" if name == "cases" else "weekly rise of total_cases"
         assert f.headline == (f"A jump in {what} for country = C03 on 2020-10-05, but not for the "

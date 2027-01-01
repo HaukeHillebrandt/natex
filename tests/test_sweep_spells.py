@@ -159,6 +159,20 @@ def test_noise_is_seldom_a_spell(noise):
     assert wrong <= 7  # one time in 600 there are more by chance
 
 
+@pytest.mark.parametrize("seed", [2, 3, 5])
+def test_two_bad_months_in_twenty_years_are_seen(seed):
+    """Half as many drug trials as usual in the two months of a shutdown. Where several months share
+    a position that is one odd value, and nobody can tell it from chance."""
+    from natex.sweep.runner import sweep
+
+    rng = np.random.default_rng([seed, 11])
+    y = 100 + _ar(rng, 250, 0.3) - 6 * _during(250, 190, 2)
+    df = pd.DataFrame({"month": pd.date_range("2005-01-01", periods=250, freq="MS"), "trials": y})
+    (f,) = sweep(df, rng=np.random.default_rng(0), replicas=199).findings
+    assert f.headline == "A temporary drop in trials from Nov 2020 to Dec 2020"
+    assert f.test.p_value <= 0.02
+
+
 def test_one_odd_period_is_an_event_where_its_noise_is_known():
     rng, scan = np.random.default_rng(3), _scanner(72)
     odd = _during(72, 40, 1)

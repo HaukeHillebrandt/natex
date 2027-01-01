@@ -56,6 +56,32 @@ def test_days_that_stand_for_a_month_are_no_event():
         assert _each((when - FIRST).days.to_numpy()) == 1
 
 
+def _machines(seed: int, days: tuple[str, ...] = ("06-01", "11-01")) -> pd.DataFrame:
+    """A list of the fastest computers comes out twice a year, now with five new machines and now
+    with fifteen. The others are known from the news, with a day of their own."""
+    rng = np.random.default_rng(seed)
+    news = FIRST + pd.to_timedelta(rng.integers(0, 3650, 120), unit="D")
+    lists = pd.to_datetime([f"{y}-{d}" for y in range(2014, 2024) for d in days])
+    new = rng.poisson(rng.choice([5, 15], lists.size, p=[0.8, 0.2]) * 2 / len(days))
+    when = news.append(lists.repeat(new))
+    return pd.DataFrame({"installed": when, "size": rng.normal(10, 2, when.size)})
+
+
+def test_the_days_of_a_list_are_one_event_each():
+    """All that is new in it has one date. That is no day that stands for some day of the month, or
+    of the year."""
+    def each(df):
+        return _each((df.installed - FIRST).dt.days.to_numpy())
+
+    assert min(each(_machines(s)) for s in range(4)) > 3
+    assert max(each(_machines(s, ("01-01",))) for s in range(4)) == 1
+
+
+def test_a_long_list_is_no_rush():
+    told = [f.headline for s in range(4) for f in _told(_machines(s)) if f.grade != "weak"]
+    assert not told
+
+
 def _launches(seed: int, busy: float = 1.0) -> pd.DataFrame:
     """Six makers bring out models on random days of eight years. Every model is tested with one
     to twelve settings, and every setting is a row. In May 2017 maker A brings out ``busy`` times
