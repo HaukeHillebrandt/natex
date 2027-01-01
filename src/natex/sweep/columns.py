@@ -1233,7 +1233,7 @@ def build_table(
             signs = not pd.api.types.is_numeric_dtype(s) and bool(
                 values.astype(str).str.strip().str.endswith("%").mean() > 0.9)
             top = _top(name, v, signs)
-            if _wants_log(v) and not (signs and top == 100):  # from 5.7% to 3.4% are points
+            if _wants_log(v):
                 with np.errstate(divide="ignore", invalid="ignore"):
                     add(Variable(name, name, "numeric", np.log10(number), "log10",
                                  top=top))
