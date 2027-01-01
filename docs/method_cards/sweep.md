@@ -86,12 +86,12 @@ paragraph the report lists all of them. Then the units that are left are asked a
 often comes in waves. Units that changed at another date are no comparison for the others: every
 group, a single unit too, is measured against those that never changed, as far as the search knows,
 and the sentence names who is left out. A change that is only there next to another group that
-changed is none. Two waves of about the same size can hide each other, since a panel in which
-groups jump now and then has no quiet years to compare with. In 500 made-up panels each of 16
-units over 20 years in which no group moves, p ≤ .05 comes up in 0.6% (independent years), 1.4%
-(years that carry on), 5.8% (random walks), 8.2% (half of the units jump, each at its own date) and
-11.8% (three years with four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2% and 2.6%
-(`benchmarks/run_test_calibration.py`).
+changed is none: a note names it, and says next to whom. Two waves of about the same size can hide
+each other, since a panel in which groups jump now and then has no quiet years to compare with. In
+500 made-up panels each of 16 units over 20 years in which no group moves, p ≤ .05 comes up in 0.6%
+(independent years), 1.4% (years that carry on), 5.8% (random walks), 8.2% (half of the units jump,
+each at its own date) and 11.8% (three years with four times the noise), and p ≤ .01 in 0.0%, 0.4%,
+1.8%, 4.2% and 2.6% (`benchmarks/run_test_calibration.py`).
 
 **Amounts.** Often there is no group but an amount that was there before. A minimum wage bites where
 many earned little, and a tax on space makes large flats dearer. `exposure` compares much of an
@@ -237,6 +237,18 @@ of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn 
 than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
 32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
 described with the [kinks](kink.md#bunching-do-people-pile-up-at-a-threshold).
+
+**Nobody to compare with.** No chess program ever learned from a set of texts, neither before a date
+nor after it. Where an outcome never occurs among the others, or in fewer than one of 200 rows, the
+gap to them is the course of the group itself. So it is searched and graded as the single series
+that it is (`its`, among the rows of the group), and the sentence says that there is nobody to
+compare with. A group in which the outcome hardly ever changes gives no answer. Nor can numbers be
+compared that are measured in several units: in a table of power plants a column `Units` says which
+values are shares, chips or dollars. Such a column is known by its name and medians that differ by
+three times or more, or by two groups without a common value and medians ten times apart, or by
+medians more than a hundred times apart, if it explains more than 70% of the differences. Then plain
+numbers are neither averaged nor compared across its groups. Each group can still be asked about by
+itself, and logarithms can be compared (`natex.sweep.comparable`).
 
 **Two periods in one column.** A table made for a comparison of two periods often holds the
 answer to "which rows are treated, and when": a column that is the product of two yes/no
@@ -494,11 +506,16 @@ policies, amounts and feasts are corrected as families of their own.
    column that broke at the date is asked by itself, first next to the date and, where few rows
    are near it, over the whole course of the groups. Cells with several names ("Industry,
    Academia") are searched name by name, and compared as whole cells, which do not overlap.
-3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves
-   the others, all others leave it. Such mirror images are dropped. Counties with low wages are also
-   poor and in the South: if a group moved, or all rows, or if two amounts go together, the change
-   is told as what explains it better when both are measured at once, and the other one is named
-   beside it.
+   A gap opens when the group falls, and just as much when the others rise, so each side is then
+   looked at alone. The headline says "but not for the others" only if they hardly change and no
+   other group changes by as much, and "more than for the others" if they do change. The level that
+   it has "from then on" is the average of the group in the table, and the level "instead of" which
+   it has that is this average minus the effect.
+3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves the
+   others, all others leave it. Such mirror images are dropped, and a note names them. Counties with
+   low wages are also poor and in the South: if a group moved, or all rows, or if two amounts go
+   together, the change is told as what explains it better when both are measured at once, and the
+   other one is named beside it.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
    rows, the finding is what else changed there; the flip is its reason.
 5. **Check and grade.**
@@ -509,9 +526,9 @@ policies, amounts and feasts are corrected as families of their own.
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` and `exposure` |
 | window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
-| placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
+| placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well. Of other dates one in ten may change by as much, of other groups one in twenty | all |
 | as round | other values that are as round hold as many rows | piles at one value |
-| others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting. At a feast: by half as much or more. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
+| others stay calm | all other rows change at the same moment, and the group does not, or they change by as much, or in the other direction. Decides on its own if a fifth of the other groups or more have their largest jump at that moment, which is another way of counting, or if neither side breaks when one looks at it alone: then the distance between them may have grown slowly. At a feast: by half as much or more. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
 | only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
 | same days without it | these days are unusual in years without the feast too, by more than half of the effect | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
@@ -530,6 +547,8 @@ policies, amounts and feasts are corrected as families of their own.
 | no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
 | all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
 | same kind of rows | most of the change is gone when every period gets the same mix of amounts, or among the units that are there before and after | `exposure` |
+| not another label | what one label of a column loses in the periods next to the date, the other labels get (three quarters of it or more, and more than they usually change by), while all together stay within a tenth: 800 records that were "unknown" are "low" or "high" from then on. The same if one label goes and nearly the same one comes. The sentence says from where to where they moved. Listed only where it fails. Decides on its own | `did`, `arrivals`, for numbers of rows and amounts that add up |
+| in percent, too | the group gains more in numbers, and the others more in percent: which side gains more depends on how one counts. Listed only where it fails. Decides on its own | `did`, `waves`, for positive plain numbers |
 | in percent, too; in odds, too | all change by the same percentage. That is more where the values are larger anyway, and has nothing to do with the amount. Shares are compared in odds: near 0% or 100% there is no room to move | `exposure`, not for logarithms or where values are negative |
 | quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose` |
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
