@@ -37,6 +37,7 @@ from natex.data.spec import Dataset
 from natex.dee.gp import _require_rng
 from natex.dee.vknn import VKNNResult
 from natex.validate.honest import honest_split
+from natex.validate.placebo import signed_distance
 
 
 @runtime_checkable
@@ -162,6 +163,7 @@ def experiment_crossfit_cate(
     rng: np.random.Generator,
     n_folds: int = 5,
     X: np.ndarray | None = None,
+    at_cutoff: bool = False,
 ) -> np.ndarray:
     """Observational effect of each experiment, averaged over its rows, cross-fitted.
 
@@ -177,6 +179,10 @@ def experiment_crossfit_cate(
     there, the plain comparison looked less wrong than it is nearly everywhere,
     and in simulations a fifth of the confounding stayed in the corrected
     surface; read over the rows, a tenth.
+
+    With ``at_cutoff``, for a learner that is told the side of every row, the
+    answer is (u, 2): the effect at the cutoff, midway between its two sides,
+    and by how much it jumps there, from two parallel lines through all rows.
     """
     rng = _require_rng(rng)
     y = dataset.y
@@ -184,7 +190,7 @@ def experiment_crossfit_cate(
         raise ValueError("experiment_crossfit_cate needs a dataset with an outcome column")
     experiments = result.experiments
     u = len(experiments)
-    out = np.full(u, np.nan)
+    out = np.full((u, 2) if at_cutoff else u, np.nan)
     if u == 0:
         return out
     X = dataset.Z_std if X is None else X
@@ -197,5 +203,11 @@ def experiment_crossfit_cate(
             train[np.asarray(experiments[j].members, dtype=int)] = False
         model = factory().fit(X[train], T[train], y[train])
         for j in in_fold:
-            out[j] = float(np.mean(model.predict_cate(X[experiments[j].members])))
+            effect = model.predict_cate(X[experiments[j].members])
+            if not at_cutoff:
+                out[j] = float(np.mean(effect))
+            elif np.isfinite(effect).all():
+                lines = np.c_[np.ones(effect.size), experiments[j].group1 - 0.5,
+                              signed_distance(dataset, experiments[j])]
+                out[j] = np.linalg.lstsq(lines, effect, rcond=None)[0][:2]
     return out

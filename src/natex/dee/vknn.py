@@ -12,16 +12,17 @@ Corrected Algorithm 1 (Jakubowski et al., JMLR 2023) per docs/math_audit_final.m
   random Gram-Schmidt basis, no RNG anywhere in this module.
 - audit 23 tie convention: signed distance >= 0 => group 1 (same as the scan);
   Voronoi ownership ties go to the earlier-accepted center, deterministically.
-- audit 7: ``experiment_radius`` reports the per-experiment radius rho feeding
-  the corrected Theorem-1 diagnostic (E[q^2] <= 2*rho^2, sqrt(2) factor; see
-  the method card). natex never uses the paper's uncorrected printed bound.
+- ``experiment_radius`` says how large a place is and nothing else. The radius in
+  the paper's Theorem 1 (audit 7) is another one, the buffer around a left-out
+  place; what the theorem is good for is said in ``dee/bma.py``.
 
 All geometry lives in Z_std space (the scan's space). Repair never reads y.
 
 :func:`honest_experiments` runs scan and repair so that no row measures a place
 it helped to find; the effects of experiments that did find themselves keep a
 good part of the confounding they are meant to remove. :func:`places_along` needs
-no scan: it divides the rows around a cutoff that is already known.
+no scan: it divides the rows around a cutoff that is already known. Of several
+cutoffs, in one column or in different ones, every row serves the nearest.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from natex.estimate.local2sls import EffectEstimate, local_2sls, wald_estimate
 from natex.rdd.lord3 import Discovery, LoRD3Result, lord3_scan
 from natex.validate.honest import honest_split
 from natex.validate.placebo import placebo_tests
+from natex.validate.randomization import randomization_test
 
 
 @dataclass
@@ -56,6 +58,7 @@ class QuasiExperiment:
     centroid: np.ndarray  # Z_std[members].mean(axis=0)
     projected_center: np.ndarray  # centroid projected onto the frozen hyperplane
     half: int = 0  # which half of the rows found it (``honest_experiments``)
+    cutoff: int = 0  # which of several known cutoffs it lies along
 
 
 @dataclass
@@ -208,6 +211,7 @@ def honest_experiments(
     k: int,
     degree: int = 1,
     null_max_llrs: np.ndarray | None = None,
+    q_null: int = 0,
     m_prime: int | None = None,
     k_prime: int = 200,
     t_side: int = 30,
@@ -225,13 +229,16 @@ def honest_experiments(
     parts, so every row still measures once.
 
     A place counts when its score exceeds the 95% point of ``null_max_llrs``,
-    the maxima of scans without any jump (:func:`select_m_prime`), or, without
-    these, when it is among the ``m_prime`` best of its half. At most
+    the maxima of scans without any jump (:func:`select_m_prime`); ``q_null`` > 0
+    draws that many here, for the very rows and centers that each half scans.
+    Without either, the ``m_prime`` best of every half count, and nothing shows
+    that a place is more than a steep part of a smooth curve. At most
     ``max_centers`` neighborhoods per half are scanned, drawn at random. Never
     reads y. ``QuasiExperiment.half`` tells which half found an experiment.
     """
-    if null_max_llrs is None and m_prime is None:
-        raise ValueError("pass null_max_llrs, or m_prime for a fixed number of candidates")
+    if null_max_llrs is None and m_prime is None and q_null < 1:
+        raise ValueError(
+            "pass null_max_llrs or q_null, or m_prime for a fixed number of candidates")
     halves = honest_split(dataset.n, rng=rng)
     parts = []
     for half, (find, measure) in enumerate((halves, halves[::-1])):
@@ -242,7 +249,11 @@ def honest_experiments(
         if find.size > max_centers:
             centers = np.sort(rng.choice(find.size, max_centers, replace=False))
         scan = lord3_scan(part, k=min(k, find.size), degree=degree, centers=centers)
-        m = m_prime if null_max_llrs is None else select_m_prime(scan, null_max_llrs)
+        null = null_max_llrs
+        if null is None and q_null > 0:
+            null = randomization_test(part, scan, Q=q_null, rng=rng, centers=centers,
+                                      scan_kwargs={"degree": degree}).null_max_llrs
+        m = m_prime if null is None else select_m_prime(scan, null)
         # the half has its own means and spreads: restate its planes in those of the table
         stretch = _spread(dataset.Z) / _spread(part.Z)
         moved = [
@@ -268,18 +279,39 @@ def _spread(z: np.ndarray) -> np.ndarray:
     return np.where(sd > 0, sd, 1.0)  # as in Dataset.Z_std
 
 
+@dataclass(frozen=True)
+class Cutoff:
+    """A cutoff that is already known, in one of the forcing columns."""
+
+    at: float  # rows at or above it are on the upper side
+    across: int = 0  # the forcing column that crosses it
+    along: int | None = None  # the forcing column whose values tell its places apart
+
+
+def nearest_cutoff(
+    dataset: Dataset, cutoffs: Sequence[Cutoff], Z: np.ndarray | None = None
+) -> np.ndarray:
+    """The cutoff to which every row (or every row of ``Z``, in raw units) is nearest, in
+    standard deviations of the forcing columns. A row near two of them can measure at one only."""
+    Z = dataset.Z if Z is None else Z
+    sd = dataset.Z.std(axis=0)
+    away = [np.abs(Z[:, c.across] - c.at) / (sd[c.across] or 1.0) for c in cutoffs]
+    return np.argmin(away, axis=0)
+
+
 def places_along(
     dataset: Dataset,
-    cutoff: float,
+    cutoff: float | Cutoff,
     rows: np.ndarray,
     n_places: int = 8,
     k_prime: int = 400,
     t_side: int = 30,
 ) -> list[QuasiExperiment]:
-    """Places side by side along a known cutoff of the first forcing column.
+    """Places side by side along a known cutoff; a number is one of the first forcing column,
+    divided by the second.
 
-    The rows nearest to the cutoff, ``k_prime`` per place, are cut into groups by the second
-    forcing column; every group holds rows from just below and just above. There are at most
+    The rows nearest to the cutoff, ``k_prime`` per place, are cut into groups by their values
+    along it; every group holds rows from just below and just above. There are at most
     ``n_places`` groups, more than three only with half of ``k_prime`` rows each (the errors of
     many small ones look smaller than they are), and never more than the jump of the treatment
     can carry (t^2 of 20 each): in smaller ones it would be seen only where luck makes it
@@ -288,42 +320,45 @@ def places_along(
     The cutoff is a single number that all rows decided together, so unlike the
     neighbourhoods of a scan these places were not picked for a lucky jump. Never reads y.
     """
-    x = dataset.Z[rows, 0]
-    far = np.abs(x - cutoff)
+    if not isinstance(cutoff, Cutoff):
+        cutoff = Cutoff(cutoff, along=1 if dataset.Z.shape[1] > 1 else None)
+    x = dataset.Z[rows, cutoff.across]
+    far = np.abs(x - cutoff.at)
     reach = [np.sort(far)[min(n_places * k_prime, far.size) - 1]] if far.size else [0.0]
-    for side in (x < cutoff, x >= cutoff):  # a slope needs a few different values
+    for side in (x < cutoff.at, x >= cutoff.at):  # a slope needs a few different values
         reach += list(np.unique(far[side])[:5][-1:])
     rows = np.sort(rows[far <= max(reach)])
     whole = _place(dataset, rows, cutoff, t_side)
     if whole is None:
         return []
-    along = dataset.Z[rows, 1:2]
     jump = local_2sls(dataset.with_outcome(dataset.spec.treatment), whole).first_stage_t
     fewest = min(whole.group1.sum(), (~whole.group1).sum())
     m = min(n_places, max(3, 2 * rows.size / k_prime), fewest / (4 / 3 * t_side),
             np.nan_to_num(jump**2, posinf=np.inf) / 20)
-    if along.shape[1] == 0 or m < 2:
+    if cutoff.along is None or m < 2:
         return [whole]
-    edges = np.unique(np.quantile(along[:, 0], np.arange(1, int(m)) / int(m)))
-    group = np.searchsorted(edges, along[:, 0], side="right")
+    along = dataset.Z[rows, cutoff.along]
+    edges = np.unique(np.quantile(along, np.arange(1, int(m)) / int(m)))
+    group = np.searchsorted(edges, along, side="right")
     places = [_place(dataset, rows[group == g], cutoff, t_side) for g in range(edges.size + 1)]
     return [p for p in places if p is not None]
 
 
 def _place(
-    dataset: Dataset, rows: np.ndarray, cutoff: float, t_side: int
+    dataset: Dataset, rows: np.ndarray, cutoff: Cutoff, t_side: int
 ) -> QuasiExperiment | None:
     """These rows as one experiment around the cutoff; None with too few rows on a side."""
-    x = dataset.Z[rows, 0]
-    above = x >= cutoff
+    x, k = dataset.Z[rows, cutoff.across], cutoff.across
+    above = x >= cutoff.at
     if min(above.sum(), (~above).sum()) < t_side:
         return None
     first = int(rows[above][np.argmin(x[above])])
     centroid = dataset.Z_std[rows].mean(axis=0)
+    center = centroid.copy()
+    center[k] = dataset.Z_std[first, k]
     return QuasiExperiment(
-        center_index=first, members=rows, group1=above, normal=np.eye(centroid.size)[0],
-        llr=float("nan"), centroid=centroid,
-        projected_center=np.r_[dataset.Z_std[first, 0], centroid[1:]],
+        center_index=first, members=rows, group1=above, normal=np.eye(center.size)[k],
+        llr=float("nan"), centroid=centroid, projected_center=center,
     )
 
 
@@ -362,8 +397,8 @@ def balance_filter(dataset: Dataset, result: VKNNResult, alpha: float = 0.05) ->
     """Keep experiments whose covariates are continuous at the boundary.
 
     Reuses the phase-1 placebo battery per experiment (intercept-continuity
-    with side-specific trends, HC1, Holm WITHIN experiment -- stricter than
-    the paper's Bonferroni across covariates; method card). Reads covariates
+    with side-specific trends, HC1, Holm WITHIN experiment -- which drops the
+    same ones as the paper's Bonferroni, since the smallest p decides). Reads covariates
     only, never ``y``. Returns a NEW VKNNResult -- the input is unmodified;
     surviving experiments keep their aligned ``accepted`` ranks, and
     ``rejected`` still records support-test rejections only.
@@ -384,11 +419,10 @@ def strong_experiments(dataset: Dataset, result: VKNNResult) -> VKNNResult:
 
 
 def experiment_radius(dataset: Dataset, e: QuasiExperiment) -> float:
-    """rho = max member distance from the projected center, in Z_std (audit 7).
+    """The largest distance of a member from the projected center, in Z_std.
 
-    Diagnostic input to the corrected Theorem-1 bound E[q^2] <= 2*rho^2 (with
-    the sqrt(2) factor, valid along fixed-shape scaling only -- method card).
-    NaN (never 0.0) for an empty experiment.
+    It describes the size of the place. No theorem bounds the error of its effect
+    by it. NaN (never 0.0) for an empty experiment.
     """
     if e.members.size == 0:
         return float("nan")

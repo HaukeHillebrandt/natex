@@ -41,6 +41,12 @@ def group_columns(df: pd.DataFrame, columns: list[str], time: str, unit: str | N
     return [c for c in columns if c in (time, unit) or c not in no_group and df[c].notna().all()]
 
 
+def measurements(df: pd.DataFrame, columns: list[str]) -> list[str]:
+    """The columns that measure something: numbers with more than two values, and no ids."""
+    return [c for c in columns if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 2
+            and not is_code(c, df[c].to_numpy(dtype=float, na_value=np.nan))]
+
+
 class DatasetSpec(BaseModel):
     """Column-role mapping bound to a :class:`Dataset`.
 
@@ -163,6 +169,7 @@ class Dataset:
             clean = clean.loc[np.isfinite(clean[num_cols].to_numpy(dtype=float)).all(axis=1)]
         self.df = clean.reset_index(drop=True)
         self.spec = spec
+        self.read_as: dict[str, str] = {}  # from a file: how a column became numbers
 
     @classmethod
     def from_csv(
@@ -175,15 +182,14 @@ class Dataset:
         time: str | None = None,
         unit: str | None = None,
     ) -> "Dataset":
-        df, _ = typed_frame(read_table(path))
+        df, read_as = typed_frame(read_table(path))
         treatment, outcome = (c and in_numbers(c, df) for c in (treatment, outcome))
         if covariates == "auto":
             covariates = [c for c in df.columns if c not in (treatment, outcome)]
             if time is not None and not forcing:
                 covariates = group_columns(df, covariates, time, unit)
         if forcing is None:
-            forcing = [c for c in covariates if pd.api.types.is_numeric_dtype(df[c])
-                       and df[c].nunique() > 2 and not is_code(c, df[c].to_numpy(dtype=float))]
+            forcing = measurements(df, covariates)
         spec = DatasetSpec(
             treatment=treatment,
             outcome=outcome,
@@ -192,7 +198,9 @@ class Dataset:
             time=time,
             unit=unit,
         )
-        return cls(df, spec)
+        dataset = cls(df, spec)
+        dataset.read_as = read_as
+        return dataset
 
     def with_outcome(self, outcome: str) -> "Dataset":
         """Row-aligned copy of this dataset with ``outcome`` as the outcome column.

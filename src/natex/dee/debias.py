@@ -20,7 +20,10 @@ fixing the paper repo's silent step-4 row-mismatch truncation, repo risk 4):
 Conventions that bind here (docs/math_audit_final.md + phase-4 plan):
 
 - **Sign convention (pinned, Codex #30):** ``bias_u = cate_obs_u - tau_hat_u``;
-  ``cate_debiased(x) = cate_raw(x) - bias_gp_mean(x)``.
+  ``cate_debiased(x) = cate_raw(x) - bias_gp_mean(x)``. At known ``cutoffs`` the
+  bias may jump, which the paper's smooth surface cannot follow: there the
+  surface is that of the middle between the two sides, and half the jump is
+  added or taken away according to the side of ``x``.
 - The GPs live in Z_std space, and so does the estimator when there is a
   ``query``, which arrives in RAW forcing units and is standardized once via
   ``Dataset.standardize`` (bitwise consistent with ``Z_std``). Without one the
@@ -75,10 +78,12 @@ from natex.dee.observational import (
     experiment_crossfit_cate,
 )
 from natex.dee.vknn import (
+    Cutoff,
     VKNNResult,
     balance_filter,
     experiment_effects,
     experiment_radius,
+    nearest_cutoff,
     voronoi_knn_repair,
 )
 from natex.estimate.local2sls import EffectEstimate
@@ -93,10 +98,12 @@ class DEEResult:
     """Everything ``dee_debias`` produced; all per-experiment arrays are aligned
     with ``vknn.experiments`` (acceptance order, post balance filter)."""
 
+    outcome: str
     vknn: VKNNResult
     effects: list[EffectEstimate]  # aligned with vknn.experiments
     used: np.ndarray  # bool over experiments: finite tau & se, post-filter
     obs_at_centers: np.ndarray  # cross-fitted obs-CATE, averaged over each one's rows (audit 9)
+    obs_jump: np.ndarray  # upper minus lower side of a known cutoff, NaN without one
     bias_obs: np.ndarray  # obs_at_centers - tau_hat (pinned sign convention)
     noise_var: np.ndarray  # smoothed (stage-1) noise variances actually used
     gp_bias: HeteroskedasticGP | None  # fit on used & finite(obs_at_centers) rows (issue #23)
@@ -132,6 +139,12 @@ class DEEResult:
         return out
 
 
+def _above(Z: np.ndarray, cutoffs: Sequence[Cutoff]) -> np.ndarray:
+    """1 where a row lies at or above a cutoff, else 0; a column per cutoff."""
+    return np.array([Z[:, c.across] >= c.at for c in cutoffs], dtype=float).reshape(
+        len(cutoffs), len(Z)).T
+
+
 def _model_weights(
     weighting: str,
     centers_used: np.ndarray,
@@ -162,6 +175,8 @@ def dee_debias(
     query: np.ndarray | None,
     discoveries: VKNNResult | LoRD3Result | Sequence[Discovery],
     *,
+    cutoffs: Sequence[Cutoff] = (),
+    over: Sequence[int] | None = None,
     m_prime: int | None = None,
     k_prime: int = 200,
     t_side: int = 30,
@@ -186,6 +201,17 @@ def dee_debias(
         used as they are, or a ``LoRD3Result`` or any sequence of ``Discovery``
         objects, which are repaired into experiments here. Discoveries that were
         found in the same rows keep a good part of the confounding.
+    cutoffs : the known cutoffs along which the experiments lie, in the order of
+        ``QuasiExperiment.cutoff``. Who is treated changes abruptly there, so the
+        error of the plain comparison may jump as well. The learner is told on
+        which side of each cutoff a row lies, the bias surface goes through the
+        middle between the two sides, and every row is corrected by the error of
+        its own side. Without them one smooth surface has to do for both sides.
+    over : positions of the forcing columns on which the two surfaces depend; None for
+        all of them. Leaving one out assumes that, among rows alike in the others, neither
+        the effect nor the error of the plain comparison depends on it (the paper's
+        Assumption 5). The intervals then no longer widen with the distance from the
+        places in that column, and are too narrow where this is wrong.
     m_prime : number of top-LLR candidates offered to the VKNN repair
         (``select_m_prime`` supplies it from the randomization-test null);
         required unless the experiments are given.
@@ -213,6 +239,7 @@ def dee_debias(
     if factory is None:
         factory = default_factory(rng)
     X = dataset.X if query is None else dataset.Z_std
+    X = np.c_[X, _above(dataset.Z, cutoffs)]
 
     # --- discovery-side stages (never read y) --------------------------------
     if isinstance(discoveries, VKNNResult):
@@ -241,7 +268,10 @@ def dee_debias(
     ]
 
     # --- cross-fitted bias observations (audit 9) -----------------------------
-    obs_at_centers = experiment_crossfit_cate(dataset, vknn, factory, rng, n_folds=n_folds, X=X)
+    obs = experiment_crossfit_cate(
+        dataset, vknn, factory, rng, n_folds=n_folds, X=X, at_cutoff=len(cutoffs) > 0
+    )
+    obs_at_centers, obs_jump = obs.T if cutoffs else (obs, np.full(u, np.nan))
     bias_obs = obs_at_centers - tau  # pinned sign: bias = obs - tau
     # Issue #23: the bias surface also needs a finite cross-fitted obs CATE at
     # the center; tau/se-usable experiments failing that are dropped from the
@@ -257,12 +287,9 @@ def dee_debias(
     )
 
     # --- stage-1 noise ---------------------------------------------------------
-    if u:
-        centers = np.stack(
-            [np.asarray(e.projected_center, dtype=float) for e in vknn.experiments]
-        )
-    else:
-        centers = np.empty((0, dataset.Z_std.shape[1]))
+    over = list(range(dataset.Z.shape[1]) if over is None else over)
+    centers = np.array([e.projected_center for e in vknn.experiments], dtype=float).reshape(
+        u, dataset.Z.shape[1])[:, over]
     se2 = se**2
     noise_var = np.full(u, np.nan)
     if used.any():
@@ -299,10 +326,12 @@ def dee_debias(
         )
     nothing = np.full(0 if query is None else query.shape[0], np.nan)
     res = DEEResult(
+        outcome=dataset.spec.outcome,
         vknn=vknn,
         effects=effects,
         used=used,
         obs_at_centers=obs_at_centers,
+        obs_jump=obs_jump,
         bias_obs=bias_obs,
         noise_var=noise_var,
         gp_bias=None,
@@ -355,6 +384,20 @@ def dee_debias(
         ]
 
     # --- predictions at the query points and on average ---------------------------
+    jump_at = np.full(len(cutoffs), obs_jump[used_bias].mean() if cutoffs and both else np.nan)
+    for i in range(len(cutoffs)):
+        here = used_bias & (np.array([e.cutoff for e in vknn.experiments]) == i)
+        if here.any():
+            jump_at[i] = obs_jump[here].mean()
+
+    def beyond_middle(Z: np.ndarray) -> np.ndarray:
+        """By how much more the comparison is wrong on a row's own side of the nearest cutoff
+        than midway between the two sides: half the jump there, up or down."""
+        if not cutoffs:
+            return np.zeros(len(Z))
+        near = nearest_cutoff(dataset, cutoffs, Z)
+        return jump_at[near] * (_above(Z, cutoffs)[np.arange(len(Z)), near] - 0.5)
+
     comparable = np.flatnonzero(comparable_rows(X, dataset.T, rng))
     diagnostics["share_comparable"] = comparable.size / dataset.n
     rows = np.sort(rng.choice(comparable, min(comparable.size, _AVERAGED_ROWS), replace=False))
@@ -364,8 +407,10 @@ def dee_debias(
             diagnostics["reason"] = "the forcing columns settle the treatment of every row"
             return res
     model = factory().fit(X, dataset.T, dataset.y)
-    at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows]
-    res.cate_raw = np.asarray(model.predict_cate(X[rows] if query is None else at), dtype=float)
+    at, rows_std = dataset.standardize(res.query), dataset.Z_std[rows][:, over]
+    asked = X[rows] if query is None else np.c_[at, _above(query, cutoffs)]
+    at = at[:, over]
+    res.cate_raw = np.asarray(model.predict_cate(asked), dtype=float)
     if rows.size:
         res.average_raw = float(np.mean(model.predict_cate(X[rows])))
     direct = res.gp_direct.posterior(at, full_cov=False)
@@ -374,7 +419,7 @@ def dee_debias(
         # Model A posterior: the bias posterior shifted by cate_raw (the estimator's
         # own uncertainty is not modeled -- paper behavior, documented above).
         bias = res.gp_bias.posterior(at, full_cov=False)
-        res.cate_debiased = res.cate_raw - bias.mean
+        res.cate_debiased = res.cate_raw - bias.mean - beyond_middle(res.query)
         w = res.weights.w_debias
         res.mixture = mixture_posterior(
             GPPosterior(mean=res.cate_debiased.copy(), var=bias.var), direct, w
@@ -382,8 +427,9 @@ def dee_debias(
     if both and rows.size:
         bias_mean, bias_var = res.gp_bias.average(rows_std)
         direct_mean, direct_var = res.gp_direct.average(rows_std)
+        corrected = res.average_raw - bias_mean - beyond_middle(dataset.Z[rows]).mean()
         res.average = mixture_posterior(
-            GPPosterior(mean=np.array([res.average_raw - bias_mean]), var=np.array([bias_var])),
+            GPPosterior(mean=np.array([corrected]), var=np.array([bias_var])),
             GPPosterior(mean=np.array([direct_mean]), var=np.array([direct_var])),
             w,
         )

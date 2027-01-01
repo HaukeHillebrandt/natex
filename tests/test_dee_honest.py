@@ -7,13 +7,16 @@ import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee import (
+    Cutoff,
     dee_debias,
     experiment_effects,
     honest_experiments,
+    nearest_cutoff,
     places_along,
     strong_experiments,
     voronoi_knn_repair,
 )
+from natex.dee.vknn import VKNNResult
 from natex.rdd.lord3 import lord3_scan
 
 
@@ -181,3 +184,67 @@ def test_too_few_rows_on_one_side_are_no_place():
     ds = _fuzzy(np.random.default_rng(3), n=400)
     top = np.sort(ds.Z[:, 0])[-20]
     assert places_along(ds, float(top), np.arange(ds.n)) == []
+
+
+def _two_rules(rng, n=6000):
+    """The grant is likelier from a score of 1 on, and also from an age of 0 on."""
+    z, y = rng.normal(size=(n, 2)), rng.normal(size=n)
+    t = (rng.random(n) < 0.1 + 0.4 * (z[:, 0] >= 1) + 0.4 * (z[:, 1] >= 0)).astype(float)
+    frame = pd.DataFrame({"score": z[:, 0], "age": 10 * z[:, 1], "t": t, "y": y})
+    return Dataset(frame, DatasetSpec(
+        treatment="t", outcome="y", forcing=["score", "age"], covariates=["score", "age"]))
+
+
+def test_cutoffs_in_two_columns_share_out_the_rows():
+    """Every row measures at the cutoff that it is nearest to, in standard deviations."""
+    ds = _two_rules(np.random.default_rng(4))
+    score, age = ds.Z.T
+    cutoffs = [Cutoff(1.0, across=0, along=1), Cutoff(0.0, across=1, along=0)]
+    owner = nearest_cutoff(ds, cutoffs)
+    np.testing.assert_array_equal(
+        owner, np.where(np.abs(score - 1) / score.std() <= np.abs(age) / age.std(), 0, 1))
+    places = [places_along(ds, c, np.flatnonzero(owner == i)) for i, c in enumerate(cutoffs)]
+    assert min(map(len, places)) >= 4
+    rows = np.concatenate([p.members for part in places for p in part])
+    assert rows.size == np.unique(rows).size  # nobody counts twice
+    for p in places[1]:  # the second rule: its places lie side by side along the score
+        assert np.array_equal(p.normal, [0.0, 1.0])
+        assert np.array_equal(p.group1, age[p.members] >= 0)
+        assert p.projected_center[1] == pytest.approx(ds.standardize([[0, 0]])[0, 1], abs=0.05)
+        assert p.projected_center[0] == pytest.approx(ds.Z_std[p.members, 0].mean())
+    assert np.ptp([p.projected_center[0] for p in places[1]]) > 1
+
+
+def _one_sided(rng, cutoff, n=8000):
+    """Below the cutoff the driven get in, above it chance decides, and the driven also earn more:
+    the plain comparison is wrong by 3.1 below and not at all above. True effect 1."""
+    score, drive, age = rng.normal(size=n), rng.normal(size=n), rng.uniform(20, 60, n)
+    t = np.where(score >= cutoff, rng.random(n) < 0.75, drive > 1.476).astype(float)
+    y = t + 1.5 * drive + 0.3 * score + 0.01 * age + 0.7 * rng.normal(size=n)
+    return Dataset(pd.DataFrame({"score": score, "age": age, "t": t, "y": y}), DatasetSpec(
+        treatment="t", outcome="y", forcing=["score", "age"], covariates=["score", "age"]))
+
+
+@pytest.mark.parametrize("cutoff, off", [(1.0, 0.4), (-0.8, -0.3)])
+def test_an_error_that_jumps_at_the_cutoff_is_taken_out_on_each_side(cutoff, off):
+    """One smooth surface gives both sides of a cutoff the average error of a place, but most rows
+    lie on one side only."""
+    ds = _one_sided(np.random.default_rng(6), cutoff)
+    line = Cutoff(cutoff, across=0, along=1)
+    found = places_along(ds, line, np.arange(ds.n))
+    found = strong_experiments(ds, VKNNResult(
+        found, np.arange(len(found)), np.empty(0, int), k_prime=0, t_side=0))
+    smooth, sides = (dee_debias(ds, None, found, cutoffs=cuts, balance_alpha=None,
+                                rng=np.random.default_rng(0)) for cuts in ((), (line,)))
+    wrong = smooth.average_effect()["debiased"] - 1
+    assert wrong / off > 1  # beyond +0.4 or -0.3
+    assert abs(sides.average_effect()["debiased"] - 1) < 0.25
+    assert -3.5 < sides.obs_jump[sides.used].mean() < -2.4
+    assert np.isnan(smooth.obs_jump).all()
+    # a map: the true effect is the same on both sides, and only the smooth one steps down by 3
+    ages, far = np.linspace(25, 55, 7), np.linspace(0.1, 0.8, 8)
+    query = np.array([[cutoff + sign * d, a] for sign in (-1, 1) for d in far for a in ages])
+    smooth, sides = (dee_debias(ds, query, found, cutoffs=cuts, balance_alpha=None,
+                                rng=np.random.default_rng(0)) for cuts in ((), (line,)))
+    step = [r.cate_debiased[:56].mean() - r.cate_debiased[56:].mean() for r in (smooth, sides)]
+    assert step[0] > 2 and abs(step[1]) < 0.6

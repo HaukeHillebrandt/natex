@@ -53,6 +53,52 @@ def perfect_split(
                                                    - gammaln(a + b + 1))))
 
 
+def _shares(s, x: np.ndarray) -> np.ndarray:
+    """A text in numbers: for every frequent value a column with 1 in its rows and 0 in others."""
+    known = s.notna().to_numpy()
+    top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
+    return np.array([np.where(known, (s == level).astype(float), np.nan)
+                     for level in top]).reshape(len(top), len(s)).T
+
+
+def _numbers(covariate, x: np.ndarray) -> np.ndarray:
+    """A column as numbers: itself, or for a text the share of every frequent value."""
+    import pandas as pd
+
+    s = pd.Series(covariate).reset_index(drop=True)
+    return s.to_numpy(dtype=float, na_value=np.nan)[:, None] if (
+        pd.api.types.is_numeric_dtype(s)) else _shares(s, x)
+
+
+def straight_width(x: np.ndarray, covariate, c: float) -> float:
+    """How far from the cutoff a column still follows a straight line on both sides; for a text,
+    the shares of its values."""
+    return float(np.median(
+        [pick_bandwidth(x, v, c, "jump") for v in _numbers(covariate, x).T] or [np.nan]))
+
+
+def common_jump(
+    places: list[tuple[np.ndarray, float, float]], covariate, treatment: np.ndarray,
+) -> float:
+    """p-value that a column jumps at ``places`` (distances, cutoff and window of each), all of
+    them taken together, in the direction of the treatment (Stouffer's test); NaN if none can
+    tell. What is too small to show at one of ten places shows at all of them."""
+    from natex.estimate.local2sls import jumps  # that module imports this one
+
+    columns, z = _numbers(covariate, np.zeros(len(treatment))), []
+    for x, c, window in places:
+        fit, of_t = (jumps(x, v, c, window, 1, flat=True) for v in (columns, treatment[:, None]))
+        if fit is not None and of_t is not None:
+            d, V, dof = fit
+            se = np.sqrt(np.where(np.diag(V) > 1e-16, np.diag(V), np.nan))  # not a constant
+            z.append(np.sign(of_t[0] * d) * stats.norm.isf(stats.t.sf(np.abs(d) / se, dof)))
+    n = np.isfinite(z).sum(axis=0) if z else np.zeros(1)
+    if not n.any():
+        return float("nan")
+    total = np.abs(np.nansum(z, axis=0)[n > 0]) / np.sqrt(n[n > 0])
+    return float(min(1.0, total.size * 2 * stats.norm.sf(total.max())))  # one test per value
+
+
 def covariate_jump(
     x: np.ndarray, covariate, c: float, unit: np.ndarray | None = None,
     window: float | None = None,
@@ -88,17 +134,14 @@ def covariate_jump(
             return found.robust_p, found.reason
         columns = y[:, None]
     else:
-        known = s.notna().to_numpy()
-        top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
-        if s.nunique() > 0.5 * known.sum() or len(top) < 2:
+        shares = _shares(s, x)
+        if s.nunique() > 0.5 * s.notna().sum() or shares.shape[1] < 2:
             return nan, "a text with hardly any repeated values"
-        shares = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top],
-                          axis=1)
-        h = window or float(np.median([pick_bandwidth(x, v, c, "jump") for v in shares.T]))
+        h = window or straight_width(x, s, c)
         near = np.where(np.abs(x - c) < h, x, np.nan)
         splits = [v for v in (perfect_split(near, v, c, unit) for v in shares.T) if v is not None]
         if splits:  # one level fills a side and stops there
-            return min(1.0, len(top) * min(p for *_, p in splits)), None
+            return min(1.0, shares.shape[1] * min(p for *_, p in splits)), None
         columns = shares[:, :-1]  # they add up to one
     fit = jumps(x, columns, c, h, 1 if window else 2, unit, flat=window is not None)
     if fit is None:

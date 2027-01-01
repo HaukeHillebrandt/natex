@@ -14,14 +14,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.levels import in_other_words
-from natex.data.spec import Dataset, DatasetSpec
+from natex.dee.cutoffs import agreement, by_place, listed, pool
 from natex.dee.debias import dee_debias
-from natex.dee.observational import comparable_rows
-from natex.dee.vknn import VKNNResult, places_along, strong_experiments
 from natex.intake.analyst import IntakeReport
-from natex.rdd.evidence import Design
-from natex.rdd.roles import groupings, steady, units
 from natex.survey.applicability import FamilyPlan
 from natex.survey.families.common import (
     ALPHA,
@@ -32,100 +27,12 @@ from natex.survey.families.common import (
     with_codes,
 )
 from natex.survey.registry import DeclaredInputs, FAMILIES
-from natex.sweep.columns import ColumnTable
-from natex.sweep.local import pick_bandwidth
-from natex.words import format_number
 
-MIN_PLACES = 3  # fewer cannot tell how the error of the plain comparison varies
-MIN_COMPARABLE = 1 / 3  # share of the rows with a counterpart, below which nothing is compared
-MAX_ROWS = 20_000  # the places use the 3,200 rows nearest to the cutoff
 MAX_OUTCOMES = 10  # a check takes a second or two; the intervals allow for every candidate
-STRAIGHT = 0.7  # part of the widest window without a visible bend that the places use
-ACROSS = "position across the cutoff"
 _CAVEAT = (
     "The jumps show the effect for those who follow the rule; for those who break it, it may be "
     "another. The interval leaves out the error of the learner that makes the plain comparison."
 )
-
-
-def _numbers(frame: pd.DataFrame, name: str) -> np.ndarray:
-    return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-
-
-def _level(t: np.ndarray, x: np.ndarray) -> np.ndarray:
-    """The mean of ``t`` among the rows with a similar ``x``, in twenty groups."""
-    out = np.empty(t.size)
-    for part in np.array_split(np.argsort(x, kind="stable"), 20):
-        out[part] = t[part].mean()
-    return out
-
-
-def _second(frame: pd.DataFrame, names: list[str], t: np.ndarray, x: np.ndarray) -> str | None:
-    """The column along which the places lie: beyond the position ``x`` across the cutoff, it
-    tells most about who is treated, so the plain comparison may go wrong differently there.
-    Rows with a gap in it are lost, so a column that nearly every row reports comes first."""
-    rest, told = t - _level(t, x), {}
-    for name in names:
-        v = _numbers(frame, name)
-        known = np.isfinite(v)
-        if known.mean() >= 0.5 and np.unique(v[known]).size > MIN_PLACES:
-            told[name] = known.mean() >= 0.9, float(np.var(_level(rest[known], v[known])))
-    return max(told, key=told.get) if told else None
-
-
-def _evenly_spaced(values: np.ndarray) -> bool:
-    """Do most values lie one step apart, like points, months of birth or round sums? Those
-    repeat among strangers."""
-    gaps = np.diff(values)
-    if gaps.size == 0:
-        return True
-    alike = np.unique(np.round(gaps / np.median(gaps), 1), return_counts=True)[1]
-    return alike.max() >= gaps.size / 2
-
-
-def _one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.ndarray,
-                  rng: np.random.Generator) -> np.ndarray:
-    """Five visits of one patient are one patient: keep one row of each, drawn at random.
-
-    Rows belong together when the declared unit says so; when a finely measured position
-    repeats to the last digit; when an id column keeps its rows at one position that other ids
-    share (a column with fewer values, like an age band, only labels positions); or when
-    treatment is given to whole groups of rows. ``frame`` holds no outcome.
-    """
-    groups = groupings(ColumnTable(len(frame), [], {}, []), frame, t, unit)
-    values, spot, count = np.unique(x, return_inverse=True, return_counts=True)
-    if unit in frame.columns:
-        ids = groups[0][1]
-    elif np.median(count) >= 2 and not _evenly_spaced(values[count > 1]):
-        ids = spot
-    else:
-        ids = next((g for _, g in groups if steady(x, g) is not None
-                    and np.unique(g).size > 1.1 * values.size), None)
-        ids = units(groups, t, [x]) if ids is None else ids
-    if ids is None:
-        return np.arange(t.size)
-    order = rng.permutation(np.flatnonzero(ids >= 0))
-    return np.sort(order[np.unique(ids[order], return_index=True)[1]])
-
-
-def _across(design: Design) -> tuple[np.ndarray, float]:
-    """Every row's position on the axis that crosses the cutoff, and where the cutoff is. A line
-    in several columns was found around one point of it; here it is followed through all rows,
-    since the treatment has to jump anew at every place."""
-    b = design.boundary
-    if len(b.running) == 1:
-        return b.position, b.cutoff
-    z = np.stack([v.values for v in b.running], axis=1)
-    return (z - b.center) / b.scale @ b.normal, 0.0
-
-
-def _places(data: Dataset, parts: list[tuple[float, np.ndarray]]) -> VKNNResult:
-    """The places along every cutoff at which treatment clearly jumps, among the rows that
-    belong to it and have an outcome."""
-    found = [p for c, part in parts for p in places_along(
-        data, c, np.flatnonzero(part & np.isfinite(data.y)))]
-    return strong_experiments(data, VKNNResult(
-        found, np.arange(len(found)), np.empty(0, int), k_prime=0, t_side=0))
 
 
 def _verdict(a: dict) -> str:
@@ -144,13 +51,6 @@ def _verdict(a: dict) -> str:
     return f"so {least:.0%} to {most:.0%} of the plain difference has other causes"
 
 
-def _names(names: list[str], most: int = 3) -> str:
-    """A, B and C, or A, B, C and 4 more."""
-    if len(names) > most + 1:
-        names = [*names[:most], f"{len(names) - most} more"]
-    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
-
-
 def _explain(a: dict, treatment: str, alike: str, share: float, where: str,
              n_outcomes: int, yes_no: bool) -> str:
     """What the rows seem to say, what the jumps make of it, and what is left. ``yes_no`` is
@@ -167,6 +67,31 @@ def _explain(a: dict, treatment: str, alike: str, share: float, where: str,
         f"The jumps at {a['n_places']} places along {where} correct the difference to {effect} "
         f"(95% interval {low} to {high}{allowing}), {_verdict(a)}."
     )
+
+
+def where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, plain: float,
+                     yes_no: bool) -> str:
+    """Whether the cutoffs, or the places along the only one, show one effect, and whether the
+    plain comparison is wrong by the same amount on both sides. ``divided`` names what tells
+    these places apart; without known ``cutoffs`` only the places are compared."""
+    out = ""
+    if len(cutoffs) > 1:
+        each = listed([f"{size_text(c['effect'], yes_no)} at {c['cutoff']}" for c in cutoffs])
+        out += f" The effect is {each}. " + (
+            f"The cutoffs agree (p = {p_same:.2g} for a single effect)." if p_same > ALPHA else
+            f"The cutoffs do not agree (p = {p_same:.2g} for a single effect): it depends on where "
+            "a row lies, or something else changes at one of them.")
+    elif p_same <= ALPHA:
+        out += (f" The effect is not the same at all places (p = {p_same:.2g}), so it may depend "
+                f"on {divided or 'where a row lies'}.")
+    below, above, at = max(((c["plain_error_just_below"], c["plain_error_just_above"], c["cutoff"])
+                            for c in cutoffs if c["p_same_error"] <= ALPHA),
+                           key=lambda c: abs(c[1] - c[0]), default=(0, 0, ""))
+    if abs(above - below) > abs(plain) / 4:  # clear, and large enough to matter
+        out += (f" The plain comparison is wrong by different amounts on the two sides of {at} "
+                f"({size_text(below, yes_no)} just below, {size_text(above, yes_no)} just above), "
+                "so each side was corrected by its own.")
+    return out
 
 
 def run_dee(
@@ -193,7 +118,7 @@ def run_dee(
     if not given.get("designs"):
         return unclear("there is no discontinuity whose result could be checked")
     ds, best = given["ds"], given["designs"][0]
-    frame, treatment, running = ds.df_input, best.treatment, best.running
+    frame, treatment = ds.df_input, best.treatment
     if not best.yes_no:
         return unclear("the check compares rows with and without treatment, "
                        f"but {treatment} is not either on or off")
@@ -205,78 +130,42 @@ def run_dee(
         return unclear(NO_OUTCOME_REASON)
 
     # --- the cutoffs, the rows, and in what they should be alike --------------------
-    # several cutoffs of one running variable share its axis; a boundary in several is its own
-    cuts = [d for d in given["designs"] if d.status in ("credible", "design")
-            and (d.treatment, d.running) == (treatment, running)] if len(running) == 1 else []
-    cuts = cuts or [best]
-    axes = [_across(d) for d in cuts]
-    x = np.select([np.isfinite(p) for p, _ in axes], [p for p, _ in axes],
-                  best.boundary.running[0].values if len(running) == 1 else np.nan)
-    t = _numbers(frame, treatment)
-    # every column was tested at the cutoff: what jumps there may be an effect of the treatment
-    moved = {c["column"] for d in cuts for c in d.also_changes} | {
-        o.outcome for d in cuts for o in d.outcomes if o.moved}
-    ignored = {c for c, role in intake.prep_plan.column_roles.items() if role == "ignore"}
-    controls = [c for c in dict.fromkeys((*running, *ds.spec.forcing, *frame.columns))
-                if c not in {treatment, declared.unit, *outcomes, *moved, *ignored}
-                and in_other_words(frame[c], frame[treatment], treatment) is None]
-    rows = np.flatnonzero(np.isfinite(x) & np.isfinite(t))
-    second = _second(frame.iloc[rows], [c for c in ds.spec.forcing if c in controls
-                                        and (c not in running or len(running) > 1)],
-                     t[rows], x[rows])
-    known = np.ones(rows.size, bool) if second is None else np.isfinite(
-        _numbers(frame, second)[rows])
-    rows = rows[known]
-    rows = rows[_one_row_each(frame.iloc[rows].drop(columns=outcomes), declared.unit, t[rows],
-                              x[rows], fam_rng)]
-    if rows.size > MAX_ROWS:
-        rows = np.sort(fam_rng.choice(rows, MAX_ROWS, replace=False))
-    data = Dataset(frame.assign(**{ACROSS: x}).iloc[rows], DatasetSpec(
-        treatment=treatment, forcing=[ACROSS, *([second] if second else [])],
-        covariates=controls))
-    unusable = data.excluded  # names, ids, free text
-    alike = [c for c in controls if c not in unusable]
-    where = best.where if len(cuts) == 1 else f"the {len(cuts)} cutoffs of {running[0]}"
+    p = pool(frame, given["designs"], others=ds.spec.forcing, outcomes=outcomes,
+             ignored={c for c, role in intake.prep_plan.column_roles.items() if role == "ignore"},
+             unit=declared.unit, rng=fam_rng)
+    data, where = p.data, p.where
+    divided = [None if a is None else a.name for a in p.along]
     key_numbers |= {"n_rows": data.n, "n_outcomes": len(outcomes)}
-    diagnostics |= {"treatment": treatment, "cutoffs": [d.where for d in cuts],
-                    "places_along": second, "alike_in": alike, "left_out": sorted(moved)}
-    for names, values in ((running, data.Z[:, :1]), (alike, data.X)):
-        share = float(comparable_rows(values, data.T, fam_rng).mean())
-        key_numbers["share_comparable"] = share
-        if share < MIN_COMPARABLE:
-            return unclear(
-                f"{_names(names)} settle{'s' * (len(names) == 1)} who gets {treatment} for "
-                f"{1 - share:.0%} of the rows, so there are hardly any rows alike with and "
-                "without it to compare")
+    diagnostics |= {"treatment": treatment, "cutoffs": [d.where for d in p.designs],
+                    "not_used": p.not_used, "places_along": divided[0], "alike_in": p.alike,
+                    "left_out": p.moved, "only_tell_the_side": p.by_rule}
+    diagnostics["caveats"] += [f"The cutoff {at} is not used: {why}."
+                               for at, why in p.not_used.items()] + p.drawn
+    share, why = p.comparable(fam_rng)
+    key_numbers["share_comparable"] = share
+    if why is not None:
+        return unclear(why)
 
     # --- places along the cutoffs, chosen without reading any outcome ----------------
-    parts = [(c, np.isfinite(p[rows])) for p, c in axes]
-    strong = _places(data.with_outcome(treatment), parts)
-    n = key_numbers["n_places"] = strong.n_places
-    if n < MIN_PLACES:
-        found = (f"divided into places along {where}, the jump in {treatment} is clear at only {n} "
-                 "of them" if second else f"the jump in {treatment} is clear at {n} "
-                 f"place{'s' * (n != 1)} ({where}), and no second running variable is left along "
-                 "which to divide it")
-        return unclear(f"{found}; at least {MIN_PLACES} are needed to tell how the error of the "
-                       "plain comparison varies")
+    places = p.places(treatment)
+    key_numbers["n_places"] = places.n_places
+    if (why := p.shortage(places, treatment)) is not None:
+        return unclear(why)
 
     # --- each outcome at these places ---------------------------------------------
-    p = {o.outcome: float(np.nan_to_num(o.p_value, nan=1.0)) for o in best.outcomes}
-    chosen = sorted(outcomes, key=lambda c: (c != ds.spec.outcome, p.get(c, 1.0)))[:MAX_OUTCOMES]
+    clear = {o.outcome: float(np.nan_to_num(o.p_value, nan=1.0)) for o in best.outcomes}
+    chosen = sorted(outcomes, key=lambda c: (c != ds.spec.outcome, clear.get(c, 1.0)))[
+        :MAX_OUTCOMES]
     left_out = {c: "moves less clearly at the cutoff than those that were checked"
                 for c in outcomes if c not in chosen}
     answers, runs = [], {}
     for outcome in chosen:
-        one = data.with_outcome(outcome)
-        # the rows of a place reach only as far as the outcome follows straight lines
-        places = _places(one, [(c, part & (np.abs(data.Z[:, 0] - c) < STRAIGHT * pick_bandwidth(
-            data.Z[part, 0], one.y[part], c, "jump"))) for c, part in parts])
-        if places.n_places < MIN_PLACES:
-            left_out[outcome] = (f"too few rows with {outcome} lie so close to {where} that it "
-                                 f"follows straight lines, for {MIN_PLACES} places to be clear")
+        places = p.places(outcome)
+        if (why := p.shortage(places, outcome)) is not None:
+            left_out[outcome] = why
             continue
-        res = dee_debias(one, None, places, balance_alpha=None, rng=fam_rng)
+        res = dee_debias(data.with_outcome(outcome), None, places, cutoffs=p.cutoffs,
+                         balance_alpha=None, rng=fam_rng)
         if res.average is None:
             left_out[outcome] = res.diagnostics["reason"]
             continue
@@ -297,31 +186,32 @@ def run_dee(
     diagnostics |= {"outcome": outcome, "weights_strategy": res.weights.strategy,
                     "dropped_experiments": res.diagnostics["dropped"]}
     used = np.flatnonzero(res.used)
+    labels = [p.label(res.vknn.experiments[i]) for i in used]
+    diagnostics["caveats"] += filter(None, [p.assumes(res)])
+    places, cutoffs = by_place(res, labels), p.by_cutoff(res)
+    p_same = key_numbers["p_same_effect"] = agreement(cutoffs if len(cutoffs) > 1 else places)
+    diagnostics |= {"effects_by_place": places} | (
+        {"effects_by_cutoff": cutoffs} if len(cutoffs) > 1 else {})
     artifacts.update(
         treatment=treatment, outcome=outcome, outcomes=answers, along=where,
         tau=[res.effects[i].tau for i in used], se=[res.effects[i].se for i in used],
         plain=[float(res.obs_at_centers[i]) for i in used],
-        labels=[_label(data, res.vknn.experiments[i], cuts, second) for i in used],
+        labels=labels,
         average={"plain": main["plain"], "effect": main["effect"],
                  "low": main["ci_low"], "high": main["ci_high"]},
     )
-    seen = np.unique(data.df[outcome].dropna())
-    reason = _explain(main, treatment, _names(alike), share, where, len(outcomes),
-                      set(seen) <= {0.0, 1.0})
-    if known.mean() < 0.9:
-        reason += (f" The {1 - known.mean():.0%} of the rows that do not report {second} were left "
-                   "out.")
-    if also := [c for c in moved if c not in outcomes]:
-        reason += (f" Rows were not made alike in {_names(sorted(also))}, because that may be an "
-                   f"effect of {treatment}.")
+    yes_no = set(np.unique(data.df[outcome].dropna())) <= {0.0, 1.0}
+    reason = _explain(main, treatment, listed(p.alike), share, where, len(outcomes), yes_no)
+    reason += where_it_differs(cutoffs, p_same, divided[0], main["plain"], yes_no)
+    if p.lost > 0.1:
+        gaps = listed(list(dict.fromkeys(name for name in divided if name)))
+        reason += f" The {p.lost:.0%} of the rows that do not report {gaps} were left out."
+    if also := [c for c in p.moved if c not in outcomes]:
+        reason += (f" Rows were not made alike in {listed(also)}, because that may be an "
+                   f"effect of {treatment}. If it is not, it may be what moves {outcome}.")
+    if rule := p.said_by_rule(outcome):
+        reason += f" {rule}"
     return FamilyResult(
         family="dee", status="design", reason=with_codes(reason, intake.read_as),
         key_numbers=key_numbers, diagnostics=diagnostics)
 
-
-def _label(data: Dataset, place, cuts: list[Design], second: str | None) -> str:
-    """What sets a place apart from the others: its cutoff, if there are several, and the
-    middle of its rows along the second column."""
-    at = min(cuts, key=lambda d: abs(d.boundary.cutoff - data.Z[place.center_index, 0])).where
-    middle = second and f"{second} near {format_number(data.Z[place.members, 1].mean())}"
-    return ", ".join(filter(None, (at if len(cuts) > 1 or not second else None, middle)))

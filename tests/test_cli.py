@@ -119,6 +119,19 @@ def test_a_treatment_in_words_is_read_like_one_in_numbers(command, tmp_path):
         assert code == 2 and why in said, said
 
 
+def test_discover_says_which_number_counts_as_yes(tmp_path):
+    """With 1 for yes and 2 for no, "grant drops at score = 70 (100% just below)" is about those
+    without a grant."""
+    path = _exam_csv(tmp_path)
+    df = pd.read_csv(path)
+    df.assign(grant=2 - df["grant"]).to_csv(path, index=False)
+    done = CliRunner().invoke(app, ["discover", str(path), "--treatment", "grant", "--outcome",
+                                    "gpa", "--forcing", "score", "--out", str(tmp_path / "out")])
+    said = "In grant the value 2 counts as yes and 1 as no."
+    assert said in " ".join(done.output.split()), done.output
+    assert said in json.loads((tmp_path / "out" / "discover_report.json").read_text())["reason"]
+
+
 def test_discover_says_why_nothing_could_be_tested(tmp_path):
     done = CliRunner().invoke(app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grant",
                                     "--outcome", "gpa", "--forcing", "empty", "--out", str(tmp_path)])
@@ -920,16 +933,17 @@ def test_import_surface_matplotlib_free():
 def test_debias_smoke(tmp_path):
     """`natex debias` end to end on a tiny constant-surfaces DEE DGP.
 
-    n=500 forces small pipeline knobs (the CLI defaults size k'=250 experiments,
-    impossible at 500 rows): k'=60 / t_side=8 / m_prime=10 yield >= 3 usable
-    experiments at seed 0. Asserts the plan's contract: exit 0, JSON payload
+    n=1000 forces small pipeline knobs (the scan sizes k'=250 experiments by
+    default): k'=120 / t_side=12 / m_prime=10 yield >= 3 places with a clear jump
+    at seed 0, where 88% follow the first rule; other places say nothing about
+    the effect and are left out. Asserts the plan's contract: exit 0, JSON payload
     with weights/experiments/grid/diagnostics, finite grid arrays (the _clean
     helper maps non-finite floats to None), and w_debias in [0, 1].
     """
     from natex.data.synthetic_dee import make_dee_synthetic
 
     ds, _ = make_dee_synthetic(
-        n=500, constant_surfaces=(2.0, 3.0), type_probs=(0.1, 0.4, 0.4, 0.1),
+        n=1000, constant_surfaces=(2.0, 3.0), type_probs=(0.04, 0.88, 0.04, 0.04),
         rng=np.random.default_rng(0),
     )
     csv = tmp_path / "dee.csv"
@@ -938,7 +952,7 @@ def test_debias_smoke(tmp_path):
     result = runner.invoke(
         app,
         ["debias", str(csv), "--treatment", "D", "--outcome", "y",
-         "--k", "25", "--m-prime", "10", "--k-prime", "60", "--t-side", "8",
+         "--k", "50", "--m-prime", "10", "--k-prime", "120", "--t-side", "12",
          "--grid", "5", "--seed", "0", "--out", str(tmp_path / "out")],
     )
     assert result.exit_code == 0, result.output
@@ -953,6 +967,7 @@ def test_debias_smoke(tmp_path):
     for e in exps:
         assert {"center_z", "llr", "tau", "se", "first_stage_t",
                 "weak_instrument", "n_members", "used"} <= set(e)
+        assert not e["weak_instrument"]
     grid = payload["grid"]
     assert len(grid["query"]) == 25  # 5x5 lattice over the 2 forcing dims
     assert all(v is not None for v in grid["cate_raw"])
@@ -973,7 +988,7 @@ def test_debias_measures_places_along_whole_numbers(tmp_path):
     args = _whole_marks(tmp_path / "d.csv", n=1200)
     result = CliRunner().invoke(app, [
         "debias", str(tmp_path / "d.csv"), *args, "--k", "20", "--k-prime", "200",
-        "--grid", "4", "--out", str(tmp_path)])
+        "--m-prime", "25", "--grid", "4", "--out", str(tmp_path)])
     assert result.exit_code == 0, result.output
     found = json.loads((tmp_path / "dee_result.json").read_text())
     beside = [e for e in found["experiments"] if e["center_z"][0] in (14, 15)]
@@ -983,19 +998,26 @@ def test_debias_measures_places_along_whole_numbers(tmp_path):
 
 
 def test_debias_with_many_forcing_columns_asks_at_the_rows(tmp_path):
-    """25 points in each of 6 directions would be 244 million; the rows are enough."""
-    rng = np.random.default_rng(0)
-    x, trait = rng.normal(size=(600, 6)), rng.normal(size=600)
-    df = pd.DataFrame(x, columns=[f"x{j}" for j in range(6)])
-    df["treated"] = (2.5 * (x[:, 0] > 0) - 1.25 + trait > 0).astype(int)
+    """30 points in each of 3 directions would be 27,000; the rows are enough."""
+    rng = np.random.default_rng(3)
+    x, trait = rng.normal(size=(1500, 3)), rng.normal(size=1500)
+    df = pd.DataFrame(x, columns=["x0", "x1", "x2"])
+    df["treated"] = (3.4 * (x[:, 0] > 0) - 1.7 + trait > 0).astype(int)
     df["y"] = df["treated"] + trait
     df.to_csv(tmp_path / "wide.csv", index=False)
     result = CliRunner().invoke(
         app, ["debias", str(tmp_path / "wide.csv"), "--treatment", "treated", "--outcome", "y",
-              "--k", "40", "--k-prime", "100", "--t-side", "15", "--out", str(tmp_path / "out")])
+              "--k", "40", "--k-prime", "150", "--t-side", "12", "--m-prime", "10",
+              "--grid", "30", "--out", str(tmp_path / "out")])
     assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert ("30 points in each of 3 columns would be too many, so predictions are made for "
+            "rows") in said
     grid = json.loads((tmp_path / "out" / "dee_result.json").read_text())["grid"]
-    assert len(grid["query"]) == 500 and len(grid["query"][0]) == 6
+    rows = {tuple(row) for row in x.round(9)}
+    assert np.shape(grid["query"]) == (500, 3) and all(
+        tuple(np.round(q, 9)) in rows for q in grid["query"])
+    assert np.isfinite([grid["mixture"]["mean"], grid["cate_raw"]]).all()
 
 
 def test_debias_requires_outcome(tmp_path):

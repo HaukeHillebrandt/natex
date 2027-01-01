@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -61,19 +61,22 @@ def size_text(x: float, yes_no: bool, unit: str = " percentage points") -> str:
     return format_number(float(f"{100 * x:.2g}")) + unit if yes_no else format_number(x)
 
 
-def with_codes(reason: str, read_as: Mapping[str, str]) -> str:
-    """The reason, and which number counts as yes in the columns it names that hold two others.
+def codes(columns: Iterable[str], read_as: Mapping[str, str]) -> list[str]:
+    """Which number counts as yes in the columns that hold two others than 0 and 1.
 
     Surveys often write 1 for yes and 2 for no. Read as 0 and 1, the effect "of the course" is
     then the effect of having none.
     """
-    codes = {c: found for c, how in read_as.items()
-             if (found := re.fullmatch(r"(\S+) counts as 1, (\S+) as 0", how))
-             and re.search(rf"(?<!\w){re.escape(c)}(?!\w)", reason)}
-    for one, zero in dict.fromkeys(found.groups() for found in codes.values()):
-        columns = ", ".join(c for c, found in codes.items() if found.groups() == (one, zero))
-        reason += f" In {columns} the value {one} counts as yes and {zero} as no."
-    return reason
+    pairs = {c: found.groups() for c in columns if (
+        found := re.fullmatch(r"(\S+) counts as 1, (\S+) as 0", read_as.get(c, "")))}
+    return [f"In {', '.join(c for c, pair in pairs.items() if pair == (one, zero))} the value "
+            f"{one} counts as yes and {zero} as no." for one, zero in dict.fromkeys(pairs.values())]
+
+
+def with_codes(reason: str, read_as: Mapping[str, str]) -> str:
+    """The reason, and how the columns that it names are coded."""
+    named = [c for c in read_as if re.search(rf"(?<!\w){re.escape(c)}(?!\w)", reason)]
+    return " ".join([reason, *codes(named, read_as)])
 
 
 def _with_other_values(names: Collection[str], df: pd.DataFrame) -> set[str]:

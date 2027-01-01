@@ -15,12 +15,13 @@ from scipy import stats
 
 from natex.data.parse import dates_to_decimal_years, typed_frame
 from natex.data.spec import Dataset, DatasetSpec
+from natex.dee.cutoffs import one_row_each
 from natex.intake.analyst import study
 from natex.survey import survey
 from natex.survey.families import RUNNERS
 from natex.survey.families import dee as dee_family
 from natex.survey.families.common import FamilyResult
-from natex.survey.families.dee import run_dee
+from natex.survey.families.dee import run_dee, where_it_differs
 from natex.survey.registry import DeclaredInputs
 from natex.sweep.columns import Variable
 
@@ -52,7 +53,7 @@ def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None, outcome="in
         outcomes=[SimpleNamespace(outcome=o, p_value=p, moved=p < 0.05)
                   for o, p in (p_values or {}).items()],
         boundary=SimpleNamespace(
-            position=np.where((x >= low) & (x < high), x, np.nan), cutoff=c,
+            position=np.where((x >= low) & (x < high), x, np.nan), cutoff=c, interval=(c, c),
             running=(Variable("score", "score", "numeric", x),)),
     ) for low, c, high in zip(
         (-np.inf, *cutoffs[:-1]), cutoffs, (*cutoffs[1:], np.inf), strict=True)]
@@ -113,6 +114,14 @@ def test_a_treatment_of_ones_and_twos_says_which_of_them_is_yes():
     r, _ = _run(df, _given(typed_frame(df)[0]), treatment="grant", outcomes=["income"])
     assert r.key_numbers["effect"] < 0
     assert r.reason.endswith("In grant the value 2 counts as yes and 1 as no.")
+
+
+def test_a_single_cutoff_says_what_it_takes_for_granted(corrected):
+    """With a cutoff one standard deviation off the middle and an effect that rises by .6 per
+    standard deviation of the score, the interval was right in 27 of 35 tables."""
+    says = ("All places lie at score = 0.2: if the effect or the error of the plain comparison "
+            "depends on score, the average is off")
+    assert any(says in c for c in corrected[0].diagnostics["caveats"])
 
 
 def test_the_headline_is_the_estimate_the_model_weights_choose(corrected):
@@ -209,8 +218,24 @@ def test_nobody_is_made_alike_in_something_that_the_grant_moves():
     df["region"] = rng.choice(["north", "south", "east"], len(df))
     r, _ = _run(df, _given(df, also=["training"]), treatment="grant", outcomes=["income"])
     assert r.status == "design", r.reason
-    assert "not made alike in training, because that may be an effect of grant" in r.reason
+    # the other possibility is no less real: with a trait that jumps by half a standard deviation
+    # the corrected effect was off by 0.6
+    assert ("Rows were not made alike in training, because that may be an effect of grant. If it "
+            "is not, it may be what moves income.") in r.reason
     assert r.diagnostics["alike_in"] == ["score", "distance", "mood", "region"]
+
+
+def test_who_is_eligible_is_the_rule_and_no_effect_of_the_grant():
+    df = _table(np.random.default_rng(1))
+    df["eligible"] = np.where(df.score >= 0.2, "yes", "no")
+    df = typed_frame(df)[0]
+    r, _ = _run(df, _given(df, also=["eligible"]), treatment="grant", outcomes=["income"])
+    assert r.status == "design" and "Rows were not made alike" not in r.reason, r.reason
+    assert ("eligible only tells on which side of score = 0.2 a row lies, so nothing can be "
+            "compared in it. If it is more than the rule, such as another benefit from the same "
+            "point on, that may be what moves income.") in r.reason
+    assert r.diagnostics["alike_in"] == ["score", "distance", "mood"]
+    assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"]
 
 
 def test_the_plain_comparison_uses_every_column_on_record():
@@ -301,6 +326,8 @@ def _repeated(kind, rng):
             for unit in ("days", "weeks", "months")},
         "round sums and a few exact ones": (dict(score=np.where(
             np.arange(2000) % 40 == 0, np.round(income), 500 * np.round(income / 500))), t, 2000),
+        "logarithms of thousands": (  # the search takes those of a skewed amount
+            dict(score=np.log10(1000 * np.round(30 * np.exp(0.8 * x) + 1))), t, 2000),
         "a third at zero": (dict(score=np.where(x < -0.5, 0, x)), t, 2000),
         "people": (dict(score=fixed, person=[f"p{i}" for i in person]), t, 400),
         "people without a name": (dict(score=fixed), t, 400),
@@ -311,7 +338,7 @@ def _repeated(kind, rng):
 
 @pytest.mark.parametrize("kind", ["whole numbers", "their names", "bands of them",
                                   "days of birth", "weeks of birth", "months of birth",
-                                  "round sums and a few exact ones",
+                                  "round sums and a few exact ones", "logarithms of thousands",
                                   "a third at zero", "people", "people without a name",
                                   "people with whole numbers"])
 def test_what_counts_as_one_observation(kind):
@@ -319,7 +346,7 @@ def test_what_counts_as_one_observation(kind):
     columns, t, n = _repeated(kind, rng)
     order = rng.permutation(2000)
     frame = pd.DataFrame(columns).iloc[order].reset_index(drop=True)
-    rows = dee_family._one_row_each(
+    rows = one_row_each(
         frame, None, t[order].astype(float), frame["score"].to_numpy(dtype=float), rng)
     assert rows.size == n
 
@@ -408,7 +435,7 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     away = np.linalg.norm(df[["score", "distance"]] - point, axis=1)
     design.running, design.where = ["score", "distance"], "score + distance = 0.3"
     design.boundary = SimpleNamespace(
-        position=np.where(away <= np.sort(away)[500], across, np.nan), cutoff=0.0,
+        position=np.where(away <= np.sort(away)[500], across, np.nan), cutoff=0.0, interval=(0, 0),
         running=[Variable(c, c, "numeric", df[c].to_numpy()) for c in ("score", "distance")],
         normal=np.full(2, 0.5**0.5), center=point, scale=np.ones(2))
     r, _ = _run(df, given, treatment="grant", outcomes=["income"])
@@ -416,6 +443,9 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
     assert k["n_places"] >= 6 and k["n_rows"] == 2000
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
+    assert ("All places lie at score + distance = 0.3: if the effect or the error of the plain "
+            "comparison depends on the distance from it, the average is off and its interval too "
+            "narrow. Only another cutoff could show that.") in r.diagnostics["caveats"]
 
 
 def test_a_second_column_with_gaps_still_tells_the_places_apart():
@@ -455,7 +485,129 @@ def test_three_cutoffs_in_one_column_are_three_places():
     assert r.status == "design", r.reason
     assert art["labels"] == ["score = -1.5", "score = 0", "score = 1.5"]
     assert "3 places along the 3 cutoffs of score" in r.reason
+    assert "The cutoffs agree" in r.reason and r.key_numbers["p_same_effect"] > 0.05
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"]
+
+
+def _two_rules(rng, n=6000):
+    """The grant is likelier from a score of 1 on (a large jump) and from an age of 0 on (a smaller
+    one). It gives 1 + 0.6 x score: at the first cutoff 1.6, on average about 1."""
+    score, age, drive = rng.normal(size=(3, n))
+    grant = (-1.0 + 2.2 * (score >= 1) + 1.3 * (age >= 0) + drive > 0).astype(int)
+    return pd.DataFrame({"score": score, "age": age, "grant": grant,
+                         "income": (1 + 0.6 * score) * grant + 0.8 * drive + 0.3 * score
+                         + 0.7 * rng.normal(size=n)})
+
+
+def test_an_error_that_is_the_same_on_both_sides_is_not_mentioned():
+    df = _table(np.random.default_rng(3))
+    r, _ = _run(df, _given(df), treatment="grant", outcomes=["income"])
+    assert r.status == "design" and "different amounts" not in r.reason
+
+
+def test_different_errors_are_named_only_when_they_are_no_noise():
+    side = {"cutoff": "score = 0", "effect": 1.0, "plain_error_just_below": 1.4,
+            "plain_error_just_above": 2.1}
+    for p_same, named in ((0.2, False), (float("nan"), False), (0.01, True)):
+        said = where_it_differs([side | {"p_same_error": p_same}], 0.5, None, 2.4, False)
+        assert ("wrong by different amounts" in said) is named
+
+
+def test_an_error_of_the_plain_comparison_may_jump_at_the_cutoff():
+    """Below the cutoff the driven get the grant, above it chance decides. The plain comparison is
+    wrong by 3.1 below and right above; corrected by one smooth surface, the answer was 1.27 on
+    average and right in 21 of 30 tables. Every side has to be corrected by its own error."""
+    rng = np.random.default_rng(5)
+    n = 8000
+    score, age, drive = rng.normal(size=n), rng.uniform(20, 60, n), rng.normal(size=n)
+    grant = np.where(score >= 1, rng.random(n) < 0.75, drive > 1.476).astype(int)
+    df = pd.DataFrame({"score": score, "age": age, "grant": grant,
+                       "income": grant + 1.5 * drive + 0.3 * score + 0.7 * rng.normal(size=n)})
+    r, _ = _run(df, _given(df, cutoffs=(1.0,)), treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design", r.reason
+    assert k["plain"] > 3 and k["ci_low"] < 1 < k["ci_high"]
+    assert abs(k["debiased"] - 1) < 0.35 and abs(k["effect"] - 1) < 0.35
+    said = re.search(r"wrong by different amounts on the two sides of score = 1 \((\S+) just "
+                     r"below, (\S+) just above\), so each side was corrected by its own", r.reason)
+    below, above = (float(x.replace("−", "-")) for x in said.groups())
+    assert below > 2.4 and abs(above) < 0.8
+
+
+def _at(design, df, column, cutoff):
+    """The same design for a cutoff in another column."""
+    x = df[column].to_numpy(dtype=float)
+    boundary = SimpleNamespace(position=x, cutoff=cutoff, interval=(cutoff, cutoff),
+                               running=(Variable(column, column, "numeric", x),))
+    return SimpleNamespace(**{**vars(design), "running": [column], "boundary": boundary,
+                              "where": f"{column} = {cutoff:g}"})
+
+
+def test_cutoffs_in_two_columns_are_used_together():
+    """Every place along score = 1 shows about 1.6. Only the other cutoff crosses all scores. In
+    19 tables the interval held the average effect 7 times with the best cutoff alone, and 15 times
+    with both."""
+    df = _two_rules(np.random.default_rng(200))
+    given = _given(df, cutoffs=(1.0,))
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "age", 0.0))
+    r, art = _run(df, given, treatment="grant", outcomes=["income"])
+    k = r.key_numbers
+    assert r.status == "design", r.reason
+    assert r.diagnostics["cutoffs"] == ["score = 1", "age = 0"]
+    assert (f"The jumps at {k['n_places']} places along the cutoffs score = 1 and age = 0"
+            in r.reason)
+    assert {label.split(", ")[0] for label in art["labels"]} == {"score = 1", "age = 0"}
+    assert any("score = 1, age near" in label for label in art["labels"])
+    assert k["ci_low"] < 0.95 < k["ci_high"] < 1.6
+    # every place, and every cutoff from all rows of its places at once
+    places, cutoffs = r.diagnostics["effects_by_place"], r.diagnostics["effects_by_cutoff"]
+    assert [p["place"] for p in places] == art["labels"]
+    assert [p["effect"] for p in places] == art["tau"]
+    assert [c["cutoff"] for c in cutoffs] == ["score = 1", "age = 0"]
+    assert sum(c["places"] for c in cutoffs) == k["n_places"]
+    assert abs(cutoffs[0]["effect"] - 1.6) < 3 * cutoffs[0]["se"]
+    assert abs(cutoffs[1]["effect"] - 0.85) < 3 * cutoffs[1]["se"]
+    assert re.search(r"The effect is \S+ at score = 1 and \S+ at age = 0", r.reason)
+    assert 0 <= k["p_same_effect"] <= 1
+    assert not any("All places lie at" in c for c in r.diagnostics["caveats"])
+
+
+def test_a_cutoff_in_a_column_that_the_grant_moves_is_not_used():
+    """Hours of training jump at the cutoff, so they may be a result of the grant."""
+    df = _two_rules(np.random.default_rng(201)).rename(columns={"age": "training"})
+    given = _given(df, cutoffs=(1.0,), also=["training"], running=["score", "training"])
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "training", 0.0))
+    r, _ = _run(df, given, treatment="grant", outcomes=["income"])
+    assert r.diagnostics["cutoffs"] == ["score = 1"]
+    assert r.diagnostics["not_used"] == {
+        "training = 0": "training itself changes at score = 1, so it may be an effect of grant"}
+
+
+def test_the_same_cutoff_in_a_copy_of_the_column_counts_once():
+    """The search can find one slanted line twice. Shared out between the two copies, the rows above
+    one of them came from other scores than those below, and it showed 2.1 instead of 1."""
+    df = _two_rules(np.random.default_rng(203))
+    df["points"] = df.score + 0.05 * np.random.default_rng(1).normal(size=len(df))
+    given = _given(df, cutoffs=(1.0,))
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "points", 1.0))
+    r, _ = _run(df, given, treatment="grant", outcomes=["income"])
+    assert r.diagnostics["cutoffs"] == ["score = 1"]
+    assert r.diagnostics["not_used"] == {
+        "points = 1": "it goes along with score = 1 so closely that rows cannot be shared out "
+                      "between the two"}
+
+
+def test_a_cutoff_that_few_rows_report_is_not_used():
+    df = _two_rules(np.random.default_rng(202))
+    df.loc[np.arange(len(df)) % 3 == 0, "age"] = np.nan
+    given = _given(df, cutoffs=(1.0,))
+    given["rdd"]["designs"].append(_at(given["rdd"]["designs"][0], df, "age", 0.0))
+    r, _ = _run(df, given, treatment="grant", outcomes=["income"])
+    assert r.diagnostics["cutoffs"] == ["score = 1"]
+    assert r.diagnostics["not_used"] == {"age = 0": "33% of the rows do not report age"}
+    # the page shows the caveats; before, the reason was in the file alone
+    assert ("The cutoff age = 0 is not used: 33% of the rows do not report age."
+            in r.diagnostics["caveats"])
 
 
 def test_a_treatment_with_many_values_is_left_alone():

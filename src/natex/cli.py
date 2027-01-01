@@ -7,8 +7,8 @@ import os
 import shutil
 import tempfile
 import urllib.request
-from collections.abc import Iterable
-from dataclasses import asdict
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from textwrap import fill
 
@@ -20,9 +20,23 @@ from natex.data.files import read_table
 from natex.data.levels import in_numbers
 from natex.data.parse import decimal_comma, plain_columns, read_value, spelled_out, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
-from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec
+from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec, measurements
+from natex.dee.checks import check_places
+from natex.dee.cutoffs import (
+    MIN_PLACES,
+    NEEDED,
+    USABLE,
+    Pool,
+    agreement,
+    by_place,
+    listed,
+    one_of_each,
+    one_row_per_unit,
+    settled,
+)
+from natex.dee.cutoffs import pool as pool_cutoffs
 from natex.dee.debias import dee_debias
-from natex.dee.vknn import honest_experiments, strong_experiments
+from natex.dee.vknn import QuasiExperiment, VKNNResult, honest_experiments, strong_experiments
 from natex.did.effects import did_effect, tau_randomization_test
 from natex.did.panel import all_of, build_panel, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
@@ -45,6 +59,8 @@ from natex.report.research_brief import research_brief
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
 from natex.survey import survey as run_survey
+from natex.survey.families.common import codes, size_text, with_codes
+from natex.survey.families.dee import where_it_differs
 from natex.sweep.report import write_report
 from natex.sweep.runner import WrongName
 from natex.sweep.runner import sweep as run_sweep
@@ -59,7 +75,7 @@ from natex.validate.panel import (
 )
 from natex.validate.placebo import PlaceboReport, placebo_tests
 from natex.validate.randomization import randomization_test
-from natex.words import any_of
+from natex.words import any_of, format_number
 
 app = typer.Typer(add_completion=False)
 
@@ -659,17 +675,17 @@ def _spread_ties(ds: Dataset, rng: np.random.Generator) -> Dataset:
     return ds
 
 
-def _discover_rdd(
+def _search_rdd(
     csv: Path, *, treatment: str, outcome: str | None, forcing: list[str],
-    covariates: list[str], k: int, q: int, seed: int, out: Path,
-) -> None:
-    """Direct CSV mode: the search and the verdict of ``natex survey`` for one treatment.
+    covariates: list[str], rng: np.random.Generator, **more,
+) -> tuple[DiscoverReport, Dataset, IntakeReport | None]:
+    """The search of ``natex survey`` for the cutoffs of one treatment.
 
     With ``forcing`` only the named running variables are searched, alone and together;
     otherwise every one that the intake finds. ``covariates`` limits the table to the
     named columns.
     """
-    frame, _ = typed_frame(_read(csv))
+    frame, read_as = typed_frame(_read(csv))
     missing = [c for c in (treatment, outcome, *forcing, *covariates)
                if c and c not in frame.columns]
     if missing:
@@ -682,19 +698,25 @@ def _discover_rdd(
                            if c in {treatment, outcome, *forcing, *covariates}]]
         ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
                                         covariates=[]))
+        ds.read_as = read_as
     except ValueError as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=2) from None
-    rng = np.random.default_rng(seed)
     intake, found = None, {}
     if not forcing:
         intake = run_study(frame, rng=rng)
         found = {"profile": intake.profile, "known_outcomes": set(),
                  "outcome_candidates": intake.outcome_candidates(frame),
                  "roles": {treatment: "treatment"} | ({outcome: "outcome"} if outcome else {})}
-    rep = run_discover(ds, design="rdd", rng=rng, budget={"k": k, "q": q}, out=out, **found)
-    params = {"treatment": treatment, "outcome": outcome, "forcing": forcing,
-              "covariates": covariates, "k": k, "q": q, "seed": seed, "csv": str(csv)}
+    return run_discover(ds, design="rdd", rng=rng, **more, **found), ds, intake
+
+
+def _discover_rdd(csv: Path, *, k: int, q: int, seed: int, out: Path, **roles) -> None:
+    """Direct CSV mode: the search and the verdict of ``natex survey`` for one treatment."""
+    rep, ds, intake = _search_rdd(csv, **roles, rng=np.random.default_rng(seed),
+                                  budget={"k": k, "q": q}, out=out)
+    params = {**roles, "treatment": ds.spec.treatment, "outcome": ds.spec.outcome,
+              "k": k, "q": q, "seed": seed, "csv": str(csv)}
     _finish_discover(rep, out, ds, intake, seed, params)
 
 
@@ -704,6 +726,7 @@ def _finish_discover(
 ) -> None:
     """Save the report and the results bundle that ``paper`` and ``brief`` read, and say
     what was found."""
+    rep.reason = rep.reason and with_codes(rep.reason, ds.read_as)
     path = rep.save(out)
     bundle_path = ResultsBundle.from_discover(
         rep, out, dataset=ds, intake=intake, seed=seed, params=params
@@ -1274,136 +1297,326 @@ def kink(
         raise typer.Exit(code=1)
 
 
+NOT_YES_NO = "rows with and without treatment are compared, but {} is not either on or off"
+
+
+@dataclass
+class _Places:
+    """Where ``natex debias`` measures, and what a reader has to know about it."""
+
+    treatment: str
+    outcome: str
+    params: dict
+    said: list[str]
+    data: Dataset | None = None  # None when no cutoff can be used
+    found: VKNNResult | None = None  # the places at which the treatment clearly jumps
+    label: Callable[[QuasiExperiment], str] | None = None
+    axes: list[str] = field(default_factory=list)  # names of the forcing columns
+    tested: list[str] | None = None  # columns that must not jump at a place
+    why_not: str | None = None  # the reason when there are too few places
+    pool: Pool | None = None
+
+
+def _places_at_cutoffs(
+    csv: Path, treatment: str, outcome: str, forcing: list[str], covariates: list[str],
+    rng: np.random.Generator,
+) -> _Places:
+    """Places along the cutoffs that the calibrated search of ``natex discover`` finds."""
+    rep, ds, intake = _search_rdd(csv, treatment=treatment, outcome=outcome, forcing=forcing,
+                                  covariates=covariates, rng=rng)
+    treatment, outcome = ds.spec.treatment, ds.spec.outcome
+    at = _Places(treatment, outcome, {"places": "search"}, codes((treatment, outcome), ds.read_as))
+    usable = [d for d in rep.designs if d.status in USABLE]
+    if not usable or not usable[0].yes_no:
+        at.why_not = NOT_YES_NO.format(treatment) if usable else rep.reason
+        return at
+    roles = {} if intake is None else intake.prep_plan.column_roles
+    others = rep.searched["role_space"]["forcing"] if not forcing else forcing
+    if len(forcing) == 1:  # it says where to look; any other number may divide what is found
+        others = [*forcing, *measurements(ds.df_input, list(ds.df_input.columns))]
+    p = at.pool = pool_cutoffs(
+        ds.df_input, usable, others=[c for c in others if c not in (treatment, outcome)],
+        outcomes=[outcome], ignored=[c for c, role in roles.items() if role == "ignore"], rng=rng)
+    at.params |= {"cutoffs": [d.where for d in p.designs], "not_used": p.not_used,
+                  "alike_in": p.alike}
+    at.said.append(f"Cutoffs of {treatment}: {'; '.join(at.params['cutoffs'])}.")
+    at.said += [f"{where} is not used: {why}." for where, why in p.not_used.items()] + p.drawn
+    if p.lost > 0.1:
+        at.said.append(f"{p.lost:.0%} of the rows do not report {listed(p.axes[1:])} and are left "
+                       "out.")
+    at.data, at.label, at.axes = p.data.with_outcome(outcome), p.label, p.axes
+    at.tested = p.recorded
+    at.why_not = p.comparable(rng)[1]
+    for name in (treatment, outcome):  # the first count reads no outcome
+        at.found = p.places(name)
+        at.why_not = at.why_not or p.shortage(at.found, name)
+    return at
+
+
+def _places_of_a_scan(
+    csv: Path, treatment: str, outcome: str, forcing: list[str], covariates: list[str],
+    rng: np.random.Generator, *, k: int = 50, degree: int = 1, m_prime: int | None = None,
+    q_null: int | None = None, k_prime: int = 250, t_side: int = 15,
+) -> _Places:
+    """Places that the scan of the paper (LoRD3) finds in one half of the rows for the other.
+    Its test costs ``q_null`` more scans; a fixed number of candidates goes without."""
+    keep = {"covariates": list(dict.fromkeys([*forcing, *covariates]))} if covariates else {}
+    table = _dataset(csv, treatment=treatment, outcome=outcome, forcing=forcing or None, **keep)
+    treatment = table.spec.treatment
+    said = codes((treatment, table.spec.outcome), table.read_as)
+    if q_null is None:  # a number of candidates is what the test would choose
+        q_null = 19 if m_prime is None else 0
+    elif q_null and m_prime:
+        said.append("--m-prime is not used, because the test of --q-null chooses the number of "
+                    "candidates.")
+    m_prime = m_prime or 25
+    if not table.treatment_is_binary:
+        return _Places(treatment, table.spec.outcome, {"places": "scan"}, said,
+                       why_not=NOT_YES_NO.format(treatment))
+    ds = _spread_ties(one_row_per_unit(table, rng), rng)
+    if ds.n < table.n:
+        said.append(one_of_each(ds.n, table.n))
+    found = honest_experiments(ds, k=k, degree=degree, m_prime=m_prime, q_null=q_null,
+                               k_prime=k_prime, t_side=t_side, rng=rng)
+    clear = strong_experiments(ds, found)
+    said.append(f"The scan found {found.n_places} place{'s' * (found.n_places != 1)}; {treatment} "
+                f"clearly jumps at {clear.n_places}.")
+    at = _Places(treatment, ds.spec.outcome, {
+        "places": "scan", "k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
+        "m_prime_used": int(found.accepted.size + found.rejected.size),  # both halves together
+        "k_prime": k_prime, "t_side": t_side, "spread": list(ds.spread)}, said, ds, clear,
+        axes=ds.spec.forcing,  # names and ids tell nothing
+        tested=[c for c in ds.spec.covariates if c not in ds.excluded])
+    if len(clear.experiments) > clear.n_places:
+        said.append("Each half of the rows finds places for the other, so most are listed twice.")
+    where = ds.recorded.Z  # as in the table, not moved apart
+    at.label = lambda e: ", ".join(  # what matters most for the side comes first
+        f"{at.axes[j]} = {format_number(where[e.center_index, j])}"
+        for j in np.argsort(-np.abs(e.normal), kind="stable")[:3])
+    if q_null == 0:
+        said.append("The places were not tested: a steep smooth rise looks the same as a jump. "
+                    "Use --q-null 99, or none of the options of the scan.")
+    if (n := clear.n_places) < MIN_PLACES:
+        at.why_not = f"{treatment} clearly jumps at {n} place{'s' * (n != 1)}; {NEEDED}"
+    return at
+
+
 @app.command()
 def debias(
     csv: Path,
     treatment: str = typer.Option(..., help="treatment column"),
     outcome: str = typer.Option(None, help="outcome column (required for debiasing)"),
-    forcing: str = typer.Option(None, help="comma-separated; default: all numeric"),
-    k: int = typer.Option(50, help="scan neighborhood size"),
-    degree: int = typer.Option(1, help="background polynomial degree of the treatment model"),
-    m_prime: int = typer.Option(25, "--m-prime",
-                                help="top-LLR candidates each half offers to the VKNN repair"),
-    q_null: int = typer.Option(0, "--q-null",
-                               help="> 0: select M' from a Q=q-null fitted-null Monte Carlo"),
-    k_prime: int = typer.Option(250, "--k-prime", help="k'-NN ball size per experiment"),
-    t_side: int = typer.Option(15, "--t-side", help="min support per hyperplane side"),
-    grid: int = typer.Option(15, help="query lattice points per forcing dimension"),
+    forcing: str = typer.Option(
+        None, help="comma-separated columns in which to look for cutoffs; default: all that fit"),
+    covariates: str = typer.Option(
+        None, help="comma-separated columns to keep besides these; default: all. Leave out what "
+                   "the treatment may have changed"),
+    grid: int = typer.Option(
+        None, min=1, help="points per forcing column at which the effect is predicted; default: at "
+                          "500 rows of the table"),
+    over: str = typer.Option(
+        None, "--map", help="comma-separated columns on which the effect may depend, of those that "
+                            "cross a cutoff or tell its places apart; default: all of these"),
+    k: int = typer.Option(
+        None, min=2, help="scan: rows in a neighborhood (50; the paper takes 200)"),
+    degree: int = typer.Option(None, min=1, help="scan: degree of the background model of the "
+                                                 "treatment (1; the paper takes 4)"),
+    m_prime: int = typer.Option(None, "--m-prime", min=1, help="scan: take this many candidates of "
+                                                               "each half without a test"),
+    q_null: int = typer.Option(None, "--q-null", min=0, help="scan: tables without a jump behind "
+                                                             "the test of its places (19)"),
+    k_prime: int = typer.Option(
+        None, "--k-prime", min=1, help="scan: rows around a place (250; the paper takes 400)"),
+    t_side: int = typer.Option(None, "--t-side", min=1, help="scan: fewest rows on a side of a "
+                                                             "place (15; the paper takes 30)"),
     weighting: str = typer.Option("stacking", help="stacking|loo|mll"),
-    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
+    seed: int = typer.Option(
+        0, min=0, help="RNG seed (converted once to the run's single numpy Generator)"),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
-    """DEE debiasing: scan -> VKNN repair -> local 2SLS -> GP debiasing.
+    """DEE debiasing: correct the plain comparison by what happens at cutoffs.
 
-    Runs the LoRD3 scan in one half of the rows, repairs its top M' candidates
-    into disjoint quasi-experiments and estimates their local effects in the
-    other half, and the other way round, so that no row measures a place it
-    helped to find. Then cross-fits the observational T-learner (audit 9), fits
-    the bias/direct GP surfaces, and writes ``out/dee_result.json`` with the
-    model weights, the per-experiment effects table, the average effect over
-    the observed rows with its interval, raw/debiased/direct/mixture
-    predictions (mean + sd) on a ``grid``-per-dimension query lattice spanning
-    the observed forcing ranges (on at most 500 observed rows when the lattice
-    would exceed 20,000 points), and the pipeline diagnostics. NaN values are
-    serialized as null, never 0.
+    Finds the cutoffs of the treatment as ``natex discover`` does and divides the rows along
+    them into places. The jump in the outcome shows the effect at each place, and so by how much
+    the comparison of rows that look alike is wrong there; that error is carried over to the
+    other rows and taken away. A place counts when the treatment clearly jumps, but neither the
+    number of rows nor any other column. A cutoff counts for nothing when most of its places
+    fail, or when another column jumps along the whole of it. With fewer than three places left,
+    the reason is given instead of an average effect.
+
+    Any option marked "scan" takes the places from the scan of the paper (LoRD3) instead. It also
+    follows borders with bends and corners, but needs a much clearer jump and more time, corrects
+    both sides of a place by the same error, and its small places draw the answer towards the
+    plain comparison.
+
+    Writes ``out/dee_result.json``: the effect at every place, the average over the rows that
+    have a counterpart, and what the plain comparison, both models and their mixture say at the
+    rows (or on a ``grid``). NaN values are serialized as null, never 0.
     """
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
         raise typer.Exit(code=2)
-    ds = _dataset(
-        csv, treatment=treatment, outcome=outcome,
-        forcing=forcing.split(",") if forcing else None,
-    )
-    treatment, outcome = ds.spec.treatment, ds.spec.outcome
+    if weighting not in ("stacking", "loo", "mll"):
+        typer.echo(f"--weighting must be stacking, loo or mll, got {weighting!r}")
+        raise typer.Exit(code=2)
+    named, kept = (c.split(",") if c else [] for c in (forcing, covariates))
+    scan = {name: value for name, value in (
+        ("k", k), ("degree", degree), ("m_prime", m_prime), ("q_null", q_null),
+        ("k_prime", k_prime), ("t_side", t_side)) if value is not None}
     rng = np.random.default_rng(seed)
-    ds = _spread_ties(ds, rng)  # once: every step below reads the same values
-    null = None
-    if q_null > 0:
-        null = randomization_test(
-            ds, lord3_scan(ds, k=k, degree=degree, rng=rng), Q=q_null, rng=rng,
-            scan_kwargs={"k": k, "degree": degree},
-        ).null_max_llrs
-    found = honest_experiments(
-        ds, k=k, degree=degree, null_max_llrs=null, m_prime=m_prime, k_prime=k_prime,
-        t_side=t_side, rng=rng,
-    )
-    m_prime_used = int(found.accepted.size + found.rejected.size)  # both halves together
-    # query lattice: `grid` points per forcing dim spanning the observed range
-    query = None
-    recorded = ds.recorded.Z
-    if grid ** recorded.shape[1] <= 20_000:
-        axes = [np.linspace(column.min(), column.max(), grid) for column in recorded.T]
-        query = np.column_stack([m.ravel() for m in np.meshgrid(*axes, indexing="ij")])
-    res = dee_debias(ds, query, found, weighting=weighting, rng=rng)
+    find = _places_of_a_scan if scan else _places_at_cutoffs
+    at = find(csv, treatment, outcome, named, kept, rng, **scan)
+
+    # --- are the two sides of every place alike? -------------------------------------
+    res = on_map = None
+    why, said, p = at.why_not, at.said, at.pool
+    mapped = list(dict.fromkeys(over.split(","))) if over else at.axes
+    in_units = p.in_units if p else np.asarray
+    diagnostics: dict = {"places_dropped": []}
+    if at.data is not None:
+        tested = check_places(at.data, at.found, rng, at.tested, at.label, p.also if p else ())
+        said += tested.sentences(at.treatment, " (--covariates names the columns to keep)")
+        if tested.few and p and all(d.sorting.passed for d in p.designs):
+            said.append(f"Along {'the' if len(p.designs) == 1 else 'each'} whole cutoff their "
+                        "number does not jump.")
+        if why is None and (n := tested.kept.n_places) < MIN_PLACES:
+            why = f"{n} place{'s' * (n != 1)} passed these tests; {NEEDED}"
+        # --- the correction ----------------------------------------------------------
+        if unknown := [c for c in mapped if c not in at.axes]:
+            typer.echo(f"--map cannot use {listed(unknown)}: choose from {', '.join(at.axes)}")
+            raise typer.Exit(code=2)
+        how = {"cutoffs": p.cutoffs if p else (), "weighting": weighting, "balance_alpha": None,
+               "over": [at.axes.index(c) for c in mapped]}
+        res = on_map = dee_debias(at.data, None, tested.kept, **how, rng=rng)
+        diagnostics = res.diagnostics | {"places_dropped": tested.dropped}
+        why = why or settled(diagnostics.get("share_comparable", 1.0), at.axes, at.treatment)
+        why = why or diagnostics.get("reason")
+        lattice = None if grid is None else _lattice(at.data.recorded.Z, grid)
+        if grid is not None and lattice is None:
+            said.append(f"{grid} points in each of {len(at.axes)} columns would be too many, so "
+                        "predictions are made for rows of the table.")
+        if lattice is not None or why is not None:  # without an answer there is no map either
+            on_map = dee_debias(at.data, lattice, tested.kept if why is None else replace(
+                tested.kept, experiments=[], accepted=tested.kept.accepted[:0]), **how, rng=rng)
+    if why is not None:
+        diagnostics["reason"] = why
+
+    # --- what it says ------------------------------------------------------------------
+    average = dict.fromkeys(("plain", "effect", "se", "ci_low", "ci_high", "debiased", "direct"),
+                            float("nan")) if why else res.average_effect()
+    by_places, by_cutoffs, p_same = [], [], float("nan")
+    if res is not None:
+        labels = [at.label(e) for e in res.vknn.experiments]
+        by_places = by_place(res, [labels[i] for i in np.flatnonzero(res.used)])
+        by_cutoffs = p.by_cutoff(res) if p else []
+        p_same = agreement(by_cutoffs if len(by_cutoffs) > 1 else by_places)
+    yes_no = at.data is not None and set(at.data.y[np.isfinite(at.data.y)]) <= {0.0, 1.0}
+    result = [f"no corrected effect: {why}"]
+    if why is None:
+        divided = p.along[0].name if p and p.along[0] else None
+        result = [where_it_differs(by_cutoffs, p_same, divided, average["plain"], yes_no).strip()]
+        if others := [c for c in at.axes if c not in mapped]:
+            result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that "
+                          "neither the effect nor the error of the plain comparison depends on "
+                          f"{listed(others)} among rows alike in {listed(mapped)}. If one of them "
+                          "does, the average is off and its interval too narrow.")
+        elif p and (assumed := p.assumes(res)):
+            result.append(assumed)
+        if p and (also := [c for c in p.moved if c in p.recorded]):
+            result.append(f"Rows were not made alike in {listed(also)}, because that may be a "
+                          f"result of {at.treatment}.")
+        if p:
+            result.append(p.said_by_rule(at.outcome))
+        if p is None:
+            result.append("A scan finds places, not whole cutoffs. So rows could only be counted "
+                          "place by place, and both sides of a place were corrected by the same "
+                          "error: if the plain comparison is wrong by different amounts on the "
+                          "two sides, the average is off. Its places hold few rows, and luck in "
+                          "who is treated there draws the answer towards the plain comparison.")
+        share = diagnostics["share_comparable"]
+        partly = f" that have a counterpart ({share:.0%})" if share < 0.9 else ""
+        plain, effect, low, high = (size_text(average[x], yes_no) for x in (
+            "plain", "effect", "ci_low", "ci_high"))
+        result.append(f"Average effect over the rows{partly}: plain comparison {plain}, corrected "
+                      f"{effect} (95% interval {low} to {high}).")
 
     def _mean_sd(mean: np.ndarray, posterior) -> dict:
         nothing = np.full(mean.shape[0], np.nan)
         return {"mean": mean, "sd": nothing if posterior is None else np.sqrt(posterior.var)}
 
-    mix, average = res.mixture, res.average_effect()
-    payload = _clean(
-        {
-            "params": {"k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
-                       "m_prime_used": m_prime_used, "k_prime": k_prime, "t_side": t_side,
-                       "grid": grid, "weighting": weighting, "spread": list(ds.spread),
-                       "seed": seed, "csv": str(csv)},
-            "weights": {"w_debias": res.weights.w_debias, "strategy": res.weights.strategy,
-                        "detail": res.weights.detail},
-            "average": average,
-            "experiments": [
-                {
-                    "center_z": recorded[e.center_index].tolist(),
-                    "llr": e.llr,
-                    "n_members": int(len(e.members)),
-                    "tau": eff.tau,
-                    "se": eff.se,
-                    "first_stage_t": eff.first_stage_t,
-                    "weak_instrument": eff.weak_instrument,
-                    "used": used,
-                    "obs_cate": obs,
-                    "bias_obs": bias,
-                    "noise_var": nv,
-                }
-                for e, eff, used, obs, bias, nv in zip(
-                    res.vknn.experiments, res.effects, res.used.tolist(),
-                    res.obs_at_centers, res.bias_obs, res.noise_var, strict=True,
-                )
-            ],
-            "grid": {
-                "query": res.query,
-                "cate_raw": res.cate_raw,
-                "cate_debiased": _mean_sd(res.cate_debiased, mix and mix.post_a),
-                "cate_direct": _mean_sd(res.cate_direct, mix and mix.post_b),
-                "mixture": _mean_sd(
-                    np.full(res.cate_raw.shape[0], np.nan) if mix is None else mix.mean, mix
-                ),
-            },
-            "diagnostics": res.diagnostics,
+    payload = {
+        "params": {**at.params, "map": mapped, "grid": grid, "weighting": weighting,
+                   "seed": seed, "csv": str(csv)},
+        "average": average, "p_same_effect": p_same, "cutoffs": by_cutoffs,
+        "said": [*said, *filter(None, result)], "diagnostics": diagnostics, "experiments": [],
+        "weights": {"w_debias": float("nan"), "strategy": weighting, "detail": {"reason": why}},
+        "grid": {"columns": at.axes, "query": []},
+    }
+    if res is not None:
+        payload["weights"] = {"w_debias": res.weights.w_debias, "strategy": res.weights.strategy,
+                              "detail": res.weights.detail}
+        centers = in_units(at.data.recorded.Z)
+        payload["experiments"] = [
+            {
+                "place": label,
+                "center_z": centers[e.center_index].tolist(),
+                "llr": e.llr,
+                "n_members": int(len(e.members)),
+                "tau": eff.tau,
+                "se": eff.se,
+                "first_stage_t": eff.first_stage_t,
+                "weak_instrument": eff.weak_instrument,
+                "used": used,
+                "obs_cate": obs,
+                "bias_obs": bias,
+                "noise_var": nv,
+            }
+            for label, e, eff, used, obs, bias, nv in zip(
+                labels, res.vknn.experiments, res.effects, res.used.tolist(),
+                res.obs_at_centers, res.bias_obs, res.noise_var, strict=True,
+            )
+        ]
+        mix = on_map.mixture
+        payload["grid"] |= {
+            "query": in_units(on_map.query),
+            "cate_raw": on_map.cate_raw,
+            "cate_debiased": _mean_sd(on_map.cate_debiased, mix and mix.post_a),
+            "cate_direct": _mean_sd(on_map.cate_direct, mix and mix.post_b),
+            "mixture": _mean_sd(np.full(on_map.cate_raw.shape[0], np.nan) if mix is None
+                                else mix.mean, mix),
         }
-    )
     out.mkdir(parents=True, exist_ok=True)
-    (out / "dee_result.json").write_text(json.dumps(payload, indent=1))
-    diag = res.diagnostics
-    clear = strong_experiments(ds, res.vknn).n_places
-    typer.echo(
-        f"experiments: {diag['n_experiments']} repaired, "
-        f"{diag['n_experiments_used']} used (m_prime={m_prime_used}); "
-        f"places with a clear jump in treatment: {clear}"
-    )
-    if clear < 3:
-        typer.echo("fewer than 3 places have a clear jump: do not trust the corrected effect")
-    if "reason" in diag:
-        typer.echo(f"degenerate: {diag['reason']}")
-    elif not diag["share_comparable"]:
-        typer.echo("no average effect: the forcing columns settle the treatment of every row")
-    else:
-        typer.echo(
-            f"average effect over the rows: plain comparison {average['plain']:.3f}, corrected "
-            f"{average['effect']:.3f} (95% interval {average['ci_low']:.3f} to "
-            f"{average['ci_high']:.3f}); w_debias={res.weights.w_debias:.2f} "
-            f"({res.weights.strategy})"
-        )
+    (out / "dee_result.json").write_text(json.dumps(_clean(payload), indent=1))
+
+    for sentences in (said, result):
+        for sentence in filter(None, sentences):
+            typer.echo(fill(sentence, 110, subsequent_indent="  "))
+        if by_places and sentences is said:
+            _echo_places(by_places, yes_no)
     typer.echo(f"results: {out / 'dee_result.json'}")
+
+
+def _lattice(Z: np.ndarray, n: int) -> np.ndarray | None:
+    """``n`` values of every column, from its lowest to its highest, in all combinations; None
+    when these are too many."""
+    if n ** Z.shape[1] > 20_000:
+        return None
+    axes = [np.linspace(z.min(), z.max(), n) for z in Z.T]
+    return np.column_stack([m.ravel() for m in np.meshgrid(*axes, indexing="ij")])
+
+
+def _echo_places(places: list[dict], yes_no: bool) -> None:
+    """The effect at every place as a small table, that on a yes/no outcome in percentage
+    points."""
+    rows = [("place", "rows", "effect" + " (% points)" * yes_no, "95% interval",
+             "plain comparison")] + [
+        (e["place"], str(e["rows"]), size_text(e["effect"], yes_no, ""),
+         " to ".join(size_text(end, yes_no, "") for end in e["interval"]),
+         size_text(e["plain"], yes_no, "")) for e in places]
+    wide = [max(len(row[j]) for row in rows) for j in range(5)]
+    for first, *rest in rows:
+        cells = [text.rjust(w) for text, w in zip(rest, wide[1:], strict=True)]
+        typer.echo("  ".join([first.ljust(wide[0]), *cells]))
 
 
 @app.command()
