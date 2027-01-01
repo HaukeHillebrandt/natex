@@ -487,6 +487,20 @@ def test_an_attribute_names_the_group_when_it_fits():
     assert hits >= 9
 
 
+@pytest.mark.parametrize("treated, name", [
+    ([12], {"unit": [12]}), ([12, 13], {"unit": [12, 13]}),
+    ([1, 17], {"a": [1], "b": [0]}),  # as many units as values
+])
+def test_a_few_units_go_by_their_own_names(treated, name):
+    """Two classes of old sales together fit California alone, and one of four values each is
+    cheaper to name than one of 39 states. Nobody would recognise it."""
+    ds = unit_panel(lambda u, y, rng: np.isin(u, treated) & (y >= 2008),
+                    a=np.arange(26) % 4, b=np.arange(26) // 4 % 4)
+    top = scan(ds).discoveries[0]
+    assert top.subset_values == name and top.t0 == 2008
+    assert set(ds.df["unit"][top.mask]) == set(treated)
+
+
 @pytest.mark.parametrize(("periods", "missing"), [(2, 0.05), (2, 0.1), (3, 0.3)])
 def test_people_who_miss_a_wave_are_no_reason_to_name_everybody_else(periods, missing):
     """43 of 300 people start a benefit between two waves, and one row in ten is missing. The

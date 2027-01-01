@@ -24,13 +24,14 @@ times per window width W. Audit repairs (docs/math_audit_final.md):
 * **How a group may be named** — by attributes that never change (region =
   north) or unit by unit. Both are searched; a group pays the logarithm of the
   number of groups of its size (``llr`` is net of it), so naming ten units
-  needs more evidence than naming one region. With the single-Delta statistic
-  the search needs no random restarts, as long as it is affordable: every set
-  of values of the smaller columns is tried, and those of the largest one in
-  the order of their own jump (:class:`_Groups`). When the columns can describe
-  too many groups for that, the same is done with fewer columns at a time, and
-  restarts look for the rest. The result then says that it is not
-  ``complete``, and why (``notes``).
+  needs more evidence than naming one region. Units that are fewer than the
+  attribute values it takes to describe them go by their own names all the same
+  (:func:`_name`). With the single-Delta statistic the search needs no random
+  restarts, as long as it is affordable: every set of values of the smaller
+  columns is tried, and those of the largest one in the order of their own jump
+  (:class:`_Groups`). When the columns can describe too many groups for that,
+  the same is done with fewer columns at a time, and restarts look for the
+  rest. The result then says that it is not ``complete``, and why (``notes``).
 * **Item 19** — the observation model matches the treatment's type:
   ``model="auto"`` selects Bernoulli iff theta is binary in {0, 1};
   ``model="normal"`` remains forceable (thesis parity). The Bernoulli model
@@ -120,7 +121,7 @@ class DiDDiscovery:
     mask: np.ndarray  # (n,) record membership of s_tau
     t0: float
     window: float
-    llr: float  # log-likelihood ratio minus the cost of naming the group
+    llr: float  # log-likelihood ratio minus the cost of the cheapest way to name the group
     model: str  # "normal" | "bernoulli"
     method: str  # "greedy" | "wcc" | "single_delta"
     p_value: float | None = None
@@ -614,6 +615,21 @@ def _not_complete(level: CategoricalPanel, few: int, restarts: int) -> str:
             f"looked for from {restarts} starting points only, so a better one may exist")
 
 
+def _name(values: dict[str, list], panel: CategoricalPanel, mask: np.ndarray) -> dict[str, list]:
+    """What describes the group, or its units by name where they are fewer than these values:
+    nobody would recognise California by a class of its sales in 1975 and another one in 1980.
+    Columns that together are the name of every unit (a state and an industry) stay."""
+    if len(values) < 2 or panel.unit_name not in panel.dim_names:
+        return values
+    j = panel.dim_names.index(panel.unit_name)
+    unit, named = panel.codes[:, j], [panel.dim_names.index(c) for c in values]
+    inside = np.bincount(unit[mask], minlength=panel.dim_sizes[j]) > 0
+    if (inside.sum() >= sum(map(len, values.values())) or inside[unit[~mask]].any()
+            or len(np.unique(panel.codes[:, named], axis=0)) == inside.size):
+        return values
+    return {panel.unit_name: np.asarray(panel.dim_values[j])[inside].tolist()}
+
+
 def suddds_scan(
     dataset: Dataset,
     windows: tuple[float, ...] | None = None,
@@ -747,7 +763,7 @@ def suddds_scan(
     ranked = sorted(best_by_key.values(), key=lambda rec: (-rec[0], rec[4], rec[1].tobytes()))
     discoveries = [
         DiDDiscovery(
-            subset_values=state.values(level),
+            subset_values=_name(state.values(level), panel, mask),
             mask=mask,
             t0=t0,
             window=W,
