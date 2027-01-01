@@ -382,6 +382,12 @@ next break would be measured against the wrong level. A place that a rule or a p
 advance is asked about once more among the same rows. Three steps up in a row, evenly spaced, look
 like a straight line and are not found.
 
+**Rare answers.** Where hardly any row is unlike the others there is no scatter to compare with. In
+a table of models two of 337 rows had no country, both of one day, and p was 5e-49. For temporary
+changes of yes/no columns, and of amounts of which nine in ten nearby are one and the same, the
+p-value is at least that of Fisher's exact test against the nearest rows, times the number of
+stretches that hold as many.
+
 The p-value asks whether a break describes the data better than a smooth curve. The interval that is
 printed with it measures the break, if there is one. When the two disagree, the sentence says why.
 
@@ -421,12 +427,13 @@ policies, amounts and feasts are corrected as families of their own.
 | only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
 | same days without it | these days are unusual in years without the feast too, by more than half of the effect | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
-| no single day | the size depends on a few days with very many rows | `feast`, numbers of rows |
+| no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes |
+| not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |
 | held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. Decides on its own if that group has a quarter of the rows or less: then the change is the story of that group. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
@@ -443,8 +450,9 @@ policies, amounts and feasts are corrected as families of their own.
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
-after the search, or one failed at a value that nothing explains, or one failed that decides on
-its own; weak findings appear only in the list "Did not hold up".
+after the search, or one failed at a value that nothing explains, or nothing repeated the result
+there, or one failed that decides on its own; weak findings appear only in the list "Did not hold
+up".
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree
@@ -457,8 +465,8 @@ variable a jump must be sharp, unless the cutoff was known from another column, 
 curves are far more common than jumps. A bend must be far larger than the change of the trend at
 other points on both sides, and its interval must exclude zero. A break along another variable
 must remain when the date is held fixed: above a price of 98,000 often only means "sold later".
-And a break in one group must be larger than the breaks of the other groups at the same date. A
-change along an amount must be larger than when the same amounts are shuffled among the rows or
+And a break in one group must be larger than the breaks of the other groups at the same date. More rows than before must not come with other notes or sources: who keeps a table in another way
+changes its rows first. A change along an amount must be larger than when the same amounts are shuffled among the rows or
 units, must be no wave, and must be more than one percentage (or one change of the odds) for all.
 
 What the comparison of a bend with the other points achieves was measured where it matters most,
