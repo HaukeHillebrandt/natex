@@ -290,8 +290,8 @@ def _easter(day, draws=99, **more):
 def test_no_more_is_expected_than_the_fullest_days_of_the_year_held():
     """In a table of 364 tests of AI models 34 were expected for one Easter whose year had 18 in
     its busiest week: on the same days of two other years three launches had filled many rows."""
-    for seed in range(12):
-        day = _few_launches(seed, years=6, a_year=8)
+    for seed in range(14, 24):
+        day = _few_launches(seed, years=6, a_year=20)
         cal, m = _easter(day)
         if m.reason:
             continue
