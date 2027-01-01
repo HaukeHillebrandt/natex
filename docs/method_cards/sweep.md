@@ -307,7 +307,10 @@ has to be paid for the search. They are tested as a family of their own:
   are the variable itself, not a rule. A name is no rule either: forty copies of one machine have
   one efficiency, and "machine = X" only says which rows lie there. Classes follow a rule all
   together (micro, small and large firms by size) or not at all. And along a measured variable a
-  rule goes up and down again at most: what comes, goes and comes again follows something else;
+  rule goes up and down again at most: what comes, goes and comes again follows something else.
+  A rule may need two columns: help from 60 on for incomes up to 20,000. What was paid to those who
+  get the help is part of the treatment, no outcome of it. Where the table has only the amount, the
+  rule is sought for who gets any;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).

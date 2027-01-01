@@ -79,6 +79,7 @@ from natex.sweep.corners import (
     rule_jobs,
     told_once,
     two_columns,
+    without_amounts,
     without_luck,
 )
 from natex.sweep.cuts import (
@@ -145,7 +146,7 @@ from natex.sweep.findings import (
     while_words,
 )
 from natex.sweep.local import local_fit, pick_bandwidth
-from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, treatments
+from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, paid, treatments
 from natex.sweep.refusals import (
     INSTEAD,
     NEEDS,
@@ -1525,7 +1526,7 @@ def sweep(
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
     given = [t for e in events for t in e.members]
-    hits = [t for t in hits if not any(_same_break(t, o) for o in given)]
+    hits = without_amounts(table, [t for t in hits if not any(_same_break(t, o) for o in given)])
     events, common = _whose(table, events + amount_or_switch(table, _events(hits)), {
         g for j in jobs if j.design == "within" for g in j.groups}, rng, corners)
     more = 0
@@ -1832,8 +1833,8 @@ def _examine_events(
         picks += [(e, _with_members(table, t))
                   for t in _on_firm_ground(some[: 3 if asked is None else 5])]
     own = rng.spawn(len(picks))
-    tasks = [("examine", t, g, (bool(_schedules(rel, e)), treatments(table, e.rule, e.given)))
-             for (e, t), g in zip(picks, own)]
+    tasks = [("examine", t, g, (bool(_schedules(rel, e)), (*treatments(table, e.rule, e.given), *paid(
+        table, [m.target for m in e.members])))) for (e, t), g in zip(picks, own)]
     done, noted = [], {}
     for (e, t), g in zip(picks, rng.spawn(len(picks)) if table.records else ()):
         if t.clear and (id(e), t.kind) not in noted:
@@ -1911,7 +1912,11 @@ def _examine_events(
                         f.test.design in ALONG):
                     f.checks = [c for c in f.checks if c.name != RULE]
                     f.add(known_rule(None, words), first=True)
-        moved = [f for f in mine if f is not switch and f.grade != "weak"]
+        # how much those get who get something is no outcome of it
+        amounts = [] if switch is None else paid(table, [switch.test.target])
+        mine.sort(key=lambda f: f.test.target in amounts)
+        moved = [f for f in mine if f is not switch and f.grade != "weak" and (
+            f.test.target not in amounts)]
         if switch is not None and moved:  # the outcome is the story, the switch its reason
             mine = [*moved, *(f for f in mine if f is not switch and f.grade == "weak")]
             mine[0].sentence = f"{mine[0].sentence} {switch_words(table, switch)}"

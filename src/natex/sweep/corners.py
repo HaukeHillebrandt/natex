@@ -38,7 +38,7 @@ from scipy.special import gammaln
 from natex.data.parse import name_words
 from natex.sweep.columns import ColumnTable, Variable, _wants_log, rows_needed
 from natex.sweep.cuts import OTHER, SIGNS, as_written, cut, limit_between, meets, roundest
-from natex.sweep.derived import raw, schedule
+from natex.sweep.derived import amount_of, raw, schedule
 from natex.words import any_of, exact_number, value_text
 
 RARE = 1e-6  # how likely a rule may be by chance, all those that were tried counted
@@ -147,7 +147,9 @@ def _digits(x: float) -> int:
 
 
 def _yes(v: Variable) -> str:
-    """The column and its yes: "helped is yes", "status is admitted"."""
+    """The column and its yes: "helped is yes", "status is admitted", "paid is more than 0"."""
+    if v.transform == "amount":
+        return f"{v.source} is more than 0"
     if v.transform == "level":
         return f"{v.source} is {v.level}"
     return f"{v.source} is {v.key.removeprefix(f'{v.source} = ')}" if v.other else f"{v.key} is yes"
@@ -213,9 +215,11 @@ def _parts(table: ColumnTable, rel) -> _Parts:
 
 def _treatments(table: ColumnTable, rel) -> list[Variable]:
     """Yes/no columns that may follow a rule of two others: not those that already follow one
-    column, or that were found to be another name for it."""
+    column, or that were found to be another name for it. What was paid is no reason for having
+    got it, so an amount explains nothing. Where only the amount is known, who gets any is asked."""
     axes = {v.key for v in table.of_kind("time", "numeric")}
-    done = {b for a, b in rel.rules if a in axes} | {b for a, b in rel.same if a in axes}
+    done = {b for a, b in (*rel.rules, *rel.same) if a in axes and not (
+        table[b].kind == "binary" and amount_of(table[a].values, table[b].values))}
     out = []
     for v in table.of_kind("binary"):
         two = v.transform == "flag" or v.transform == "level" and v.source in table.categories and \
@@ -225,7 +229,23 @@ def _treatments(table: ColumnTable, rel) -> list[Variable]:
         if two and v.key not in done and (v.outcome or v.law) and v.after is None and (
                 known.size >= ROWS_OF_A_RULE and few >= rows_needed(table.n)):
             out.append(v)
+    flags = table.of_kind("binary")
+    for v in table.of_kind("numeric"):
+        x = v.values[np.isfinite(v.values)]
+        if v.key not in done and v.transform == "identity" and (v.outcome or v.law) and (
+                x.size >= ROWS_OF_A_RULE and x.min() == 0) and min(
+                (x == 0).sum(), (x > 0).sum()) >= rows_needed(table.n) and not any(
+                amount_of(v.values, b.values) for b in flags):
+            out.append(replace(v, kind="binary", transform="amount", aliases=[], values=np.where(
+                np.isfinite(v.values), (v.values > 0) * 1.0, np.nan)))
     return out
+
+
+def _amounts(table: ColumnTable, column: str) -> list[Variable]:
+    """How much the yes/no column ``column`` is worth, if the table says so as well."""
+    y = table[column]
+    return [] if y.kind != "binary" else [
+        v for v in table.of_kind("numeric") if amount_of(v.values, y.values)]
 
 
 def _spread_out(rows: np.ndarray, most: int) -> np.ndarray:
@@ -866,7 +886,7 @@ def two_columns(table: ColumnTable, rel) -> list[TwoColumns]:
     tried = max(len(columns), 1) * (k * (k - 1) / 2 * 5 + 2 * m * g + (2 * k + g) ** 2)
     out = []
     for v in columns:
-        own = {v.source}
+        own = {v.source, *(a.source for a in _amounts(table, v.key))}
         if p.unit is None and _adopted(table, v, p):
             continue
         use = {"margin": _use_margin, "own": _use_own, "both": _use_conditions,
@@ -925,15 +945,29 @@ def without_luck(table: ColumnTable, rel, tried: float) -> None:
 
 
 def _note_down(table: ColumnTable, rel, rule: TwoColumns) -> None:
-    """A treatment is no outcome of what decides about it, and a score none of its own parts."""
+    """A treatment is no outcome of what decides about it, nor is its amount, and a score is none
+    of its own parts."""
     parents = [k for k in rule.of if k in table and table[k].kind != "binary"]
-    rel.same |= {(k, rule.column) for k in parents}
+    amounts = [a.key for a in _amounts(table, rule.column)]
+    rel.same |= {(k, c) for k in parents for c in (rule.column, *amounts)}
     for e in rule.edges:
         if e.group is None:
-            rel.same |= {(e.running, k) for k in parents}
+            rel.same |= {(e.running, k) for k in (*parents, *amounts)}
             rel.rules[e.running, rule.column] = [e.at]
             if rule.bends:
                 rel.schedules.add((e.running, rule.column))
+
+
+def without_amounts(table: ColumnTable, hits: Sequence) -> list:
+    """Breaks without those of an amount at a place where more rows get any of it: they get more
+    because more of them get something. It is looked up there like every other column."""
+    def paid(t) -> bool:
+        return t.target in table and table[t.target].kind == "numeric" and any(
+            o.running == t.running and o.target in table and table[o.target].kind == "binary"
+            and o.cutoff_ci[0] <= t.cutoff_ci[1] and t.cutoff_ci[0] <= o.cutoff_ci[1]
+            and amount_of(table[t.target].values, table[o.target].values) for o in hits)
+
+    return [t for t in hits if not paid(t)]
 
 
 def parents(v: Variable) -> tuple[str, ...]:
@@ -1050,4 +1084,4 @@ def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) 
 
 
 __all__: Sequence[str] = ["Edge", "Made", "TwoColumns", "edges_of", "parents", "rule_jobs",
-                          "told_once", "two_columns", "without_luck"]
+                          "told_once", "two_columns", "without_amounts", "without_luck"]

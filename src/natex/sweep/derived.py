@@ -213,6 +213,20 @@ def schedule(x: np.ndarray, y: np.ndarray, *, exact: bool = False, bends: bool =
     return out
 
 
+def amount_of(x: np.ndarray, y: np.ndarray) -> bool:
+    """Is x how much the yes/no column y is worth: a pension next to "retired", the size of a loan
+    next to "approved"?
+
+    All who go without have one and the same value, mostly 0. Most of the others have another one,
+    and not all of them the same. An outcome that is seldom anything but 0 is no such amount."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    for side in (0, 1):
+        none, some = np.unique(x[ok & (y == side)]), x[ok & (y == 1 - side)]
+        if none.size == 1 and np.unique(some).size > 1 and np.mean(some != none[0]) > 0.5:
+            return True
+    return False
+
+
 def _equal(a: np.ndarray, b: np.ndarray, blur, least: int, scaled: bool = False) -> bool:
     """The same values wherever both are known, but for rounding, and values that vary.
 
