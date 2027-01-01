@@ -4,6 +4,9 @@ Units change the amount in steps, each at its own date and by its own size. The 
 per unit of the amount, compared with units that kept theirs at the same time.
 """
 
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -595,6 +598,28 @@ def test_a_second_law_that_comes_with_the_first_is_the_same_story(later, told, t
     assert len(found) == 1 and found[0].test.group.startswith("tax") and {*clear["group"]} >= {
         "licence"}
     assert found[0].also == [told.format("tax")]
+
+
+@pytest.mark.parametrize("p, told", [
+    ([0.03], 1), ([0.03] + [0.5] * 7, 0), ([0.01, 0.01] + [0.5] * 6, 2), ([0.5] * 8, 0),
+    ([float("nan")] * 3, 0), ([0.01, float("nan")], 1)])
+def test_a_second_law_is_asked_about_many_outcomes_and_corrected_for_it(p, told, monkeypatch):
+    """Eight outcomes move with the tax, so they seem to move with a licence that often came with
+    it. Each of them is asked about again, and one in twenty says yes by chance."""
+    runner = sys.modules["natex.sweep.runner"]
+    monkeypatch.setattr(runner, "_ask_at", lambda table, m, *a: SimpleNamespace(
+        p_value=p[int(m.target[1:])]))
+
+    def event(group):
+        members = [SimpleNamespace(design="policy", running="year", unit="state", group=group,
+                                   target=f"y{k}", p_value=1e-4) for k in range(len(p))]
+        return runner.Event(members[0], members)
+
+    tax, licence = event("tax"), event("licence")
+    table = SimpleNamespace(while_it_stays=lambda *a: None)
+    back = runner._second_laws(table, [tax, licence], [tax], np.random.default_rng(0))
+    assert sum(len(e.members) for e in back) == told
+    assert [t.group for t in tax.parts] == ([] if told else ["licence"])
 
 
 def test_workers_do_not_matter():

@@ -1105,17 +1105,24 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
                    for o, known in told):
             continue
 
-        def behind(m: Test) -> Event | None:
-            """Without which group that moved, or while which other law stays, is it gone?"""
+        def behind(m: Test) -> tuple[Event | None, float]:
+            """Without which group that moved, or while which other law stays, is it gone, or least
+            clear, and how clear is it then? All that a tax moves seem to move with a law that often
+            came with it. One in twenty of them says yes again by chance, so p is corrected."""
+            least = None, float("nan")
             for o in [o for o, known in told if m.target in known]:
                 rest = table.while_it_stays(o.lead.group, m.unit, m.running) if (
                     o.lead.design in LAWS) else table.blank(m.target, _leavers(table, o.lead))
                 if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
-                    return o
-            return None
+                    return o, 1.0
+                if len(e.members) > 1:
+                    p = _ask_at(rest, m, rng.spawn(1)[0]).p_value
+                    least = least if p <= least[1] else (o, p)
+            return least
 
-        why = [behind(m) for m in e.members]
-        own = [m for m, o in zip(e.members, why, strict=True) if o is None]
+        why, p = zip(*map(behind, e.members), strict=True)
+        own = [m for m, q in zip(e.members, benjamini_hochberg(np.array(p)), strict=True)
+               if not q > 0.05]
         mine = {id(t) for t in (e.lead, *e.parts)}
         for o, _ in told:
             o.parts = [t for t in o.parts if id(t) not in mine]

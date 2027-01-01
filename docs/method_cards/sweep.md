@@ -198,9 +198,10 @@ minimum wage, ends the comparison, and the sentence says after when. Both "minag
 amount are asked about, and every outcome is told once: per unit if larger steps did more, as a
 mere switch if they did not, and in the clearer version if the data cannot tell. Once every state
 has raised its wage, the states with any other law are among them, and without them nobody is left
-to compare. So another law is told as well if it shows while the wage of a state stays as it is. If
-it shows nothing then, the report only names it next to the finding, and where both always came
-together it says that these data cannot tell the two apart.
+to compare. So another law is asked about once more while the wage of a state stays as it is,
+corrected for the number of outcomes, and told as well if it shows then. If not, the report only
+names it next to the finding, and where both always came together it says that these data cannot
+tell the two apart.
 
 In 1,000 made-up panels of each of 17 kinds without an effect p ≤ .05 comes up in 3.5% to 5.5% and
 p ≤ .01 in 1.4% at most: years that carry on, a trend of its own for every state, eight states,
