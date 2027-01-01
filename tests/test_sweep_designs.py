@@ -20,6 +20,7 @@ from natex.sweep.designs import (
     values_once,
 )
 from natex.sweep.findings import step_name
+from natex.sweep.runner import sweep
 
 
 def _run(table, jobs, seed=0, replicas=199):
@@ -570,6 +571,52 @@ def test_the_number_of_the_group_of_a_code_is_a_name(names, slips):
     assert ("Q261", "Q26") in rel.same and not rel.rules
     assert not {(j.running, t) for j in plan(table) for t in j.targets} & {
         ("Q261", "Q26"), ("Q26", "Q261")}
+
+
+def _visits(rows, people=1200, seed=0):
+    """People with two traits of their own, one of which decides who gets a grant, and ``rows``
+    incomes for each of them."""
+    rng = np.random.default_rng([seed, rows])
+    poverty, score, other = rng.normal(size=(3, people))
+    grant = 3.2 * ((score >= 0.2) - 0.5) + 0.9 * other + 0.6 * rng.normal(size=people) > 0
+    df = pd.DataFrame({
+        "person": [f"p{i}" for i in rng.permutation(people)], "poverty": poverty, "score": score,
+        "grant": grant.astype(int), "income": 0.5 * score + grant + other})
+    df = df.loc[np.repeat(np.arange(people), rows)].reset_index(drop=True)
+    df["income"] += rng.normal(size=len(df))
+    return df
+
+
+@pytest.mark.parametrize("rows", [1, 5, 12])
+def test_two_traits_of_a_person_are_no_copies_of_each_other(rows):
+    """With five rows for each person every score goes with one poverty, as every age goes with
+    one age group. But a group holds several ages, and a copy in other units keeps the order."""
+    df = _visits(rows)
+    df["score in points"] = 100 * df["score"]
+    df["class of poverty"] = np.floor(3 * df["poverty"])
+    table = build_table(df)
+    same = relations(table).same
+    assert ("poverty", "score") not in same and ("score", "poverty") not in same
+    assert table.skipped["score in points"] == "a rescaled copy of score"
+    assert ("poverty", "class of poverty") in same
+
+
+def test_a_price_that_two_people_looked_up_stays_one_price():
+    """Of twenty chips six cost 2,900 in one column and 2,704 in the other."""
+    rng = np.random.default_rng(0)
+    price = np.round(np.geomspace(2_000, 40_000, 20), -2)
+    again = np.where(np.arange(20) % 3 == 1, np.round(0.93 * price), price)
+    chip = np.repeat(np.arange(20), 8)
+    df = pd.DataFrame({"chip": [f"c{i}" for i in chip], "price": price[chip],
+                       "price (linked)": again[chip], "sold": rng.normal(size=160)})
+    assert {("price", "price (linked)"), ("price (linked)", "price")} <= relations(
+        build_table(df)).same
+
+
+def test_a_cutoff_is_found_with_five_rows_for_each_person():
+    found = sweep(_visits(5), rng=np.random.default_rng(0), replicas=99, name="visits").findings
+    at = {(f.test.running, round(f.test.cutoff, 1)) for f in found if f.grade != "weak"}
+    assert at == {("score", 0.2)}
 
 
 @pytest.mark.parametrize("amounts, slips", [

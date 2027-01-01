@@ -23,6 +23,7 @@ from natex.sweep.corners import Made, TwoColumns, own_words
 from natex.sweep.cuts import Cut, as_written, halves, meets
 from natex.sweep.designs import Test
 from natex.sweep.findings import (
+    HALVES,
     Check,
     Effect,
     Finding,
@@ -37,7 +38,6 @@ from natex.words import value_text
 
 VISIBLE = 1.0  # standard errors that a change has to be worth in a group that has a say
 AGAINST = 2.5  # standard errors by which a group clearly goes the other way
-HALVES = "held-out halves"
 TO_SPLIT = 24  # different values of x that local.halves needs
 
 

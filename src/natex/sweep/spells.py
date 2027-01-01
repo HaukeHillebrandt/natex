@@ -57,7 +57,15 @@ from natex.sweep.breaks import (
     tail_p_value,
     untestable,
 )
-from natex.sweep.local import HeldOut, Placebo, _ar, halves, left_over, summarise_halves
+from natex.sweep.local import (
+    HeldOut,
+    Placebo,
+    _ar,
+    halves,
+    in_between,
+    left_over,
+    summarise_halves,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -1195,12 +1203,14 @@ def pick_width(c: Course, rho: float) -> float:
     return min(some if _straight(c.near(some * (1 + 1e-9)), rho) else few, widest) * (1 + 1e-9)
 
 
-def spell_size(c: Course, *, width: float | None = None, rho: float = 0.0) -> SpellSize:
+def spell_size(
+    c: Course, *, width: float | None = None, rho: float = 0.0, cautious: bool = False,
+) -> SpellSize:
     """How much the level differs during the spell from what the time around it implies.
 
     ``rho`` is the autocorrelation that the scan found. It chooses how much of the course is used
-    (``width``); the error of the size comes from what is left over there (see
-    :func:`natex.sweep.local.left_over`)."""
+    (``width``); the error of the size comes from what is left over there, ``cautious`` for an
+    interval that is printed (see :func:`natex.sweep.local.left_over`)."""
     nan = float("nan")
     none = SpellSize(nan, nan, (nan, nan), nan, nan, nan)
     if not c.inside.any():
@@ -1212,7 +1222,8 @@ def spell_size(c: Course, *, width: float | None = None, rho: float = 0.0) -> Sp
     own = c.at[c.inside]
     if not _enough((c.at < own[0]).sum(), (c.at > own[-1]).sum()):
         return none
-    fit = _regress(c, [*_line(c), c.inside.astype(float)])
+    columns = [*_line(c), c.inside.astype(float)]
+    fit = _regress(c, columns, left_over(np.stack(columns, axis=1), c.y, c.weight, cautious))
     if fit is None:
         return none
     beta, _, var, dof = fit
@@ -1317,15 +1328,18 @@ def parts(
 
 
 def found_again(
-    splits: Iterable[tuple[np.ndarray, np.ndarray]],
+    x: np.ndarray, splits: Iterable[tuple[np.ndarray, np.ndarray]],
     look: Callable[[np.ndarray], tuple[float, float, float] | None],
     measure: Callable[[np.ndarray, float, float], SpellSize | None],
 ) -> HeldOut:
-    """The spell that ``look`` finds in one half, as ``measure`` sees it in the other half."""
+    """The spell that ``look`` finds in one half of the rows at ``x``, as ``measure`` sees it in the
+    other half. Half of the quarters may know of a rise one quarter too late. That quarter is then
+    no time before the rise, but one of which nothing is known."""
     seen = []
     for find, test in splits:
         found = look(find)
-        size_there = None if found is None else measure(test, found[0], found[1])
+        size_there = None if found is None else measure(
+            test & ~in_between(x, find, *found[:2]), found[0], found[1])
         if size_there is not None:
             seen.append((found[0], found[2], size_there.estimate, size_there.p_value))
     return summarise_halves(seen)

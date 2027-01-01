@@ -267,6 +267,7 @@ from natex.validate.randomization import randomization_test
 
 ds = Dataset.from_csv("data.csv", treatment="T", outcome="y", forcing=["score", "age"])
 rng = np.random.default_rng(0)
+ds = ds.spread_ties(rng)                            # whole numbers, such as marks or years of age
 
 res = lord3_scan(ds, k=50, rng=rng)                 # discovery: uses only (x, z, T)
 rep = randomization_test(ds, res, Q=99, rng=rng,    # fitted-null Monte Carlo, +1-rank p
@@ -313,7 +314,7 @@ from natex.kink import placebo_kinks, placebo_calibrated_p
 rkd = regression_kink(y, running, policy_kink=-0.4, bandwidth=1500)
 dik = difference_in_kinks(y, running, post=year >= 2011, treatment=policy,
                           bandwidth=1500, clusters=person_id)
-grid = placebo_kinks(y, running, shifted_cutoffs, bandwidth=1500)
+grid = placebo_kinks(y, running, shifted_cutoffs, bandwidth=1500, true_cutoff=0)
 print(rkd.tau, dik.tau, placebo_calibrated_p(rkd, grid), grid.min_attainable_p)
 ```
 
@@ -375,12 +376,16 @@ uv add 'natex-discovery[paperbanana]'
 Python API:
 
 ```python
+from natex import discover, lord3_scan
+from natex.discover import best_dataset
 from natex.report import ResultsBundle, render_paper, research_brief
 from natex.report.figures import rdd_figures  # or did_figures
 
-bundle = ResultsBundle.from_discover(report, "out/", dataset=ds, intake=intake, seed=0)
+report = discover(ds, rng=rng)               # ds and rng as above
+bundle = ResultsBundle.from_discover(report, "out/", dataset=ds, seed=0)
 bundle.save()                                # out/results.json + figures/ + paper/
-figs = rdd_figures(bundle, ds, res)          # PNG and PDF per figure
+best = best_dataset(ds, report)              # the columns of the design that won
+figs = rdd_figures(bundle, best, lord3_scan(best, k=50, rng=rng))  # PNG and PDF per figure
 draft = render_paper(bundle, format="md")    # out/paper/paper.md
 brief = research_brief(bundle, "out/")       # out/research-brief.md
 ```
@@ -505,7 +510,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 5655
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 5721
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 

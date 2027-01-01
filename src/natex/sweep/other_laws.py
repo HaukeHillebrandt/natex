@@ -87,7 +87,7 @@ def each_alone(table: ColumnTable, events: list, ask: Callable[[ColumnTable, Tes
             shared = tuple((found[j][1].group, both[i][j], int((when[i] - when[j]).abs().max()))
                            for j in others)
             told.append((again.p_value, e, m, replace(
-                again, p_value=m.p_value, q_value=m.q_value, level=m.level, beside=shared)))
+                again, p_value=m.p_value, q_value=m.q_value, level=m.level, laws_out=shared)))
         best = min(told, key=lambda k: np.nan_to_num(k[0], nan=1.0))
         for p, e, m, now in told:
             stays = p <= 0.05

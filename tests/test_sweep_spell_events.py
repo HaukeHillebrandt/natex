@@ -95,7 +95,8 @@ def test_what_ended_is_not_told_as_lasting():
 
 def test_a_change_in_one_town_only():
     f, = _told(_swept(_visits(only="Ash", wait=12.0), "its", "did"))
-    assert (f.test.kind, f.test.design, f.grade) == ("spell", "did", "strong")
+    assert (f.test.kind, f.test.design, f.grade) == ("spell", "did", "moderate")
+    assert {c.name for c in f.checks if c.needed and not c.passed} == {"placebo groups"}  # 4 towns
     assert f.headline.startswith("A temporary rise in ")
     assert " for Ash from 2020-03-" in f.headline and f.headline.endswith(
         ", but not for the others")
@@ -252,7 +253,7 @@ def test_a_second_lockdown():
         assert f.effect.ci[0] < size < f.effect.ci[1]
 
 
-@pytest.mark.parametrize("later, size, since", [(4, 4, "May 2015"), (-4, -4, "May 2016")])
+@pytest.mark.parametrize("later, size, since", [(4, 4, "in May 2015"), (-4, -4, "around May 2016")])
 def test_a_new_level_begins_with_what_is_left_out_next_to_it_or_after_it(later, size, since):
     """Higher still in its first year, or a rush before a lower level: the first one came with the
     time that is left out and the second one after it."""
@@ -261,7 +262,7 @@ def test_a_new_level_begins_with_what_is_left_out_next_to_it_or_after_it(later, 
         "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
         "level": rng.normal(50, 1, 96) + 8 * ((t >= 40) & (t < 52)) + later * (t >= 52)})
     (f,) = _swept(df, "its").findings  # both begin or end at one date: one story
-    lasting = f"A {'jump' if later > 0 else 'drop'} in level in {since}"
+    lasting = f"A {'jump' if later > 0 else 'drop'} in level {since}"
     assert {f.headline, *f.also} == {
         "A temporary rise in level from May 2015 to Apr 2016", lasting}
     if f.headline == lasting:
@@ -757,6 +758,21 @@ def test_a_stretch_that_makes_no_sense():
         _swept(df, "its", at=[("date", LOCKDOWN[::-1], None)])
     with pytest.raises(ValueError, match="only a time can have a stretch"):
         _swept(df, "its", at=[("age", (30, 40), None)])
+
+
+@pytest.mark.parametrize("freq, last, until", [
+    ("MS", "2020-05-01", "2020-06-01"), ("MS", "2020-05-31", "2020-06-01"),
+    ("QS", "2020-07-01", "2020-10-01"), ("D", "2020-05-01", "2020-05-02"),
+    ("W-MON", "2020-05-04", "2020-05-11")])
+def test_the_last_date_of_a_named_stretch_belongs_to_it(freq, last, until):
+    """A table of months dates May as the first of May, and that is how people then name May."""
+    days = pd.date_range("2018-01-01", "2021-12-31", freq=freq)
+    df = pd.DataFrame({"when": days.strftime("%Y-%m-%d"),
+                       "y": np.random.default_rng(0).normal(size=days.size)})
+    v = build_table(df)["when"]
+    begin, end = named_stretch(v, "2020-04-01", last)
+    inside = days[(v.values >= begin) & (v.values < end)]
+    assert inside[-1] < pd.Timestamp(until) <= days[days > inside[-1]][0]
 
 
 def test_a_named_stretch_that_cannot_be_asked_says_why():

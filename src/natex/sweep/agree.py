@@ -8,6 +8,9 @@ about the scatter of the other, luck would have had to strike twice at one point
 Columns that share their scatter say the same thing twice: deaths in cars are a part of all deaths.
 So the second column is asked at that place without what it shares with the first one. How much that
 is, is read off neighbouring places, where neither a curve nor the break plays a part.
+
+Two columns of cells that are filled in from one day on are no luck either. But what they have in
+common is the person who keeps the table, so they say nothing for a third column that changes then.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from natex.data.records import nobody_knows
 from natex.sweep.columns import ColumnTable
 from natex.sweep.designs import LEVEL, Test, part_of
 
@@ -51,7 +55,9 @@ def second_column(
     best: dict[str, Test] = {}
     for t in sorted(members, key=lambda t: t.p_value):
         if t.design in DESIGNS and t.target in table and t.clear and t.kind in ("jump", "kink"):
-            best.setdefault(table[t.target].source, t)
+            y = table[t.target]
+            if y.transform != "reported" and not nobody_knows(y.level):
+                best.setdefault(y.source, t)
     some = sorted(best.values(), key=lambda t: t.q_value)
     pairs = [(a, b) for i, a in enumerate(some) for b in some[i + 1:]
              if (a.design, a.running, a.group, a.unit) == (b.design, b.running, b.group, b.unit)]

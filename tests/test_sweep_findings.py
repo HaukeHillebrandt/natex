@@ -1,5 +1,6 @@
 """From a test result to a checked, graded, readable finding."""
 
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -7,7 +8,7 @@ import pandas as pd
 import pytest
 
 from natex.sweep.columns import Variable, build_table
-from natex.sweep.designs import Job, plan, run_job
+from natex.sweep.designs import ROWS, Job, count_tests, plan, run_job
 from natex.sweep.findings import (
     Check,
     Effect,
@@ -214,11 +215,14 @@ def test_the_size_of_a_bend_in_a_curve():
     assert np.mean([e.estimate for e in sizes]) == pytest.approx(0.08, rel=0.15)
 
 
-def test_group_divergence_reports_parallel_trends_and_placebo_groups():
+@pytest.mark.parametrize("countries, grade", [("ABCDEF", "moderate"), ("ABCDEFGHIJ", "strong")])
+def test_group_divergence_reports_parallel_trends_and_placebo_groups(countries, grade):
+    """One of six countries has the largest change of them all whatever happens: nobody can say
+    then how common such a change is."""
     rng = np.random.default_rng(3)
-    n = 4000
+    n = 700 * len(countries)
     t = rng.uniform(2010, 2020, n)
-    g = rng.choice(list("ABCDEF"), n)
+    g = rng.choice(list(countries), n)
     y = 5 + 0.4 * (t - 2010) + 2 * (t >= 2014) + 2.5 * ((g == "A") & (t >= 2016))
     df = pd.DataFrame({"date": pd.to_datetime("2010-01-01")
                        + pd.to_timedelta((t - 2010) * 365.25, "D"),
@@ -226,8 +230,10 @@ def test_group_divergence_reports_parallel_trends_and_placebo_groups():
     _, test, f = _find(df, design="did", target="yield", group="country = A")
     assert abs(test.cutoff - 2016) < 0.4
     names = {c.name: c for c in f.checks}
-    assert names["parallel before"].passed and names["placebo groups"].passed
-    assert f.grade == "strong" and "country = A" in f.headline
+    placebo = names["placebo groups"]
+    assert names["parallel before"].passed and placebo.passed is (True if grade == "strong" else None)
+    assert f"larger than at all of {len(countries) - 1} other groups" in placebo.detail
+    assert f.grade == grade and "country = A" in f.headline
     assert f.effect.estimate == pytest.approx(f.effect.right - f.effect.left)
     assert f.effect.ci[0] <= 2.5 <= f.effect.ci[1]
 
@@ -285,6 +291,21 @@ def test_policy_panels_and_row_counts_are_described_too():
     _, _, f = _find(pd.DataFrame({"turnover": x, "z": rng.normal(size=4000)}), design="density",
                     target="number of rows", running="turnover")
     assert "turnover" in f.headline and "rows" in f.sentence
+
+
+@pytest.mark.parametrize("below, inside", [(0.03, False), (0.15, True)])
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_where_a_list_begins_says_who_is_listed(below, inside, mirrored):
+    """Machines are listed from 1% of the fastest one on, and a few slower ones were kept."""
+    rng = np.random.default_rng(0)
+    speed = np.where(rng.random(900) < below, rng.uniform(0, 100, 900), rng.uniform(100, 300, 900))
+    speed = 400 - speed if mirrored else speed
+    r = sweep(pd.DataFrame({"speed": speed}), rng=rng, designs=["density"], replicas=199)
+    f = next(f for f in r.findings if f.test.kind == "jump")
+    c = {c.name: c for c in f.checks}["inside the table"]
+    assert c.passed is inside and f.grade == ("moderate" if inside else "weak")
+    assert ("above" if mirrored else "below") in c.detail
+    assert ("the list may end here" if mirrored else "the list may begin here") in c.detail or inside
 
 
 def test_binary_outcomes_are_reported_in_percentage_points():
@@ -531,6 +552,36 @@ def test_a_group_that_only_follows_the_others_less_is_no_finding():
     assert mine and "but not for the others" not in mine[0].headline
     check = next(c for c in mine[0].checks if c.name == "others stay calm")
     assert check.passed is False and "9" in check.detail
+
+
+def test_more_rows_in_one_group_between_two_of_its_breaks():
+    """Only the periods between the neighbouring breaks are used, for the other rows as well."""
+    rng, rows = np.random.default_rng(1), []
+    for m in range(60):
+        month = pd.Timestamp("2018-01-01") + pd.DateOffset(months=m)
+        for kind, rate in (("letters", 30 + 60 * (20 <= m < 40)), ("calls", 50)):
+            days = rng.integers(0, 28, rng.poisson(rate))
+            rows += [((month + pd.Timedelta(days=int(d))).date().isoformat(), kind) for d in days]
+    df = pd.DataFrame(rows, columns=["day", "kind"])
+    table, best, _ = _find(df, design="arrivals", target="number of rows: kind = letters",
+                           running="day")
+    first, second = 2019 + 8 / 12, 2021 + 4 / 12
+    f = examine(table, replace(best, cutoff=first, between=(-np.inf, second)),
+                np.random.default_rng(0))
+    check = next(c for c in f.checks if c.name == "others stay calm")
+    assert check.passed and f.effect.estimate > 0
+
+
+def test_a_place_right_beside_another_break_is_no_number_and_no_warning():
+    """Too few bins lie between the two to say how many rows there would have been."""
+    rng = np.random.default_rng(0)
+    table = build_table(pd.DataFrame({"income": np.round(np.exp(rng.normal(10.1, 0.65, 1200)))}))
+    job = Job("density", "income", (ROWS,), at=4.6027, between=(4.57, np.inf), only=("jump",))
+    test = count_tests(table, job, rng, replicas=49)[0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        f = examine(table, test, rng)
+    assert np.isnan(f.effect.estimate)
 
 
 @pytest.mark.parametrize("column, level, said", [

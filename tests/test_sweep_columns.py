@@ -366,6 +366,53 @@ def test_what_begins_small_and_never_falls_adds_up_whatever_its_name():
     assert build_table(df.assign(units=level.ravel()))["units"].key == "units"
 
 
+def _so_far(rng, slows=False, years=8.0, rates=(9.0, 6.0, 12.0, 3.0, 10.0)):
+    """Models trained so far on five chips, each at an even pace. Every new model is a row for every
+    chip. With ``slows`` the first chip gets a fifth of its models after four years."""
+    events = []
+    for k, rate in enumerate(rates):
+        t = rng.uniform(0, 1.5) if k else 0.0
+        while (t := t + rng.exponential(1 / (rate * (0.2 if slows and k == 0 and t > 4 else 1)))
+               ) < years:
+            events.append((round(2017 + t, 3), k))
+    have, rows = np.zeros(len(rates), dtype=int), []
+    for when, k in sorted(events):
+        have[k] += 1
+        rows += [(f"chip {j}", when, int(have[j])) for j in range(len(rates)) if have[j]]
+    df = pd.DataFrame(rows, columns=["chip", "Year (decimal)", "Cumulative models"])
+    return df.groupby(["chip", "Year (decimal)"], as_index=False).max()
+
+
+def test_a_total_with_a_row_for_every_event_is_read_once_a_month():
+    """Most rows repeat the last total, and say nothing that the row before did not say."""
+    df = _so_far(np.random.default_rng(0))
+    table = build_table(df)
+    v = table["Cumulative models"]
+    assert v.key == "monthly rise of Cumulative models"
+    assert v.n < 5 * 96 and any(
+        n == "Cumulative models adds something up in every chip. It is examined by how much comes "
+        "on top in every month." for n in table.notes)
+    one = df[df.chip == "chip 2"]
+    last = one["Cumulative models"].groupby(
+        np.floor((one["Year (decimal)"] - 2017) * 12 + 1e-6).astype(int)).max()
+    mine = raw(v)[one.index.to_numpy()]
+    assert np.allclose(mine[np.isfinite(mine)], last.diff()[last.index.diff() == 1])
+
+
+def test_an_even_pace_shows_no_break_in_a_total_and_a_slower_one_does():
+    """When every row counts, one in three such tables breaks somewhere."""
+    for seed in (3, 6, 8, 12):  # in the last one Ramadan seemed to matter to the monthly numbers
+        r = sweep(_so_far(np.random.default_rng(seed)), rng=np.random.default_rng(seed),
+                  replicas=199, designs=["did", "its", "feast"])
+        assert not [f.headline for f in r.findings if "Cumulative" in f.headline]
+    for seed in range(3):
+        df = _so_far(np.random.default_rng(seed), slows=True, rates=(48, 24, 60, 12, 40))
+        r = sweep(df, rng=np.random.default_rng(seed), replicas=199, designs=["did"],
+                  groups=["chip = chip 0"], at=[("Year (decimal)", 2021.0, "a rival")])
+        f = next(f for f in r.findings if f.test.label == "a rival")
+        assert f.headline.startswith("A drop in monthly rise of Cumulative models for chip = chip 0")
+
+
 def test_what_a_law_lifts_once_is_no_total():
     """Wages of a state hardly ever fall either. Their name does not say that they add up."""
     rng = np.random.default_rng(3)

@@ -372,7 +372,7 @@ class BreakScanner:
             self.reason = f"only {m} distinct positions (need {fewest})"
             return
         before, after = ((min_side, min_side) if min_side is not None else
-                         rows_beside(self.count, serial, known))
+                         rows_beside(self.count, serial, known if at is None else (False, False)))
         left = np.cumsum(self.count)[:-1]
         j = np.arange(1, m)
         ok = (left >= before) & (n - left >= after) & (j >= min_bins) & (m - j >= min_bins)
@@ -992,7 +992,8 @@ def rows_beside(
 
     Where a series has one row per period, LAST + 1 of them are enough: as many periods as rows.
     Not towards an end that is a ``known`` break, though. Where that one lies is not known to the
-    period, and what seems to change just beside it is the same change."""
+    period, and what seems to change just beside it is the same change. That counts only for a
+    search: a place that was fixed in advance was not chosen for it."""
     usual = int(np.clip(0.03 * np.sum(count), 10, 40))
     few = LAST + 1 if serial and np.max(count, initial=0) <= 1 else usual
     return usual if known[0] else few, usual if known[1] else few

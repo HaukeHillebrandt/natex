@@ -72,6 +72,7 @@ from natex.sweep.again import (
     strays,
     takes_nothing,
     two_in_one,
+    well_inside,
     without_odd_ones,
     without_odd_periods,
 )
@@ -142,6 +143,7 @@ from natex.sweep.findings import (
     called,
     cut_words,
     examine,
+    has_to_repeat,
     in_step,
     kept_alike,
     known_rule,
@@ -156,7 +158,7 @@ from natex.sweep.findings import (
     twice_at_one_place,
     while_words,
 )
-from natex.sweep.listed import who_is_listed
+from natex.sweep.listed import who_is_listed, who_is_there
 from natex.sweep.local import local_fit, pick_bandwidth
 from natex.sweep.news import always_there, filled_in, tell, under_what_was_measured
 from natex.sweep.other_laws import each_alone
@@ -181,6 +183,7 @@ from natex.sweep.refusals import (
     unasked_groups,
     unusable,
 )
+from natex.sweep.repeated import counted_once
 from natex.sweep.spell_events import (
     at_once,
     both_ends,
@@ -1690,6 +1693,8 @@ def sweep(
     hits += more
     parts, more = two_in_one([t for t in hits if t.kind == SPELL], ask, opposite)
     hits, further = [p for t in hits for p in parts.get(id(t), [t])], further + more
+    inside, more = well_inside(clear, [t for t in hits if t.kind == SPELL], ask)
+    hits, further = hits + inside, further + more
 
     # the same place was asked about in the groups without the rule: what they do there is no event of
     # the rule, but counts against it
@@ -2008,9 +2013,12 @@ def _keys(
 
 
 def _nobody_knows(table: ColumnTable, t: Test) -> str | None:
-    """The category that says that nobody knows, if the question is about the rows in it."""
-    return next((k for k in (t.group, t.target.removeprefix(f"{ROWS}: "))
-                 if k in table and nobody_knows(table[k].level)), None)
+    """The category that says that nobody knows, if the question is about the rows in it, whoever
+    they are compared with."""
+    if t.group is not None and nobody_knows(table[t.group].level):
+        return called(table[t.group])
+    k = t.target.removeprefix(f"{ROWS}: ")
+    return k if k in table and nobody_knows(table[k].level) else None
 
 
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
@@ -2071,7 +2079,10 @@ def _examine_events(
                          f"{result}")
         else:
             why = _why_there(table, rel, e, t.kind == "pile")
-            lucky = after_search(t, why is not None or bool(e.given or e.rule))
+            known = why is not None or bool(e.given or e.rule)
+            if not known:
+                result.checks = has_to_repeat(result.checks)
+            lucky = after_search(t, known)
             if lucky.passed is None and lucky.decisive:
                 if id(e) not in agreed:
                     agreed[id(e)] = second_column(
@@ -2096,9 +2107,11 @@ def _examine_events(
             if t.design == "within" and (more := other_edge(table, rel.two, e, result, g)):
                 result.add(more)
             for check in (who_is_listed(table, t, g), more_than_its_usual_steps(
-                    table, t, result.effect, g)) if t.clear else ():
+                    table, t, result.effect, g) or counted_once(table, result)) if t.clear else ():
                 if check is not None:
                     result.add(check)
+            if t.clear:
+                who_is_there(table, result, g)
             filled, nobody = filled_in(table, t) is not None, _nobody_knows(table, t)
             if filled or nobody:
                 result.add(FILLED_IN if filled else looked_up(nobody))

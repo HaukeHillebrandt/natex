@@ -63,6 +63,66 @@ def _phases(rng, n=500):
                          "Phase": [f"phase {int(w) - 2017}" for w in when]})
 
 
+def _chips(rng, recall=0.0, out=20, quarters=34):
+    """How many of five chips are in use: each grows fast at first and then less. One of them comes
+    ``out`` in January 2019. A ``recall`` takes some of another chip of its maker away that day."""
+    when = pd.period_range("2014Q1", periods=quarters, freq="Q").to_timestamp()
+    rows = []
+    for name, maker, first, top, pace in (
+            ("Volta", "N", 0, 90, 5), ("Ampere", "N", out, 260, 6),
+            ("Pascal", "O", 0, 45, 4), ("Kepler", "O", 0, 20, 3), ("Maxwell", "O", 0, 30, 4)):
+        for q in range(first, quarters):
+            level = top * (1 - np.exp(-(q - first + 0.3) / pace)) * (1 + rng.normal(0, 0.01))
+            lost = recall * (name == "Volta" and q >= 20)
+            rows.append((when[q], name, maker, round(level - lost, 2)))
+    return pd.DataFrame(rows, columns=["quarter", "chip", "maker", "in_use"])
+
+
+def _there(df, seed, **job):
+    """What is said about a change of maker N's chips in January 2019."""
+    from natex.sweep.findings import examine
+    from natex.sweep.listed import who_is_there
+
+    rng, table = np.random.default_rng(seed), build_table(df)
+    job = Job("did", "quarter", ("in_use",), "maker = N", at=2019.0, label="named",
+              **{"only": ("jump",), **job})
+    f = examine(table, run_job(table, job, rng, replicas=99)[0], rng)
+    who_is_there(table, f, rng)
+    return f, next((c for c in f.checks if c.name == "who is listed"), None)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_chip_that_comes_out_takes_nothing_from_its_maker(seed):
+    """It is rare at first, and lies far below its usual level then."""
+    f, got = _there(_chips(np.random.default_rng(seed)), seed)
+    assert got.passed is False and f.grade == "weak"
+    assert got.detail == ("mostly gone with only each chip that has rows before and after (4 of 5): "
+                          "what changes is who is listed")
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_recall_remains_although_another_chip_comes_out(seed):
+    """Of 90 chips 50 are called back, and the average of the maker's two looks far lower still."""
+    f, got = _there(_chips(np.random.default_rng(seed), recall=50), seed)
+    assert got.passed and got.detail == ("still clear with only each chip that has rows before and "
+                                         "after (4 of 5), but of another size")
+    assert " With only each chip that has rows before and after it is " in f.sentence
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_who_comes_later_changes_little(seed):
+    """Chips that come out years after the recall are not there before it either."""
+    f, got = _there(_chips(np.random.default_rng(seed), recall=50, out=30), seed)
+    assert got.passed and got.detail == (
+        "remains with only each chip that has rows before and after (4 of 5)")
+    assert "With only each chip" not in f.sentence
+
+
+def test_nothing_is_said_where_everybody_is_there_all_the_time():
+    f, got = _there(_chips(np.random.default_rng(0), recall=50, out=0), 0)
+    assert got is None and "With only" not in f.sentence
+
+
 def _check(make, target, seed, at=2022.5):
     from natex.sweep.listed import who_is_listed
 

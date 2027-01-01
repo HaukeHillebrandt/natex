@@ -153,6 +153,6 @@ uv run natex survey data.csv --seed 0 --out out/survey \
 - `--instrument COL` (repeatable) declares candidate instruments for the iv screen.
 - `--threshold COL=VALUE` (repeatable) declares a bunching threshold.
 
-Budget knobs mirror discover: `--k`, `--q`, `--coarse`, `--n-coarse`,
+Budget knobs mirror discover: `--k`, `--q`,
 `--max-configs` — anything cut by the budget is listed as `skipped_budget`,
 never dropped.

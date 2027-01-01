@@ -13,7 +13,8 @@ import pytest
 
 from natex.data.parse import decimal_year_to_date
 from natex.sweep.columns import Variable, build_table
-from natex.sweep.designs import ROWS, Job, Test, run_job
+from natex.sweep.designs import ROWS, Job, run_job
+from natex.sweep.designs import Test as Question
 from natex.sweep.findings import NONE, Effect, _told, examine, measured_again
 from natex.sweep.runner import sweep
 
@@ -153,12 +154,12 @@ def test_when_something_happens_the_answer_says_what(name):
 
 
 def test_the_run_decides_how_clear_an_answer_has_to_be():
-    t = Test("rd", "x", "y", "jump", None, None, 0.0, (0.0, 0.0), (0.0, 0.0), 1.0, 0.03, 0.03, 0.0,
+    t = Question("rd", "x", "y", "jump", None, None, 0.0, (0.0, 0.0), (0.0, 0.0), 1.0, 0.03, 0.03, 0.0,
              1, 100, 50, 50, None, None)
     assert t.clear  # one question that nobody has corrected for others
-    assert not Test(**{**vars(t), "q_value": 0.12}).clear
-    assert Test(**{**vars(t), "q_value": 0.12, "level": 0.2}).clear
-    assert not Test(**{**vars(t), "p_value": float("nan")}).clear
+    assert not Question(**{**vars(t), "q_value": 0.12}).clear
+    assert Question(**{**vars(t), "q_value": 0.12, "level": 0.2}).clear
+    assert not Question(**{**vars(t), "p_value": float("nan")}).clear
     # a run that lists everything still tells a clear answer from the others
     for fdr, level in ((1.0, 0.05), (0.2, 0.2)):
         tests = _ask("its", effect=20.0, fdr=fdr).tests
@@ -1578,7 +1579,7 @@ def test_slopes_are_compared_in_the_steps_of_the_sentence():
     ("rd", lambda: _people().assign(income=lambda d: d.income + 12 * (d.score >= 60)),
      dict(targets=["income"]), ("score", 58), "a jump at score = 60"),
     ("did", lambda: _launches(effect=15, n=1500), dict(targets=["weight"], groups=["maker = A"]),
-     ("launched", "2017-04-15"), "a jump on 2017-06-19"),
+     ("launched", "2017-04-15"), "a jump around 2017-06-19"),
     ("arrivals", lambda: _entries(effect=0.8), {}, ("registered", "2012-02-01"),
      "a jump in May 2012")])
 def test_a_named_place_is_not_confirmed_when_another_one_fits_clearly_better(

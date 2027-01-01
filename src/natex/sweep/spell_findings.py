@@ -126,7 +126,7 @@ class _Seen:
 
 def _seen(c: Course, r: Variable, t: Test, x: np.ndarray | None = None) -> _Seen:
     """``x``: the times of the rows behind the course, where a period without any has no value."""
-    s = spell_size(c, rho=0.0 if np.isnan(t.rho) else t.rho)
+    s = spell_size(c, rho=0.0 if np.isnan(t.rho) else t.rho, cautious=True)
     if not np.isfinite(s.estimate):
         raise ValueError("too few periods next to the spell")
     widths = {m: spell_size(c, width=m * s.width).estimate for m in (0.5, 0.7, 1.4, 2.0)}
@@ -239,7 +239,7 @@ def _again(
 ) -> HeldOut:
     """Found in one half of the data, and there in the other half?"""
     whole = parts(x, inside, rng, unit=unit, independent=independent)
-    return found_again(whole, look, measure)
+    return found_again(x, whole, look, measure)
 
 
 def _single_day(
@@ -476,8 +476,9 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                     f"for {whom} {more} than for the others")
     sentence = _answer(
         t, e, told, f"{capitalized(time)} {average} is {told.right} instead of {told.the_left} "
-        f"that all other {rows} imply{told.both}.",
-        f"{capitalized(time)} {average} is {told.right}, and all other {rows} imply {told.left}",
+        f"that its other times and all other {rows} imply{told.both}.",
+        f"{capitalized(time)} {average} is {told.right}, and its other times and all other {rows} "
+        f"imply {told.left}",
         WHAT)
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
     for one, used, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):

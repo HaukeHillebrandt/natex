@@ -312,8 +312,9 @@ def survey(
     k: int = typer.Option(50, help="scan neighborhood size (forwarded into the budget when passed)"),
     q: int = typer.Option(99, help="randomization replicas (forwarded into the budget when passed)"),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
-                                help="coarse-to-fine scan (large datasets)"),
-    n_coarse: int = typer.Option(2000, help="coarse-stage center subsample size"),
+                                help="without effect: the survey searches large tables fast "
+                                     "anyway (see `natex discover --design lord3`)"),
+    n_coarse: int = typer.Option(2000, help="without effect, like --coarse"),
     max_configs: int = typer.Option(
         None, "--max-configs",
         help="scan-attempt budget across configurations; the remainder is "
@@ -441,8 +442,8 @@ def sweep(
         "within UNIT' for units seen under several settings (repeatable)"
     ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, within, corner, its, did, exposure, policy, dose, "
-        "waves, density, arrivals, trial, feast (repeatable)"
+        None, "--design", help="only these: rd, within, corner, its, did, subset, exposure, policy, "
+        "dose, waves, density, arrivals, trial, feast (repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),

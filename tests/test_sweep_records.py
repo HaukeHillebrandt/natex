@@ -124,6 +124,23 @@ def test_a_group_of_which_nobody_knows_anything_says_something_about_the_table()
     assert all(_check(f, "table kept alike").passed is False for f in others)
 
 
+def test_it_stays_so_when_another_group_is_left_out_of_the_comparison():
+    """The critical ones change at another date, so the unknown ones are compared without them."""
+    rng, rows = np.random.default_rng(2), []
+    for m in range(60):
+        day = (pd.Timestamp("2020-01-01") + pd.DateOffset(months=m)).date().isoformat()
+        for k in range(6):
+            for grade, mean in (("UNKNOWN", 0.5 if m >= 40 else 60), ("LOW", 50), ("MEDIUM", 90),
+                                ("HIGH", 70), ("CRITICAL", 80 if m >= 20 else 25)):
+                if n := int(rng.poisson(mean * (1 + k / 4))):
+                    rows.append((day, f"firm {k}", grade, n))
+    df = pd.DataFrame(rows, columns=["month", "firm", "severity", "count"])
+    told = [f for f in sweep(df, rng=np.random.default_rng(0), replicas=199).findings
+            if (f.test.group or "").startswith("severity = UNKNOWN") and f.test.clear]
+    assert any("without" in f.test.group for f in told)
+    assert all(f.news and f.grade == "weak" for f in told)
+
+
 def test_more_critical_ones_are_no_change_of_the_unknown_ones():
     r = sweep(_holes(np.random.default_rng(1), worse=True), rng=np.random.default_rng(0))
     f = next(f for f in r.findings if "critical" in f.headline)

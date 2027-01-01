@@ -1,0 +1,85 @@
+"""A number that a table only repeats was measured once."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.sweep.repeated import CARRIED, readings
+from natex.sweep.runner import sweep
+
+ROBOTS = [9, 9, 9, 9, 554, 554, 554, 4255, 6270, 6270, 11000, 18000]
+
+
+@pytest.mark.parametrize("y, at, top, numbers", [
+    (ROBOTS, 4, None, 6),  # a firm that says how many it has built whenever it likes
+    ([138] * 6 + [1205] * 6, 6, None, 2),
+    ([2.5] * 7 + [3.25] * 9 + [4.5] * 5, 7, None, 3),  # a price that somebody sets
+])
+def test_what_is_carried_on_counts_once(y, at, top, numbers):
+    assert readings(np.array(y, float), top, at).sum() == numbers
+
+
+@pytest.mark.parametrize("y, at, top", [
+    ([12, 15, 11, 14, 31, 29, 35, 30], 4, None),
+    ([78.8, 78.8, 78.9, 78.8, 78.8, 77.0, 77.1, 77.1, 77.0], 5, None),  # rounded to a tenth
+    ([1, 1, 1, 1, 2, 1, 1, 1, 9, 12, 11, 9], 8, None),  # a count as small as that repeats itself
+    ([0] * 12 + [51, 74, 62, 88], 12, None),  # nothing stays nothing
+    ([100.0] * 12 + [62.3, 55.1, 71.9, 60.2], 12, 100.0),  # and all stays all
+    ([0, 0, 0, 0, 1, 1, 1, 1, 1], 4, None),
+])
+def test_what_comes_out_the_same_may_still_have_been_measured(y, at, top):
+    assert readings(np.array(y, float), top, at) is None
+
+
+def _quarters(**columns) -> pd.DataFrame:
+    n = len(next(iter(columns.values())))
+    days = pd.date_range("2018-01-01", periods=n, freq="QS").strftime("%Y-%m-%d")
+    return pd.DataFrame({"date": days, **columns})
+
+
+@pytest.mark.parametrize("robots, words", [
+    ([138] * 7 + [1205] * 7, "before that date one and the same number, 138, stands in 7 periods"),
+    ([40] * 4 + [44] * 4 + [610] * 5 + [655] * 4, "only 2 different numbers stand in"),
+    ([41.5] * 4 + [44.25] * 4 + [610.5] * 5 + [655.75] * 4, "only 2 different numbers stand in"),
+])
+def test_a_step_between_repeated_numbers_is_weak(robots, words):
+    r = sweep(_quarters(robots=robots), rng=np.random.default_rng(0), replicas=199)
+    assert r.found and {f.grade for f in r.found} == {"weak"}
+    said = [c for f in r.found for c in f.checks if c.name == CARRIED and not c.passed]
+    assert any(words in c.detail for c in said), said
+
+
+def test_a_number_that_is_looked_up_often_enough_keeps_its_grade():
+    """Ten numbers before and ten after a step, each of them repeated once or twice."""
+    g = np.random.default_rng(3)
+    numbers = np.round(np.where(np.arange(20) < 10, 400, 900) + g.normal(0, 30, 20), 2)
+    r = sweep(_quarters(robots=np.repeat(numbers, g.integers(2, 4, 20))),
+              rng=np.random.default_rng(0), replicas=199)
+    best = r.found[0]
+    assert best.grade == "moderate" and [c.passed for c in best.checks if c.name == CARRIED] == [
+        True]
+
+
+def test_one_firm_whose_number_is_carried_on_did_not_leave_the_others():
+    """Seven firms report every quarter, the eighth is looked up twice."""
+    g = np.random.default_rng(1)
+    frames = [_quarters(robots=np.round(np.exp(6 + 0.02 * np.arange(16) + g.normal(0, .05, 16))))
+              .assign(firm=f"firm {k}") for k in range(7)]
+    frames.append(_quarters(robots=[403] * 8 + [1611] * 8).assign(firm="Zeta"))
+    r = sweep(pd.concat(frames, ignore_index=True), rng=np.random.default_rng(0), replicas=199)
+    about = [f for f in r.found if "Zeta" in f.headline]
+    assert about and {f.grade for f in about} == {"weak"}, [(f.grade, f.headline) for f in about]
+
+
+def test_all_rows_or_none_is_no_number_that_is_carried_on():
+    """In most months every new chip comes from one maker, and for half a year none does."""
+    g = np.random.default_rng(0)
+    month = np.repeat(np.arange(72), g.integers(1, 4, 72))
+    other = np.isin(month, range(40, 46)) | (g.random(month.size) < 0.06)
+    chips = pd.DataFrame({"released": pd.Timestamp("2018-01-01") + pd.to_timedelta(
+        month * 30.44 + g.integers(0, 28, month.size), "D"),
+        "maker": np.where(other, "Abacus", "Nimbus"), "chip": [f"c{i}" for i in range(month.size)]})
+    r = sweep(chips, rng=np.random.default_rng(0), replicas=199)
+    about = [f for f in r.found if "share of rows with maker" in f.headline]
+    assert about and about[0].grade == "moderate", [f.headline for f in r.found]
+    assert CARRIED not in {c.name for c in about[0].checks}

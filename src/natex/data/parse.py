@@ -55,6 +55,7 @@ _PARTS = {"month": 12, "mon": 12, "mo": 12, "mth": 12, "mnth": 12, "quarter": 4,
           "week": 53, "wk": 53}
 _CYCLE = _PARTS | {"semester": 2, "week": 52, "day": 31}  # the last one, counted from 1
 _UNITS = {"day", "week", "month", "quarter", "of", "year"}  # nothing else: day, week of year
+MONTHLY = 0.05  # years: dates that lie further apart are those of months or longer periods
 _SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
 _PREPOSITIONS = {"of", "to", "in", "per", "for", "by", "from", "on", "at"}
 _NUMBERED = {"id", "index", "idx", "no", "nr", "num", "number"}
@@ -269,7 +270,7 @@ def date_in(x: np.ndarray, date: float) -> float:
     reading of July would lie before July. All other dates stay as they are.
     """
     seen = np.unique(x[np.isfinite(x)])
-    if seen.size < 2 or np.median(np.diff(seen)) < 0.05 or not seen[0] < date < seen[-1] + 0.02:
+    if seen.size < 2 or np.median(np.diff(seen)) < MONTHLY or not seen[0] < date < seen[-1] + 0.02:
         return date
     day = decimal_year_to_date(date)
     if day.day > 4:

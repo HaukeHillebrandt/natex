@@ -195,7 +195,7 @@ class Test:
     lone: float = float("nan")  # the gain of the best one without such a lasting change
     adoption: AdoptionEffect | DoseEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
-    beside: tuple[tuple[str, int, int], ...] = field(default=(), repr=False)
+    laws_out: tuple[tuple[str, int, int], ...] = field(default=(), repr=False)
     # laws whose effect is taken out: how many units got both, and at most so many periods apart
 
     @property
@@ -208,7 +208,7 @@ class Test:
         return {k: getattr(self, k) for k in COLUMNS}
 
 
-COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "beside"))
+COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "laws_out"))
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -389,6 +389,20 @@ def _alternatives(table: ColumnTable, least: int = 10) -> set[tuple[str, str]]:
     return {(flags[i].key, flags[j].key) for i, j in pairs if flags[i].source != flags[j].source}
 
 
+def two_traits(x: np.ndarray, y: np.ndarray) -> bool:
+    """Does nearly every value of ``y`` come with one value of ``x`` alone, but in another order?
+
+    With five rows for each person every income goes with one distance, as every age goes with one
+    age group. But a group holds several ages, and a copy keeps the order: one in other units
+    exactly, and the same price looked up by somebody else nearly.
+    """
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = np.unique(np.column_stack([x[ok], y[ok]]), axis=0).T  # sorted by x
+    if 2 * np.unique(y).size <= y.size or (np.diff(y) >= 0).all() or (np.diff(y) <= 0).all():
+        return False
+    return bool(np.corrcoef(_ranks(x), _ranks(y))[0, 1] ** 2 <= 0.98)
+
+
 def relations(table: ColumnTable) -> Relations:
     """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
     rel = Relations(apart=_alternatives(table))
@@ -456,6 +470,8 @@ def relations(table: ColumnTable) -> Relations:
                     rel.rules[(a.key, b.key)] = [float(s) for s in steps]
             elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
                 rel.same.add((a.key, b.key))
+    rel.same -= {(a, b) for a, b in rel.same if table[a].kind == table[b].kind == "numeric"
+                 and two_traits(table[a].values, table[b].values)}
     _whole_classes(table, rel)
     for a, b in list(rel.rules):  # what those get who are given something is no outcome either
         if table[b].kind == "binary":
@@ -1000,10 +1016,13 @@ def _feast_jobs(
 ) -> Iterator[Job]:
     """What is asked about every feast: the number of rows, of all and per group in ``counted``
     (None: rows are no events), and the outcomes, of all rows and in each of ``groups``. What has
-    too few rows is left out, unless ``every``: whoever names a column gets the reason."""
+    too few rows is left out, unless ``every``: whoever names a column gets the reason. What a
+    table knows once a month only, as the monthly rise of a total, says nothing about a feast."""
     dated = np.isfinite(r.values)
     rows = {g.key: dated & (g.values == 1) for g in (*(counted or ()), *groups)}
     known = {v.key: np.isfinite(v.values) for v in ys}
+    ys = [v for v in ys if known[v.key].all() or days_of(
+        replace(r, values=np.where(known[v.key], r.values, np.nan))) is not None]
     for feast in FEASTS:
         counts = [] if counted is None else [ROWS, *(
             f"{ROWS}: {g.key}" for g in counted if every or feast.enough(rows[g.key].sum()))]

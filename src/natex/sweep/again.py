@@ -580,6 +580,26 @@ def look_again(
                  if new is not None], answers
 
 
+def well_inside(hits: Iterable[Test], spells: Iterable[Test], ask: Ask
+                ) -> tuple[list[Test], list[Test]]:
+    """What the search has found well within a long change that ended again, and all answers on the
+    way there.
+
+    The long change describes the series better, but it does not explain them, and the search for
+    more leaves its time out. What people produce in an hour was higher for twelve years, and in one
+    spring of these years it jumped. So each of the ``hits`` is asked about once more, among the
+    rows from the beginning of the long change to its end."""
+    long: dict[tuple, list[Test]] = {}
+    for s in spells:
+        long.setdefault(series_of(s), []).append(s)
+    some = [(t, ((s.cutoff, s.end), tuple((a, b) for a, b in s.outside
+                                          if s.cutoff < a and b < s.end)))
+            for t in hits if t.kind != SPELL and t.between is None for s in long.get(series_of(t), ())
+            if s.cutoff + APART * _step(s) < t.cutoff < s.end - APART * _step(s)]
+    answers = _asked_there(some, ask)
+    return [t for best in clearest(a for a in answers if a.clear).values() for t in best], answers
+
+
 def _mostly_in(t: Test, a: Test) -> bool:
     """Does at least half of the change ``t`` lie within the time of another one?"""
     return min(t.end, a.end) - max(t.cutoff, a.cutoff) >= 0.5 * (t.end - t.cutoff) - 1e-9

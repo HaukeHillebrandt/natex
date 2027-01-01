@@ -127,6 +127,15 @@ rows, parts of the rows below or above some value in four, amounts that units ch
 five kinds of panels, dates from which an amount matters more in seven kinds of tables, and changes
 that end again in fourteen kinds of series. A few minutes for 2,000 tables of each.
 
+`run_interval_coverage.py` asks how often the printed 95% intervals hold the truth along time: a
+step in a series, a step or a bend of the gap between two groups, and a change that ends again, in
+short and long, calm and sluggish series, on straight and on curved courses. About twenty minutes of
+one CPU for 100 series of each of the 640 settings.
+
+```sh
+uv run python benchmarks/run_interval_coverage.py 100
+```
+
 # Published effects, searched blind
 
 `run_published.py` asks the hardest question: does `natex sweep` find effects from the

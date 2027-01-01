@@ -50,7 +50,15 @@ from natex.sweep.breaks import (
     tail_p_value,
     untestable,
 )
-from natex.sweep.local import HeldOut, _wls, halves, left_over, local_fit, summarise_halves
+from natex.sweep.local import (
+    HeldOut,
+    _wls,
+    halves,
+    in_between,
+    left_over,
+    local_fit,
+    summarise_halves,
+)
 from natex.sweep.spells import SPELL, Course, Scanners, in_gap, of_gap, spell_size, steady
 
 MIN_GROUP = 16  # rows of either side
@@ -377,8 +385,11 @@ def held_out_group(
         if a is None:
             continue
         c, sign = _gap_scanner(a, (kind,), None).locate(a.difference, kind)
-        b = group_series(t[test], y[test], g[test], split=c, panel=panel)
-        if np.isfinite(c) and b is not None:
+        if not np.isfinite(c):
+            continue
+        sure = test & ~in_between(t, find, c)
+        b = group_series(t[sure], y[sure], g[sure], split=c, panel=panel)
+        if b is not None:
             e = gap_effect(b, c, kind)
             results.append((c, sign, e.estimate, e.p_value))
     return summarise_halves(results)
@@ -451,7 +462,7 @@ def gap_effect(
         line = Course(s.center, d, w, (s.start >= c) & (s.start < end))
         if line.inside.all() or not line.inside.any():  # one of the sides has no rows then
             return GroupEffect(kind, nan, nan, (nan, nan), nan, nan, nan, nan)
-        e, (slope, pre_p, course_p) = spell_size(line, rho=rho), steady(line, rho)
+        e, (slope, pre_p, course_p) = spell_size(line, rho=rho, cautious=own), steady(line, rho)
         return GroupEffect(
             kind, e.estimate, e.se, e.ci, e.p_value, float(np.average(d[line.inside], weights=w[
                 line.inside]) - np.average(d[~line.inside], weights=w[~line.inside])),
@@ -462,7 +473,7 @@ def gap_effect(
     u = s.center - c
     post = after.astype(float) if kind == "jump" else np.clip(u, 0, None)
     X = np.c_[np.ones(u.size), u, post] if drift else np.c_[np.ones(u.size), post]
-    size = left_over(X, d, w) if own else rho
+    size = left_over(X, d, w, cautious=True) if own else rho
     est, se, p, ci = _gls(X, d, w, size, X.shape[1] - 1)
     line = (_gls(X, d, w, size, 0)[0], _gls(X, d, w, size, 1)[0] if drift else 0.0)
     pre = ~after
