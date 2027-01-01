@@ -60,6 +60,8 @@ from natex.sweep.designs import (
     run_job,
 )
 from natex.sweep.did import apart, movers
+from natex.sweep.exposed import told_once
+from natex.sweep.exposure import can_be_amount, not_followed
 from natex.sweep.findings import (
     CURVED,
     FILLED_IN,
@@ -93,8 +95,6 @@ from natex.sweep.refusals import (
     nothing_to_test,
     unusable,
 )
-from natex.sweep.exposed import told_once
-from natex.sweep.exposure import can_be_amount, not_followed
 from natex.sweep.trial import assign, perhaps_assigned
 from natex.words import capitalized
 
