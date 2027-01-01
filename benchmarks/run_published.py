@@ -14,8 +14,9 @@ effect and a hundred others next to it would be useless.
 
 The packages are downloaded once from PyPI (pinned versions, checked against their SHA-256)
 into ``benchmarks/out/published``, which git ignores; nothing of them is executed, only their
-CSV files are unpacked. Writes ``findings.csv`` (one row per finding) next to them and prints
-two markdown tables. About 30 minutes for all tables with four processes.
+CSV files are unpacked. Writes ``findings.csv`` (one row per finding) next to them, or into the
+folder ``--out``, and prints two markdown tables. About 30 minutes for all tables with four
+processes.
 """
 
 from __future__ import annotations
@@ -255,6 +256,7 @@ def summary(out: pd.DataFrame) -> str:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--data", type=Path, default=Path(__file__).parent / "out" / "published")
+    p.add_argument("--out", type=Path, help="folder for findings.csv (default: the data's)")
     p.add_argument("--only", nargs="*", help="names of tables (default: all)")
     p.add_argument("--workers", type=int, default=os.cpu_count())
     p.add_argument("--seed", type=int, default=0)
@@ -267,7 +269,9 @@ def main() -> None:
             rows += job.result()
             print(f"{k}/{len(paths)} {jobs[job].stem}", flush=True)
     out = pd.DataFrame(rows).sort_values(["package", "table", "named"], kind="stable")
-    out.to_csv(args.data / "findings.csv", index=False)
+    folder = args.out or args.data
+    folder.mkdir(parents=True, exist_ok=True)
+    out.to_csv(folder / "findings.csv", index=False)
     print("\n" + summary(out))
 
 
