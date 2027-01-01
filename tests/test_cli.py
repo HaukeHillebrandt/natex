@@ -933,6 +933,18 @@ def test_an_option_that_a_search_cannot_use_ends_in_a_sentence(design, given, sa
     assert said in result.output
 
 
+def test_discover_says_why_a_configuration_could_not_be_tested(tmp_path):
+    """"scanned 2/3 configs" left open what was missing about the third."""
+    rng = np.random.default_rng(0)
+    a, b = rng.random((2, 300))
+    pd.DataFrame({"a": a, "b": b, "t": ((a > 0.5) ^ (rng.random(300) < 0.1)) * 1}).to_csv(
+        tmp_path / "t.csv", index=False)
+    res = CliRunner().invoke(app, ["discover", str(tmp_path / "t.csv"), "--treatment", "t",
+                                   "--k", "400", "--out", str(tmp_path)])
+    assert "scanned 2/3 configs" in res.output
+    assert "1 could not be tested: only 300 complete rows for a joint search" in res.output
+
+
 @pytest.mark.parametrize("years, columns, said", [
     (1, ["--unit", "state"], "there is only one period, so nothing has a before and an after"),
     (10, [], "no group whose law changed differently from the others'"),

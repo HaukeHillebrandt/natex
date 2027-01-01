@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -38,10 +39,10 @@ from natex.dee.cutoffs import (
 from natex.dee.cutoffs import pool as pool_cutoffs
 from natex.dee.debias import dee_debias
 from natex.dee.vknn import QuasiExperiment, VKNNResult, honest_experiments, strong_experiments
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import all_of, build_panel, why_left_out
+from natex.did.effects import did_effect, placebo_dimension_tests, tau_randomization_test
+from natex.did.panel import build_panel, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
-from natex.discover import DiscoverReport, placebo_dimension_tests
+from natex.discover import DiscoverReport
 from natex.discover import discover as run_discover
 from natex.estimate.local2sls import EffectEstimate, average_effect, local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
@@ -76,7 +77,7 @@ from natex.validate.panel import (
 )
 from natex.validate.placebo import PlaceboReport, placebo_tests
 from natex.validate.randomization import randomization_test
-from natex.words import any_of, format_number
+from natex.words import all_of, any_of, format_number
 
 app = typer.Typer(add_completion=False)
 
@@ -751,6 +752,8 @@ def _finish_discover(
         f"scanned {s['n_scanned']}/{s['n_total']} configs "
         f"({s['n_skipped_budget']} skipped by budget)"
     )
+    for why, n in Counter(r.error for r in rep.configs if r.error).most_common(3):
+        typer.echo(f"{n} could not be tested: {why}")
     for note in s.get("notes", []):
         typer.echo(note)
     best = rep.best()

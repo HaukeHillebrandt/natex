@@ -69,9 +69,10 @@ from natex.words import all_of
 # report_top_m (issue #36): length of the per-discovery localization table in
 # every scanned config's summary. For discontinuities k is the smallest neighbourhood of
 # the several-variable search and q the least number of null replicas (never below 199,
-# which the tail of small p-values needs); degree, coarse and n_coarse belong to
-# lord3_scan and do not matter here.
-_BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": 1, "coarse": False,
+# which the tail of small p-values needs); coarse and n_coarse belong to lord3_scan and do not
+# matter here. degree is that of the trend in a did search: None for 0 with a yes/no policy, which
+# is a step (a fitted trend would absorb part of it), and 1 with an amount.
+_BUDGET_DEFAULTS = {"max_configs": None, "k": 50, "q": 99, "degree": None, "coarse": False,
                     "n_coarse": 2000, "bins": 4, "restarts": 8, "method": "single_delta",
                     "model": "auto", "windows": None, "report_top_m": 20,
                     # issue #55: None (default refusal) | "permutation" — opt-in
@@ -841,8 +842,8 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
 
     ``left_out`` says why columns that ``ds`` no longer has cannot describe a group."""
     q, bins = int(budget["q"]), int(budget["bins"])
-    # a yes/no policy is a step: a fitted trend would absorb part of it
-    degree = 0 if ds.treatment_is_binary else int(budget["degree"])
+    degree = budget["degree"]
+    degree = int(not ds.treatment_is_binary if degree is None else degree)
     windows = budget["windows"]
     if windows is not None:
         windows = tuple(float(w) for w in windows)
