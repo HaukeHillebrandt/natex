@@ -726,7 +726,41 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
             gone += 1
         else:
             kept.append(e)
-    return kept, gone
+    back = _second_laws(table, events, kept, rng)
+    return kept + back, gone - len(back)
+
+
+def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng) -> list[Event]:
+    """Laws and amounts that are not ``kept`` because of another one, but do something themselves.
+
+    Once every state has raised its minimum wage, the states with any other law are a part of
+    them, and without them nobody is left to compare. So such a law is asked about once more, while
+    the minimum wage of a state stays as it is. Every variable is judged by itself."""
+    laws, back = ("policy", "dose"), []
+    for e in sorted(events, key=lambda e: e.lead.p_value):
+        if e.lead.design not in laws or any(e is o for o in kept):
+            continue
+        told = [(o, {m.target for m in o.members}) for o in (*kept, *back)
+                if o.lead.design in ("did", *laws) and o.lead.running == e.lead.running]
+        if not any(o.lead.design in laws and known & {m.target for m in e.members}
+                   for o, known in told):
+            continue
+
+        def itself(m: Test) -> bool:
+            """Is it there without the groups that moved, and while the other laws stay?"""
+            return all(_ask_at(
+                table.while_it_stays(o.lead.group, m.unit, m.running) if o.lead.design in laws
+                else table.blank(m.target, _leavers(table, o.lead)),
+                m, rng.spawn(1)[0], 99).p_value <= 0.05 for o, known in told if m.target in known)
+
+        own = [m for m in e.members if itself(m)]
+        if own:
+            mine = {id(t) for t in (e.lead, *e.parts)}
+            for o, _ in told:
+                o.parts = [t for t in o.parts if id(t) not in mine]
+            e.lead, e.members = min(own, key=lambda m: m.p_value), own
+            back.append(e)
+    return back
 
 
 def _cutoffs(
