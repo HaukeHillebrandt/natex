@@ -119,7 +119,8 @@ def test_a_treatment_of_ones_and_twos_says_which_of_them_is_yes():
 def test_a_single_cutoff_says_what_it_takes_for_granted(corrected):
     """With a cutoff one standard deviation off the middle and an effect that rises by .6 per
     standard deviation of the score, the interval was right in 27 of 35 tables."""
-    says = "All places lie at score = 0.2: if the effect depends on score, the average is off"
+    says = ("All places lie at score = 0.2: if the effect or the error of the plain comparison "
+            "depends on score, the average is off")
     assert any(says in c for c in corrected[0].diagnostics["caveats"])
 
 
@@ -442,9 +443,9 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
     assert k["n_places"] >= 6 and k["n_rows"] == 2000
     assert k["ci_low"] < 1.0 < k["ci_high"] < k["plain"]
-    assert ("All places lie at score + distance = 0.3: if the effect depends on the distance from "
-            "it, the average is off and its interval too narrow. Only another cutoff could show "
-            "that.") in r.diagnostics["caveats"]
+    assert ("All places lie at score + distance = 0.3: if the effect or the error of the plain "
+            "comparison depends on the distance from it, the average is off and its interval too "
+            "narrow. Only another cutoff could show that.") in r.diagnostics["caveats"]
 
 
 def test_a_second_column_with_gaps_still_tells_the_places_apart():

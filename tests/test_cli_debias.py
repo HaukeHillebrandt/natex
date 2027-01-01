@@ -155,15 +155,17 @@ def test_the_scan_uses_clear_places_only(tmp_path):
 
 
 def test_the_columns_of_the_map_and_what_they_assume(tmp_path):
-    """All places lie at one value of x0, so nothing shows whether the effect depends on it."""
+    """All places lie at one value of x0, so nothing shows whether the effect, or the error of
+    the plain comparison, depends on it."""
     said, every = debias(rule(), tmp_path)
-    assert ("All places lie at x0 = 0: if the effect depends on x0, the average is off and its "
-            "interval too narrow. Only another cutoff could show that.") in said
+    assert ("All places lie at x0 = 0: if the effect or the error of the plain comparison depends "
+            "on x0, the average is off and its interval too narrow. Only another cutoff could show "
+            "that.") in said
     second = every["grid"]["columns"][1]
     said, one = debias(rule(), tmp_path, "--map", f"{second},{second}")
-    assert (f"The effect was mapped over {second} alone, assuming that it does not depend on x0 "
-            f"among rows alike in {second}. If it does, the average is off and its interval too "
-            "narrow.") in said
+    assert (f"The effect was mapped over {second} alone, assuming that neither the effect nor the "
+            f"error of the plain comparison depends on x0 among rows alike in {second}. If one of "
+            "them does, the average is off and its interval too narrow.") in said
     assert one["params"]["map"] == [second]
     wide, narrow = (r["average"]["ci_high"] - r["average"]["ci_low"] for r in (every, one))
     assert narrow < wide

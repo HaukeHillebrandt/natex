@@ -137,14 +137,16 @@ class Pool:
         return out
 
     def assumes(self, res: DEEResult) -> str | None:
-        """What an average over all rows takes for granted when all places lie along one cutoff."""
+        """What an average over all rows takes for granted when all places lie along one cutoff:
+        the error measured there is subtracted, and the effect measured there holds, everywhere."""
         along = {e.cutoff for e, used in zip(res.vknn.experiments, res.used, strict=True) if used}
         if len(along) != 1:
             return None
         d = self.designs[along.pop()]
         what = d.running[0] if len(d.running) == 1 else "the distance from it"
-        return (f"All places lie at {_short(d)}: if the effect depends on {what}, the average is "
-                "off and its interval too narrow. Only another cutoff could show that.")
+        return (f"All places lie at {_short(d)}: if the effect or the error of the plain "
+                f"comparison depends on {what}, the average is off and its interval too narrow. "
+                "Only another cutoff could show that.")
 
     def comparable(self, rng: np.random.Generator) -> tuple[float, str | None]:
         """The share of the rows that have a counterpart with the other treatment, and why

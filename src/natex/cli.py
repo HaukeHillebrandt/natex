@@ -1395,10 +1395,10 @@ def debias(
         divided = p.along[0].name if p and p.along[0] else None
         result = [where_it_differs(by_cutoffs, p_same, divided, average["plain"], yes_no).strip()]
         if others := [c for c in at.axes if c not in mapped]:
-            result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that it "
-                          f"does not depend on {listed(others)} among rows alike in "
-                          f"{listed(mapped)}. If it does, the average is off and its interval too "
-                          "narrow.")
+            result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that "
+                          "neither the effect nor the error of the plain comparison depends on "
+                          f"{listed(others)} among rows alike in {listed(mapped)}. If one of them "
+                          "does, the average is off and its interval too narrow.")
         elif p and (assumed := p.assumes(res)):
             result.append(assumed)
         if p and (also := [c for c in p.moved if c in p.recorded]):
