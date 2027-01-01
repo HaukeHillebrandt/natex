@@ -1,9 +1,14 @@
 """A number that a table only repeats was measured once."""
 
+import sys
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from natex.sweep.columns import build_table
+from natex.sweep.designs import Job, run_job
 from natex.sweep.repeated import CARRIED, readings
 from natex.sweep.runner import sweep
 
@@ -161,6 +166,19 @@ def test_the_prices_of_eight_shops_are_eight_numbers(years):
     best = sweep(_shops(years), rng=np.random.default_rng(0), replicas=199).found[0]
     assert best.headline.startswith(f"A jump in price for East in {1990 + years // 2}, ")
     assert best.grade != "weak" and [c.passed for c in best.checks if c.name == CARRIED] == [True]
+
+
+@pytest.mark.parametrize("digit", [-1e-13, 0.0, 1e-13])
+def test_the_last_digit_does_not_decide_which_of_two_groups_changed(digit):
+    """The gap of the East to the West is that of the West to the East with another sign, so both
+    breaks are equally clear. On some machines the story was about "the others, but not West"."""
+    runner, rng = sys.modules["natex.sweep.runner"], np.random.default_rng(0)
+    table = build_table(_shops(14))
+    west = next(t for t in run_job(table, Job("did", "year", ("price",), "region = West"), rng,
+                                   replicas=199) if t.kind == "jump")
+    west = replace(west, gain=west.gain * (1 + digit))
+    told = runner._who_moved(table, [runner.Event(west, [west])], rng)
+    assert [e.lead.group for e in told] == ["region = East"]
 
 
 @pytest.mark.parametrize("years", [6, 14])

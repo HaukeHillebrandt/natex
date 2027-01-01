@@ -974,7 +974,9 @@ def _against_the_rest(
     named: list[Test] = []
     for m in e.members:
         again = _ask_at(table, m, rng.spawn(1)[0], design="did", group=group.key, **place(t))
-        if t.group is not None and m is t and not again.gain >= t.gain:
+        # the gap of one group to the only other one is the same from both sides, up to rounding
+        least = t.gain - 1e-9 * abs(t.gain)
+        if t.group is not None and m is t and not again.gain >= least:
             return []
         if again.p_value <= 0.05:
             named.append(_found_by(m, again, cutoff_ci=m.cutoff_ci, gap=m.gap, without=t.without))
