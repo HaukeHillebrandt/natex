@@ -63,6 +63,7 @@ from natex.data.records import NOTE, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
 from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
+from natex.sweep.ratios import computed_from
 from natex.sweep.season import Cycle, cycles_of, seasonal
 from natex.words import any_of, format_number, value_text
 
@@ -1046,6 +1047,14 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
                                               for some in (table.variables, table.amounts))
             table.skipped[o.key] = why.format(v.key)
             table.notes = [n for n in table.notes if not n.startswith(f"{o.key} hardly ever ")]
+    there = {v.source for v in table.variables}
+    made = computed_from(table.amounts, [
+        next((v for v in table.variables if v.key == o.key), o) for o in numbers
+        if o.kind == "numeric" and o.source in there]) if table.amounts else {}
+    for o in [o for o in numbers if o.key in made and o.key not in keep]:
+        table.variables, table.amounts = ([q for q in some if q.source != o.source]
+                                          for some in (table.variables, table.amounts))
+        table.skipped[o.key] = made[o.key]
 
 
 def _original(a: Variable, b: Variable) -> bool:

@@ -375,6 +375,65 @@ def test_a_mark_for_high_amounts_is_no_outcome():
     assert "works" in _asked(table)["minwage", "state"]
 
 
+@pytest.mark.parametrize("name, how, why", [
+    ("kaitz", lambda w, o: (w / o).round(3), "minwage divided by other"),
+    ("multiple", lambda w, o: (o / w).round(3), "other divided by minwage"),
+    ("paid", lambda w, o: (w * o).round(1), "minwage times other")])
+@pytest.mark.parametrize("first", [True, False])
+def test_what_was_computed_from_an_amount_and_another_column_is_no_outcome(name, how, why, first):
+    """A minimum wage as a share of the median wage goes up with the wage by definition. It was the
+    strongest finding of a table in which the wage does nothing."""
+    d = _fine(_wages())
+    d["other"] = np.random.default_rng(1).normal(17, 2, len(d)).round(2)
+    d[name] = how(d["minwage"], d["other"])
+    table = build_table(d[[name, *d.columns[:-1]]] if first else d)
+    left = {v.source for v in table.variables}
+    assert table.skipped[name] == why and name not in left
+    assert {"minwage", "other", "jobs"} <= left and [v.key for v in table.amounts] == ["minwage"]
+
+
+@pytest.mark.parametrize("order", [["sales", "sold"], ["sold", "sales"]])
+def test_what_is_sold_is_an_outcome_and_the_price_times_it_is_none(order):
+    """Each of the two follows from the price and the other one."""
+    d = _fine(_wages()).rename(columns={"minwage": "price"})
+    d["sold"] = np.random.default_rng(1).integers(200, 900, len(d))
+    d["sales"] = (d["sold"] * d["price"]).round(0)
+    table = build_table(d[["state", "year", "price", *order]])
+    assert table.skipped["sales"] == "price times sold" and "sold" not in table.skipped
+
+
+@pytest.mark.parametrize("digits", [3, 12])
+@pytest.mark.parametrize("first", [True, False])
+def test_a_ratio_that_takes_the_same_steps_is_no_amount_either(digits, first):
+    """Where the median wage of a state never changes, the ratio goes up in steps as well."""
+    d = _fine(_wages())
+    usual = np.random.default_rng(1).normal(17, 2, 30).round(2)
+    d["median"] = usual[d["state"].str[1:].astype(int)]
+    d["kaitz"] = (d["minwage"] / d["median"]).round(digits)
+    table = build_table(d[["kaitz", *d.columns[:-1]]] if first else d)
+    assert [v.key for v in table.amounts] == ["minwage"] and "median" not in table.skipped
+    assert table.skipped["kaitz"] == "minwage divided by median"
+
+
+def test_what_only_looks_computed_from_an_amount_stays():
+    """What follows a product but for 1% is a measurement. Of a price with a tax and one without it
+    nobody can say which was computed."""
+    d, rng = _fine(_wages(noise=0.1)), np.random.default_rng(1)
+    d["net"] = rng.normal(17, 2, len(d)).round(2)
+    d["gross"] = (d["net"] + d["minwage"]).round(2)
+    d["close"] = (d["minwage"] * d["net"] * (1 + rng.normal(0, 0.01, len(d)))).round(2)
+    assert {"jobs", "net", "gross", "close"} <= {v.source for v in build_table(d).variables}
+
+
+def test_of_an_amount_and_its_logarithm_the_amount_is_kept_wherever_it_stands():
+    """Where the logarithm stood first, the wage was set aside as its exponential."""
+    d = _fine(_wages())
+    d.insert(0, "lnwage", np.log(d["minwage"]).round(4))
+    table = build_table(d)
+    assert table.skipped["lnwage"] == "the logarithm of minwage"
+    assert [v.key for v in table.amounts] == ["minwage"]
+
+
 def test_what_follows_a_rule_along_the_amount_is_no_outcome_of_it():
     """A firm sets its price. The fee of the platform is a tenth of it, up to a cap."""
     d = _fine(_wages(movers=20)).rename(columns={"state": "firm", "minwage": "price"})

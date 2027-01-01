@@ -1,8 +1,8 @@
 # Method card: the exhaustive search (`natex sweep`)
 
-**Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
-`subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`local`, `per_unit`, `other_laws`, `since`, `findings`, `refusals`, `runner`), figures in
+**Modules:** `natex.sweep` (`columns`, `derived`, `ratios`, `designs`, `breaks`, `again`, `season`,
+`did`, `subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`,
+`trial`, `local`, `per_unit`, `other_laws`, `since`, `findings`, `refusals`, `runner`), figures in
 `natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
@@ -207,18 +207,20 @@ for kinds of something (0, 1, 2, or 1 to 8 where the name does not say how much,
 income`). The amount belongs to the units that set it: where all shops of a state share one wage,
 states are compared. Set by places it is a law, and so no outcome. A firm sets its price itself, so
 its price can also respond to something. What moves only because the amount does is set aside: a
-real wage, a price with tax, the rank of a state, what the wage was a year ago, or its change. If
-higher values take larger steps, as prices do, the effect is told for every doubling or every 10%,
-and otherwise for every unit: a tax goes up by a point wherever it was before. A unit that has
-taken a step serves as a comparison no more. So a step that all take together, such as a federal
-minimum wage, ends the comparison, and the sentence says after when. Both "minage rises" and the
-amount are asked about, and every outcome is told once: per unit if larger steps did more, as a
-mere switch if they did not, and in the clearer version if the data cannot tell. A yes/no column
-that says whether a state has left its first amount is that switch too, and goes by its own name.
-Once every state has raised its wage, the states with any other law are among them, and without
-them nobody is left to compare. So another law is told as well if it shows while the wage of a
-state stays as it is. If it shows nothing then, the report only names it next to the finding, and
-where both always came together it says that these data cannot tell the two apart.
+real wage, a price with tax, the rank of a state, what the wage was a year ago, or its change, and
+also what is the amount times or divided by another column, to within rounding, such as a minimum
+wage as a share of the median wage. If higher values take larger steps, as prices do, the effect is
+told for every doubling or every 10%, and otherwise for every unit: a tax goes up by a point
+wherever it was before. A unit that has taken a step serves as a comparison no more. So a step that
+all take together, such as a federal minimum wage, ends the comparison, and the sentence says after
+when. Both "minage rises" and the amount are asked about, and every outcome is told once: per unit
+if larger steps did more, as a mere switch if they did not, and in the clearer version if the data
+cannot tell. A yes/no column that says whether a state has left its first amount is that switch
+too, and goes by its own name. Once every state has raised its wage, the states with any other law
+are among them, and without them nobody is left to compare. So another law is told as well if it
+shows while the wage of a state stays as it is. If it shows nothing then, the report only names it
+next to the finding, and where both always came together it says that these data cannot tell the
+two apart.
 
 Two laws that the same states passed some years apart would each have a part of the other one's
 effect in its number. So if a fifth of the states with one of them got the other one as well, both

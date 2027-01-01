@@ -486,6 +486,10 @@ def find_copies(
                 if y.key in out.reasons or y.kind == "time" or came_from(x.key, y.key):
                     continue
                 words = function_of(columns[y.key], columns[x.key])
+                if words == "the exponential of" and x.kind != "time" and not (
+                        {x.key, y.key} & {*out.reasons, *keep}) and (
+                        back := function_of(columns[x.key], columns[y.key])) is not None:
+                    x, y, words = y, x, back  # the number itself stays, wherever its log stands
                 if words is not None:  # both stay when the copy was asked for
                     out.original[y.key] = out.base[y.key] = x.key
                     drop(y, f"{words} {x.key}")
