@@ -138,7 +138,9 @@ minimum wage, ends the comparison, and the sentence says after when. Both "minag
 amount are asked about, and every outcome is told once: per unit if larger steps did more, as a
 mere switch if they did not, and in the clearer version if the data cannot tell. Once every state
 has raised its wage, the states with any other law are among them, and without them nobody is left
-to compare. So another law is told as well if it shows while the wage of a state stays as it is.
+to compare. So another law is told as well if it shows while the wage of a state stays as it is. If
+it shows nothing then, the report only names it next to the finding, and where both always came
+together it says that these data cannot tell the two apart.
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that

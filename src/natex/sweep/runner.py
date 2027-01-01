@@ -79,6 +79,7 @@ from natex.sweep.findings import (
     one_sided,
     only_there,
     other_columns,
+    policy_words,
     switch_words,
     switches,
 )
@@ -735,7 +736,8 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
 
     Once every state has raised its minimum wage, the states with any other law are a part of
     them, and without them nobody is left to compare. So such a law is asked about once more, while
-    the minimum wage of a state stays as it is. Every variable is judged by itself."""
+    the minimum wage of a state stays as it is. Every variable is judged by itself. A law that
+    shows nothing then becomes a part of the other one."""
     laws, back = ("policy", "dose"), []
     for e in sorted(events, key=lambda e: e.lead.p_value):
         if e.lead.design not in laws or any(e is o for o in kept):
@@ -746,20 +748,25 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
                    for o, known in told):
             continue
 
-        def itself(m: Test) -> bool:
-            """Is it there without the groups that moved, and while the other laws stay?"""
-            return all(_ask_at(
-                table.while_it_stays(o.lead.group, m.unit, m.running) if o.lead.design in laws
-                else table.blank(m.target, _leavers(table, o.lead)),
-                m, rng.spawn(1)[0], 99).p_value <= 0.05 for o, known in told if m.target in known)
+        def behind(m: Test) -> Event | None:
+            """Without which group that moved, or while which other law stays, is it gone?"""
+            for o in [o for o, known in told if m.target in known]:
+                rest = table.while_it_stays(o.lead.group, m.unit, m.running) if (
+                    o.lead.design in laws) else table.blank(m.target, _leavers(table, o.lead))
+                if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
+                    return o
+            return None
 
-        own = [m for m in e.members if itself(m)]
+        why = [behind(m) for m in e.members]
+        own = [m for m, o in zip(e.members, why, strict=True) if o is None]
+        mine = {id(t) for t in (e.lead, *e.parts)}
+        for o, _ in told:
+            o.parts = [t for t in o.parts if id(t) not in mine]
         if own:
-            mine = {id(t) for t in (e.lead, *e.parts)}
-            for o, _ in told:
-                o.parts = [t for t in o.parts if id(t) not in mine]
             e.lead, e.members = min(own, key=lambda m: m.p_value), own
             back.append(e)
+        else:
+            why[0].parts += [e.lead, *e.parts]
     return back
 
 
@@ -1223,8 +1230,34 @@ def _on_firm_ground(tests: list[Test]) -> list[Test]:
             for t in tests]
 
 
+def _other_laws(table: ColumnTable, lead: Test, laws: list[Test]) -> list[str]:
+    """What a reader has to know about laws and amounts that are told as a part of ``lead``: two
+    that change together cannot be told apart."""
+    def moves(rows: ColumnTable, t: Test) -> int:
+        """How often it changes within a unit."""
+        d = pd.DataFrame({"unit": rows.units[t.unit], "when": rows[t.running].values,
+                          "x": rows[t.group].values}).sort_values(["unit", "when"], kind="stable")
+        d = d[d["unit"] >= 0].dropna()
+        return int((d.groupby("unit")["x"].diff().fillna(0) != 0).sum())
+
+    def words(t: Test) -> str:
+        what = f"{t.group} changes" if t.design == "dose" else " ".join(
+            policy_words(table[t.group]))
+        if lead.design not in ("policy", "dose"):
+            return f"{what} there"
+        alone = moves(table.while_it_stays(lead.group, t.unit, t.running), t)
+        return f"{what}, and these data cannot tell the two apart" if (
+            alone <= 0.2 * moves(table, t)) else (
+            f"{what} for some of them, and shows nothing by itself while "
+            f"{table[lead.group].source} stays as it is")
+
+    return list(dict.fromkeys(words(t) for t in laws))[:4]
+
+
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
           switch: Finding | None) -> list[str]:
+    laws = [t for t in e.parts if t.design in ("policy", "dose")]
+    e = replace(e, parts=[t for t in e.parts if t.design not in ("policy", "dose")])
     out = [f.headline for f in rest]
     if e.parts:
         names = list(dict.fromkeys(t.group for t in e.parts))
@@ -1237,4 +1270,4 @@ def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
     if names:
         shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
         out.append(f"also changing here: {shown}")
-    return out
+    return out + _other_laws(table, lead.test, laws)

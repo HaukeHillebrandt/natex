@@ -518,13 +518,14 @@ def test_breaks_of_single_states_are_the_same_story():
     assert any("the same break within state = S" in line for line in r.found[0].also)
 
 
-def _two_laws(other=1.2, per_unit=-2.5, together=False, tax=True, without=0, units=40, periods=24,
+def _two_laws(other=1.2, per_unit=-2.5, later=None, tax=True, without=0, units=40, periods=24,
               seed=0):
     """Every state changes its tax at some time, except the last few. Eighteen of them introduce a
-    licence, at dates of their own or ``together`` with the tax."""
+    licence, at dates of their own or so many years ``later`` than they changed their tax."""
     rng = np.random.default_rng(seed)
     start = np.where(np.arange(units) < units - without, rng.integers(4, 13, units), 99)
-    licence = np.where(np.arange(units) < 18, start if together else rng.integers(8, 19, units), 99)
+    licence = np.where(np.arange(units) < 18, rng.integers(8, 19, units) if later is None else
+                       start + later, 99)
     licence[units - without:] = rng.integers(8, 19, without)
     size = rng.integers(1, 5, units) / 2 if tax else np.ones(units)
     first = rng.integers(4, 9, units) if tax else np.zeros(units)
@@ -573,9 +574,17 @@ def test_units_are_cut_where_another_amount_changes():
 
 
 @pytest.mark.parametrize("tax", [True, False])
-def test_a_second_law_that_starts_with_the_first_is_the_same_story(tax):
-    found = _sweep(_two_laws(0.0, together=True, tax=tax), designs=["policy", "dose"]).findings
-    assert [f.test.group.split()[0] for f in found if f.test.target == "sales"] == ["tax"]
+@pytest.mark.parametrize("later, told", [
+    (0, "licence switches on, and these data cannot tell the two apart"),
+    (1, "licence switches on for some of them, and shows nothing by itself while {} stays as it "
+        "is")])
+def test_a_second_law_that_comes_with_the_first_is_the_same_story(later, told, tax):
+    r = _sweep(_two_laws(0.0, later=later, tax=tax, seed=1 + tax), designs=["policy", "dose"])
+    found, clear = ([f for f in r.found if f.test.target == "sales"],
+                    r.tests[r.tests["q_value"] <= 0.05])
+    assert len(found) == 1 and found[0].test.group.startswith("tax") and {*clear["group"]} >= {
+        "licence"}
+    assert found[0].also == [told.format("tax")]
 
 
 def test_workers_do_not_matter():
