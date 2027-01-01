@@ -174,7 +174,7 @@ the ChatGPT use of a survey panel, and their page lets no AI take them in withou
 |---|---|---|---|---|
 | first | 351,245 | 33 | 134 | 709 |
 | second | 255,421 | 6 | 88 | 479 |
-| last | 235,729 | 0 | 24 | 552 |
+| last | 235,561 | 0 | 24 | 552 |
 
 Sixty-six strong and moderate finds of the later passes went to two checkers, one after the other.
 They had the table, its documentation and the task to refute the find.
@@ -246,7 +246,9 @@ gave no number. A refusal did not say what was missing.
 - A pile of rows at a limit that is no round number is only found once somebody names it. With a
   limit at 10,347 natex says that rows pile up around 10,000, or just above it.
 - A slanted boundary across two variables is found at one spot; joining the spots would make it
-  sharper. Rules that need more than two variables are found late or not at all.
+  sharper. Rules that need more than two variables are found late or not at all. And where such a
+  limit only makes a treatment more likely, `natex sweep` is silent: `natex survey` and
+  `natex discover` have to be asked.
 - Two groups that part slowly look much like two that part at one date. With a few hundred rows
   natex mostly says nothing then, also where it was a date.
 - Where the distance between two groups follows a curve, the interval for a bend of it holds the

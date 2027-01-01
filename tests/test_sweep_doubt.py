@@ -1,5 +1,6 @@
 """The page says what speaks against a finding, and how exact its date is."""
 
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -10,7 +11,7 @@ from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, run_job
 from natex.sweep.findings import Check, examine
 from natex.sweep.report import sweep_page
-from natex.sweep.runner import SweepResult
+from natex.sweep.runner import SweepResult, sweep
 
 
 @pytest.fixture(scope="module")
@@ -55,6 +56,26 @@ def test_the_interval_of_the_date_stands_in_the_paragraph(births, tmp_path):
     assert "The date is not exact: it lies between 1940 and 1947 (95% interval)." in told
     assert told.index("The date is not exact") < told.index("This is causal if")
     assert "not exact" not in _page(births, tmp_path)["paragraph"]
+
+
+def test_a_date_between_two_neighbouring_values_is_as_exact_as_the_table(births, tmp_path):
+    """For one value a month, "in Dec 2025" has the interval from November to December. That was
+    called not exact."""
+    r, f = births
+    f = replace(f, test=replace(f.test, gap=(1940.0, 1941.0), cutoff=1941.0))
+    assert "not exact" not in _page((r, f), tmp_path, ends=(1940.0, 1941.0))["paragraph"]
+    assert "between 1940 and 1942" in _page((r, f), tmp_path, ends=(1940.0, 1942.0))["paragraph"]
+
+
+def test_the_interval_of_a_date_in_a_daily_series_names_the_days(tmp_path):
+    """A fee from 1 March on was said to start "between Feb 2023 and Mar 2023"."""
+    days = pd.date_range("2022-09-01", "2023-08-31")
+    rng = np.random.default_rng(0)
+    cars = rng.normal(np.where(days < "2023-03-01", 500, 440), 30)
+    r = sweep(pd.DataFrame({"date": days, "cars": cars}), rng=rng, replicas=99)
+    told = sweep_page([r], tmp_path, figures=False)["findings"][0]["paragraph"]
+    place = re.search(r"lies between (\S+) and (\S+) \(95% interval\)", told)
+    assert place and place[1] <= "2023-02-28" and "2023-03-01" <= place[2]
 
 
 def test_a_date_that_somebody_named_has_no_interval(births, tmp_path):

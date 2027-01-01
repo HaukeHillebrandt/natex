@@ -29,6 +29,9 @@ Open every table and answer these questions.
   `["date", ["2020-03-16", "2020-05-31"], "first lockdown"]`. If a limit is for some rows only (help
   from 65 on, if the income is below 20,000), name these rows as well:
   `"groups": ["income < 20000"]`.
+- **May a score of several columns decide?** Points in two tests together, say. The sweep finds
+  such a limit only if every row keeps to it. If it just makes a treatment more likely, run
+  `natex survey` on that table as well.
 - **Was anything assigned?** A lottery, a trial arm, a setting at which the same model was run.
   It goes into `assigned` (`["arm"]`, `["effort within model"]`) and is then measured as an
   experiment. What people chose for themselves was not assigned.

@@ -1047,6 +1047,7 @@ The sweep chooses among curves of all shapes, so a smooth relation is not a disc
 correction also covers the choice of the background, of the column and of the design. The
 experiments with LoRD3 use windows of 50 or 100 rows; those of the sweep grow with the table, and
 so does the precision. Of the boundaries that depend on several variables at once the search finds
-those that a person would write down: a limit in each of two columns, a limit for every group, a
-sum or a ratio. A boundary of any other shape is searched only in a treatment, by `natex survey` and
-`natex discover`, with natex's own version of the LoRD3 scan.
+those that a person would write down, as long as every row keeps to them: a limit in each of two
+columns, a limit for every group, a sum or a ratio. A slanted boundary at which a treatment only
+becomes more likely, or one of any other shape, is found by `natex survey` and `natex discover`
+alone, with natex's own version of the LoRD3 scan.

@@ -133,8 +133,10 @@ def _how_exact(r: SweepResult, f: Finding) -> str:
             t.clear and t.design in ("rd", "within", "its", "did", "arrivals", "density")
             and t.kind in ("jump", "kink") and np.isfinite(t.cutoff_ci).all()):
         return ""
+    if t.gap[0] <= t.cutoff_ci[0] and t.cutoff_ci[1] <= t.gap[1]:
+        return ""  # between two neighbouring values: no table can be more exact
     v = r.table[t.running]
-    first, last = (v.show(c) for c in t.cutoff_ci)
+    first, last = (v.place(c) for c in t.cutoff_ci)
     what = "date" if v.kind == "time" else "point"
     return "" if first == last else \
         f"The {what} is not exact: it lies between {first} and {last} (95% interval)."
