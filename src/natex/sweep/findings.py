@@ -983,8 +983,8 @@ def _on_a_scale(table: ColumnTable, f: Finding) -> Effect:
     else:
         scale = f"share of the {table.rows_are}, from 0 to 1" if v.kind == "binary" else (
             f"as in the table, from 0 to {v.top:.0f}")
-    if "dose" in f.evidence:  # what goes with one step of an amount
-        scale = f"{scale}, for {f.evidence['dose'].words}"
+    if "per_step" in f.evidence:  # what goes with one step of an amount
+        scale = f"{scale}, for {f.evidence['per_step'].words}"
         if t.kind == "jump":
             return replace(e, scale=scale)
     if t.kind == "kink":  # a slope has no level that could be turned back

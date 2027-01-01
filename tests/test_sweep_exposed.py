@@ -134,7 +134,7 @@ def test_the_printed_interval_counts_units(rng):
     df["jobs"] += np.repeat(rng.normal(0, 6, 40), 24) * (df["year"] >= 2002)
     f = finding(df, rng, "jobs", "low wage share", "year", unit="county", at=2002.0)
     periods = gap_effect(f.evidence["series"], 2002.0, "jump", drift=f.test.df > 0, own=True)
-    assert f.effect.se > 1.5 * periods.se * f.evidence["dose"].step
+    assert f.effect.se > 1.5 * periods.se * f.evidence["per_step"].step
 
 
 # ---------------------------------------------------------------------------------------
