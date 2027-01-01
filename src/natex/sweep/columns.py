@@ -55,6 +55,7 @@ from natex.data.parse import (
     plain_columns,
     start_dates,
     with_columns,
+    without_codes,
     yes_no,
 )
 from natex.data.cells import find_cells, total_rows
@@ -1045,14 +1046,14 @@ def build_table(
     (default ``max(12, 1% of rows)``). Without ``totals`` a series that never falls stays as
     it is: whoever asks about it means its own course.
     """
-    df = plain_columns(df).reset_index(drop=True)
+    df, notes = without_codes(plain_columns(df).reset_index(drop=True))
     unknown = [c for c in ignore if c not in df.columns]
     if unknown:
         raise ValueError(f"ignored columns not in the table: {unknown}")
     words = {str(c) for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])}
     n = len(df)
     support = rows_needed(n) if min_level_rows is None else int(min_level_rows)
-    table = ColumnTable(n=n, variables=[], skipped={}, notes=[], rows_are=rows)
+    table = ColumnTable(n=n, variables=[], skipped={}, notes=notes, rows_are=rows)
     seen: dict[bytes, Variable] = {}
     dates: dict[str, np.ndarray | None] = {}  # 2005, 2008 and "never"
     comma = decimal_comma(df)

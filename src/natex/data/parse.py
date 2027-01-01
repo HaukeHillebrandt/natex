@@ -160,7 +160,7 @@ _TWO_THEN_YEAR = r"^\s*(?:[a-z]+\.?,?\s+)?(\d{1,2})([-/.])(\d{1,2})[-/.]\d{2,4}"
 # 1,200.50 and 12,34,567; then, where commas are decimals, 1.200,50 and 12,5
 _NUMBER_TEXT = r"[-+]?(?:(?:\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _DECIMAL_COMMA = r"[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?(?:[eE][-+]?\d+)?"
-_BELOW_ONE = r"[-+]?0+,\d"  # 0,072 groups no thousands
+_THOUSANDS = r"[-+]?[1-9]\d{0,2}\.\d{3}"  # or are these decimals?
 _MONEY = r"[$€£¥₹]|\b(?:USD|EUR|GBP|CHF)\b"
 _LIMIT = r"^[<>≤≥]=?\s*|\+$"  # <5 and 85+
 # 12.3[1], 12.3 (e), 2019 (est.) and 5*, but not 5 (km)
@@ -457,7 +457,7 @@ def _one_way(text: pd.Series) -> pd.Series:
     days = months.size > 0 and months.index.min() == 1 and months.index.max() >= 28
     if len(parts) > 0.85 * len(text) and np.ptp(months.index) == months.size - 1 > 0 \
             and months.median() >= 6 and not days:
-        return text.str.replace(r"\.?\s*(\d\d)\s*$", r"-\1", regex=True)
+        return text.str.replace(r"(?<=[^\W\d])\.?\s*(\d\d)\s*$", r"-\1", regex=True)
     return text
 
 
@@ -475,11 +475,12 @@ def _seasons(text: pd.Series) -> bool:
     return bool(first.nunique() >= 2 and years.between(1, digits.map({2: 1, 4: 10})).all())
 
 
-def parse_dates(s: pd.Series) -> np.ndarray | None:
+def parse_dates(s: pd.Series, day_first: bool | None = None) -> np.ndarray | None:
     """A column of dates, as text or as numbers like 202305, in decimal years; else None.
 
     Only one number in eight ends in a valid month, so three different ones that all do
-    are no accident.
+    are no accident. ``day_first`` says what 04/05/2023 is, if the column need not tell
+    (:func:`_day_first`).
     """
     s = s.mask(s.isin(_NO_DAY))
     if s.isna().all():
@@ -500,10 +501,13 @@ def parse_dates(s: pd.Series) -> np.ndarray | None:
         words = name_words(s.name)
         when = _coded_dates(x, words)
         return _counted_dates(x, words) if when is None else when
+    day_first = _day_first(text) if day_first is None else day_first
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         parsed = pd.to_datetime(clean, errors="coerce", format="mixed", utc=True,
-                                dayfirst=_day_first(text))
+                                dayfirst=day_first)
+        if day_first and (year := clean.str.match(r"\s*\d{4}").fillna(False).astype(bool)).any():
+            parsed[year] = pd.to_datetime(clean[year], errors="coerce", format="mixed", utc=True)
     if parsed.notna().sum() < 0.85 * len(text):
         return None
     return dates_to_decimal_years(parsed.dt.tz_localize(None))
@@ -540,23 +544,32 @@ def _bare(s: pd.Series) -> tuple[pd.Series, np.ndarray]:
 
 
 def _comma(text: pd.Series) -> str | None:
-    """What a comma does in a column of numbers: it "groups" thousands, marks "decimals",
-    or "either" (2,000). None when the texts are not numbers."""
+    """What a comma does in a column of numbers: it "groups" thousands, marks "decimals", and
+    then a point can group, or "either" (2,000 and 1.231). None when the texts are not numbers."""
     if text.empty:
         return None
-    groups = text.str.fullmatch(_NUMBER_TEXT).fillna(False).mean() >= 0.9
-    decimals = text.str.fullmatch(_DECIMAL_COMMA).fillna(False).mean() >= 0.9
-    if groups and decimals and text.str.contains(",", regex=False).any():
-        return "decimals" if text.str.match(_BELOW_ONE).any() else "either"
-    return "groups" if groups else "decimals" if decimals else None
+    groups, decimals = (text.str.fullmatch(p).fillna(False).to_numpy(dtype=bool)
+                        for p in (_NUMBER_TEXT, _DECIMAL_COMMA))
+    if min(groups.mean(), decimals.mean()) < 0.9:
+        return "groups" if groups.mean() >= 0.9 else "decimals" if decimals.mean() >= 0.9 else None
+    point = text.str.contains(".", regex=False).fillna(False).to_numpy(dtype=bool)
+    if text.str.match(r"[-+]?0+,\d").any() or (point & decimals & ~groups).any():
+        return "decimals"  # 0,072 groups no thousands, and 1.231.000 has no decimals
+    if text.str.match(r"[-+]?0+\.\d").any() or (point & groups & ~decimals).any():
+        return "groups"  # 0.072 and 12.5
+    return "either" if text.str.contains("[.,]").any() else "groups"
 
 
-def decimal_comma(df: pd.DataFrame) -> bool:
-    """Does a comma mark decimals in this table?
+def unclear_point(s: pd.Series) -> bool:
+    """Whether the column has 1.231 (or 1,231?) and otherwise only whole numbers below 1,000."""
+    text = _bare(s.dropna())[0].dropna()
+    point = text.str.contains(".", regex=False).astype(bool)
+    return bool(point.any() and text[point].str.fullmatch(_THOUSANDS).all()
+                and text[~point].str.fullmatch(r"[-+]?\d{1,3}").all())
 
-    One column can leave it open: 2,000 is two thousand, or two. A column of 0,072 or 12,5
-    next to it settles it, unless other columns are written with a decimal point.
-    """
+
+def comma_says(df: pd.DataFrame) -> set[str | None]:
+    """What the columns of a table say about the comma, see :func:`_comma`."""
     said = set()
     for name in df.columns:
         s = df[name]
@@ -565,9 +578,17 @@ def decimal_comma(df: pd.DataFrame) -> bool:
             said |= {"groups"} if np.any(x[np.isfinite(x)] % 1) else set()
         elif pd.api.types.is_string_dtype(s) or s.dtype == object:
             text = s.dropna().astype("string")
-            if text.str.contains(r"\d,\d", regex=True).any():
-                said |= {_comma(_bare(text[text.str.contains(r"\d[.,]\d", regex=True)])[0])}
-    return "decimals" in said and "groups" not in said
+            said.add(_comma(_bare(text[text.str.contains(r"\d[.,]\d", regex=True)])[0]))
+    return said
+
+
+def decimal_comma(df: pd.DataFrame) -> bool:
+    """Does a comma mark decimals in this table?
+
+    One column can leave it open: 2,000 is two thousand, or two, and 1.231 may be 1,231. A column
+    of 0,072 or 12,5 next to it settles it, unless other columns are written with a decimal point.
+    """
+    return "decimals" in (said := comma_says(df)) and "groups" not in said
 
 
 def _numbered_periods(s: pd.Series) -> np.ndarray | None:
@@ -616,12 +637,19 @@ def _hours(s: pd.Series) -> np.ndarray | None:
     return x + 24 * np.nan_to_num(days)
 
 
+def _with_a_point(text: pd.Series, comma: bool) -> pd.Series:
+    """Numbers without what stands between thousands; ``comma`` says that it marks decimals."""
+    if comma:
+        text = text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    return text.str.replace(",", "", regex=False)
+
+
 def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
     """"$1,200", "12%", "12,5", "36 months", "14:35" (in hours) and "wave 2" as numbers, if
     nearly every cell is one; else None.
 
     ``comma`` says that a comma marks decimals in the whole table (:func:`decimal_comma`);
-    without it 2,000 is two thousand.
+    without it 2,000 is two thousand. 12.5 is no thousand even where a comma marks decimals.
     """
     if s.isna().all():
         return None
@@ -635,10 +663,10 @@ def parse_numbers(s: pd.Series, comma: bool = False) -> np.ndarray | None:
     read = _comma(text[s.notna().to_numpy()])
     if read is None:
         return None
-    if read == "groups" or read == "either" and not comma:
-        text = text.str.replace(",", "", regex=False)
-    else:
-        text = text.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    comma = read == "decimals" or read == "either" and comma
+    usual, rare = (_DECIMAL_COMMA, _NUMBER_TEXT) if comma else (_NUMBER_TEXT, _DECIMAL_COMMA)
+    odd = (text.str.fullmatch(rare) & ~text.str.fullmatch(usual)).fillna(False).astype(bool)
+    text = _with_a_point(text, comma).mask(odd, _with_a_point(text, not comma))
     x = pd.to_numeric(text, errors="coerce").to_numpy(dtype=float, na_value=np.nan) * factor
     return np.where(_no_answer(s.name, x), np.nan, x)
 
@@ -945,6 +973,60 @@ def _below_zero(codes: np.ndarray, often: np.ndarray, v: np.ndarray, count: np.n
     return codes[-1] >= 3 * v[-1] and codes.size < codes[-1] and often[-1] >= max(5, often[0])
 
 
+def _codes_alone(name: str, x: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Numbers that could mean "no answer" in this column, and whether others are missing between
+    them and the answers: one of -1 to -9 or -99 as the only number below 0, or 97 to 99 (997 ...)
+    far above all others. Week -1 and week 99 are weeks."""
+    x, none = x[np.isfinite(x)], (np.zeros(0), False)
+    under = x[x < 0]
+    if under.size and under.min() == (u := under.max()):
+        codes = np.array([u]) if u in range(-9, 0) or -u in _NO_ANSWER else none[0]
+    elif x.size and not under.size and x.max() > 90:
+        codes = np.unique(x[(x > 90) & np.isin(x, _NO_ANSWER)])
+    else:
+        return none
+    v = np.unique(x[~np.isin(x, codes)]) if codes.size else none[0]
+    if v.size == 0 or v[0] < 100 and _time_words(name) is not None:
+        return none
+    if codes[0] > 0:
+        return (codes, True) if codes[0] - v[-1] >= 3 * np.ptp(v) else none
+    return codes, v.size > 1 and v[0] - codes[0] >= 2 * np.diff(v).min()
+
+
+def without_codes(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """The table without the numbers that mean "no answer" in many of its columns, and a note.
+
+    Beside 0 and 1 a rare -1 may be a vote against. One column cannot tell (:func:`_no_answer`),
+    but the table can. -1 has to be the only number below 0 in five columns or more, and in a tenth
+    of those with numbers. In three quarters of them it has to be rare (a tenth of the rows at
+    most), and in a quarter it has to stand beside 1 and 2, without a 0. Then it is no answer
+    wherever it is rare, also beside 0 and 1.
+    """
+    found: dict[float, list[tuple[str, bool, bool]]] = {}
+    numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    for c in numeric:
+        x = df[c].to_numpy(dtype=float, na_value=np.nan)
+        codes, gap = _codes_alone(c, x)
+        for u in codes:
+            found.setdefault(float(u), []).append((c, np.mean(x[np.isfinite(x)] == u) <= 0.1, gap))
+    notes = []
+    for u, where in found.items():
+        rare = [c for c, seldom, _ in where if seldom]
+        if len(where) < max(5, len(numeric) / 10) or len(rare) < 0.75 * len(where) or (
+                sum(gap for *_, gap in where) < max(3, len(where) / 4)):
+            continue
+        df = with_columns(df, {c: df[c].where(df[c] != u) for c in rare})
+        others = "no other number there is below 0" if u < 0 else "all others there are far smaller"
+        named = f"{', '.join(rare[:3])} and {len(rare) - 3} more"  # of five, one may be left out
+        notes.append(f"read as no answer: {u:g} in {len(rare)} columns ({named}); {others}")
+    return df, notes
+
+
+def no_value(cell: str) -> bool:
+    """Whether a cell says that there is no value: an empty one, "..", "-" or "n.a."."""
+    return re.fullmatch(_NOTHING, cell.strip(), re.IGNORECASE) is not None
+
+
 def blanks_missing(s: pd.Series) -> pd.Series:
     """Cells that hold no value as missing: empty ones, "..", "-", "*", "n.a." or "missing".
 
@@ -1132,9 +1214,9 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     categories: dict[str, pd.Series] = {}
     two_numbers: dict[str, np.ndarray] = {}
     dates: dict[str, np.ndarray] = {}  # 2005, 2008 and "never"
-    comma = decimal_comma(df)
+    comma, answers = decimal_comma(df), without_codes(df)[0]
     for name in df.columns:
-        s = blanks_missing(df[name])
+        s = blanks_missing(answers[name])
         if pd.api.types.is_datetime64_any_dtype(s):
             stamp = s.dt.tz_localize(None) if getattr(s.dt, "tz", None) is not None else s
             out[name], read_as[str(name)] = dates_to_decimal_years(stamp), "date"
@@ -1197,18 +1279,66 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     return with_columns(out, level_flags(categories, names, measured(out))), read_as
 
 
-def read_value(raw: object, date: bool = False) -> float:
-    """A number or a date ("$1,200", "2022-11-30", "2023Q2") on the scale of the tables.
+def spelled_out(raw: object, cells: pd.Series, comma: bool = False) -> object:
+    """A value that somebody names for a column, written so that it means the same without it.
 
-    ``date`` says that the column holds dates, so that 202305 is May 2023 there as well.
+    The ``cells``, which are those of the file, say how it is read: 05/10/2016 is 5 October beside
+    25/10/2016, 2010/11 is a season among seasons, and "20k" is 20 where all cells end in k.
+    ``comma`` is the one of :func:`parse_numbers`. What the cells cannot explain stays as it is.
+    """
+    word, s = str(raw).strip(), blanks_missing(cells)
+    if isinstance(raw, datetime.date) or pd.api.types.is_datetime64_any_dtype(s) or (
+            yes_no(s) is not None or s.isna().all()):
+        return raw
+    more = pd.Series([word], index=[len(s)])
+    if pd.api.types.is_numeric_dtype(s):  # 20234 is a quarter, if the column says so
+        when = parse_dates(pd.concat([s, pd.to_numeric(more, errors="coerce")]).rename(s.name))
+        if when is None or np.isnan(when[-1]) or when[-1] == read_value(raw, date=True):
+            return raw
+        day, digits = decimal_year_to_date(when[-1]), word.replace(".", "")
+        if digits == f"{day:%Y%m}":  # 1997.11, and the month lasts longer than its first day
+            return f"{day:%Y-%m}"
+        return f"{day.year}Q{day.quarter}" if digits == f"{day.year}{day.quarter}" else when[-1]
+    if not isinstance(raw, str):
+        return raw
+    text = s.dropna().astype(str)
+    if parse_dates(s) is None:
+        x = parse_numbers(pd.concat([s, more]).rename(s.name), comma)
+        return raw if x is None or np.isnan(x[-1]) else float(x[-1])
+    if _seasons(text) and (season := re.match(_SPAN, word)):
+        return season[1]
+    word = _one_way(pd.concat([text, more])).iloc[-1]
+    if re.match(_TWO_THEN_YEAR, word, re.IGNORECASE) is None:
+        return word
+    alike = text[text.str.contains(r"\d\.\d")] if "." in word else text  # 5.10. is no 5/10
+    told = alike.str.match(_TWO_THEN_YEAR, flags=re.IGNORECASE).any()
+    when = parse_dates(more, _day_first(alike if told else more))
+    return raw if when is None else f"{decimal_year_to_date(when[0]):%Y-%m-%d}"
+
+
+def _times(raw: str) -> float:
+    """What the letters behind a named number stand for: 1,000 in "20k", and 1 in "20 km"."""
+    unit = re.sub(rf"{_MONEY}|[\W\d]", "", raw)
+    if unit in ("m", "b"):
+        raise ValueError(f"{raw!r} can be read in several ways: write the number in full, or M for "
+                         "a million and bn for a billion")
+    return _SCALE.get(re.sub(r"(?<=\w{3})s$", "", unit.lower()), 1.0)
+
+
+def read_value(raw: object, date: bool = False) -> float:
+    """A number or a date ("$1,200", "20k", "2022-11-30", "2023Q2") on the scale of the tables.
+
+    ``date`` says that the column holds dates, so that 202305 is May 2023 there as well. What only
+    the column can tell, :func:`spelled_out` has to say before.
     """
     try:
         value = float(raw)  # type: ignore[arg-type]
-        read = [_coded_dates(np.array([value]))] if date else []
+        when = _coded_dates(np.array([value])) if date else None
     except (TypeError, ValueError):
-        value, cell = np.nan, pd.Series([str(raw)])
-        read = [parse_dates(cell), parse_numbers(cell)]
-    value = next((float(x[0]) for x in read if x is not None), value)
+        cell = pd.Series([str(raw)])
+        when, x = parse_dates(cell), parse_numbers(cell)
+        value = np.nan if when is not None or x is None else x[0] * _times(str(raw))
+    value = float(value if when is None else when[0])
     if not np.isfinite(value):
         raise ValueError(f"neither a number nor a date: {raw!r}")
     return value

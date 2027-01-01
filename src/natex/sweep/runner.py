@@ -37,7 +37,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import date_in, plain_columns, read_value
+from natex.data.parse import (
+    date_in,
+    decimal_comma,
+    plain_columns,
+    read_value,
+    spelled_out,
+    without_codes,
+)
 from natex.data.records import nobody_knows
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
@@ -133,6 +140,7 @@ from natex.sweep.refusals import (
     INSTEAD,
     NO_ANSWER,
     NOTHING,
+    READ_AS,
     explained,
     fitted,
     left_out,
@@ -200,9 +208,9 @@ class SweepResult:
 
     @property
     def remarks(self) -> list[str]:
-        """The notes that whoever asked has to read: what was asked in another way than named,
-        and what these data cannot answer."""
-        return [n for n in self.notes if n.startswith((INSTEAD, NO_ANSWER, NOTHING))]
+        """The notes that whoever asked has to read: how a named date was understood, what was
+        asked in another way than named, and what these data cannot answer."""
+        return [n for n in self.notes if n.startswith((READ_AS, INSTEAD, NO_ANSWER, NOTHING))]
 
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``."""
@@ -890,14 +898,23 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
 
 
 def _cutoffs(
-    df: pd.DataFrame | ColumnTable, table: ColumnTable, at
+    df: pd.DataFrame | ColumnTable, table: ColumnTable, at, notes: list[str] | None = None
 ) -> list[tuple[str, float | tuple[float, float], str | None]]:
     """Known cutoffs, translated to the scale each variable is scanned on. A stretch of time is
-    named by its first and its last value."""
+    named by its first and its last value. ``notes`` is told how a date was understood that can be
+    read in two ways."""
     out = []
+    comma = bool(at) and df is not table and decimal_comma(df)
     for key, value, label in at:
         ends = both_ends(value)
         label = label or f"{key} = {value if ends is None else ' to '.join(map(str, ends))}"
+        if df is not table and key in df:  # its cells say what 05/10/2016 is
+            named = [value] if ends is None else ends
+            plain = [spelled_out(x, df[key], comma) for x in named]
+            value, ends = plain[0], ends and plain
+            if notes is not None:
+                notes += [f"{READ_AS} {y}: {key} = {x}" for x, y in zip(named, plain, strict=True)
+                          if isinstance(y, str) and y != x]
         if ends is not None and key in table:
             out.append((table[key].key, named_stretch(table[key], *ends), label))
             continue
@@ -977,9 +994,10 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
-    turned = None
+    turned, read = None, []
     if not isinstance(df, ColumnTable):
-        df = plain_columns(df)
+        df, read = without_codes(plain_columns(df))
+        read = [*df.attrs.get("notes", []), *read]  # the first ones are from the reader of the file
         df, turned = longer(df) if units is None else (stacked(df, units), None)
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(
@@ -987,7 +1005,7 @@ def sweep(
         keep=[*(running or ()), *(targets or ()), *(groups or ()), *assigned])
     lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
-    known = _cutoffs(df, table, at)
+    known = _cutoffs(df, table, at, read)
     running, targets = (_keys(table, names, None if df is table else df)
                         for names in (running, targets))
     groups = _keys(table, groups, None if df is table else df, rel)
@@ -1006,7 +1024,7 @@ def sweep(
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
     asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
         if known else []
-    notes = [*([turned] if turned else []), *lots, *table.notes]
+    notes = [*([turned] if turned else []), *read, *lots, *table.notes]
     if not assigned:
         notes += [f"if {c} was assigned, by lot or by an experimenter, say so with --assigned "
                   f"{shlex.quote(c)}: its effect on every other column is then measured directly"
@@ -1321,7 +1339,7 @@ def _keys(
         try:
             out.append(table[name].key)
         except KeyError:
-            side = None if rel is None else named_cut(table, rel, name)
+            side = None if rel is None else named_cut(table, rel, name, df)
             levels = [v.key for v in table.variables if v.source == name] if side is None else [
                 side.key] if isinstance(side, Cut) else []
             if not levels:

@@ -54,6 +54,7 @@ from natex.words import any_of, one_of, value_text
 
 # how the notes begin that whoever asked has to read
 NO_ANSWER, INSTEAD, NOTHING = "no answer", "asked as", "nothing to test"
+READ_AS = "read as"  # a value that only its column explains, such as 05/10/2016
 COUNTS = ("density", "arrivals")
 _VALUES = f"with at least {AXIS} distinct values"
 NEEDS = {
@@ -527,5 +528,5 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "no_steps",
-           "not_asked", "nothing_to_test", "unusable"]
+__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "READ_AS", "explained", "fitted", "no_answers",
+           "no_steps", "not_asked", "nothing_to_test", "unusable"]

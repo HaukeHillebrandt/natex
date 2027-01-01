@@ -57,7 +57,8 @@ def find_tables(paths: Sequence[str | Path]) -> list[TableFile]:
     out: list[TableFile] = []
     for p in map(Path, paths):
         if p.is_dir():
-            found = sorted(q for q in p.rglob("*") if q.is_file() and q.name.endswith(SUFFIXES))
+            found = sorted(q for q in p.rglob("*")
+                           if q.is_file() and q.name.lower().endswith(SUFFIXES))
             out += [TableFile(q, str(q.relative_to(p)) if q.parent != p else q.name)
                     for q in found]
         elif not p.is_file():

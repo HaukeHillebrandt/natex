@@ -33,7 +33,8 @@ frequent level, and gaps into "is reported". Dates are read as spreadsheets and 
 packages write them (2023Q2, 2010/11, May-23, 196407, days since 1960), in one column or in
 several (`year`, `month`). Numbers that only name things, such as a district code or a brand
 number, become categories. A comma means the same in every column: next to a price of 0,072 a
-sugar content of 2,000 is two grams, not two thousand. A table with one column per year is
+sugar content of 2,000 is two grams, not two thousand, and sales of 1.231 are 1,231. If a file
+does not tell what a point means, a note says so. A table with one column per year is
 turned into one row per year first; with `--units state` so is a table with one column per
 state. Columns that cannot be used (free text, constants, row numbers) are listed with the
 reason. `designs.plan` then writes down every question:
@@ -214,13 +215,14 @@ Names such as "after" or "1981" tell which. Where they do not, the columns do: p
 after a reform are alike in most respects, and high and low earners are not. If neither tells,
 no such question is asked, and the reading is written under the finding as an assumption.
 
-**Columns about the table.** A standard error, the upper end of an interval, a survey weight, a
-link to the source, the note of the person who filled in the row: they move when the work on the
-table changes. They are set aside as outcomes, causes, groups and running variables. Names decide,
-together with the names beside them: "score (low)" is the end of a range only next to "score (high)"
-(`natex.data.records`). Notes and links have a use all the same. An event in the world leaves them
-alone; if they change on the day of a finding, a check fails, because the table was probably filled
-in differently from then on.
+**Columns about the table.** A standard error, the upper end of an interval, a survey weight, the
+length of the interview, a link to the source, the note of the person who filled in the row: they
+move when the work on the table changes. They are set aside as outcomes, causes, groups and running
+variables. Names decide, together with the names beside them: "score (low)" is the end of a range
+only next to "score (high)", and a duration is that of an interview next to "ResponseId". A column
+called only "weight" says how much a row counts if its average is 1 (`natex.data.records`). Notes
+and links have a use all the same. An event in the world leaves them alone; if they change on the
+day of a finding, a check fails, because the table was probably filled in differently from then on.
 
 **Totals.** Users so far, installed capacity and cases to date never fall. Every period carries on
 from the last one, so chance never cancels out, and a rate that doubles only bends the total. Such
@@ -256,11 +258,12 @@ question is about for another reason is listed in the report together with that 
 **Where the cutoff is known.** Some cutoffs are known without looking at an outcome, so nothing
 has to be paid for the search. They are tested as a family of their own:
 
-- *named in advance* with `--at`. A yes is held against all other places of the same series: if one
-  fits clearly better (6 BIC points), headline and sentence name it, and a bend is told with the
-  range in which it may lie. With `--fdr 1` every named question is answered, also with no. The
-  answer then reads "No clear jump …", carries the grade `none`, and says which changes the data
-  still allow;
+- *named in advance* with `--at`. The value is read as the column is: `sold=05/10/2016` is 5 October
+  where other cells say 25/10/2016, and the run prints that. `income=20k` is 20,000. A yes is held
+  against all other places of the same series: if one fits clearly better (6 BIC points), headline
+  and sentence name it, and a bend is told with the range in which it may lie. With `--fdr 1` every
+  named question is answered, also with no. The answer then reads "No clear jump …", carries the
+  grade `none`, and says which changes the data still allow;
 - *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
   a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
   where a kink design looks. Along time it must fit to the last digit, because a few lines

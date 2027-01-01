@@ -77,7 +77,7 @@ table, run with `uv run natex sweep plan.json`. Only `file` is required.
 ]
 ```
 
-- `file`: path relative to the plan (CSV, TSV, Parquet, Excel). `name`: title in the report.
+- `file`: path relative to the plan (CSV, TSV, Stata; Parquet and Excel need `natex-discovery[files]`). `name`: title in the report.
 - `about`: one sentence on the data; the first paragraph of the report opens with it.
 - `rows`: what one row is, in the plural; it is used in every sentence.
 - `ignore`: ids, and columns computed from other columns (ranks, sums, copies in other units).
