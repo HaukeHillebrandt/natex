@@ -1076,7 +1076,7 @@ def examine(
         in_between(table, found)
     in_counts(table, found)
     found.effect = _on_a_scale(table, found)
-    found.sentence += _left_aside(table, test)
+    found.sentence += _left_aside(table, found)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
@@ -1085,16 +1085,18 @@ def examine(
     return found
 
 
-def _left_aside(table: ColumnTable, t: Test) -> str:
+def _left_aside(table: ColumnTable, f: Finding) -> str:
     """Which rows say nothing about a change, because something else happened to this series."""
-    r, rows, said = table[t.running], table.rows_are, ""
-    usual = [q for q in t.outside if t.cutoff < q[0] < t.end]  # between two lockdowns
-    for some, why in ((usual, "the level was as usual then"), (
-            [q for q in t.outside if q not in usual], "what was different then ended again")):
-        if some:
-            what = "The values" if t.target in table else capitalized(rows)
-            when = " and ".join(during(r, *q, t.counts == "periods") for q in some)
-            said += f" {what} {when} are left out: {why}."
+    from natex.sweep.beside import at_once, why_left_out
+
+    t = f.test
+    r, rows, said, reasons = table[t.running], table.rows_are, "", {}
+    for q in why_left_out(table, f, reasons):
+        at_once(f, q, during(r, *q, t.counts == "periods"))
+    for why, some in reasons.items():
+        what = "The values" if t.target in table else capitalized(rows)
+        when = " and ".join(during(r, *q, t.counts == "periods") for q in some)
+        said += f" {what} {when} are left out: {why}."
     if t.between is None:
         return said
     timed = r.kind == "time" and not tells_age(r.key)
@@ -1749,9 +1751,10 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
     first, last = t.between or EVERYWHERE
     known = x if keep is None else x[keep]
     sentence += what.why(all_, known.size)
-    beyond = known[(known < edges[0]) & (known >= first) | (known > edges[-1]) & (known <= last)]
-    sentence += _left_out(beyond.size, known.size, all_, f"the last {step} may not be complete"
-                          if timed else "they lie at the far ends")
+    from natex.sweep.beside import not_complete  # it needs the words of this module
+
+    sentence += not_complete(known[(known >= first) & (known <= last)], edges, known.size, all_,
+                             step if timed else None)
     assumption = (
         f"{CAUSAL} nothing else changed for {who(table[group])} at that moment." if calm
         else f"{CAUSAL} nothing else changed at that moment; there is no comparison group."

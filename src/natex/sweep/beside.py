@@ -14,9 +14,10 @@ import numpy as np
 from natex.data.parse import tells_age
 from natex.sweep.breaks import LAST
 from natex.sweep.columns import ColumnTable, Variable
-from natex.sweep.designs import Test, part_of
+from natex.sweep.designs import Test, count_of, part_of
 from natex.sweep.findings import (
     Finding,
+    _left_out,
     _told,
     _where,
     name_of,
@@ -183,3 +184,50 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
         f.sentence += f" {against}, the {name_of(v, rows)} is {size.size} afterwards" + (
             "" if size.rough else f" (95% interval {size.interval})") + "."
     f.sentence += rest
+
+
+def why_left_out(table: ColumnTable, f: Finding, reasons: dict[str, list]) -> list:
+    """Sorts the stretches of time that were left out by the reason that their values show, and
+    returns them. Those that lie inside each other are one."""
+    t, e, x = f.test, f.effect, table[f.test.running].values
+    stretches: list[tuple[float, float]] = []
+    for a, b in sorted(t.outside):
+        if stretches and a <= stretches[-1][1]:
+            a, b = stretches[-1][0], max(b, stretches.pop()[1])
+        stretches.append((a, b))
+    for q in stretches:
+        why = "what was different then ended again"
+        if t.cutoff < q[0] < t.end:  # in the middle of a change that lasted for a while
+            there, level, usual = (x >= q[0] - 1e-9) & (x < q[1] - 1e-9), e.right, e.left
+            if t.group is not None:
+                there &= table[t.group].values == 1
+            if t.target in table:
+                y = table[t.target].values[there]
+                mean = y[np.isfinite(y)].mean() if np.isfinite(y).any() else np.nan
+            else:
+                wide = np.diff(f.evidence["edges"][:2])[0] if "edges" in f.evidence else np.nan
+                mean = there.sum() * wide / (q[1] - q[0])
+                level, usual = count_of(level), count_of(usual)
+            way = np.sign(level - usual)
+            why = ("the level was as usual then" if not way * (mean - (level + usual) / 2) > 0 else
+                   "the level changed once more then" if not way * (mean - level) > 0 else
+                   f"the level was even {'higher' if way > 0 else 'lower'} then")
+        reasons.setdefault(why, []).append(q)
+    return stretches
+
+
+def at_once(f: Finding, q: tuple[float, float], when: str) -> None:
+    """If the values right after a date are left out, "just after" is years later."""
+    t = f.test
+    if t.kind == "jump" and q[0] <= t.gap[1] + 1e-9 and q[1] > t.cutoff:
+        f.sentence = f.sentence.replace(" just after", " afterwards", 1)
+        f.assumption = f.assumption.replace("at that moment", when, 1)
+
+
+def not_complete(x: np.ndarray, edges: np.ndarray, of: int, rows: str, step: str | None) -> str:
+    """Rows before the first and after the last whole period. Those that were left out for another
+    reason are told with that reason."""
+    early, late = int((x < edges[0]).sum()), int((x > edges[-1]).sum())
+    which = " and the ".join(name for name, n in (("first", early), ("last", late)) if n)
+    return _left_out(early + late, of, rows, "they lie at the far ends" if step is None else
+                     f"the {which} {step} may not be complete")

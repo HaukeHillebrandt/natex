@@ -72,6 +72,7 @@ from natex.sweep.findings import (
     who,
     in_averages,
 )
+from natex.sweep.beside import not_complete
 from natex.sweep.local import ITSELF, HeldOut, drop_groups
 from natex.sweep.spells import (
     SPELL,
@@ -547,8 +548,7 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
         f"{seen_then}, and {AROUND} implies {told.left}", WHAT) + season_words(season)
     total = x.size if mine is None else int(mine.sum())
     sentence += what.why(all_, total)
-    sentence += _left_out(total - t.rows if t.rows else 0, total, all_,
-                          f"the last {step} may not be complete")
+    sentence += not_complete(x if mine is None else x[mine], edges, total, all_, step)
     return Finding(
         t, e, checks, grade_of(checks, comparison=False),
         _title(t, f"A temporary {_rise(e, told)} in the number of {of} {time}",

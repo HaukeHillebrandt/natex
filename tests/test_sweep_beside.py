@@ -155,3 +155,57 @@ def test_no_level_of_a_share_lies_outside_of_what_can_be():
     v = Variable("open", "open", "binary", np.r_[np.zeros(50), np.ones(50)])
     told = _told(v, Effect(1.1, 0.1, (0.9, 1.3), -0.05, 1.05))
     assert (told.left, told.right) == ("0%", "100%") and "cannot be less than 0%" in told.note
+
+
+def _stretches(y, outside, effect, **kw):
+    """A series by year, examined at a change, with the stretches that are left out."""
+    from natex.sweep.beside import why_left_out
+    from natex.sweep.designs import Test
+    from natex.sweep.findings import Finding
+
+    table = build_table(pd.DataFrame({"year": np.arange(1913, 1913 + len(y)), "pe": y}))
+    at = kw.pop("cutoff")
+    t = Test(design="its", running="year", target="pe", kind=kw.pop("kind", "jump"), group=None,
+             unit=None, cutoff=at, cutoff_ci=(at, at), gap=(at - 1, at), gain=9.0, p_value=1e-4,
+             p_sharp=1e-4, rho=0.0, df=3, n=64, n_left=28, n_right=36, label=None, reason="",
+             outside=tuple(outside), **kw)
+    reasons = {}
+    why_left_out(table, Finding(t, effect, [], "", "", "", ""), reasons)
+    return reasons
+
+
+def test_why_years_in_the_middle_of_a_change_are_left_out():
+    """The two years of the highest tax were left out "because the level was as usual then"."""
+    from natex.sweep.findings import Effect
+
+    y = np.r_[np.full(28, 107.0), [144, 145, 143, 243.8, 238.4, 144], np.full(30, 107.0)]
+    y += np.random.default_rng(0).normal(0, 3, y.size).round(1)
+    effect = Effect(37.0, 3.0, (31.0, 43.0), 107.0, 144.0)
+    war = dict(kind="spell", cutoff=1941.0, end=1947.0)
+    assert list(_stretches(y, [(1944.0, 1946.0)], effect, **war)) == [
+        "the level was even higher then"]
+    y[31:33] = 108  # a pause in between
+    assert list(_stretches(y, [(1944.0, 1946.0)], effect, **war)) == ["the level was as usual then"]
+    assert list(_stretches(y, [(1920.0, 1922.0)], effect, **war)) == [
+        "what was different then ended again"]
+
+
+def test_years_inside_of_years_are_told_once():
+    from natex.sweep.findings import Effect
+
+    found = _stretches(np.full(64, 50.0) + np.arange(64) % 5, [(1941.0, 1947.0), (1944.0, 1946.0)],
+                       Effect(120.0, 5.0, (110.0, 130.0), 52.0, 172.0), cutoff=1941.0)
+    assert found == {"what was different then ended again": [(1941.0, 1947.0)]}
+
+
+def test_only_the_rows_after_the_last_edge_are_of_the_last_month():
+    """One row was of the last month, and 8 were left out with the month of a launch."""
+    from natex.sweep.beside import not_complete
+
+    edges = np.arange(2020.0, 2024.0)
+    inside = np.linspace(2020.1, 2022.9, 44)
+    said = not_complete(np.r_[inside, 2023.1], edges, 53, "rows", "year")
+    assert said == " 1 of 53 rows is left out: the last year may not be complete."
+    said = not_complete(np.r_[2019.9, 2019.95, inside, 2023.1], edges, 53, "rows", "year")
+    assert said == " 3 of 53 rows are left out: the first and the last year may not be complete."
+    assert not_complete(inside, edges, 53, "rows", "year") == ""
