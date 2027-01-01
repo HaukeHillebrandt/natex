@@ -940,7 +940,9 @@ def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
             if m is not None and m.p_value <= 0.05 / len(columns)]
     if not found:
         return None
-    _, column, m = min(found, key=lambda f: f[0])
+    # the p-values have a floor: among columns that are equally clear the one with the fewest names
+    # says it best, "product = bread" and not the 24 rows of every town that sell it
+    _, column, m = min(found, key=lambda f: (f[0], len(f[2].moved) + len(f[2].still)))
     return table.group(column, m.moved, m.still)
 
 
@@ -973,8 +975,16 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
     fell by a little would blur it. Columns that broke at the same date need not
     have moved for the same groups: each is asked by itself. Of units that the search has put
     together none is lost again to a look at a few periods: it has weighed every set of them
-    over the whole course, if only for changes that last.
+    over the whole course, if only for changes that last. Nor does a break of all rows need such a
+    look if the search has found a group without which nothing of it is left.
     """
+    def found_already(t: Test) -> Variable | None:
+        theirs = [] if t.group is not None else [
+            m for o in events for m in o.members if m.design == "did" and m.target == t.target
+            and m.running == t.running and m.kind == t.kind and _same_time(m, t)]
+        theirs.sort(key=lambda m: (len(table[m.group].members), m.p_value))  # the fewest names first
+        return next((table[m.group] for m in theirs[:5] if _gone_without(table, t, m, rng)), None)
+
     out: list[Event] = []
     todo = list(events)
     while todo:
@@ -983,7 +993,7 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
         if t.design not in ("its", "did"):
             out.append(e)
             continue
-        named = _against_the_rest(table, e, _movers_of(table, t, rng), rng)
+        named = _against_the_rest(table, e, found_already(t) or _movers_of(table, t, rng), rng)
         if named and t.group and t.kind != SPELL and len(table[t.group].members) > 1 and not np.any(
                 _leavers(table, named[0]) & ~_leavers(table, t)):
             named = []
@@ -1807,7 +1817,8 @@ def sweep(
     behind = [(e, len(e.hides)) for e in events]
     findings = _examine_events(
         table, rel, events, [*ruled, *named, *signs, *linked],
-        [t for t in (*searched, *further) if t.clear and _nobody_knows(table, t)], rng, workers,
+        [t for t in (*searched, *further) if t.clear and not table.cells  # nobody looks up a cell
+         and _nobody_knows(table, t)], rng, workers,
         max_findings, notes, targets)
     if shadowed := shadowed - sum(n for e, n in behind if not e.hides):  # it is no finding itself
         notes.append(_seen_otherwise(table, events, shadowed))

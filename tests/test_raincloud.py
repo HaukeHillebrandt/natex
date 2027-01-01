@@ -23,6 +23,16 @@ def test_the_cloud_of_a_share_stays_between_zero_and_one():
     assert grid[0] >= 0 and grid[-1] <= 1
 
 
+def test_a_cloud_ends_where_many_values_are_the_same():
+    """A third of these people earn nothing, and nobody earns less: no cloud below zero. In a
+    sample without such a pile the smallest value is only the smallest that was seen."""
+    rng = np.random.default_rng(0)
+    pay = np.where(rng.random(300) < 0.3, 0.0, rng.gamma(2, 3, 300))
+    assert half_density(pay)[0][0] == 0 and half_density(pay)[0][-1] > pay.max()
+    assert half_density(-pay)[0][-1] == 0
+    assert half_density(pay[pay > 0])[0][0] < pay[pay > 0].min()
+
+
 def test_no_cloud_is_invented_for_a_handful_of_values():
     assert half_density(np.array([1.0, 2.0, 3.0])) is None
     assert half_density(np.full(50, 2.0)) is None

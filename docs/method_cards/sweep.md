@@ -372,6 +372,13 @@ other. Every part is then examined against its own past, which can never be stro
 parts that change at one date are told once. Nothing is asked about the average of all parts, which
 only says how many there are, and a note says all this.
 
+**Copies.** A table of the visits of every shop by product often holds the customers of the shop as
+well, once in the row of each product. Six copies of 24 towns are still 24 towns. So a number that
+is the same, period after period, for several units of one name is kept in the row of one of them,
+and a note says so: each shop counts once. What a unit keeps all the time, such as the tax rate of
+its state, needs no such care, because there whole states are compared. Nor do laws, which are
+handed out again by state.
+
 **Two periods in one column.** A table made for a comparison of two periods often holds the
 answer to "which rows are treated, and when": a column that is the product of two yes/no
 columns, such as `after × high earner`. One of the two is the period and the other the group.
@@ -745,7 +752,7 @@ discoveries they would make the other designs less careful.
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
 | more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough | jumps in a single series in `its`, or of some units of a panel in `did` |
-| table kept alike | notes, links or sources change at the same date or value, or so does the number of rows of which nobody knows what they are ("unknown"): the table was probably filled in differently from then on. Decides on its own for numbers of rows; for averages it caps the grade at weak as well, see below | `its`, `rd`, `within`, `density`, `arrivals`, `did`, `exposure`, `policy`, `dose`, `waves`, where a table has notes, links or sources |
+| table kept alike | notes, links or sources change at the same date or value, or so does the number of rows of which nobody knows what they are ("unknown"; not in a cross table, where "unspecified" is a cell like the others): the table was probably filled in differently from then on. Decides on its own for numbers of rows; for averages it caps the grade at weak as well, see below | `its`, `rd`, `within`, `density`, `arrivals`, `did`, `exposure`, `policy`, `dose`, `waves`, where a table has notes, links or sources |
 | the world, not the table | never fails, but stays open where a cell is filled in from some date on, or where the group is "unknown": that may be the work on the table. Never strong | "X is reported", categories such as "unknown" |
 | one kind of rows | the cell is filled in for every row of one kind, more of them are listed from then on, and among the others most of the change is gone | "X is reported" |
 | back afterwards | half of a temporary change or more is still there afterwards, compared with where a straight line through the time before and after would be. Open with fewer than two periods on a side | temporary changes |

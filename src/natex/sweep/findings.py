@@ -1687,7 +1687,8 @@ def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> No
     told, (a, b) = _told(None, counted.effect), count_of(
         np.array([counted.effect.left, counted.effect.right]))
     share, v = abs(b - a) / max(a, b), f.evidence["values"].values
-    spread = np.nanstd(v if t.group is None else v[table[t.group].values == 1])
+    alone = t.group is None or f.evidence.get("alone")  # such values are those of the group already
+    spread = np.nanstd(v if alone else v[table[t.group].values == 1])
     if "kink" not in (t.kind, n.kind) and 3 * share * spread < abs(f.effect.estimate):
         return f.add(Check(SAME_NUMBER, True, f"the number of {of} changes by {100 * share:.0f}% "
                            f"{moment}, which is too little to move the average that far"))

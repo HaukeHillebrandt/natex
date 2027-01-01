@@ -50,12 +50,16 @@ def half_density(
     """Gaussian kernel density, or None when there is too little to smooth.
 
     ``bounds`` are values the quantity cannot leave (0 and 1 for a share); the
-    curve stops there.
+    curve stops there. It also stops at a smallest or largest value that one in
+    twenty have in common, such as the wage of those without work.
     """
     x = np.asarray(x, dtype=float)
     x = x[np.isfinite(x)]
     if x.size < 8 or np.unique(x).size < 5:
         return None
+    pile = max(3, 0.05 * x.size)
+    bounds = (x.min() if (x == x.min()).sum() >= pile else bounds[0],
+              x.max() if (x == x.max()).sum() >= pile else bounds[1])
     iqr = float(np.subtract(*np.percentile(x, [75, 25]))) / 1.349
     sd = float(x.std(ddof=1))
     h = 0.9 * min(s for s in (iqr, sd) if s > 0) * x.size ** (-0.2)

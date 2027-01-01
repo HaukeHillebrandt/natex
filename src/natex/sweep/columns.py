@@ -1438,6 +1438,7 @@ def build_table(
         _read_amounts(table, numbers, keep)
         _set_zero_flags_aside(table, keep)
         if table.panel is not None:
+            _count_copies_once(df, table)
             if totals:
                 _read_totals_of_units(df, table)
             _even_scales_of_units(table)
@@ -1519,6 +1520,93 @@ def _set_copies_aside(table: ColumnTable, keep) -> None:
     for name, why in found.reasons.items():
         table.skipped[name] = why
     table.variables = [v for v in table.variables if v.key not in gone]
+
+
+def _count_copies_once(df: pd.DataFrame, table: ColumnTable) -> None:
+    """A number of the town that stands in the row of each of its shops, or the jobless of a state
+    in the row of every county. Six copies of 24 towns are 24 towns: only one of them keeps it.
+    What a unit keeps all the time, the tax of its state, is no series but tells units apart."""
+    place = _place_in_panel(table)
+    if place is None:
+        return
+    order, unit, when = place
+    when, ids = np.unique(when, return_inverse=True)[1].ravel(), table.units[table.panel.unit]
+    given = {v.key for v in table.amounts}
+    said: dict[tuple[str, str], list[str]] = {}
+    for v in table.variables:
+        if v.kind != "numeric" or v.law or v.key in given or (
+                v.source in (table.panel.unit, *table.cells)):
+            continue  # a yes/no column also names a group, and a law has its own rule for it
+        y = v.values[order]
+        ok = np.isfinite(y)
+        if not ok.any() or (pd.Series(y[ok]).groupby(unit[ok]).nunique() == 1).all():
+            continue
+        found = _whose(df, table, order[ok], unit[ok], when[ok], y[ok])
+        if found is None:
+            continue
+        owner, every, whose = found
+        rows = np.bincount(unit[ok], minlength=ids.max() + 1)
+        first = np.full(rows.size, -1)
+        first[unit[ok]] = owner
+        seen = np.flatnonzero(rows)
+        best = seen[np.lexsort((seen, -rows[seen], first[seen]))]  # the most complete one of each
+        one = best[np.r_[True, np.diff(first[best]) != 0]]
+        v.values = np.where(np.isin(ids, one), v.values, np.nan)
+        said.setdefault((every, whose), []).append(v.key)
+    for (every, whose), names in said.items():
+        what = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        table.notes.append(f"{what} {'is' if len(names) == 1 else 'are'} the same for every {every}, "
+                           f"so each {whose} counts once")
+
+
+def _whose(df: pd.DataFrame, table: ColumnTable, rows: np.ndarray, unit: np.ndarray,
+           when: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, str, str] | None:
+    """What a number belongs to, if that has several units: (its id for every row, what the units
+    are that repeat the number, what it belongs to). None if each unit has its own, and if all of
+    them have the same: that is one series anyway.
+
+    ``rows``: places in the table; ``unit``, ``when`` and ``y`` are theirs."""
+
+    def same(ids: np.ndarray) -> bool:
+        """Is there one number for all rows of the same owner and period, and mostly several rows?"""
+        cell = ids.astype(np.int64) * (int(when.max()) + 1) + when
+        by = np.argsort(cell, kind="stable")
+        start = np.flatnonzero(np.r_[True, np.diff(cell[by]) != 0])
+        low, high = np.minimum.reduceat(y[by], start), np.maximum.reduceat(y[by], start)
+        several = np.diff(np.r_[start, cell.size]) > 1
+        alike = high - low <= 1e-9 * np.maximum(np.abs(high), np.abs(low))
+        return bool(several.mean() >= 0.5 and alike[several].mean() >= 0.98)
+
+    if y.size < 2 or np.ptp(y) == 0 or same(np.zeros(y.size, dtype=int)):
+        return None
+    clock = table.panel.time
+    if table.cells:
+        keys = [k for k in table.cells if k != clock]
+        name = {k: pd.factorize(df[next(c for c in df.columns if str(c) == k)].astype(str))[0][rows]
+                for k in keys}
+
+        def joined(some: list[str]) -> np.ndarray:
+            return np.unique(np.column_stack([name[k] for k in some]), axis=0,
+                             return_inverse=True)[1].ravel()
+
+        mine = list(keys)
+        for k in keys:
+            if len(mine) > 1 and same(joined(rest := [o for o in mine if o != k])):
+                mine = rest
+        if len(mine) == len(keys):
+            return None
+        return joined(mine), " × ".join(k for k in keys if k not in mine), " × ".join(mine)
+    found = None
+    for g, level in table.units.items():
+        ids = level[rows]
+        if g == table.panel.unit or (ids < 0).any() or ids.max() == ids.min():
+            continue
+        pairs, units = np.unique(np.c_[unit, ids], axis=0)[:, 0], np.unique(unit).size
+        size = np.unique(ids).size
+        if pairs.size == units and 2 * size <= units and (
+                found is None or size < found[0]) and same(ids):
+            found = size, ids, g
+    return None if found is None else (found[1], table.panel.unit, found[2])
 
 
 def _set_answers_aside(table: ColumnTable, keep, groups: int = 6) -> None:

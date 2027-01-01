@@ -68,6 +68,19 @@ def test_a_few_rows_more_cannot_move_an_average_far():
     assert _number(f).passed is True and "too little to move the average" in _number(f).detail
 
 
+def test_a_group_without_anybody_to_compare_with_counts_its_own_rows():
+    """No other channel has a yes at all, so the web is a table of its own, with fewer rows than
+    the whole one. This question crashed there."""
+    df = _register(channel=["web", "web", "web", "shop"])
+    rng, late = np.random.default_rng(1), df["date"] >= "2021-03-01"
+    yes = (df["channel"] == "web") & (rng.random(len(df)) < np.where(late, 0.6, 0.1))
+    df["returned"] = np.where(yes, "yes", "no")
+    f = next(f for f in _sweep(df, designs=["did", "arrivals"]).found
+             if f.test.group == "channel = web" and f.test.target in ("returned", "returned = yes"))
+    assert "There is nobody to compare with" in f.sentence
+    assert _number(f).passed is False and "jumps at that moment as well" in f.sentence
+
+
 def test_when_both_are_different_for_a_while_that_is_one_event_too():
     r = _sweep(_register(then=150, rise=-14, end="2021-07-01"))
     both = [f for f in r.found if f.test.target == "amount" or f.test.design == "arrivals"]
