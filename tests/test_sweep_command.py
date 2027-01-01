@@ -1,6 +1,7 @@
 """``natex sweep`` with several tables: what one of them lacks costs the others nothing."""
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -8,6 +9,8 @@ import pytest
 from typer.testing import CliRunner
 
 from natex import cli
+from natex.report.page import write_page
+from natex.sweep.findings import Check
 from natex.sweep.report import sweep_page
 from natex.sweep.runner import sweep
 
@@ -211,3 +214,46 @@ def test_tables_that_were_asked_different_things_are_told_apart(tmp_path):
     how = sweep_page([a, b], tmp_path, figures=False)["how"]
     assert how[0].startswith("a.csv: Only breaks in births ")
     assert how[1].startswith("b.csv: Every column was tested ")
+
+
+# ---------------------------------------------------------------------------------------
+# what did not hold up
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def doubted():
+    """One finding, a break that failed a single check, and one that nothing could confirm."""
+    r = sweep(_births(), name="births.csv", replicas=99)
+    good, rule = r.findings[0], Check("known rule", None, "nothing says why it should happen here")
+    return replace(r, findings=[good, *(replace(good, grade="weak", headline=h, checks=[rule, c])
+                                        for h, c in (
+        ("A jump that one check doubts", Check("other windows", False, "its interval has a zero")),
+        ("A jump that nothing repeats", Check("placebo dates", None, "too few other dates"))))])
+
+
+def test_every_break_that_did_not_hold_up_has_a_reason_that_is_true(doubted, tmp_path):
+    page = sweep_page([doubted], tmp_path, figures=False)
+    assert page["doubtful"] == [
+        ["A jump that one check doubts", "Its interval has a zero"],
+        ["A jump that nothing repeats", "Nothing says why it should happen here; too few other "
+                                        "dates"]]
+    write_page(page, tmp_path)
+    for name in ("report.md", "report.html"):
+        text = (tmp_path / name).read_text("utf-8")
+        assert "Each of these breaks failed a check, or too few checks could confirm it." in text
+        assert "more than one of the" not in text and "too large to be chance" not in text
+
+
+def test_a_break_that_did_not_hold_up_is_counted_as_none_everywhere(
+        doubted, folder, tmp_path, monkeypatch):
+    page = sweep_page([doubted], tmp_path, figures=False)
+    assert page["summary"].startswith("1 finding · 2 more did not hold up · ")
+    assert page["accounts"][0]["text"] == (
+        f"{doubted.asked} questions, 1 finding, 2 that did not hold up")
+    monkeypatch.setattr(cli, "run_sweep", lambda df, **kw: doubted)
+    r = _run(folder / "births.csv", out=tmp_path / "out")
+    assert f"{doubted.asked} questions, 1 finding, 2 that did not hold up\n" in r.output
+    weak = replace(doubted, findings=doubted.findings[1:])
+    assert weak.count == "0 findings, 2 that did not hold up"
+    assert replace(doubted, findings=doubted.findings[:1]).count == "1 finding"

@@ -205,6 +205,13 @@ class SweepResult:
         return [f for f in self.findings if f.test.clear]
 
     @property
+    def count(self) -> str:
+        """How many findings there are, in words. A break that did not hold up is none."""
+        weak = sum(f.grade == "weak" for f in self.found)
+        return _count(len(self.found) - weak, "finding", "findings") + (
+            f", {weak} that did not hold up" if weak else "")
+
+    @property
     def remarks(self) -> list[str]:
         """The notes that whoever asked has to read: what was asked in another way than named,
         and what these data cannot answer."""

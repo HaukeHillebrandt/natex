@@ -32,8 +32,8 @@ VERDICTS = {
     "skipped": ("#8a8d91", "–"), "failed": ("#D55E00", "✗"),
 }
 NOT_HELD = "Did not hold up"
-NOT_HELD_NOTE = ("These breaks are too large to be chance, but they fail more than one of the "
-                 "checks that tell an effect from an artefact.")
+NOT_HELD_NOTE = ("Each of these breaks failed a check, or too few checks could confirm it. The "
+                 "reason stands behind its headline.")
 METHODS = "What each method says"
 HOW = "How this was searched"
 

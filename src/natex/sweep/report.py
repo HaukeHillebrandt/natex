@@ -136,10 +136,12 @@ def _entries(results: Sequence[SweepResult], folders: Sequence[str]) -> list[_En
 
 def _doubtful(results: Sequence[SweepResult]) -> list[list[str]]:
     """[headline, what speaks against it] of the breaks that remain in doubt. Those that a check
-    has settled are only counted: a smooth curve is no news."""
+    has settled are only counted: a smooth curve is no news. Where no check failed, the reason is
+    that some could not be made."""
     several = len(results) > 1
     return [[f.headline + (f" ({r.name})" if several else ""),
-             capitalized("; ".join(c.detail for c in f.checks if c.passed is False))]
+             capitalized("; ".join([c.detail for c in f.checks if c.passed is False] or [
+                 c.detail for c in f.checks if c.passed is None][:2]))]
             for r in results for f in sorted(r.findings, key=_rank)
             if _doubted(f) and not refuted(f)]
 
@@ -270,7 +272,7 @@ def sweep_page(
         "doubtful": doubtful,
         "how": _how(results, failed or {}),
         "accounts": [{"table": r.name, "lines": _account(r),
-                      "text": f"{r.asked:,} questions, {len(r.found)} findings" if r.asked else
+                      "text": f"{r.asked:,} questions, {r.count}" if r.asked else
                       "nothing could be tested"}
                      for r in results],
     }

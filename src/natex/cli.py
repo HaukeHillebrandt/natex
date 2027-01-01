@@ -490,8 +490,7 @@ def sweep(
                   for k, names in gone.items() for name in names]
         res.notes += unused
         results.append(res)
-        typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, "
-                   f"{len(res.found)} findings")
+        typer.echo(f"{f.name}: {len(df):,} rows, {res.asked:,} questions, {res.count}")
         _echo_findings((f.grade if f.test.clear else "none", f.headline) for f in res.findings)
         for line in (*unused, *res.remarks):
             typer.echo(fill(line, 110, initial_indent="  ", subsequent_indent="    "))
