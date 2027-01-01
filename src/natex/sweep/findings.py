@@ -34,6 +34,7 @@ import numpy as np
 from natex.data.parse import decimal_year_to_date, name_parts, name_words, tells_age
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
+from natex.sweep.by_date import dates_of, turning_day
 from natex.sweep.columns import ColumnTable, Variable, steps_at
 from natex.sweep.corners import Made
 from natex.sweep.cuts import Cut
@@ -1273,10 +1274,20 @@ def _along(
         for a in table.of_kind("binary"):  # surveys of two years: the year is a yes/no column
             if a.source not in own and name_words(a.source) & {"year", "yr", "wave", "month"}:
                 kept[a.key] = _over(with_categories(x, y, c, t.kind, h, a.values), raw)
+        once = ""
+        for a in dates_of(axes):  # the calendar takes a step as well where x passes c
+            seen = near & np.isfinite(a.values)
+            day, alike = turning_day(a.values[seen], x[seen] >= c)
+            if alike:
+                once = once or (f"{r.key} passes {cut_words(r, t)} only once, in {a.show(day)}: "
+                                "this is a date in other words")
+            step = with_categories(np.where(seen, x, np.nan), y, c, t.kind, h, a.values >= day)
+            kept[a.key] = np.fmin(kept.get(a.key, np.nan), _over(step, raw))
         check, worst = _others("other variables", kept, "other variables")
         # nothing that happens at a cutoff changes the date. And two series that both drift are
         # related at any value: only what remains when the calendar is held fixed is more
-        dated = worst is not None and table[worst].kind in ("time", "binary")
+        dated = bool(once) or worst is not None and table[worst].kind in ("time", "binary")
+        check = replace(check, passed=False, detail=once) if once else check
         checks.append(replace(check, decisive=dated or table.series is not None))
     checks.append(replace(_size(fit.ci), decisive=t.kind == "kink"))
     if t.kind == "jump" and not alone:
