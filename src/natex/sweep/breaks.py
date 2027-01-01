@@ -725,7 +725,7 @@ class BreakScanner:
                 noise: tuple[np.ndarray, float] | None = None):
         """The averages on the scale of the scan, the scatter inside the positions, and what
         turns that scale back into the raw one; None when nothing varies."""
-        y = np.asarray(ybar, dtype=float)
+        y = counts = np.asarray(ybar, dtype=float)
         center, spread = float(y.mean()), float(np.ptp(y))
         if not spread > 1e-12 * max(float(np.abs(y).max()), 1e-300):
             return None
@@ -734,7 +734,7 @@ class BreakScanner:
         self._inside = None
         y = ((y - center) / spread * self.root_w)[:, None]
         self._inside = self._look_inside(y, rows, center, spread, noise)
-        self._quiet = self._calm(y, spread) if self.counted and self.serial else 0.0
+        self._quiet = self._calm(y, counts) / spread**2 if self.counted and self.serial else 0.0
         return y, self._more, center, spread
 
     @property
@@ -743,16 +743,19 @@ class BreakScanner:
         z = self._inside
         return self.m * self._quiet if z is None else z.weight * z.variance
 
-    def _calm(self, y: np.ndarray, spread: float) -> float:
+    def _calm(self, y: np.ndarray, counts: np.ndarray) -> float:
         """How much less noise numbers of rows have than chance makes at least. Two rows on every
-        day never vary, and next to nothing at all any trifle would be the clearest event."""
+        day never vary, and next to nothing at all any trifle would be the clearest event. In the
+        years before a product is sold chance does nothing either."""
+        rows = np.maximum((counts / 2) ** 2 - 3 / 8, 0.0)
+        chance = float(np.mean(1 - np.exp(-1.4 * rows)))  # the variance of 2 sqrt(count + 3/8)
         smooth, broken, _, total = self._ssr(y)
         fits = [(smooth, 0), *((v, 1 + SECOND * i) for some in broken.values()
                                for i, v in enumerate(some))]
         ic = np.concatenate([self._ic(v, total, extra, "bic")[:, 0] for v, extra in fits])
         noise = np.concatenate([v[:, 0] / np.maximum(self.m - self._k - extra, 1)
                                 for v, extra in fits])
-        return max(0.0, LEAST_NOISE / spread**2 - float(noise[ic.argmin()]))
+        return max(0.0, LEAST_NOISE * chance - float(noise[ic.argmin()]) * np.ptp(counts) ** 2)
 
     # -- the test --------------------------------------------------------------------
     def scan(

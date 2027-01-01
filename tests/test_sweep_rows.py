@@ -234,3 +234,20 @@ def test_a_second_row_on_every_day_is_an_event(until, headline):
     df = pd.DataFrame({"date": days.repeat(1 + two)})
     df["amount"] = np.random.default_rng(1).normal(size=len(df))
     assert [f.headline for f in _sweep(df, designs=["arrivals"]).found] == [headline]
+
+
+def test_a_product_that_comes_and_goes_slowly_was_not_there_for_a_while():
+    """Before it there are no rows, and chance does nothing either. With as much noise there as in
+    the months of its peak, no curve was worth its parameters, and two steps were."""
+    months, start = np.arange(84), pd.Timestamp("2020-01-01")
+    for seed in (12, 13, 15, 34):
+        rng = np.random.default_rng([seed, 5])
+        rows = np.repeat(months, rng.poisson(4 * np.exp(-0.5 * ((months - 50) / 5) ** 2)))
+        others = np.repeat(months, rng.poisson(6, 84))
+        k = np.concatenate([rows, others])
+        df = pd.DataFrame({
+            "date": [start + pd.DateOffset(months=int(i), days=int(d))
+                     for i, d in zip(k, rng.integers(0, 28, k.size), strict=True)],
+            "chip": ["new"] * rows.size + list(rng.choice(["a", "b", "c"], others.size))})
+        found = _sweep(df, designs=["arrivals"]).found
+        assert not [f.headline for f in found if f.headline.startswith("A temporary")]
